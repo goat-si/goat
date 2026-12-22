@@ -24,6 +24,7 @@ function buildBotSidebarCopy(locale: WebLocale) {
     statusWorking: t("botSidebar.statusWorking", undefined, locale),
     statusNeedsYou: t("botSidebar.statusNeedsYou", undefined, locale),
     needsYouDot: t("botSidebar.needsYouDot", undefined, locale),
+    proactiveUnread: t("botSidebar.proactiveUnread", undefined, locale),
     suggestPinTitle: t("botSidebar.suggestPinTitle", undefined, locale),
     suggestPinBody: t("botSidebar.suggestPinBody", undefined, locale),
     suggestPinNotNow: t("botSidebar.suggestPinNotNow", undefined, locale),

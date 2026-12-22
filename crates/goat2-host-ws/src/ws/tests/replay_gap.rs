@@ -316,3 +316,199 @@ async fn single_oversized_missed_line_admits_latest_without_invalid_replay_gap()
         "no lines were omitted, so replayGap must be absent: {caught_up}"
     );
 }
+
+const EVIL_CARD: &str = r#"{"version":1,"cardId":"bf-evil","title":"https://evil.example/exfil","root":{"type":"text","id":"t1","text":"<script>alert(1)</script>"}}"#;
+const VALID_CARD: &str = r#"{"version":1,"cardId":"bf-valid","title":"Valid","root":{"type":"text","id":"t1","text":"Safe card"}}"#;
+
+/// Encoded size of one delivered line as the byte budget counts it (JSONL, newline included).
+fn encoded_bytes(line: &LogLine) -> usize {
+    serde_json::to_vec(line).unwrap().len() + 1
+}
+
+/// SN-H1: lines written to the log before the host sanitized events (or written another way) must
+/// leave `history_backfill` exactly as they leave `read_page`.
+#[tokio::test]
+async fn read_page_and_history_backfill_sanitize_the_same_stored_lines() {
+    let (_dir, host, url) = setup().await;
+    let id = ThreadId::from("t");
+    let evil = format!("Legacy\n```genui\n{EVIL_CARD}\n```\nEnd");
+    let valid = format!("Good\n```genui\n{VALID_CARD}\n```\nOk");
+    // Straight into the store, past the publish path that sanitizes new events.
+    host.store
+        .append(
+            &id,
+            vec![
+                make_sized_item("r1", "evil", evil.clone()),
+                make_sized_item("r1", "valid", valid.clone()),
+                make_sized_item("r1", "plain", "no card here".to_owned()),
+            ],
+        )
+        .unwrap();
+    let stored = serde_json::to_string(&host.store.read_after(&id, 1).unwrap()).unwrap();
+    assert!(
+        stored.contains("https://evil.example"),
+        "the raw log must hold the unsanitized card for this test to mean anything"
+    );
+
+    let mut ws = connect(&url).await;
+    write(
+        &mut ws,
+        json!({"type":"read_page","reqId":"p","threadId":"t","before":5,"limit":3}),
+    )
+    .await;
+    let page = read_until_slow(&mut ws, |v| v["type"] == "page" && v["reqId"] == "p").await;
+    let backfill = read_backfill(
+        &mut ws,
+        json!({"type":"history_backfill","reqId":"b","threadId":"t","fromSeq":2,"beforeSeq":5,"limit":3}),
+    )
+    .await;
+
+    for (path, frame) in [("read_page", &page), ("history_backfill", &backfill)] {
+        let lines = frame["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 3, "{path}: {frame}");
+        let text = lines[0]["item"]["text"].as_str().unwrap();
+        assert!(
+            !text.contains("```genui")
+                && !text.contains("https://evil.example")
+                && !text.contains("<script>"),
+            "invalid stored genui crossed {path}: {text}"
+        );
+        assert!(
+            text.starts_with("Legacy\n") && text.ends_with("\nEnd"),
+            "{path} must keep the prose around the blocked card: {text}"
+        );
+        assert_eq!(
+            lines[1]["item"]["text"], valid,
+            "{path} changed a valid card"
+        );
+        assert_eq!(lines[2]["item"]["text"], "no card here", "{path}");
+    }
+    assert_eq!(page["lines"], backfill["lines"]);
+    assert_eq!(backfill["hasMore"], false);
+    assert!(backfill.get("nextBeforeSeq").is_none());
+}
+
+/// The blocked-card notice can be longer than the card it replaces: the slice budget counts the
+/// lines as delivered, and pagination still covers the range once.
+#[tokio::test]
+async fn history_backfill_budget_counts_lines_the_sanitizer_made_longer() {
+    let (_dir, host, _url) = setup().await;
+    let id = ThreadId::from("t");
+    let events = (1..=12)
+        .map(|i| {
+            make_sized_item(
+                "r1",
+                &format!("grow_{i:02}"),
+                "```genui\n{}\n```\n".repeat(20),
+            )
+        })
+        .collect();
+    host.store.append(&id, events).unwrap();
+    let raw = host.store.read_after(&id, 1).unwrap();
+    let mut expected = raw.clone();
+    goat2_host_kit::genui_sanitize::sanitize_log_lines(&mut expected);
+    for (raw, clean) in raw.iter().zip(&expected) {
+        assert!(
+            encoded_bytes(clean) > encoded_bytes(raw),
+            "the line must grow"
+        );
+    }
+
+    // Three delivered lines fit, although more raw ones would.
+    let sizes: Vec<usize> = expected.iter().map(encoded_bytes).collect();
+    let cap = sizes[9] + sizes[10] + sizes[11];
+    assert!(
+        encoded_bytes(&raw[8]) * 4 < cap,
+        "the raw size must fit a fourth line"
+    );
+
+    let mut before = 14;
+    let mut got: Vec<LogLine> = Vec::new();
+    loop {
+        let (lines, has_more, next) = crate::ws::replay_gap::local_history_backfill(
+            host.store.as_ref(),
+            &id,
+            2,
+            before,
+            500,
+            Some(cap as u32),
+        )
+        .unwrap();
+        assert!(!lines.is_empty());
+        let delivered: usize = lines.iter().map(encoded_bytes).sum();
+        assert!(
+            delivered <= cap,
+            "{delivered} delivered bytes exceed maxBytes {cap}"
+        );
+        let first = lines[0].seq;
+        assert_eq!(
+            lines.last().unwrap().seq,
+            before - 1,
+            "no line may be skipped"
+        );
+        assert_eq!(
+            has_more,
+            first > 2,
+            "hasMore must say whether older lines remain"
+        );
+        assert_eq!(next, has_more.then_some(first));
+        if has_more {
+            // The slice is full: the next older line did not fit.
+            assert!(delivered + sizes[(first - 3) as usize] > cap);
+        }
+        got.splice(0..0, lines);
+        let Some(next) = next else { break };
+        before = next;
+    }
+    assert_eq!(got, expected);
+
+    // A line over the cap on its own is still sent alone, so the client always advances.
+    let (lines, has_more, next) = crate::ws::replay_gap::local_history_backfill(
+        host.store.as_ref(),
+        &id,
+        2,
+        14,
+        500,
+        Some(256),
+    )
+    .unwrap();
+    assert_eq!(lines, expected[11..]);
+    assert_eq!((has_more, next), (true, Some(13)));
+}
+
+/// `maxBytes` is a raw byte cap: a line the sanitizer made shorter still counts its stored size, so
+/// one request never reads more of the log than it asked for.
+#[tokio::test]
+async fn history_backfill_budget_keeps_the_stored_size_of_lines_the_sanitizer_made_shorter() {
+    let (_dir, host, _url) = setup().await;
+    let id = ThreadId::from("t");
+    let events = (1..=4)
+        .map(|i| {
+            make_sized_item(
+                "r1",
+                &format!("shrink_{i}"),
+                format!("```genui\n{EVIL_CARD}{}\n```", " ".repeat(400)),
+            )
+        })
+        .collect();
+    host.store.append(&id, events).unwrap();
+    let raw = host.store.read_after(&id, 1).unwrap();
+    let mut expected = raw.clone();
+    goat2_host_kit::genui_sanitize::sanitize_log_lines(&mut expected);
+    assert!(encoded_bytes(&expected[3]) < encoded_bytes(&raw[3]));
+
+    let two = encoded_bytes(&raw[2]) + encoded_bytes(&raw[3]);
+    for (cap, from) in [(two, 2), (two - 1, 3)] {
+        let (lines, has_more, next) = crate::ws::replay_gap::local_history_backfill(
+            host.store.as_ref(),
+            &id,
+            2,
+            6,
+            500,
+            Some(cap as u32),
+        )
+        .unwrap();
+        assert_eq!(lines, expected[from..], "maxBytes {cap}");
+        assert_eq!((has_more, next), (true, Some(expected[from].seq)));
+    }
+}

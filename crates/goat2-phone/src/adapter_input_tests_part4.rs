@@ -390,7 +390,7 @@ async fn a_cleared_probe_drops_a_stale_secure_box_and_an_incomplete_probe_keeps_
         .await;
     assert_eq!(
         kept.error_code.as_deref(),
-        Some("policy_denied"),
+        Some("screen_not_readable"),
         "{kept:?}"
     );
     assert!(kept.nothing_sent);
@@ -566,9 +566,12 @@ async fn an_incomplete_probe_refuses_swipes_and_never_clears_a_known_secure_box(
             let refused = adapter.swipe_with_options(target.clone(), swipe(y)).await;
             assert_eq!(
                 refused.error_code.as_deref(),
-                Some("policy_denied"),
+                Some("screen_not_readable"),
                 "{name}, y {y}: {refused:?}"
             );
+            assert_eq!(refused.verdict, CommandVerdict::Refused, "{name}");
+            assert_eq!(refused.effect, ActionEffect::NotSent, "{name}");
+            assert_eq!(refused.detail["code"], json!("screen_not_readable"));
             assert!(refused.nothing_sent, "{name}");
         }
     }

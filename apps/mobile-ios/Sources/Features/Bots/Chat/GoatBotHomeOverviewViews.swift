@@ -23,6 +23,7 @@ struct GoatBotHomeIdentityHeroCard: View {
                     eyeColor: palette.groupedCard.color,
                     loadAvatar: viewModel.loadAvatar
                 )
+                .moving(viewModel.faceMotion)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(botName)
                         .font(.headline)

@@ -116,18 +116,23 @@ fun DiffViewerScreen(
     onOpenGitOverview: (() -> Unit)? = null,
     /** The unsent messages of the threads: a review comment is added here and only sent from the composer. */
     draftStore: ThreadDraftStore? = null,
+    /** The turn to open, for a link from its changes; it replaces [initialScope]. */
+    turnRunId: String? = null,
 ) {
     val colors = GoatTheme.colors
     val clipboard = LocalClipboardManager.current
     val storeHolder: DiffViewerDestinationStoreHolder = viewModel()
-    val destinationKey = "diff:${coreClient::class.java.name}:${environmentId.orEmpty()}:${threadId.orEmpty()}:${initialScope.name}"
+    val openedRunId = turnRunId?.trim()?.takeIf { it.isNotEmpty() }
+    val openedScope = if (openedRunId != null) DiffScope.TURN else initialScope
+    val destinationKey = "diff:${coreClient::class.java.name}:${environmentId.orEmpty()}:${threadId.orEmpty()}:${openedScope.name}:${openedRunId.orEmpty()}"
     val viewModel = remember(storeHolder, destinationKey) {
         val store = storeHolder.storeFor(destinationKey)
         ViewModelProvider(
             store,
             DiffViewerViewModel.factory(
                 threadId = threadId,
-                initialScope = initialScope,
+                initialScope = openedScope,
+                initialRunId = openedRunId,
                 coreClient = coreClient,
                 environmentId = environmentId,
                 draftStore = draftStore,
@@ -160,7 +165,7 @@ fun DiffViewerScreen(
     var commentTarget by remember { mutableStateOf<DiffLineCommentTarget?>(null) }
     var commentDraft by remember { mutableStateOf("") }
     var commentError by remember { mutableStateOf<String?>(null) }
-    val commentImages = rememberReviewCommentImages()
+    val commentImages = rememberReviewCommentImages(coreClient, draftStore)
     val openCommentSheet: (DiffLineCommentTarget?) -> Unit = { target ->
         commentTarget = target
         commentDraft = ""
@@ -356,7 +361,10 @@ fun DiffViewerScreen(
                         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                             val viewportWidthDp = (maxWidth.value - 32f).coerceAtLeast(200f)
                             val loadedDetail = (state.fileState as? DiffFileLoadState.Loaded)?.detail
-                            val virtualItems = remember(loadedDetail, state.collapsedHunkIds, state.reviewComments, state.wordWrap) {
+                            val gaps = remember(loadedDetail, state.fileLines, state.revealedContext) {
+                                diffContextGaps(loadedDetail?.hunks.orEmpty(), state.fileLines, state.revealedContext)
+                            }
+                            val virtualItems = remember(loadedDetail, state.collapsedHunkIds, state.reviewComments, state.wordWrap, gaps) {
                                 if (loadedDetail == null) {
                                     emptyList()
                                 } else {
@@ -364,6 +372,7 @@ fun DiffViewerScreen(
                                         detail = loadedDetail,
                                         collapsedHunkIds = state.collapsedHunkIds,
                                         wordWrap = state.wordWrap,
+                                        gaps = gaps,
                                         commentsForHunk = viewModel::commentsFor,
                                     )
                                 }
@@ -376,9 +385,12 @@ fun DiffViewerScreen(
                             val hunkScrollStates = remember(loadedDetail?.summary?.path, loadedDetail?.hunks) {
                                 loadedDetail?.hunks?.associate { it.id to ScrollState(0) }.orEmpty()
                             }
-                            val hunkRowWidthsDp = remember(loadedDetail?.summary?.path, loadedDetail?.hunks, viewportWidthDp, density) {
-                                loadedDetail?.hunks?.associate { hunk ->
-                                    val candidates = selectDiffMeasurementCandidates(hunk.lines)
+                            val hunkRowWidthsDp = remember(loadedDetail?.summary?.path, loadedDetail?.hunks, viewportWidthDp, density, gaps) {
+                                loadedDetail?.hunks?.withIndex()?.associate { (index, hunk) ->
+                                    val around = gaps.flatMap {
+                                        if (it.index == index) it.linesBeforeNext else if (it.index == index + 1) it.linesAfterPrevious else emptyList()
+                                    }
+                                    val candidates = selectDiffMeasurementCandidates(hunk.lines + around)
                                     var maxPx = 0
                                     for (candidate in candidates) {
                                         val px = textMeasurer.measure(
@@ -581,6 +593,7 @@ fun DiffViewerScreen(
                                                         is DiffVirtualItem.HunkHeader -> "diff-hunk-header"
                                                         is DiffVirtualItem.CodeLine -> "diff-code-line"
                                                         is DiffVirtualItem.ReviewComment -> "diff-review-comment"
+                                                        is DiffVirtualItem.ContextGap -> "diff-context-gap"
                                                     }
                                                 },
                                             ) { item ->
@@ -614,10 +627,13 @@ fun DiffViewerScreen(
                                                         selected = state.rangeSelection?.indices?.let { range ->
                                                             commentLineIndex[DiffCommentLine(item.hunkId, item.line)]?.let { it in range }
                                                         } == true,
-                                                        onClick = {
-                                                            viewModel.tapCommentLine(item.hunkId, item.line)?.let(openCommentSheet)
+                                                        onClick = if (item.isRevealedContext) null else {
+                                                            { viewModel.tapCommentLine(item.hunkId, item.line)?.let(openCommentSheet) }
                                                         },
                                                         onLongClick = { viewModel.startCommentRange(item.hunkId, item.line) },
+                                                    )
+                                                    is DiffVirtualItem.ContextGap -> DiffContextGapRow(
+                                                        item.gap, onReveal = { after, before -> viewModel.revealContext(item.gap.index, after, before) },
                                                     )
                                                     is DiffVirtualItem.ReviewComment -> DiffHunkCommentRow(
                                                         comment = item.comment,

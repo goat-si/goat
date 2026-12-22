@@ -113,6 +113,8 @@ public struct GoatBotRouteScreen: View {
             service: Self.service(for: workspace.client),
             navigation: Self.navigation(workspace: workspace, state: state, openURL: Self.openExternal)
         )
+        GoatBotOutbox.shared.attach(workspace.client)
+        model.outbox = .shared
         Self.request(route, on: model)
         model.navigation = Self.navigation(
             workspace: workspace,

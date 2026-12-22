@@ -120,6 +120,11 @@ public struct ThreadHumanHandoffCard: Sendable, Equatable, Hashable {
     public let canCancel: Bool
     public let canRespond: Bool
     public let expiresAt: String?
+    /// GOAT handoff target path (`handoff.target.path`), e.g. `computer_use.grant`.
+    public let targetPath: String?
+
+    /// RN `COMPUTER_USE_GRANT_HANDOFF_PATH` (`packages/contracts/src/handoff.ts:98`).
+    public static let computerUseGrantPath = "computer_use.grant"
 
     public init(
         decisionID: String,
@@ -131,7 +136,8 @@ public struct ThreadHumanHandoffCard: Sendable, Equatable, Hashable {
         state: ThreadHumanHandoffState = .pending,
         canCancel: Bool = true,
         canRespond: Bool = true,
-        expiresAt: String? = nil
+        expiresAt: String? = nil,
+        targetPath: String? = nil
     ) {
         self.decisionID = decisionID
         self.title = title
@@ -143,9 +149,18 @@ public struct ThreadHumanHandoffCard: Sendable, Equatable, Hashable {
         self.canCancel = canCancel
         self.canRespond = canRespond
         self.expiresAt = expiresAt
+        self.targetPath = targetPath
     }
 
     public var isPending: Bool { state.isPending }
+
+    /// When an approved computer use grant ends, while it still lasts; else nil.
+    public func computerUseGrantLiveUntil(now: Date) -> Date? {
+        // RN `computerUseGrantLiveUntil` (`packages/contracts/src/handoff.ts:154-164`).
+        guard targetPath == Self.computerUseGrantPath, state == .completed,
+              let until = expiresAt.flatMap(ThreadParityTimestampFormatter.parse), until > now else { return nil }
+        return until
+    }
 
     public var targetMetaLabel: String {
         switch target {
@@ -167,7 +182,8 @@ public struct ThreadHumanHandoffCard: Sendable, Equatable, Hashable {
             state: next,
             canCancel: canCancel,
             canRespond: canRespond,
-            expiresAt: expiresAt
+            expiresAt: expiresAt,
+            targetPath: targetPath
         )
     }
 }

@@ -1,6 +1,6 @@
 //! Optional webhook ingress listener bound apart from the host control router (B-02 Stage 1).
 //!
-//! GOAT2_WEBHOOK_LISTEN_ADDR serves only POST /v1/hooks/{webhook_id} and GET /healthz,
+//! GOAT2_WEBHOOK_LISTEN_ADDR serves only POST /v1/hooks/{webhook_id}[/{secret}] and GET /healthz,
 //! so a machine can publish webhook ingress without /api/*, share links, websocket RPC, or
 //! admin routes. Unset means no listener. A bad address is logged without the value and does
 //! not stop the host.
@@ -10,7 +10,7 @@
 //! (`host-core-src-lines` ratchet, PART_HOT W4). It needs no `Host`: the caller passes the shared store and the
 //! host's approval values and tracks the returned task.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::net::SocketAddr;
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
@@ -21,6 +21,7 @@ use crate::gateway::edge::{edge_ack_for, edge_error_code, edge_response};
 use crate::gateway::store::GatewayStore;
 use crate::gateway::webhooks::{
     InboundWebhookRequest, MAX_PAYLOAD_BYTES_CAP, WebhookGatewayError, WebhookIngressGateway,
+    inbound_request,
 };
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path as HookId, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -90,6 +91,10 @@ pub fn isolated_webhook_router(
     };
     Router::new()
         .route("/v1/hooks/{webhook_id}", post(ingress).fallback(not_found))
+        .route(
+            "/v1/hooks/{webhook_id}/{secret}",
+            post(ingress).fallback(not_found),
+        )
         .route("/healthz", get(healthz).fallback(not_found))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(max_body_bytes))
@@ -253,32 +258,38 @@ async fn not_found() -> StatusCode {
 
 async fn ingress(
     State(state): State<ListenerState>,
-    HookId(webhook_id): HookId<String>,
+    HookId(params): HookId<HashMap<String, String>>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     request: Request,
 ) -> Response {
     let source_ip = peer.map(|Extension(ConnectInfo(addr))| addr.ip().to_string());
-    let Ok(mut values) = public_headers(request.headers()) else {
-        return StatusCode::BAD_REQUEST.into_response();
+    let headers = request.headers().clone();
+    let query = request.uri().query().map(str::to_owned);
+    // Headers are refused before the body is read; the request is built from them again once it is.
+    let build = |body| {
+        inbound_request(
+            params.get("webhook_id").cloned().unwrap_or_default(),
+            params.get("secret").cloned(),
+            headers.iter().map(|(n, v)| (n.as_str(), v.to_str().ok())),
+            query.as_deref(),
+            body,
+        )
     };
-    if content_length_exceeds(request.headers(), state.max_body_bytes) {
+    if build(Vec::new()).is_none() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if content_length_exceeds(&headers, state.max_body_bytes) {
         return payload_too_large();
     }
-    values.insert(
-        "x-goat-internal-path".to_owned(),
-        request.uri().path().to_owned(),
-    );
-    values.insert(
-        "x-goat-internal-query".to_owned(),
-        request.uri().query().unwrap_or_default().to_owned(),
-    );
     let limit = state.max_body_bytes;
     let body = request.into_limited_body();
     let bytes = match axum::body::to_bytes(body, limit).await {
         Ok(bytes) => bytes,
         Err(_) => return payload_too_large(),
     };
-    let mut inbound = InboundWebhookRequest::new(webhook_id, values, bytes.to_vec());
+    let Some(mut inbound) = build(bytes.to_vec()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     inbound.source_ip = source_ip;
     let gateway = Arc::clone(&state.gateway);
     let joined = tokio::task::spawn_blocking(move || verify_synced(&gateway, inbound)).await;
@@ -294,23 +305,6 @@ fn verify_synced(
 ) -> Result<WebhookIngressDecision, WebhookGatewayError> {
     gateway.sync_endpoint_from_store(&inbound.webhook_id)?;
     gateway.verify_delivery(&inbound)
-}
-
-fn public_headers(headers: &HeaderMap) -> Result<BTreeMap<String, String>, ()> {
-    let mut values = BTreeMap::new();
-    for (name, value) in headers.iter() {
-        let name = name.as_str();
-        if name.starts_with("x-goat-internal-") {
-            return Err(());
-        }
-        let Ok(text) = value.to_str() else {
-            return Err(());
-        };
-        if values.insert(name.to_owned(), text.to_owned()).is_some() {
-            return Err(());
-        }
-    }
-    Ok(values)
 }
 
 fn content_length_exceeds(headers: &HeaderMap, cap: usize) -> bool {

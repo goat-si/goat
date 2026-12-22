@@ -5,6 +5,7 @@ import {
   readStringField,
 } from "./crypto.ts";
 import { handleSlackSlashCommandParams } from "./slackCommands.ts";
+import { parseSlackClick, parseSlackSessionStopped } from "./slackAgentEvents.ts";
 import {
   BridgeError,
   MAX_WEBHOOK_BODY_BYTES,
@@ -139,6 +140,29 @@ export async function handleSlackEventsWebhook(
     return jsonResponse({ ok: true, routed: false });
   }
 
+  const stopped = eventType === "agent_session_stopped" ? parseSlackSessionStopped(eventObj) : null;
+  if (stopped !== null) {
+    const delivery = await deliverToHostHub(
+      env,
+      binding.host_node_id,
+      {
+        platform: "slack",
+        kind: "agent_session_stopped",
+        externalScopeId: teamId,
+        connectionId: binding.connection_id,
+        dedupKey,
+        ...stopped,
+        attachments: [],
+        receivedAt: nowSec,
+      },
+      nowSec,
+    );
+    if (delivery.duplicate) {
+      return jsonResponse({ ok: true, duplicate: true });
+    }
+    return jsonResponse({ ok: true, delivered: delivery.delivered, queued: delivery.queued });
+  }
+
   if (eventType !== "message" && eventType !== "app_mention") {
     return jsonResponse({ ok: true, ignored: true });
   }
@@ -249,6 +273,7 @@ export async function handleSlackInteractionsWebhook(
     ...(channelId !== undefined ? { channelId } : {}),
     ...(senderId !== undefined ? { senderId } : {}),
     ...(triggerId.length > 0 ? { interactionId: triggerId } : {}),
+    ...parseSlackClick(payload),
     attachments: [],
     receivedAt: nowSec,
   };

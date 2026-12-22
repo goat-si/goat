@@ -212,7 +212,7 @@ pub(super) fn route_pattern_host(pattern: &str) -> Option<String> {
 }
 
 /// A route on a literal IdP or payment host (or any parent domain of one) is never installed.
-pub(super) fn route_host_blocked(pattern: &str) -> bool {
+pub(crate) fn route_host_blocked(pattern: &str) -> bool {
     route_pattern_host(pattern).is_some_and(|host| {
         goat2_host_secrets::blocked_hosts::evaluate_passkey_rp_id(&host).is_blocked()
     })

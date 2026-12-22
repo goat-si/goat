@@ -24,6 +24,7 @@ import {
   createElectronUpdaterAdapter,
   type ElectronUpdaterAdapter,
 } from "./ElectronUpdaterAdapter.ts";
+import { deltasDisabled } from "./deltaOta.ts";
 import type { InPlaceUpdateDeps, PreparedUpdateHandle } from "./applyVerifiedUpdate.ts";
 import { capturePathDevInoSync, isPathUnlinkedOrReplacedSync, releaseSwapLock } from "./swapBootGuard.ts";
 import type { StagingSubPhase } from "./updateMachine.ts";
@@ -490,6 +491,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
   const adapter = createElectronUpdaterAdapter({
     currentVersion: options.appVersion,
     ...(options.log !== undefined ? { log: options.log } : {}),
+    disableDeltas: deltasDisabled(env),
     cacheDir,
     feedBaseUrl,
     isPackaged: options.isPackaged,

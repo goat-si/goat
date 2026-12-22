@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.list
 
+import androidx.annotation.StringRes
 import si.goat.mobile.features.threads.ThreadListActionCall
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
@@ -38,7 +39,27 @@ sealed interface ThreadRowAction {
 
     /** Moves the thread under [parentThreadId], or to the top level when it is null. */
     data class SetParent(val parentThreadId: String?) : ThreadRowAction
+
+    /** Puts the thread in a group kept on [environmentId]. */
+    data class MoveToGroup(val environmentId: String, val groupId: String) : ThreadRowAction
+
+    /** Asks for a name and starts a group with the thread on [environmentId]. */
+    data class NewGroupWithThread(val environmentId: String) : ThreadRowAction
+    data class RemoveFromGroup(val environmentId: String, val groupId: String) : ThreadRowAction
+
+    /** Opens the sheet that orders the pinned threads. */
+    data object ArrangePinned : ThreadRowAction
 }
+
+/** One group in a row's menu. */
+internal data class ThreadRowGroupOption(val environmentId: String, val groupId: String, val title: String?, val isMember: Boolean)
+
+/** What a row can do with groups. Empty while no connected machine keeps groups this phone may change. */
+internal data class ThreadRowGroups(
+    val options: List<ThreadRowGroupOption> = emptyList(),
+    /** The machine a new group with the thread would be kept on. */
+    val creationEnvironmentId: String? = null,
+)
 
 /** Semantic icon roles mapped to Material Icons in UI composables. */
 enum class ThreadRowActionIcon {
@@ -63,6 +84,9 @@ enum class ThreadRowActionIcon {
     FORK,
     MOVE_UNDER,
     MOVE_TO_TOP,
+    GROUP,
+    REMOVE_FROM_GROUP,
+    ARRANGE,
 }
 
 data class ThreadRowSwipeAction(
@@ -88,6 +112,7 @@ data class ThreadRowSwipeModel(
 /** Long-press menu row; non-empty [children] renders a submenu (Snooze, Auto-settle, Fork). */
 data class ThreadRowMenuEntry(
     val id: String,
+    /** Shown as it is, unless [titleRes] names a translated text; it then fills that text's placeholder. */
     val title: String,
     val action: ThreadRowAction?,
     val icon: ThreadRowActionIcon? = null,
@@ -96,9 +121,10 @@ data class ThreadRowMenuEntry(
     val disabled: Boolean = false,
     val checked: Boolean = false,
     val children: List<ThreadRowMenuEntry> = emptyList(),
+    @param:StringRes val titleRes: Int? = null,
 )
 
-data class ThreadRowActionContext(
+internal data class ThreadRowActionContext(
     val entry: ThreadListV2Entry.ThreadRow,
     val metadata: ThreadListItemMetadata?,
     val availableCalls: Set<ThreadListActionCall>,
@@ -108,6 +134,8 @@ data class ThreadRowActionContext(
     val canMoveDown: Boolean = entry.canMoveDown,
     val canStartThreadOnBranch: Boolean = false,
     val canSetParent: Boolean = false,
+    val canArrange: Boolean = false,
+    val groups: ThreadRowGroups = ThreadRowGroups(),
 ) {
     val isRemote: Boolean get() = metadata?.isRemoteMachine == true
     val canOperate: Boolean get() = metadata?.canOperate ?: true

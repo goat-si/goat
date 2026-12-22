@@ -195,6 +195,9 @@ pub(super) fn boxed_ui_thread_control<'a>(
             Ok(binding) => binding,
             Err(error) => return encode_ui_reply(req_id, Err(error)),
         };
+        if let Err(error) = Box::pin(validate_peer_branch(host, &frame)).await {
+            return encode_ui_reply(req_id, Err(error));
+        }
         // Keep each owner's receipts and fresh-read reservations separate from its local UI
         // and from every other authenticated peer. Inputs are length framed before hashing.
         match &mut frame {
@@ -230,6 +233,12 @@ pub(super) fn boxed_ui_thread_control<'a>(
                 client_request_id, ..
             }
             | goat2_contracts::ClientFrame::ClearSession {
+                client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::RewindBranch {
+                client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::SwitchBranch {
                 client_request_id, ..
             }
             // ui_thread_control.mcp_apps/1: call_tool and update_model_context change state, so a peer's key
@@ -300,6 +309,12 @@ pub(super) fn boxed_ui_thread_control<'a>(
             },
             other => other,
         };
+        // The actor reads the sender's access again before it writes files or the branch.
+        let branch_caller = matches!(
+            goat2_host_peer::thread_commands::forwarded_kind(&frame),
+            Some(goat2_host_peer::thread_commands::ThreadCommandKind::Branch)
+        )
+        .then(|| peer_caller(peer, access));
         let run = Box::pin(async {
             if from_phone {
                 Box::pin(crate::core::commands::handle_remote_phone_workspace(
@@ -310,9 +325,12 @@ pub(super) fn boxed_ui_thread_control<'a>(
                 Box::pin(WsHost::command(host, frame)).await
             }
         });
-        let reply = match workspace_binding {
-            Some(binding) => Box::pin(PEER_WORKSPACE_BINDING.scope(Box::new(binding), run)).await,
-            None => run.await,
+        let reply = match (workspace_binding, branch_caller) {
+            (Some(binding), _) => {
+                Box::pin(PEER_WORKSPACE_BINDING.scope(Box::new(binding), run)).await
+            }
+            (None, Some(caller)) => Box::pin(caller.scope(run)).await,
+            (None, None) => run.await,
         };
         encode_ui_reply(req_id, reply)
     })

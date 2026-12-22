@@ -340,6 +340,14 @@ fun clampImageAspectRatio(ratio: Float?): Float {
     return ratio.coerceIn(MIN_LONE_ASPECT_RATIO, MAX_LONE_ASPECT_RATIO)
 }
 
+private val TOOL_OUTPUT_IMAGE_NAME = Regex("""tool-image-\d+\.png""")
+
+/**
+ * True for the name the thread feed gives an image a tool returned (`TurnItemLazyDetail.kt`,
+ * `Beta18TurnItemParsers.kt`). React Native shows those whole, and crops sent images and `screen_cell` captures.
+ */
+fun isToolOutputImageName(name: String): Boolean = TOOL_OUTPUT_IMAGE_NAME.matches(name)
+
 /**
  * Deduplicates [gallery] by [keyOf] preserving order, swaps in [selected] at its matching slot (or inserts
  * it at index 0 when absent), and returns `(deduplicatedItems, selectedIndex)` (`filePreviewGallery.ts:44-57`).

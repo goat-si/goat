@@ -43,7 +43,7 @@ pub use patches::{serve_diff_file_contents_in_cwd, serve_patch_in_cwd};
 pub use pr_scope::{LinkedPullRequestBranches, LinkedPullRequests};
 pub use restore::{RestoreCheckpointError, RestoredCheckpoint};
 pub use restore_plan::CheckpointPlanError;
-pub use restore_plan_ops::CheckpointRestoreApplied;
+pub use restore_plan_ops::{CheckpointRestoreApplied, stale_plan_refusal};
 
 #[cfg(test)]
 mod restore_plan_tests;

@@ -1,12 +1,13 @@
 //! Masked viewport screenshot capture and script/animation freeze helpers split from `ops.rs`.
 
 use super::super::outcome::{fits_value_budget, ok_value, refused};
-use super::super::png_mask::{self, MaskRect};
+use super::super::png_mask::{self, MaskRect, PixelBox};
 use super::super::redact;
 use super::super::scripts;
 use super::super::tab::{OpError, TabHandle};
 use super::known_secrets;
 use base64::Engine as _;
+use goat2_contracts::screen_relay::ScreenTabScreenshotRegion;
 use serde_json::{Map, Value, json};
 
 /// One collection: the parsed boxes and the decision over them.
@@ -145,15 +146,70 @@ fn round_metric(value: f64) -> f64 {
     (value * 10_000.0).round() / 10_000.0
 }
 
+/// JPEG quality when the request names none.
+const DEFAULT_JPEG_QUALITY: u8 = 80;
+
+/// The region and the JPEG quality (None for a PNG) a request asks for; None when it is malformed.
+fn image_options(
+    request: &Map<String, Value>,
+) -> Option<(Option<ScreenTabScreenshotRegion>, Option<u8>)> {
+    let region = match request.get("region").filter(|r| !r.is_null()) {
+        None => None,
+        Some(raw) => Some(
+            serde_json::from_value::<ScreenTabScreenshotRegion>(raw.clone())
+                .ok()
+                .filter(|r| r.width > 0 && r.height > 0)?,
+        ),
+    };
+    let quality = match request.get("quality").filter(|q| !q.is_null()) {
+        None => DEFAULT_JPEG_QUALITY,
+        Some(raw) => raw
+            .as_u64()
+            .and_then(|q| u8::try_from(q).ok())
+            .filter(|q| (1..=100).contains(q))?,
+    };
+    let jpeg = match request.get("format").filter(|f| !f.is_null()) {
+        None => false,
+        Some(raw) => match raw.as_str()? {
+            "png" => false,
+            "jpeg" => true,
+            _ => return None,
+        },
+    };
+    Some((region, jpeg.then_some(quality)))
+}
+
+/// The image pixels a CSS viewport region covers, cut at the image's edges; None when it lies outside.
+/// `scale` is CSS pixels per image pixel, `offset` the CSS point of the image's first pixel.
+fn region_pixels(
+    region: &ScreenTabScreenshotRegion,
+    image: (u32, u32),
+    scale: (f64, f64),
+    offset: (f64, f64),
+) -> Option<PixelBox> {
+    let span = |start: u32, length: u32, pixels: u32, scale: f64, offset: f64| {
+        let from = ((f64::from(start) - offset) / scale).floor().max(0.0);
+        let to = ((f64::from(start) + f64::from(length) - offset) / scale)
+            .ceil()
+            .min(f64::from(pixels));
+        (to > from).then_some((from as u32, (to - from) as u32))
+    };
+    let (x, width) = span(region.x, region.width, image.0, scale.0, offset.0)?;
+    let (y, height) = span(region.y, region.height, image.1, scale.1, offset.1)?;
+    Some(PixelBox {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+/// The viewport, or a CSS region of it, as a PNG or JPEG. The whole viewport is always captured and
+/// masked first; cutting and JPEG encoding only see masked pixels.
 pub(super) async fn screenshot(handle: &TabHandle, request: &Map<String, Value>) -> Value {
-    if request.get("region").is_some_and(|r| !r.is_null()) {
-        // Region capture needs region-relative masking; Phase 2B. Refused, nothing captured.
-        return refused("unsupported_op");
-    }
-    match request.get("format").and_then(Value::as_str) {
-        None | Some("png") => {}
-        Some(_) => return refused("unsupported_op"),
-    }
+    let Some((region, jpeg_quality)) = image_options(request) else {
+        return refused("params_not_allowed");
+    };
     if let Err(refusal) = super::super::paint_guard::verify_tab_painted(handle).await {
         return refusal;
     }
@@ -243,15 +299,53 @@ pub(super) async fn screenshot(handle: &TabHandle, request: &Map<String, Value>)
     };
     let offset_x = if zoomed { visual_ox } else { 0.0 };
     let offset_y = if zoomed { visual_oy } else { 0.0 };
+    let cut = match &region {
+        None => None,
+        Some(region) => match region_pixels(
+            region,
+            (pixel_w, pixel_h),
+            (scale_x, scale_y),
+            (offset_x, offset_y),
+        ) {
+            Some(cut) => Some(cut),
+            // Wholly outside the viewport: there is nothing to show.
+            None => return refused("params_not_allowed"),
+        },
+    };
+    let encoded = if cut.is_some() || jpeg_quality.is_some() {
+        match png_mask::encode_masked(&masked, cut, jpeg_quality) {
+            Ok(encoded) => encoded,
+            Err(_) => return refused("redaction_refused"),
+        }
+    } else {
+        masked
+    };
     handle.with_tab(|t| {
         t.unknown_effect = false;
-        t.screenshot_scale = Some((scale_x, scale_y, offset_x, offset_y));
+        // Points of a region image do not address the viewport: the last whole image keeps that role.
+        if region.is_none() {
+            t.screenshot_scale = Some((scale_x, scale_y, offset_x, offset_y));
+        }
     });
+    let (pixel_w, pixel_h, css_w, css_h) = match cut {
+        None => (pixel_w, pixel_h, css_w, css_h),
+        Some(cut) => (
+            cut.width,
+            cut.height,
+            f64::from(cut.width) * scale_x,
+            f64::from(cut.height) * scale_y,
+        ),
+    };
+    let mime_type = if jpeg_quality.is_some() {
+        "image/jpeg"
+    } else {
+        "image/png"
+    };
     let mut obj = Map::new();
-    obj.insert("mimeType".into(), json!("image/png"));
+    obj.insert("mimeType".into(), json!(mime_type));
     obj.insert(
         "base64".into(),
-        json!(base64::engine::general_purpose::STANDARD.encode(&masked)),
+        json!(base64::engine::general_purpose::STANDARD.encode(&encoded)),
     );
     obj.insert("width".into(), json!(pixel_w));
     obj.insert("height".into(), json!(pixel_h));
@@ -276,7 +370,7 @@ pub(super) async fn screenshot(handle: &TabHandle, request: &Map<String, Value>)
     }
     let value = Value::Object(obj);
     if !fits_value_budget(&value) {
-        return refused("unavailable");
+        return refused("image_too_large");
     }
     ok_value(value, false)
 }
@@ -305,3 +399,7 @@ async fn masked_viewport_png_with_dpr(handle: &TabHandle) -> Result<(Vec<u8>, f6
         .map(|bytes| (bytes, before.collection.dpr))
         .map_err(|_| refused("redaction_refused"))
 }
+
+#[cfg(test)]
+#[path = "ops_screenshot_tests.rs"]
+mod tests;

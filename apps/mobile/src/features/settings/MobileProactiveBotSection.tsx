@@ -27,6 +27,19 @@ import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 
+// Shown until the computer's settings arrive: every switch off, and nothing can be saved from it.
+const UNLOADED_SETTINGS: ProactiveBotSettings = {
+  ...DEFAULT_PROACTIVE_BOT_SETTINGS,
+  enabled: false,
+  morningBriefingEnabled: false,
+  contextualNudgesEnabled: false,
+  sources: {
+    ...DEFAULT_PROACTIVE_BOT_SETTINGS.sources,
+    threadsEnabled: false,
+    githubEnabled: false,
+  },
+};
+
 function parseChannelIdList(raw: string): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -76,7 +89,7 @@ export function MobileProactiveBotSection({
 }) {
   const gt = useSafeGT();
   const proactive = useMobileProactiveState(environmentId);
-  const settings: ProactiveBotSettings = proactive.settings ?? DEFAULT_PROACTIVE_BOT_SETTINGS;
+  const settings: ProactiveBotSettings = proactive.settings ?? UNLOADED_SETTINGS;
   const [saving, setSaving] = useState(false);
   const [runningNow, setRunningNow] = useState(false);
   const [loadingAudit, setLoadingAudit] = useState(false);
@@ -111,7 +124,10 @@ export function MobileProactiveBotSection({
   }, [connected, environmentId, hydratedEnvId]);
 
   const effectiveCanWrite =
-    connected && canWrite && (proactive.connected ? proactive.canWriteSettings : true);
+    proactive.settings !== null &&
+    connected &&
+    canWrite &&
+    (proactive.connected ? proactive.canWriteSettings : true);
   const effectiveCanOperate =
     connected && (proactive.connected ? proactive.canOperate : canWrite);
   const controlsDisabled = !effectiveCanWrite || saving;

@@ -114,6 +114,11 @@ public protocol GoatNotesOutboxBackend: AnyObject, Sendable {
         newBaseRevision: String?
     ) throws -> GoatNoteOutboxEntry?
     func removeNoteOutbox(environmentID: String, path: String) throws -> Bool
+    /// Makes a sent row wait again, and returns the row now held. `sentUpdatedAtMs` names the request that ended, so a
+    /// late failure leaves a newer send alone. Nil clears whatever is marked.
+    func clearNoteOutboxInFlight(environmentID: String, path: String, sentUpdatedAtMs: UInt64?) throws -> GoatNoteOutboxEntry?
+    /// Makes every sent row of one host wait again. Returns how many there were.
+    func clearHostNoteOutboxInFlight(environmentID: String) throws -> UInt64
     func revokeEnvironment(
         environmentID: String,
         reason: GoatRevokedEnvReason,
@@ -123,6 +128,27 @@ public protocol GoatNotesOutboxBackend: AnyObject, Sendable {
     func getRevokedEnvTombstone(environmentID: String) throws -> GoatRevokedEnvTombstone?
     func isEnvironmentRevoked(environmentID: String) throws -> Bool
     func listRevokedEnvs() throws -> [GoatRevokedEnvTombstone]
+}
+
+/// For backends without the two clear calls. The app's Rust backend has them and never runs this. It cannot tell which
+/// request set a mark, so `sentUpdatedAtMs` is not checked here.
+extension GoatNotesOutboxBackend {
+    func clearNoteOutboxInFlight(environmentID: String, path: String, sentUpdatedAtMs: UInt64?) throws -> GoatNoteOutboxEntry? {
+        guard let live = try listNoteOutbox(environmentID: environmentID).first(where: { $0.path == path }) else { return nil }
+        guard live.inFlight, !live.isConflict else { return live }
+        // A conflict that keeps "mine" ends as the same row, waiting.
+        let marker = GoatNoteDocument(
+            environmentID: environmentID, path: path, title: live.title ?? path, body: "", status: live.status, revision: live.baseRevision
+        )
+        _ = try markNoteOutboxConflict(environmentID: environmentID, path: path, remoteNoteJSON: marker.encodeRemoteNoteJSON())
+        return try resolveNoteOutboxConflict(environmentID: environmentID, path: path, keepMine: true, newBaseRevision: live.baseRevision)
+    }
+
+    func clearHostNoteOutboxInFlight(environmentID: String) throws -> UInt64 {
+        let sent = try listNoteOutbox(environmentID: environmentID).filter { $0.inFlight && !$0.isConflict }
+        for row in sent { _ = try clearNoteOutboxInFlight(environmentID: environmentID, path: row.path, sentUpdatedAtMs: nil) }
+        return UInt64(sent.count)
+    }
 }
 
 /// Minimal non-persistent fallback backend used ONLY when `GoatClientCore` (`NotesStoreHandle`)
@@ -243,6 +269,30 @@ private final class EphemeralNotesOutboxBackend: GoatNotesOutboxBackend, @unchec
         lock.withLock { rows.removeValue(forKey: Self.key(environmentID, path)) != nil }
     }
 
+    func clearNoteOutboxInFlight(environmentID: String, path: String, sentUpdatedAtMs: UInt64?) throws -> GoatNoteOutboxEntry? {
+        lock.withLock {
+            let k = Self.key(environmentID, path)
+            guard var row = rows[k] else { return nil }
+            guard row.entry.inFlight, sentUpdatedAtMs == nil || sentUpdatedAtMs == row.flightTs else { return row.entry }
+            row.entry.inFlight = false
+            row.flightTs = nil
+            rows[k] = row
+            return row.entry
+        }
+    }
+
+    func clearHostNoteOutboxInFlight(environmentID: String) throws -> UInt64 {
+        lock.withLock {
+            let sent = rows.filter { $0.value.entry.environmentID == environmentID && $0.value.entry.inFlight }
+            for (k, var row) in sent {
+                row.entry.inFlight = false
+                row.flightTs = nil
+                rows[k] = row
+            }
+            return UInt64(sent.count)
+        }
+    }
+
     func revokeEnvironment(environmentID: String, reason: GoatRevokedEnvReason, nowMs: UInt64) throws -> GoatRevokedEnvTombstone {
         lock.withLock {
             let prev = tombstones[environmentID]
@@ -328,6 +378,16 @@ private final class ClientForwardingNotesOutboxBackend: GoatNotesOutboxBackend, 
 
     func removeNoteOutbox(environmentID: String, path: String) throws -> Bool {
         try resolve(operation: "NotesStoreHandle.removeNoteOutbox").removeNoteOutbox(environmentID: environmentID, path: path)
+    }
+
+    func clearNoteOutboxInFlight(environmentID: String, path: String, sentUpdatedAtMs: UInt64?) throws -> GoatNoteOutboxEntry? {
+        try resolve(operation: "NotesStoreHandle.clearInFlight").clearNoteOutboxInFlight(
+            environmentID: environmentID, path: path, sentUpdatedAtMs: sentUpdatedAtMs
+        )
+    }
+
+    func clearHostNoteOutboxInFlight(environmentID: String) throws -> UInt64 {
+        try resolve(operation: "NotesStoreHandle.clearHostInFlight").clearHostNoteOutboxInFlight(environmentID: environmentID)
     }
 
     func revokeEnvironment(environmentID: String, reason: GoatRevokedEnvReason, nowMs: UInt64) throws -> GoatRevokedEnvTombstone {
@@ -449,36 +509,17 @@ public final class GoatNotesOutboxStore: @unchecked Sendable {
         try backend.removeNoteOutbox(environmentID: environmentID, path: path)
     }
 
-    /// Makes an in-flight row sendable again and never removes its text on the way. The Rust store has no call for this:
-    /// - With the time it was sent and a base revision, storing the same text once more and acknowledging the old send on
-    ///   the old base leaves a plain waiting row at every step.
-    /// - Otherwise the row passes through a conflict that keeps "mine".
+    /// Makes an in-flight row sendable again and leaves its text alone. Allowed for a revoked hub too, so its draft is not
+    /// stuck once the phone is paired again.
     @discardableResult
     public func releaseInFlight(environmentID: String, path: String, sentUpdatedAtMs: UInt64? = nil) throws -> GoatNoteOutboxEntry? {
-        guard let live = try backend.listNoteOutbox(environmentID: environmentID).first(where: { $0.path == path }) else { return nil }
-        guard live.inFlight, !live.isConflict else { return live }
-        if let sentUpdatedAtMs, let base = live.baseRevision, !base.isEmpty,
-           let released = try? releaseByAcknowledging(live, sentUpdatedAtMs: sentUpdatedAtMs, base: base) {
-            return released
-        }
-        let marker = GoatNoteDocument(
-            environmentID: environmentID, path: path, title: live.title ?? path, body: "", status: live.status, revision: live.baseRevision
-        )
-        _ = try markConflict(environmentID: environmentID, path: path, remote: marker)
-        return try resolveConflict(environmentID: environmentID, path: path, keepMine: true, newBaseRevision: live.baseRevision)
+        try backend.clearNoteOutboxInFlight(environmentID: environmentID, path: path, sentUpdatedAtMs: sentUpdatedAtMs)
     }
 
-    private func releaseByAcknowledging(_ live: GoatNoteOutboxEntry, sentUpdatedAtMs: UInt64, base: String) throws -> GoatNoteOutboxEntry? {
-        if live.localUpdatedAtMs <= sentUpdatedAtMs {
-            // The row must be newer than the send, or acknowledging it would remove it.
-            let bumped = try enqueue(
-                environmentID: live.environmentID, path: live.path, title: live.title, body: live.body,
-                status: live.status, tags: live.tags, baseRevision: base
-            )
-            guard bumped.localUpdatedAtMs > sentUpdatedAtMs else { return nil }
-        }
-        let released = try ack(environmentID: live.environmentID, path: live.path, sentUpdatedAtMs: sentUpdatedAtMs, newRevision: base)
-        return released?.inFlight == false ? released : nil
+    /// Makes every in-flight row of a hub sendable again. Only for when none of its notes is being sent.
+    @discardableResult
+    public func releaseHostInFlight(environmentID: String) throws -> UInt64 {
+        try backend.clearHostNoteOutboxInFlight(environmentID: environmentID)
     }
 
     /// Settles a row the hub accepted. Returns the row that is still waiting when it was edited during the delivery.

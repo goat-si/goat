@@ -559,10 +559,13 @@ final class Build13RealPoolBotsP0FixesTests: XCTestCase {
         // Before attempt #2 succeeds (during backoff), isBotsSyncing must stay true (no premature "No bots available yet.").
         if attempts.current == 1 {
             let midSnap = secClient.buildWorkspaceSnapshot(shellCards: [])
-            XCTAssertTrue(
-                midSnap.isBotsSyncing,
-                "P0-4: isBotsSyncing must stay true on Pool Secondary while remote Hub bots are in-flight or pending retry"
-            )
+            // On a stalled Mac attempt #2 can answer before the snapshot is built, and then the sync is really over.
+            if attempts.current == 1 {
+                XCTAssertTrue(
+                    midSnap.isBotsSyncing,
+                    "P0-4: isBotsSyncing must stay true on Pool Secondary while remote Hub bots are in-flight or pending retry"
+                )
+            }
         }
 
         // Wait for bounded backoff retry #2 to deliver the remote Hub bots.

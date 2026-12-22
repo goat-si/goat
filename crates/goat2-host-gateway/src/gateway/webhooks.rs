@@ -33,21 +33,23 @@ use sha2::{Digest, Sha256};
 
 use super::share_links::ClockFn;
 use super::store::{GatewayStore, PendingWebhook};
-use crate::secrets::approval_values::ApprovalValues;
+use crate::secrets::approval_values::{ApprovalValueRegistration, ApprovalValues};
 
 mod registration;
 mod signing;
+mod url_secret;
 mod verify;
 
 #[cfg(test)]
 mod tests;
 
-pub use registration::RegistrationScheme;
+pub use registration::{RegistrationScheme, parse_registration};
 pub use signing::{
     REDACTED_WEBHOOK_CREDENTIAL, compute_github_signature, compute_slack_signature,
     compute_webhook_signature, is_webhook_credential_name, scrub_webhook_headers,
     scrub_webhook_query,
 };
+pub use url_secret::WebhookUrlSecret;
 
 /// Minimum permitted replay window in seconds.
 pub const MIN_REPLAY_WINDOW_SECS: u32 = 10;
@@ -189,6 +191,8 @@ pub struct WebhookEndpoint {
     pub timestamp_in_signed_payload: bool,
     /// Signature verification scheme (`Standard`, `GitHub`, or `Slack`).
     pub scheme: WebhookAuthScheme,
+    /// The secret path segment every sender must use, when the endpoint declares one ([Self::with_url_secret]).
+    pub url_secret: Option<WebhookUrlSecret>,
 }
 
 impl WebhookEndpoint {
@@ -199,6 +203,7 @@ impl WebhookEndpoint {
             secret,
             timestamp_in_signed_payload: true,
             scheme: WebhookAuthScheme::Standard,
+            url_secret: None,
         }
     }
 
@@ -215,10 +220,12 @@ impl WebhookEndpoint {
                 max_payload_bytes: 1_048_576,
                 rate_limit_per_minute: 60,
                 held: false,
+                url_secret_required: false,
             },
             secret,
             timestamp_in_signed_payload: false,
             scheme: WebhookAuthScheme::GitHub,
+            url_secret: None,
         }
     }
 
@@ -236,10 +243,12 @@ impl WebhookEndpoint {
                 max_payload_bytes: 1_048_576,
                 rate_limit_per_minute: 60,
                 held: false,
+                url_secret_required: false,
             },
             secret,
             timestamp_in_signed_payload: true,
             scheme: WebhookAuthScheme::Slack,
+            url_secret: None,
         }
     }
 
@@ -262,10 +271,12 @@ impl WebhookEndpoint {
                 max_payload_bytes: 1_048_576,
                 rate_limit_per_minute: 60,
                 held: false,
+                url_secret_required: false,
             },
             secret,
             timestamp_in_signed_payload: false,
             scheme: WebhookAuthScheme::BodyHmac,
+            url_secret: None,
         }
     }
 
@@ -283,10 +294,12 @@ impl WebhookEndpoint {
                 max_payload_bytes: 1_048_576,
                 rate_limit_per_minute: 60,
                 held: false,
+                url_secret_required: false,
             },
             secret,
             timestamp_in_signed_payload: true,
             scheme: WebhookAuthScheme::StandardWebhooks,
+            url_secret: None,
         }
     }
 
@@ -303,11 +316,20 @@ impl WebhookEndpoint {
                 max_payload_bytes: 1_048_576,
                 rate_limit_per_minute: 60,
                 held: false,
+                url_secret_required: false,
             },
             secret,
             timestamp_in_signed_payload: false,
             scheme: WebhookAuthScheme::BearerOrPathSecret,
+            url_secret: None,
         }
+    }
+
+    /// Declare (or with None drop) the secret path segment of this endpoint.
+    pub fn with_url_secret(mut self, url_secret: Option<WebhookUrlSecret>) -> Self {
+        self.config.url_secret_required = url_secret.is_some();
+        self.url_secret = url_secret;
+        self
     }
 
     /// Configure the verification scheme for this endpoint.
@@ -396,6 +418,9 @@ pub struct InboundWebhookRequest {
     /// (never consumes the endpoint's authenticated `rate_limit_per_minute` budget and never
     /// blocks validly signed deliveries from a shared IP pool).
     pub source_ip: Option<String>,
+    /// Refuse a path secret the endpoint does not declare (the relay edge). The host's own routes accept one on a
+    /// signed endpoint, whose address may carry the routine's URL token.
+    pub refuse_undeclared_url_secret: bool,
 }
 
 impl InboundWebhookRequest {
@@ -411,6 +436,7 @@ impl InboundWebhookRequest {
             body,
             delivery_id: None,
             source_ip: None,
+            refuse_undeclared_url_secret: false,
         }
     }
 
@@ -552,6 +578,13 @@ pub struct WebhookIngressGateway {
     hmac_evaluations: AtomicU64,
     approval_values: Arc<ApprovalValues>,
     store: Option<Arc<GatewayStore>>,
+    /// Declared URL secrets registered with approval_values, by webhook id.
+    url_secret_values: Mutex<HashMap<String, UrlSecretValue>>,
+}
+
+struct UrlSecretValue {
+    secret: WebhookUrlSecret,
+    _registration: Option<ApprovalValueRegistration>,
 }
 
 impl fmt::Debug for WebhookIngressGateway {
@@ -583,6 +616,7 @@ impl WebhookIngressGateway {
             clock,
             hmac_evaluations: AtomicU64::new(0),
             approval_values: Arc::new(ApprovalValues::default()),
+            url_secret_values: Mutex::default(),
             store: None,
         }
     }
@@ -637,6 +671,7 @@ impl WebhookIngressGateway {
             clock,
             hmac_evaluations: AtomicU64::new(0),
             approval_values: Arc::new(ApprovalValues::default()),
+            url_secret_values: Mutex::default(),
             store: Some(store),
         })
     }
@@ -656,7 +691,44 @@ impl WebhookIngressGateway {
     /// from any gateway decisions or rendered gateway diagnostics.
     pub fn with_approval_values(mut self, approval_values: Arc<ApprovalValues>) -> Self {
         self.approval_values = approval_values;
+        self.url_secret_values = Mutex::default();
+        let declared: Vec<_> = {
+            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            state
+                .endpoints
+                .iter()
+                .map(|(id, entry)| (id.clone(), entry.endpoint.url_secret.clone()))
+                .collect()
+        };
+        for (id, url_secret) in declared {
+            self.publish_url_secret(&id, url_secret.as_ref());
+        }
         self
+    }
+
+    /// Keep approval text free of the endpoint's current URL secret. Registering waits for publications under way, so
+    /// it never runs under the state lock.
+    fn publish_url_secret(&self, webhook_id: &str, url_secret: Option<&WebhookUrlSecret>) {
+        let mut values = self
+            .url_secret_values
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        match url_secret {
+            None => {
+                values.remove(webhook_id);
+            }
+            Some(secret)
+                if values
+                    .get(webhook_id)
+                    .is_some_and(|v| v.secret.matches(Some(secret.expose()))) => {}
+            Some(secret) => {
+                let value = UrlSecretValue {
+                    secret: secret.clone(),
+                    _registration: self.approval_values.register(secret.expose()),
+                };
+                values.insert(webhook_id.to_owned(), value);
+            }
+        }
     }
 
     /// Map a verification verdict to the canonical HTTP response status code.
@@ -733,6 +805,7 @@ impl WebhookIngressGateway {
                 .upsert_webhook_endpoint(&endpoint)
                 .map_err(|err| WebhookGatewayError::Storage(err.kind()))?;
         }
+        self.publish_url_secret(&webhook_id, endpoint.url_secret.as_ref());
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(existing) = state.endpoints.get_mut(&webhook_id) {
             existing.endpoint = endpoint;
@@ -752,28 +825,39 @@ impl WebhookIngressGateway {
     ) -> Result<(), WebhookGatewayError> {
         let webhook_id = endpoint.config.webhook_id.clone();
         let _endpoint_guard = self.endpoint_guard(&webhook_id);
-        let secret = match secret {
-            Some(secret) => secret,
-            None => {
-                // The stored secret is authoritative: an endpoint an Auto-Hub transfer activated (or another
-                // gateway over the same store registered) keeps its secret without a restart.
-                if self.store.is_some() {
-                    self.refresh_endpoint_from_store_locked(&webhook_id)?;
-                }
-                let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                state
-                    .endpoints
-                    .get(&webhook_id)
-                    .map(|entry| entry.endpoint.secret.clone())
-                    .ok_or(WebhookGatewayError::MissingSecret)?
-            }
+        // The store is authoritative: an endpoint an Auto-Hub transfer activated (or another gateway over the same
+        // store registered) keeps its secret without a restart, and a declared URL secret, which a routine save knows
+        // nothing of, is kept too.
+        if self.store.is_some() {
+            self.refresh_endpoint_from_store_locked(&webhook_id)?;
+        }
+        let held = {
+            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.endpoints.get(&webhook_id).map(|entry| {
+                (
+                    entry.endpoint.secret.clone(),
+                    entry.endpoint.url_secret.clone(),
+                )
+            })
         };
-        self.register_endpoint_guarded(WebhookEndpoint {
-            config: endpoint.config,
-            secret,
-            timestamp_in_signed_payload: endpoint.timestamp_in_signed_payload,
-            scheme: endpoint.scheme,
-        })
+        let (held_secret, url_secret) = held.unzip();
+        let secret = secret
+            .or(held_secret)
+            .ok_or(WebhookGatewayError::MissingSecret)?;
+        // A URL-token endpoint's path segment is its own credential, so it can not declare a second one.
+        let url_secret = url_secret
+            .flatten()
+            .filter(|_| endpoint.scheme != WebhookAuthScheme::BearerOrPathSecret);
+        self.register_endpoint_guarded(
+            WebhookEndpoint {
+                config: endpoint.config,
+                secret,
+                timestamp_in_signed_payload: endpoint.timestamp_in_signed_payload,
+                scheme: endpoint.scheme,
+                url_secret: None,
+            }
+            .with_url_secret(url_secret),
+        )
     }
 
     /// Return the registered endpoint IDs in deterministic order.
@@ -840,6 +924,7 @@ impl WebhookIngressGateway {
                 .delete_webhook_endpoint(webhook_id)
                 .map_err(|err| WebhookGatewayError::Storage(err.kind()))?;
         }
+        self.publish_url_secret(webhook_id, None);
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         Ok(state.endpoints.remove(webhook_id).is_some())
     }
@@ -876,6 +961,10 @@ impl WebhookIngressGateway {
         let loaded = store
             .load_webhook_endpoint(webhook_id)
             .map_err(|err| WebhookGatewayError::Storage(err.kind()))?;
+        self.publish_url_secret(
+            webhook_id,
+            loaded.as_ref().and_then(|e| e.url_secret.as_ref()),
+        );
         let Some(endpoint) = loaded else {
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             state.endpoints.remove(webhook_id);
@@ -928,6 +1017,10 @@ impl WebhookIngressGateway {
         let loaded = store
             .load_webhook_endpoint(webhook_id)
             .map_err(|err| WebhookGatewayError::Storage(err.kind()))?;
+        self.publish_url_secret(
+            webhook_id,
+            loaded.as_ref().and_then(|e| e.url_secret.as_ref()),
+        );
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         match loaded {
             None => {
@@ -1012,6 +1105,16 @@ pub(crate) fn validate_endpoint(endpoint: &WebhookEndpoint) -> Result<(), Webhoo
     {
         return Err(WebhookGatewayError::InvalidConfig(
             "signature_prefix must not be empty when set",
+        ));
+    }
+    if cfg.url_secret_required != endpoint.url_secret.is_some() {
+        return Err(WebhookGatewayError::InvalidConfig(
+            "url_secret_required and a url secret must be set together",
+        ));
+    }
+    if cfg.url_secret_required && endpoint.scheme == WebhookAuthScheme::BearerOrPathSecret {
+        return Err(WebhookGatewayError::InvalidConfig(
+            "an endpoint authenticated by its path secret takes no second url secret",
         ));
     }
     match endpoint.scheme {

@@ -1,0 +1,195 @@
+import Foundation
+
+/// What a client remembers to recover a connection whose host stopped, restarted or went silent: when each socket was
+/// last heard from, why it closed, which relayed thread views wait for a retry, and who waits for a manual refresh.
+///
+/// Lock order: `LiveGoatCoreClient.lock` -> this lock. Nothing here calls back into the client while holding it.
+final class LiveConnectionRecoveryState: @unchecked Sendable {
+    struct CloseRecord { let socketID: String, code: UInt16, refusalReason: String? }
+    struct Intervals {
+        /// How long a foreground socket may stay silent before it is probed.
+        var heartbeat: TimeInterval = 20
+        var heartbeatProbeTimeout: TimeInterval = 8
+        /// A dial younger than this survives a manual refresh, so repeated pulls cannot keep cancelling it.
+        var freshDialGrace: TimeInterval = 3
+        /// The longest a manual refresh holds its spinner.
+        var settleDeadline: TimeInterval = 8
+        /// RN REMOTE_THREAD_RETRY_POLICY (packages/goat2-client/src/remoteThreadRecovery.ts): 1 s doubling to 30 s.
+        var threadRetryBase: TimeInterval = 1
+        var threadRetryMax: TimeInterval = 30
+    }
+
+    private struct Heard { let socketID: String, atNs: UInt64 }
+    private struct ThreadRetry { let nodeID: String; var attempt: Int; var token: UUID; var timer: DispatchWorkItem? }
+    private static let maxLiveThreadSubs = 128
+
+    private let lock = NSLock()
+    private var hooksInstalled = false
+    private var intervals = Intervals()
+    private var revocationClearer: (@Sendable (String) -> Void)?
+    private var heardByEnv: [String: Heard] = [:]
+    private var closeByEnv: [String: CloseRecord] = [:]
+    private var heartbeatItem: DispatchWorkItem?
+    private var heartbeatGeneration: UInt64 = 0
+    private var settleWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var onlinePeersByEnv: [String: Set<String>] = [:]
+    /// environment -> subscription id -> thread key ("nodeId::threadId") of relayed threads that caught up.
+    private var liveThreadSubsByEnv: [String: [String: String]] = [:]
+    /// environment -> thread key -> its pending retry.
+    private var threadRetriesByEnv: [String: [String: ThreadRetry]] = [:]
+
+    func claimHookInstall() -> Bool { lock.withLock { defer { hooksInstalled = true }; return !hooksInstalled } }
+    var currentIntervals: Intervals { lock.withLock { intervals } }
+    func updateIntervals(_ body: (inout Intervals) -> Void) { lock.withLock { body(&intervals) } }
+    var clearRevocationOverride: (@Sendable (String) -> Void)? { lock.withLock { revocationClearer } }
+    func setClearRevocationOverride(_ clearer: @escaping @Sendable (String) -> Void) { lock.withLock { revocationClearer = clearer } }
+
+    // MARK: Liveness
+
+    func noteInbound(environmentID: String, socketID: String) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        lock.withLock { heardByEnv[environmentID] = Heard(socketID: socketID, atNs: now) }
+    }
+
+    func heard(environmentID: String, socketID: String, sinceNs: UInt64) -> Bool {
+        lock.withLock { heardByEnv[environmentID].map { $0.socketID == socketID && $0.atNs >= sinceNs } ?? false }
+    }
+
+    func armHeartbeat(_ schedule: (_ generation: UInt64, _ delay: TimeInterval) -> DispatchWorkItem) {
+        lock.withLock {
+            guard heartbeatItem == nil else { return }
+            heartbeatGeneration &+= 1
+            heartbeatItem = schedule(heartbeatGeneration, intervals.heartbeat)
+        }
+    }
+
+    func consumeHeartbeat(generation: UInt64) -> Bool {
+        lock.withLock {
+            guard heartbeatGeneration == generation, heartbeatItem != nil else { return false }
+            heartbeatItem = nil; return true
+        }
+    }
+
+    func disarmHeartbeat() {
+        lock.withLock { () -> DispatchWorkItem? in
+            defer { heartbeatItem = nil; heartbeatGeneration &+= 1 }
+            return heartbeatItem
+        }?.cancel()
+    }
+
+    var hasHeartbeat: Bool { lock.withLock { heartbeatItem != nil } }
+
+    // MARK: Why a socket closed
+
+    func recordClose(environmentID: String, _ record: CloseRecord) {
+        lock.withLock {
+            // The state change and the listener report one close in either order; the one with a reason wins.
+            if let known = closeByEnv[environmentID], known.socketID == record.socketID,
+               known.refusalReason != nil, record.refusalReason == nil { return }
+            closeByEnv[environmentID] = record
+        }
+    }
+
+    func lastClose(environmentID: String) -> CloseRecord? { lock.withLock { closeByEnv[environmentID] } }
+
+    // MARK: Manual refresh
+
+    func addSettleWaiter(_ id: UUID, _ continuation: CheckedContinuation<Void, Never>) { lock.withLock { settleWaiters[id] = continuation } }
+    var hasSettleWaiters: Bool { lock.withLock { !settleWaiters.isEmpty } }
+    func resumeSettleWaiter(_ id: UUID) { lock.withLock { settleWaiters.removeValue(forKey: id) }?.resume() }
+    func resumeSettleWaiters() {
+        let all = lock.withLock { () -> [CheckedContinuation<Void, Never>] in defer { settleWaiters.removeAll() }; return Array(settleWaiters.values) }
+        all.forEach { $0.resume() }
+    }
+
+    // MARK: Relayed machines and their threads
+
+    /// The machines that came online since the last call. The first call for a transport only records its machines.
+    func peersBackOnline(environmentID: String, online: Set<String>) -> Set<String> {
+        lock.withLock {
+            defer { onlinePeersByEnv[environmentID] = online }
+            return onlinePeersByEnv[environmentID].map { online.subtracting($0) } ?? []
+        }
+    }
+
+    /// The relayed thread caught up: its subscription is live and its retry schedule ends.
+    func noteThreadLive(environmentID: String, key: String, subID: String?) {
+        let timer = lock.withLock { () -> DispatchWorkItem? in
+            if let subID {
+                var subs = liveThreadSubsByEnv[environmentID] ?? [:]
+                if subs.count >= Self.maxLiveThreadSubs { subs.removeAll() }
+                subs = subs.filter { $0.value != key }
+                subs[subID] = key
+                liveThreadSubsByEnv[environmentID] = subs
+            }
+            return threadRetriesByEnv[environmentID]?.removeValue(forKey: key)?.timer
+        }
+        timer?.cancel()
+    }
+
+    /// Takes the thread a failed subscription belonged to; nil when it never caught up.
+    func takeLiveThread(environmentID: String, subID: String) -> String? {
+        lock.withLock { liveThreadSubsByEnv[environmentID]?.removeValue(forKey: subID) }
+    }
+
+    func isThreadLive(environmentID: String, key: String) -> Bool {
+        lock.withLock { liveThreadSubsByEnv[environmentID]?.values.contains(key) ?? false }
+    }
+
+    func scheduleThreadRetry(
+        environmentID: String, key: String, nodeID: String, schedule: (_ token: UUID, _ delay: TimeInterval) -> DispatchWorkItem
+    ) {
+        let replaced = lock.withLock { () -> DispatchWorkItem? in
+            let previous = threadRetriesByEnv[environmentID]?[key]
+            let attempt = previous?.attempt ?? 0, token = UUID()
+            let delay = min(intervals.threadRetryMax, intervals.threadRetryBase * pow(2, Double(min(attempt, 10))))
+            threadRetriesByEnv[environmentID, default: [:]][key] = ThreadRetry(
+                nodeID: nodeID, attempt: attempt + 1, token: token, timer: schedule(token, delay)
+            )
+            return previous?.timer
+        }
+        replaced?.cancel()
+    }
+
+    func consumeThreadRetry(environmentID: String, key: String, token: UUID) -> Bool {
+        lock.withLock {
+            guard threadRetriesByEnv[environmentID]?[key]?.token == token,
+                  threadRetriesByEnv[environmentID]?[key]?.timer != nil else { return false }
+            threadRetriesByEnv[environmentID]?[key]?.timer = nil
+            return true
+        }
+    }
+
+    /// Takes the waiting retries of one machine, or of all with nil, so the caller can run them now.
+    func takeWaitingThreadRetries(nodeID: String?) -> [(environmentID: String, key: String)] {
+        var timers: [DispatchWorkItem] = []
+        let due = lock.withLock { () -> [(environmentID: String, key: String)] in
+            var found: [(environmentID: String, key: String)] = []
+            for (env, retries) in threadRetriesByEnv {
+                for (key, retry) in retries where nodeID == nil || retry.nodeID == nodeID {
+                    guard let timer = retry.timer else { continue }
+                    timers.append(timer); found.append((env, key))
+                    threadRetriesByEnv[env]?[key]?.timer = nil
+                }
+            }
+            return found
+        }
+        timers.forEach { $0.cancel() }
+        return due
+    }
+
+    /// A new socket subscribes every open thread again, so nothing from the old one applies.
+    func forgetThreads(environmentID: String) {
+        let timers = lock.withLock { () -> [DispatchWorkItem] in
+            liveThreadSubsByEnv.removeValue(forKey: environmentID)
+            return threadRetriesByEnv.removeValue(forKey: environmentID)?.values.compactMap(\.timer) ?? []
+        }
+        timers.forEach { $0.cancel() }
+    }
+
+    func cancelEverything() {
+        disarmHeartbeat()
+        _ = takeWaitingThreadRetries(nodeID: nil)
+        resumeSettleWaiters()
+    }
+}

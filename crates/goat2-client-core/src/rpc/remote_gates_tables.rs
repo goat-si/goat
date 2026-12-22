@@ -377,9 +377,15 @@ pub const CLIENT_FRAME_REQUIRED_MACHINE_REF: &[&str] = &[
     "set_machine_interest",
 ];
 
-/// `ClientFrame` variants whose wire schema carries `machine: Option<MachineRef>` but that the
-/// host currently refuses for remote machines (`MACHINE_SCOPED_BUT_REFUSED`).
-pub const CLIENT_FRAME_MACHINE_SCOPED_REFUSED: &[&str] = &["rewind_branch", "switch_branch"];
+/// `ClientFrame` variants whose wire schema carries `machine: Option<MachineRef>` and that are refused
+/// for a remote machine until the connected host advertises `host_status.remoteConversationBranching`:
+/// no flags, or an older host's flags, refuse them.
+pub const CLIENT_FRAME_MACHINE_SCOPED_REFUSED: &[&str] = &[
+    "checkpoint_redo",
+    "checkpoint_restore",
+    "rewind_branch",
+    "switch_branch",
+];
 
 /// `ClientFrame` variants carrying a non-`MachineRef` screen relay target (`ScreenRelayMachine`).
 pub const CLIENT_FRAME_SCREEN_RELAY_MACHINE: &[&str] = &["desktop_screen_attach"];
@@ -392,8 +398,6 @@ pub const CLIENT_FRAME_LOCAL_ONLY: &[&str] = &[
     "cancel_bot_wait",
     "cancel_phone_invite",
     "cancel_project_clone",
-    "checkpoint_redo",
-    "checkpoint_restore",
     "clean_worktree_build_artifacts",
     "client_settings_get",
     "client_settings_update",

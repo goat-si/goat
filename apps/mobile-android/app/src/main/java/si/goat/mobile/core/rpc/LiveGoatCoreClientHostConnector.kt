@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import si.goat.mobile.core.auth.CloudAuthHttpTransport
 import si.goat.mobile.core.auth.CoreActionResult
@@ -59,11 +60,14 @@ internal class LiveGoatCoreClientHostConnector(
 ) {
     /** Machines restored from the RN app whose migrated key is unusable, with the message to show. */
     private val phoneKeyProblems = ConcurrentHashMap<String, String>()
+    private val savedHostsLock = Any()
+    private var savedHostsRead = false
 
     init {
         synchronized(connectorByRuntimeLock) {
             connectorByRuntime[runtime] = WeakReference(this)
         }
+        runtime.readSavedHosts = { runtime.scope.launch { readAndDialSavedHosts() } }
     }
 
     fun clearPhoneKeyProblem(environmentId: String) {
@@ -72,44 +76,68 @@ internal class LiveGoatCoreClientHostConnector(
 
     fun startStartupDialing() {
         runtime.scope.launch {
-            val pairing = pairingControllerProvider()
-            val (loaded, saved) = try {
-                pairing.loadPersistedHosts() to pairing.loadSavedActiveHostId()
+            var pauseMs = SAVED_HOSTS_FIRST_RETRY_MS
+            repeat(SAVED_HOSTS_RETRIES) {
+                if (readAndDialSavedHosts()) return@launch
+                delay(pauseMs)
+                pauseMs *= 2
+            }
+            readAndDialSavedHosts()
+        }
+    }
+
+    /**
+     * Reads the saved computers and dials them, once. False while the encrypted storage cannot be read: opening the
+     * app and pulling to refresh try again.
+     */
+    private fun readAndDialSavedHosts(): Boolean {
+        val pairing = pairingControllerProvider()
+        val (loaded, saved) = synchronized(savedHostsLock) {
+            if (savedHostsRead) return true
+            try {
+                (pairing.loadPersistedHosts() to pairing.loadSavedActiveHostId()).also { savedHostsRead = true }
             } catch (failure: HostStorageFailure) {
                 workspaceFlow.update {
                     it.copy(connectionState = CoreConnectionState.Error(failure.message.orEmpty()), isOffline = true)
                 }
-                return@launch
+                return false
             }
-            if (loaded.isEmpty()) return@launch
-            val hosts = loaded.sortedByDescending { it.environmentId == saved }
-            if (runtime.activeEnvironmentId == null) {
-                runtime.activeEnvironmentId = hosts.firstOrNull { it.isEnabled }?.environmentId
+        }
+        if (loaded.isEmpty()) {
+            workspaceFlow.update {
+                if (it.connectionState is CoreConnectionState.Error) it.copy(connectionState = CoreConnectionState.Disconnected) else it
             }
-            runtime.rebuildHostList()
-            runtime.paintHotShellFromCache()
-            // First wave (active host + up to 3 peers) dials immediately; larger fleets stagger in waves
-            // so 21+ paired machines never burst Pen socket handshakes simultaneously.
-            hosts.filter { it.isEnabled }.forEachIndexed { index, host ->
-                val staggerMs = LiveGoatCoreClientReconnect.computeWaveStaggerDelayMs(index)
-                if (staggerMs <= 0L) {
-                    tryDial(host)
-                } else {
-                    runtime.scope.launch {
-                        delay(staggerMs)
-                        if (isVisible() &&
-                            pairing.getHost(host.environmentId)?.isEnabled == true &&
-                            !runtime.isConnected(host.environmentId) &&
-                            !runtime.hasPendingSocket(host.environmentId) &&
-                            !runtime.reconnect.isUserDisconnected(host.environmentId) &&
-                            !runtime.reconnect.isRevoked(host.environmentId)
-                        ) {
-                            tryDial(host)
-                        }
+            return true
+        }
+        val hosts = loaded.sortedByDescending { it.environmentId == saved }
+        if (runtime.activeEnvironmentId == null) {
+            runtime.activeEnvironmentId = hosts.firstOrNull { it.isEnabled }?.environmentId
+        }
+        runtime.rebuildHostList()
+        runtime.paintHotShellFromCache()
+        // First wave (active host + up to 3 peers) dials immediately; larger fleets stagger in waves
+        // so 21+ paired machines never burst Pen socket handshakes simultaneously.
+        val waiting = hosts.filter { it.isEnabled && !runtime.isDirectlyConnected(it.environmentId) && !runtime.hasPendingSocket(it.environmentId) }
+        waiting.forEachIndexed { index, host ->
+            val staggerMs = LiveGoatCoreClientReconnect.computeWaveStaggerDelayMs(index)
+            if (staggerMs <= 0L) {
+                tryDial(host)
+            } else {
+                runtime.scope.launch {
+                    delay(staggerMs)
+                    if (isVisible() &&
+                        pairing.getHost(host.environmentId)?.isEnabled == true &&
+                        !runtime.isConnected(host.environmentId) &&
+                        !runtime.hasPendingSocket(host.environmentId) &&
+                        !runtime.reconnect.isUserDisconnected(host.environmentId) &&
+                        !runtime.reconnect.isRevoked(host.environmentId)
+                    ) {
+                        tryDial(host)
                     }
                 }
             }
         }
+        return true
     }
 
     suspend fun reconnectHostById(envId: String): CoreActionResult {
@@ -141,6 +169,8 @@ internal class LiveGoatCoreClientHostConnector(
                     )
                 }
             }
+            // A dial that failed before a socket opened (the keystore was busy) is tried again like any other.
+            runtime.reconnect.scheduleBackoffIfEligible(host.environmentId, reason = "dial_failed")
             CoreActionResult.Unavailable(message)
         } finally {
             if (explicitDemand) {
@@ -160,12 +190,10 @@ internal class LiveGoatCoreClientHostConnector(
         message
     }
 
+    /** Pull to refresh: checks the links, replaces dead ones and subscribes to the lists again. */
     suspend fun refreshWorkspace(): CoreActionResult {
-        val attached = runtime.resolveAttachedSocket(null)
-            ?: return CoreActionResult.Unavailable("No paired host is connected.")
-        runtime.onHostConnected(attached)
-        runtime.paintHotShellFromCache()
-        return CoreActionResult.Accepted
+        withContext(runtime.ioDispatcher) { readAndDialSavedHosts() }
+        return runtime.linkCheck.forceReconnectAndRefresh("refresh").also { runtime.paintHotShellFromCache() }
     }
 
     suspend fun switchActiveHost(hostId: String): CoreActionResult {
@@ -399,11 +427,13 @@ internal class LiveGoatCoreClientHostConnector(
         onSetEnvironmentEnabled = ::setHostEnabled,
         onUpdateEnvironment = ::updateHost,
         fleetDependentsProvider = ::dependentPeerLabelsForHub,
-        supervisorStateFor = runtime.reconnect::supervisorState,
+        supervisorStateFor = runtime::connectionStateFor,
         clockMs = clockMs,
     )
 
     companion object {
+        private const val SAVED_HOSTS_FIRST_RETRY_MS: Long = 1_000L
+        private const val SAVED_HOSTS_RETRIES: Int = 5
         private val connectorByRuntimeLock = Any()
         private val connectorByRuntime = WeakHashMap<LiveGoatCoreClientRuntime, WeakReference<LiveGoatCoreClientHostConnector>>()
 

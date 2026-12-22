@@ -6,6 +6,7 @@
 // A bot made with New bot gets a one-click, undoable pin offer instead of being pinned silently.
 import { useId, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { useHostContext } from "../host/HostProvider.tsx";
+import { ProactiveDot } from "./proactiveAttention.tsx";
 import { botThreadKey } from "../host/cardSelectors.ts";
 import type { BotRowData } from "../host/store.ts";
 import { shortTime } from "../lib/format.ts";
@@ -43,6 +44,8 @@ export interface BotSidebarProps {
   readonly onSelectBot?: (() => void) | undefined;
   /** The Connect Hub, pinned under the roster (HostConnectHub in the app). */
   readonly connectHub: ReactNode;
+  /** The main bot has a proactive update this window has not shown yet (proactiveAttention.tsx). */
+  readonly proactiveUnread?: boolean | undefined;
 }
 
 function stateText(r: BotRowData, copy: BotSidebarCopy): string | null {
@@ -50,9 +53,8 @@ function stateText(r: BotRowData, copy: BotSidebarCopy): string | null {
 }
 
 /** A row's or tile's accessible name: the bot, then its state in words (WCAG 1.4.1: never the dot or motion alone). */
-function botLabel(r: BotRowData, copy: BotSidebarCopy): string {
-  const state = stateText(r, copy);
-  return state ? r.name + ", " + state : r.name;
+function botLabel(r: BotRowData, copy: BotSidebarCopy, proactive: boolean): string {
+  return [r.name, stateText(r, copy), proactive ? copy.proactiveUnread : null].filter(Boolean).join(", ");
 }
 
 const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
@@ -88,11 +90,13 @@ function ClearSearchIcon({ size = 12 }: { readonly size?: number }) {
   );
 }
 
-export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalette, onPrewarm, onSelectBot, connectHub }: BotSidebarProps) {
+export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalette, onPrewarm, onSelectBot, connectHub, proactiveUnread = false }: BotSidebarProps) {
   const copy = useBotSidebarCopy();
   const { now } = useHostContext();
   const rosterTitleId = useId();
   const searchInputRef = useRef<HTMLInputElement>(null);
+  /** Proactive briefings belong to this computer's main bot. */
+  const hasProactive = (r: BotRowData) => proactiveUnread && r.role === "main" && !r.card?.machine;
   const sidebarPrewarm = usePerceivedPerfPrewarmList("sidebar-thread", onPrewarm);
   const [searchQuery, setSearchQuery] = useState("");
   const [pinnedOpen, setPinnedOpen] = useState(false);
@@ -184,7 +188,7 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
           role="button"
           tabIndex={0}
           className="bh-tile-main bh-focus"
-          aria-label={botLabel(r, copy)}
+          aria-label={botLabel(r, copy, hasProactive(r))}
           {...(selected ? { "aria-current": "true" as const } : {})}
           data-tile={r.botId}
           data-selected={selected}
@@ -198,6 +202,11 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
           <span className="bh-tile-face"><Face bot={r} size={44} /></span>
           <span className="bh-tile-name">{r.name}</span>
         </div>
+        {hasProactive(r) && r.state !== "needs-you" ? (
+          <span style={{ pointerEvents: "none", position: "absolute", right: "calc(50% - 24px)", top: 6 }}>
+            <ProactiveDot />
+          </span>
+        ) : null}
         {r.state === "needs-you" ? (
           <span role="img" aria-label={copy.needsYouDot} className="bh-dot" data-bot-needs-you-dot="" style={{ position: "absolute", right: "calc(50% - 24px)", top: 6 }} />
         ) : null}
@@ -235,7 +244,7 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
           role="button"
           tabIndex={0}
           className="bh-row-main bh-focus"
-          aria-label={botLabel(r, copy)}
+          aria-label={botLabel(r, copy, hasProactive(r))}
           {...(selected ? { "aria-current": "true" as const } : {})}
           data-bot-row={r.botId}
           data-selected={selected}
@@ -246,7 +255,14 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
         >
           <span style={{ flexShrink: 0, height: 36, width: 36 }}><Face bot={r} size={36} /></span>
           <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
-            <span className="bh-row-name">{r.name}</span>
+            {hasProactive(r) ? (
+              <span style={{ alignItems: "center", display: "flex", gap: 6, minWidth: 0 }}>
+                <span className="bh-row-name">{r.name}</span>
+                <ProactiveDot />
+              </span>
+            ) : (
+              <span className="bh-row-name">{r.name}</span>
+            )}
             <span className="bh-row-line">{r.line}</span>
           </span>
           {meta}

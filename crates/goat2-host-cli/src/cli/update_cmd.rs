@@ -466,6 +466,7 @@ async fn execute_apply_with_policy(
         stage_only,
         restart_unmanaged: false,
         interrupt_running: false,
+        no_delta: crate::update::delta_disabled_by_env(),
         not_after_ms: None,
         go_file: None,
         fence_file: None,

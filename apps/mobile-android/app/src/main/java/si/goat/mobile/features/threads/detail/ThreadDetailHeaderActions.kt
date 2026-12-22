@@ -189,6 +189,7 @@ private data class ThreadHeaderSlice(
     val localWorkspaceAvailable: Boolean,
     val isStreaming: Boolean = false,
     val runBoundaries: List<ThreadRunBoundary> = emptyList(),
+    val isSyncing: Boolean = false,
 )
 
 @Composable
@@ -221,6 +222,7 @@ internal fun ThreadHeaderSlot(
                     localWorkspaceAvailable = it.localWorkspaceAvailable,
                     isStreaming = it.isStreaming,
                     runBoundaries = it.runBoundaries,
+                    isSyncing = it.isSyncing,
                 )
             }
             .distinctUntilChanged()
@@ -235,6 +237,7 @@ internal fun ThreadHeaderSlot(
             localWorkspaceAvailable = current.localWorkspaceAvailable,
             isStreaming = current.isStreaming,
             runBoundaries = current.runBoundaries,
+            isSyncing = current.isSyncing,
         )
     }
     val headerSlice by headerFlow.collectAsStateWithLifecycle(initialValue = initialHeader)
@@ -253,6 +256,7 @@ internal fun ThreadHeaderSlot(
             localWorkspaceAvailable = headerSlice.localWorkspaceAvailable,
             isStreaming = headerSlice.isStreaming,
             runBoundaries = headerSlice.runBoundaries,
+            isSyncing = headerSlice.isSyncing,
         )
     }
     val hasQueuedFlow = remember(viewModel) {

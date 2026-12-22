@@ -165,6 +165,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "bot.list_waits"
                 | "bot.cancel_wait"
                 | "bot.notes_change"
+                | "bot.proactive_update"
                 | "host.status"
                 | "host.diagnostics"
                 | "environment.settings_read"

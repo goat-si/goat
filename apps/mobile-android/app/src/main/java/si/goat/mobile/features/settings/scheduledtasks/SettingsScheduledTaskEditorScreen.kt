@@ -51,8 +51,11 @@ import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.liveview.overlay.wave11fDictationTranscriber
+import si.goat.mobile.features.liveview.overlay.wave11fServicesFor
 import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.pages.selected
+import si.goat.mobile.features.voice.VoiceTranscriber
 
 /**
  * New scheduled task route screen (RN SettingsScheduledTasksRouteScreen.tsx:324-327).
@@ -72,6 +75,7 @@ fun SettingsScheduledTaskNewScreen(
         viewModel = viewModel,
         actions = actions,
         modifier = modifier,
+        transcriber = remember(coreClient) { wave11fDictationTranscriber(coreClient, wave11fServicesFor(coreClient)) },
     )
 }
 
@@ -95,6 +99,7 @@ fun SettingsScheduledTaskEditScreen(
         viewModel = viewModel,
         actions = actions,
         modifier = modifier,
+        transcriber = remember(coreClient) { wave11fDictationTranscriber(coreClient, wave11fServicesFor(coreClient)) },
     )
 }
 
@@ -105,12 +110,18 @@ internal fun SettingsScheduledTaskEditorContent(
     viewModel: SettingsScheduledTaskEditorViewModel,
     actions: SettingsActions,
     modifier: Modifier = Modifier,
+    transcriber: VoiceTranscriber? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
     val initialSaves = remember { state.saveCompletions }
     val initialDeletes = remember { state.deleteCompletions }
     var editMenuOpen by remember { mutableStateOf(false) }
+    val dictationKey = scheduledTaskDictationKey(state.environmentId, state.draft?.task?.id)
+    val dictating = transcriber != null && isScheduledTaskDictating(dictationKey)
+    val voiceDraft = rememberScheduledTaskVoiceDraft(dictationKey, state.draft?.prompt.orEmpty()) { prompt ->
+        viewModel.updateDraft { it.copy(prompt = prompt) }
+    }
 
     LaunchedEffect(state.saveCompletions) {
         if (state.saveCompletions > initialSaves) {
@@ -253,6 +264,17 @@ internal fun SettingsScheduledTaskEditorContent(
                                 minLines = 3,
                                 onValueChange = { prompt -> viewModel.updateDraft { it.copy(prompt = prompt) } },
                             )
+                            if (transcriber != null && draft.task?.prompt != TEAM_REDACTION) {
+                                Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp), contentAlignment = Alignment.CenterEnd) {
+                                    ScheduledTaskDictation(
+                                        ownerKey = dictationKey,
+                                        draft = voiceDraft,
+                                        transcriber = transcriber,
+                                        label = draft.title.ifBlank { title },
+                                        enabled = state.canSave,
+                                    )
+                                }
+                            }
                         }
                     }
                     item { ScheduledTaskContextBlocks(state, draft, viewModel, actions) }
@@ -279,7 +301,7 @@ internal fun SettingsScheduledTaskEditorContent(
                         }
                     }
                     item {
-                        val canSave = state.canSave
+                        val canSave = state.canSave && !dictating
                         Button(
                             onClick = viewModel::save,
                             enabled = canSave,

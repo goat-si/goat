@@ -128,6 +128,20 @@ object TerminalPalette {
     val LightAnsiWhite: Color = Color(0xFF555E6B)
     val LightAnsiBrightWhite: Color = Color(0xFF15171B)
 
+    // The terminal grid's own 0 and 7. Programs paint bars with them, so black stays black there.
+    val GridBlackOnDark: Color = Color(0xFF141415)
+    val GridBlackOnLight: Color = Color(0xFF1F1F21)
+    val GridWhiteOnLight: Color = Color(0xFFC6C6C8)
+
+    /** The 16 base colors of the terminal grid: 0-7, then their bright forms. */
+    fun gridColors(dark: Boolean): List<Color> = if (dark) {
+        val hues = listOf(AnsiRed, AnsiGreen, AnsiYellow, AnsiBlue, AnsiMagenta, AnsiCyan)
+        listOf(GridBlackOnDark) + hues + AnsiWhite + AnsiBlack + hues + AnsiBrightWhite
+    } else {
+        val hues = listOf(LightAnsiRed, LightAnsiGreen, LightAnsiYellow, LightAnsiBlue, LightAnsiMagenta, LightAnsiCyan)
+        listOf(GridBlackOnLight) + hues + GridWhiteOnLight + LightAnsiWhite + hues + GridWhiteOnLight
+    }
+
     fun colorFromRgb(rgb: Int): Color = Color(0xFF000000L or (rgb.toLong() and 0xFFFFFFL))
 }
 
@@ -281,7 +295,8 @@ fun TerminalSessionTabsBar(
     sessions: List<TerminalSessionItem>,
     activeSessionId: String?,
     onSelect: (String) -> Unit,
-    onCreate: () -> Unit,
+    /** Null hides the add button, on a phone that may only watch. */
+    onCreate: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
@@ -336,7 +351,7 @@ fun TerminalSessionTabsBar(
                 }
             }
         }
-        IconButton(onClick = onCreate, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
+        if (onCreate != null) IconButton(onClick = onCreate, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
             Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.terminal_new_session), tint = colors.foreground)
         }
     }
@@ -725,6 +740,7 @@ internal fun TerminalConnectionBanner(
     ended: Boolean,
     reconnecting: Boolean,
     restarting: Boolean,
+    canRestart: Boolean,
     onReconnect: () -> Unit,
     onRestart: () -> Unit,
     modifier: Modifier = Modifier,
@@ -748,7 +764,7 @@ internal fun TerminalConnectionBanner(
                 color = colors.foreground,
                 modifier = Modifier.weight(1f),
             )
-            Button(
+            if (!ended || canRestart) Button(
                 onClick = if (ended) onRestart else onReconnect,
                 enabled = !reconnecting && !restarting,
                 shape = RoundedCornerShape(12.dp),

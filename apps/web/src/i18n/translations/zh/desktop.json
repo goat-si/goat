@@ -265,6 +265,7 @@
   "desktop.updateCheckReason": "无法检查更新：{reason}",
   "desktop.updateChecking": "正在检查更新",
   "desktop.updateConfirmFailed": "无法确认下载的更新。重试下载。",
+  "desktop.updateDeltaRefused": "补丁信息未通过安全检查，更新已停止 ({v1})。",
   "desktop.updateDiagnostic01": "更新 URL 不得包含嵌入的凭据。",
   "desktop.updateDiagnostic02": "更新 URL 必须使用 HTTPS（收到：{v1}）。",
   "desktop.updateDiagnostic03": "更新文件名不安全。",

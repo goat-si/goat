@@ -26,6 +26,8 @@ data class ThreadsUiState(
     val searchQuery: String = "",
     val isSearchPending: Boolean = false,
     val searchFailed: Boolean = false,
+    /** Names of the machines that did not answer the search, so its results may be incomplete. */
+    val searchUnavailableHosts: List<String> = emptyList(),
     val fleetMachines: List<FleetMachine> = emptyList(),
     val selectedMachineId: String? = null,
     val fleetPinnedIds: List<String> = emptyList(),

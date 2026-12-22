@@ -564,7 +564,7 @@ extension LiveThreadRuntimeStore {
     /// Item types the feed draws as work rows. Messages, plans and requests have their own live paths.
     static let runningToolTypes: Set<String> = [
         "command_execution", "file_change", "file_search", "web_search", "dynamic_tool", "tool_call", "screen_cell",
-        "subagent", "todo_list",
+        "subagent", "todo_list", "compaction",
     ]
     static let maxCompletedToolsKept = 8
 

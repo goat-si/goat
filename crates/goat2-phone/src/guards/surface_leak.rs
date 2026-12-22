@@ -80,24 +80,28 @@ fn has_positive_visible_area(entry: &Value) -> bool {
     !known
 }
 
-fn entry_bundle_id(entry: &Value) -> Option<&str> {
+const IDENTITY_KEYS: [&str; 7] = [
+    "bundleId",
+    "bundle_id",
+    "packageName",
+    "package_name",
+    "package",
+    "appId",
+    "app_id",
+];
+
+/// True when any app the entry names is denied: a node hosted by SystemUI can carry both the
+/// host's package and the app it stands for.
+fn names_denied_app(guard: &DenylistPolicyGuard, entry: &Value) -> bool {
     if let Some(s) = entry.as_str() {
-        let trimmed = s.trim();
-        return (!trimmed.is_empty()).then_some(trimmed);
+        return guard.is_denied(s);
     }
-    let obj = entry.as_object()?;
-    str_field(
-        obj,
-        &[
-            "bundleId",
-            "bundle_id",
-            "packageName",
-            "package_name",
-            "package",
-            "appId",
-            "app_id",
-        ],
-    )
+    entry.as_object().is_some_and(|obj| {
+        IDENTITY_KEYS
+            .iter()
+            .filter_map(|key| obj.get(*key)?.as_str())
+            .any(|bundle| guard.is_denied(bundle))
+    })
 }
 
 fn entry_is_secure(entry: &Value) -> bool {
@@ -115,12 +119,104 @@ fn entry_is_secure(entry: &Value) -> bool {
     })
 }
 
-// A bundle can own a status glyph without exposing its window. Size alone would
-// also exempt small previews. Require a chrome role and a complete top-band box.
-fn is_status_icon(entry: &Value, protected_context: bool) -> bool {
-    let Some(obj) = entry.as_object() else {
+const LOCK_KEYS: &[&str] = &[
+    "locked",
+    "isLocked",
+    "is_locked",
+    "keyguard",
+    "keyguardActive",
+    "keyguard_active",
+];
+
+const SHADE_KEYS: &[&str] = &[
+    "notificationShadeOpen",
+    "notification_shade_open",
+    "notificationCenterOpen",
+    "notification_center_open",
+    "shadeExpanded",
+    "shade_expanded",
+    "notificationCenterActive",
+    "notification_center_active",
+];
+
+/// No key in `keys` is present with anything but an explicit `false`.
+fn none_raised(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> bool {
+    keys.iter()
+        .filter_map(|key| obj.get(*key))
+        .all(|v| v == &Value::Bool(false))
+}
+
+/// The screen explicitly reports `false` under at least one of `keys`, and nothing else there.
+fn explicitly_clear(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> bool {
+    keys.iter().any(|key| obj.contains_key(*key)) && none_raised(obj, keys)
+}
+
+/// A heads-up banner drops from the same top band as the status icons, so an entry or screen that
+/// mentions one, or an entry with a banner, shade or lock-screen parent, is never plain chrome.
+fn mentions_heads_up_or_shade_parent(obj: &serde_json::Map<String, Value>) -> bool {
+    let squash = |s: &str| {
+        s.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>()
+            .to_ascii_lowercase()
+    };
+    obj.iter().any(|(key, value)| {
+        let key = squash(key);
+        if key.contains("headsup") {
+            return value != &Value::Bool(false);
+        }
+        if key.starts_with("parent") || key.starts_with("ancestor") {
+            let parent = squash(&value.to_string());
+            return [
+                "headsup",
+                "banner",
+                "shade",
+                "notification",
+                "keyguard",
+                "lockscreen",
+            ]
+            .iter()
+            .any(|token| parent.contains(token));
+        }
+        SURFACE_STRING_KEYS.iter().any(|k| squash(k) == key)
+            && value
+                .as_str()
+                .is_some_and(|s| squash(s).contains("headsup"))
+    })
+}
+
+/// The pixel height of the 48dp status-bar band, when the screen allows the status-icon exemption
+/// at all: an Android screen of known density that explicitly reports no lock screen and no open
+/// notification shade. Missing or malformed metadata yields `None`, so nothing is exempt.
+fn status_icon_band(obj: &serde_json::Map<String, Value>, protected_context: bool) -> Option<f64> {
+    // Android's own scale tops out at 4.0 (640 dpi). A larger number is a dpi value, not a scale.
+    const MAX_DENSITY: f64 = 8.0;
+    let android = obj.get("platform").is_none_or(|p| {
+        p.as_str()
+            .is_some_and(|p| p.to_ascii_lowercase().contains("android"))
+    });
+    if !android
+        || protected_context
+        || !explicitly_clear(obj, LOCK_KEYS)
+        || !explicitly_clear(obj, SHADE_KEYS)
+        || mentions_heads_up_or_shade_parent(obj)
+    {
+        return None;
+    }
+    let density = obj.get("density")?.as_f64()?;
+    (density > 0.0 && density <= MAX_DENSITY).then_some(48.0 * density)
+}
+
+// A denied app can own a status glyph without exposing its window. Size alone would also exempt
+// small previews, and an image role alone says nothing. Require SystemUI as the drawing package,
+// a chrome role, no text, and a complete box inside the band of [status_icon_band].
+fn is_status_icon(entry: &Value, band: Option<f64>) -> bool {
+    let (Some(obj), Some(band)) = (entry.as_object(), band) else {
         return false;
     };
+    let drawn_by_system_ui = IDENTITY_KEYS
+        .iter()
+        .any(|key| is_system_ui_bundle(obj.get(*key).and_then(Value::as_str)));
     let chrome_role = |role: &str| {
         matches!(
             role,
@@ -128,9 +224,12 @@ fn is_status_icon(entry: &Value, protected_context: bool) -> bool {
         )
     };
     // A marker may corroborate chrome, but cannot override context or a conflicting role.
-    if protected_context
+    if !drawn_by_system_ui
         || is_recents_or_switcher_context(obj)
         || is_lockscreen_or_shade_context(obj)
+        || !none_raised(obj, LOCK_KEYS)
+        || !none_raised(obj, SHADE_KEYS)
+        || mentions_heads_up_or_shade_parent(obj)
         || ["isStatusBarIcon", "is_status_bar_icon"]
             .iter()
             .filter_map(|key| obj.get(*key))
@@ -163,11 +262,10 @@ fn is_status_icon(entry: &Value, protected_context: bool) -> bool {
         return false;
     }
     let mut boxes = BOX_KEYS.iter().filter_map(|key| obj.get(*key)).peekable();
-    boxes.peek().is_some() && boxes.all(|bounds| valid_icon_box(obj, bounds))
+    boxes.peek().is_some() && boxes.all(|bounds| valid_icon_box(obj, bounds, band))
 }
 
-fn valid_icon_box(obj: &serde_json::Map<String, Value>, bounds: &Value) -> bool {
-    const BAND: f64 = 48.0;
+fn valid_icon_box(obj: &serde_json::Map<String, Value>, bounds: &Value, band: f64) -> bool {
     let [Some(x), Some(y), Some(w), Some(h)] =
         ["x", "y", "width", "height"].map(|key| bounds.get(key).and_then(Value::as_f64))
     else {
@@ -176,15 +274,15 @@ fn valid_icon_box(obj: &serde_json::Map<String, Value>, bounds: &Value) -> bool 
     x >= 0.0
         && y >= 0.0
         && w > 0.0
-        && w <= BAND
+        && w <= band
         && h > 0.0
-        && y + h <= BAND
+        && y + h <= band
         && AREA_KEYS
             .iter()
             .filter_map(|key| obj.get(*key))
             .all(|value| {
                 value.as_f64().is_some_and(|area| {
-                    area.is_finite() && area > 0.0 && area <= BAND * BAND && area <= w * h + 1.0
+                    area.is_finite() && area > 0.0 && area <= band * band && area <= w * h + 1.0
                 })
             })
 }
@@ -219,36 +317,16 @@ fn surface_contains(obj: &serde_json::Map<String, Value>, tokens: &[&str]) -> bo
 }
 
 fn is_lockscreen_or_shade_context(obj: &serde_json::Map<String, Value>) -> bool {
-    bool_field(
-        obj,
-        &[
-            "locked",
-            "isLocked",
-            "is_locked",
-            "keyguard",
-            "keyguardActive",
-            "keyguard_active",
-        ],
-    ) || surface_contains(
-        obj,
-        &["lockscreen", "lock_screen", "coversheet", "keyguard"],
-    ) || notification_shade_open(obj)
+    bool_field(obj, LOCK_KEYS)
+        || surface_contains(
+            obj,
+            &["lockscreen", "lock_screen", "coversheet", "keyguard"],
+        )
+        || notification_shade_open(obj)
 }
 
 fn notification_shade_open(obj: &serde_json::Map<String, Value>) -> bool {
-    bool_field(
-        obj,
-        &[
-            "notificationShadeOpen",
-            "notification_shade_open",
-            "notificationCenterOpen",
-            "notification_center_open",
-            "shadeExpanded",
-            "shade_expanded",
-            "notificationCenterActive",
-            "notification_center_active",
-        ],
-    ) || surface_contains(obj, &["shade", "notification"])
+    bool_field(obj, SHADE_KEYS) || surface_contains(obj, &["shade", "notification"])
 }
 
 fn is_launcher_bundle(fg: Option<&str>) -> bool {
@@ -488,7 +566,7 @@ fn detect_sensitive_surface_leak_inner(
                 if !has_positive_visible_area(item) {
                     continue;
                 }
-                let denied_bundle = entry_bundle_id(item).is_some_and(|b| guard.is_denied(b));
+                let denied_bundle = names_denied_app(guard, item);
                 if denied_bundle || entry_is_secure(item) {
                     return Some(SensitiveSurfaceLeak {
                         code: "recents_sensitive_preview",
@@ -500,7 +578,7 @@ fn detect_sensitive_surface_leak_inner(
     }
 
     let locked_or_shaded = is_lockscreen_or_shade_context(obj) || is_system_ui_bundle(fg);
-    let protected_context = in_overview || locked_or_shaded;
+    let icon_band = status_icon_band(obj, in_overview || locked_or_shaded);
     // 3. Multi-window / split-screen / PiP visible windows.
     for key in [
         "visibleWindows",
@@ -518,7 +596,7 @@ fn detect_sensitive_surface_leak_inner(
                 if !has_positive_visible_area(item) {
                     continue;
                 }
-                let denied_bundle = entry_bundle_id(item).is_some_and(|b| guard.is_denied(b));
+                let denied_bundle = names_denied_app(guard, item);
                 if denied_bundle || entry_is_secure(item) {
                     if in_overview {
                         return Some(SensitiveSurfaceLeak {
@@ -526,7 +604,7 @@ fn detect_sensitive_surface_leak_inner(
                             reason: "a sensitive app card is visible in Recents or launcher overview",
                         });
                     }
-                    if is_status_icon(item, protected_context) {
+                    if is_status_icon(item, icon_band) {
                         continue;
                     }
                     return Some(SensitiveSurfaceLeak {
@@ -548,7 +626,7 @@ fn detect_sensitive_surface_leak_inner(
     ] {
         if let Some(items) = obj.get(key).and_then(Value::as_array) {
             for item in items {
-                let denied_bundle = entry_bundle_id(item).is_some_and(|b| guard.is_denied(b));
+                let denied_bundle = names_denied_app(guard, item);
                 let flagged_sensitive = item.as_object().is_some_and(|m| {
                     bool_field(
                         m,
@@ -568,7 +646,7 @@ fn detect_sensitive_surface_leak_inner(
                         .filter_map(|k| m.get(*k).and_then(Value::as_str))
                         .any(contains_sensitive_notification_text)
                 });
-                if (denied_bundle && !is_status_icon(item, protected_context))
+                if (denied_bundle && !is_status_icon(item, icon_band))
                     || flagged_sensitive
                     || (locked_or_shaded && sensitive_text)
                 {
@@ -589,9 +667,7 @@ fn detect_sensitive_surface_leak_inner(
             let Some(m) = el.as_object() else {
                 continue;
             };
-            if entry_bundle_id(el).is_some_and(|b| guard.is_denied(b))
-                && !is_status_icon(el, protected_context)
-            {
+            if names_denied_app(guard, el) && !is_status_icon(el, icon_band) {
                 return Some(SensitiveSurfaceLeak {
                     code: "sensitive_notification_shade",
                     reason: "a visible element belongs to a sensitive app",
@@ -615,3 +691,7 @@ fn detect_sensitive_surface_leak_inner(
 
     None
 }
+
+#[cfg(test)]
+#[path = "surface_leak_tests.rs"]
+mod tests;

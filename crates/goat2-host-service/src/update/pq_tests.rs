@@ -49,7 +49,10 @@ impl TestSigner {
         public_key_pem(&self.key)
     }
     pub(crate) fn sign_sums(&self, sums: &[u8]) -> String {
-        signature_file(&self.key, sums, SHA256SUMS_CONTEXT)
+        self.sign_with(sums, SHA256SUMS_CONTEXT)
+    }
+    pub(crate) fn sign_with(&self, payload: &[u8], context: &[u8]) -> String {
+        signature_file(&self.key, payload, context)
     }
 }
 

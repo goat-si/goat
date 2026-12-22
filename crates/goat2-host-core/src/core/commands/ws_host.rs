@@ -201,6 +201,9 @@ impl WsHost for Host {
         }
         crate::bot::watchdog::work_rows(self, bot_id)
     }
+    fn proactive_status(&self) -> Option<Arc<goat2_contracts::ProactiveStatusSnapshot>> {
+        self.bot_runtime().proactive_status(self)
+    }
     fn serves_ssh_connect(&self) -> bool {
         true
     }

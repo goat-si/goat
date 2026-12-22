@@ -571,6 +571,14 @@ final class RustNotesOutboxBackend: GoatNotesOutboxBackend, @unchecked Sendable 
         try handle.removeNoteOutbox(environmentId: environmentID, path: path)
     }
 
+    func clearNoteOutboxInFlight(environmentID: String, path: String, sentUpdatedAtMs: UInt64?) throws -> GoatNoteOutboxEntry? {
+        try handle.clearInFlight(environmentId: environmentID, path: path, sentUpdatedAtMs: sentUpdatedAtMs).map(Self.mapEntry)
+    }
+
+    func clearHostNoteOutboxInFlight(environmentID: String) throws -> UInt64 {
+        try handle.clearHostInFlight(environmentId: environmentID)
+    }
+
     func revokeEnvironment(
         environmentID: String,
         reason: GoatRevokedEnvReason,

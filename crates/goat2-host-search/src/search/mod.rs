@@ -110,8 +110,8 @@ CREATE TABLE IF NOT EXISTS messages (
   -- An assistant message's run (empty for a person's message): an engine can reuse a message id
   -- in a later run (ACP item ids restart with the agent), and each run's answer stays.
   run_id TEXT NOT NULL DEFAULT '',
-  -- Encoded CJK bigrams for indexed rows containing CJK/Hangul characters; NULL for English/ASCII
-  -- rows so conditional triggers populate `pair_search` with zero overhead on non-CJK messages.
+  -- Empty when `pair_search` holds this row's CJK pairs, NULL when it has none. Builds before
+  -- 2026-12-22 kept a second copy of the terms here (cleared in the background).
   cjk_bigrams TEXT,
   UNIQUE (thread_id, message_id, run_id)
 );
@@ -130,14 +130,11 @@ CREATE VIRTUAL TABLE IF NOT EXISTS pair_search USING fts5(
 CREATE INDEX IF NOT EXISTS messages_thread_time ON messages (thread_id, rowid);
 ";
 
-/// Conditional triggers keeping `pair_search` synchronized with `messages.cjk_bigrams` ONLY for
-/// indexed rows with CJK bigrams (`NULL` rows fire zero triggers). Applied after ensuring the
-/// `messages.cjk_bigrams` column exists on migrated databases.
+/// Triggers that take a row's pair terms out of `pair_search` when the message goes or is no longer
+/// indexed. Terms go in through [index_pairs] only: `pair_search` holds the one copy, and
+/// `messages.cjk_bigrams` is an empty marker for "has pairs". The insert triggers of earlier builds
+/// copied the terms from that column (and would index the empty marker), so every open drops them.
 const PAIR_TRIGGER_SCHEMA: &str = "
-CREATE TRIGGER IF NOT EXISTS messages_pair_ai AFTER INSERT ON messages
-WHEN new.indexed = 1 AND new.cjk_bigrams IS NOT NULL BEGIN
-  INSERT INTO pair_search(rowid, terms) VALUES (new.rowid, new.cjk_bigrams);
-END;
 CREATE TRIGGER IF NOT EXISTS messages_pair_ad AFTER DELETE ON messages
 WHEN old.indexed = 1 AND old.cjk_bigrams IS NOT NULL BEGIN
   DELETE FROM pair_search WHERE rowid = old.rowid;
@@ -146,18 +143,6 @@ CREATE TRIGGER IF NOT EXISTS messages_pair_au_del AFTER UPDATE OF indexed, cjk_b
 WHEN old.indexed = 1 AND old.cjk_bigrams IS NOT NULL
   AND (new.indexed != 1 OR new.cjk_bigrams IS NULL) BEGIN
   DELETE FROM pair_search WHERE rowid = old.rowid;
-END;
-CREATE TRIGGER IF NOT EXISTS messages_pair_au_ins AFTER UPDATE OF indexed, cjk_bigrams ON messages
-WHEN (old.indexed != 1 OR old.cjk_bigrams IS NULL)
-  AND new.indexed = 1 AND new.cjk_bigrams IS NOT NULL BEGIN
-  INSERT INTO pair_search(rowid, terms) VALUES (new.rowid, new.cjk_bigrams);
-END;
-CREATE TRIGGER IF NOT EXISTS messages_pair_au_rep AFTER UPDATE OF indexed, cjk_bigrams ON messages
-WHEN old.indexed = 1 AND old.cjk_bigrams IS NOT NULL
-  AND new.indexed = 1 AND new.cjk_bigrams IS NOT NULL
-  AND new.cjk_bigrams != old.cjk_bigrams BEGIN
-  DELETE FROM pair_search WHERE rowid = old.rowid;
-  INSERT INTO pair_search(rowid, terms) VALUES (new.rowid, new.cjk_bigrams);
 END;
 ";
 
@@ -188,9 +173,28 @@ fn ensure_cjk_bigrams_column(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-pub(super) fn cjk_bigrams_opt(text: &str) -> Option<String> {
+/// Puts the CJK pairs of message `rowid` into `pair_search` and returns its `cjk_bigrams` marker.
+/// Call it in the transaction that writes the message; a row that may already have pairs must be
+/// taken out first ([unindex_pairs]).
+pub(super) fn index_pairs(
+    conn: &Connection,
+    rowid: i64,
+    text: &str,
+) -> rusqlite::Result<Option<&'static str>> {
     let terms = rules::pair_terms(text);
-    (!terms.is_empty()).then_some(terms)
+    if terms.is_empty() {
+        return Ok(None);
+    }
+    conn.execute(
+        "INSERT INTO pair_search(rowid, terms) VALUES (?1, ?2)",
+        params![rowid, terms],
+    )?;
+    Ok(Some(""))
+}
+
+fn unindex_pairs(conn: &Connection, rowid: i64) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM pair_search WHERE rowid = ?1", [rowid])?;
+    Ok(())
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -407,6 +411,8 @@ pub struct SearchIndex {
     /// Mirrors meta `complete`.
     complete: AtomicBool,
     pairs_complete: AtomicBool,
+    /// Rows may still hold a second copy of their pair terms (an index an earlier build wrote).
+    pair_text_pending: AtomicBool,
     backfill: Mutex<backfill::State>,
     /// The background backfill: stop flag, its wake-up and its thread, joined at host shutdown.
     stop: AtomicBool,
@@ -786,6 +792,7 @@ impl SearchIndex {
             read: Mutex::new(read),
             complete: AtomicBool::new(complete.as_deref() == Some("1")),
             pairs_complete: AtomicBool::new(pairs_complete),
+            pair_text_pending: AtomicBool::new(existing),
             backfill: Mutex::new(backfill::State::default()),
             stop: AtomicBool::new(false),
             wake: (Mutex::new(()), std::sync::Condvar::new()),
@@ -908,7 +915,9 @@ impl SearchIndex {
                     }
                 }
                 if indexed {
-                    let bigrams = cjk_bigrams_opt(&normalized);
+                    // A live append can have indexed this row before the migration reached it.
+                    unindex_pairs(&tx, rowid)?;
+                    let bigrams = index_pairs(&tx, rowid, &normalized)?;
                     tx.execute(
                         "UPDATE messages SET cjk_bigrams = ?2 WHERE rowid = ?1",
                         params![rowid, bigrams],
@@ -935,6 +944,35 @@ impl SearchIndex {
             self.pairs_complete.store(true, Ordering::SeqCst);
         }
         Ok(done)
+    }
+
+    /// Whether the background pass still has to look for second copies of pair terms. True after
+    /// every open of an existing file: a build before this one can have written some meanwhile.
+    fn pair_text_pending(&self) -> bool {
+        self.pair_text_pending.load(Ordering::SeqCst)
+    }
+
+    /// Clears the second copy of the pair terms of up to `batch` rows after `cursor`, in one
+    /// transaction. `pair_search` keeps its terms: no trigger fires on this change. Returns the
+    /// last row changed, None when none is left.
+    fn clear_pair_text_batch(&self, cursor: i64, batch: usize) -> SearchResult<Option<i64>> {
+        let mut conn = lock(&self.write);
+        let tx = conn.transaction()?;
+        let rowids: Vec<i64> = tx
+            .prepare(
+                "SELECT rowid FROM messages WHERE rowid > ?1 AND cjk_bigrams <> ''
+                 ORDER BY rowid LIMIT ?2",
+            )?
+            .query_map(params![cursor, batch as i64], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for rowid in &rowids {
+            tx.execute(
+                "UPDATE messages SET cjk_bigrams = '' WHERE rowid = ?1",
+                [rowid],
+            )?;
+        }
+        tx.commit()?;
+        Ok(rowids.last().copied())
     }
 
     /// A write's ticket, taken before its job is queued.
@@ -1531,7 +1569,7 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
                                 "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
                                 params![rowid, pending],
                             )?;
-                            let bigrams = cjk_bigrams_opt(&pending);
+                            let bigrams = index_pairs(tx, rowid, &pending)?;
                             tx.execute(
                                 "UPDATE messages SET indexed = 1, cjk_bigrams = ?2 WHERE rowid = ?1",
                                 params![rowid, bigrams],
@@ -1545,7 +1583,7 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
                     None => {
                         if let Some(text) = text.as_deref().filter(|t| is_message_text(t)) {
                             let rowid = alloc_rowid(tx, at)?;
-                            let bigrams = cjk_bigrams_opt(text);
+                            let bigrams = index_pairs(tx, rowid, text)?;
                             tx.execute(
                                 "INSERT INTO messages
                                    (rowid, thread_id, message_id, role, created_at, text, indexed, cjk_bigrams)
@@ -1568,7 +1606,7 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
             } => {
                 delete_message(tx, thread, id, run)?;
                 let rowid = alloc_rowid(tx, at)?;
-                let bigrams = cjk_bigrams_opt(text);
+                let bigrams = index_pairs(tx, rowid, text)?;
                 tx.execute(
                     "INSERT INTO messages
                        (rowid, thread_id, message_id, role, created_at, text, indexed, run_id, cjk_bigrams)

@@ -200,7 +200,7 @@ where
     )
 }
 
-const HARD_SECURITY_BANNERS: &[&str] = &[
+pub(crate) const HARD_SECURITY_BANNERS: &[&str] = &[
     "emergency_stopped",
     "device_locked",
     "lock_state_unknown",
@@ -213,7 +213,7 @@ const HARD_SECURITY_BANNERS: &[&str] = &[
     "hard_denied_app",
 ];
 
-const HARD_SECURITY_SIGNAL_KEYS: &[&str] = &[
+pub(crate) const HARD_SECURITY_SIGNAL_KEYS: &[&str] = &[
     "flag_secure",
     "flagSecure",
     "window_flag_secure",

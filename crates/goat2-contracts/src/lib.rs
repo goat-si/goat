@@ -103,6 +103,7 @@ pub mod project_task_folder;
 pub mod prompt_suggestion;
 pub mod provider;
 pub mod public_webhook;
+pub mod public_webhook_base_url;
 pub mod queue;
 pub mod remote_app;
 pub mod remote_phone;

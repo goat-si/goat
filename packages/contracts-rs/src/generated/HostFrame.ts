@@ -219,6 +219,12 @@ remoteRemoveWorktree?: boolean,
  */
 remoteWorktreeScripts?: boolean,
 /**
+ * This host forwards `rewind_branch`, `switch_branch`, `checkpoint_restore` and `checkpoint_redo` naming
+ * another machine to that machine (`ui_thread_control.branch/1`). Omitted when false; an older
+ * host refuses the machine, so a client never sends these frames for a remote thread.
+ */
+remoteConversationBranching?: boolean,
+/**
  * This host accepts `background` on `run_storage_cleanup` and
  * `respond_worktree_cleanup_preview` and sends `storage_cleanup_run` frames (lane WC).
  * Omitted when false; older hosts refuse the field.

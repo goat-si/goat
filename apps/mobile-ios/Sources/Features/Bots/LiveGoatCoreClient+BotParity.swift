@@ -303,7 +303,7 @@ extension LiveGoatCoreClient {
         applyUpdatedBotProfile(fromRawJSON: raw, target: target)
     }
 
-    func goatBotReopenChat(botID: String, chatID: String? = nil) async throws -> GoatBotChat {
+    public func goatBotReopenChat(botID: String, chatID: String?) async throws -> GoatBotChat {
         let target = try confirmedBotTarget(botID, thread: nil)
         _ = try requireOperableBotSettingsEnvironment(target.transportEnvironmentID, message: "Permission required to reopen a bot chat tab.")
         let trimmed: String?
@@ -348,6 +348,24 @@ extension LiveGoatCoreClient {
 /// `goatBotAnswerQuestion`, and `goatBotDismissQuestion` reach `LiveGoatCoreClient` instead of falling
 /// back to `GoatBotClientCalls` defaults.
 extension MobileBotForwarding {
+    public func goatBotSend(
+        botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?
+    ) async throws {
+        try await mobileLiveClient(self).goatBotSend(
+            botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey, mode: mode
+        )
+    }
+    public func goatBotCanReach(botID: String, chatID: String) async -> Bool {
+        guard let live = try? await mobileLiveClient(self) else { return false }
+        return await live.goatBotCanReach(botID: botID, chatID: chatID)
+    }
+    public func goatBotSteerQueued(botID: String, chatID: String, inputID: String) async throws {
+        try await mobileLiveClient(self).goatBotSteerQueued(botID: botID, chatID: chatID, inputID: inputID)
+    }
+    public func goatBotReopenChat(botID: String, chatID: String?) async throws -> GoatBotChat {
+        try await mobileLiveClient(self).goatBotReopenChat(botID: botID, chatID: chatID)
+    }
+
     public func goatBotMarkRead(botID: String, chatID: String, visitedAt: Date?) async throws {
         try await mobileLiveClient(self).goatBotMarkRead(botID: botID, chatID: chatID, visitedAt: visitedAt)
     }

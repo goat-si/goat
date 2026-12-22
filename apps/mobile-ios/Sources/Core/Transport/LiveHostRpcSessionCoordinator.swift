@@ -79,6 +79,22 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
 
     private static func nowMs() -> UInt64 { UInt64(max(0, Date().timeIntervalSince1970 * 1000.0)) }
 
+    /// RN `threadMethod.ts`: `allowReplayGap` goes only with a thread subscribe that resumes from a cursor (`after`);
+    /// a fresh open leaves the key out.
+    static func offeringReplayGap(topic: String, paramsJSON: String?, cursor: String?) -> String? {
+        guard topic == "subscribe_thread", let paramsJSON,
+              var payload = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) else { return paramsJSON }
+        let hasAfterCursor = cursor?.isEmpty == false || payload["after"].map { !($0 is NSNull) } == true
+        #if canImport(GoatClientCore)
+        let offers = GoatClientCore.shouldOfferAllowReplayGap(hasAfterCursor: hasAfterCursor)
+        #else
+        let offers = hasAfterCursor
+        #endif
+        guard offers else { return paramsJSON }
+        payload["allowReplayGap"] = true
+        return LiveGoatCoreClientProjections.encodeJSON(payload)
+    }
+
     @discardableResult
     func attachSocket(environmentID: String, socketID: String) throws -> (attachmentEpoch: UInt64, previousSocketID: String?) {
         try lock.withLock {

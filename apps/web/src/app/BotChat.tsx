@@ -866,7 +866,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
           providerUsage={providerUsage}
           onShortcutStop={running && bot.threadId && !effectiveStopButton.isStopping ? requestStopFromComposer : undefined}
           runtimeMode={modePending?.threadId === bot.threadId ? modePending.mode : bot.card?.engine.runtimeMode}
-          onRuntimeModeChange={bot.threadId && bot.card && (!bot.card.machine || client.remoteThreadCommands?.() === true) ? (mode: RuntimeModeKnown) => {
+          onRuntimeModeChange={bot.threadId && bot.card && (!bot.card.machine || remoteCommands) ? (mode: RuntimeModeKnown) => {
             const threadId = bot.threadId;
             if (!threadId) return;
             setModePending({ threadId, mode });

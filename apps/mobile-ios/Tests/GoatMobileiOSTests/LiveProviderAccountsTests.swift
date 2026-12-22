@@ -12,7 +12,8 @@ struct LiveProviderAccountsTests: Sendable {
       "interaction":{"type":"credentials","id":"i","fields":[{"name":"key","label":"Key","secret":true}]}}}]}
     """
 
-    fileprivate func connected(manage: Bool = true) -> (LiveGoatCoreClient, FakeNativeClientBridge) {
+    /// Provider sign-in from a phone needs the `provider_auth` hello capability. No current host sends it, so `true` models a future one.
+    fileprivate func connected(manage: Bool = true, hostAllowsAuth: Bool = true) -> (LiveGoatCoreClient, FakeNativeClientBridge) {
         let bridge = FakeNativeClientBridge()
         let store = NativePairedMachineStore(backend: InMemoryKeychainBackend(), accessGroup: "test.group")
         store.savePairedMachines(["other", "mac"].map { id in
@@ -25,7 +26,9 @@ struct LiveProviderAccountsTests: Sendable {
             client.connectionStatusByEnv = ["mac": .online, "other": .online]
         }
         let scopes = manage ? #"["orchestration:read","providers:manage"]"# : #"["orchestration:read"]"#
-        bridge.emitInboundFrame(environmentID: "mac", socketID: "s", rawJSON: #"{"type":"phone_hello","scopes":\#(scopes)}"#)
+        let capabilities = hostAllowsAuth ? #"["provider_auth"]"# : "[]"
+        bridge.emitInboundFrame(environmentID: "mac", socketID: "s",
+            rawJSON: #"{"type":"phone_hello","hello":{"capabilities":\#(capabilities)},"scopes":\#(scopes)}"#)
         return (client, bridge)
     }
 
@@ -59,6 +62,25 @@ struct LiveProviderAccountsTests: Sendable {
             .replacingOccurrences(of: "Work", with: "New").replacingOccurrences(of: "waiting", with: "verifying"), to: live)
         #expect(try await accounts.next()?.providers.first?.displayName == "New")
         #expect(try await auth.next()?.phase == "verifying")
+    }
+
+    /// Without the capability the host's phone policy refuses every sign-in frame, so the phone reads and refreshes only.
+    @Test func hostWithoutProviderAuthCapabilityRefusesSignInWithoutSending() async throws {
+        let (live, bridge) = connected(hostAllowsAuth: false)
+        bridge.rpcResponder = { _, _ in (true, "{}", nil) }
+        publish(snapshot, to: live)
+        let value = try await live.loadProviderAccounts(environmentID: "mac")
+        #expect(!value.canManageProviders)
+        #expect(value.canRefreshProviders)
+        let desktopOnly = GoatCoreError.rpcFailure(message: "Provider sign-in and log-out can only be changed from GOAT on desktop.")
+        await #expect(throws: desktopOnly) { try await live.startProviderAuth(environmentID: "mac", instanceID: "work", methodID: nil) }
+        await #expect(throws: desktopOnly) {
+            try await live.respondProviderAuth(environmentID: "mac", instanceID: "work", flowID: "f",
+                interactionID: "i", response: .credentials(["key": "fixture"]))
+        }
+        await #expect(throws: desktopOnly) { try await live.cancelProviderAuth(environmentID: "mac", instanceID: "work", flowID: "f") }
+        await #expect(throws: desktopOnly) { try await live.logoutProviderAuth(environmentID: "mac", instanceID: "work") }
+        #expect(bridge.recordedRPCs.isEmpty)
     }
 
     @Test func unsupportedAndLockedAreClosed() async throws {
@@ -209,7 +231,7 @@ struct LiveProviderAccountsTests: Sendable {
             live.connectionStatusByEnv["mac"] = .online
         }
         bridge.emitInboundFrame(environmentID: "mac", socketID: "s",
-            rawJSON: #"{"type":"phone_hello","scopes":["orchestration:read","providers:manage"]}"#)
+            rawJSON: #"{"type":"phone_hello","hello":{"capabilities":["provider_auth"]},"scopes":["orchestration:read","providers:manage"]}"#)
         publish(snapshot, to: live)
         #expect(client.canLoadProviderAccounts)
         let value = try await client.loadProviderAccounts(environmentID: "mac")

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,6 +41,7 @@ import si.goat.mobile.core.media.MediaOperation
 import si.goat.mobile.core.media.MessageAttachmentRef
 import si.goat.mobile.core.rpc.MediaGenCardData
 import si.goat.mobile.core.rpc.MediaGenCardStatus
+import si.goat.mobile.core.rpc.TurnItemDetailMeta
 import si.goat.mobile.core.rpc.TurnItemRichMetadataStore
 import si.goat.mobile.designsystem.components.GoatCard
 import si.goat.mobile.designsystem.components.GoatPillButton
@@ -56,7 +59,9 @@ import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.media.MarkdownImageRef
 import si.goat.mobile.features.richcontent.media.MessageAttachmentList
 import si.goat.mobile.features.richcontent.media.RichMarkdownImage
+import si.goat.mobile.features.threads.ThreadFeedActivity
 import si.goat.mobile.features.threads.ThreadFeedItemKind
+import si.goat.mobile.features.threads.ThreadFeedLifecycle
 import si.goat.mobile.features.threads.ThreadFeedSource
 import si.goat.mobile.features.threads.ThreadFeedSourceEntry
 import si.goat.mobile.navigation.GoatRoute
@@ -66,6 +71,9 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 private const val MEDIA_GEN_ROW_PREFIX = "media-gen:"
 private const val LIBRARY_LOOKUP_LIMIT = 100
 
+/** RN renderFeedEntry.tsx:151. */
+private val VIEWED_IMAGE_MAX_WIDTH = 260.dp
+
 /** Providers Media Studio itself offers; a thread tool can also name an agent such as "cursor". */
 private val STUDIO_PROVIDERS = setOf("openai", "google", "xai", "codex_cli", "antigravity_cli", "grok_cli")
 
@@ -74,7 +82,7 @@ internal fun isMediaGenRow(row: ThreadFeedRow.WorkRow): Boolean = row.key.starts
 /**
  * Adds a card row for each generated image or video. Like RN's `viewed-images` entries
  * (`thread-feed/renderFeedEntry.tsx:145-205`) the card stays visible while its turn's work is folded, so it sits
- * before the next visible message instead of inside the work group.
+ * before the next visible message instead of inside the work group. An image file the agent opened gets the same place.
  */
 internal fun withMediaGenRows(rows: List<ThreadFeedRow>, source: ThreadFeedSource): List<ThreadFeedRow> {
     if (rows.isEmpty()) return rows
@@ -91,13 +99,18 @@ internal fun withMediaGenRows(rows: List<ThreadFeedRow>, source: ThreadFeedSourc
             is ThreadFeedSourceEntry.Activity -> {
                 val activity = entry.activity
                 if (activity.kind != ThreadFeedItemKind.DYNAMIC_TOOL) continue
-                val data = TurnItemRichMetadataStore.mediaGenForItem(activity.resolvedTurnItemId) ?: continue
-                cardsByIndex.getOrPut(insertAt) { ArrayDeque() }
-                    .addFirst(ThreadFeedRow.WorkRow(key = MEDIA_GEN_ROW_PREFIX + data.itemId, activity = activity))
+                val itemId = activity.resolvedTurnItemId
+                val cards = cardsByIndex.getOrPut(insertAt) { ArrayDeque() }
+                if (TurnItemRichMetadataStore.mediaGenForItem(itemId) == null) {
+                    val viewed = viewedImage(activity) ?: continue
+                    val path = viewed.shownImagePath
+                    if (path != null && cards.any { row -> (row as? ThreadFeedRow.WorkRow)?.let { viewedImage(it.activity)?.shownImagePath } == path }) continue
+                }
+                cards.addFirst(ThreadFeedRow.WorkRow(key = MEDIA_GEN_ROW_PREFIX + itemId, activity = activity))
             }
         }
     }
-    if (cardsByIndex.isEmpty()) return rows
+    if (cardsByIndex.values.all { it.isEmpty() }) return rows
     return buildList(rows.size + cardsByIndex.size) {
         rows.forEachIndexed { index, row ->
             cardsByIndex[index]?.let(::addAll)
@@ -107,34 +120,65 @@ internal fun withMediaGenRows(rows: List<ThreadFeedRow>, source: ThreadFeedSourc
     }
 }
 
+/** The facts of a finished call that opened an image file. A running call may not have written the file yet. */
+private fun viewedImage(activity: ThreadFeedActivity): TurnItemDetailMeta? =
+    TurnItemRichMetadataStore.itemDetail(activity.resolvedTurnItemId)
+        ?.takeIf { it.viewsImage && activity.lifecycle == ThreadFeedLifecycle.COMPLETED && !activity.indicatesFailure }
+
 private val ThreadFeedRow.isFeedTail: Boolean
     get() = this is ThreadFeedRow.Thinking || this is ThreadFeedRow.PendingMessage ||
         this is ThreadFeedRow.TurnThreadCards || this is ThreadFeedRow.Working
 
 /** RN `MobileMediaGenCard.tsx:176-192`. */
-internal fun mediaGenHeading(data: MediaGenCardData): String {
+@StringRes
+private fun mediaGenHeading(data: MediaGenCardData): Int {
     val video = data.kind == MediaKind.VIDEO
     val edit = data.operation == MediaOperation.EDIT_IMAGE
     return when (data.status) {
-        MediaGenCardStatus.FAILED -> "Generation failed"
-        MediaGenCardStatus.INTERRUPTED -> "Generation interrupted"
-        MediaGenCardStatus.RUNNING -> if (video) "Generating video…" else if (edit) "Editing image…" else "Generating image…"
-        MediaGenCardStatus.COMPLETED -> if (video) "Generated video" else if (edit) "Edited image" else "Generated image"
+        MediaGenCardStatus.FAILED -> R.string.b22_tools_media_failed
+        MediaGenCardStatus.INTERRUPTED -> R.string.b22_tools_media_interrupted
+        MediaGenCardStatus.RUNNING -> when {
+            video -> R.string.b22_tools_media_generating_video
+            edit -> R.string.b22_tools_media_editing_image
+            else -> R.string.b22_tools_media_generating_image
+        }
+        MediaGenCardStatus.COMPLETED -> when {
+            video -> R.string.b22_tools_media_generated_video
+            edit -> R.string.b22_tools_media_edited_image
+            else -> R.string.b22_tools_media_generated_image
+        }
     }
 }
 
-/** RN `MobileMediaGenCard.tsx:300-350`: size, length, ratio, then the inputs the media was made from. */
-internal fun mediaGenChips(data: MediaGenCardData): List<String> = buildList {
+/** The words of [mediaGenChips]; English unless the card passes the reader's language. */
+internal class MediaGenChipText(
+    val references: (Int) -> String = { if (it == 1) "1 ref" else "$it refs" },
+    val keyframes: (Int) -> String = { if (it == 1) "1 keyframe" else "$it keyframes" },
+    val audio: String = "Audio",
+    val alpha: String = "Alpha",
+)
+
+@Composable
+private fun localizedChips(data: MediaGenCardData): List<String> {
+    val references = if (data.referenceCount == 1) stringResource(R.string.b22_tools_media_ref_one) else stringResource(R.string.b22_tools_media_refs, data.referenceCount)
+    val keyframes = if (data.keyframeCount == 1) stringResource(R.string.b22_tools_media_keyframe_one) else stringResource(R.string.b22_tools_media_keyframes, data.keyframeCount)
+    return mediaGenChips(
+        data, MediaGenChipText({ references }, { keyframes }, stringResource(R.string.b22_tools_media_audio), stringResource(R.string.b22_tools_media_alpha)),
+    )
+}
+
+/** RN MobileMediaGenCard.tsx:300-350: size, length, ratio, then the inputs the media was made from. */
+internal fun mediaGenChips(data: MediaGenCardData, text: MediaGenChipText = MediaGenChipText()): List<String> = buildList {
     if (data.width != null && data.height != null && data.width > 0 && data.height > 0) add(data.width.toString() + "×" + data.height)
     data.durationMs?.takeIf { it > 0 }?.let { ms ->
         val seconds = ms / 1000.0
         add(if (seconds % 1.0 == 0.0) seconds.toLong().toString() + "s" else String.format(Locale.US, "%.1fs", seconds))
     }
     data.aspectRatio?.let(::add)
-    if (data.referenceCount > 0) add(if (data.referenceCount == 1) "1 ref" else data.referenceCount.toString() + " refs")
-    if (data.keyframeCount > 0) add(if (data.keyframeCount == 1) "1 keyframe" else data.keyframeCount.toString() + " keyframes")
-    if (data.hasAudio) add("Audio")
-    if (data.transparentBackground) add("Alpha")
+    if (data.referenceCount > 0) add(text.references(data.referenceCount))
+    if (data.keyframeCount > 0) add(text.keyframes(data.keyframeCount))
+    if (data.hasAudio) add(text.audio)
+    if (data.transparentBackground) add(text.alpha)
 }
 
 /**
@@ -179,8 +223,13 @@ private suspend fun findLibraryItem(environmentId: String, data: MediaGenCardDat
 @Composable
 internal fun ThreadMediaGenRow(row: ThreadFeedRow.WorkRow, storeRevision: Long) {
     val itemId = row.activity.resolvedTurnItemId
-    val data = remember(itemId, storeRevision) { TurnItemRichMetadataStore.mediaGenForItem(itemId) } ?: return
-    ThreadMediaGenCard(data, Modifier.padding(vertical = 4.dp))
+    val data = remember(itemId, storeRevision) { TurnItemRichMetadataStore.mediaGenForItem(itemId) }
+    if (data != null) {
+        ThreadMediaGenCard(data, Modifier.padding(vertical = 4.dp))
+        return
+    }
+    val meta = remember(itemId, storeRevision) { TurnItemRichMetadataStore.itemDetail(itemId) } ?: return
+    Box(Modifier.padding(vertical = 4.dp).widthIn(max = VIEWED_IMAGE_MAX_WIDTH)) { ThreadItemImages(itemId, meta, meta.namedImagePath) }
 }
 
 /** The generated image or video of a turn (RN `MobileMediaGenCard.tsx`): preview, details, prompt, then Reuse and Edit. */
@@ -188,7 +237,7 @@ internal fun ThreadMediaGenRow(row: ThreadFeedRow.WorkRow, storeRevision: Long) 
 @Composable
 internal fun ThreadMediaGenCard(data: MediaGenCardData, modifier: Modifier = Modifier) {
     val colors = GoatTheme.colors
-    val heading = mediaGenHeading(data)
+    val heading = stringResource(mediaGenHeading(data))
     val model = remember(data.provider, data.model) { formatMobileMediaModelLabel(data.provider, data.model) }
     GoatCard(modifier = modifier.fillMaxWidth(), radius = 16.dp, contentPadding = PaddingValues(12.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -204,7 +253,7 @@ internal fun ThreadMediaGenCard(data: MediaGenCardData, modifier: Modifier = Mod
                 }
             }
             MediaGenPreview(data, heading)
-            val chips = remember(data) { mediaGenChips(data) }
+            val chips = localizedChips(data)
             if (chips.isNotEmpty()) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     chips.forEach { chip ->
@@ -251,6 +300,9 @@ private fun MediaGenPreview(data: MediaGenCardData, heading: String) {
             MessageAttachmentList(remember(attachmentId, name) { listOf(MessageAttachmentRef(attachmentId, name, data.mimeType, 0L)) })
         }
         savedPath != null -> RichMarkdownImage(remember(savedPath) { MarkdownImageRef(savedPath, data.prompt ?: heading, null) })
+        video -> MediaUnavailable(onRetry = null)
+        // The host kept the image in the tool's output (RN resolveImageResource, MobileMediaGenCard.tsx:60-67).
+        else -> ThreadItemImages(data.itemId, TurnItemRichMetadataStore.itemDetail(data.itemId))
     }
 }
 

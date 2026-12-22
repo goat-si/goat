@@ -14756,7 +14756,7 @@
           "default": {
             "contextualNudgesEnabled": true,
             "dailyTokenBudget": 50000,
-            "enabled": false,
+            "enabled": true,
             "morningBriefingEnabled": true,
             "morningBriefingTime": "08:30",
             "morningBriefingWeekdays": [
@@ -14796,6 +14796,13 @@
           },
           "maxItems": 128,
           "type": "array"
+        },
+        "publicWebhookBaseUrl": {
+          "description": "The https address senders on the internet use to reach this host's webhooks, shown in webhook addresses\n([crate::public_webhook_base_url]). None: not set. A person's setting; the host never connects to it.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "pullRequestWatchPolicy": {
           "$ref": "#/$defs/PullRequestWatchPolicy",
@@ -20501,7 +20508,8 @@
             "session",
             "fallback",
             "fixed",
-            "watchdog"
+            "watchdog",
+            "proactive"
           ],
           "type": "string"
         },
@@ -21815,9 +21823,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "deliveryMode": {
+          "$ref": "#/$defs/ProactiveDeliveryMode",
+          "description": "Where a briefing appears. Left off the wire at its default."
+        },
         "enabled": {
-          "default": false,
-          "description": "Master opt-in switch (default false: zero background work until the person opts in).",
+          "default": true,
+          "description": "Master switch (default true). Off means no background work, no database and no model call.",
           "type": "boolean"
         },
         "morningBriefingEnabled": {
@@ -22092,6 +22104,21 @@
         "dismissed"
       ],
       "type": "string"
+    },
+    "ProactiveDeliveryMode": {
+      "description": "Where a proactive briefing appears.",
+      "oneOf": [
+        {
+          "const": "chat_and_card",
+          "description": "A message in the main bot chat, with the structured card for its sources.",
+          "type": "string"
+        },
+        {
+          "const": "card_only",
+          "description": "The structured card alone.",
+          "type": "string"
+        }
+      ]
     },
     "ProactiveDraft": {
       "description": "Owner-private draft reply for a passive Slack or Discord channel signal.",
@@ -41745,6 +41772,10 @@
         },
         "remoteComputerUse": {
           "description": "This host also routes machine-targeted `computer_use_permissions` to the named Pen peer\n(Settings > Computer use for another machine: its permissions, helper and readiness).\nClients send `machine` on it only when this is true. Omitted when false.",
+          "type": "boolean"
+        },
+        "remoteConversationBranching": {
+          "description": "This host forwards `rewind_branch`, `switch_branch`, `checkpoint_restore` and `checkpoint_redo` naming\nanother machine to that machine (`ui_thread_control.branch/1`). Omitted when false; an older\nhost refuses the machine, so a client never sends these frames for a remote thread.",
           "type": "boolean"
         },
         "remoteDeleteArchive": {

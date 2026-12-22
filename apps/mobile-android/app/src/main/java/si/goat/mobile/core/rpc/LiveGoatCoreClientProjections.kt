@@ -32,6 +32,7 @@ import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.PendingThreadDraft
+import si.goat.mobile.features.threads.ThreadFeedInputIntent
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadRunBoundary
 
@@ -177,12 +178,15 @@ internal object LiveGoatCoreClientProjections {
     )
     fun plainLine(markdown: String): String = LiveGoatCoreClientFeedParser.plainLine(markdown)
 
-    fun projectOutboxItems(entries: List<NativeOutboxEntryRecord>, environmentId: String, rawThreadId: String): List<OutboxMessageItem> =
+    /** [localNodeIdToEnvId] names the paired computers: a message sent to one of them through a Hub carries its node id. */
+    fun projectOutboxItems(
+        entries: List<NativeOutboxEntryRecord>, environmentId: String, rawThreadId: String, localNodeIdToEnvId: Map<String, String> = emptyMap(),
+    ): List<OutboxMessageItem> =
         entries.mapNotNull { entry ->
             if (entry.kind != NativeOutboxKind.THREAD_MESSAGE || entry.threadId != rawThreadId) return@mapNotNull null
             val payload = runCatching { JSONObject(entry.payloadJson) }.getOrNull()
             val params = payload?.optJSONObject("params") ?: payload
-            val logicalEnv = params?.optJSONObject("machine")?.trimmed("nodeId") ?: entry.environmentId
+            val logicalEnv = canonicalizeMachineNodeId(params?.optJSONObject("machine")?.trimmed("nodeId"), localNodeIdToEnvId) ?: entry.environmentId
             if (logicalEnv != environmentId) return@mapNotNull null
             val config = payload?.optJSONObject("changeThread")
             val model = config?.optJSONObject("modelSelection")
@@ -199,7 +203,9 @@ internal object LiveGoatCoreClientProjections {
                 ComposerAttachment(id = id, name = file.optString("name", id), kind = if (image) AttachmentKind.IMAGE else AttachmentKind.FILE, sizeLabel = "", mimeType = mime, sizeBytes = file.optLong("sizeBytes", -1L).takeIf { it >= 0L })
             }
             OutboxMessageItem(entry.entryId, HostScopedThreadId.format(logicalEnv, entry.threadId), params?.optString("text", "").orEmpty(),
-                selection, attachments, entry.status, entry.lastError, "now")
+                selection, attachments, entry.status, entry.lastError, "now",
+                intent = if (params?.trimmed("mode").equals("steer", ignoreCase = true)) ThreadFeedInputIntent.STEER else ThreadFeedInputIntent.NORMAL,
+                clientRequestId = entry.clientRequestId)
         }
 
     fun mapComposerModeToInputMode(rawMode: String): String = when (rawMode.trim().lowercase()) {

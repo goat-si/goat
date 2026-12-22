@@ -383,6 +383,9 @@ object ComposerInlineTokens {
         return false
     }
 
+    /** Code spans and fences of [text] as start and end offsets; a link in there is only an example. */
+    internal fun codeRanges(text: String): List<Pair<Int, Int>> = ArrayList<Pair<Int, Int>>().also { collectCodeRanges(text, it) }
+
     private fun collectCodeRanges(text: String, out: MutableList<Pair<Int, Int>>) {
         if (!text.contains('`') && !text.contains("~~~")) return
         var i = 0
@@ -540,19 +543,24 @@ fun AnnotatedString.Builder.appendComposerInlineHighlightedText(
 /**
  * IME-safe Compose [VisualTransformation] for the thread composer input field.
  *
- * Uses strict 1:1 text preservation with [OffsetMapping.Identity] so Korean Hangul jamo
- * composition, cursor placement, selection handles, and backspace never drift or glitch.
+ * Text without mention links keeps strict 1:1 offsets ([OffsetMapping.Identity]) so Korean Hangul jamo composition, cursor
+ * placement, selection handles, and backspace never drift or glitch. A mention link shows only its label; its field passes
+ * edits through [ComposerMentionLinks.keepWhole].
  */
 class ComposerInlineTokenVisualTransformation(
     private val colors: GoatColorTokens,
     private val includeSlashCommands: Boolean = true,
+    /** False for fields that only turn mention links into labels. */
+    private val highlightsTokens: Boolean = true,
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val raw = text.text
-        val tokens = ComposerInlineTokens.collectComposerHighlightTokens(
+        val tokens = if (!highlightsTokens) emptyList() else ComposerInlineTokens.collectComposerHighlightTokens(
             text = raw,
             includeSlashCommands = includeSlashCommands,
         )
+        val links = ComposerMentionLinks.find(raw)
+        if (links.isNotEmpty()) return withLabels(text, links, tokens)
         if (tokens.isEmpty()) {
             return TransformedText(text, OffsetMapping.Identity)
         }
@@ -569,11 +577,35 @@ class ComposerInlineTokenVisualTransformation(
         return TransformedText(highlighted, OffsetMapping.Identity)
     }
 
+    private fun withLabels(text: AnnotatedString, links: List<ComposerMentionLink>, tokens: List<ComposerInlineToken>): TransformedText {
+        val offsets = ComposerMentionOffsetMapping(links)
+        val shown = buildAnnotatedString {
+            var cursor = 0
+            for (link in links) {
+                append(text.subSequence(cursor, link.start))
+                pushStyle(ComposerInlineTokenPalette.spanStyleFor(ComposerInlineTokenType.MENTION, colors))
+                append(link.label)
+                pop()
+                cursor = link.end
+            }
+            append(text.subSequence(cursor, text.length))
+            for (token in tokens) {
+                if (links.any { token.start < it.end && token.end > it.start }) continue
+                addStyle(
+                    style = ComposerInlineTokenPalette.spanStyleFor(token.type, colors),
+                    start = offsets.originalToTransformed(token.start),
+                    end = offsets.originalToTransformed(token.end),
+                )
+            }
+        }
+        return TransformedText(shown, offsets)
+    }
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is ComposerInlineTokenVisualTransformation) return false
-        return colors == other.colors && includeSlashCommands == other.includeSlashCommands
+        return colors == other.colors && includeSlashCommands == other.includeSlashCommands && highlightsTokens == other.highlightsTokens
     }
 
-    override fun hashCode(): Int = 31 * colors.hashCode() + includeSlashCommands.hashCode()
+    override fun hashCode(): Int = 31 * (31 * colors.hashCode() + includeSlashCommands.hashCode()) + highlightsTokens.hashCode()
 }

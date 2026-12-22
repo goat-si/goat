@@ -910,6 +910,29 @@ mod keep_awake_lease_tests {
     }
 
     #[test]
+    fn phone_policy_rejects_a_public_webhook_address_update() {
+        let allowed = |patch: serde_json::Value| {
+            let mut frame = serde_json::json!({
+                "type": "update_settings", "reqId": "r1", "clientRequestId": "c1", "promptSuggestions": true
+            });
+            frame
+                .as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            phone::phone_frame_allowed_for_grant(
+                &serde_json::from_value(frame).unwrap(),
+                goat2_contracts::PhoneTrustLevel::Owner,
+                &crate::phones::default_owner_scopes(),
+            )
+        };
+        assert!(allowed(serde_json::json!({})));
+        assert!(!allowed(
+            serde_json::json!({"publicWebhookBaseUrl": "https://hooks.example.com"})
+        ));
+        assert!(!allowed(serde_json::json!({"publicWebhookBaseUrl": ""})));
+    }
+
+    #[test]
     fn phone_policy_rejects_keep_awake_display_update() {
         let frame: ClientFrame = serde_json::from_value(serde_json::json!({
             "type": "update_settings",

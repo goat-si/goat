@@ -234,6 +234,7 @@ extension LiveGoatCoreClient {
             let name = (profile["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue ?? raw
             let isMain = LiveGoatCoreClientProjections.isMainBotProfile(profile)
             let chats = Self.decodeOpenChats(profile: profile, sessionThreadID: thread, botName: name, liveThreadsByRawID: liveThreadsByRawID)
+            let closedChats = Self.decodeClosedChats(profile: profile, botName: name, liveThreadsByRawID: liveThreadsByRawID)
             let decodedFace = BotFaceDescriptor.decode(from: profile["face"] as? [String: Any], isMain: isMain)
             let face: BotFaceDescriptor? = (decodedFace != nil && !isMain && decodedFace!.isGoat)
                 ? BotFaceDescriptor(shape: decodedFace!.shape, color: decodedFace!.color, isGoat: false, imageURL: decodedFace!.imageURL, imageCrop: decodedFace!.imageCrop)
@@ -249,7 +250,7 @@ extension LiveGoatCoreClient {
             return GoatBotFullBot(
                 id: HostScopedThreadID.format(environmentID: botEnvironmentID, threadID: raw),
                 name: name, machineName: machineLabel, machineID: botEnvironmentID, isConnected: true,
-                chats: chats, chatTabsSupported: hostSupportsChatTabs || chats.count > 1, isMain: isMain,
+                chats: chats, closedChats: closedChats, chatTabsSupported: hostSupportsChatTabs || chats.count > 1, isMain: isMain,
                 acceptsAttachments: true, maxUploadBytes: Int(Self.maxSentAttachmentBytes),
                 face: face, modelState: modelState, isHubHosted: isHubHosted
             )
@@ -330,6 +331,19 @@ extension LiveGoatCoreClient {
     }
 
     public func goatBotCancelQueued(botID: String, chatID: String, inputID: String) async throws {
+        try await changeQueued("cancel_queued", botID: botID, chatID: chatID, inputID: inputID, denied: "Permission required to cancel a queued message.")
+    }
+
+    public func goatBotCanReach(botID: String, chatID: String) async -> Bool {
+        guard let target = try? confirmedBotTarget(botID, thread: chatID) else { return false }
+        return (try? requireAttachedSocket(for: target.transportEnvironmentID)) != nil
+    }
+
+    public func goatBotSteerQueued(botID: String, chatID: String, inputID: String) async throws {
+        try await changeQueued("promote_to_steer", botID: botID, chatID: chatID, inputID: inputID, denied: "Permission required to steer a queued message.")
+    }
+
+    private func changeQueued(_ method: String, botID: String, chatID: String, inputID: String, denied: String) async throws {
         let trimmedInput = inputID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedInput.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Missing queued message ID.")
@@ -337,7 +351,7 @@ extension LiveGoatCoreClient {
         let target = try confirmedBotTarget(botID, thread: chatID)
         _ = try requireOperableBotSettingsEnvironment(
             target.transportEnvironmentID,
-            message: "Permission required to cancel a queued message."
+            message: denied
         )
         var params: [String: Any] = [
             "threadId": chatID,
@@ -348,7 +362,7 @@ extension LiveGoatCoreClient {
         }
         _ = try await performCanonicalRPC(
             environmentID: target.transportEnvironmentID,
-            method: "cancel_queued",
+            method: method,
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
             clientRequestID: UUID().uuidString
         )
@@ -602,7 +616,27 @@ extension LiveGoatCoreClient {
     }
 
     static func openChatThreadIDs(profile: [String: Any], sessionThreadID: String) -> Set<String> {
-        var ids: Set<String> = [sessionThreadID]
+        openTabIDs(profile: profile).union([sessionThreadID])
+    }
+
+    /// Most recently closed first, as the host's last_closed_chat orders them; the later tab wins a tie.
+    static func decodeClosedChats(
+        profile: [String: Any], botName: String, liveThreadsByRawID: [String: ThreadSummary]
+    ) -> [GoatBotChat] {
+        let closed = ((profile["chatTabs"] as? [[String: Any]]) ?? []).enumerated().compactMap { index, tab -> (Date, Int, String)? in
+            guard let closedAt = (tab["closedAt"] as? String)?.nonEmptyValue,
+                  let id = (tab["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue,
+                  !id.contains("::") else { return nil }
+            return (RFC3339FastParser.parseDate(closedAt) ?? .distantPast, index, id)
+        }
+        return closed.sorted { ($0.0, $0.1) > ($1.0, $1.1) }.map { _, _, id in
+            let title = liveThreadsByRawID[id]?.title.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue
+            return GoatBotChat(id: id, title: title ?? botName)
+        }
+    }
+
+    private static func openTabIDs(profile: [String: Any]) -> Set<String> {
+        var ids: Set<String> = []
         for tab in (profile["chatTabs"] as? [[String: Any]]) ?? [] {
             if let closedAt = tab["closedAt"] as? String, !closedAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
             if let tabThread = (tab["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),

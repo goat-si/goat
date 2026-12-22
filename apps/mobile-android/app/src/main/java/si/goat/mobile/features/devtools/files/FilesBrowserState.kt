@@ -45,6 +45,8 @@ data class FilesBrowserUiState(
     val treeState: FilesBrowserLoadState = FilesBrowserLoadState.Idle,
     val previewState: FilePreviewLoadState = FilePreviewLoadState.Idle,
     val richMediaState: WorkspaceRichMediaState = WorkspaceRichMediaState.Idle,
+    /** All the host sent of the open text file; the preview pages through it. */
+    val fileText: WorkspaceFileText? = null,
     val searchResults: List<FileSearchMatchItem> = emptyList(),
     val isSearching: Boolean = false,
     val isRefreshing: Boolean = false,

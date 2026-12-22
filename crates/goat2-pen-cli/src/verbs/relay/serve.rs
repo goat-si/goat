@@ -22,8 +22,9 @@ use goat2_pen_relay::budget::{DEFAULT_MAX_QUEUED, DEFAULT_MAX_QUEUED_PER_SOURCE}
 use goat2_pen_relay::contract::{ACTIVE_MAX, PENDING_MAX};
 use goat2_pen_relay::policy::Token;
 use goat2_pen_relay::serve::flags::{
-    loopback_host, parse_quota_flags, parse_traffic_nodes, parse_trust_proxy_cidrs,
-    parse_ws_ticket_allowed_origins, split_host_port, valid_room_id, validate_admin_config,
+    WebhookFlags, loopback_host, parse_quota_flags, parse_traffic_nodes, parse_trust_proxy_cidrs,
+    parse_webhook_flags, parse_ws_ticket_allowed_origins, split_host_port, valid_room_id,
+    validate_admin_config,
 };
 use goat2_pen_relay::serve::keys::read_entitlement_keys;
 use goat2_pen_relay::serve::push_env::Getenv;
@@ -292,6 +293,24 @@ pub(super) fn parse_serve(args: &[String], err: &mut dyn Write) -> Result<ServeO
     );
     fs.string("trust-proxy-cidrs", "", "comma-separated proxy CIDRs whose X-Forwarded-For header is trusted (empty: ignore proxy headers)");
     fs.bool("trust-cf-connecting-ip", false, "honor CF-Connecting-IP header from peers matching --trust-proxy-cidrs (enable only behind Cloudflare)");
+    fs.string("webhook-listen", "", "address of the public webhook listener (empty: none); it serves POST /v1/hooks/<token> and GET /healthz only and needs entitlement keys");
+    fs.string(
+        "webhook-host",
+        "",
+        "DNS name senders use for webhooks without a custom domain",
+    );
+    fs.string(
+        "webhook-state",
+        "",
+        "file that keeps the webhook routes across restarts (it holds token hashes, never tokens)",
+    );
+    fs.int(
+        "webhook-store-deadline-ms",
+        5000,
+        "how long a sender waits for the host to store a webhook, 2000 to 10000",
+    );
+    fs.string("webhook-cert", "", "TLS certificate file of the webhook listener; without one it listens on loopback only, for a TLS proxy");
+    fs.string("webhook-key", "", "TLS key file of the webhook listener");
     let rest = match fs.parse(args, err) {
         Parse::Ok(rest) => rest,
         Parse::Help => return Err(Failure::Help),
@@ -488,7 +507,22 @@ pub(super) fn parse_serve(args: &[String], err: &mut dyn Write) -> Result<ServeO
     } else {
         TlsMode::Plain
     };
-    let mut config = Config::default();
+    let webhook_ingress = parse_webhook_flags(
+        WebhookFlags {
+            listen: fs.str("webhook-listen"),
+            host: fs.str("webhook-host"),
+            state: fs.str("webhook-state"),
+            store_deadline_ms: fs.num("webhook-store-deadline-ms"),
+            cert: fs.str("webhook-cert"),
+            key: fs.str("webhook-key"),
+        },
+        !keys.is_empty() || keys_path.is_some(),
+    )
+    .map_err(bad)?;
+    let mut config = Config {
+        webhook_ingress,
+        ..Config::default()
+    };
     config.transport.public_origin = public_origin;
     config.transport.max_sockets = max_sockets as usize;
     config.transport.max_per_ip = max_per_ip as usize;

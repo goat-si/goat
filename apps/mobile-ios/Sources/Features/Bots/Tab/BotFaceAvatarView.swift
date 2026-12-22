@@ -428,6 +428,8 @@ public struct BotFaceAvatarView: View {
     public let size: CGFloat
     public let eyeColor: Color?
     public let loadAvatar: BotAvatarImageLoader?
+    /// Lets a drawn face blink and look around. Pictures and emoji hold still, and so does a face without this.
+    var motion: BotFaceMotionRequest?
 
     @State private var loadedImage: GoatCachedImage?
     @State private var loadedKey: String?
@@ -572,14 +574,27 @@ public struct BotFaceAvatarView: View {
             }
 
         case .goatMark:
-            GoatBotGlyphView(size: size, inkColor: palette.icon.color, eyeColor: resolvedEyeColor)
+            drawn(.goat(ink: palette.icon.color))
 
         case .preset(let preset, let colorHex):
-            BotPresetFace(preset: preset, colorHex: colorHex, size: size, eyeColor: resolvedEyeColor)
+            drawn(.preset(preset, colorHex: colorHex))
 
         case .emoji(let text, let colorHex):
             emojiView(text: text, colorHex: colorHex)
         }
+    }
+
+    private func drawn(_ drawing: BotDrawnFace.Drawing) -> some View {
+        BotDrawnFace(
+            drawing: drawing, size: size, eyeColor: resolvedEyeColor, seed: HostScopedThreadID.rawThreadID(from: botID), request: motion
+        )
+    }
+
+    /// How this face says what its bot does.
+    func moving(_ request: BotFaceMotionRequest?) -> BotFaceAvatarView {
+        var view = self
+        view.motion = request
+        return view
     }
 
     @ViewBuilder

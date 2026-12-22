@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -46,6 +47,8 @@ import si.goat.mobile.features.threads.agents.SubagentPillSegment
 import si.goat.mobile.features.threads.agents.SubagentStatus
 import si.goat.mobile.features.threads.agents.ThreadAgentsSheetContent
 import si.goat.mobile.features.threads.agents.canStopAgentSheetEntry
+import si.goat.mobile.features.threads.agents.nativeStopTarget
+import si.goat.mobile.features.threads.agents.stopNativeAgent
 import si.goat.mobile.features.threads.agents.deriveAgentsCapsulePill
 import si.goat.mobile.features.threads.agents.projectThreadAgentsSheetSections
 import si.goat.mobile.features.devtools.diff.DiffViewerScreen
@@ -157,6 +160,7 @@ internal fun GoatDestinationRegistry.registerThreadAgentsForClient(coreClient: G
                 metadata = metadata,
             )
         }
+        val resources = LocalContext.current.resources
         var stopError by remember(agentsRoute.ref) { mutableStateOf<String?>(null) }
         Column(modifier = Modifier.fillMaxWidth()) {
             ThreadSheetActionHelper.BlockerBanner(errorMessage = stopError, onDismiss = { stopError = null })
@@ -185,6 +189,11 @@ internal fun GoatDestinationRegistry.registerThreadAgentsForClient(coreClient: G
                 },
                 onStopSubagent = { entry ->
                     if (!canStopAgentSheetEntry(entry)) return@ThreadAgentsSheetContent
+                    nativeStopTarget(entry)?.let { native ->
+                        stopError = null
+                        scope.launch { stopError = stopNativeAgent(coreClient, key, native)?.text(resources) }
+                        return@ThreadAgentsSheetContent
+                    }
                     val childId = entry.childThreadId?.takeIf { it.isNotBlank() } ?: return@ThreadAgentsSheetContent
                     val targetEnv = entry.childEnvironmentId?.takeIf { it.isNotBlank() } ?: agentsRoute.ref.environmentId
                     val targetKey = coreClient.threadKey(targetEnv, childId)

@@ -1,13 +1,21 @@
-// Shared typed Proactive Bot command runner and formatting helpers for apps/web.
+// Everything apps/web shares about the Proactive Bot: the typed command runner, formatting helpers, and the one path
+// every control (briefing card, inspector, settings card) saves HostSettings.proactiveBot through.
+import { useState, useSyncExternalStore } from "react";
 import type {
   ProactiveAction,
   ProactiveActionResult,
   ProactiveAuditOutcome,
   ProactiveBotSettings,
   ProactiveSourceKind,
+  HostSettings,
 } from "@goat2/contracts-rs";
-import { buildProactiveActionFrame, DEFAULT_PROACTIVE_BOT_SETTINGS, newId } from "@goat2/client";
+import { buildProactiveActionFrame, computeProactiveSnoozeUntilMs, DEFAULT_PROACTIVE_BOT_SETTINGS, newId } from "@goat2/client";
 import type { HostClient } from "../host/client.ts";
+import { toastManager } from "../components/ui/toast.tsx";
+import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
+import { useWebT, webT } from "../i18n/index.ts";
+import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
+import "./proactive.css";
 
 export interface ProactiveActionAnswer {
   readonly ok: boolean;
@@ -136,4 +144,175 @@ export function parseCsvTokens(raw: string): string[] {
     }
   }
   return out;
+}
+
+type SettingsClient = Pick<HostClient, "watchSettings" | "updateSettings">;
+
+export type ProactiveSettingsChange = (latest: ProactiveBotSettings) => ProactiveBotSettings;
+
+export type ProactiveSettingsWrite =
+  | { readonly ok: true; readonly previous: ProactiveBotSettings; readonly next: ProactiveBotSettings }
+  | { readonly ok: false; readonly errorMessage?: string | undefined };
+
+const SETTINGS_READ_TIMEOUT_MS = 8_000;
+
+/** The last write, used until the settings feed moves past the value it was based on. */
+const written = new WeakMap<SettingsClient, { readonly base: ProactiveBotSettings | undefined; readonly value: ProactiveBotSettings }>();
+const queues = new WeakMap<SettingsClient, Promise<unknown>>();
+
+function readHostSettings(client: SettingsClient): Promise<HostSettings> {
+  return new Promise((resolve, reject) => {
+    let stop: (() => void) | null = null;
+    let settled = false;
+    const finish = (settings: HostSettings | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      // The feed may answer before watchSettings returns its release.
+      queueMicrotask(() => stop?.());
+      if (settings) resolve(settings);
+      else reject(new Error(""));
+    };
+    const timer = setTimeout(() => finish(null), SETTINGS_READ_TIMEOUT_MS);
+    stop = client.watchSettings((settings) => {
+      if (settings) finish(settings);
+    });
+  });
+}
+
+/** Applies the change to the latest proactive settings and saves them. Writes from one client run one at a time. */
+export function updateProactiveSettings(client: SettingsClient, change: ProactiveSettingsChange): Promise<ProactiveSettingsWrite> {
+  const write = async (): Promise<ProactiveSettingsWrite> => {
+    try {
+      const base = (await readHostSettings(client)).proactiveBot;
+      const pending = written.get(client);
+      const previous = normalizeProactiveSettings(pending && pending.base === base ? pending.value : base);
+      const next = change(previous);
+      const res = await client.updateSettings({ proactiveBot: next });
+      if (!res.ok) return { ok: false, errorMessage: res.error?.message };
+      written.set(client, { base, value: next });
+      return { ok: true, previous, next };
+    } catch (err: unknown) {
+      return { ok: false, errorMessage: err instanceof Error && err.message ? err.message : undefined };
+    }
+  };
+  const queued = (queues.get(client) ?? Promise.resolve()).then(write);
+  queues.set(client, queued);
+  return queued;
+}
+
+interface ProactiveSettingsStore {
+  readonly subscribe: (notify: () => void) => () => void;
+  readonly get: () => ProactiveBotSettings | null;
+}
+
+const stores = new WeakMap<SettingsClient, ProactiveSettingsStore>();
+
+/** One snapshot per client, kept the same object until the host sends a different one. */
+function settingsStore(client: SettingsClient): ProactiveSettingsStore {
+  let store = stores.get(client);
+  if (store) return store;
+  let raw: ProactiveBotSettings | undefined;
+  let value: ProactiveBotSettings | null = null;
+  store = {
+    subscribe: (notify) =>
+      client.watchSettings((next) => {
+        if (!next) return;
+        if (value === null || next.proactiveBot !== raw) {
+          raw = next.proactiveBot;
+          value = normalizeProactiveSettings(raw);
+        }
+        // Every subscriber hears about it, also the ones that run after the snapshot is already current.
+        notify();
+      }),
+    get: () => value,
+  };
+  stores.set(client, store);
+  return store;
+}
+
+/** The host's proactive settings, or null until the settings feed has answered. */
+export function useProactiveSettings(): ProactiveBotSettings | null {
+  const store = settingsStore(useClient());
+  return useSyncExternalStore(store.subscribe, store.get);
+}
+
+/** The id of the Proactive card in Settings, the target of every Settings control. */
+export const PROACTIVE_SETTINGS_ANCHOR = "proactive-briefings";
+
+const UNDO_TOAST_MS = 10_000;
+
+export function useProactiveControls() {
+  const tr = useWebT();
+  const client = useClient();
+  const { now } = useHostContext();
+  const navigate = useNavigate();
+  const mainBotId = useHostSelector(
+    (s) => Object.values(s.state.bots).find((bot) => bot.role === "main" && !bot.archivedAt)?.botId,
+    Object.is,
+  );
+  const settings = useProactiveSettings();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const save = async (change: ProactiveSettingsChange) => {
+    setBusy(true);
+    setError(null);
+    const res = await updateProactiveSettings(client, change);
+    setBusy(false);
+    if (!res.ok) setError(res.errorMessage ?? tr("botHome.proactive.saveFailed"));
+    return res;
+  };
+
+  const pause4h = async () => {
+    const until = computeProactiveSnoozeUntilMs(now().getTime(), "4h");
+    const res = await save((latest) => ({ ...latest, paused: false, pausedUntilMs: until }));
+    if (res.ok) {
+      toastManager.add({
+        type: "success",
+        title: webT("botHome.proactive.pausedToast", { time: formatProactiveTimestamp(until) }),
+      });
+    }
+  };
+
+  const resume = async () => {
+    await save(({ pausedUntilMs: _until, ...latest }) => ({ ...latest, paused: false }));
+  };
+
+  const turnOff = async () => {
+    const res = await save((latest) => ({ ...latest, enabled: false }));
+    if (!res.ok) return;
+    const wasEnabled = res.previous.enabled;
+    // The clicked control may be gone by the time Undo is pressed, so this write reports through its own toast.
+    const toastId = toastManager.add({
+      type: "success",
+      title: webT("botHome.proactive.turnedOffToast"),
+      timeout: UNDO_TOAST_MS,
+      actionProps: {
+        children: webT("botHome.proactive.undo"),
+        onClick: () => {
+          toastManager.close(toastId);
+          void updateProactiveSettings(client, (latest) => ({ ...latest, enabled: wasEnabled })).then((undone) => {
+            if (!undone.ok) {
+              toastManager.add({ type: "error", title: undone.errorMessage ?? webT("botHome.proactive.saveFailed") });
+            }
+          });
+        },
+      },
+    });
+  };
+
+  const openSettings = () => {
+    // An empty scopeMachine names this machine, where these settings live, whatever Settings showed last.
+    void navigate({
+      to: "/settings/bots-channels",
+      search: { scopeMachine: "", ...(mainBotId ? { botId: mainBotId } : {}) },
+      hash: PROACTIVE_SETTINGS_ANCHOR,
+    });
+  };
+
+  const enabled = settings?.enabled ?? true;
+  const pausedIndefinitely = settings?.paused === true;
+
+  return { settings, enabled, pausedIndefinitely, busy, error, pause4h, resume, turnOff, openSettings };
 }

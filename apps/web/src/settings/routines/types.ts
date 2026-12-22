@@ -44,6 +44,8 @@ export interface RoutineWebhookSchedule {
   readonly signatureEncoding?: WebhookSignatureEncoding | null;
   readonly timestampHeader?: string | null;
   readonly webhookUrl?: string | null;
+  /** The host's own path (/v1/hooks/...) when it reported no full address. */
+  readonly webhookPath?: string | null;
   readonly webhookUrlUnavailableReason?: string | null;
   readonly secretPreview?: string | null;
   readonly secret?: string | null;

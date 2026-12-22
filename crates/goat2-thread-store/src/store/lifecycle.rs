@@ -148,6 +148,7 @@ impl Store {
         let initial_faults = opts.faults;
         let max_open_logs = opts.max_open_logs;
         let store = Store {
+            cold_log: Default::default(),
             root,
             opts,
             read_only,

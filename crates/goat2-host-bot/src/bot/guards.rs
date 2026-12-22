@@ -970,7 +970,7 @@ fn forget_inputs(guards: &mut Guards, run: &RunId, inputs: &[InputId]) {
 
 /// Scheduled system turns have one result slot. A tool may run before the
 /// watcher has seen RunStarted, so also match the active input in that window.
-fn is_firing(host: &Host, run: &RunId) -> bool {
+pub(crate) fn is_firing(host: &Host, run: &RunId) -> bool {
     let pending: Vec<_> = {
         let active = host
             .scheduled_tasks()

@@ -51,6 +51,8 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
 
     private let lock = NSLock()
     private let timerQueue: DispatchQueue
+    /// The machines open thread screens keep linked through a relaying host (`ThreadMachineInterest.swift`).
+    let threadInterest = ThreadMachineInterestHolds()
     private let nowMsProvider: @Sendable () -> UInt64
     let relayIdleCloseMs: UInt64, lanIdleCloseMs: UInt64, switchGraceMs: UInt64, backgroundCloseMs: UInt64
 

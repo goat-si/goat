@@ -269,3 +269,38 @@ fn a_legacy_proactive_store_is_converted_by_upkeep_and_keeps_its_rows() {
     assert_eq!(audit.len(), 1);
     assert_eq!(audit[0].detail, "kept");
 }
+
+/// Hundreds of reads and writes share one connection, and a firing already looked up costs no query.
+#[test]
+fn proactive_store_reuses_one_connection_and_caches_firings() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = ProactiveStore::open(dir.path()).expect("open");
+    for n in 0..200 {
+        assert!(
+            !store
+                .has_firing_id("morning:goat:2026-12-22")
+                .expect("read")
+        );
+        store
+            .record_completed_firing(&format!("sweep:{n}"), ProactiveAuditOutcome::NothingToDo, n)
+            .expect("write");
+    }
+    store
+        .record_completed_firing(
+            "morning:goat:2026-12-22",
+            ProactiveAuditOutcome::Surfaced,
+            1,
+        )
+        .expect("write");
+    assert!(
+        store
+            .has_firing_id("morning:goat:2026-12-22")
+            .expect("read")
+    );
+    assert!(
+        store
+            .has_firing_id("sweep:0")
+            .expect("evicted from the cache, read from disk")
+    );
+    assert_eq!(store.connections_opened(), 1);
+}

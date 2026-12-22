@@ -127,6 +127,29 @@ pub fn is_internal_header(name: &str) -> bool {
     name.to_ascii_lowercase().starts_with("x-goat-internal-")
 }
 
+/// Like [handle_edge_delivery], at the epoch of the route this Hub holds. A webhook without a public route here is a
+/// 404: a stale binding at a relay reaches nothing.
+pub fn handle_relay_delivery(
+    gateway: &WebhookIngressGateway,
+    store: &super::store::GatewayStore,
+    delivery: &PublicWebhookDelivery,
+) -> (WebhookEdgeAck, Option<&'static str>) {
+    match store.public_route(&delivery.webhook_id) {
+        Ok(Some(route)) => {
+            // Another gateway over the same store may have changed the endpoint since.
+            if gateway
+                .sync_endpoint_from_store(&delivery.webhook_id)
+                .is_err()
+            {
+                return (WebhookEdgeAck::Rejected(503), None);
+            }
+            handle_edge_delivery(gateway, delivery, route.hub_epoch)
+        }
+        Ok(None) => (WebhookEdgeAck::Rejected(404), None),
+        Err(_) => (WebhookEdgeAck::Rejected(503), None),
+    }
+}
+
 /// Verify and durably store one delivery the relay edge framed, as this Hub at `current_epoch`. A delivery
 /// framed for another epoch is answered [`WebhookEdgeAck::HubOffline`] (the relay retries against the Hub it
 /// now holds). Header hygiene is re-checked here: an internal header or a malformed body is a `400`.
@@ -137,11 +160,6 @@ pub fn handle_edge_delivery(
 ) -> (WebhookEdgeAck, Option<&'static str>) {
     if delivery.hub_epoch != current_epoch {
         return (WebhookEdgeAck::HubOffline, Some("hub_epoch_mismatch"));
-    }
-    // No gateway endpoint declares a URL secret yet (Stage 1): a delivery that carries one is not for any
-    // endpoint here, so it is refused like an unknown route instead of being accepted without the check.
-    if delivery.url_secret.is_some() {
-        return (WebhookEdgeAck::Rejected(404), None);
     }
     let Ok(body) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&delivery.body_b64)
     else {
@@ -155,10 +173,18 @@ pub fn handle_edge_delivery(
         }
         headers.insert(lower, value.clone());
     }
-    headers.insert("x-goat-internal-path".into(), delivery.path.clone());
+    // Recorded under the Hub's own route: neither the public token nor a URL secret reaches the outbox.
+    headers.insert(
+        "x-goat-internal-path".into(),
+        format!("/v1/hooks/{}", delivery.webhook_id),
+    );
+    if let Some(url_secret) = &delivery.url_secret {
+        headers.insert("x-goat-internal-path-secret".into(), url_secret.clone());
+    }
     headers.insert("x-goat-internal-query".into(), delivery.query.clone());
     let mut request = InboundWebhookRequest::new(delivery.webhook_id.clone(), headers, body);
     request.source_ip = Some(delivery.peer_ip.clone());
+    request.refuse_undeclared_url_secret = true;
     let result = gateway.verify_delivery(&request);
     (edge_ack_for(&result), edge_error_code(&result))
 }

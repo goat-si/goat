@@ -21,6 +21,11 @@ export interface HeldInputSnapshot {
 /** Thrown inside a send when its lease ended before the input went out: nothing reached the page. */
 export const NOT_DISPATCHED: Error = new Error("The CDP lease ended before the input went out.");
 
+/** Thrown inside a send when an unfocused guest cannot take the input: nothing was sent anywhere. */
+export class GuestInputRefusedError extends Error {
+  override readonly name = "GuestInputRefusedError";
+}
+
 /** One snapshot of several, each button and key once (the first snapshot's press point wins); null when nothing is held. */
 export function mergeHeldInput(snapshots: ReadonlyArray<HeldInputSnapshot | null>): HeldInputSnapshot | null {
   const buttons = new Map<string, HeldButton>();

@@ -115,7 +115,6 @@ final class LiveIOSBlindSpot2Tests: XCTestCase {
         var isRecording = false
         var cancelCount = 0
         var startCount = 0
-        private var cancelWaiters: [CheckedContinuation<Void, Never>] = []
 
         func prepareToRecord() async throws {}
 
@@ -139,23 +138,6 @@ final class LiveIOSBlindSpot2Tests: XCTestCase {
         func cancelRecording() async {
             isRecording = false
             cancelCount += 1
-            let waiters = cancelWaiters
-            cancelWaiters.removeAll()
-            for waiter in waiters {
-                waiter.resume()
-            }
-        }
-
-        func waitForCancelCount(atLeast target: Int) async {
-            while cancelCount < target {
-                await withCheckedContinuation { continuation in
-                    if cancelCount >= target {
-                        continuation.resume()
-                    } else {
-                        cancelWaiters.append(continuation)
-                    }
-                }
-            }
         }
 
         func sampleDecibels() async -> Double? {
@@ -203,6 +185,8 @@ final class LiveIOSBlindSpot2Tests: XCTestCase {
         )
         if connect {
             _ = try await client.loadWorkspaceSnapshot()
+            // Only the home machine dials on load (two-socket governor); connecting another one is an explicit user action.
+            for item in machines.dropFirst() { _ = try await client.reconnectMachine(id: item.envID) }
             for opened in bridge.openedSocketPairs {
                 bridge.inner.triggerWake(with: NativeChangeBatch(
                     changes: [.socketStateChanged(environmentID: opened.environmentID, socketID: opened.socketID, state: "connected", detail: nil)],
@@ -325,6 +309,8 @@ final class LiveIOSBlindSpot2Tests: XCTestCase {
             }
             """)
         }
+        // Let the passes queued by the hellos finish, so exactly one pass sees the token.
+        await client.waitForPushRegistrationIdle()
         client.registerApnsDeviceTokenHex("1122334455667788", environment: "sandbox")
         await client.waitForPushRegistrationIdle()
 
@@ -336,7 +322,10 @@ final class LiveIOSBlindSpot2Tests: XCTestCase {
         let bridge = RecordingPushBridge()
         let client = try await Self.makeConnectedLiveClient(bridge: bridge, connect: false)
         client.updateClientPresence(ClientPresenceState(focused: false, visible: false, mode: "threads"))
+        _ = try await client.loadWorkspaceSnapshot()
+        XCTAssertTrue(bridge.openedSocketPairs.isEmpty, "A hidden app must not dial")
 
+        client.updateClientPresence(ClientPresenceState(focused: false, visible: true, mode: "threads"))
         _ = try await client.loadWorkspaceSnapshot()
         let opened = try XCTUnwrap(bridge.openedSocketPairs.first)
         bridge.inner.triggerWake(with: NativeChangeBatch(
@@ -345,12 +334,19 @@ final class LiveIOSBlindSpot2Tests: XCTestCase {
         ))
         await client.waitForDrainIdle()
 
-        let presenceFrame = bridge.inner.rawFramesSent
-            .compactMap { Self.parseJSON($0.text) }
-            .last(where: { ($0["type"] as? String) == "set_client_presence" })
-        XCTAssertEqual(presenceFrame?["focused"] as? Bool, false)
-        XCTAssertEqual(presenceFrame?["visible"] as? Bool, false)
-        XCTAssertEqual(presenceFrame?["mode"] as? String, "threads")
+        func lastPresence() -> [String: Any]? {
+            bridge.inner.rawFramesSent
+                .compactMap { Self.parseJSON($0.text) }
+                .last(where: { ($0["type"] as? String) == "set_client_presence" })
+        }
+        XCTAssertEqual(lastPresence()?["focused"] as? Bool, false)
+        XCTAssertEqual(lastPresence()?["visible"] as? Bool, true)
+        XCTAssertEqual(lastPresence()?["mode"] as? String, "threads")
+
+        // Hiding the app while connected tells the host, so it stops holding push alerts back.
+        client.updateClientPresence(ClientPresenceState(focused: false, visible: false, mode: "threads"))
+        XCTAssertEqual(lastPresence()?["visible"] as? Bool, false)
+        XCTAssertEqual(lastPresence()?["focused"] as? Bool, false)
     }
 
     func testPhoneAlertAndTemporaryWebSessionAlertFramesAreHandledAndDeduplicated() async throws {
@@ -667,7 +663,8 @@ final class LiveIOSBlindSpot2Tests: XCTestCase {
 
         // App resigns active -> recorder MUST immediately stop & tear down mic.
         center.post(name: ComposerDictationEngine.appWillResignActiveNotification, object: nil)
-        await spy.waitForCancelCount(atLeast: 1)
+        // Each stop cancels twice: once from the recorder guard and once from the view model.
+        await waitUntilPolled("both cancels of the first stop") { await spy.cancelCount == 2 }
         let deadline1 = ContinuousClock.now.advanced(by: .seconds(2))
         while voice.state.phase == .recording && ContinuousClock.now < deadline1 {
             await Task.yield()
@@ -693,7 +690,8 @@ final class LiveIOSBlindSpot2Tests: XCTestCase {
 
         let cancelsBeforeBackground = await spy.cancelCount
         center.post(name: ComposerDictationEngine.appDidEnterBackgroundNotification, object: nil)
-        await spy.waitForCancelCount(atLeast: cancelsBeforeBackground + 1)
+        XCTAssertEqual(cancelsBeforeBackground, 4, "The start refused in the background cancels twice as well")
+        await waitUntilPolled("both cancels of the second stop") { await spy.cancelCount == 6 }
         let deadline2 = ContinuousClock.now.advanced(by: .seconds(2))
         while voice.state.phase == .recording && ContinuousClock.now < deadline2 {
             await Task.yield()

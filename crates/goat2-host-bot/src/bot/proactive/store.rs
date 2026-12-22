@@ -1,7 +1,8 @@
 //! Durable SQLite state for Proactive Bot Activity Memory, watermarks, deduplication ledger,
 //! surfaced briefings, quiet audit log, daily token budgets, and one-shot spent-send drafts.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::Arc;
 
 use goat2_contracts::{
     ProactiveAuditEntry, ProactiveAuditOutcome, ProactiveBriefing, ProactiveBriefingItem,
@@ -14,9 +15,13 @@ use rand::RngCore;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
+mod delivery;
 mod ledger;
+mod pool;
 
-const SCHEMA_VERSION: i32 = 1;
+pub(crate) use delivery::{Delivered, Delivery, MAX_RECOMMENDATIONS, Recommendation};
+
+const SCHEMA_VERSION: i32 = 2;
 const MAX_AUDIT_ROWS: i64 = 200;
 /// An older `auto_vacuum = NONE` file up to this size converts with one VACUUM when the store
 /// is maintained ([ProactiveStore::maintain_storage]; the file normally holds a few hundred KiB).
@@ -24,7 +29,8 @@ const AUTO_VACUUM_CONVERSION_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const APPROVAL_NONCE_TTL_MS: i64 = 15 * 60 * 1000;
 
 /// Persisted incremental watermark for one harvest source.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SourceWatermark {
     pub source_kind: String,
     pub source_id: String,
@@ -97,19 +103,29 @@ pub struct DraftRecord {
     pub chunks_sent: u32,
 }
 
-/// Host-local SQLite store at `<dataDir>/proactive-activity.sqlite`.
+/// The store's file name in the data dir.
+pub(crate) const FILE: &str = "proactive-activity.sqlite";
+
+/// Host-local SQLite store at `<dataDir>/proactive-activity.sqlite`. Clones share connections.
 #[derive(Debug, Clone)]
 pub struct ProactiveStore {
-    path: PathBuf,
+    shared: Arc<pool::Shared>,
 }
 
 impl ProactiveStore {
     pub fn open(data_dir: &Path) -> Result<Self, String> {
-        let path = data_dir.join("proactive-activity.sqlite");
-        let store = Self { path };
+        let store = Self {
+            shared: pool::Shared::at(data_dir.join(FILE)),
+        };
         let conn = store.connect()?;
         Self::init_schema(&conn)?;
+        drop(conn);
         Ok(store)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn connections_opened(&self) -> u64 {
+        self.shared.opened()
     }
 
     /// One-time storage upkeep, run on a blocking worker when the background loop starts (never on
@@ -127,12 +143,17 @@ impl ProactiveStore {
             .map_err(|e| format!("proactive store space reclaim failed: {e}"))
     }
 
-    fn connect(&self) -> Result<Connection, String> {
-        if let Some(parent) = self.path.parent() {
+    fn connect(&self) -> Result<pool::Pooled, String> {
+        self.shared
+            .checkout(|| Self::open_connection(&self.shared.path))
+    }
+
+    fn open_connection(path: &Path) -> Result<Connection, String> {
+        if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("create proactive store dir failed: {e}"))?;
         }
-        let conn = Connection::open(&self.path)
+        let conn = Connection::open(path)
             .map_err(|e| format!("open proactive-activity.sqlite failed: {e}"))?;
         // Before WAL writes the first page, or SQLite keeps auto_vacuum = NONE.
         sqlite_space::prefer_incremental(&conn)
@@ -250,6 +271,23 @@ impl ProactiveStore {
             );",
         )
         .map_err(|e| format!("init proactive schema failed: {e}"))?;
+        // Schema 2: the message sent to the chat, its recommendations and whether it was appended.
+        for column in [
+            "delivered_message_text",
+            "recommendations_json",
+            "delivery_state",
+        ] {
+            let present = conn
+                .prepare("SELECT 1 FROM pragma_table_info('proactive_briefings') WHERE name = ?1")
+                .and_then(|mut q| q.exists([column]))
+                .map_err(|e| format!("read proactive_briefings columns failed: {e}"))?;
+            if !present {
+                conn.execute_batch(&format!(
+                    "ALTER TABLE proactive_briefings ADD COLUMN {column} TEXT"
+                ))
+                .map_err(|e| format!("add {column} failed: {e}"))?;
+            }
+        }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(|e| format!("set user_version failed: {e}"))?;
         Ok(())

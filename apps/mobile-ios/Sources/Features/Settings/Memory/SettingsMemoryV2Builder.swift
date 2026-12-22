@@ -70,6 +70,8 @@ public struct SettingsMemoryV2Actions: Sendable {
     public var onLoadFileHistory: (@MainActor (String) async throws -> SettingsMemoryV2FileItem)?
     public var onSearch: (@MainActor (String) async throws -> SettingsMemoryV2SearchResponse)?
     public var onRevertRun: (@MainActor (String) async throws -> SettingsMemoryV2RevertFeedback)?
+    public var onReadFileText: SettingsMemoryFileEditorModel.Load?
+    public var onSaveFileText: SettingsMemoryFileEditorModel.Save?
 
     public init(
         onToggleMemory: (@MainActor (Bool) async throws -> Void)? = nil,
@@ -131,7 +133,8 @@ public enum SettingsMemoryV2Builder {
             currentFacts: document.map { SettingsMemoryFormatting.contentLines($0.content) } ?? [],
             historyEntries: historyLines,
             historyVersionCount: includeHistory ? (document?.history?.count ?? 0) : 0,
-            contentLoaded: document != nil
+            contentLoaded: document != nil,
+            kind: entry.kind
         )
     }
 
@@ -146,7 +149,8 @@ public enum SettingsMemoryV2Builder {
             currentFacts: SettingsMemoryFormatting.contentLines(document.content),
             historyEntries: (document.history ?? []).flatMap { SettingsMemoryFormatting.contentLines($0.content) },
             historyVersionCount: document.history?.count ?? 0,
-            contentLoaded: true
+            contentLoaded: true,
+            kind: file.kind
         )
     }
 

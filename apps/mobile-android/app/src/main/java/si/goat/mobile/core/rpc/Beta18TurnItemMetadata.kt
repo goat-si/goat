@@ -35,13 +35,24 @@ internal data class TurnItemDetailMeta(
     val attachments: List<ComposerAttachment> = emptyList(),
     val screenCellReceipts: List<String> = emptyList(),
     val screenCellError: String? = null,
+    val screenRun: ScreenRunMeta? = null,
+    /** The call opened an image file, so its image belongs in the feed. */
+    val viewsImage: Boolean = false,
+    /** Workspace images the host names in place of a copy (image_omitted with viewedImagePath, tool_images.rs:176-188). */
+    val viewedImagePaths: List<String> = emptyList(),
+    /** The image file the call itself named, for an agent that answers a read with text only. */
+    val namedImagePath: String? = null,
+    /** The full output was read and holds no image, so a row that comes back does not ask again. */
+    val outputHasNoImages: Boolean = false,
 ) {
+    val shownImagePath: String? get() = viewedImagePaths.firstOrNull() ?: namedImagePath
+
     val needsLazyFetch: Boolean
         get() = outputOmitted || hasSummarizedInput
 
     val hasRichContent: Boolean
         get() = outputImages.isNotEmpty() || outputLinks.isNotEmpty() || attachments.isNotEmpty() ||
-            screenCellReceipts.isNotEmpty() || !screenCellError.isNullOrBlank()
+            screenCellReceipts.isNotEmpty() || !screenCellError.isNullOrBlank() || viewedImagePaths.isNotEmpty()
 }
 
 internal data class TurnThreadCreatedTarget(
@@ -112,7 +123,18 @@ internal object TurnItemRichMetadataStore {
         rawId.removePrefix("error:").removePrefix("work-row:").removeSuffix(":tool").removeSuffix(":diff")
 
     fun recordItemDetail(meta: TurnItemDetailMeta) = synchronized(lock) {
-        putBounded(itemDetails, meta.itemId, meta, MAX_ITEMS)
+        // A replayed item leaves its output out again; the images read from it earlier stay known.
+        val viewed = meta.viewedImagePaths.ifEmpty { itemDetails[meta.itemId]?.viewedImagePaths.orEmpty() }
+        putBounded(itemDetails, meta.itemId, meta.copy(viewedImagePaths = viewed), MAX_ITEMS)
+        bumpRevision()
+    }
+
+    /** What the full output of [rawId], read after the feed item, says about images: viewed [paths], or [none] at all. */
+    fun recordViewedImages(rawId: String, paths: List<String>, none: Boolean) = synchronized(lock) {
+        val meta = itemDetails[rawId] ?: itemDetails[normalizeItemId(rawId)] ?: return@synchronized
+        val updated = meta.copy(viewedImagePaths = paths.ifEmpty { meta.viewedImagePaths }, outputHasNoImages = none)
+        if (updated == meta) return@synchronized
+        itemDetails[meta.itemId] = updated
         bumpRevision()
     }
 
@@ -206,6 +228,138 @@ internal object TurnItemRichMetadataStore {
         mediaGenByItemId.clear()
         bumpRevision()
     }
+}
+
+/** What a screen step works on (RN screenCellPresentation.ts targetKind). */
+internal enum class ScreenStepSurface { BROWSER, APP, DESKTOP, PHONE }
+
+/** What a screen step is doing, in the host's fixed vocabulary (web surfaceActivityChips.ts). */
+internal enum class ScreenStepActivity {
+    CLAIMING_CONTROL, CLICKING, FILLING, FOCUSING, NAVIGATING, OBSERVING, OPENING_APP, PRESSING_KEY,
+    READING, RELOADING, SCROLLING, SWIPING, TAPPING, TYPING, WAITING,
+}
+
+/** One ScreenTargetLabel of the host (crates/goat2-contracts/src/tool_output_meta.rs). */
+internal data class ScreenRunTarget(
+    val surface: ScreenStepSurface,
+    val label: String,
+    val bundleId: String? = null,
+    val tabId: String? = null,
+    val iconHash: String? = null,
+)
+
+/** The safe facts the host keeps about a goat_screen_run call: ScreenRunMeta of the contracts. */
+internal data class ScreenRunMeta(
+    val targets: List<ScreenRunTarget> = emptyList(),
+    val surface: ScreenStepSurface? = null,
+    val activity: ScreenStepActivity? = null,
+    val title: String? = null,
+    val running: Boolean = false,
+) {
+    /** The newest target names the row. */
+    val primaryTarget: ScreenRunTarget? get() = targets.lastOrNull()
+}
+
+/** Port of RN parseScreenCellEntry (apps/mobile/src/features/threads/screenCellPresentation.ts:488-585). */
+internal object ScreenRunParser {
+    private const val MAX_TARGETS = 4
+    private const val MAX_LABEL_CHARS = 60
+    private const val MAX_TITLE_CHARS = 120
+    private const val HOST_TOOL = "goat_screen_run"
+    private val ICON_HASH_RE = Regex("^[0-9a-f]{64}$")
+    private val RUNNING_STATUSES = setOf("running", "in_progress", "pending", "waiting")
+    private val TOKEN_SEPARATORS = setOf('_', '-', ' ')
+
+    /** The names providers give the host's screen tool: goat_screen_run, mcp__goat__goat_screen_run, goat.screen.run. */
+    fun isScreenTool(name: String): Boolean {
+        val tool = name.trim().lowercase(Locale.ROOT).replace("screen.run", "screen_run")
+        return tool == "screen_run" || tool.endsWith(HOST_TOOL) || (tool.startsWith("goat") && tool.endsWith("screen_run") && ' ' !in tool)
+    }
+
+    /** Null when the item is not a screen step. A step that has just started carries no metadata yet. */
+    fun parse(item: JSONObject, toolName: String): ScreenRunMeta? {
+        val output = item.optJSONObject("output")?.let { it.optJSONObject("structuredContent") ?: it }
+        val meta = item.optJSONObject("outputMeta") ?: item.optJSONObject("output_meta")
+        val run = meta?.optJSONObject("screenRun") ?: output?.optJSONObject("screenRun")
+        if (run == null && !isScreenTool(toolName)) return null
+        val input = item.optJSONObject("input")?.let { it.optJSONObject("arguments") ?: it }
+        return build(run, input, item.text("status"))
+    }
+
+    /** A finished screen_cell item: a fixed action and the browser engine it used. */
+    fun parseCell(item: JSONObject): ScreenRunMeta = build(item, null, item.text("cellStatus") ?: item.text("cell_status"))
+
+    private fun build(run: JSONObject?, input: JSONObject?, itemStatus: String?): ScreenRunMeta {
+        val calls = run?.optJSONArray("calls").objects()
+        val targets = run?.optJSONArray("targets").objects().mapNotNull(::target)
+            .ifEmpty { calls.mapNotNull { it.optJSONObject("subject")?.let(::target) }.distinct() }
+            .takeLast(MAX_TARGETS)
+        val action = run.text("action") ?: input.text("action")
+        val surface = targets.lastOrNull()?.surface ?: engineSurface(run.text("engine") ?: input.text("engine"))
+            ?: ScreenStepSurface.APP.takeIf { action == "launch" }
+        val steps = run?.optJSONArray("steps")
+        val tokens = calls.asReversed().flatMap { listOfNotNull(it.text("method"), it.text("verb")) } +
+            (0 until (steps?.length() ?: 0)).reversed().mapNotNull { steps?.optString(it) } + listOfNotNull(action)
+        return ScreenRunMeta(
+            targets = targets,
+            surface = surface,
+            activity = tokens.firstNotNullOfOrNull { activity(it, surface) },
+            title = (run.text("title") ?: input.text("title"))?.let { clean(it, MAX_TITLE_CHARS) },
+            running = (run.text("status") ?: itemStatus)?.lowercase(Locale.ROOT) in RUNNING_STATUSES,
+        )
+    }
+
+    private fun target(json: JSONObject): ScreenRunTarget? {
+        val surface = when (json.text("kind")?.lowercase(Locale.ROOT)) {
+            "tab" -> ScreenStepSurface.BROWSER
+            "app" -> ScreenStepSurface.APP
+            "phone" -> ScreenStepSurface.PHONE
+            else -> return null
+        }
+        val label = json.text("label")?.let { clean(it, MAX_LABEL_CHARS) } ?: return null
+        return ScreenRunTarget(surface, label, json.text("bundleId"), json.text("tabId"), json.text("iconHash")?.takeIf(ICON_HASH_RE::matches))
+    }
+
+    private fun clean(raw: String, maxChars: Int): String? {
+        val line = buildString { raw.forEach { append(if (it.isISOControl()) ' ' else it) } }.trim()
+        return if (line.length <= maxChars) line.ifEmpty { null } else line.take(maxChars - 1).trimEnd() + "\u2026"
+    }
+
+    private fun engineSurface(engine: String?): ScreenStepSurface? = when (engine?.lowercase(Locale.ROOT)) {
+        "aside", "ego", "builtin", "browser", "chromium" -> ScreenStepSurface.BROWSER
+        "desktop", "native", "os" -> ScreenStepSurface.DESKTOP
+        "safari", "chrome", "firefox", "arc" -> ScreenStepSurface.APP
+        else -> null
+    }
+
+    private fun activity(token: String, surface: ScreenStepSurface?): ScreenStepActivity? =
+        when (token.lowercase(Locale.ROOT).filterNot { it in TOKEN_SEPARATORS }) {
+            "opentab", "navigatetab", "navigate", "open", "backtab", "forwardtab", "back", "forward" -> ScreenStepActivity.NAVIGATING
+            "readpage", "tabstatus", "tablogs", "tabnetwork", "tabanalyze", "fetchtab", "fetch" -> ScreenStepActivity.READING
+            "reloadtab", "reload" -> ScreenStepActivity.RELOADING
+            "click", "rightclick", "hover", "drag", "select", "invokemenu", "menu" -> ScreenStepActivity.CLICKING
+            "typetext", "type", "setvalue", "phonetype" -> ScreenStepActivity.TYPING
+            "tabfillsecret", "tabfilllogin", "tabfillcard", "tabfillonetimecode", "fillsecret", "phonefillsecret" -> ScreenStepActivity.FILLING
+            "scroll" -> ScreenStepActivity.SCROLLING
+            "launchapp", "launch", "phoneopenapp", "openapp" -> ScreenStepActivity.OPENING_APP
+            "bringtofront", "focus" -> ScreenStepActivity.FOCUSING
+            "presskey", "phonepress", "phonepresskey", "press" -> ScreenStepActivity.PRESSING_KEY
+            "phonetap", "tap" -> ScreenStepActivity.TAPPING
+            "phoneswipe", "swipe" -> ScreenStepActivity.SWIPING
+            "waitfor", "phonewaitfor", "phonewaitgone", "phonewaitstable", "phonewaitauth" -> ScreenStepActivity.WAITING
+            "phoneclaimcontrol", "claimcontrol" -> ScreenStepActivity.CLAIMING_CONTROL
+            "observe", "screenshot", "verifystate", "getwindowstate", "getaccessibilitytree", "listapps", "listwindows", "listtabs",
+            "phoneobserve", "phonedescribe", "phonebind",
+            -> if (surface == ScreenStepSurface.BROWSER) ScreenStepActivity.READING else ScreenStepActivity.OBSERVING
+            "input" -> if (surface == ScreenStepSurface.PHONE) ScreenStepActivity.TAPPING else ScreenStepActivity.CLICKING
+            else -> null
+        }
+
+    private fun JSONArray?.objects(): List<JSONObject> =
+        if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
+
+    private fun JSONObject?.text(key: String): String? =
+        (this?.opt(key) as? String)?.trim()?.ifEmpty { null }
 }
 
 internal enum class MediaGenCardStatus { RUNNING, COMPLETED, FAILED, INTERRUPTED }

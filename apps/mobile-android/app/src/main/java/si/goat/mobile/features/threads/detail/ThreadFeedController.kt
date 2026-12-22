@@ -22,6 +22,7 @@ import si.goat.mobile.features.inbox.InboxQueueSnapshot
 import si.goat.mobile.features.inbox.InboxRequestRef
 import si.goat.mobile.features.inbox.InboxSecretReply
 import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.settings.SettingsToolCallVisibility
 import si.goat.mobile.features.threads.ApprovalPresentation
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.CoreConnectionState
@@ -44,42 +45,6 @@ import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.attach.ComposerAttachText
 import si.goat.mobile.features.threads.attach.providerAttachmentLimitError
 
-/** What the feed and the pending cards draw (RN `ThreadFeed.tsx`, `ThreadDetailScreen.tsx:1785-1860`). */
-data class ThreadFeedUiState(
-    val rows: List<ThreadFeedRow> = emptyList(),
-    val hasMoreHistory: Boolean = false,
-    val presentation: ThreadContentPresentation = ThreadContentPresentation.Loading,
-    val canOperateThread: Boolean = true,
-    val approval: PendingApproval? = null,
-    val approvalPresentation: ApprovalPresentation? = null,
-    val approvalIndex: Int = 0,
-    val approvalCount: Int = 0,
-    val approvalClosed: Boolean = false,
-    val question: PendingUserInput? = null,
-    val questionIndex: Int = 0,
-    val questionCount: Int = 0,
-    val questionCollapsed: Boolean = false,
-    val questionAnswers: Map<String, List<String>>? = null,
-    val secretRequest: ThreadPendingSecretRequest? = null,
-    val secretIndex: Int = 0,
-    val secretCount: Int = 0,
-    val handoffRequest: ThreadPendingHandoffRequest? = null,
-    val handoffIndex: Int = 0,
-    val handoffCount: Int = 0,
-    val pendingResend: ThreadPendingResendRequest? = null,
-    val pendingResendCount: Int = 0,
-    val usageLimitRecovery: ThreadUsageLimitRecoveryModel? = null,
-    val worktreeSetup: WorktreeSetupSnapshot? = null,
-    val heldTurnId: String? = null,
-    val checkpointTurnByRunId: Map<String, Int> = emptyMap(),
-    val latestCheckpointTurn: Int? = null,
-    val latestRunStatus: ThreadFeedRunStatus? = null,
-    val isOffline: Boolean = false,
-    val respondingRequestId: String? = null,
-    val draftRevision: Long = 0,
-    val errorMessage: String? = null,
-)
-
 private data class FeedLocalState(
     val revision: Long = 0,
     val approvalIndex: Int = 0,
@@ -94,12 +59,12 @@ private data class FeedLocalState(
     val handoffHumanById: Map<String, ThreadHandoffHumanDetails> = emptyMap(),
     val openedHandoffIds: Set<String> = emptySet(),
     val dismissedUsageLimitKeys: Set<String> = emptySet(),
-    val usageAutoResumeByRun: Map<String, Boolean> = emptyMap(),
     val usageSnoozedByRun: Map<String, Boolean> = emptyMap(),
     val errorMessage: String? = null,
     val inlineDiffByItemId: Map<String, FileChangeInlineDiffState> = emptyMap(),
     val lazyDetailByItemId: Map<String, TurnItemLazyDetailState> = emptyMap(),
     val deferredTurnItemsByRunId: Map<String, List<ThreadFeedItem>> = emptyMap(),
+    val olderHistory: ThreadOlderHistory = ThreadOlderHistory.IDLE,
 )
 
 /**
@@ -166,8 +131,9 @@ class ThreadFeedController(
         connectionStateFlow,
         inboxQueueFlow,
         local,
-    ) { snapshot, connectionState, inboxSnap, state ->
-        project(snapshot, connectionState, inboxSnap, state)
+        combine(ThreadPreferencesStore.of(coreClient).preferences, ThreadLogFactsStore.version) { saved, _ -> saved.toolCalls },
+    ) { snapshot, connectionState, inboxSnap, state, toolCalls ->
+        project(snapshot, connectionState, inboxSnap, state, toolCalls)
     }.stateIn(scope, SharingStarted.Eagerly, ThreadFeedUiState())
 
     private fun project(
@@ -175,6 +141,7 @@ class ThreadFeedController(
         connection: CoreConnectionState,
         inboxSnap: InboxQueueSnapshot,
         state: FeedLocalState,
+        toolCalls: SettingsToolCallVisibility,
     ): ThreadFeedUiState {
         val hasLoadedDetail = snapshot != null &&
             (snapshot.hasLoadedHistory || snapshot.items.isNotEmpty() || snapshot.outbox.isNotEmpty())
@@ -190,21 +157,19 @@ class ThreadFeedController(
             connectionState = effectivePhase,
         )
         if (snapshot == null) return ThreadFeedUiState(presentation = presentation, errorMessage = state.errorMessage)
-        val atHistoryCap = isSnapshotAtHistoryCap(snapshot)
-        val boundedSnapshot = capSnapshotHistory(snapshot)
-        val mergedSnapshot = DeferredWorkPageHelper.mergeDeferredTurnItemsIntoSnapshot(
-            snapshot = boundedSnapshot,
+        val branches = ThreadLogFactsStore.branchesFor(HostScopedThreadId.parse(threadId).threadId)
+        val branchSnapshot = if (branches.hasBranches) snapshot.copy(items = snapshot.items.filter(branches::isVisible)) else snapshot
+        val merged = DeferredWorkPageHelper.mergeDeferredTurnItemsIntoSnapshot(
+            snapshot = branchSnapshot,
             deferredByRunId = state.deferredTurnItemsByRunId,
         )
-        val resolvedSource = ThreadFeedSourceResolver.resolve(mergedSnapshot)
-        val source = if (resolvedSource.entries.size > MAX_THREAD_HISTORY_ITEMS) {
-            resolvedSource.copy(entries = resolvedSource.entries.takeLast(MAX_THREAD_HISTORY_ITEMS))
-        } else {
-            resolvedSource
-        }
+        val mergedSnapshot = merged.copy(items = ThreadLogFactsStore.arrangeSteers(
+            HostScopedThreadId.parse(threadId).threadId, merged.items, merged.runBoundaries.lastOrNull { it.finishedAtEpochMs == null }?.runId,
+        ))
+        val source = ThreadToolCallVisibility.apply(ThreadFeedSourceResolver.resolve(mergedSnapshot), toolCalls)
         feedState.observeLatestRun(source.latestRun)
         val rows = lazyDetailLoader.attachStates(
-            inlineDiffLoader.attachStates(withMediaGenRows(feedState.rows(source), source), state.inlineDiffByItemId),
+            inlineDiffLoader.attachStates(withMediaGenRows(withStartingRow(feedState.rows(source), snapshot, threadId), source), state.inlineDiffByItemId),
             state.lazyDetailByItemId,
         )
         val approvals = snapshot.openApprovals()
@@ -225,7 +190,7 @@ class ThreadFeedController(
             inboxSecrets
         } else {
             inboxSecrets + ThreadRequestWireParser.fallbackSecretsFromSnapshot(
-                snapshot = boundedSnapshot,
+                snapshot = branchSnapshot,
                 environmentId = envId,
                 rawThreadId = rawTid,
                 existingIds = inboxSecrets.mapTo(HashSet()) { it.requestId },
@@ -240,7 +205,7 @@ class ThreadFeedController(
             inboxHandoffs
         } else {
             inboxHandoffs + ThreadRequestWireParser.fallbackHandoffsFromSnapshot(
-                snapshot = boundedSnapshot,
+                snapshot = branchSnapshot,
                 environmentId = envId,
                 rawThreadId = rawTid,
                 existingIds = inboxHandoffs.mapTo(HashSet()) { it.requestId },
@@ -255,7 +220,7 @@ class ThreadFeedController(
         val handoffIndex = state.handoffIndex.coerceIn(0, (handoffs.size - 1).coerceAtLeast(0))
         val handoffRequest = handoffs.getOrNull(handoffIndex)
         val baseUsageLimit = ThreadRequestWireParser.extractUsageLimitRecovery(
-            snapshot = boundedSnapshot,
+            snapshot = branchSnapshot,
             environmentId = envId,
             rawThreadId = rawTid,
             dismissedKeys = state.dismissedUsageLimitKeys,
@@ -263,13 +228,12 @@ class ThreadFeedController(
         val usageLimitRecovery = baseUsageLimit?.let { rec ->
             val runKey = rec.runId ?: rec.requestId.orEmpty()
             rec.copy(
-                autoResume = state.usageAutoResumeByRun[runKey] == true,
                 snoozed = state.usageSnoozedByRun[runKey] == true,
             )
         }
         val latestRunStatus = source.latestRun?.status
         val turnStarted = rows.any { it is ThreadFeedRow.Working || it is ThreadFeedRow.Thinking || it is ThreadFeedRow.RunFold }
-        val followUpSent = boundedSnapshot.items.count { it.kind == ThreadMessageKind.USER } > 1
+        val followUpSent = branchSnapshot.items.count { it.kind == ThreadMessageKind.USER } > 1
         val worktreeSetup = synchronized(worktreeLock) {
             if (latestRunStatus == ThreadFeedRunStatus.PREPARING) {
                 if (preparingStartedAtMs == null) preparingStartedAtMs = System.currentTimeMillis()
@@ -278,7 +242,7 @@ class ThreadFeedController(
             }
             val derived = deriveWorktreeSetupFromItems(
                 threadId = rawTid,
-                items = boundedSnapshot.items,
+                items = branchSnapshot.items,
                 latestRunStatus = latestRunStatus,
                 preparingStartedAtMs = preparingStartedAtMs,
             )
@@ -293,15 +257,15 @@ class ThreadFeedController(
             visible
         }
         val pendingResends = snapshot.pendingResends.filterNot { it.requestId in state.closedRequestIds }
-        val heldTurnId = ThreadRequestWireParser.extractHeldTurnId(boundedSnapshot.items, scopedThreadId = threadId)
-        val checkpointTurnByRunId = ThreadRequestWireParser.resolveCheckpointTurnsByRunId(boundedSnapshot, atHistoryCap)
-        val latestCheckpointTurn = boundedSnapshot.runBoundaries
+        val heldTurnId = ThreadRequestWireParser.extractHeldTurnId(branchSnapshot.items, scopedThreadId = threadId)
+        val checkpointTurnByRunId = ThreadRequestWireParser.resolveCheckpointTurnsByRunId(branchSnapshot, atHistoryCap = false)
+        val latestCheckpointTurn = branchSnapshot.runBoundaries
             .lastOrNull { it.runId in checkpointTurnByRunId }
             ?.let { checkpointTurnByRunId[it.runId] }
             ?: checkpointTurnByRunId.values.maxOrNull()
         return ThreadFeedUiState(
             rows = rows,
-            hasMoreHistory = snapshot.hasMoreHistory && !atHistoryCap,
+            hasMoreHistory = snapshot.hasMoreHistory,
             presentation = presentation,
             canOperateThread = snapshot.canOperateThread,
             approval = approval,
@@ -323,6 +287,7 @@ class ThreadFeedController(
             checkpointTurnByRunId = checkpointTurnByRunId, latestCheckpointTurn = latestCheckpointTurn,
             latestRunStatus = latestRunStatus, isOffline = snapshot.isOffline || connection !is CoreConnectionState.Connected,
             respondingRequestId = state.respondingRequestId, draftRevision = state.revision, errorMessage = state.errorMessage,
+            olderHistory = state.olderHistory,
         )
     }
 
@@ -585,22 +550,6 @@ class ThreadFeedController(
         }
     }
 
-    fun toggleUsageLimitAutoResume() {
-        val rec = uiState.value.usageLimitRecovery ?: return
-        if (!rec.canSchedule || local.value.respondingRequestId != null) return
-        val runKey = rec.runId ?: rec.requestId ?: return
-        val nextValue = !rec.autoResume
-        respond("usage-auto-resume:$runKey", onAccepted = {
-            bump { it.copy(usageAutoResumeByRun = it.usageAutoResumeByRun + (runKey to nextValue)) }
-        }) {
-            dispatchLiveRpcAction(
-                method = "update_settings",
-                params = JSONObject().put("autoResumeLimitedThreads", nextValue),
-                includeMachine = false,
-            )
-        }
-    }
-
     fun toggleUsageLimitSnooze() {
         val rec = uiState.value.usageLimitRecovery ?: return
         if (!rec.canSchedule || local.value.respondingRequestId != null) return
@@ -710,6 +659,23 @@ class ThreadFeedController(
         respond(requestId) { coreClient.respondToApproval(threadId, requestId, decision) }
     }
 
+    /**
+     * Sends [feedback] as the reason for declining the open approval (`resolve_request` with `text`). False when there is
+     * no approval to answer, so the text is an ordinary message.
+     */
+    fun declineWithFeedback(feedback: String, onAccepted: () -> Unit): Boolean {
+        val ui = uiState.value
+        val approval = ui.approval?.takeUnless { ui.approvalClosed || !ui.canOperateThread } ?: return false
+        if (resolveApprovalPresentation(approval).options.none { it.decision == ProviderApprovalDecision.DECLINE }) return false
+        if (local.value.respondingRequestId != null) return true
+        respond(approval.requestId, onAccepted) {
+            dispatchLiveRpcAction("resolve_request", JSONObject()
+                .put("threadId", HostScopedThreadId.parse(threadId).threadId).put("requestId", approval.requestId)
+                .put("outcome", "decline").put("text", feedback.trim()))
+        }
+        return true
+    }
+
     /** "Submit answers" sends every answered question at once (RN `PendingUserInputCard.tsx:230-236`). */
     fun submitUserInput() {
         val ui = uiState.value
@@ -748,10 +714,20 @@ class ThreadFeedController(
     }
 
     fun loadOlderHistory() {
-        val current = coreClient.observeThread(threadId).value
-        if ((current != null && isSnapshotAtHistoryCap(current)) || !olderHistoryInFlight.compareAndSet(false, true)) return
+        if (!olderHistoryInFlight.compareAndSet(false, true)) return
+        bump { it.copy(olderHistory = ThreadOlderHistory.LOADING) }
         scope.launch {
-            try { report(coreClient.loadOlderThreadHistory(threadId)) } finally { olderHistoryInFlight.set(false) }
+            var outcome = ThreadOlderHistory.FAILED
+            try {
+                if (coreClient.loadOlderThreadHistory(threadId) == CoreActionResult.Accepted) outcome = ThreadOlderHistory.IDLE
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The row at the top of the feed offers Retry.
+            } finally {
+                olderHistoryInFlight.set(false)
+                bump { it.copy(olderHistory = outcome) }
+            }
         }
     }
 

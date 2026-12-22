@@ -18,6 +18,20 @@ extension LiveGoatCoreClient {
         static let startWork = "notes.startWork"
     }
 
+    /// Capability a hub lists in \`phone_hello\` once it relays \`notes.*\` to its peers. No GOAT 2 host does yet: a hub refuses a
+    /// relayed request that names no thread (\`crates/goat2-host-peer/src/remote_panel.rs:109\`), and notes have none.
+    static let remotePeerNotesCapability = "notes.remotePeer"
+
+    private func relaysNotesToPeers(hubEnvironmentID: String) -> Bool {
+        frames.livePreview.hasCapability(Self.remotePeerNotesCapability, for: hubEnvironmentID)
+    }
+
+    private static func remoteNotesNeedPairing() -> GoatCoreError {
+        .rpcFailure(message: GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
+            ? "노트를 사용하려면 이 기기를 해당 컴퓨터와 페어링해 주세요."
+            : "Pair this phone with that computer to use its notes.")
+    }
+
     /// Defensive guard ensuring a stale bridge never remaps `notes.*` to Bot Notes aliases.
     func hasBotNotesWireCollision(for method: String) -> Bool {
         let mapped = bridge.canonicalMethodName(method)
@@ -35,6 +49,9 @@ extension LiveGoatCoreClient {
         }
         let panel = try resolvePanelTransport(for: environmentID)
         _ = try requireAttachedSocket(for: panel.transportEnvironmentID)
+        guard panel.remoteMachine == nil || relaysNotesToPeers(hubEnvironmentID: panel.transportEnvironmentID) else {
+            throw Self.remoteNotesNeedPairing()
+        }
         var routedParams = params
         if let remoteMachine = panel.remoteMachine, routedParams["machine"] == nil {
             routedParams["machine"] = remoteMachine.wireObject
@@ -79,6 +96,7 @@ extension LiveGoatCoreClient {
         if hasBotNotesWireCollision(for: NotesHubRPCMethod.write) { return .hostUnsupported }
         let botSnap = frames.botSettings.snapshot(for: transportEnvID)
         guard botSnap.phoneHelloReceived else { return .checking }
+        if transportEnvID != logicalEnvID, !relaysNotesToPeers(hubEnvironmentID: transportEnvID) { return .hostUnsupported }
         guard botSnap.canOperate(connected: true) else { return .connectionReadOnly }
         switch NotesHubCapabilityRegistry.hostRPCSupport(client: self, environmentID: logicalEnvID) {
         case .supported: return .editable
@@ -170,8 +188,8 @@ extension LiveGoatCoreClient {
     }
 
     private func listNotesDirectory(panel: PanelTransportContext, directoryPath: String) async throws -> (entries: [[String: Any]], truncated: Bool) {
-        var payload: [String: Any] = ["cwd": Self.notesRootCwd, "directoryPath": directoryPath]
-        if let remoteMachine = panel.remoteMachine { payload["machine"] = remoteMachine.wireObject }
+        guard panel.remoteMachine == nil else { throw Self.remoteNotesNeedPairing() }
+        let payload: [String: Any] = ["cwd": Self.notesRootCwd, "directoryPath": directoryPath]
         let raw = try await performCanonicalRPC(
             environmentID: panel.transportEnvironmentID, method: "workspace_list_entries",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload), clientRequestID: UUID().uuidString
@@ -200,8 +218,8 @@ extension LiveGoatCoreClient {
             guard Self.isUnsupportedNotesRPCError(error) else { throw Self.unwrapNotesRPCError(error) }
         }
         NotesHubCapabilityRegistry.setHostRPCSupport(.unsupported, client: self, environmentID: panel.logicalEnvironmentID)
-        var payload: [String: Any] = ["cwd": Self.notesRootCwd, "relativePath": path]
-        if let remoteMachine = panel.remoteMachine { payload["machine"] = remoteMachine.wireObject }
+        guard panel.remoteMachine == nil else { throw Self.remoteNotesNeedPairing() }
+        let payload: [String: Any] = ["cwd": Self.notesRootCwd, "relativePath": path]
         let raw = try await performCanonicalRPC(
             environmentID: panel.transportEnvironmentID, method: "workspace_read_file",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload), clientRequestID: UUID().uuidString
