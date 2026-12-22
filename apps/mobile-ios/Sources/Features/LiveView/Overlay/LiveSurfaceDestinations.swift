@@ -217,3 +217,22 @@ public struct LiveSurfaceActions {
         return true
     }
 }
+
+extension LiveSurfaceActions {
+    /// A site or browser tab opens the browser surface, every other target the desktop (RN `thread-work-log.tsx:1109-1127`).
+    public nonisolated static func surface(for kind: ThreadScreenCellTargetKind?) -> RemoteBrowserSurface {
+        kind == .site || kind == .browser ? .browser : .desktop
+    }
+
+    /// Opens the live view of a running computer-use step. Nil when the step is not running or no live view is registered,
+    /// so a row never shows a control that does nothing.
+    public static func liveStepAction(
+        for activity: ThreadFeedActivity, thread: GoatThreadRef?, navigator: GoatNavigator?
+    ) -> (() -> Void)? {
+        guard let cell = activity.screenCell, cell.status == .running, activity.lifecycle == .inProgress,
+              let thread, let navigator else { return nil }
+        let actions = LiveSurfaceActions(thread: thread, navigator: navigator)
+        guard actions.canOpenBrowserPreview else { return nil }
+        return { actions.openLiveView(sourceThreadId: nil, tabId: nil, surface: surface(for: cell.targetKind)) }
+    }
+}

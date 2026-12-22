@@ -408,7 +408,8 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         let isStreaming = (projected.sawRunLifecycle && !projected.hasOpenRun) ? false : (projected.hasOpenRun || summary.runState == .running || hydratedMessages.contains(where: \.isStreaming))
         let rawFeed = LiveGoatCoreClientFeedProjection.projectFeedSource(
             lines: parsedPage.lines, inheritedLines: inheritedLines, foldedTurns: parsedPage.foldedTurns,
-            messages: hydratedMessages, isStreamingActive: isStreaming, threadID: resolvedWireID
+            messages: hydratedMessages, isStreamingActive: isStreaming, threadID: resolvedWireID,
+            runningTools: isOffline ? [] : frames.botSettings.runtimeStore.runningToolItems(environmentID: requestTargetEnvID, rawThreadID: resolvedWireID)
         )
         let queueAndHold = LiveGoatCoreClientProjections.extractQueueAndHoldState(from: parsedPage.lines)
         for resend in queueAndHold.openResendRequests {

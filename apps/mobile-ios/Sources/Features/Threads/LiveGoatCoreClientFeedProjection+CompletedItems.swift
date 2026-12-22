@@ -18,12 +18,15 @@ extension LiveGoatCoreClientFeedProjection {
         contextRecordsByInputID: [String: [[String: Any]]],
         messagesByID: [String: ThreadMessageItem],
         requestLookup: RequestLookup,
+        isRunning: Bool = false,
         seenEntryIDs: inout Set<String>,
         entries: inout [ThreadFeedSourceEntry]
     ) {
         let id = (item["id"] as? String) ?? seq.map { "seq-\($0)" } ?? "item-\(index)"
         let bodyType = ((item["type"] as? String) ?? "").lowercased()
         let hostTitle = (item["title"] as? String)?.feedTrimmedNonEmpty ?? ""
+        // `item_started` items carry no outcome yet; the types below without a status of their own read this.
+        let settledLifecycle: ThreadFeedLifecycle = isRunning ? .inProgress : .completed
 
         switch bodyType {
         case "user_message":
@@ -108,7 +111,7 @@ extension LiveGoatCoreClientFeedProjection {
             guard seenEntryIDs.insert(id).inserted else { return }
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
-                kind: .commandExecution, lifecycle: failed ? .failed : .completed, action: .command,
+                kind: .commandExecution, lifecycle: failed ? .failed : settledLifecycle, action: .command,
                 label: hostTitle,
                 callText: cmd.isEmpty ? nil : cmd,
                 detail: out.isEmpty ? nil : out,
@@ -148,7 +151,7 @@ extension LiveGoatCoreClientFeedProjection {
             }()
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
-                kind: .fileChange, lifecycle: failed ? .failed : .completed, action: .edit,
+                kind: .fileChange, lifecycle: failed ? .failed : settledLifecycle, action: .edit,
                 label: hostTitle,
                 detail: failureDetail,
                 changedFiles: files,
@@ -172,7 +175,7 @@ extension LiveGoatCoreClientFeedProjection {
             guard seenEntryIDs.insert(id).inserted else { return }
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
-                kind: isWeb ? .webSearch : .fileSearch, lifecycle: .completed,
+                kind: isWeb ? .webSearch : .fileSearch, lifecycle: settledLifecycle,
                 action: isWeb ? .search : .codeSearch,
                 label: hostTitle,
                 callText: query,
@@ -236,6 +239,8 @@ extension LiveGoatCoreClientFeedProjection {
             let screenCell = ThreadScreenCellParser.parseDynamicToolScreenCell(item, toolName: name, hostTitle: hostTitle, lifecycle: lifecycle)
             let action: ThreadFeedToolAction = {
                 if let screenCell {
+                    // A step that names no target yet opens the desktop, so its glyph says so.
+                    if screenCell.targetKind == nil, screenCell.status == .running { return .device }
                     return (screenCell.targetKind == .phone || screenCell.targetKind == .desktop || screenCell.targetKind == .app)
                         ? .device : .browser
                 }
@@ -322,6 +327,13 @@ extension LiveGoatCoreClientFeedProjection {
                         content: .mcpApp(attachmentID: attID, title: mcpTitle, reference: ref)
                     )))
                 }
+            }
+            if let media = ThreadMediaGenCardModel(item: item, itemID: id, toolName: name),
+               seenEntryIDs.insert("media-gen:\(id)").inserted {
+                // A retained item, so the card stays when its turn folds (RN `viewed-images`, `threadActivity.ts:900-905`).
+                entries.append(.item(ThreadFeedRetainedItem(
+                    id: "media-gen:\(id)", createdAt: fallbackDate, runID: runID, content: .mediaGen(media)
+                )))
             }
 
         case "subagent":
@@ -454,7 +466,8 @@ extension LiveGoatCoreClientFeedProjection {
             )))
 
         case "todo_list":
-            guard seenEntryIDs.insert(id).inserted else { return }
+            // Codex sends each update of a turn's plan as a new line with the same id, so the last one wins.
+            let isUpdate = !seenEntryIDs.insert(id).inserted
             let steps = (item["steps"] as? [[String: Any]]) ?? []
             let completedCount = steps.filter { (($0["status"] as? String)?.lowercased()) == "completed" }.count
             let anyRunning = steps.contains { (($0["status"] as? String)?.lowercased()) == "running" }
@@ -467,12 +480,28 @@ extension LiveGoatCoreClientFeedProjection {
             let explanation = (item["explanation"] as? String)?.feedTrimmedNonEmpty
             let detail = formattedSteps.isEmpty ? explanation : formattedSteps.joined(separator: "\n")
             let label = hostTitle.isEmpty ? (steps.isEmpty ? "Plan" : "Plan (\(completedCount)/\(steps.count))") : hostTitle
-            entries.append(.activity(ThreadFeedActivity(
-                id: id, createdAt: fallbackDate, runID: runID,
-                kind: .proposedPlan, lifecycle: anyRunning ? .inProgress : .completed, action: .update,
-                label: label,
-                detail: detail
-            )))
+            func list(createdAt: Date) -> ThreadFeedSourceEntry {
+                .activity(ThreadFeedActivity(
+                    id: id, createdAt: createdAt, runID: runID,
+                    kind: .proposedPlan, lifecycle: anyRunning ? .inProgress : .completed, action: .update,
+                    label: label,
+                    detail: detail,
+                    taskList: ThreadFeedTaskList(item: item)
+                ))
+            }
+            guard isUpdate else {
+                entries.append(list(createdAt: fallbackDate))
+                return
+            }
+            // A line of the log is newer than the start of the same item.
+            guard !isRunning, let index = entries.lastIndex(where: { $0.id == id }),
+                  case .activity(let earlier) = entries[index], earlier.kind == .proposedPlan else { return }
+            if earlier.runID == runID {
+                entries[index] = list(createdAt: earlier.createdAt)
+            } else {
+                entries.remove(at: index)
+                entries.append(list(createdAt: fallbackDate))
+            }
 
         case "screen_cell":
             guard seenEntryIDs.insert(id).inserted else { return }
