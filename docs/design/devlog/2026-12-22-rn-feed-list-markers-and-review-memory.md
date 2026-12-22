@@ -39,10 +39,10 @@ the last paragraph. Bot list 8.9-12.2 s against 2.3-2.8 s on native. Memory 579 
 - `scripts/perf-guards-allowlist.json` lost the two entries this fixes.
 - The paired mobile test host seeds a 40-item numbered list (`--open-thread list`), so a build can show the fix. The
   pull request description records the Release simulator run on its head.
-- Independent review (Sonnet 5.6, high) of `8a0b09aa1f`: PASS, no P0, P1 or P2. Later commits change only this file
-  and a test comment.
+- Independent review (Sonnet 5.6, high) of `8a0b09aa1f`: PASS, no P0, P1 or P2. A second light review of
+  `19a4de9d0b` (the merge with goat2 `84ee147b17` and the seeded list): PASS, no P0, P1 or P2.
 
-NOT RUN: a Release build on a simulator or phone, bot list timing, a memory profile, CI.
+NOT RUN: a Release build on a phone, bot list timing, a memory profile.
 
 ## Open Items
 
