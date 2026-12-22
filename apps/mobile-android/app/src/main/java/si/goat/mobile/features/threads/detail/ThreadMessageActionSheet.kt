@@ -312,7 +312,7 @@ internal fun ThreadMessageActionSheetHost(
                     item = target.item,
                     responseText = target.rawMarkdown,
                     canOperate = actions.canOperateThread,
-                    canFork = actions.onFork != null,
+                    canFork = actions.onFork != null && !(target.runId ?: target.item.runId).isNullOrBlank(),
                     canPreCompactFork = actions.onPreCompactFork != null,
                     canSwitchBranch = actions.onSwitchBranch != null && hasSwitchableSiblingBranch,
                     canQuote = actions.onQuoteReply != null,
@@ -340,7 +340,7 @@ internal fun ThreadMessageActionSheetHost(
                     ThreadMessageActionKind.SWITCH_BRANCH ->
                         switchBranchOpen = true
                     ThreadMessageActionKind.FORK_FROM_HERE ->
-                        actions.onFork?.invoke(target.item.id)
+                        (target.runId ?: target.item.runId)?.takeIf(String::isNotBlank)?.let { actions.onFork?.invoke(it) }
                     ThreadMessageActionKind.PRE_COMPACT_FORK ->
                         actions.onPreCompactFork?.invoke()
                 }

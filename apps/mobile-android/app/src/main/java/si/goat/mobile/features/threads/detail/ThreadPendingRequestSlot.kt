@@ -9,14 +9,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.features.inbox.InboxHandoffAction
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.threads.attach.QuestionAttachments
 import si.goat.mobile.features.adaptive.goatChatColumn
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.navigation.LocalGoatNavigator
 
 /**
  * Caps the pending request container height so both the feed above and the composer below remain
@@ -49,10 +53,13 @@ internal fun ThreadPendingRequestSlot(
     val handoff = feed.handoffRequest
     val pendingResend = feed.pendingResend
     val usageLimit = feed.usageLimitRecovery
-    if (approval == null && question == null && secret == null && handoff == null && pendingResend == null && usageLimit == null) return
+    val childRequests by controller.childApprovals.requests.collectAsStateWithLifecycle()
+    if (approval == null && question == null && secret == null && handoff == null && pendingResend == null &&
+        usageLimit == null && childRequests.isEmpty()
+    ) return
     val colors = GoatTheme.colors
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
-    val presentCount = listOfNotNull(approval, question, secret, handoff, pendingResend, usageLimit).size
+    val presentCount = listOfNotNull(approval, question, secret, handoff, pendingResend, usageLimit).size + childRequests.size
     val bothPresent = presentCount > 1
     val maxSlotHeight = pendingRequestSlotMaxHeightDp(screenHeightDp, bothPresent).dp
     val maxQuestionHeight = maxSlotHeight
@@ -130,6 +137,14 @@ internal fun ThreadPendingRequestSlot(
                     },
                 )
             }
+        }
+        if (childRequests.isNotEmpty()) {
+            val navigator = LocalGoatNavigator.current
+            ThreadChildApprovals(
+                requests = childRequests,
+                onRespond = controller.childApprovals::respond,
+                onOpenWorker = remember(navigator, environmentId) { threadLinkOpener(navigator, environmentId) },
+            )
         }
         if (secret != null) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

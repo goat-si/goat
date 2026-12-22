@@ -4,6 +4,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.TurnItemRichMetadataStore
 import si.goat.mobile.features.threads.SubagentCallPayload
 import si.goat.mobile.features.threads.SubagentRunStatus
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadRunBoundary
@@ -150,6 +151,38 @@ internal fun resolveWorkLogGlyph(item: ThreadFeedItem): WorkLogMicroGlyphKind {
             WorkLogMicroGlyphKind.FANOUT
         }
     }
+}
+
+internal const val COMMAND_OUTPUT_STREAM_KIND = "command_output"
+
+/** The host keeps the same tail of a running command's output (`COMMAND_OUTPUT_TAIL_UTF16`, limits.rs:191). */
+internal const val LIVE_COMMAND_OUTPUT_MAX_CHARS = 64 * 1024
+
+/** Adds streamed output to the running tool item [itemId]; a settled item keeps its recorded output. */
+internal fun ThreadDetailSnapshot.withLiveCommandOutput(itemId: String, text: String, replace: Boolean): ThreadDetailSnapshot {
+    val index = items.indexOfFirst { it.id == itemId && it.toolCall?.status == ToolCallStatus.RUNNING }
+    if (index < 0) return this
+    val item = items[index]
+    val call = item.toolCall ?: return this
+    val output = tailOfCommandOutput(if (replace) text else call.outputPreview + text)
+    if (output == call.outputPreview) return this
+    val next = items.toMutableList()
+    next[index] = item.copy(toolCall = call.copy(outputPreview = output))
+    return copy(items = next)
+}
+
+private fun tailOfCommandOutput(output: String): String {
+    if (output.length <= LIVE_COMMAND_OUTPUT_MAX_CHARS) return output
+    val tail = output.substring(output.length - LIVE_COMMAND_OUTPUT_MAX_CHARS)
+    return if (tail.first().isLowSurrogate()) tail.substring(1) else tail
+}
+
+/** The host resends `item_started` for every running item on resubscribe; output already shown stays until its replay. */
+internal fun keepLiveCommandOutput(existing: List<ThreadFeedItem>, started: ThreadFeedItem): ThreadFeedItem {
+    val call = started.toolCall?.takeIf { it.outputPreview.isEmpty() } ?: return started
+    val shown = existing.firstOrNull { it.id == started.id }?.toolCall
+        ?.takeIf { it.status == ToolCallStatus.RUNNING && it.outputPreview.isNotEmpty() } ?: return started
+    return started.copy(toolCall = call.copy(outputPreview = shown.outputPreview))
 }
 
 internal fun resolveWorkLogRowLabel(item: ThreadFeedItem, expanded: Boolean): String {
