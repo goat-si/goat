@@ -380,8 +380,9 @@ public struct ThreadLaunchGroupAutoReadTracker: Sendable, Equatable {
 
 extension ThreadsViewModel {
     public func setProjectRepositoryCatalog(_ catalog: ThreadProjectRepositoryCatalog) {
-        guard projectRepositoryCatalog != catalog else { return }
-        projectRepositoryCatalog = catalog
+        guard loadedProjectRepositoryCatalog != catalog else { return }
+        loadedProjectRepositoryCatalog = catalog
+        groupedProjectRepositoryCatalog = catalog
         cachedProjectOptions = nil
     }
 

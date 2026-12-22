@@ -132,7 +132,8 @@ public final class ThreadsViewModel {
     /// Per-pager-instance single-shot initial auto-read tracker for saved/route-expanded groups (OPT-19).
     @ObservationIgnored internal var launchGroupAutoReadTracker = ThreadLaunchGroupAutoReadTracker()
     /// Cross-machine canonical `repositoryIdentity` catalog loaded from the host project catalog (PR #6936).
-    public internal(set) var projectRepositoryCatalog: ThreadProjectRepositoryCatalog = .empty
+    var loadedProjectRepositoryCatalog: ThreadProjectRepositoryCatalog = .empty
+    @ObservationIgnored var groupedProjectRepositoryCatalog: ThreadProjectRepositoryCatalog = .empty
     @ObservationIgnored internal var projectCatalogGeneration: UInt64 = 0
     @ObservationIgnored var navigationDepth = (presentations: 0, path: 0)
     public private(set) var terminalsLoaded = false
@@ -382,7 +383,7 @@ public final class ThreadsViewModel {
             searchQuery: query,
             machineID: selectedMachineID,
             projectName: resolvedProject,
-            shelves: preferences.shelves,
+            shelves: shelves,
             selectedThreadID: selectedThreadID,
             priorityHolds: priorityHolds,
             hidesGoatBotThreads: hidesBots,
@@ -413,7 +414,7 @@ public final class ThreadsViewModel {
         input.searchQuery = query
         input.machineID = selectedMachineID
         input.projectName = resolvedProject
-        input.preferences = preferences.shelves
+        input.preferences = shelves
         input.selectedThreadID = selectedThreadID
         input.priorityHolds = priorityHolds
         input.hidesGoatBotThreads = hidesBots
