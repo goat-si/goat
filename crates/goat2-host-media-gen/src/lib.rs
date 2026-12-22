@@ -23,6 +23,8 @@ pub mod validate;
 #[cfg(test)]
 mod byos_tests;
 #[cfg(test)]
+mod options_tests;
+#[cfg(test)]
 mod tests;
 
 pub use byos::probe::{ByosRuntime, LiveRoutesSnapshot};

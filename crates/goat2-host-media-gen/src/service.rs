@@ -636,6 +636,10 @@ impl MediaGenService {
             validated.profile.model_id,
             &validated.prompt,
             validated.aspect_ratio.clone(),
+            persist::OutputOptions {
+                resolution: validated.resolution.clone(),
+                ..Default::default()
+            },
             references.len() as u32,
             keyframes.len() as u32,
             None,
@@ -868,6 +872,11 @@ impl MediaGenService {
             &validated.model_id,
             &validated.prompt,
             validated.aspect_ratio.clone(),
+            persist::OutputOptions {
+                resolution: validated.resolution.clone(),
+                quality: validated.quality.clone(),
+                output_format: validated.requested_output_format.clone(),
+            },
             references.len() as u32,
             0,
             verified_transparent,
