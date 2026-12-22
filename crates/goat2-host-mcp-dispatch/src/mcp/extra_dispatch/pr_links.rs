@@ -235,6 +235,7 @@ pub(super) fn fallback_pr_summary(parsed: &ParsedPrUrl) -> PullRequestSummary {
         viewer_review_requested: None,
         merged_at: None,
         closed_at: None,
+        watching: None,
     }
 }
 
@@ -345,7 +346,11 @@ pub(super) async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) ->
             .await
         {
             Ok(status) => match status.pull_request {
-                Some(summary) => summary,
+                // The link stores this summary, and whether it is watched changes later.
+                Some(summary) => PullRequestSummary {
+                    watching: None,
+                    ..summary
+                },
                 None => {
                     return SurfaceResult::err(
                         ErrorCode::NotFound,

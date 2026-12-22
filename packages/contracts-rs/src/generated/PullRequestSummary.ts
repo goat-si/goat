@@ -33,4 +33,9 @@ mergedAt?: string,
  * RFC 3339 timestamp when the pull request was closed (v1 `ThreadPullRequestSnapshot.closedAt`,
  * `packages/contracts/src/threadPullRequest.ts:46` @ `064e2b2814d`). Absent when not closed or unknown; null is invalid.
  */
-closedAt?: string, };
+closedAt?: string,
+/**
+ * Whether an explicit pull request watch is active for the thread that was asked about. Only
+ * `thread_pull_request` fills it. Absent when unknown; null is invalid.
+ */
+watching?: boolean, };

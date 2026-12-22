@@ -1,5 +1,7 @@
 //! Deterministic CI check rollup computation for pull requests.
 
+use goat2_contracts::{PullRequestCheck, PullRequestCheckStatus, PullRequestChecksState};
+
 use super::{PrCheckConclusion, PrCheckRollup, PrCheckRollupState, PrCheckRun, PrCheckStatus};
 
 /// Compute an aggregate CI check rollup from individual check runs.
@@ -55,5 +57,52 @@ pub fn compute_check_rollup(checks: &[PrCheckRun]) -> PrCheckRollup {
         PrCheckRollupState::Passing
     };
 
+    rollup
+}
+
+/// The checks of a `PullRequestDetail`, counted by status, with the one state a chip shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PullRequestChecksRollup {
+    /// Absent when nothing passed, failed or waits: no checks, or only skipped, neutral or unknown.
+    pub state: Option<PullRequestChecksState>,
+    pub total: u32,
+    pub passed: u32,
+    pub failed: u32,
+    pub cancelled: u32,
+    pub action_required: u32,
+    pub pending: u32,
+    pub skipped: u32,
+    pub neutral: u32,
+    /// Checks with a status this build does not know.
+    pub unknown: u32,
+}
+
+/// Roll up the checks the host sends, by the rule the host's forge providers use for `checksState`
+/// (v1 `rollupCheckStatuses`): failed or cancelled, then pending or awaiting action, then passed. A
+/// status from a newer host is never reported as passing.
+pub fn rollup_pull_request_checks(checks: &[PullRequestCheck]) -> PullRequestChecksRollup {
+    let mut rollup = PullRequestChecksRollup::default();
+    for check in checks {
+        rollup.total += 1;
+        *match check.status {
+            PullRequestCheckStatus::Success => &mut rollup.passed,
+            PullRequestCheckStatus::Failure => &mut rollup.failed,
+            PullRequestCheckStatus::Cancelled => &mut rollup.cancelled,
+            PullRequestCheckStatus::ActionRequired => &mut rollup.action_required,
+            PullRequestCheckStatus::Pending => &mut rollup.pending,
+            PullRequestCheckStatus::Skipped => &mut rollup.skipped,
+            PullRequestCheckStatus::Neutral => &mut rollup.neutral,
+            PullRequestCheckStatus::Unknown(_) => &mut rollup.unknown,
+        } += 1;
+    }
+    rollup.state = if rollup.failed + rollup.cancelled > 0 {
+        Some(PullRequestChecksState::Failing)
+    } else if rollup.pending + rollup.action_required > 0 {
+        Some(PullRequestChecksState::Pending)
+    } else if rollup.passed > 0 && rollup.unknown == 0 {
+        Some(PullRequestChecksState::Passing)
+    } else {
+        None
+    };
     rollup
 }

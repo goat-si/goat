@@ -501,6 +501,7 @@ impl GhCliPrDriver {
                 viewer_review_requested: None,
                 merged_at,
                 closed_at,
+                watching: None,
             });
         }
         if full_page && results.is_empty() {
@@ -919,6 +920,7 @@ impl ForgePrDriver for GhCliPrDriver {
             viewer_review_requested: None,
             merged_at: None,
             closed_at: None,
+            watching: None,
         })
     }
 }

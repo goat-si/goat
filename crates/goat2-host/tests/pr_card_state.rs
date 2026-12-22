@@ -313,6 +313,7 @@ fn open_detail(number: u32, branch: &str, check_status: &str) -> ProtoDetail {
             viewer_review_requested: None,
             merged_at: None,
             closed_at: None,
+            watching: None,
         },
         body: Some("Body".into()),
         head_sha: Some("deadbeef".into()),
