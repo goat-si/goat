@@ -51,6 +51,8 @@ internal data class ThreadsPartitionLocalState(
     val searchHasMore: Boolean = false,
     val searchHiddenCount: Int = 0,
     val searchMatchesByThreadId: Map<String, ThreadMessageSearchMatch> = emptyMap(),
+    /** Names of the machines that did not answer the search. */
+    val searchUnavailableHosts: List<String> = emptyList(),
     val settledLimit: Int = THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
     val launchGroupLimits: Map<String, Int> = emptyMap(),
     val priorityReleaseVersions: Map<String, Long> = emptyMap(),
@@ -129,6 +131,19 @@ internal data class ThreadsPartitionSeamInputs(
     val projects: List<PaletteProject>,
 )
 
+/** Everything one projection of the thread list reads. */
+internal class ThreadsProjectionInputs(
+    val workspace: ThreadsWorkspaceProjectionSlice,
+    val filters: ThreadsPartitionFilterInputs,
+    val localState: ThreadsPartitionLocalState,
+    val seams: ThreadsPartitionSeamInputs,
+) {
+    /** What the person chose, and the connection and loading states that decide which screen shows. */
+    fun urgentKey(): Any = listOf(
+        filters, localState, workspace.connectionState, workspace.isOffline, workspace.isLoading, workspace.threads.isEmpty(),
+    )
+}
+
 internal data class ThreadsUiProjection(
     val uiState: ThreadsUiState,
     val partition: ThreadListV2PartitionResult,
@@ -147,6 +162,7 @@ internal data class ThreadsHeavyProjection(
     val hasMorePages: Boolean,
     val isLoadingMore: Boolean,
     val searchFailed: Boolean,
+    val searchUnavailableHosts: List<String>,
     val hasPrioritySeam: Boolean,
     val availableActionCalls: Set<ThreadListActionCall>,
 )
@@ -368,7 +384,8 @@ internal fun computeThreadsHeavyProjection(
     val projectKey = filters.projectKey?.takeIf(grouping::fits)
     val projectOptions = projectOptionsCache.getOrCompute(
         paletteProjects = seamInputs.projects,
-        threads = effectiveWorkspace.threads,
+        // The host's own list: it stays the same object while nothing changed, which the cache relies on.
+        threads = workspace.threads,
         hosts = effectiveWorkspace.hosts,
         selectedMachineId = selectedMachineId,
         grouping = grouping,
@@ -455,6 +472,7 @@ internal fun computeThreadsHeavyProjection(
         hasMorePages = hasMoreFromHost,
         isLoadingMore = localState.isLoadingMore,
         searchFailed = localState.searchFailed,
+        searchUnavailableHosts = localState.searchUnavailableHosts,
         hasPrioritySeam = hasPrioritySeam,
         availableActionCalls = availableActionCalls,
     )
@@ -501,6 +519,7 @@ internal fun combineHeavyProjectionWithChrome(
         searchQuery = chrome.searchQuery,
         isSearchPending = chrome.isSearchPending,
         searchFailed = heavy.searchFailed,
+        searchUnavailableHosts = heavy.searchUnavailableHosts,
         fleetMachines = machines,
         selectedMachineId = selectedMachineId,
         fleetPinnedIds = fleet.pinnedIds,

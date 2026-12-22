@@ -67,7 +67,9 @@ import si.goat.mobile.features.threads.detail.ThreadExtendedControlsCodec
 import si.goat.mobile.features.threads.detail.ThreadExtendedControlsController
 import si.goat.mobile.features.threads.detail.ThreadExtendedControlsUi
 import si.goat.mobile.features.threads.list.ChannelAttentionKind
+import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.list.LiveAttentionStrip
+import si.goat.mobile.features.threads.list.ThreadsAttentionRow
 import si.goat.mobile.features.threads.list.ThreadGroupCardInfo
 import si.goat.mobile.features.threads.list.ThreadGroupMemberInputSpec
 import si.goat.mobile.features.threads.list.ThreadGroupRole
@@ -819,10 +821,11 @@ class Beta20DeadRpcsRecoveryGroupsTest {
                     ),
                 ),
         )
-        val cards = listOf(ThreadGroupCardInfo("thr_live", "node_1", "Ship Beta .20", "running", needsYou = true, openPrCount = 2))
+        val cards = listOf(ThreadGroupCardInfo("thr_live", "node_1", "Ship Beta .20", ThreadListStatus.WORKING, needsYou = true, openPrCount = 2))
 
+        val attention = controller.attentionState.value.visibleEvents.map { ThreadsAttentionRow("env_1", it.threadId, "env_1", "Ship Beta .20", it) }
         val enTexts = composeAndCollectTexts {
-            LiveAttentionStrip(state = controller.attentionState.value, onOpenThread = {}, onDismissEvent = {})
+            LiveAttentionStrip(rows = attention, gap = null, onOpenRow = {}, onDismissRow = {})
             ThreadGroupsSection(
                 state = controller.groupsState.value,
                 cards = cards,
@@ -841,7 +844,7 @@ class Beta20DeadRpcsRecoveryGroupsTest {
 
         Locale.setDefault(Locale.KOREA)
         val koTexts = composeAndCollectTexts {
-            LiveAttentionStrip(state = controller.attentionState.value, onOpenThread = {}, onDismissEvent = {})
+            LiveAttentionStrip(rows = attention, gap = null, onOpenRow = {}, onDismissRow = {})
             ThreadGroupsSection(
                 state = controller.groupsState.value,
                 cards = cards,
