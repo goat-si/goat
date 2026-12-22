@@ -1,7 +1,13 @@
 // Media Studio: one item's actions and facts. The lightbox's side column and the chat's right-panel tab both render it,
 // so Save, Download, Edit, Reuse, Use as reference, Copy prompt and Delete behave the same everywhere.
 import { useState, type ReactNode } from "react";
-import { formatMediaDimensions, formatMediaDuration, type MediaLibraryItem } from "@goat2/client";
+import {
+  formatMediaDimensions,
+  formatMediaDuration,
+  mediaStudioExpectedOutput,
+  type MediaLibraryItem,
+  type MediaStudioMode,
+} from "@goat2/client";
 import { isHostedWeb } from "../hosted/hostedHttp.ts";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { formatBytes } from "../lib/formatBytes.ts";
@@ -11,17 +17,9 @@ import { CheckSmallIcon, CopyPathIcon, DownloadIcon, EditPencilIcon, ReferenceIc
 import { HintButton } from "./HintButton.tsx";
 import { downloadMediaItemFile, exceedsHostedMediaLimit } from "./useMediaFileSrcCache.ts";
 
-/** Request facts the host records on newer items; older items and older hosts leave them out. */
-type RecordedItem = MediaLibraryItem & {
-  readonly resolution?: string;
-  readonly quality?: string;
-  readonly outputFormat?: string;
-  readonly transparentBackground?: boolean;
-};
-
 /** Delivered shape is "clearly different" from the requested one past this relative gap. */
 const SHAPE_DIFF_THRESHOLD = 0.08;
-/** Delivered long edge is "clearly different" from the requested resolution past this relative gap. */
+/** Delivered long edge is "clearly different" from the expected one past this relative gap. */
 const RESOLUTION_DIFF_THRESHOLD = 0.1;
 /** A delivered shape takes a standard ratio's name when it is within this relative gap of it. */
 const STANDARD_RATIO_TOLERANCE = 0.03;
@@ -29,9 +27,6 @@ const STANDARD_RATIOS: ReadonlyArray<readonly [string, number]> = [
   ["1:1", 1], ["4:5", 4 / 5], ["5:4", 5 / 4], ["3:4", 3 / 4], ["4:3", 4 / 3],
   ["2:3", 2 / 3], ["3:2", 3 / 2], ["9:16", 9 / 16], ["16:9", 16 / 9], ["21:9", 21 / 9],
 ];
-const RESOLUTION_LONG_EDGES: Readonly<Record<string, number>> = {
-  "1k": 1024, "2k": 2048, "4k": 4096, "720p": 1280, "1080p": 1920,
-};
 
 function parseRatio(ratio: string | null | undefined): number | null {
   const match = /^\s*(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)\s*$/.exec(ratio ?? "");
@@ -57,14 +52,18 @@ function deliveredRatioLabel(width: number, height: number): string {
   return `${width / divisor}:${height / divisor}`;
 }
 
-function nominalLongEdge(resolution: string): number | null {
-  const key = resolution.trim().toLowerCase();
-  const named = RESOLUTION_LONG_EDGES[key];
-  if (named) return named;
-  const match = /^(\d+)\s*[x×]\s*(\d+)$/.exec(key);
-  if (!match) return null;
-  const edge = Math.max(Number(match[1]), Number(match[2]));
-  return edge > 0 ? edge : null;
+function sameText(a: string | null | undefined, b: string | null | undefined): boolean {
+  return typeof a === "string" && typeof b === "string" && a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+function samePixelSize(value: string, width: number, height: number): boolean {
+  const match = /^\s*(\d+)\s*[x×]\s*(\d+)\s*$/i.exec(value);
+  return match !== null && Number(match[1]) === width && Number(match[2]) === height;
+}
+
+function itemStudioMode(item: MediaLibraryItem): MediaStudioMode {
+  if (item.kind === "video") return "video";
+  return item.operation === "edit_image" ? "edit" : "image";
 }
 
 function normalizeFormat(format: string): string {
@@ -109,21 +108,19 @@ export function MediaInspector({
   const [downloadFailed, setDownloadFailed] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const recorded = item as RecordedItem;
   const pixels = formatMediaDimensions(item.width, item.height).replace("x", " × ");
   const duration = formatMediaDuration(item.durationMs);
   const created = new Date(item.createdAtMs).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
   const longPrompt = item.prompt.length > 280 || item.prompt.split("\n").length > 6;
   const tooLargeForWeb = isHostedWeb() && exceedsHostedMediaLimit(item);
 
-  const capModel = caps.data?.models.find((m) => m.provider === item.provider && m.modelId === item.model);
-  const approximateSizes = (capModel as { outputSizesApproximate?: boolean } | undefined)?.outputSizesApproximate === true;
+  const capModel = caps.data?.models.find((m) => m.provider === item.provider && m.modelId === item.model) ?? null;
   const width = item.width ?? 0;
   const height = item.height ?? 0;
   const hasPixels = pixels !== "" && width > 0 && height > 0;
   // Older items (and older hosts) recorded no request facts: without a recorded resolution there is nothing reliable to
   // compare against, so no "requested" note shows at all.
-  const resolution = recorded.resolution?.trim() || null;
+  const resolution = item.resolution?.trim() || null;
   const requestRecorded = resolution !== null;
 
   // Shape: the requested ratio against the delivered pixels.
@@ -134,21 +131,45 @@ export function MediaInspector({
     ? t("mediaGen.meta.requested", { delivered: deliveredRatioLabel(width, height), requested: (item.aspectRatio ?? "").trim() })
     : formatMediaRatioLabel(item.aspectRatio, t);
 
-  // Resolution: only a recorded tier, and only exact-size models say when the delivered long edge misses it.
-  const nominalEdge = resolution ? nominalLongEdge(resolution) : null;
+  // Resolution: what the recorded request produces on this model (the Studio's own size line), compared only when the
+  // model documents an exact size for that very tier or pixel size. Approximate sizes and "the model decides" stay quiet.
+  const expected = resolution
+    ? mediaStudioExpectedOutput(
+        {
+          aspectRatio: item.aspectRatio ?? null,
+          resolution,
+          quality: item.quality ?? null,
+          outputFormat: item.outputFormat ?? null,
+          transparentBackground: item.transparentBackground === true,
+          durationSeconds: null,
+          mode: itemStudioMode(item),
+        },
+        capModel,
+      )
+    : null;
+  const expectedWidth = expected?.width ?? 0;
+  const expectedHeight = expected?.height ?? 0;
+  // The helper falls back to the model's default tier when the recorded one is gone; that size says nothing about this item.
+  const expectedForRecorded =
+    resolution !== null && (sameText(expected?.tier, resolution) || samePixelSize(resolution, expectedWidth, expectedHeight));
+  const expectedEdge = Math.max(expectedWidth, expectedHeight);
   const resolutionDiffers =
-    resolution !== null &&
-    !approximateSizes &&
+    expected !== null &&
+    expectedForRecorded &&
+    !expected.approximate &&
+    expectedWidth > 0 &&
+    expectedHeight > 0 &&
     hasPixels &&
-    nominalEdge !== null &&
-    Math.abs(Math.max(width, height) / nominalEdge - 1) > RESOLUTION_DIFF_THRESHOLD;
+    Math.abs(Math.max(width, height) / expectedEdge - 1) > RESOLUTION_DIFF_THRESHOLD;
   const resolutionText = resolution && resolutionDiffers ? t("mediaGen.meta.requested", { delivered: pixels, requested: resolution }) : resolution;
 
-  const quality = recorded.quality?.trim() ? capitalize(recorded.quality.trim()) : null;
+  const recordedQuality = item.quality?.trim() ?? "";
+  const quality = recordedQuality ? capitalize(recordedQuality) : null;
 
   // Format: the recorded request, else the delivered file's type.
   const deliveredFormat = mimeSubtype(item.mimeType);
-  const requestedFormat = recorded.outputFormat?.trim() ? normalizeFormat(recorded.outputFormat) : null;
+  const recordedFormat = item.outputFormat?.trim() ?? "";
+  const requestedFormat = recordedFormat ? normalizeFormat(recordedFormat) : null;
   const formatDiffers = requestRecorded && requestedFormat !== null && deliveredFormat !== "" && requestedFormat !== deliveredFormat;
   const formatText = formatDiffers
     ? t("mediaGen.meta.requested", { delivered: deliveredFormat.toUpperCase(), requested: (requestedFormat ?? "").toUpperCase() })
@@ -235,9 +256,6 @@ export function MediaInspector({
             <ReferenceIcon className="size-3.5" />
           </HintButton>
         ) : null}
-        <HintButton type="button" className="ms-icon-btn" data-media-action="copy" aria-label={t("mediaGen.action.copyPrompt")} hint={t("mediaGen.action.copyPrompt")} onClick={() => void handleCopy()}>
-          {copied ? <CheckSmallIcon className="size-3.5" /> : <CopyPathIcon className="size-3.5" />}
-        </HintButton>
         {confirmDelete ? (
           <button type="button" className="ms-icon-btn" data-danger="" data-goat-view-enter="" data-media-action="delete-confirm" onClick={() => actions.onDelete(item)} onBlur={() => setConfirmDelete(false)}>
             <TrashIcon className="size-3.5" />
@@ -261,6 +279,10 @@ export function MediaInspector({
               {expanded ? t("mediaGen.prompt.less") : t("mediaGen.prompt.more")}
             </button>
           ) : null}
+          <button type="button" className="ms-ins-copy" data-media-action="copy" data-copied={copied ? "" : undefined} onClick={() => void handleCopy()}>
+            {copied ? <CheckSmallIcon className="size-3.5" /> : <CopyPathIcon className="size-3.5" />}
+            <span>{t("mediaGen.action.copyPrompt")}</span>
+          </button>
         </div>
       ) : null}
 
@@ -299,7 +321,7 @@ export function MediaInspector({
             <dd data-media-meta="format" data-media-requested={formatDiffers ? "" : undefined}>{formatText}</dd>
           </>
         ) : null}
-        {recorded.transparentBackground === true ? (
+        {item.transparentBackground === true ? (
           <>
             <dt>{t("mediaGen.meta.background")}</dt>
             <dd data-media-meta="background">{t("mediaGen.meta.transparent")}</dd>

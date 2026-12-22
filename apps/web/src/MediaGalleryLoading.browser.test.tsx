@@ -12,12 +12,22 @@ import { MediaStudioMode } from "./slot-features/media-studio/MediaStudioMode.ts
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-function swatch(width: number, height: number, hue: number): string {
+function swatch(width: number, height: number, hue: number, cutout = false): string {
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d");
-  if (ctx) {
+  if (ctx && cutout) {
+    // A cut-out: one dark-edged shape on a transparent background.
+    ctx.fillStyle = "hsl(" + hue + " 30% 20%)";
+    ctx.beginPath();
+    ctx.arc(width / 2, height / 2, Math.min(width, height) / 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "hsl(" + hue + " 45% 62%)";
+    ctx.beginPath();
+    ctx.arc(width / 2, height / 2, Math.min(width, height) / 3.6, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (ctx) {
     const gradient = ctx.createLinearGradient(0, 0, width, height);
     gradient.addColorStop(0, "hsl(" + hue + " 30% 36%)");
     gradient.addColorStop(1, "hsl(" + ((hue + 40) % 360) + " 34% 62%)");
@@ -39,7 +49,7 @@ const SHAPES: ReadonlyArray<readonly [number, number, string, "image" | "video"]
 
 export function shotItems() {
   return SHAPES.map(([w, h, ratio, kind], i) => {
-    const src = swatch(Math.round(w / 8), Math.round(h / 8), 18 + i * 29);
+    const src = swatch(Math.round(w / 8), Math.round(h / 8), 18 + i * 29, i === 11);
     const video = kind === "video";
     return {
       id: "ml_" + String(i).padStart(32, "0"), kind, operation: video ? "generate_video" : "generate_image", origin: "studio",
@@ -50,6 +60,7 @@ export function shotItems() {
       inputPath: "/library/" + i, fileName: "goat-" + i + (video ? ".mp4" : ".png"), url: src, thumbUrl: video ? undefined : src,
       urlsExpireAtMs: Date.now() + 3_600_000,
       resolution: i === 0 ? "2K" : undefined, quality: i === 0 ? "high" : undefined, outputFormat: i === 0 ? "png" : undefined,
+      transparentBackground: i === 11 ? true : undefined,
     };
   });
 }
@@ -324,5 +335,45 @@ describe("Media Studio hosted web states, screenshots", () => {
         }
       });
     }
+  }
+});
+
+describe("Media Studio gallery above the prompt dock (ledger row 9)", () => {
+  for (const [width, height] of VIEWPORTS) {
+    it("the last row clears the dock and can be pressed at " + width + "x" + height, async () => {
+      await page.viewport(width, height);
+      const items = shotItems();
+      stubHost(items);
+      const host = document.createElement("div");
+      host.style.cssText = "width:" + width + "px;height:" + height + "px;display:flex;";
+      document.body.append(host);
+      const root = createRoot(host);
+      try {
+        await act(async () => {
+          root.render(<MediaStudioMode top={null} rail={null} wrapSidebar={(c) => c} layout={{ railWidth: 44, titlebarInsetLeft: 0 }} openSettings={() => undefined} />);
+        });
+        const { mediaStudioStore } = await import("./media-gen/studio.ts");
+        await act(async () => {
+          await mediaStudioStore().refresh();
+        });
+        await expect.poll(() => host.querySelectorAll("[data-media-tile]").length).toBe(items.length);
+        await expect.poll(() => Number(host.querySelector("[data-media-gallery]")?.getAttribute("data-media-dock-clearance") ?? 0)).toBeGreaterThan(0);
+        const scroller = host.querySelector(".ms-canvas") as HTMLElement;
+        await act(async () => {
+          scroller.scrollTop = scroller.scrollHeight;
+        });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        const dockTop = (host.querySelector(".ms-dock") as HTMLElement).getBoundingClientRect().top;
+        const tiles = [...host.querySelectorAll<HTMLElement>("[data-media-tile]")];
+        const lowest = tiles.reduce((a, b) => (b.getBoundingClientRect().bottom > a.getBoundingClientRect().bottom ? b : a));
+        const rect = lowest.getBoundingClientRect();
+        expect(rect.bottom).toBeLessThanOrEqual(dockTop);
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.bottom - 4);
+        expect(hit && lowest.contains(hit)).toBe(true);
+      } finally {
+        await act(async () => root.unmount());
+        host.remove();
+      }
+    });
   }
 });

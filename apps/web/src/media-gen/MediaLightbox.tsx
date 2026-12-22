@@ -27,7 +27,9 @@ function restoreTileFocus(itemId: string | null, fallback: HTMLElement | null): 
   if (itemId) {
     const tile = document.querySelector(`[data-media-tile="${CSS.escape(itemId)}"]`) as HTMLElement | null;
     if (tile) {
-      tile.focus();
+      // Back in the grid, the tile sits above the floating prompt dock (its scroll-margin-bottom keeps the room).
+      tile.focus({ preventScroll: true });
+      if (typeof tile.scrollIntoView === "function") tile.scrollIntoView({ block: "nearest" });
       return;
     }
   }
@@ -323,6 +325,7 @@ function LightboxImage({
       data-lb-dir={dir}
       data-media-lb-frame=""
       data-media-lb-original={showFull ? "shown" : fullFailed ? "failed" : "loading"}
+      data-transparent={item.transparentBackground === true ? "" : undefined}
       style={frameStyle(item)}
     >
       {thumbSrc && !showFull ? (

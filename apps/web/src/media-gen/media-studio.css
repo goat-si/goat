@@ -20,6 +20,10 @@
   --media-still-bg: rgb(30 31 35);
   --media-still-hi: rgb(255 255 255 / 8%);
   --media-still-fg: rgb(255 255 255 / 92%);
+  /* Checkerboard behind images recorded with a transparent background (tile and lightbox). */
+  --media-checker-a: rgb(0 0 0 / 4%);
+  --media-checker-b: rgb(0 0 0 / 10%);
+  --media-checker-size: 16px;
 }
 
 html.dark {
@@ -28,6 +32,8 @@ html.dark {
   --media-lightbox-bg: rgb(4 4 5);
   --media-still-bg: rgb(34 36 41);
   --media-still-hi: rgb(255 255 255 / 7%);
+  --media-checker-a: rgb(255 255 255 / 5%);
+  --media-checker-b: rgb(255 255 255 / 12%);
 }
 
 /* ---------- Page ---------- */
@@ -345,6 +351,7 @@ html.dark {
 .ms-chip-label {
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .ms-tile-badge {
@@ -438,6 +445,60 @@ html.dark {
   align-items: center;
   display: inline-flex;
   gap: 6px;
+}
+
+/* Transparent images sit on a checkerboard, so a dark cut-out edge never disappears into the tile. */
+.ms-tile[data-transparent],
+.ms-lb-frame[data-transparent] {
+  background: repeating-conic-gradient(var(--media-checker-b) 0 25%, var(--media-checker-a) 0 50%) 0 0 / var(--media-checker-size) var(--media-checker-size);
+}
+
+/* Room above the floating prompt dock: tiles scrolled into view (focus back from the lightbox, a new result) stop
+   above it. MediaGallery measures the dock and sets the clearance. */
+.ms-tile,
+.ms-tile-pending {
+  scroll-margin-bottom: var(--ms-dock-clearance, 0px);
+  scroll-margin-top: 12px;
+}
+
+.ms-running-count {
+  color: var(--fg-faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  margin: 0 2px 8px;
+}
+
+.ms-pending-options {
+  color: var(--fg-faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-failed-details {
+  color: var(--fg-faint);
+  font-size: 12px;
+}
+
+.ms-failed-details > summary {
+  cursor: pointer;
+  width: fit-content;
+}
+
+.ms-failed-details > summary:focus-visible {
+  border-radius: 4px;
+  outline: 2px solid var(--goat2-accent-blue);
+  outline-offset: 2px;
+}
+
+.ms-failed-details > span {
+  display: block;
+  margin-top: 4px;
+  max-height: 64px;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
 }
 
 /* Touch has no hover: a tap opens the lightbox, which carries every action, so a sticky hover must not flash the veil. */
@@ -1497,6 +1558,34 @@ html.wco .ms-lb-side {
   padding: 0;
 }
 
+/* Copy prompt sits with the prompt it copies (ledger row 10): a quiet text action, like More. */
+.ms-ins-copy {
+  align-items: center;
+  align-self: flex-start;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--ms-ins-muted, var(--fg-muted));
+  cursor: pointer;
+  display: inline-flex;
+  font-size: 12px;
+  gap: 6px;
+  margin-left: -4px;
+  padding: 2px 4px;
+  transition: background-color 90ms ease-out;
+}
+
+.ms-ins-copy:hover {
+  background: var(--ms-ins-hover, var(--surface-row-hover));
+  color: var(--ms-ins-fg, var(--fg-primary));
+  transition-duration: 0ms;
+}
+
+.ms-ins-copy:focus-visible {
+  outline: 2px solid var(--goat2-accent-blue);
+  outline-offset: 1px;
+}
+
 .ms-ins-meta {
   display: grid;
   font-size: 12px;
@@ -1968,6 +2057,7 @@ html.wco .ms-lb-side {
   .ms-lb-round,
   .ms-lb-side,
   .ms-icon-btn,
+  .ms-ins-copy,
   .ms-mask,
   .ms-mask-stage,
   .ms-providers-pane,
@@ -2013,6 +2103,7 @@ html[data-reduced-motion="true"] .ms-still-play,
 html[data-reduced-motion="true"] .ms-lb-round,
 html[data-reduced-motion="true"] .ms-lb-side,
 html[data-reduced-motion="true"] .ms-icon-btn,
+html[data-reduced-motion="true"] .ms-ins-copy,
 html[data-reduced-motion="true"] .ms-mask,
 html[data-reduced-motion="true"] .ms-mask-stage,
 html[data-reduced-motion="true"] .ms-providers-pane,

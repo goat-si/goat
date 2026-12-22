@@ -6,12 +6,17 @@ import { useStableCallback } from "../../lib/useLatest.ts";
 import { visibleInterval } from "../../lib/visibleInterval.ts";
 import {
   balanceMasonryColumns,
+  classifyMediaGenerationError,
   formatMediaDuration,
   mediaAspect,
+  type MediaGenerationErrorKind,
   type MediaLibraryItem,
   type MediaPendingJob,
 } from "@goat2/client";
+import { redactDiagnosticText } from "@goat2/secret-redaction";
 import { useWebT } from "../../i18n/index.ts";
+import type { WebTranslationKey } from "../../i18n/index.ts";
+import { useMediaCapabilities } from "../../media-gen/capabilitiesStore.ts";
 import {
   AlertSmallIcon,
   CloseSmallIcon,
@@ -54,6 +59,19 @@ const MIN_COLUMN = 232;
 const MAX_COLUMNS = 6;
 const MAX_STAGGER_INDEX = 8;
 const STAGGER_STEP_MS = 28;
+/** Room kept between the last gallery row and the floating prompt dock. */
+const DOCK_GAP = 12;
+
+const ERROR_KIND_KEYS: Readonly<Record<MediaGenerationErrorKind, WebTranslationKey>> = {
+  missing_key: "mediaGen.error.missingKey",
+  auth: "mediaGen.error.auth",
+  rate_limit: "mediaGen.error.rateLimit",
+  safety: "mediaGen.error.safety",
+  timeout: "mediaGen.error.timeout",
+  network: "mediaGen.error.network",
+  upstream: "mediaGen.error.upstream",
+};
+
 const SKELETON_COLS = [["4 / 5", "1 / 1"], ["3 / 2", "1 / 1"], ["16 / 9", "2 / 3"]] as const;
 
 // Track already-seen tile IDs and decoded URLs so masonry column reflows (resize, pending job insert,
@@ -88,18 +106,37 @@ export function MediaGallery({
   readonly newestId: string | null;
   readonly onReachEnd: () => void;
 }) {
+  const t = useWebT();
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
+  const [dock, setDock] = useState<{ readonly clearance: number; readonly extra: number }>({ clearance: 0, extra: 0 });
   const sentinel = useRef<HTMLDivElement | null>(null);
   const reachEnd = useStableCallback(onReachEnd);
 
-  // ratchet-allow react-effect-hooks -- the column count follows the canvas width (shared resize observer).
+  // ratchet-allow react-effect-hooks -- the column count follows the canvas width, and the bottom room follows the floating prompt dock's height (shared resize observer).
   useEffect(() => {
     if (!root) return;
-    return observeResize(root, (entries) => {
+    const stopWidth = observeResize(root, (entries) => {
       const next = Math.round(entries.at(-1)?.contentRect.width ?? 0);
       setWidth((prev) => (prev === next ? prev : next));
     });
+    // The dock (lane U's prompt bar) floats over the canvas bottom. Keep the last row reachable above it: the room it
+    // needs is its height, its bottom offset and a gap; the canvas already reserves part of that as padding.
+    const dockNode = root.closest(".ms-stage")?.querySelector(".ms-dock") ?? null;
+    const canvas = root.closest(".ms-canvas");
+    const stopDock = dockNode
+      ? observeResize(dockNode, () => {
+          const bottom = Number.parseFloat(getComputedStyle(dockNode).bottom) || 0;
+          const clearance = Math.ceil(dockNode.getBoundingClientRect().height + bottom + DOCK_GAP);
+          const reserved = canvas ? Number.parseFloat(getComputedStyle(canvas).paddingBottom) || 0 : 0;
+          const extra = Math.max(0, clearance - reserved);
+          setDock((prev) => (prev.clearance === clearance && prev.extra === extra ? prev : { clearance, extra }));
+        })
+      : null;
+    return () => {
+      stopWidth();
+      stopDock?.();
+    };
   }, [root]);
 
   // ratchet-allow react-effect-hooks -- loads the next page when the end of the grid scrolls into view.
@@ -119,9 +156,19 @@ export function MediaGallery({
     ...items.map((item, idx) => ({ kind: "item" as const, item, order: pending.length + idx })),
   ];
   const laid = balanceMasonryColumns(cells, columns, cellAspect);
+  const running = pending.filter((job) => job.status === "running").length;
+  const rootStyle = {
+    paddingBottom: dock.extra > 0 ? dock.extra : undefined,
+    "--ms-dock-clearance": dock.clearance > 0 ? `${dock.clearance}px` : undefined,
+  } as CSSProperties;
 
   return (
-    <div ref={setRoot} data-media-gallery="" data-media-columns={columns}>
+    <div ref={setRoot} data-media-gallery="" data-media-columns={columns} data-media-dock-clearance={dock.clearance} style={rootStyle}>
+      {running >= 2 ? (
+        <p className="ms-running-count" role="status" data-media-running-count={running}>
+          {t("mediaGen.pending.count", { count: running })}
+        </p>
+      ) : null}
       <div className="ms-masonry">
         {laid.map((column, i) => (
           <div className="ms-col" key={i}>
@@ -177,7 +224,13 @@ function MediaTile({
   const hostedTooLarge = isVideo && isHostedMediaWeb() && exceedsHostedMediaLimit(item);
   const open = () => (picking ? actions.onReference(item) : actions.onOpen(item));
   const tileRef = useStableCallback((node: HTMLDivElement | null) => {
-    if (node) rememberBounded(seenTileIds, item.id);
+    if (node) {
+      rememberBounded(seenTileIds, item.id);
+      // A result that just arrived scrolls into view above the prompt dock (scroll-margin-bottom), if it is not there.
+      if (isNew && shouldEnter && typeof node.scrollIntoView === "function") {
+        requestAnimationFrame(() => node.scrollIntoView({ block: "nearest" }));
+      }
+    }
     return file.attach(node);
   });
 
@@ -206,6 +259,7 @@ function MediaTile({
       data-media-tile={item.id}
       data-media-kind={item.kind}
       data-media-file={isVideo ? "still" : file.state.kind}
+      data-transparent={item.transparentBackground === true ? "" : undefined}
       data-ms-enter={shouldEnter ? "" : undefined}
       data-picking={picking ? "" : undefined}
       data-new={isNew ? "" : undefined}
@@ -355,8 +409,23 @@ function PendingTile({ job, actions }: { readonly job: MediaPendingJob; readonly
   const running = job.status === "running";
   const seconds = useElapsedSeconds(job.startedAtMs, running);
   const elapsed = seconds >= 60 ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : `${seconds}s`;
+  const caps = useMediaCapabilities();
   const aspect = String(mediaAspect(job.aspectRatio));
-  const failedDetail = running ? "" : sanitizeMediaErrorMessage(job.error, t("mediaGen.card.failed"), t);
+  // One quiet line of what was asked for: model, shape, resolution, quality.
+  const args = job.request.args as { readonly provider?: string; readonly model?: string; readonly resolution?: string | null; readonly quality?: string | null };
+  const modelName =
+    caps.data?.models.find((m) => m.modelId === args.model && (!args.provider || m.provider === args.provider))?.displayName ?? args.model ?? "";
+  const quality = args.quality ? args.quality.charAt(0).toUpperCase() + args.quality.slice(1) : null;
+  const optionsLine = [modelName, job.aspectRatio, args.resolution, quality].filter((part) => typeof part === "string" && part !== "").join(" · ");
+  // A failed job says its cause in one plain sentence first; the provider's own words wait behind Details.
+  const errorKind = running ? null : (job.errorKind ?? classifyMediaGenerationError(job.error));
+  const failedSentence = running
+    ? ""
+    : errorKind
+      ? t(ERROR_KIND_KEYS[errorKind])
+      : sanitizeMediaErrorMessage(job.error, t("mediaGen.card.failed"), t);
+  const rawDetail = running || !job.error ? "" : redactDiagnosticText(job.error.trim());
+  const technicalDetail = rawDetail && rawDetail !== failedSentence ? (rawDetail.length > 400 ? rawDetail.slice(0, 397) + "…" : rawDetail) : "";
 
   return (
     <div
@@ -405,7 +474,22 @@ function PendingTile({ job, actions }: { readonly job: MediaPendingJob; readonly
             {t("mediaGen.pending.failed")}
           </span>
         )}
-        {running ? <span className="ms-pending-prompt">{job.prompt}</span> : <span className="ms-failed-text">{failedDetail}</span>}
+        {running ? (
+          <>
+            <span className="ms-pending-prompt">{job.prompt}</span>
+            {optionsLine ? <span className="ms-pending-options" data-media-pending-options="">{optionsLine}</span> : null}
+          </>
+        ) : (
+          <>
+            <span className="ms-failed-text" data-media-failed-kind={errorKind ?? undefined}>{failedSentence}</span>
+            {technicalDetail ? (
+              <details className="ms-failed-details" data-media-failed-detail="">
+                <summary>{t("mediaGen.pending.details")}</summary>
+                <span>{technicalDetail}</span>
+              </details>
+            ) : null}
+          </>
+        )}
       </div>
     </div>
   );
