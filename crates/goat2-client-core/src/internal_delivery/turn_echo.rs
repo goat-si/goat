@@ -100,9 +100,14 @@ pub(super) fn may_become_goat_wake(text: &str) -> bool {
     GOAT_WAKE_PREFIXES.iter().any(|p| p.starts_with(text))
 }
 
+fn opens_unbounded_note(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("[GOAT:") || line.starts_with(WORKER_RECAP_PREFIX)
+}
+
 fn is_goat_wake_line(line: &str) -> bool {
     let line = line.trim_start();
-    starts_with_goat_wake(line) || line.starts_with(WORKER_RECAP_PREFIX)
+    starts_with_goat_wake(line)
 }
 
 fn template_tag_name(rest: &str) -> Option<&str> {
@@ -286,6 +291,8 @@ fn classify_turn_echo_at(rest: &str, streaming: bool) -> (TurnEcho, Option<usize
         match envelope {
             Some(Envelope::Open(name) | Envelope::OpenWithText(name)) => open_block = Some(name),
             Some(Envelope::Whole(_) | Envelope::Close) => {}
+            // A sender note or a recap has a body of its own; without an envelope nothing marks its end.
+            None if opens_unbounded_note(line) => return (TurnEcho::Internal, None),
             None if is_goat_wake_line(line) => {}
             None if !complete => {
                 if streaming && may_start_echo_line(raw, after_role) {

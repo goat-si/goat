@@ -136,3 +136,12 @@ fn mobile_wire_page_carries_the_usage_limit_card_of_its_own_lines() {
     assert!(fork["metadata"]["inheritedLineCount"].as_u64() > Some(0));
     assert_eq!(fork["metadata"]["usageLimitRecovery"], Value::Null);
 }
+
+#[test]
+fn mobile_wire_page_keeps_a_notification_that_says_more_than_the_reply() {
+    let page = project(
+        json!({"lines": [assistant(1, "OK"), notified(2, "OK, but the deploy FAILED")]}),
+        json!({}),
+    );
+    assert_eq!(texts(&page), ["OK", "OK, but the deploy FAILED"]);
+}

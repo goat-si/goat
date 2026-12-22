@@ -392,7 +392,7 @@ pub fn wire_project_thread_page_json(
                     && let Some(replies) = prepass_state.completed_assistant_texts_by_run.get(rid)
                     && replies
                         .iter()
-                        .any(|r| r == trimmed || r.starts_with(trimmed) || trimmed.starts_with(r))
+                        .any(|r| r.starts_with(trimmed) || extends_by_lines(trimmed, r))
                 {
                     continue;
                 }
@@ -600,6 +600,12 @@ pub fn wire_project_thread_page_json(
     serde_json::to_string(&output).map_err(|e| FfiMobileWireError::InvalidJson {
         reason: e.to_string(),
     })
+}
+
+/// Whether `text` is `reply` with more lines after it: the notification joins several replies.
+fn extends_by_lines(text: &str, reply: &str) -> bool {
+    text.strip_prefix(reply)
+        .is_some_and(|rest| rest.starts_with(['\n', '\r']))
 }
 
 fn parse_options(raw: Option<&str>) -> Result<ThreadPageProjectOptions, FfiMobileWireError> {

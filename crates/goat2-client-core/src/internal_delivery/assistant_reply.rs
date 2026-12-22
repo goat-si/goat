@@ -28,6 +28,7 @@ pub fn sanitize_assistant_reply(text: &str, streaming: bool) -> String {
         answer,
         BlockRules {
             reply: true,
+            after_echo: start > 0,
             streaming,
             ..BlockRules::default()
         },

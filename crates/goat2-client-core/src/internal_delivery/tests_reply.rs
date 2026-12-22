@@ -102,8 +102,6 @@ fn internal_delivery_strips_only_the_leading_echo() {
     for (text, answer) in answer_after_echo() {
         assert_eq!(strip_leading_no_reply_echo(&text), answer, "{text:?}");
     }
-    let recap = "NO_REPLY\n[GOAT: this message came through GOAT's tools, not from the user typing in this chat.]\nSilent worker recap (thr_1, completed silently): 5 command(s).\nThe build passed.";
-    assert_eq!(strip_leading_no_reply_echo(recap), "The build passed.");
     let bare = "NO_REPLY\n[GOAT watchdog: STALLED] x\nSilent worker recap is a feature.";
     assert_eq!(
         strip_leading_no_reply_echo(bare),
@@ -200,4 +198,69 @@ fn internal_delivery_many_unclosed_tags_scan_each_line_once() {
     assert_eq!(sanitize_assistant_reply(&text, false), text);
     let closed = "<USER_REQUEST>x</USER_REQUEST>\n".repeat(40_000) + "End.";
     assert_eq!(sanitize_assistant_reply(&closed, false), "End.");
+}
+
+#[test]
+fn internal_delivery_note_or_recap_after_a_marker_hides_its_whole_body() {
+    let note = "NO_REPLY\nuser\n[GOAT: the agent in GOAT thread \"thr_1\" sent this message, not the user.]\n\nPlease rebase your branch and report back.";
+    let recap = "NO_REPLY\n[GOAT watchdog: SILENT_DEATH] Your worker stopped.\nSilent worker recap (thr_1, completed silently): 5 command(s).\nRecent steps: ran command (exit 0).";
+    for text in [note, recap] {
+        for (end, _) in text.char_indices().skip(1) {
+            assert!(
+                is_suppressed_assistant_message(&text[..end], true),
+                "{:?}",
+                &text[..end]
+            );
+        }
+        assert!(is_suppressed_assistant_message(text, false), "{text:?}");
+        assert!(clean_view(text, false).hidden, "{text:?}");
+    }
+    // Inside an envelope the closing tag ends the note, and an answer may follow.
+    let enclosed = "NO_REPLY\n<USER_REQUEST>\n[GOAT: this message came through GOAT's tools, not from the user typing in this chat.]\nSilent worker recap (thr_1): 5 command(s).\n</USER_REQUEST>\nThe build passed.";
+    assert_eq!(
+        sanitize_assistant_reply(enclosed, false),
+        "The build passed."
+    );
+    assert!(!is_suppressed_assistant_message(enclosed, false));
+}
+
+#[test]
+fn internal_delivery_space_after_a_tag_is_no_prose_in_an_echo() {
+    for text in [
+        "NO_REPLY\nuser\n<USER_REQUEST> Fix the bug in auth",
+        "NO_REPLY\n<USER_REQUEST>x</USER_REQUEST>\n<ADDITIONAL_METADATA> INTERNAL time",
+    ] {
+        assert!(is_suppressed_assistant_message(text, false), "{text:?}");
+        assert!(is_suppressed_assistant_message(text, true), "{text:?}");
+    }
+    for text in [
+        "Done.\nuser\n<USER_REQUEST> INTERNAL words",
+        "Done.\n<USER_REQUEST>\na\n</USER_REQUEST>\n<ADDITIONAL_METADATA> INTERNAL time",
+        "Done.\n<USER_REQUEST>a</USER_REQUEST>\n\nuser\n<ADDITIONAL_METADATA> INTERNAL",
+    ] {
+        assert_eq!(sanitize_assistant_reply(text, false), "Done.", "{text:?}");
+        assert_eq!(sanitize_assistant_reply(text, true), "Done.", "{text:?}");
+    }
+}
+
+#[test]
+fn internal_delivery_quoted_closing_tag_does_not_end_a_block() {
+    for text in [
+        "Answer.\n<USER_REQUEST>\nfix the </USER_REQUEST> parser INTERNAL\n</USER_REQUEST>".to_owned(),
+        "Answer.\n<USER_REQUEST>\nExample:\n@xml\n</USER_REQUEST>\n@\nINTERNAL rest\n</USER_REQUEST>".replace('@', "```"),
+    ] {
+        assert_eq!(sanitize_assistant_reply(&text, false), "Answer.", "{text:?}");
+    }
+    // The fence belongs to the answer after the block, not to the block.
+    let answer = "Run this:\n```\nmake\n```";
+    let text = format!("<USER_REQUEST>\n```\nlog\n</USER_REQUEST>\n{answer}");
+    assert_eq!(sanitize_assistant_reply(&text, false), answer);
+}
+
+#[test]
+fn internal_delivery_many_fences_in_blocks_scan_each_line_once() {
+    let unclosed = "<USER_REQUEST>\n```xml\nx\n</USER_REQUEST>\n".repeat(20_000) + "End.";
+    assert_eq!(sanitize_assistant_reply(&unclosed, false), "End.");
+    let open = "Start.\n<USER_REQUEST>\n".to_owned() + &"```\nx\n```\n".repeat(20_000);
+    assert_eq!(sanitize_assistant_reply(&open, false), "Start.");
 }

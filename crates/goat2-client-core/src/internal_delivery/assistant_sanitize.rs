@@ -216,9 +216,12 @@ fn is_streaming_non_plaintext_code_fence(text: &str) -> bool {
 pub(super) struct BlockRules {
     /// The text follows a silent marker, so its first tag needs no other proof.
     pub(super) assume_protocol_context: bool,
-    /// Reply rules: also `<remote_reports>`, closing tags anywhere on a line, stray closing lines, half
-    /// tags after a block, and a tag followed by a space and words is prose unless its block closes.
+    /// Reply rules: also `<remote_reports>`, closing tags at the end of a line, stray closing lines and half
+    /// tags after a block. A tag followed by a space and words is prose, unless its block closes or it
+    /// comes right after a role line or a stripped block.
     pub(super) reply: bool,
+    /// The text follows a leaked echo that was cut off, as if a block had just been stripped.
+    pub(super) after_echo: bool,
     /// The text may still grow (reply rules only).
     pub(super) streaming: bool,
 }
@@ -275,11 +278,56 @@ fn find_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
     None
 }
 
-/// Text after a closing `tag` anywhere on `line`.
-fn after_close_anywhere<'a>(line: &'a str, tag: &str) -> Option<&'a str> {
+fn ends_with_close_tag(line: &str, tag: &str) -> bool {
+    let line = line.trim_end().as_bytes();
     let close = format!("</{tag}>");
-    let at = find_ascii_ci(line, &close)?;
-    Some(line[at + close.len()..].trim_start_matches([' ', '\t']))
+    line.len() >= close.len()
+        && line[line.len() - close.len()..].eq_ignore_ascii_case(close.as_bytes())
+}
+
+/// What earlier look-aheads of [CodeLookahead::quotes_closing_tag] learned, so that many fences stay linear.
+struct CodeLookahead {
+    /// Shortest backtick and tilde fences known never to close again.
+    never_closes: [usize; 2],
+    /// No protocol tag line follows any more.
+    no_tag_left: bool,
+}
+
+impl CodeLookahead {
+    /// Whether a closing `tag` line inside the fence opened before `start` is quoted code: the fence closes,
+    /// and the block's own closing line still follows it. Otherwise the fence was cut off and the first
+    /// closing line ends the block.
+    fn quotes_closing_tag(
+        &mut self,
+        lines: &[&str],
+        start: usize,
+        fence: (char, usize),
+        tag: &str,
+    ) -> bool {
+        let (ch, len) = fence;
+        let never = &mut self.never_closes[usize::from(ch == '~')];
+        if len >= *never || self.no_tag_left {
+            return false;
+        }
+        let Some(end) = (start..lines.len()).find(|&i| is_closing_fence(lines[i], ch, len)) else {
+            *never = len;
+            return false;
+        };
+        for line in &lines[end + 1..] {
+            if match_line_start_close_protocol_tag(line, tag).is_some()
+                || ends_with_close_tag(line, tag)
+            {
+                return true;
+            }
+            if match_line_start_open_protocol_tag(line, true).is_some()
+                || is_stray_closing_line(line)
+            {
+                return false;
+            }
+        }
+        self.no_tag_left = true;
+        false
+    }
 }
 
 fn is_stray_closing_line(line: &str) -> bool {
@@ -314,7 +362,8 @@ fn cut_partial_tail(out: &mut Vec<String>, after_block: Option<usize>, streaming
     let role_before = before.filter(|&i| out[i].trim() == "user");
     let cut = match after_block {
         Some(at) if last >= at && before.is_none_or(|i| i < at) => {
-            (partial_tag || "user".starts_with(line)).then_some(last)
+            let partial_role = line == "user" || (streaming && "user".starts_with(line));
+            (partial_tag || partial_role).then_some(last)
         }
         Some(at) if partial_tag && filled.get(2).is_none_or(|&i| i < at) => role_before,
         _ => None,
@@ -407,10 +456,15 @@ pub(super) fn strip_protocol_blocks(text: &str, rules: BlockRules) -> StrippedBl
     let mut fence: Option<(char, usize)> = None;
     let mut active_protocol_tag: Option<&'static str> = None;
     let mut inner_fence: Option<(char, usize)> = None;
-    let mut stripped_any_protocol = rules.assume_protocol_context;
+    let mut stripped_any_protocol = rules.assume_protocol_context || rules.after_echo;
     let mut changed = false;
     // Lines of `out` kept when the last block was stripped.
-    let mut after_block: Option<usize> = None;
+    let mut after_block: Option<usize> = rules.after_echo.then_some(0);
+    let mut lookahead = CodeLookahead {
+        never_closes: [usize::MAX; 2],
+        no_tag_left: false,
+    };
+    let mut code_quotes_tag = false;
     // A scan that found no closing line also answers for every later line, so many unclosed tags stay linear.
     let mut never_closes: Vec<&'static str> = Vec::new();
 
@@ -418,9 +472,9 @@ pub(super) fn strip_protocol_blocks(text: &str, rules: BlockRules) -> StrippedBl
         let mut line = raw_line;
 
         if let Some(active_tag) = active_protocol_tag {
-            // In a reply, a closing tag that starts its line also ends a block whose code fence never closed.
-            let closes_in_fence =
-                rules.reply && match_line_start_close_protocol_tag(line, active_tag).is_some();
+            let closes_in_fence = rules.reply
+                && !code_quotes_tag
+                && match_line_start_close_protocol_tag(line, active_tag).is_some();
             if let Some((fc, fl)) = inner_fence
                 && !closes_in_fence
             {
@@ -431,14 +485,12 @@ pub(super) fn strip_protocol_blocks(text: &str, rules: BlockRules) -> StrippedBl
             }
             if let Some((fc, fl, _)) = scan_fence_opener(line) {
                 inner_fence = Some((fc, fl));
+                code_quotes_tag = rules.reply
+                    && lookahead.quotes_closing_tag(&lines, line_index + 1, (fc, fl), active_tag);
                 continue;
             }
-            let after_close = match_line_start_close_protocol_tag(line, active_tag).or_else(|| {
-                rules
-                    .reply
-                    .then(|| after_close_anywhere(line, active_tag))
-                    .flatten()
-            });
+            let after_close = match_line_start_close_protocol_tag(line, active_tag)
+                .or_else(|| (rules.reply && ends_with_close_tag(line, active_tag)).then_some(""));
             if let Some(after_close) = after_close {
                 line = after_close;
                 active_protocol_tag = None;
@@ -472,7 +524,10 @@ pub(super) fn strip_protocol_blocks(text: &str, rules: BlockRules) -> StrippedBl
         if let Some((opened_tag, after_open_idx)) =
             match_line_start_open_protocol_tag(line, rules.reply)
         {
-            let prev_non_empty = out.iter().rev().map(|s| s.trim()).find(|s| !s.is_empty());
+            let last_filled = out.iter().rposition(|s| !s.trim().is_empty());
+            let prev_non_empty = last_filled.map(|i| out[i].trim());
+            let right_after_leak = prev_non_empty.is_some_and(is_standalone_role_header)
+                || after_block.is_some_and(|at| last_filled.is_none_or(|i| i < at));
             let preceded_by_header = prev_non_empty.is_some_and(|prev| {
                 is_standalone_role_header(prev)
                     || is_no_reply_first_line(prev)
@@ -491,6 +546,7 @@ pub(super) fn strip_protocol_blocks(text: &str, rules: BlockRules) -> StrippedBl
                 || is_host_envelope_inline(line, after_open_idx, rules);
             let after_open = &line[after_open_idx..];
             let reads_as_prose = rules.reply
+                && !right_after_leak
                 && after_open.starts_with(char::is_whitespace)
                 && find_ascii_ci(after_open, &close_literal).is_none();
             let is_structural_open = proven || (strong_context && !reads_as_prose) || {
@@ -581,6 +637,7 @@ fn is_internal_tail_after_no_reply(raw_tail: &str, streaming: bool) -> bool {
             assume_protocol_context: true,
             reply: true,
             streaming,
+            ..BlockRules::default()
         },
     );
     let stripped_trim = stripped.text.trim();
@@ -645,11 +702,12 @@ fn is_internal_tail_after_no_reply(raw_tail: &str, streaming: bool) -> bool {
 ///
 /// A silent marker and a leaked echo before a real answer never hide it: the answer alone is judged.
 pub fn is_suppressed_assistant_message(text: &str, streaming: bool) -> bool {
-    let answer = text.get(no_reply_echo_answer_start(text)..).unwrap_or(text);
-    is_suppressed_reply_body(answer, streaming)
+    let start = no_reply_echo_answer_start(text);
+    let answer = text.get(start..).unwrap_or(text);
+    is_suppressed_reply_body(answer, streaming, start > 0)
 }
 
-fn is_suppressed_reply_body(text: &str, streaming: bool) -> bool {
+fn is_suppressed_reply_body(text: &str, streaming: bool, after_echo: bool) -> bool {
     if streaming && is_streaming_non_plaintext_code_fence(text) {
         return false;
     }
@@ -677,6 +735,7 @@ fn is_suppressed_reply_body(text: &str, streaming: bool) -> bool {
         text,
         BlockRules {
             reply: true,
+            after_echo,
             streaming,
             ..BlockRules::default()
         },
