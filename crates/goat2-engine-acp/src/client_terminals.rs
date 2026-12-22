@@ -350,9 +350,13 @@ async fn supervise(
     exit_tx: watch::Sender<Option<Value>>,
 ) {
     // A kill, a release or the session's end (every sender gone) ends the command's group.
+    let mut released = false;
     let status = tokio::select! {
         status = child.wait() => status.ok(),
-        _ = control.recv() => child.terminate_group().await.status,
+        message = control.recv() => {
+            released = !matches!(message, Some(Control::Kill));
+            child.terminate_group().await.status
+        }
     };
     let status = exit_status(status);
     let drain = futures::future::join_all(pumps.iter_mut());
@@ -375,8 +379,11 @@ async fn supervise(
         terminal.exit_status = Some(status.clone());
     }
     let _ = exit_tx.send(Some(status));
-    // The command's descendants may outlive it; release (or the session's end) ends the group.
-    while let Some(Control::Kill) = control.recv().await {}
+    // The command's descendants may outlive it; release (or the session's end) ends the group, and
+    // dropping the child ends its memory scope with what left the group.
+    while !released {
+        released = !matches!(control.recv().await, Some(Control::Kill));
+    }
     child.terminate_group().await;
 }
 
@@ -387,7 +394,8 @@ pub struct ClientTerminals {
     options: ClientTerminalOptions,
     default_cwd: String,
     environment: Arc<TerminalEnvironment>,
-    /// The session agent's memory-limited scope (PERF-P1-07); terminal commands join it.
+    /// The session agent's memory-limited scope (PERF-P1-07); each terminal command gets its own
+    /// scope bound to it.
     agent_scope: Arc<std::sync::OnceLock<goat2_engine_api::agent_memory_limit::AgentScope>>,
 }
 
@@ -406,8 +414,9 @@ impl ClientTerminals {
         }
     }
 
-    /// Terminal commands started from now on join `scope` (the session agent's), so they share its
-    /// memory limit. The first scope set stays.
+    /// Terminal commands started from now on each get a memory-limited scope of their own that stops
+    /// with `scope` (the session agent's), so a runaway command is killed without the agent. The first
+    /// scope set stays.
     pub fn set_agent_scope(&self, scope: goat2_engine_api::agent_memory_limit::AgentScope) {
         let _ = self.agent_scope.set(scope);
     }
@@ -458,7 +467,7 @@ impl ClientTerminals {
         launch.kill_grace = FORCE_KILL_AFTER;
         if let Some(scope) = self.agent_scope.get() {
             launch.memory_limit =
-                goat2_engine_api::agent_memory_limit::MemoryLimit::Join(scope.clone());
+                goat2_engine_api::agent_memory_limit::MemoryLimit::ToolOf(scope.clone());
         }
         Ok(launch)
     }
@@ -757,13 +766,30 @@ mod tests {
         terminals.dispose_all().await;
     }
 
-    /// PERF-P1-07: once the session agent has a memory-limited scope, terminal commands join it,
-    /// so they share its limit (checked from inside the command). Without a scope they start as
-    /// before.
+    /// PERF-P1-07: once the session agent has a memory-limited scope, each terminal command gets its
+    /// own, bound to it. Releasing the terminal ends that scope, detached processes included, and
+    /// leaves the agent running. Without a scope commands start as before (a failure when
+    /// `GOAT2_TEST_REQUIRE_MEMORY_SCOPES=1`).
     #[cfg(unix)]
     #[tokio::test]
-    async fn terminal_commands_join_the_session_agents_memory_scope() {
+    async fn terminal_commands_get_their_own_scope_beside_the_session_agents() {
         use goat2_engine_api::agent_memory_limit::MemoryLimit;
+        async fn eventually(mut done: impl FnMut() -> bool) -> bool {
+            for _ in 0..1000 {
+                if done() {
+                    return true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep poll interval of a bounded wait
+            }
+            done()
+        }
+        let cgroup =
+            |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+        // Gone, or ended and not reaped yet.
+        let ended = |pid: u32| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .map_or(true, |stat| stat.contains(") Z "))
+        };
         let mut agent_launch = Launch::new("/bin/sh").arg("-c").arg("exec sleep 30");
         agent_launch.memory_limit = MemoryLimit::Own;
         let mut agent = ChildProcess::spawn(&agent_launch).unwrap();
@@ -775,42 +801,49 @@ mod tests {
         let before = terminals.launch("sh", &[], "/", Vec::new()).unwrap();
         assert_eq!(before.memory_limit, MemoryLimit::None);
         let Some(scope) = agent.memory_placement().wait().await else {
-            // No scope on this machine (not Linux, or limits unavailable): nothing to join.
+            // No scope on this machine (not Linux, or limits unavailable): nothing to bind to.
             agent.terminate_group().await;
+            let required = std::env::var_os("GOAT2_TEST_REQUIRE_MEMORY_SCOPES");
+            assert!(required.is_none_or(|v| v != "1"), "memory scopes required");
             return;
         };
         terminals.set_agent_scope(scope.clone());
-        // The command prints its pid and keeps running; its cgroup is read from outside (it joins
-        // the scope in the background right after its spawn).
+        let after = terminals.launch("sh", &[], "/", Vec::new()).unwrap();
+        assert_eq!(after.memory_limit, MemoryLimit::ToolOf(scope.clone()));
+        // The command starts a detached process, prints both pids and keeps running; the cgroups are
+        // read from outside (they are placed in the background right after the spawn).
+        let script = "setsid sleep 30 >/dev/null 2>&1 & echo $$ $!; exec sleep 30";
         let created = terminals
-            .create(&json!({"sessionId": "s", "command": "/bin/sh", "args": ["-c", "echo $$; exec sleep 30"]}))
+            .create(&json!({"sessionId": "s", "command": "/bin/sh", "args": ["-c", script]}))
             .expect("terminal");
         let id = json!({"sessionId": "s", "terminalId": created["terminalId"]});
-        let mut pid = None;
-        for _ in 0..1000 {
+        let mut pids = Vec::new();
+        eventually(|| {
             let output = terminals.output(&id).expect("output");
-            pid = output["output"]
-                .as_str()
-                .and_then(|t| t.lines().next()?.trim().parse::<u32>().ok());
-            if pid.is_some() {
-                break;
-            }
-            tokio::task::yield_now().await;
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep poll interval of a bounded wait for the pid line
-        }
-        let pid = pid.expect("the terminal printed its pid");
-        let unit = format!("/{}", scope.unit());
-        let mut cgroup = String::new();
-        for _ in 0..1000 {
-            cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
-            if cgroup.trim_end().ends_with(&unit) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep poll interval of a bounded wait for the join
-        }
+            let line = output["output"].as_str().and_then(|t| t.split_once('\n'));
+            pids = line
+                .map(|(pids, _)| pids.split(' ').filter_map(|p| p.parse().ok()).collect())
+                .unwrap_or_default();
+            pids.len() == 2
+        })
+        .await;
+        let [command, detached] = pids[..] else {
+            panic!("the terminal did not print its pids: {pids:?}");
+        };
+        let placed = eventually(|| {
+            cgroup(command).contains("/goat2-tool-") && cgroup(command) == cgroup(detached)
+        })
+        .await;
+        let cgroups = (cgroup(command), cgroup(detached));
+        terminals.release(&id).await.expect("release");
+        let stopped = eventually(|| ended(command) && ended(detached)).await;
+        let agent_cgroup = cgroup(agent.pid());
         terminals.dispose_all().await;
         agent.terminate_group().await;
-        assert!(cgroup.trim_end().ends_with(&unit), "{cgroup}");
+        assert!(placed, "{cgroups:?}");
+        assert!(stopped, "the released terminal left a process behind");
+        let unit = format!("/{}", scope.unit());
+        assert!(agent_cgroup.trim_end().ends_with(&unit), "{agent_cgroup}");
     }
 
     #[test]
