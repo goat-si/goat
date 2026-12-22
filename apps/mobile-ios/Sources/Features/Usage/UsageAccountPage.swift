@@ -257,32 +257,70 @@ struct UsageAccountPage: View {
     }
 }
 
-public extension SettingsPageDestinations {
+/// RN `startNewTask`: a bare draft takes the workspace's New thread destination (`NewTaskDraftModelCache`).
+@MainActor
+func startThreadFromUsage(_ navigator: GoatNavigator?) {
+    guard let navigator else { return }
+    let draft = GoatRoute.thread(.draft(GoatThreadDraft()))
+    if navigator.registry.canDraw(draft) {
+        navigator.selectDetail(draft)
+    } else if navigator.canOpen(.newTaskProject) {
+        navigator.navigate(.newTaskProject(defaultMachine: true))
+    }
+}
+
+/// What a pushed Usage page keeps for its life.
+@MainActor
+private final class UsagePageState {
+    let model: UsageViewModel
+    let fleetLimits: UsageFleetLimitsFeed?
+
+    init(model: UsageViewModel, fleetLimits: UsageFleetLimitsFeed?) {
+        self.model = model
+        self.fleetLimits = fleetLimits
+    }
+}
+
+/// The Usage route. New thread needs the app navigator, which only the view environment has.
+private struct UsageRoutePage: View {
+    @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
+    let state: UsagePageState
+    let open: @MainActor (SettingsRouteRequest) -> Void
+    let canOpen: @MainActor (SettingsRouteName) -> Bool
+
+    var body: some View {
+        let model = state.model
+        UsageScreenView(
+            viewModel: model,
+            onOpenConnections: { open(SettingsRouteRequest(.settingsEnvironments)) },
+            onStartThread: { startThreadFromUsage(navigator) },
+            onOpenUsageAccount: { open($0) },
+            canOpenUsageAccount: { canOpen(.settingsUsageAccount) },
+            onSelectMachine: { machine in
+                model.selectPeer(UsagePeer(id: machine.id, name: machine.name, viaEnvironmentID: "", online: machine.status == .reporting))
+            },
+            onManageChatGPTUsage: {
+                if let url = URL(string: "https://chatgpt.com/codex/settings/usage") {
+                    Task { _ = await SettingsSystemLinks.open(url) }
+                }
+            }
+        )
+        .followingFleetLimits(state.fleetLimits)
+    }
+}
+
+extension SettingsPageDestinations {
     @MainActor static func usageBuilders(
         service: any UsageServiceProtocol,
+        fleetLimits: @escaping @MainActor () -> UsageFleetLimitsFeed? = { nil },
         canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in true }
     ) -> [SettingsRouteName: Builder] {
         [
             .settingsUsage: { request, open in
-                AnyView(SettingsStatefulPage(UsageViewModel(
-                    service: service,
-                    tabParam: request.params["tab"]
-                )) { model in
-                    UsageScreenView(
-                        viewModel: model,
-                        onOpenConnections: { open(SettingsRouteRequest(.settingsEnvironments)) },
-                        onOpenUsageAccount: { open($0) },
-                        canOpenUsageAccount: { canOpen(.settingsUsageAccount) },
-                        onSelectMachine: { machine in
-                            model.selectPeer(UsagePeer(id: machine.id, name: machine.name, viaEnvironmentID: "", online: machine.status == .reporting))
-                        },
-                        onManageChatGPTUsage: {
-                            if let url = URL(string: "https://chatgpt.com/codex/settings/usage") {
-                                Task { _ = await SettingsSystemLinks.open(url) }
-                            }
-                        }
-                    )
-                })
+                AnyView(SettingsStatefulPage(UsagePageState(
+                    model: UsageViewModel(service: service, tabParam: request.params["tab"]),
+                    fleetLimits: fleetLimits()
+                )) { UsageRoutePage(state: $0, open: open, canOpen: canOpen) })
             },
             .settingsUsageAccount: { request, _ in
                 AnyView(UsageAccountPage(model: UsageAccountViewModel(request: request, service: service)))

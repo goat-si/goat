@@ -311,24 +311,18 @@ struct SettingsServerControlsAgentSections: View {
             .accessibilityLabel("\(model.strictInputGuardsTitle), \(model.strictInputGuardsValueLabel)")
             .listRowBackground(palette.card.color)
 
-            // Readiness & Emergency Stop Resume
+            // Readiness. The computer refuses `resume_computer_use` from a phone (phone_policy.rs, ResumeComputerUse).
             ForEach(model.targets) { target in
                 if let readiness = target.computerUseReadiness {
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(readiness.summary)
+                        Text(readiness.summary)
+                            .font(.footnote)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                        if target.computerUseEmergencyStopped {
+                            Text(RemoteBrowserPhoneCopy.resumeOnComputer(surface: .desktop))
                                 .font(.footnote)
-                                .foregroundStyle(palette.foregroundMuted.color)
-                            Spacer()
-                            if target.computerUseEmergencyStopped {
-                                Button("Resume") {
-                                    Task { await model.resumeComputerUse(environmentID: target.environmentID) }
-                                }
-                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(palette.foreground.color)
-                                .buttonStyle(.settingsRowAction)
-                                .disabled(model.isSaving)
-                            }
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         ForEach(Array(readiness.steps.enumerated()), id: \.offset) { idx, step in
                             Text("\(idx + 1). \(step)")

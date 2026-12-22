@@ -161,23 +161,13 @@ public struct SettingsComputerUseAndSkillsView: View {
 
     private var computerUseSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(isKorean ? "컴퓨터 조작 앱" : "COMPUTER USE APPS")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.foregroundMuted.color)
-                Spacer()
-                Button(isKorean ? "재개" : "Resume") {
-                    Task { await viewModel.resumeComputerUse() }
-                }
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(palette.foreground.color)
-                .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .trailing)
-                .contentShape(Rectangle())
-                .disabled(viewModel.isResumingComputerUse)
-            }
+            Text(isKorean ? "컴퓨터 조작 앱" : "COMPUTER USE APPS")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.foregroundMuted.color)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
 
             if viewModel.computerUseStopped {
-                Text(isKorean ? "컴퓨터 조작이 일시 중지되었습니다. 재개하여 다시 허용할 수 있습니다." : "Computer use is currently paused. Tap Resume to allow it again.")
+                Text(RemoteBrowserPhoneCopy.resumeOnComputer(surface: .desktop, locale: isKorean ? Locale(identifier: "ko") : Locale(identifier: "en")))
                     .font(.footnote)
                     .foregroundStyle(palette.warning.color)
             }
@@ -210,15 +200,9 @@ public struct SettingsComputerUseAndSkillsView: View {
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
                         Spacer()
-                        Button(isKorean ? "해제" : "Revoke", role: .destructive) {
-                            Task { await viewModel.revokeComputerUseApp(app) }
-                        }
-                        .font(.footnote.weight(.medium))
-                        .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .trailing)
-                        .contentShape(Rectangle())
-                        .disabled(viewModel.revokingApps.contains(app))
                     }
                     .padding(.horizontal, 12)
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                     .background(palette.card.color)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(
@@ -226,6 +210,10 @@ public struct SettingsComputerUseAndSkillsView: View {
                             .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
                     )
                 }
+                // The computer refuses `revoke_computer_use_app` from a phone (phone_policy.rs, RevokeComputerUseApp).
+                Text(isKorean ? "허용을 해제하려면 컴퓨터의 GOAT를 사용하세요." : "To revoke an app, use GOAT on your computer.")
+                    .font(.footnote)
+                    .foregroundStyle(palette.foregroundMuted.color)
             }
         }
     }
