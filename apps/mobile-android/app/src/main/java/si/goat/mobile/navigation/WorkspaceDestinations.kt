@@ -164,7 +164,6 @@ internal fun rememberWorkspaceComposerHooks(
     val canStart = navigator.canOpen(GoatRouteName.Thread) && (!coreClient.supportsNewTaskCatalog ||
         (navigator.canDraw(GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft()))) &&
             navigator.canOpen(GoatRouteName.NewTaskProject)))
-    val canOpenTerminal = navigator.canOpen(GoatRouteName.ThreadTerminal)
     return WorkspaceComposerHooks(
         startNewTask = if (!canStart) null else ({
             scope.launch {
@@ -173,22 +172,19 @@ internal fun rememberWorkspaceComposerHooks(
                 }
             }
         }),
-        openTerminalLauncher = if (!canOpenTerminal) null else ({
-            val ws = coreClient.workspace.value
-            val targetRef = navigator.stack.asReversed()
-                .firstNotNullOfOrNull { (it.route as? GoatRoute.Thread)?.threadRef?.takeIf { r -> r.threadId.isNotBlank() } }
-                ?: ws.threads.firstOrNull { selectedMachineId == null || it.environmentId == selectedMachineId }
-                    ?.let { threadRefFor(it.id, ws) }
-                ?: ws.threads.firstOrNull()?.let { threadRefFor(it.id, ws) }
-            if (targetRef != null && targetRef.threadId.isNotBlank()) {
-                navigator.navigate(GoatRoute.ThreadTerminal(targetRef))
-            } else {
-                Toast.makeText(context, "Open or start a thread before opening a terminal.", Toast.LENGTH_SHORT).show()
-            }
-        }),
+        openTerminalLauncher = newTerminalLauncher(navigator, selectedMachineId),
         terminalsFilterOn = terminalsFilterOn,
         selectedMachineId = selectedMachineId,
     )
+}
+
+/**
+ * New terminal, from anywhere in the workspace: the terminal screen without a thread asks for a machine and a folder
+ * (features/devtools/terminal/NewTerminalScreen.kt). Null while no terminal screen is registered.
+ */
+internal fun newTerminalLauncher(navigator: GoatNavigator, selectedMachineId: String?): (() -> Unit)? {
+    val route = GoatRoute.ThreadTerminal(GoatThreadRef(selectedMachineId.orEmpty(), threadId = ""), GoatTerminalTarget.New)
+    return if (navigator.canDraw(route)) ({ navigator.navigate(route) }) else null
 }
 
 /** Pick the action from the capability at tap time. A catalog error must never create a host thread. */

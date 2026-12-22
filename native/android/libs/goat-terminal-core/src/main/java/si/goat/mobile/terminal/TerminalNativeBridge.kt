@@ -64,4 +64,18 @@ object TerminalNativeBridges {
   }
 
   fun ghostty(): TerminalNativeBridge = defaultBridge
+
+  /** Why libghostty-vt did not load in this process, or null when it did. */
+  val nativeLoadError: LinkageError? by lazy {
+    try {
+      // A null session is a no-op in the native code, so this only loads the two libraries.
+      defaultBridge.nativeClearSelection(0L)
+      null
+    } catch (error: LinkageError) {
+      error
+    }
+  }
+
+  /** libghostty-vt, or the Kotlin terminal where the native libraries are absent (JVM unit tests). */
+  fun available(): TerminalNativeBridge = if (nativeLoadError == null) defaultBridge else TerminalKotlinBridge
 }

@@ -1,5 +1,7 @@
 package si.goat.mobile.features.devtools
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -42,6 +44,21 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
     )
 
     private val activeTerminalSubs = ConcurrentHashMap<String, ActiveTerminalSub>()
+
+    init {
+        runtime?.let {
+            terminalState.resumeFor = it.frames::terminalResumeFor
+            terminalState.connectionTo = { environmentId -> it.attachedSockets[environmentId]?.socketId.orEmpty() }
+        }
+        // Unconfined runs on the frame's own thread, before that connection reads its next frame.
+        runtime?.scope?.launch(Dispatchers.Unconfined) {
+            runtime.frames.lastRoutedHostFrame.collect { frame ->
+                if (frame?.wireType == "phone_hello") {
+                    runCatching { JSONObject(frame.rawJson) }.getOrNull()?.let(terminalState::acceptHello)
+                }
+            }
+        }
+    }
 
     private fun resolveSessionContext(sessionId: String): SessionRouteContext {
         val existing = terminalState.getSession(sessionId)
