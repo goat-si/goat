@@ -1,0 +1,100 @@
+// Test support: a provider port that answers account commands like the host, and a host client that keeps providerOrder.
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { vi } from "vitest";
+import type { HostSettings } from "@goat2/contracts-rs";
+import { FakeProviders, demoProviderEntries } from "../../host/fakeProviders.ts";
+import { HostProvider, type HostContextValue } from "../../host/HostProvider.tsx";
+import { V1I18n } from "../../i18n.tsx";
+import { DEFAULT_HOST_SETTINGS } from "../../settings/scopedHostSettings.ts";
+import { ProvidersProvider } from "../context.tsx";
+import type { HostProviderPort } from "../hostProviderPort.ts";
+import type { ServerProviderEntry } from "../wire.ts";
+
+const COMMANDS: Readonly<Record<string, string>> = {
+  "goat2.setProviderInstance": "set_provider_instance",
+  "providerAuth.start": "provider_auth_start",
+  "providerAuth.cancel": "provider_auth_cancel",
+  "providerAuth.logout": "provider_auth_logout",
+  "server.refreshProviders": "refresh_providers",
+};
+
+export function accountsTestHost(initial: ServerProviderEntry[] = demoProviderEntries("2026-12-22T00:00:00.000Z")) {
+  const fake = new FakeProviders(initial, [], { stepMs: 1 });
+  const listeners = new Set<(list: ServerProviderEntry[]) => void>();
+  const list = () => fake.entries.map((e) => ({ ...e }));
+  const emit = () => { for (const l of listeners) l(list()); };
+  fake.onList(emit);
+  /** Commands that fail, by method; "hold" leaves them unanswered. */
+  const refuse = new Map<string, string>();
+  const calls: Array<{ readonly method: string; readonly payload: Record<string, unknown> }> = [];
+  const call = vi.fn(async (method: string, payload: Record<string, unknown>) => {
+    calls.push({ method, payload });
+    const why = refuse.get(method);
+    if (why === "hold") return await new Promise(() => {});
+    if (why !== undefined) throw new Error(why);
+    if (method === "goat2.deleteProviderInstance") {
+      const at = fake.entries.findIndex((e) => e.instanceId === payload.instanceId);
+      if (at < 0) throw new Error("No provider instance.");
+      fake.entries.splice(at, 1);
+      emit();
+      return {};
+    }
+    const type = COMMANDS[method];
+    const outcome = type ? fake.run({ type, ...payload }) : null;
+    if (outcome && !outcome.ok) throw new Error(outcome.error.message);
+    const auth = outcome?.ok ? (outcome.value as { authState?: unknown }).authState : undefined;
+    return auth ?? {};
+  });
+  const port = {
+    subscribe: (l: (all: ServerProviderEntry[]) => void) => { listeners.add(l); l(list()); return () => { listeners.delete(l); }; },
+    onRefused: () => () => {},
+    watchState: () => () => {},
+    call,
+  } as unknown as HostProviderPort;
+
+  let settings: HostSettings = { ...DEFAULT_HOST_SETTINGS, providerOrder: [] };
+  const settingsListeners = new Set<(s: HostSettings | null) => void>();
+  const updateSettings = vi.fn(async (patch: Partial<HostSettings>) => {
+    settings = { ...settings, ...patch };
+    for (const l of settingsListeners) l(settings);
+    return { ok: true };
+  });
+  const client = {
+    setDocumentHidden: () => {},
+    getSnapshot: () => ({ connection: "open" }),
+    subscribe: () => () => {},
+    watchSettings: (l: (s: HostSettings | null) => void) => { settingsListeners.add(l); l(settings); return () => { settingsListeners.delete(l); }; },
+    updateSettings,
+  };
+  let root: Root | null = null;
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const wrap = (node: ReactNode) => (
+    <HostProvider value={{ client, now: () => new Date("2026-12-23T00:00:00.000Z") } as unknown as HostContextValue}>
+      <V1I18n><ProvidersProvider port={port}>{node}</ProvidersProvider></V1I18n>
+    </HostProvider>
+  );
+  return {
+    fake, calls, refuse, updateSettings, container,
+    sent: (method: string) => calls.filter((c) => c.method === method).map((c) => c.payload),
+    render: (node: ReactNode) => { root ??= createRoot(container); const r = root; act(() => r.render(wrap(node))); },
+    unmount: () => { const r = root; root = null; if (r) act(() => r.unmount()); container.remove(); },
+  };
+}
+
+export const click = async (target: Element | null | undefined) => {
+  if (!target) throw new Error("nothing to click");
+  await act(async () => { (target as HTMLElement).click(); });
+};
+
+export const type = async (input: Element | null, value: string) => {
+  if (!(input instanceof HTMLInputElement)) throw new Error("no input");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+};
+
+export const buttonNamed = (scope: ParentNode, name: string) =>
+  [...scope.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent) === name);

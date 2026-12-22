@@ -178,14 +178,15 @@ function RegistryIcon({ url, size, dark }: { url: string; size: number; dark?: b
   );
 }
 
-/** Provider logo: the real mark (@goat2/provider-icons) or a registry icon, on the board's grey tile when sized. */
-export function Logo({ icon, tile, size = 16, dark }: { icon: { driver: string } | { url: string }; tile?: 32 | 36; size?: number; dark?: boolean | undefined }) {
+/** Provider logo: the real mark (@goat2/provider-icons) or a registry icon, on the board's grey tile when sized.
+ * accountIndex 2 and up cuts the account's number into the mark's corner; the default account keeps the plain mark. */
+export function Logo({ icon, tile, size = 16, dark, accountIndex }: { icon: { driver: string } | { url: string }; tile?: 32 | 36; size?: number; dark?: boolean | undefined; accountIndex?: number | undefined }) {
   const fallbackColor = dark === undefined ? INK : dark ? "rgb(255 255 255)" : "rgb(0 0 0)";
   const mark = "url" in icon
     ? <RegistryIcon url={icon.url} size={size} dark={dark} />
     : icon.driver === "acpRegistry"
       ? <FallbackAgentGlyph size={size} color={fallbackColor} />
-      : <ProviderGlyph driver={icon.driver} size={size} dark={dark} />;
+      : <ProviderGlyph driver={icon.driver} size={size} dark={dark} accountIndex={accountIndex} />;
   if (!tile) return <span style={{ display: "flex", flexShrink: 0, height: size, width: size, alignItems: "center", justifyContent: "center" }}>{mark}</span>;
   return <span style={{ alignItems: "center", backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted))", borderRadius: 8, display: "flex", flexShrink: 0, height: tile, width: tile, justifyContent: "center" }}>{mark}</span>;
 }

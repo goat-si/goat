@@ -13,7 +13,7 @@ import {
 } from "../composer/usageThreshold.ts";
 import { requestToggleModelPicker } from "../ui-state/v1ShortcutsDispatch.ts";
 import { getWebLocale, t as webT, useWebT, type WebLocale } from "../i18n/index.ts";
-import { useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import type { HostStatus } from "../host/hostStatus.ts";
 
 export {
@@ -300,6 +300,8 @@ export function StatusBanners(props: {
   readonly maxWidth?: number;
   readonly paddingInline?: number | string;
   readonly workspace?: ReactNode;
+  /** Draws a rate-limit banner with its recovery choices in place of the plain one. */
+  readonly renderRateLimit?: ((item: StatusBannerItem, openPicker: (event: MouseEvent<HTMLButtonElement>) => void) => ReactNode) | undefined;
   readonly onSwitchModel?: (() => void) | undefined;
   readonly onRetry?: (() => void) | undefined;
   readonly onReconnect?: (() => void) | undefined;
@@ -324,6 +326,7 @@ export function StatusBanners(props: {
       }}
     >
       {props.items.map((item) => {
+        if (item.kind === "rate-limit" && props.renderRateLimit) return <Fragment key={item.id}>{props.renderRateLimit(item, handleSwitchModel)}</Fragment>;
         const showRateLimitRecovery =
           item.kind === "rate-limit" ||
           item.recovery === "switch-model" ||

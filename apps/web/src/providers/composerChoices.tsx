@@ -15,7 +15,7 @@ import "./composerControls.css";
 export interface ChoiceRow { readonly key: string; readonly label: string; readonly description?: string | undefined; readonly glyph?: ReactNode }
 
 /** Arrow keys, Home and End move between a menu's rows (they never reach the picker's model-list keys). */
-function moveFocus(e: KeyboardEvent<HTMLElement>) {
+export function moveFocus(e: KeyboardEvent<HTMLElement>) {
   if (isImeComposingEvent(e)) return;
   const rows = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("[data-choice-row]:not(:disabled)")];
   if (rows.length === 0) return;

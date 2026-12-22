@@ -151,6 +151,7 @@ export function cascadeStamp(at: string): string {
 
 export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): HostSettings {
   return {
+    providerOrder: [],
     goatBotAlerts: "needs_you",
     newWorktreesStartFromOrigin: true,
     textGenerationModelSelection: { instanceId: "codex", model: "gpt-6-luna", options: [{ id: "reasoningEffort", value: "low" }] },

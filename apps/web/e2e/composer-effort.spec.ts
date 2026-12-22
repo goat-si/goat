@@ -92,7 +92,7 @@ test("effort cannot queue while a model change is pending", async ({ page }) => 
   await page.goto("/?fake=1NEM-1&latency=1000");
   const model = page.getByRole("button", { name: /model: gpt-6\.1-sol$/ });
   await model.click();
-  await page.getByRole("dialog", { name: "Choose a model" }).getByRole("group", { name: "Codex · Personal" }).getByRole("button", { name: "GPT-6.1 Terra", exact: true }).click();
+  await page.getByRole("dialog", { name: "Choose a model" }).getByRole("group", { name: "Codex", exact: true }).getByRole("button", { name: "GPT-6.1 Terra", exact: true }).click();
   const effort = page.getByRole("button", { name: /reasoning effort/ });
   await expect(effort).toBeDisabled();
   await expect(effort).toHaveAttribute("aria-description", "Applying model change…");

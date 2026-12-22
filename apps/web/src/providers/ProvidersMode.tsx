@@ -149,7 +149,7 @@ function ProvidersWorkspace({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
   else if (!entries) main = <Centered>{tr("providers.loading")}</Centered>;
   else if (view === "add") main = <Catalog key={ui.settingsSearch?.customNonce ?? ui.settingsSearch?.customName ?? ""} entries={entries} keptOff={keptOff} hidden={hidden} onAdded={onAdded} initialCustomName={ui.settingsSearch?.customName} />;
   else if (!selected) main = <FirstRun entries={entries} keptOff={keptOff} hidden={hidden} onAdded={onAdded} onBrowse={openCatalog} />;
-  else main = <ProviderDetail key={selected.instanceId} entry={selected} now={now} onKeptOff={setKeptOff} onRemoved={hide} onDeleted={forget} onSelect={select} />;
+  else main = <ProviderDetail key={selected.instanceId} entry={selected} now={now} onKeptOff={setKeptOff} onRemoved={hide} onDeleted={forget} onSelect={select} providerOrder={providerOrder} />;
 
   const list = (
     <ProvidersSidebar

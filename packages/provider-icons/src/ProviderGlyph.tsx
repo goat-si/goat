@@ -1,7 +1,7 @@
 // GOAT 2: one entry point that draws the real provider mark for a driver kind.
 // Mirrors goat apps/web/src/components/chat/ProviderInstanceIcon.tsx (PROVIDER_ICON_BY_PROVIDER for
 // codex/claudeAgent/antigravity, provider client `icon` defs for the rest).
-import { useId, type CSSProperties } from "react";
+import { useId, type CSSProperties, type ReactNode } from "react";
 import { AntigravityIcon, ClaudeAI, OpenAI } from "./Icons.tsx";
 import {
   cursorIcon,
@@ -104,12 +104,80 @@ function DefIcon(props: {
   );
 }
 
-export function ProviderGlyph(props: {
+const COMPONENT_MARKS: ReadonlySet<string> = new Set(["codex", "claudeAgent", "claude", "claudeCloud", "antigravity"]);
+/** Whether the driver has its own SVG mark (an unknown driver falls back to its initials). */
+const hasMark = (driver: string) => COMPONENT_MARKS.has(driver) || Object.hasOwn(DEF_BY_DRIVER, driver);
+
+interface ProviderGlyphProps {
   driver: string;
   size?: number | undefined;
   dark?: boolean | undefined;
   style?: CSSProperties | undefined;
+  /** 1-based position of the account among its provider's accounts. Absent or 1 (the default) draws the plain mark. */
+  accountIndex?: number | undefined;
+}
+
+/**
+ * Cuts a rounded corner out of any provider mark and sets the account number in it. The corner is a real hole (an SVG
+ * mask), so the surface behind the mark shows through on every theme and hover state.
+ */
+function AccountCutout(props: {
+  accountIndex: number;
+  size: number;
+  style?: CSSProperties | undefined;
+  children: ReactNode;
 }) {
+  const maskId = "goat2-account-" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const wide = props.accountIndex > 9;
+  const hole = wide ? { x: 26, width: 74 } : { x: 48, width: 52 };
+  return (
+    <svg
+      width={props.size}
+      height={props.size}
+      viewBox="0 0 100 100"
+      data-provider-account-index={props.accountIndex}
+      style={props.style}
+      aria-hidden="true"
+    >
+      <defs>
+        <mask id={maskId} maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
+          <rect x="0" y="0" width="100" height="100" fill="white" />
+          <rect x={hole.x} y="42" width={hole.width} height="58" rx="14" fill="black" />
+        </mask>
+      </defs>
+      <g mask={"url(#" + maskId + ")"}>{props.children}</g>
+      <text
+        x={wide ? 63 : 75}
+        y="95"
+        textAnchor="middle"
+        fontSize="58"
+        fontWeight="600"
+        fill="var(--fg-primary, currentColor)"
+        style={{ fontVariantNumeric: "tabular-nums" }}
+      >
+        {wide ? "9+" : props.accountIndex}
+      </text>
+    </svg>
+  );
+}
+
+export function ProviderGlyph({ accountIndex, ...props }: ProviderGlyphProps) {
+  if (accountIndex === undefined || accountIndex <= 1) return <BareProviderGlyph {...props} />;
+  const { style, ...mark } = props;
+  return (
+    <AccountCutout accountIndex={accountIndex} size={props.size ?? 12} style={style}>
+      {hasMark(props.driver) ? (
+        <BareProviderGlyph {...mark} size={100} />
+      ) : (
+        <text x="50" y="74" textAnchor="middle" fontSize="70" fontWeight="600" fill="currentColor">
+          {props.driver.slice(0, 2).toUpperCase()}
+        </text>
+      )}
+    </AccountCutout>
+  );
+}
+
+function BareProviderGlyph(props: Omit<ProviderGlyphProps, "accountIndex">) {
   const size = props.size ?? 12;
   switch (props.driver) {
     case "codex": {

@@ -58,6 +58,6 @@ describe("model picker provider rail order", () => {
     const rail = [...document.querySelectorAll<HTMLElement>('[role="group"][aria-label="Providers"] [data-rail-provider]')].map(
       (button) => button.dataset.railProvider,
     );
-    expect(rail).toEqual(["omo", "pi", "codex-2", "codex", "claudeAgent", "cursor", "opencode", "antigravity", "acp-kimi-code", "acp-kilo"]);
+    expect(rail).toEqual(["omo", "pi", "codex", "claudeAgent", "cursor", "opencode", "antigravity", "acp-kimi-code", "acp-kilo"]);
   });
 });

@@ -1,0 +1,41 @@
+# Multi-account PR 3, stage 1: web and desktop UI
+
+Branch `feat/multi-account-3-web-ui`, based on `goat2` at `0d6a765007c`. PR 1 (detection core) and PR 2 (MCP, CLI, remote)
+are separate branches. This stage works on a host without them.
+
+## What works on today's host
+
+- **Accounts** are the instances of one driver (`codex`, `codex-2`). `apps/web/src/providers/accounts.ts` numbers them in the
+  host setting `providerOrder`; the first account that is on is the default. Set default and the up and down buttons save
+  that setting, for this machine or the one chosen in Settings.
+- **Logo:** the default account keeps the plain mark. Account 2 and up cuts its number out of the mark with an SVG mask.
+- **Model picker:** one rail icon per driver, a switcher in the list header, Set default in one click, and a 28px bar under
+  the footer while the thread runs on another account. The panel stays 420 by 360. A running turn finishes first, and the
+  waiting notice names the account.
+- **Settings > Providers:** account cards with rename, Pause, order, limits and a sign-out for that account only. Changes
+  show at once and go back with the reason when the host refuses.
+- **Add account:** the host needs an instance before a sign-in can start, so one exists while the dialog is open. Cancel, a
+  repeated sign-in and Escape delete it again.
+- **Rate limit:** the thread banner offers the next account with room, another model, or waiting.
+- `ProviderDetail.tsx` went from 999 lines to about 300 by moving whole sections into their own files.
+
+## Waiting for PR 1 and PR 2
+
+- `AccountPolicyRows.tsx` has the five policy rows with the PR 1 names. Nothing mounts them yet.
+- The rate-limit bar takes a paid choice (reset credit or paid API). Nothing passes one yet.
+- Credits, reset credits and `accountHealth` are read when the host sends them.
+- PR 1 leaves out settings at their default, so a missing field does not tell an older host from a default one. The policy
+  rows need a capability flag before they can show.
+- `driverDefaultAccounts`, `providerAccountOrder` and `pausedAccounts` replace `providerOrder` and `enabled` in `accounts.ts`
+  and `ProviderDetail.tsx`.
+
+## Known limits
+
+- Closing the window during a sign-in leaves the unfinished account in the list, because the browser cannot delete it then.
+- Another machine's accounts show in their built-in order in the model picker and have no Set default there. Settings has it.
+
+## Proof
+
+- Component tests: `ProviderGlyph.accounts`, `accounts`, `ModelPicker.accounts`, `ProviderAccounts` in `apps/web/src/providers/`.
+- Browser: `apps/web/e2e/multi-account.spec.ts`, Light and Dark, 6 of 6 passed.
+- NOT RUN: packaged desktop app, a live provider sign-in, a second real machine.

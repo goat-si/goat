@@ -184,9 +184,15 @@ test("catalog: Add an installed provider, Install and add a missing one, install
 
 test("another account: a separate Codex instance (own home on the host); other drivers wait; repair is one provider command", async ({ page }) => {
   await page.goto("/?fake=1PBB-2");
+  await page.evaluate(() => { window.open = () => null; });
   await main(page).getByRole("button", { name: "Add another account" }).click();
-  await expect(row(page, "codex-3")).toContainText("Codex · Account 3");
-  expect(await sent(page, "set_provider_instance")).toEqual([expect.objectContaining({ instanceId: "codex-3", driver: "codex", enabled: true, displayName: "Account 3" })]);
+  await page.getByRole("dialog").getByLabel("Account name").fill("Side");
+  await page.keyboard.press("Enter");
+  await expect(row(page, "codex-3")).toContainText("Codex · Side");
+  expect(await sent(page, "set_provider_instance")).toEqual([expect.objectContaining({ instanceId: "codex-3", driver: "codex", enabled: true, displayName: "Side" })]);
+  await page.evaluate(() => (window as unknown as { __goat2FakeProviders: { completeAuth(id: string, email: string): void } }).__goat2FakeProviders.completeAuth("codex-3", "side@example.com"));
+  await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
+  await expect(main(page).getByRole("heading")).toHaveText("Codex · Side");
   // Claude and Antigravity keep a home per instance too (goat2 2fcdd7d).
   await row(page, "claudeAgent").click();
   await expect(main(page).getByRole("button", { name: "Add another account" })).toBeEnabled();
@@ -249,7 +255,7 @@ test("composer picker v2: one chip opens one panel; effort and speed follow the 
   await expect(picker.locator("[data-effort-column]")).toContainText("High");
   // Effort and speed have their own places, so they never come back as option rows.
   await expect(picker.locator("[data-option-row]")).toHaveCount(0);
-  await picker.getByRole("group", { name: "Codex · Personal" }).getByRole("button", { name: "GPT-6.1 Terra", exact: true }).click();
+  await picker.getByRole("group", { name: "Codex", exact: true }).getByRole("button", { name: "GPT-6.1 Terra", exact: true }).click();
   await expect(page.getByRole("button", { name: "Reviewer model: gpt-6.1-terra" })).toBeVisible();
   expect(await sent(page, "change_thread")).toEqual([expect.objectContaining({ threadId: "t-reviewer", modelSelection: { instanceId: "codex", model: "gpt-6.1-terra" } })]);
   // The panel stays open and follows the picked model: Terra offers Standard | Fast only.
@@ -267,7 +273,7 @@ test("composer picker v2: one chip opens one panel; effort and speed follow the 
   await expect(speed.getByRole("button", { name: "Fast", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("button", { name: /^Reviewer model:/ })).toHaveText("6.1 Terra · Medium");
   await expect(page.locator("[data-model-chip-speed=fast]")).toBeVisible();
-  await picker.getByRole("group", { name: "Codex · Personal" }).getByRole("button", { name: "Add GPT-6 Luna to favorites" }).click();
+  await picker.getByRole("group", { name: "Codex", exact: true }).getByRole("button", { name: "Add GPT-6 Luna to favorites" }).click();
   await picker.getByRole("button", { name: "Favorites", exact: true }).click();
   await expect(picker.getByRole("group", { name: "Favorites" }).getByRole("listitem")).toHaveCount(1);
   // The pick persists: the thread reports it back, and the panel opens on it again.
@@ -312,8 +318,8 @@ test("model list: single-provider tab view, no search autofocus, dedicated Favor
   expect(rail.indexOf("Cursor")).toBeLessThan(rail.indexOf("Kimi Code"));
   await expect(picker.getByRole("group", { name: "Cursor" })).toHaveCount(0);
   // The current model keeps its check; the rail starts on its provider.
-  await expect(picker.getByRole("group", { name: "Codex · Personal" }).getByRole("button", { name: "GPT-6.1 Sol", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await expect(picker.getByRole("button", { name: "Codex · Personal", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(picker.getByRole("group", { name: "Codex", exact: true }).getByRole("button", { name: "GPT-6.1 Sol", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(picker.getByRole("button", { name: "Codex", exact: true })).toHaveAttribute("aria-pressed", "true");
   // Clicking Favorites opens the dedicated Favorites tab with an empty-state message when 0 models are starred.
   await picker.getByRole("button", { name: "Favorites", exact: true }).click();
   await expect(picker.getByRole("button", { name: "Favorites", exact: true })).toHaveAttribute("aria-pressed", "true");
@@ -328,11 +334,11 @@ test("model list: single-provider tab view, no search autofocus, dedicated Favor
   await search.fill("default");
   await expect(picker.getByRole("group", { name: "Kimi Code" }).getByRole("button", { name: "Kimi default", exact: true })).toBeVisible();
   await expect(picker.getByRole("group", { name: "Pi" })).toBeVisible();
-  await expect(picker.getByRole("group", { name: "Codex · Personal" })).toHaveCount(0);
+  await expect(picker.getByRole("group", { name: "Codex", exact: true })).toHaveCount(0);
   // Clearing search returns to the active single-provider tab; switching back to Codex lets arrow keys walk its list.
   await search.fill("");
   expect(await picker.locator("[data-model-section]").evaluateAll((els) => els.map((e) => e.getAttribute("data-model-section")))).toEqual(["acp-kimi-code"]);
-  await picker.getByRole("button", { name: "Codex · Personal", exact: true }).click();
+  await picker.getByRole("button", { name: "Codex", exact: true }).click();
   await search.focus();
   await page.keyboard.press("ArrowDown");
   const first = await page.evaluate(() => document.activeElement?.textContent);
@@ -366,7 +372,7 @@ test("model list: a red-dot provider offers its sign-in in place of its list, it
 test("bot settings: the same picker changes the main bot's model", async ({ page }) => {
   await page.goto("/?fake=1QYE-2");
   await page.getByRole("button", { name: "GOAT model: gpt-6.1-sol" }).click();
-  await page.getByRole("dialog", { name: "Choose a model" }).getByRole("group", { name: "Codex · Personal" }).getByRole("button", { name: "GPT-6 Luna", exact: true }).click();
+  await page.getByRole("dialog", { name: "Choose a model" }).getByRole("group", { name: "Codex", exact: true }).getByRole("button", { name: "GPT-6 Luna", exact: true }).click();
   await expect(page.getByRole("button", { name: "GOAT model: gpt-6-luna" })).toBeVisible();
   expect(await sent(page, "change_thread")).toEqual([expect.objectContaining({ threadId: "t-main", modelSelection: { instanceId: "codex", model: "gpt-6-luna" } })]);
 });
@@ -374,12 +380,12 @@ test("bot settings: the same picker changes the main bot's model", async ({ page
 test("thread view: the composer picker changes the open thread's model; a new thread starts on the picked model", async ({ page }) => {
   await page.goto("/?fake=1NEM-1");
   await page.getByRole("button", { name: /model: gpt-6\.1-sol$/ }).click();
-  await page.getByRole("dialog", { name: "Choose a model" }).getByRole("group", { name: "Codex · Personal" }).getByRole("button", { name: "GPT-6.1 Terra", exact: true }).click();
+  await page.getByRole("dialog", { name: "Choose a model" }).getByRole("group", { name: "Codex", exact: true }).getByRole("button", { name: "GPT-6.1 Terra", exact: true }).click();
   expect(await sent(page, "change_thread")).toEqual([expect.objectContaining({ threadId: "t-billing", modelSelection: { instanceId: "codex", model: "gpt-6.1-terra" } })]);
   await page.keyboard.press("Escape"); // the panel stays open after a pick (picker v2)
   await page.getByRole("button", { name: "New thread" }).first().click();
   await page.getByRole("button", { name: "New thread model: gpt-6.1-sol" }).click();
-  await page.getByRole("dialog", { name: "Choose a model" }).getByRole("group", { name: "Codex · Personal" }).getByRole("button", { name: "GPT-6 Luna", exact: true }).click();
+  await page.getByRole("dialog", { name: "Choose a model" }).getByRole("group", { name: "Codex", exact: true }).getByRole("button", { name: "GPT-6 Luna", exact: true }).click();
   await expect(page.getByRole("button", { name: "New thread model: gpt-6-luna" })).toBeVisible();
   await page.getByRole("textbox", { name: "Message" }).fill("hello");
   await page.keyboard.press("Enter");
@@ -396,7 +402,7 @@ test("a started thread keeps its provider: other providers are disabled with v1'
   // Clicking it does not open Cursor's tab, and no search reaches another provider's models.
   await cursor.click({ force: true });
   await expect(cursor).toHaveAttribute("aria-pressed", "false");
-  await expect(picker.getByRole("button", { name: "Codex · Personal", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(picker.getByRole("button", { name: "Codex", exact: true })).toHaveAttribute("aria-pressed", "true");
   await picker.getByRole("textbox", { name: "Search models" }).fill("Composer");
   await expect(picker).toContainText("No model matches.");
   // Both Codex accounts share one Codex home, so both stay open (v1's codex:home continuation group; GOAT 2 locks by driver).
@@ -434,7 +440,7 @@ test("a slow host: quick picks build on each other and a message stays in the co
   const chip = () => page.getByRole("button", { name: /^Reviewer model:/ });
   const picker = page.getByRole("dialog", { name: "Choose a model" });
   await chip().click();
-  await picker.getByRole("group", { name: "Codex · Personal" }).getByRole("button", { name: "GPT-6.1 Terra", exact: true }).click();
+  await picker.getByRole("group", { name: "Codex", exact: true }).getByRole("button", { name: "GPT-6.1 Terra", exact: true }).click();
   await picker.getByRole("slider", { name: "Effort" }).focus(); // before the host answered
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Escape");
@@ -472,7 +478,7 @@ test("a refused model change keeps the message in the composer instead of sendin
       : original(f);
   });
   await page.getByRole("button", { name: /^Reviewer model:/ }).click();
-  await page.getByRole("dialog", { name: "Choose a model" }).getByRole("group", { name: "Codex · Personal" }).getByRole("button", { name: "GPT-6.1 Terra", exact: true }).click();
+  await page.getByRole("dialog", { name: "Choose a model" }).getByRole("group", { name: "Codex", exact: true }).getByRole("button", { name: "GPT-6.1 Terra", exact: true }).click();
   const box = page.getByRole("textbox").first();
   await box.fill("run this on terra");
   await page.keyboard.press("Enter");

@@ -106,7 +106,7 @@ describe("this machine", () => {
 
   it("keeps the header badge for a provider that is ready", () => {
     picker();
-    act(() => document.querySelector<HTMLButtonElement>('[data-rail-provider="codex"]')!.click());
+    act(() => document.querySelector<HTMLButtonElement>('[data-rail-provider="opencode"]')!.click());
     expect(document.querySelector("[data-model-section] [data-provider-login-badge]")).not.toBeNull();
     expect(document.querySelector("[data-needs-you]")).toBeNull();
   });
