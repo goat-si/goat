@@ -25,6 +25,8 @@ data class RustRemoteCommandGateFlags(
     val remoteFleetRouting: Boolean = false,
     val remoteBots: Boolean = false,
     val remoteSkillsMcp: Boolean = false,
+    /** The host passes rewinds, version switches and restore previews on to another computer (PR #7061). */
+    val remoteConversationBranching: Boolean = false,
 )
 
 data class RustRemoteCommandBlock(

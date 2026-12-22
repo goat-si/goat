@@ -377,8 +377,18 @@ class MainActivity : FragmentActivity() {
 
     internal fun applyDeepLinkToShell(link: GoatDeepLink): Boolean = navigator.open(link)
 
-    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: android.content.res.Configuration) {
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
         super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        applyOrientation()
+    }
+
+    /**
+     * The manifest keeps this activity through rotation, folding, resizing, dark mode and text size, as RN does, so typed
+     * text stays. Compose reads the new configuration itself. Only a new smallest width can change the orientation rule.
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyLegacyLocaleDefault(this)
         applyOrientation()
     }
 
@@ -404,18 +414,27 @@ class MainActivity : FragmentActivity() {
             base: Context,
             sdkInt: Int = Build.VERSION.SDK_INT,
         ): Context {
-            if (sdkInt >= Build.VERSION_CODES.TIRAMISU) return base
+            val locale = applyLegacyLocaleDefault(base, sdkInt) ?: return base
+            // Only the language: a copy of the whole configuration would keep the size, dark mode and text size of now.
+            val config = Configuration()
+            config.fontScale = 0f // Unset. The default is 1, which would override the person's text size.
+            config.setLocale(locale)
+            return base.createConfigurationContext(config)
+        }
+
+        /**
+         * Makes the stored language the default of dates and numbers below Android 13, and returns it. Android puts the
+         * phone's language back with every configuration change, so the app and the activity both call this again then.
+         */
+        internal fun applyLegacyLocaleDefault(base: Context, sdkInt: Int = Build.VERSION.SDK_INT): Locale? {
+            if (sdkInt >= Build.VERSION_CODES.TIRAMISU) return null
             val storedCode = runCatching {
                 base.getSharedPreferences(AndroidSettingsAppLocaleStore.PREFS_NAME, Context.MODE_PRIVATE)
                     .getString(AndroidSettingsAppLocaleStore.KEY_LOCALE, null)
                     ?.trim()
                     ?.takeIf { it.isNotEmpty() && !it.equals("system", ignoreCase = true) }
-            }.getOrNull() ?: return base
-            val locale = Locale.forLanguageTag(storedCode)
-            Locale.setDefault(locale)
-            val config = Configuration(base.resources.configuration)
-            config.setLocale(locale)
-            return base.createConfigurationContext(config)
+            }.getOrNull() ?: return null
+            return Locale.forLanguageTag(storedCode).also(Locale::setDefault)
         }
 
         internal fun createInboxBiometricAuthorizer(
