@@ -97,6 +97,24 @@ struct GoatThreadFeedListLayoutTests {
     #expect(abs(label.bounds.height - expectedHeight(items: 12, theme: theme)) <= 1)
   }
 
+  @Test("Short lists keep the 22pt column and one list shares one column")
+  func columnWidth() throws {
+    let theme = theme()
+    func columns(_ markdown: String) throws -> Set<CGFloat> {
+      let text = try #require(try label(markdown, theme: theme, width: 340).attributedText)
+      var found = Set<CGFloat>()
+      text.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: text.length)) { value, _, _ in
+        if let style = value as? NSParagraphStyle { found.insert(style.headIndent) }
+      }
+      return found
+    }
+    #expect(try columns(numbered(1...9)) == [22])
+    #expect(try columns("- One\n- Two") == [22])
+    let mixed = try columns(numbered(1...10))
+    #expect(mixed.count == 1)
+    #expect(try #require(mixed.first) > 22)
+  }
+
   @Test("A tab inside an item does not drop the rest of the list")
   func tabInsideItem() throws {
     let theme = theme()
