@@ -121,10 +121,62 @@ pub(crate) async fn reconcile_status(rt: &Arc<SlackRuntime>, thread_id: &str) {
             }
         };
         let failed = want && next == Shown::Idle;
+        let refresh = matches!(next, Shown::Assistant { .. });
+        let mut epoch = 0;
         if let Some(state) = rt.agent.lock().threads.get_mut(thread_id) {
             state.shown = next;
+            state.shown_epoch += 1;
+            epoch = state.shown_epoch;
+        }
+        if refresh {
+            let (owner, id) = (rt.clone(), thread_id.to_owned());
+            rt.spawn_owned(async move { keep_status(&owner, &id, epoch).await });
         }
         if failed {
+            return;
+        }
+    }
+}
+
+/// Sets the Assistant status of show number `epoch` again until something else is shown.
+async fn keep_status(rt: &SlackRuntime, thread_id: &str, epoch: u64) {
+    loop {
+        tokio::time::sleep(STATUS_REFRESH).await;
+        let Some(ops) = rt
+            .agent
+            .lock()
+            .threads
+            .get(thread_id)
+            .map(|s| s.ops.clone())
+        else {
+            return;
+        };
+        let _one = ops.lock().await;
+        let (shown, target) = {
+            let inner = rt.agent.lock();
+            match inner.threads.get(thread_id) {
+                Some(state) if state.shown_epoch == epoch && state.want_busy => {
+                    (state.shown.clone(), state.target.clone())
+                }
+                _ => return,
+            }
+        };
+        let Some(connection_id) = target.map(|t| t.connection_id) else {
+            return;
+        };
+        let Some(lease_seq) = rt.running_lease(&connection_id) else {
+            return;
+        };
+        if !slack_ops::refresh_busy(
+            &rt.slot,
+            &rt.manager,
+            lease_seq,
+            &connection_id,
+            &shown,
+            REQUEST_TIMEOUT,
+        )
+        .await
+        {
             return;
         }
     }

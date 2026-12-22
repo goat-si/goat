@@ -154,7 +154,41 @@ impl CuaDriver {
         args: Value,
         deadline: tokio::time::Instant,
     ) -> EnvelopeReply {
+        if tool == "get_window_state"
+            && let DriverBackend::EmbeddedDaemon(daemon) = &self.backend
+            && (daemon.reads.shm() || daemon.reads.dsl_diff)
+        {
+            return self.read_window(&daemon.reads, args, deadline).await;
+        }
         self.call_envelope_inner(tool, args, deadline, false).await
+    }
+
+    /// A window read that may use the daemon's optional answers. The caller always gets the ordinary one,
+    /// so every privacy check that follows sees what it always saw.
+    async fn read_window(
+        &self,
+        reads: &window_reads::WindowReads,
+        args: Value,
+        deadline: tokio::time::Instant,
+    ) -> EnvelopeReply {
+        const TOOL: &str = "get_window_state";
+        let dsl_diff = reads.dsl_diff && self.probe_capabilities().await.ax_dsl_diff;
+        let mut answer = None;
+        if let Some(asked) = reads.ask(&args, dsl_diff) {
+            let reply = self.call_envelope_inner(TOOL, asked, deadline, false).await;
+            answer = reads.expand(&args, reply);
+        }
+        let reply = match answer {
+            Some(reply) => reply,
+            None => {
+                self.call_envelope_inner(TOOL, args.clone(), deadline, false)
+                    .await
+            }
+        };
+        if dsl_diff {
+            reads.remember(&args, &reply);
+        }
+        reply
     }
 
     /// Host-only secret-typing RPC (`type_secret`, `GC-3`): the one path that may send a
@@ -376,15 +410,21 @@ impl CuaDriver {
                 if *eof_rx.borrow() {
                     return lost(format!("{tool}: embedded daemon closed"), true, false);
                 }
-                let resp = match daemon_exchange_cancellable(
-                    &daemon.endpoint,
-                    &req,
-                    deadline,
-                    &mut abort_rx,
-                    &mut eof_rx,
-                )
-                .await
-                {
+                let exchanged = if window_reads::is_control_tool(tool) {
+                    daemon
+                        .exchange_control(&req, deadline, &mut abort_rx, &mut eof_rx)
+                        .await
+                } else {
+                    daemon_exchange_cancellable(
+                        &daemon.endpoint,
+                        &req,
+                        deadline,
+                        &mut abort_rx,
+                        &mut eof_rx,
+                    )
+                    .await
+                };
+                let resp = match exchanged {
                     Ok(resp) => resp,
                     Err(DaemonExchangeError::Aborted) => {
                         return lost(format!("{tool}: stopped by person"), true, false);

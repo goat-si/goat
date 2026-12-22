@@ -164,6 +164,7 @@ interface Tab extends TargetBase { status(): Promise<object>; claim(): Promise<o
 interface App extends TargetBase { menu(path: string[], o?: { send?: boolean; verify?: boolean; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>; launch(): Promise<Done>; // Windows non-HMENU apps (WinUI 3/WPF/Ribbon/Chromium) may refuse menu() with background_unavailable: use observe() UIA controls, shortcuts, or bringToFront()
   bringToFront(): Promise<Done | RefusedResult>; endForeground(): Promise<Done | RefusedResult>; // foreground handoff when background input does not land or returns background_unavailable; while held, plain inputs that work in background stay background and pre-dispatch background_unavailable inputs auto-escalate once per call to foreground until endForeground() (never with send: true); yield on user_interacting/foreground_user_active
   selectText(t: Target, text: string, o?: { occurrence?: number; prefix?: string; suffix?: string; selection?: "text" | "cursor_before" | "cursor_after" }): Promise<Done | RefusedResult>;
+  selectOption(t: Target, title: string, o?: { match?: "exact" | "prefix"; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>; // macOS pop-up button, menu button or combo box, by its option title
   hover(t: Target, o?: { throwOnRefusal?: boolean }): Promise<(Done & { hovered: true | "unknown"; hoverRoute?: string; helpText?: string }) | RefusedResult>; // helpText: the element's AXHelp (app text)
   fillSecret(t: Target, secretRef: string): Promise<object>; fillLogin(secretRef: string, usernameTarget?: Target, passwordTarget?: Target): Promise<object>; // observed elements only, never points; never echoed
   // hover never moves your pointer: it answers hovered only when the app saw it (macOS AX/Electron/Chromium, Linux Hyprland), else
@@ -223,17 +224,17 @@ interface Phone { kind: "phone"; identity: string; deviceId?: string; environmen
 /// every interface, `RefusedResult`, and method signature. Detailed prose is split by `topic`
 /// (`"tab"`, `"app"`, `"phone"`, `"errors"`, `"all"`).
 pub const SCREEN_TARGET_API_CORE: &str = r#"// screen-target/36 cell API. Await calls (max 4 pending); return JSON.
-type ElementHandle = { readonly elementHandle: string };
+type ElementHandle = {readonly elementHandle:string};
 type Target = ElementHandle|number|string|{window:[number,number]}|[number,number]|{role?:string;name:string}|{id:string};
-type Done = { ok: true; verdict: "confirmed" | "unverifiable" | "suspected_noop"; note?: string; warnings?: string[] };
+type Done = {ok:true;verdict:"confirmed"|"unverifiable"|"suspected_noop";note?:string;warnings?:string[]};
 type RefusedResult = {ok:false;verdict:"refused";recoverable:true;effectStarted:boolean;nothingSent:boolean;code:string;refusalCode:string;recoveryAction:"retry"|"use_different_tool";reason:string;nextStep:string;nextCall?:string;playbook?:string;retryAfterMs?:number;warnings?:string[];result?:object};
 type Shot = {imageRef:string;pixelWidth:number;pixelHeight:number;omitted?:boolean};
 // Tier 2/unknown -> RefusedResult ({throwOnRefusal:true} throws); Tier 1 -> ScreenError.
 interface TargetBase {kind:"app"|"tab";identity:string;capabilities:string[];note?:string;observe(o?);screenshot():Promise<Shot>;click(t,o?);hover(t,o?);type(s,t?,o?);press(k,t?,o?);scroll(t,d,n?);setValue(t,v);drag(a,b,o?);waitFor(c,o?);verify(c);fillSecret(t,r);fillLogin(r,t?,p?)}
-interface Tab extends TargetBase {status();claim();keep(r?);goto(u);back();forward();reload();close();select(t,v);read(): Promise<object>;fetch(u,o?);fillCard(r,t?);fillOneTimeCode(r,t?);upload(t,f);dialog(a,p?);evaluate(e);logs(o?);emulate(o);network(o?);wsFrames(o?);analyze();waitForFunction(e,o?);pdf(o?);route(p,s);unroute(p?)}
-interface App extends TargetBase {menu(path:string[],o?);launch();bringToFront();endForeground();selectText(t,s,o?);windowId?:number;launched:boolean}
+interface Tab extends TargetBase {status();claim();keep(r?);goto(u);back();forward();reload();close();select(t,v);read():Promise<object>;fetch(u,o?);fillCard(r,t?);fillOneTimeCode(r,t?);upload(t,f);dialog(a,p?);evaluate(e);logs(o?);emulate(o);network(o?);wsFrames(o?);analyze();waitForFunction(e,o?);pdf(o?);route(p,s);unroute(p?)}
+interface App extends TargetBase {menu(path:string[],o?);launch();bringToFront();endForeground();selectText(t,s,o?);selectOption(t,s,o?);windowId?:number;launched:boolean}
 interface Phone {kind:"phone";deviceId?:string;controlEpoch?:number;describe();observe(o?);tap(t);type(t,text:string);swipe(a,b,o?);press(btn);pressKey(k);openApp(id);fillSecret(h,m?);waitFor(s,o?);waitGone(s,o?);waitStable(o?);waitAuth(r,o?);claimControl();releaseControl();releaseHid();emergencyStop()}
-declare const screen:{app(q:any):Promise<App>;phone(q?:any):Promise<Phone>;launch(q:any);menuBarExtras(o?);tab(q:any):Promise<Tab>;openTab(q:any):Promise<Tab>;listTabs();discover(): Promise<any>;state: object;values:object;debug: boolean;cursor:{state();setEnabled(on)}};
+declare const screen:{app(q:any):Promise<App>;phone(q?:any):Promise<Phone>;launch(q:any);menuBarExtras(o?);tab(q:any):Promise<Tab>;openTab(q:any):Promise<Tab>;listTabs();discover():Promise<any>;state:object;values:object;debug:boolean;cursor:{state();setEnabled(on)}};
 // Traps: tab/app.type(text,target) vs phone.type(target,text) vs setValue/select/upload(target,val).
 // Topics: goat_describe {path:"screen.run",detail:"full",topic:"tab"|"app"|"phone"|"errors"|"all"}."#;
 

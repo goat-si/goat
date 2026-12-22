@@ -112,6 +112,46 @@ async fn agent_status_shows_processing_and_returns_to_active() {
     h.host.shutdown().await;
 }
 
+/// Slack drops an Assistant status after two minutes, so a long run sets it again and an ended one does not.
+#[tokio::test]
+async fn an_assistant_status_is_refreshed_while_the_run_lasts() {
+    let (h, rt, lease_seq) = connected(held()).await;
+    answer_with(&h, |method, params| {
+        (method == "slack/set_status" && params["mode"] == "agent").then(|| {
+            Err(SlackTransportError::Slack {
+                slack_error: "feature_disabled".into(),
+                message: String::new(),
+            })
+        })
+    });
+    let thread = ask_bot(&h, &rt, lease_seq, "EvRefresh", "1700000415.000100").await;
+    turn_of(&h, &thread).await;
+    let shown = |h: &Harness| {
+        h.calls("slack/set_status")
+            .iter()
+            .filter(|p| p["mode"] == "assistant" && p["status"] != "")
+            .count()
+    };
+    wait_for(|| (shown(&h) == 1).then_some(())).await;
+    tokio::time::pause();
+    // discipline-allow: test-fixed-sleep paused clock: no real time passes
+    tokio::time::sleep(Duration::from_secs(200)).await;
+    tokio::time::resume();
+    assert_eq!(shown(&h), 3);
+    assert!(h.engine.finish_turn(&thread, "Done."));
+    wait_for(|| {
+        let calls = h.calls("slack/set_status");
+        calls.iter().any(|p| p["status"] == "").then_some(())
+    })
+    .await;
+    tokio::time::pause();
+    // discipline-allow: test-fixed-sleep paused clock: no real time passes
+    tokio::time::sleep(Duration::from_secs(200)).await;
+    tokio::time::resume();
+    assert_eq!(shown(&h), 3);
+    h.host.shutdown().await;
+}
+
 fn stop_event(lease_seq: u64, root: &str, user: &str) -> SlackBridgeEvent {
     SlackBridgeEvent::Sidecar {
         connection_id: DEFAULT_CONNECTION_ID.into(),

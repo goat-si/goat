@@ -150,12 +150,16 @@ impl SlackError {
 
 /// Slack answers that mean the workspace or app cannot use a native agent method
 /// (`SLACK_NATIVE_UNAVAILABLE_ERRORS`).
-pub const NATIVE_UNAVAILABLE_ERRORS: [&str; 5] = [
+pub const NATIVE_UNAVAILABLE_ERRORS: [&str; 9] = [
     "unknown_method",
     "method_not_supported",
     "not_allowed",
     "missing_scope",
     "feature_not_enabled",
+    "feature_disabled",
+    "method_deprecated",
+    "deprecated_endpoint",
+    "method_not_supported_for_channel_type",
 ];
 
 pub fn is_native_unavailable(error: &SlackError) -> bool {

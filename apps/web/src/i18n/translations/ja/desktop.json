@@ -265,6 +265,7 @@
   "desktop.updateCheckReason": "アップデートをチェックできませんでした: {reason}",
   "desktop.updateChecking": "アップデートを確認中",
   "desktop.updateConfirmFailed": "ダウンロードされたアップデートを確認できませんでした。ダウンロードを再試行してください。",
+  "desktop.updateDeltaRefused": "パッチ情報がセキュリティ検査に合格しなかったため、アップデートを中止しました ({v1})。",
   "desktop.updateDiagnostic01": "更新 URL に認証情報を埋め込むことはできません。",
   "desktop.updateDiagnostic02": "更新 URL には HTTPS を使用する必要があります（受信: {v1}）。",
   "desktop.updateDiagnostic03": "更新ファイル名が安全ではありません。",

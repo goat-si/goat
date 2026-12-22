@@ -41,6 +41,8 @@ mod start;
 mod stdio_start;
 #[cfg(unix)]
 pub(crate) mod unix_socket_guard;
+pub(crate) mod win_token_guard;
+mod window_reads;
 
 #[cfg(unix)]
 use self::child_process::*;
@@ -575,6 +577,7 @@ struct EmbeddedDaemonClient {
     closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     eof_tx: tokio::sync::watch::Sender<bool>,
     eof_rx: tokio::sync::watch::Receiver<bool>,
+    reads: window_reads::WindowReads,
 }
 
 impl Drop for EmbeddedDaemonClient {
