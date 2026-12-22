@@ -646,12 +646,13 @@ fn log_peer(report: PeerReport) {
         kind,
         silent_for,
         failed_calls,
+        unreported_outages,
         error,
     } = report;
     let silent_s = silent_for.as_secs();
     match kind {
         PeerReportKind::Unreachable => tracing::warn!(
-            node_id, %machine, %error,
+            node_id, %machine, %error, silent_s, unreported_outages,
             "control peer unreachable; next report in 5 minutes"
         ),
         PeerReportKind::StillUnreachable => tracing::warn!(
@@ -661,6 +662,14 @@ fn log_peer(report: PeerReport) {
         PeerReportKind::Recovered => tracing::warn!(
             node_id, %machine, silent_s, failed_calls,
             "control peer answers again"
+        ),
+        PeerReportKind::NotReplicating | PeerReportKind::StillNotReplicating => tracing::warn!(
+            node_id, %machine, %error, silent_s, failed_calls, unreported_outages,
+            "control peer answers but takes no entries"
+        ),
+        PeerReportKind::ReplicatingAgain => tracing::warn!(
+            node_id, %machine, silent_s, failed_calls,
+            "control peer takes entries again"
         ),
     }
 }

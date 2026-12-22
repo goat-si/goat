@@ -191,10 +191,14 @@ struct Fleet {
 impl Fleet {
     /// Machines 1 to 3 vote, 4 and up learn.
     async fn new(learners: u64) -> Self {
+        Self::with(learners, ControlTimings::relay()).await
+    }
+
+    async fn with(learners: u64, timings: ControlTimings) -> Self {
         let net = Arc::new(Net::default());
         let mut nodes = BTreeMap::new();
         for id in 1..=3 + learners {
-            nodes.insert(id, start(&net, id, ControlTimings::relay()).await);
+            nodes.insert(id, start(&net, id, timings).await);
         }
         let solo = BTreeMap::from([(1, BasicNode::new("m1"))]);
         nodes[&1].initialize(solo).await.expect("initialize");
@@ -427,29 +431,59 @@ async fn a_returning_machine_catches_up_in_time() {
     }
 }
 
-/// The relay restarts: every line ends at once and the dials made while it is down never complete.
-/// Without pacing, a relay back after 6 s caused no election at any phase of the heartbeat, and
-/// after 6.5 s it did at some. Pacing must not narrow that.
+/// Every line ends at once, as when a relay restarts, and the dials made while the path is down never complete. Returns
+/// whether a new term started, for a restart that begins this long after a quiet moment.
+async fn restart_elects(timings: ControlTimings, phase: Duration, down: Duration) -> bool {
+    let fleet = Fleet::with(1, timings).await;
+    let all: Vec<NodeId> = fleet.nodes.keys().copied().collect();
+    pause(phase).await;
+    let term = fleet.term();
+    for id in &all {
+        fleet.net.set(*id, Link::Hangs);
+    }
+    fleet.net.cut_lines();
+    // Writes go on during the outage, so replication calls mix with the heartbeats.
+    let lead = fleet.lead().clone();
+    let every = Duration::from_millis(timings.heartbeat_ms * 2 / 3);
+    let writes = tokio::spawn(async move {
+        for n in 0_u64.. {
+            let cmd = Command::DesiredSet {
+                key: "outage".into(),
+                spec_json: n.to_string(),
+                expected: None,
+            };
+            let _ = tokio::time::timeout(every, lead.propose(cmd)).await;
+            pause(every).await;
+        }
+    });
+    pause(down).await;
+    for id in &all {
+        fleet.net.set(*id, Link::Up);
+    }
+    pause(Duration::from_millis(4 * timings.election_max_ms)).await;
+    writes.abort();
+    let terms = fleet
+        .nodes
+        .values()
+        .map(|n| n.raft().metrics().borrow_watched().current_term);
+    let elected = terms.max() != Some(term);
+    fleet.stop().await;
+    elected
+}
+
+/// The longest outages, over twelve phases of the heartbeat, that caused no election before dials
+/// were paced. Pacing must not narrow them.
 #[tokio::test(start_paused = true)]
-async fn a_relay_restart_inside_the_election_window_causes_no_election() {
-    for down in [1_000, 3_000, 4_500, 5_000, 5_500, 6_000] {
-        for phase in 0..12 {
-            let mut fleet = Fleet::new(1).await;
-            let all: Vec<NodeId> = fleet.nodes.keys().copied().collect();
-            pause(Duration::from_millis(250 * phase)).await;
-            let term = fleet.term();
-            for id in &all {
-                fleet.net.set(*id, Link::Hangs);
+async fn a_restart_inside_the_election_window_causes_no_election() {
+    let relay = (ControlTimings::relay(), [1_000, 3_000, 4_500, 5_500, 6_500]);
+    let direct = (ControlTimings::direct(), [300, 700, 1_300, 1_900, 2_400]);
+    for (timings, outages) in [relay, direct] {
+        for down in outages {
+            for phase in 0..12 {
+                let phase = Duration::from_millis(timings.heartbeat_ms * phase / 12);
+                let elected = restart_elects(timings, phase, Duration::from_millis(down)).await;
+                assert!(!elected, "{timings:?}, phase {phase:?}, down {down} ms");
             }
-            fleet.net.cut_lines();
-            pause(Duration::from_millis(down)).await;
-            for id in &all {
-                fleet.net.set(*id, Link::Up);
-            }
-            pause(Duration::from_secs(20)).await;
-            assert_eq!(fleet.term(), term, "phase {phase}, down {down} ms");
-            fleet.write().await;
-            fleet.stop().await;
         }
     }
 }
@@ -459,7 +493,7 @@ async fn a_relay_restart_inside_the_election_window_causes_no_election() {
 #[tokio::test(start_paused = true)]
 async fn a_learner_added_again_after_a_long_outage_makes_its_deadline() {
     for off in [Link::Refuses, Link::Hangs] {
-        for late in [0, 5] {
+        for late in [0, 5_000, 8_500, 9_000, 9_500, 10_000, 11_000, 12_000] {
             let mut fleet = Fleet::new(1).await;
             fleet.net.set(4, off);
             fleet
@@ -468,12 +502,12 @@ async fn a_learner_added_again_after_a_long_outage_makes_its_deadline() {
             assert!(fleet.lead().remove_learner(4).await.expect("removed"));
             let (net, start) = (fleet.net.clone(), Instant::now());
             let (added, ()) = tokio::join!(fleet.admit(4), async move {
-                pause(Duration::from_secs(late)).await;
+                pause(Duration::from_millis(late)).await;
                 net.set(4, Link::Up);
             });
             added.expect("the first attempt succeeds");
             println!(
-                "ADDED_AGAIN {off:?}, back after {late} s: {:?}",
+                "ADDED_AGAIN {off:?}, back after {late} ms: {:?}",
                 start.elapsed()
             );
             fleet.stop().await;

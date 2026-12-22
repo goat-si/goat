@@ -54,9 +54,13 @@ struct Rig {
 }
 
 fn rig() -> Rig {
+    rig_with(RELAY)
+}
+
+fn rig_with(timings: ControlTimings) -> Rig {
     let (script, reports) = (Script::default(), Arc::new(Mutex::new(Vec::new())));
     let heard = reports.clone();
-    let transport = StreamTransport::gated(script.clone(), RELAY, move |report| {
+    let transport = StreamTransport::gated(script.clone(), timings, move |report| {
         heard.lock().unwrap().push(report);
     });
     Rig {
@@ -94,6 +98,19 @@ fn append(term: u64) -> RaftRequest {
         entries: vec![],
         leader_commit: None,
     }))
+}
+
+/// An append that carries an entry, as replication sends it.
+fn replicate(term: u64) -> RaftRequest {
+    let mut request = append(term);
+    if let RaftRpc::Append(append) = &mut request.rpc {
+        let leader = append.vote.leader_id;
+        append.entries.push(openraft::Entry {
+            log_id: openraft::LogId::new(leader, 1),
+            payload: openraft::EntryPayload::Blank,
+        });
+    }
+    request
 }
 
 fn vote() -> RaftRequest {
@@ -198,7 +215,7 @@ async fn a_learner_waits_from_its_second_failure_and_never_longer_than_15_s() {
     assert!(gaps[1] >= Duration::from_millis(2_250), "{gaps:?}");
     let cap = Duration::from_millis(15_500);
     assert!(gaps.iter().all(|gap| *gap <= cap), "{gaps:?}");
-    assert!(at.len() < 28, "{} dials in five minutes", at.len());
+    assert!(at.len() <= 32, "{} dials in five minutes", at.len());
 }
 
 #[tokio::test(start_paused = true)]
@@ -250,7 +267,7 @@ async fn a_completed_dial_alone_does_not_end_a_streak() {
         assert!(call.await.unwrap().unwrap().is_err());
         pass(Duration::from_millis(500)).await;
     }
-    assert!(dials <= 9, "{dials} dials in a minute");
+    assert!(dials <= 12, "{dials} dials in a minute");
 }
 
 #[tokio::test(start_paused = true)]
@@ -275,14 +292,14 @@ async fn an_answer_ends_a_streak() {
 
 #[tokio::test(start_paused = true)]
 async fn a_dial_outlives_the_append_that_started_it() {
-    for (roles, dials) in [(learner(), 1), (voter(), 2)] {
+    for roles in [learner(), voter()] {
         let rig = rig();
         rig.transport.set_peers(&roles);
         let first = rig.send(append(1)).await;
         pass(Duration::from_secs(3)).await;
         assert!(first.await.unwrap().is_none(), "out of time");
         let second = rig.send(append(1)).await;
-        assert_eq!(rig.script.dials(), dials);
+        assert_eq!(rig.script.dials(), 2);
         // The first dial brings the line up, for whoever waits.
         rig.script.next().send(Ok(healthy())).unwrap();
         assert!(second.await.unwrap().unwrap().is_ok());
@@ -574,4 +591,139 @@ async fn a_peer_that_refuses_our_calls_is_reported_and_not_paced() {
     assert!(rig.send(append(1)).await.await.unwrap().unwrap().is_ok());
     assert_eq!(kinds(&rig), [PeerReportKind::Unreachable]);
     assert_eq!(rig.script.dials(), 1);
+}
+
+/// On direct timings a dial may hang for longer than three heartbeats. Each heartbeat still starts
+/// one, or a voter whose path is back would wait up to 900 ms for the next.
+#[tokio::test(start_paused = true)]
+async fn direct_appends_leave_no_gap_between_hanging_dials() {
+    let timings = ControlTimings::direct();
+    let rig = rig_with(timings);
+    rig.transport.set_peers(&voter());
+    let (begin, mut at) = (Instant::now(), Vec::new());
+    let mut hung = Vec::new();
+    while begin.elapsed() < Duration::from_millis(timings.leaderless_ms()) {
+        let call = rig.send(append(1)).await;
+        while let Some(dial) = { rig.script.waiting.lock().unwrap().pop_front() } {
+            at.push(begin.elapsed());
+            hung.push(dial);
+        }
+        pass(Duration::from_millis(225)).await;
+        call.abort();
+        pass(Duration::from_millis(75)).await;
+        while let Some(dial) = { rig.script.waiting.lock().unwrap().pop_front() } {
+            at.push(begin.elapsed());
+            hung.push(dial);
+        }
+        let open = hung.iter().filter(|dial| !dial.is_closed()).count();
+        assert!(open <= 2, "{open} dials at once");
+    }
+    let gap = at.windows(2).map(|w| w[1] - w[0]).max().unwrap();
+    assert!(
+        gap <= Duration::from_millis(300),
+        "{gap:?} without a new dial: {at:?}"
+    );
+    // Dials given up for a newer one are failures too: the silence earns a wait in the end.
+    rig.silence(1, Duration::from_secs(10)).await;
+    rig.silence_into_a_wait(1).await;
+    assert!(!rig.dials_next(1).await);
+}
+
+/// Adding a machine gives it 20 s. While they can run, no wait is longer than an election timeout.
+#[tokio::test(start_paused = true)]
+async fn a_learner_is_dialled_often_enough_while_it_may_be_joining() {
+    for _ in 0..10 {
+        let rig = rig();
+        rig.transport.set_peers(&learner());
+        let at = rig.silence(1, Duration::from_secs(120)).await;
+        let joining = at.iter().take_while(|t| **t <= Duration::from_secs(20));
+        let joining: Vec<_> = joining.collect();
+        let gap = joining.windows(2).map(|w| *w[1] - *w[0]).max().unwrap();
+        assert!(gap <= Duration::from_millis(4_500), "{gap:?}: {at:?}");
+        assert!(at.len() <= 17, "{} dials in two minutes", at.len());
+    }
+}
+
+/// A peer that recovers and then dies for good is not left with "answers again" as the last word.
+#[tokio::test(start_paused = true)]
+async fn an_outage_soon_after_a_reported_one_is_reported_once_it_is_no_blip() {
+    let rig = rig();
+    rig.transport.set_peers(&voter());
+    let answer = async || {
+        rig.transport.retry_now(PEER);
+        let call = rig.send(append(1)).await;
+        let (near, far) = tokio::io::duplex(1 << 16);
+        let server = tokio::spawn(serve_line(far, |_| async { accepted() }));
+        rig.script.next().send(Ok(near)).unwrap();
+        assert!(call.await.unwrap().unwrap().is_ok());
+        server.abort();
+        settle().await;
+    };
+    rig.silence(1, Duration::from_secs(10)).await;
+    answer().await;
+    // Two short outages stay out of the log.
+    for _ in 0..2 {
+        rig.silence(1, Duration::from_secs(5)).await;
+        answer().await;
+    }
+    assert_eq!(
+        kinds(&rig),
+        [PeerReportKind::Unreachable, PeerReportKind::Recovered]
+    );
+    rig.silence(1, Duration::from_secs(20)).await;
+    assert_eq!(kinds(&rig)[2..], [PeerReportKind::Unreachable]);
+    let last = rig.reports.lock().unwrap()[2].clone();
+    assert_eq!(last.unreported_outages, 2, "{last:?}");
+    assert!(last.silent_for < Duration::from_secs(20), "{last:?}");
+}
+
+/// Heartbeats get their answers and replication never does, so the follower never catches up.
+#[tokio::test(start_paused = true)]
+async fn replication_that_fails_between_good_heartbeats_is_reported() {
+    let rig = rig();
+    rig.transport.set_peers(&voter());
+    let (near, far) = tokio::io::duplex(1 << 16);
+    tokio::spawn(serve_line(far, |request: RaftRequest| async move {
+        if matches!(&request.rpc, RaftRpc::Append(a) if !a.entries.is_empty()) {
+            std::future::pending::<()>().await;
+        }
+        accepted()
+    }));
+    let first = rig.send(append(1)).await;
+    rig.script.next().send(Ok(near)).unwrap();
+    assert!(first.await.unwrap().unwrap().is_ok());
+    for _ in 0..20 {
+        let copy = rig.send(replicate(1)).await;
+        pass(Duration::from_millis(1_500)).await;
+        assert!(rig.send(append(1)).await.await.unwrap().unwrap().is_ok());
+        pass(Duration::from_millis(1_500)).await;
+        assert!(copy.await.unwrap().is_none(), "out of time");
+    }
+    assert_eq!(kinds(&rig), [PeerReportKind::NotReplicating]);
+}
+
+/// A machine that is off fails both kinds of call and gets one line, and once it answers its
+/// replication has the usual time to start again.
+#[tokio::test(start_paused = true)]
+async fn a_dead_peer_is_not_also_reported_for_its_replication() {
+    let rig = rig();
+    rig.transport.set_peers(&voter());
+    for _ in 0..40 {
+        for request in [append(1), replicate(1)] {
+            let before = rig.script.dials();
+            let call = rig.send(request).await;
+            if rig.script.dials() > before {
+                rig.script.next().send(refused()).unwrap();
+            }
+            assert!(call.await.unwrap().unwrap().is_err());
+        }
+        pass(Duration::from_secs(3)).await;
+    }
+    rig.transport.retry_now(PEER);
+    let call = rig.send(append(1)).await;
+    rig.script.next().send(Ok(healthy())).unwrap();
+    assert!(call.await.unwrap().unwrap().is_ok());
+    assert!(rig.send(replicate(1)).await.await.unwrap().unwrap().is_ok());
+    let expected = [PeerReportKind::Unreachable, PeerReportKind::Recovered];
+    assert_eq!(kinds(&rig), expected);
 }

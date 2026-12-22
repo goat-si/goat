@@ -22,13 +22,18 @@ use tokio::time::Instant;
 
 use super::{DEFAULT_STALL, Dialer, Line, LocalRefusal, exchange, run_client_line};
 use crate::node::ControlTimings;
-use crate::transport::{PeerRoles, RaftReply, RaftRequest, RaftResponse, RaftRpc, TransportError};
+use crate::transport::{
+    PeerRoles, RaftReply, RaftRequest, RaftResponse, RaftRpc, SnapshotChunkReply, TransportError,
+};
 use crate::types::NodeId;
 
 /// Longest a dial to a learner may take. Nobody waits for it with an election pending.
 const LEARNER_DIAL: Duration = DEFAULT_STALL;
 /// Longest wait before a learner is dialled again: adding a machine again has 20 s to catch up.
 const LEARNER_WAIT: Duration = Duration::from_secs(15);
+/// How long an admission waits for a learner to catch up. A learner silent for less may be
+/// joining right now.
+const LEARNER_ADMISSION: Duration = Duration::from_secs(20);
 /// Time between two reports about a peer that stays unreachable.
 pub(super) const REPORT_EVERY: Duration = Duration::from_secs(5 * 60);
 
@@ -39,11 +44,14 @@ pub struct PeerReport {
     /// The peer's machine id.
     pub addr: String,
     pub kind: PeerReportKind,
-    /// Since the first append or snapshot call of this outage that got no usable answer.
+    /// Since the first call of this outage that got no usable answer.
     pub silent_for: Duration,
-    /// How many of those calls failed in this outage.
+    /// How many calls failed in this outage: empty appends, or for the kinds about replication
+    /// those that carry entries or a snapshot.
     pub failed_calls: u64,
-    /// The latest failure (empty for [`PeerReportKind::Recovered`]).
+    /// Outages of this kind that ended without a report since the last one.
+    pub unreported_outages: u32,
+    /// The latest failure (empty at the end of an outage).
     pub error: String,
 }
 
@@ -55,6 +63,23 @@ pub enum PeerReportKind {
     StillUnreachable,
     /// The peer answers again after a reported outage.
     Recovered,
+    /// The peer answers, but for longer than any failover takes no entry or snapshot reached it.
+    NotReplicating,
+    StillNotReplicating,
+    /// Entries reach the peer again after such a report.
+    ReplicatingAgain,
+}
+
+impl PeerReportKind {
+    /// The same moment of an outage of replication.
+    fn of_entries(self) -> Self {
+        match self {
+            Self::Unreachable => Self::NotReplicating,
+            Self::StillUnreachable => Self::StillNotReplicating,
+            Self::Recovered => Self::ReplicatingAgain,
+            entries => entries,
+        }
+    }
 }
 
 pub(super) type Reporter = Box<dyn Fn(PeerReport) + Send + Sync>;
@@ -105,10 +130,78 @@ struct Streak {
     failures: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Call {
+    /// An append without entries.
+    Heartbeat,
+    /// An append with entries, or a snapshot.
+    Entries,
+}
+
+#[derive(Clone, Copy)]
 struct Outage {
     since: Instant,
     failed_calls: u64,
     reported: bool,
+    /// Outages before this one that nobody heard of.
+    unreported_before: u32,
+}
+
+/// The outages of one kind of call: each is reported once, then every [`REPORT_EVERY`], then at its
+/// end.
+#[derive(Default)]
+struct Outages {
+    outage: Option<Outage>,
+    last_report: Option<Instant>,
+    unreported: u32,
+}
+
+impl Outages {
+    fn failed(&mut self, now: Instant) {
+        let outage = self.outage.get_or_insert(Outage {
+            since: now,
+            failed_calls: 0,
+            reported: false,
+            unreported_before: 0,
+        });
+        outage.failed_calls += 1;
+    }
+
+    /// The report that is due after a failure. An outage shorter than `blip` is not worth a line,
+    /// and one that follows a report within [`REPORT_EVERY`] only once it is longer than `lasting`: a
+    /// peer that comes and goes does not fill the log, and one that went for good is not last heard
+    /// of as answering.
+    fn due(
+        &mut self,
+        now: Instant,
+        blip: Duration,
+        lasting: Duration,
+    ) -> Option<(PeerReportKind, Outage)> {
+        let outage = self.outage.as_mut()?;
+        let silent = now - outage.since;
+        let quiet = self.last_report.is_none_or(|t| now - t >= REPORT_EVERY);
+        if silent < blip || !(quiet || (!outage.reported && silent > lasting)) {
+            return None;
+        }
+        let kind = if std::mem::replace(&mut outage.reported, true) {
+            PeerReportKind::StillUnreachable
+        } else {
+            PeerReportKind::Unreachable
+        };
+        outage.unreported_before = std::mem::take(&mut self.unreported);
+        self.last_report = Some(now);
+        Some((kind, *outage))
+    }
+
+    fn ended(&mut self, now: Instant, blip: Duration) -> Option<(PeerReportKind, Outage)> {
+        let mut outage = self.outage.take()?;
+        if !outage.reported {
+            self.unreported += u32::from(now - outage.since >= blip);
+            return None;
+        }
+        outage.unreported_before = 0;
+        Some((PeerReportKind::Recovered, outage))
+    }
 }
 
 struct PeerState {
@@ -126,8 +219,8 @@ struct PeerState {
     next_dial: u64,
     dials: [Option<Dial>; 3],
     line_task: Option<AbortOnDrop>,
-    outage: Option<Outage>,
-    last_report: Option<Instant>,
+    contact: Outages,
+    copying: Outages,
 }
 
 struct Peer {
@@ -151,8 +244,8 @@ impl Peer {
                 next_dial: 0,
                 dials: [None, None, None],
                 line_task: None,
-                outage: None,
-                last_report: None,
+                contact: Outages::default(),
+                copying: Outages::default(),
             }),
         }
     }
@@ -223,25 +316,34 @@ impl PeerState {
             failures: 0,
         });
         streak.failures += 1;
+        let silent = now - streak.since;
+        let election = Duration::from_millis(timings.election_min_ms);
         let wait = match self.role {
             Role::Learner => streak.failures.checked_sub(2).map(|doublings| {
+                let longest = if silent < LEARNER_ADMISSION {
+                    election
+                } else {
+                    LEARNER_WAIT
+                };
                 Duration::from_millis(timings.heartbeat_ms)
                     .saturating_mul(1 << doublings.min(16))
-                    .min(LEARNER_WAIT)
+                    .min(longest)
             }),
-            Role::Voter | Role::Unknown => (now - streak.since
-                > Duration::from_millis(timings.leaderless_ms()))
-            .then(|| Duration::from_millis(timings.election_min_ms)),
+            Role::Voter | Role::Unknown => {
+                (silent > Duration::from_millis(timings.leaderless_ms())).then_some(election)
+            }
         };
         self.wait_until = wait.map(|wait| now + shortened(wait));
     }
 
     /// The slot of the dial a call joins, and whether it has to start it.
     ///
-    /// Until a voter has been silent for longer than any failover takes, an append does not rely
-    /// on a dial older than an append's deadline: after a relay restart that one can hang to its
-    /// limit while the relay is back, and the voter would campaign. It starts a second one and
-    /// leaves the first to its end, for a path that is only slow.
+    /// While a voter's silence is shorter than any failover, or a learner may be joining, an append
+    /// does not rely on a dial older than an append's deadline: after a relay restart that one can
+    /// hang to its limit while the relay is back, and the voter would campaign or the admission run
+    /// out. It starts a second one and leaves the first to its end, for a path that is only slow.
+    /// With two running it replaces the older one of a voter: on direct timings a dial's limit is
+    /// longer than three heartbeats.
     fn slot(&self, paced: bool, timings: ControlTimings) -> (usize, bool) {
         let running = |slot: &usize| {
             let dial = self.dials[*slot].as_ref();
@@ -250,24 +352,25 @@ impl PeerState {
         if !paced {
             return (URGENT, !running(&URGENT));
         }
-        let free = PACED.clone().find(|slot| !running(slot));
-        let newest = PACED
-            .clone()
-            .filter(running)
-            .filter_map(|slot| Some((self.dials[slot].as_ref()?.started, slot)))
-            .max();
-        let Some((started, newest)) = newest else {
+        let started = |slot: usize| Some((self.dials[slot].as_ref()?.started, slot));
+        let paced = PACED.clone().filter(running).filter_map(started);
+        let (Some((_, oldest)), Some((newest_started, newest))) =
+            (paced.clone().min(), paced.max())
+        else {
             return (PACED.start, true);
         };
-        let failover = Duration::from_millis(timings.leaderless_ms());
-        let may_campaign = self.role != Role::Learner
-            && self
-                .streak
-                .as_ref()
-                .is_none_or(|streak| streak.since.elapsed() <= failover);
+        let free = PACED.clone().find(|slot| !running(slot));
+        let (hurry, replaced) = match self.role {
+            Role::Learner => (LEARNER_ADMISSION, None),
+            Role::Voter | Role::Unknown => {
+                (Duration::from_millis(timings.leaderless_ms()), Some(oldest))
+            }
+        };
+        let streak = self.streak.as_ref();
+        let hurries = streak.is_none_or(|streak| streak.since.elapsed() <= hurry);
         let deadline = Duration::from_millis(timings.heartbeat_ms * 3 / 4);
-        match free {
-            Some(free) if may_campaign && started.elapsed() >= deadline => (free, true),
+        match free.or(replaced) {
+            Some(slot) if hurries && newest_started.elapsed() >= deadline => (slot, true),
             _ => (newest, false),
         }
     }
@@ -287,18 +390,33 @@ fn shortened(wait: Duration) -> Duration {
     wait - wait.mul_f64(random as f64 / 4_000.0)
 }
 
-/// The leader's term of a call that may be refused, or `None` for a call that always dials.
-fn paced_term(rpc: &RaftRpc) -> Option<u64> {
+/// The leader's term of a call that may be refused and what it carries, or `None` for a call that
+/// always dials.
+fn paced(rpc: &RaftRpc) -> Option<(u64, Call)> {
     match rpc {
-        RaftRpc::Append(append) => Some(append.vote.leader_id.term),
+        RaftRpc::Append(append) if append.entries.is_empty() => {
+            Some((append.vote.leader_id.term, Call::Heartbeat))
+        }
+        RaftRpc::Append(append) => Some((append.vote.leader_id.term, Call::Entries)),
         RaftRpc::Snapshot { vote, .. } | RaftRpc::SnapshotChunk { vote, .. } => {
-            Some(vote.leader_id.term)
+            Some((vote.leader_id.term, Call::Entries))
         }
         RaftRpc::Vote(_)
         | RaftRpc::PreVote(_)
         | RaftRpc::TransferLeader(_)
         | RaftRpc::ControlPropose { .. }
         | RaftRpc::ControlWatch { .. } => None,
+    }
+}
+
+/// What a call proves. An accepted snapshot chunk is not a snapshot yet: like a heartbeat, it
+/// only shows that the peer answers.
+fn delivered(result: &Result<RaftResponse, TransportError>, call: Call) -> Call {
+    match result {
+        Ok(RaftResponse::Reply(RaftReply::SnapshotChunk(Ok(SnapshotChunkReply::Accepted {
+            ..
+        })))) => Call::Heartbeat,
+        _ => call,
     }
 }
 
@@ -309,6 +427,9 @@ fn refusal(response: &RaftResponse) -> Option<String> {
         RaftResponse::OtherLineage { .. } => Some("it belongs to another control record".into()),
         RaftResponse::Reply(RaftReply::Append(Err(e))) => Some(e.to_string()),
         RaftResponse::Reply(RaftReply::SnapshotChunk(Err(e))) => Some(e.to_string()),
+        RaftResponse::Reply(RaftReply::SnapshotChunk(Ok(SnapshotChunkReply::Rejected {
+            reason,
+        }))) => Some(format!("it rejected a snapshot chunk: {reason}")),
         RaftResponse::Reply(_) => None,
     }
 }
@@ -397,7 +518,7 @@ impl<D: Dialer> Gate<D> {
         request: RaftRequest,
     ) -> Result<RaftResponse, TransportError> {
         let peer = self.peer(target, addr);
-        let Some(term) = paced_term(&request.rpc) else {
+        let Some((term, kind)) = paced(&request.rpc) else {
             let line = self.line(&peer, target, false).await?;
             return exchange(line, request).await;
         };
@@ -412,6 +533,7 @@ impl<D: Dialer> Gate<D> {
             gate: self,
             peer: &peer,
             target,
+            call: kind,
             started: Instant::now(),
             ended: false,
         };
@@ -426,14 +548,14 @@ impl<D: Dialer> Gate<D> {
                 Some(why.clone())
             }
         };
-        self.note(&peer, target, failure);
+        self.note(&peer, target, delivered(&result, kind), failure);
         result
     }
 
     /// Counts a call the owner of this transport refused before it came here.
     pub(super) fn note_refused(&self, target: NodeId, addr: &str, rpc: &RaftRpc, why: &str) {
-        if paced_term(rpc).is_some() {
-            self.note(&self.peer(target, addr), target, Some(why.to_owned()));
+        if let Some((_, call)) = paced(rpc) {
+            self.note(&self.peer(target, addr), target, call, Some(why.to_owned()));
         }
     }
 
@@ -465,9 +587,19 @@ impl<D: Dialer> Gate<D> {
                     )));
                 }
                 let (slot, start) = state.slot(paced, self.timings);
-                match &state.dials[slot] {
-                    Some(dial) if !start => (dial.failed.clone(), true),
-                    _ => (self.dial(peer, &mut state, target, slot), false),
+                let old = state.dials[slot].as_ref();
+                match old.map(|dial| (dial.failed.clone(), dial.started, dial.epoch)) {
+                    Some((failed, ..)) if !start => (failed, true),
+                    old => {
+                        if let Some((_, started, epoch)) = old {
+                            // Given up for a newer one, or left from before a reset, which does
+                            // not count.
+                            let after = (now - started).as_millis();
+                            let why = format!("no connection within {after} ms");
+                            state.failed(epoch, &why, self.timings);
+                        }
+                        (self.dial(peer, &mut state, target, slot), false)
+                    }
                 }
             };
             let error = tokio::select! {
@@ -540,52 +672,57 @@ impl<D: Dialer> Gate<D> {
         failed
     }
 
-    /// Keeps the outage of a peer and reports it once, then every [`REPORT_EVERY`], then its end.
-    /// A peer that comes and goes is reported at most once in that time too.
-    fn note(&self, peer: &Peer, target: NodeId, failure: Option<String>) {
+    /// Hears how an append or snapshot call ended. An empty append tells whether the peer answers,
+    /// one that carries entries whether it follows the log: a peer can do the first for ever and
+    /// never the second.
+    fn note(&self, peer: &Peer, target: NodeId, call: Call, failure: Option<String>) {
         let mut state = peer.lock();
         let now = Instant::now();
-        let (kind, outage, error) = match failure {
-            None => match state.outage.take() {
-                Some(outage) if outage.reported => {
-                    (PeerReportKind::Recovered, outage, String::new())
-                }
-                _ => return,
-            },
-            Some(error) => {
-                let due = state
-                    .last_report
-                    .is_none_or(|last| now - last >= REPORT_EVERY);
-                let outage = state.outage.get_or_insert(Outage {
-                    since: now,
-                    failed_calls: 0,
-                    reported: false,
-                });
-                outage.failed_calls += 1;
-                // One failed heartbeat is not worth a line; the next one failing too is.
-                if !due || now - outage.since < self.half_heartbeat() {
-                    return;
-                }
-                let kind = if std::mem::replace(&mut outage.reported, true) {
-                    PeerReportKind::StillUnreachable
-                } else {
-                    PeerReportKind::Unreachable
-                };
-                let seen = Outage { ..*outage };
-                state.last_report = Some(now);
-                (kind, seen, error)
+        let failover = Duration::from_millis(self.timings.leaderless_ms());
+        let PeerState {
+            contact, copying, ..
+        } = &mut *state;
+        let blip = self.half_heartbeat();
+        let mut said = Vec::new();
+        match (&failure, call) {
+            (Some(_), Call::Heartbeat) => {
+                contact.failed(now);
+                said.extend(contact.due(now, blip, failover));
             }
-        };
-        let report = PeerReport {
-            target,
-            addr: state.addr.clone(),
-            kind,
-            silent_for: now - outage.since,
-            failed_calls: outage.failed_calls,
-            error,
-        };
+            (Some(_), Call::Entries) => {
+                copying.failed(now);
+                // A peer that does not answer at all is reported as that.
+                if contact.outage.is_none() {
+                    let due = copying.due(now, failover, failover);
+                    said.extend(due.map(|(kind, outage)| (kind.of_entries(), outage)));
+                }
+            }
+            (None, _) => {
+                if contact.outage.is_some()
+                    && let Some(outage) = &mut copying.outage
+                {
+                    outage.since = now;
+                }
+                said.extend(contact.ended(now, blip));
+                if call == Call::Entries {
+                    let ended = copying.ended(now, failover);
+                    said.extend(ended.map(|(kind, outage)| (kind.of_entries(), outage)));
+                }
+            }
+        }
+        let addr = state.addr.clone();
         drop(state);
-        (self.report)(report);
+        for (kind, outage) in said {
+            (self.report)(PeerReport {
+                target,
+                addr: addr.clone(),
+                kind,
+                silent_for: now - outage.since,
+                failed_calls: outage.failed_calls,
+                unreported_outages: outage.unreported_before,
+                error: failure.clone().unwrap_or_default(),
+            });
+        }
     }
 
     fn half_heartbeat(&self) -> Duration {
@@ -599,6 +736,7 @@ struct Attempt<'a, D: Dialer> {
     gate: &'a Gate<D>,
     peer: &'a Peer,
     target: NodeId,
+    call: Call,
     started: Instant,
     ended: bool,
 }
@@ -607,7 +745,7 @@ impl<D: Dialer> Drop for Attempt<'_, D> {
     fn drop(&mut self) {
         if !self.ended && self.started.elapsed() >= self.gate.half_heartbeat() {
             let late = Some("no answer in time".to_owned());
-            self.gate.note(self.peer, self.target, late);
+            self.gate.note(self.peer, self.target, self.call, late);
         }
     }
 }
