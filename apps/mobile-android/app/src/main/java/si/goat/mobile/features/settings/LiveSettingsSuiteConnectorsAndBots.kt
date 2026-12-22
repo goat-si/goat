@@ -40,6 +40,13 @@ internal object AttachedLiveSettings {
             else -> attached.settingsSuite as? LiveSettingsSuiteService
         }
 
+    /** The live service that [wrapper], the attached client's own settings service, stands in front of. */
+    fun behind(wrapper: SettingsSuiteService): LiveSettingsSuiteService? {
+        val attached = client?.get()
+        if (attached !is CutoverGatedGoatCoreClient && attached !is HotShellOverlayGoatCoreClient) return null
+        return if (attached.settingsSuite === wrapper) live?.get() else null
+    }
+
     val roster: GoatBotRosterClient? get() = if (service == null) null else client?.get() as? GoatBotRosterClient
 
     fun register(service: LiveSettingsSuiteService) { live = WeakReference(service) }

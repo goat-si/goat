@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.AttachedLiveSettings
+import si.goat.mobile.features.settings.localizedSettingsText
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.settings.SettingsConfirmation
@@ -82,11 +83,13 @@ internal fun SettingsGoatBotScreen(
         if (!supported) {
             item {
                 Text(
-                    text = if (snapshot.environments.isEmpty()) {
-                        "Pair a machine to choose where GOAT Bot runs."
-                    } else {
-                        "Update GOAT on your computer to choose where GOAT Bot runs."
-                    },
+                    text = localizedSettingsText(
+                        if (snapshot.environments.isEmpty()) {
+                            "Pair a machine to choose where GOAT Bot runs."
+                        } else {
+                            "Update GOAT on your computer to choose where GOAT Bot runs."
+                        },
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
@@ -239,12 +242,14 @@ internal fun SettingsGoatBotScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "The computer where GOAT Bot answers and receives work.",
+                        text = localizedSettingsText("The computer where GOAT Bot answers and receives work."),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
+                    val status = SettingsGoatBotLogic.homeStatusLabel(snapshot, state.isMutating)
                     Text(
-                        text = SettingsGoatBotLogic.homeStatusLabel(snapshot, state.isMutating),
+                        // A computer's own name is shown as it is.
+                        text = if (status == home?.label || status == prefs.homeComputer) status else localizedSettingsText(status),
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.foreground,
                     )
@@ -370,7 +375,7 @@ internal fun SettingsGoatBotScreen(
                             AutomationValueRow(
                                 label = "Add a backup model",
                                 value = when {
-                                    full -> "Up to ${prefs.backupLimit}"
+                                    full -> stringResource(R.string.b23_bot_backup_limit, prefs.backupLimit.toString())
                                     backupPickerOpen -> "Hide"
                                     else -> null
                                 },

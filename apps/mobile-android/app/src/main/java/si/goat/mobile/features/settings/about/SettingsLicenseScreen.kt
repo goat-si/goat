@@ -70,6 +70,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.localizedSettingsText
 
 /**
  * Open source licenses list screen with package search, flat manifest-ordered package list,
@@ -112,7 +113,7 @@ fun SettingsOpenSourceLicensesScreen(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        LicenseTopBar(title = SettingsLicenseCopy.LIST_TITLE, onBack = actions.back)
+        LicenseTopBar(title = localizedSettingsText(SettingsLicenseCopy.LIST_TITLE), onBack = actions.back)
 
         when (state.loadState) {
             SettingsLicensesLoadState.Loading -> {
@@ -132,7 +133,7 @@ fun SettingsOpenSourceLicensesScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = SettingsLicenseCopy.BUILD_UNAVAILABLE,
+                        text = localizedSettingsText(SettingsLicenseCopy.BUILD_UNAVAILABLE),
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.foregroundMuted,
                         textAlign = TextAlign.Center,
@@ -168,7 +169,7 @@ fun SettingsOpenSourceLicensesScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = SettingsLicenseCopy.NO_MATCH,
+                                    text = localizedSettingsText(SettingsLicenseCopy.NO_MATCH),
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = colors.foregroundMuted,
                                     textAlign = TextAlign.Center,
@@ -239,7 +240,7 @@ fun SettingsLicenseScreen(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        LicenseTopBar(title = SettingsLicenseCopy.DETAIL_TITLE, onBack = actions.back)
+        LicenseTopBar(title = localizedSettingsText(SettingsLicenseCopy.DETAIL_TITLE), onBack = actions.back)
 
         when (state.loadState) {
             SettingsLicensesLoadState.Loading -> {
@@ -263,7 +264,7 @@ fun SettingsLicenseScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = SettingsLicenseCopy.NOTICE_UNAVAILABLE,
+                            text = localizedSettingsText(SettingsLicenseCopy.NOTICE_UNAVAILABLE),
                             style = MaterialTheme.typography.bodyLarge,
                             color = colors.foregroundMuted,
                             textAlign = TextAlign.Center,
@@ -288,18 +289,21 @@ fun SettingsLicenseScreen(
                             )
                             if (entry.detailSubtitle.isNotEmpty()) {
                                 Text(
-                                    text = entry.detailSubtitle,
+                                    text = entry.copy(
+                                        bundles = entry.bundles.map { localizedSettingsText(SettingsLicenseCatalog.localizedBundle(it)) },
+                                    ).detailSubtitle,
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = colors.foregroundMuted,
                                 )
                             }
                             entry.safeSourceUrl?.let { sourceUrl ->
+                                val sourceLabel = localizedSettingsText(SettingsLicenseCopy.PROJECT_SOURCE)
+                                val sourceHint = localizedSettingsText(SettingsLicenseCopy.PROJECT_SOURCE_HINT)
                                 Row(
                                     modifier = Modifier
                                         .heightIn(min = GoatTokens.MinTouchTarget)
                                         .semantics(mergeDescendants = true) {
-                                            contentDescription =
-                                                "${SettingsLicenseCopy.PROJECT_SOURCE}, ${SettingsLicenseCopy.PROJECT_SOURCE_HINT}"
+                                            contentDescription = "$sourceLabel, $sourceHint"
                                         }
                                         .clickable(role = Role.Button) {
                                             runCatching { actions.open(SettingsTarget.Url(sourceUrl)) }
@@ -309,7 +313,7 @@ fun SettingsLicenseScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Text(
-                                        text = SettingsLicenseCopy.PROJECT_SOURCE,
+                                        text = localizedSettingsText(SettingsLicenseCopy.PROJECT_SOURCE),
                                         style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                                         color = colors.foreground,
                                     )
@@ -357,7 +361,7 @@ private fun LicenseTopBar(title: String, onBack: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = colors.foreground)
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = localizedSettingsText("Back"), tint = colors.foreground)
         }
         Text(
             text = title,
@@ -376,12 +380,13 @@ private fun LicenseSearchField(
 ) {
     val colors = GoatTheme.colors
     val focusRequester = remember { FocusRequester() }
+    val searchA11y = localizedSettingsText(SettingsLicenseCopy.SEARCH_A11Y)
     OutlinedTextField(
         value = query,
         onValueChange = onQueryChange,
         placeholder = {
             Text(
-                text = SettingsLicenseCopy.SEARCH_PLACEHOLDER,
+                text = localizedSettingsText(SettingsLicenseCopy.SEARCH_PLACEHOLDER),
                 color = colors.foregroundTertiary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -407,7 +412,7 @@ private fun LicenseSearchField(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = SettingsLicenseCopy.CLEAR_SEARCH_A11Y,
+                        contentDescription = localizedSettingsText(SettingsLicenseCopy.CLEAR_SEARCH_A11Y),
                         tint = colors.foregroundMuted,
                         modifier = Modifier.size(18.dp),
                     )
@@ -429,7 +434,7 @@ private fun LicenseSearchField(
             .fillMaxWidth()
             .heightIn(min = GoatTokens.MinTouchTarget)
             .focusRequester(focusRequester)
-            .semantics { contentDescription = SettingsLicenseCopy.SEARCH_A11Y },
+            .semantics { contentDescription = searchA11y },
     )
 }
 

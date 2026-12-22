@@ -92,39 +92,7 @@ class SettingsSuiteViewModel(
 
     fun load(preserveStatus: Boolean = false) {
         val generation = ++loadGeneration
-        state.update { current ->
-            current.copy(
-                loadState = if (current.loadState is SettingsSuiteLoadState.Loaded) current.loadState else SettingsSuiteLoadState.Loading,
-                actionErrorMessage = if (preserveStatus) current.actionErrorMessage else null,
-                statusBannerMessage = if (preserveStatus) current.statusBannerMessage else null,
-            )
-        }
-        viewModelScope.launch {
-            when (val result = service.loadSnapshot()) {
-                is M4CResult.Success -> {
-                    if (generation != loadGeneration) return@launch
-                    val interrupted = MemoryUndoController.takeInterruptedNotice(memoryUndoStore, state.value.memoryUndo)
-                    state.update { current ->
-                        current.copy(
-                            loadState = SettingsSuiteLoadState.Loaded(result.value),
-                            actionErrorMessage = if (preserveStatus) current.actionErrorMessage else null,
-                            interruptedMemoryUndo = interrupted ?: current.interruptedMemoryUndo,
-                        ).withReconciledScope()
-                    }
-                    reconcileQueuedMemoryUndo(result.value)
-                }
-                is M4CResult.Failure -> {
-                    if (generation != loadGeneration) return@launch
-                    state.update { current ->
-                        if (current.loadState is SettingsSuiteLoadState.Loaded) {
-                            current.copy(actionErrorMessage = result.error.message)
-                        } else {
-                            current.copy(loadState = SettingsSuiteLoadState.Failed(result.error.message))
-                        }
-                    }
-                }
-            }
-        }
+        launchSettingsLoadOp(viewModelScope, state, service, memoryUndoStore, preserveStatus, { generation == loadGeneration }, ::reconcileQueuedMemoryUndo)
     }
 
     fun setQuery(query: String) = state.update { it.copy(query = query) }
@@ -418,6 +386,7 @@ class SettingsSuiteViewModel(
                 }
             }
         }
+        if (launchPhoneSettingOp(viewModelScope, state, service, mutation)) return
         val busyAction = when ((mutation as? SettingsMutation.RunConfirmed)?.confirmation) {
             is SettingsConfirmation.SignOut -> SettingsAccountBusyAction.LOGOUT
             is SettingsConfirmation.UnbindMesh -> SettingsAccountBusyAction.UNBIND

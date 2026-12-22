@@ -29,13 +29,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -44,11 +44,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.SettingsColorScheme
 import si.goat.mobile.features.settings.SettingsThemePalette
+import si.goat.mobile.features.settings.localizedSettingsText
 
 /**
  * Extracted from SettingsAppearanceScreen.kt to stay under the 600-line file cap:
@@ -58,7 +60,7 @@ import si.goat.mobile.features.settings.SettingsThemePalette
 @Composable
 internal fun AppearanceSectionHeading(title: String) {
     Text(
-        text = title,
+        text = localizedSettingsText(title),
         style = MaterialTheme.typography.labelLarge,
         color = GoatTheme.colors.foregroundMuted,
         modifier = Modifier.padding(horizontal = 8.dp),
@@ -103,7 +105,7 @@ internal fun ColorSchemeModeCard(
                 }
             }
             Text(
-                text = scheme.label,
+                text = localizedSettingsText(scheme.label),
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
                 color = colors.foreground,
                 maxLines = 1,
@@ -168,7 +170,7 @@ internal fun ThemePaletteCard(
                     accent = lightAccent,
                     selected = lightSelected,
                     isDarkOrb = false,
-                    a11y = "${option.label} Light",
+                    a11y = stringResource(R.string.b23_set_theme_light, option.label),
                     onClick = onSelectLight,
                 )
                 ThemePreviewOrb(
@@ -176,7 +178,7 @@ internal fun ThemePaletteCard(
                     accent = darkAccent,
                     selected = darkSelected,
                     isDarkOrb = true,
-                    a11y = "${option.label} Dark",
+                    a11y = stringResource(R.string.b23_set_theme_dark, option.label),
                     onClick = onSelectDark,
                 )
             }
@@ -231,6 +233,7 @@ private fun ThemePreviewOrb(
 @Composable
 internal fun TerminalAppearancePreview(fontSizePt: Double) {
     val colors = GoatTheme.colors
+    val inks = terminalPreviewInks(colors)
     val sizeSp = fontSizePt.toFloat().sp
     Surface(
         color = colors.terminalCanvas,
@@ -241,27 +244,27 @@ internal fun TerminalAppearancePreview(fontSizePt: Double) {
             Text(
                 "\u2192 goat git:(main) \u2717 vpr dev",
                 style = GoatTokens.MonoStyle.copy(fontSize = sizeSp, lineHeight = (fontSizePt * 1.35).sp),
-                color = colors.terminalForeground,
+                color = inks.text,
             )
             Text(
                 "VITE v7.1.1  ready in 214 ms",
                 style = GoatTokens.MonoStyle.copy(fontSize = sizeSp, lineHeight = (fontSizePt * 1.35).sp),
-                color = colors.statusOnline,
+                color = inks.success,
             )
             Text(
                 "Local: http://127.0.0.1:5173/",
                 style = GoatTokens.MonoStyle.copy(fontSize = sizeSp, lineHeight = (fontSizePt * 1.35).sp),
-                color = colors.terminalMuted,
+                color = inks.muted,
             )
             Text(
                 "\u2713 85 passed (85)",
                 style = GoatTokens.MonoStyle.copy(fontSize = sizeSp, lineHeight = (fontSizePt * 1.35).sp),
-                color = colors.statusOnline,
+                color = inks.success,
             )
             Text(
                 "READY watching for changes",
                 style = GoatTokens.MonoStyle.copy(fontSize = sizeSp, lineHeight = (fontSizePt * 1.35).sp),
-                color = colors.terminalForeground,
+                color = inks.text,
             )
         }
     }
@@ -364,8 +367,8 @@ internal fun AppearanceToggleRow(
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(label, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+            subtitle?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
         }
-        Switch(checked = checked, onCheckedChange = null)
+        SettingsSwitch(checked = checked, onCheckedChange = null)
     }
 }
