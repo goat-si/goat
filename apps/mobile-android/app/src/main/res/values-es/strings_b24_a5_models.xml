@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24m_model_signed_out">Inicia sesión en %1$s en el ordenador</string>
+    <string name="b24m_model_not_installed">%1$s no está instalado en el ordenador</string>
+    <string name="b24m_approval_needs_tap">Toca la tarjeta para responder.</string>
+    <string name="b24m_approval_changed">La aprobación ha cambiado. Toca la tarjeta para revisarla.</string>
+    <string name="b24m_open_parent">Abrir hilo principal</string>
+    <string name="b24m_read_aloud">Leer en voz alta</string>
+    <string name="b24m_read_aloud_stop">Detener lectura</string>
+    <string name="b24m_read_aloud_failed">No se pudo leer esta respuesta en voz alta</string>
+    <string name="b24m_read_aloud_code">Bloque de código omitido.</string>
+</resources>

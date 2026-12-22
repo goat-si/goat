@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24m_model_signed_out">请在电脑上登录 %1$s</string>
+    <string name="b24m_model_not_installed">电脑上未安装 %1$s</string>
+    <string name="b24m_approval_needs_tap">请点按卡片进行回答。</string>
+    <string name="b24m_approval_changed">审批内容已更改。请点按卡片查看。</string>
+    <string name="b24m_open_parent">打开父会话</string>
+    <string name="b24m_read_aloud">朗读</string>
+    <string name="b24m_read_aloud_stop">停止朗读</string>
+    <string name="b24m_read_aloud_failed">无法朗读此回复</string>
+    <string name="b24m_read_aloud_code">已省略代码块。</string>
+</resources>

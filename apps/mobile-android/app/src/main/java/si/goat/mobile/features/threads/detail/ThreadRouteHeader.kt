@@ -771,7 +771,8 @@ internal fun ThreadRouteHeader(
         subtitle = threadLinkSubtitle(presentation.link) ?: model.subtitle,
         onNavigateBack = onBack,
         directActions = model.directActions,
-        menuItems = localizedMenu,
+        // [workspace] only holds this thread and its computer, and the parent can be on another one.
+        menuItems = localizedMenu.withParentThread(resolveThreadParent(ref, meta, coreClient?.workspace?.value ?: workspace), effectiveOnOpenThread),
         compact = WindowInsets.ime.getBottom(LocalDensity.current) > 0,
     )
 }
