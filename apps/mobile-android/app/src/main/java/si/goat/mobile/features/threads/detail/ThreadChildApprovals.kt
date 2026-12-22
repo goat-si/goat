@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -43,12 +44,11 @@ import si.goat.mobile.features.threads.PendingApproval
 import si.goat.mobile.features.threads.ProviderApprovalDecision
 import si.goat.mobile.features.threads.ProviderApprovalOption
 import si.goat.mobile.features.threads.ProviderRequestKind
-import si.goat.mobile.features.threads.RequestResponseCapability
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.resolveApprovalPresentation
 
-/** One request a worker of the open thread waits on. [approval] is null for a question, which is answered in the worker. */
+/** One request a worker of the open thread waits on. [approval] is null when it can only be answered in the worker. */
 internal data class ChildThreadRequest(
     val ref: InboxRequestRef,
     val threadKey: String,
@@ -194,7 +194,7 @@ internal fun collectChildThreadRequests(
             threadKey = HostScopedThreadId.format(key.first, key.second),
             workerTitle = worker.title.ifBlank { item.threadTitle }.ifBlank { "Subagent" },
             summary = item.questions.firstOrNull()?.text ?: item.detail?.takeIf { it.isNotBlank() } ?: item.title,
-            approval = if (item.kind == InboxQueueKind.APPROVAL && !item.requiresBiometricPolicy()) item.toPendingApproval(ref) else null,
+            approval = if (item.canAnswerHere()) item.toPendingApproval(ref) else null,
             canOperate = item.canOperate && !item.paused && metadata[worker.id]?.canOperate != false,
         )
     }
@@ -205,27 +205,37 @@ private fun threadRef(id: String, environmentId: String): Pair<String, String> {
     return parsed.environmentId to parsed.threadId
 }
 
-private fun InboxQueueItem.toPendingApproval(ref: InboxRequestRef) = PendingApproval(
-    requestId = ref.requestId,
-    kind = when (approvalRequestKind) {
-        InboxApprovalRequestKind.COMMAND -> ProviderRequestKind.COMMAND
-        InboxApprovalRequestKind.FILE_READ -> ProviderRequestKind.FILE_READ
-        InboxApprovalRequestKind.FILE_CHANGE -> ProviderRequestKind.FILE_CHANGE
-        InboxApprovalRequestKind.MCP_ELICITATION -> ProviderRequestKind.MCP_ELICITATION
-        InboxApprovalRequestKind.PERMISSION, null -> ProviderRequestKind.PERMISSION
-    },
-    appName = approvalAppName,
-    detail = detail,
-    reason = approvalReason,
-    options = approvalOptions?.mapNotNull { option ->
+/** A shortened request (not LIVE in the queue) must be read in full first, so it is answered in the worker. */
+private fun InboxQueueItem.canAnswerHere(): Boolean = kind == InboxQueueKind.APPROVAL && !requiresBiometricPolicy() &&
+    (responseCapability == null || responseCapability == InboxResponseCapability.LIVE)
+
+/**
+ * The host sends an approval's kind and prompt to the inbox, without the choices the engine offered
+ * (`crates/goat2-contracts/src/decision.rs:89-97`). "Allow session" is then left out: the engine may have withheld it,
+ * and it would allow more than this one request. The worker's own card has every choice.
+ */
+private fun InboxQueueItem.toPendingApproval(ref: InboxRequestRef): PendingApproval {
+    val approval = PendingApproval(
+        requestId = ref.requestId,
+        kind = when (approvalRequestKind) {
+            InboxApprovalRequestKind.COMMAND -> ProviderRequestKind.COMMAND
+            InboxApprovalRequestKind.FILE_READ -> ProviderRequestKind.FILE_READ
+            InboxApprovalRequestKind.FILE_CHANGE -> ProviderRequestKind.FILE_CHANGE
+            InboxApprovalRequestKind.MCP_ELICITATION -> ProviderRequestKind.MCP_ELICITATION
+            InboxApprovalRequestKind.PERMISSION, null -> ProviderRequestKind.PERMISSION
+        },
+        appName = approvalAppName,
+        detail = detail,
+        reason = approvalReason?.takeIf { it != detail },
+    )
+    val offered = approvalOptions?.mapNotNull { option ->
         decisionOf(option.decision)?.let { ProviderApprovalOption(it, option.label, option.warning) }
-    }?.takeIf { it.isNotEmpty() },
-    responseCapability = if (responseCapability == null || responseCapability == InboxResponseCapability.LIVE) {
-        RequestResponseCapability.LIVE
-    } else {
-        RequestResponseCapability.NOT_RESUMABLE
-    },
-)
+    }?.takeIf { it.isNotEmpty() }
+    return approval.copy(
+        options = offered ?: resolveApprovalPresentation(approval).options
+            .filterNot { it.decision == ProviderApprovalDecision.ACCEPT_FOR_SESSION },
+    )
+}
 
 /** "Approval from <worker>" cards above the composer (RN `ChildThreadApprovals.tsx:44-125`), each with a way into the worker. */
 @Composable
@@ -236,38 +246,41 @@ internal fun ThreadChildApprovals(
 ) {
     val colors = GoatTheme.colors
     requests.forEach { request ->
-        val approval = request.approval
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    (if (approval != null) "Approval from " else "Waiting on you: ") + request.workerTitle,
-                    style = PendingBodyStyle.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).semantics { heading() },
-                )
-                if (onOpenWorker != null) GoatPillButton("Open worker", onClick = { onOpenWorker(request.threadKey) })
-            }
-            if (approval != null) {
-                ThreadPendingApprovalCard(
-                    approval = approval,
-                    presentation = resolveApprovalPresentation(approval),
-                    canOperateThread = request.canOperate,
-                    responding = request.responding,
-                    closed = request.closed,
-                    compact = true,
-                    onRespond = { decision -> onRespond(request.ref, decision) },
-                )
-            } else {
-                Text(request.summary, style = PendingNoteStyle, color = colors.foregroundMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            }
-            request.error?.let {
-                Text(it, style = PendingNoteStyle, color = colors.danger, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        // Without a key a press held on one card could answer the request that moved into its place.
+        key(request.ref) {
+            val approval = request.approval
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        (if (approval != null) "Approval from " else "Waiting on you: ") + request.workerTitle,
+                        style = PendingBodyStyle.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).semantics { heading() },
+                    )
+                    if (onOpenWorker != null) GoatPillButton("Open worker", onClick = { onOpenWorker(request.threadKey) })
+                }
+                if (approval != null) {
+                    ThreadPendingApprovalCard(
+                        approval = approval,
+                        presentation = resolveApprovalPresentation(approval),
+                        canOperateThread = request.canOperate,
+                        responding = request.responding,
+                        closed = request.closed,
+                        compact = true,
+                        onRespond = { decision -> onRespond(request.ref, decision) },
+                    )
+                } else {
+                    Text(request.summary, style = PendingNoteStyle, color = colors.foregroundMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
+                request.error?.let {
+                    Text(it, style = PendingNoteStyle, color = colors.danger, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                }
             }
         }
     }

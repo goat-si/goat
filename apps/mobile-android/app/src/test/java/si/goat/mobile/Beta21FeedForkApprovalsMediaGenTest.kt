@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -64,6 +65,7 @@ import si.goat.mobile.core.rpc.TurnItemRichMetadataStore
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.inbox.InboxApprovalOption
 import si.goat.mobile.features.inbox.InboxApprovalRequestKind
 import si.goat.mobile.features.inbox.InboxQuestion
 import si.goat.mobile.features.inbox.InboxQuestionAnswer
@@ -72,6 +74,7 @@ import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxQueueSnapshot
 import si.goat.mobile.features.inbox.InboxRequestRef
+import si.goat.mobile.features.inbox.InboxResponseCapability
 import si.goat.mobile.features.media.studio.MediaStudioDraftRegistry
 import si.goat.mobile.core.media.MediaStudioMode
 import si.goat.mobile.features.richcontent.ProvideRichContent
@@ -211,7 +214,9 @@ class Beta21FeedForkApprovalsMediaGenTest {
         val navigator = navigator(GoatRouteName.Thread)
         withScreen({ Slot(controller, client) }, navigator) { screen ->
             assertTrue(screen.has("Approval from Builder"))
-            assertTrue(screen.has("rm -rf build"))
+            assertEquals("The prompt is shown once", 1, screen.count("rm -rf build"))
+            assertTrue(screen.has("Allow once"))
+            assertFalse("The engine may have withheld it", screen.has("Allow session"))
             screen.click("Open worker")
             val route = navigator.topRoute as GoatRoute.Thread
             assertEquals(GoatThreadTarget.Existing(GoatThreadRef(env, "child")), route.target)
@@ -240,6 +245,32 @@ class Beta21FeedForkApprovalsMediaGenTest {
         assertNull(approvals.requests.value.single().error)
         approvals.respond(ref, ProviderApprovalDecision.ACCEPT)
         assertEquals(listOf("child" to "accept", "child" to "accept"), client.answers)
+    }
+
+    @Test
+    fun offeredChoicesAreKeptAndAShortenedRequestIsAnsweredInTheWorker() {
+        val threads = listOf(thread("parent"), thread("child", "parent", "Builder"))
+        val offered = approval("child", "r1").copy(
+            approvalOptions = listOf(InboxApprovalOption("acceptForSession", "Allow session", "Allows every command"), InboxApprovalOption("decline", "Decline")),
+        )
+        val shortened = approval("child", "r2").copy(responseCapability = InboxResponseCapability.OTHER)
+        val found = collectChildThreadRequests("$env::parent", listOf(offered, shortened), threads, emptyMap())
+        assertEquals(listOf("Allow session", "Decline"), found[0].approval!!.options!!.map { it.label })
+        assertEquals("Allows every command", found[0].approval!!.options!!.first().warning)
+        assertNull(found[1].approval)
+    }
+
+    @Test
+    fun aHeldPressNeverAnswersTheRequestThatTookItsPlace() = runTest(UnconfinedTestDispatcher()) {
+        val client = ChildClient()
+        val controller = ThreadFeedController("$env::parent", client, backgroundScope)
+        withScreen({ Slot(controller, client) }) { screen ->
+            screen.pressWhile("Allow once") {
+                client.queue.value = InboxQueueSnapshot(listOf(approval("child", "r-newer"), approval("child", "r1")))
+            }
+            assertEquals(2, screen.count("Allow once"))
+        }
+        assertFalse("The newer request was never read", "r-newer" in client.answeredRequests)
     }
 
     @Test
@@ -493,7 +524,8 @@ class Beta21FeedForkApprovalsMediaGenTest {
     private fun approval(threadId: String, requestId: String) = InboxQueueItem(
         id = "inbox-$requestId", kind = InboxQueueKind.APPROVAL, machineId = env, machineLabel = "Mac", threadTitle = threadId,
         title = "Run a command", environmentId = env, requestId = requestId, threadId = threadId, detail = "rm -rf build",
-        approvalRequestKind = InboxApprovalRequestKind.COMMAND, canOperate = true,
+        // The live inbox repeats the prompt as the reason and sends no options.
+        approvalReason = "rm -rf build", approvalRequestKind = InboxApprovalRequestKind.COMMAND, canOperate = true,
     )
 
     private fun question(threadId: String, requestId: String, routedToAgent: Boolean) = approval(threadId, requestId).copy(
@@ -504,6 +536,7 @@ class Beta21FeedForkApprovalsMediaGenTest {
         GoatCoreClient by base, InboxQueueClient {
         val queue = MutableStateFlow(InboxQueueSnapshot(listOf(approval("child", "r1"))))
         val answers = mutableListOf<Pair<String, String>>()
+        val answeredRequests = mutableListOf<String>()
         val observed = mutableSetOf<String>()
         var result: CoreActionResult = CoreActionResult.Accepted
         private val detail = MutableStateFlow<ThreadDetailSnapshot?>(
@@ -521,6 +554,7 @@ class Beta21FeedForkApprovalsMediaGenTest {
         }
         override suspend fun respondInboxApproval(ref: InboxRequestRef, decision: String): CoreActionResult {
             answers += ref.threadId to decision
+            answeredRequests += ref.requestId
             return result
         }
         override suspend fun answerInboxQuestions(ref: InboxRequestRef, answers: Map<String, InboxQuestionAnswer>): CoreActionResult =
@@ -610,12 +644,32 @@ class Beta21FeedForkApprovalsMediaGenTest {
             }
         }
 
-        private fun find(label: String) = nodes().firstOrNull { node ->
+        private fun matching(label: String) = nodes().filter { node ->
             node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } ||
                 node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == label }
         }
 
+        private fun find(label: String) = matching(label).firstOrNull()
+
         fun has(label: String) = find(label) != null
+
+        fun count(label: String) = matching(label).size
+
+        /** Puts a finger on [label], runs [change] while it is down, then lifts it at the same place. */
+        fun pressWhile(label: String, change: () -> Unit) {
+            val at = find(label)!!.boundsInRoot.center
+            val root = (activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup).getChildAt(0)
+            fun send(action: Int, time: Long) = MotionEvent.obtain(1_000, time, action, at.x, at.y, 0).let {
+                root.dispatchTouchEvent(it)
+                it.recycle()
+            }
+            send(MotionEvent.ACTION_DOWN, 1_000)
+            settle()
+            change()
+            settle()
+            send(MotionEvent.ACTION_UP, 1_200)
+            settle()
+        }
 
         fun click(label: String) {
             val node = find(label)
