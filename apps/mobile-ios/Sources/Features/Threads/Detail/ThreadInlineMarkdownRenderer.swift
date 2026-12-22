@@ -15,7 +15,8 @@ private final class AttributedMarkdownLRUCache: @unchecked Sendable {
         let focus: GoatHexColor
         let groupedCard: GoatHexColor
         let mdCodeBg: GoatHexColor
-        let fontKey: String
+        /// The font itself: its description names neither its size nor its weight.
+        let font: Font
         let baseColorKey: String
         let codeBgKey: String
         let canOpenFeedFile: Bool
@@ -118,7 +119,7 @@ public enum ThreadInlineMarkdownRenderer {
             focus: palette.focus,
             groupedCard: palette.groupedCard,
             mdCodeBg: ThreadRNFeedStyle.mdCodeBg(for: palette),
-            fontKey: baseFont == ThreadRNFeedStyle.bodyFont ? "body" : String(describing: baseFont),
+            font: baseFont,
             baseColorKey: baseColor.map { String(describing: $0) } ?? "default",
             codeBgKey: inlineCodeBackground.map { String(describing: $0) } ?? "default",
             canOpenFeedFile: canOpenFeedFile,

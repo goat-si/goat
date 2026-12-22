@@ -25,8 +25,17 @@ extension LiveGoatCoreClientFeedProjection {
         let id = (item["id"] as? String) ?? seq.map { "seq-\($0)" } ?? "item-\(index)"
         let bodyType = ((item["type"] as? String) ?? "").lowercased()
         let hostTitle = (item["title"] as? String)?.feedTrimmedNonEmpty ?? ""
-        // `item_started` items carry no outcome yet; the types below without a status of their own read this.
-        let settledLifecycle: ThreadFeedLifecycle = isRunning ? .inProgress : .completed
+        /// How a command, an edit or a search ended. `item_started` items have no outcome yet, and a line of the log is an
+        /// item that ended, so only a failure, a refusal or a stop overrides those two.
+        func workLifecycle(isError: Bool, exitCode: Int? = nil) -> ThreadFeedLifecycle {
+            let reported = Self.projectedLifecycle(
+                statusRaw: ((item["status"] as? String) ?? "").lowercased(), isError: isError, exitCode: exitCode
+            )
+            switch reported {
+            case .failed, .declined, .stopped: return reported
+            case .inProgress, .idle, .completed: return isRunning ? .inProgress : .completed
+            }
+        }
 
         switch bodyType {
         case "user_message":
@@ -105,18 +114,18 @@ extension LiveGoatCoreClientFeedProjection {
             let out = (item["output"] as? String) ?? ""
             let outputOmitted = (item["outputOmitted"] as? Bool) ?? (item["output_omitted"] as? Bool) ?? false
             let exitCode = item["exitCode"] as? Int
-            let failed = (exitCode ?? 0) != 0
-                || ((item["status"] as? String)?.lowercased() == "failed")
-                || (item["outputIndicatesFailure"] as? Bool) == true
+            let lifecycle = workLifecycle(
+                isError: (item["isError"] as? Bool) == true || (item["outputIndicatesFailure"] as? Bool) == true, exitCode: exitCode
+            )
             guard seenEntryIDs.insert(id).inserted else { return }
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
-                kind: .commandExecution, lifecycle: failed ? .failed : settledLifecycle, action: .command,
+                kind: .commandExecution, lifecycle: lifecycle, action: .command,
                 label: hostTitle,
                 callText: cmd.isEmpty ? nil : cmd,
                 detail: out.isEmpty ? nil : out,
                 exitCode: exitCode,
-                indicatesFailure: failed,
+                indicatesFailure: lifecycle == .failed,
                 outputOmitted: outputOmitted
             )))
 
@@ -134,8 +143,8 @@ extension LiveGoatCoreClientFeedProjection {
                 }
             }
             guard seenEntryIDs.insert(id).inserted else { return }
-            let statusRaw = ((item["status"] as? String) ?? "").lowercased()
-            let failed = statusRaw == "failed" || (item["isError"] as? Bool) == true
+            let lifecycle = workLifecycle(isError: (item["isError"] as? Bool) == true)
+            let failed = lifecycle == .failed
             let rawPatchOmitted = (item["patchOmitted"] as? Bool) ?? (item["patch_omitted"] as? Bool) ?? false
             let inlineDiff = failed
                 ? nil
@@ -151,7 +160,7 @@ extension LiveGoatCoreClientFeedProjection {
             }()
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
-                kind: .fileChange, lifecycle: failed ? .failed : settledLifecycle, action: .edit,
+                kind: .fileChange, lifecycle: lifecycle, action: .edit,
                 label: hostTitle,
                 detail: failureDetail,
                 changedFiles: files,
@@ -173,9 +182,10 @@ extension LiveGoatCoreClientFeedProjection {
                 ? Self.parseWebSearchResults(item["results"])
                 : Self.parseFileSearchResults(item["results"])
             guard seenEntryIDs.insert(id).inserted else { return }
+            let lifecycle = workLifecycle(isError: (item["isError"] as? Bool) == true)
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
-                kind: isWeb ? .webSearch : .fileSearch, lifecycle: settledLifecycle,
+                kind: isWeb ? .webSearch : .fileSearch, lifecycle: lifecycle,
                 action: isWeb ? .search : .codeSearch,
                 label: hostTitle,
                 callText: query,
@@ -183,6 +193,7 @@ extension LiveGoatCoreClientFeedProjection {
                 searchQuery: query,
                 searchGlob: glob,
                 searchTarget: resolvedTarget,
+                indicatesFailure: lifecycle == .failed,
                 searchResults: parsedResults
             )))
 

@@ -147,7 +147,7 @@ public struct ForgeIssueDetailView: View {
                     .background(palette.groupedCard.color)
                     .clipShape(Capsule(style: .continuous))
 
-                Text("\(detail.repository) #\(detail.number)")
+                Text(verbatim: "\(detail.repository) #\(detail.number)")
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .goatTabularDigits()

@@ -51,6 +51,14 @@ enum ThreadToolVisibilityPreference {
         return nil
     }
 
+    /// The live row's text. In Zen it follows the reply being streamed, which the feed's rows do not hold yet; the text is
+    /// read only then, so other settings do not redraw the row for every token.
+    static func liveLabel(_ label: String, streaming text: @autoclosure () -> String) -> String {
+        guard current == .zen, !label.hasPrefix("Waiting on ") else { return label }
+        let line = ThreadWorkLogText.compact(ThreadWorkLogText.liveThoughtLine(text()))
+        return line.isEmpty ? label : line
+    }
+
     /// `revealedMessageID` is a reply the reader opened from a search, which Zen then shows.
     static func filter(
         _ source: ThreadFeedSource, visibility: SettingsToolCallVisibility, revealedMessageID: String? = nil

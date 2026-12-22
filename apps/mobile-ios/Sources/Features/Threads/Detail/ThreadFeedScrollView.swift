@@ -225,7 +225,7 @@ public struct ThreadFeedScrollView: View {
                     scrollTracker.cancelPendingBottomFollow()
                     scrollTracker.endFollow.revealed()
                     syncFeedEnd()
-                    proxy.scrollTo(rowID, anchor: .bottom)
+                    ThreadFeedSearchReveal.show(rowID, in: feedState, rows: currentRows) { proxy.scrollTo(rowID, anchor: .bottom) }
                     return
                 }
                 let toEnd = scrollTracker.endFollow.screenMoved(
@@ -263,7 +263,7 @@ public struct ThreadFeedScrollView: View {
                     scrollTracker.endFollow.revealed()
                     syncFeedEnd()
                     if let targetID = scrolledRowID {
-                        proxy.scrollTo(targetID, anchor: .bottom)
+                        ThreadFeedSearchReveal.show(targetID, in: feedState, rows: currentRows) { proxy.scrollTo(targetID, anchor: .bottom) }
                     }
                 }
             }

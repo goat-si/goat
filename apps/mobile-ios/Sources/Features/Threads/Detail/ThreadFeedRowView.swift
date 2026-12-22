@@ -154,7 +154,9 @@ public struct ThreadFeedRowView: View {
                 onOpenThread: onOpenThread
             )
         case .thinking(_, let label):
-            ThreadThinkingRowView(label: label)
+            ThreadThinkingRowView(
+                label: ThreadToolVisibilityPreference.liveLabel(label, streaming: viewModel.streamingTail.text)
+            )
         case .item(let item):
             ThreadFeedMcpItemRowView(item: item, viewModel: viewModel)
         }

@@ -609,7 +609,7 @@ final class ComposerKeyTextView: UITextView {
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        if action == #selector(UIResponderStandardEditActions.paste(_:)),
+        if action == #selector((any UIResponderStandardEditActions).paste(_:)),
            acceptsInput,
            Self.pasteboardHasImageContent(UIPasteboard.general) {
             return true

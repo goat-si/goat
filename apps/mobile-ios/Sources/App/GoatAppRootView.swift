@@ -510,6 +510,7 @@ public struct GoatAppRootView: View {
         let activeLocale = GoatL10n.resolveAppLocale(preference: SettingsPreferences.app.document.resolvedLanguage)
         let _ = GoatL10n.syncActiveLocaleIfNeeded(activeLocale)
         WorkspaceShellView(viewModel: workspaceViewModel)
+            .liveVoiceOverlayMount(store: .shared, navigator: workspaceViewModel.navigator)
             .environment(\.goatPalette, palette)
             .environment(\.locale, activeLocale)
             .modifier(GoatRootHapticsModifier(
@@ -520,6 +521,7 @@ public struct GoatAppRootView: View {
             .settingsTextSize(appearance.dynamicTypeSize)
             .tint(palette.focus.color)
             .settingsMemoryUndoObserver(workspace: workspaceViewModel)
+            .notesOutboxWorker(workspace: workspaceViewModel)
             .incomingShareImportAlerts(viewModel: incomingShareViewModel)
             .onChange(of: scenePhase) { _, phase in
                 ComposerDraftLifecycle.handleScenePhaseChange(phase, store: draftStore)

@@ -147,6 +147,9 @@ public struct ThreadDetailView: View {
             ThreadQueueStripView(viewModel: viewModel)
             ThreadDetailResendCardsContainerView(viewModel: viewModel)
             ThreadPendingRequestsView(viewModel: viewModel)
+            if let tasks = ThreadTasksProgressSnapshot.latest(in: currentLoadedDetail?.feed, isBusy: viewModel.isStreamingActive) {
+                ThreadTasksProgressBannerView(snapshot: tasks)
+            }
         } composer: {
             // A question alone takes input on its card. An approval keeps the feedback editor mounted and visible.
             // Composer hooks (P8B1-03, P8B1-11). Media Studio comes from the composer's own navigator read (#6652);
