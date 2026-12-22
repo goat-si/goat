@@ -4,6 +4,18 @@ import type { SettingsSearchEntrySpec } from "./settingsSearch.ts";
 import { COMPOSER_SETTINGS_SEARCH_SPECS } from "./settingsSearchComposer.ts";
 
 export const GENERAL_SUBSECTION_SEARCH_SPECS: ReadonlyArray<SettingsSearchEntrySpec> = [
+  // Screen sharing
+  {
+    id: "general-privacy-mask",
+    titleKey: "settings.general.reading.privacyMaskTitle",
+    descriptionKey: "settings.search.privacyMask.description",
+    sectionKey: "settings.general.screenSharing.sectionTitle",
+    path: "/settings/general",
+    pageLabelKey: "settings.section.general",
+    targetId: "privacy-mask",
+    scope: "device",
+    keywords: ["privacy", "mask", "screen share", "redact", "hide", "email", "token", "path", "ip", "presentation", "프라이버시", "화면 공유"],
+  },
   // Reading & accessibility
   {
     id: "general-math-rendering",
@@ -26,17 +38,6 @@ export const GENERAL_SUBSECTION_SEARCH_SPECS: ReadonlyArray<SettingsSearchEntryS
     targetId: "screen-reader-announcements",
     scope: "device",
     keywords: ["accessibility", "a11y", "aria", "voiceover", "nvda", "announcements", "status", "messages"],
-  },
-  {
-    id: "general-privacy-mask",
-    titleKey: "settings.general.reading.privacyMaskTitle",
-    descriptionKey: "settings.search.privacyMask.description",
-    sectionKey: "settings.general.reading.sectionTitle",
-    path: "/settings/general",
-    pageLabelKey: "settings.section.general",
-    targetId: "privacy-mask",
-    scope: "device",
-    keywords: ["privacy", "mask", "screen share", "redact", "hide", "email", "token", "path", "ip"],
   },
   {
     id: "general-panel-animation-speed",

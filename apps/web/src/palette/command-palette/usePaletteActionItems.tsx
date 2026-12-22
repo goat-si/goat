@@ -7,6 +7,7 @@ import { stagePaletteItems } from "../stagePaletteItems";
 import { persistencePaletteItems } from "../persistencePaletteItems";
 import { diffPaletteItems } from "../diffPaletteItems";
 import { snapShotPaletteItems } from "../snapShotPaletteItems";
+import { isCssHighlightSupported } from "../../privacy/privacyMaskController.ts";
 import { privacyMaskPaletteItem } from "../../privacy/privacyMaskPaletteItem.tsx";
 import { usePrivacyMaskEnabled } from "../../privacy/privacyMaskStore.ts";
 import { rightPanelPaletteItems } from "../../components/commandPaletteRightPanelItem";
@@ -780,7 +781,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       },
     });
   }
-  actionItems.push(privacyMaskPaletteItem(privacyMaskEnabled, tr));
+  if (isCssHighlightSupported()) actionItems.push(privacyMaskPaletteItem(privacyMaskEnabled, tr));
   return { actionItems, goatBotItems };
 }
 

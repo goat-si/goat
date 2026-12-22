@@ -30,6 +30,7 @@ import { GeneralDisplayReadingSection } from "./general/GeneralDisplayReadingSec
 import { GeneralRelatedLinksSection } from "./general/GeneralRelatedLinksSection.tsx";
 import { GlobalInstructionsCard } from "./general/GlobalInstructionsCard.tsx";
 import { GeneralSideChatConfirmRow } from "./general/GeneralSideChatConfirmRow.tsx";
+import { GeneralScreenSharingSection } from "./general/GeneralScreenSharingSection.tsx";
 import { GeneralSidebarSection } from "./general/GeneralSidebarSection.tsx";
 import { SetupChecklistSection } from "./onboarding/SetupChecklistSection.tsx";
 import { NotificationsSettingsMain } from "./NotificationsPage.tsx";
@@ -223,6 +224,7 @@ export function GeneralSettingsMain({
                 </V1SettingsSection>
                 <GeneralDevImportSection />
                 {showMenuBarResidency ? <GeneralMenuBarResidencySection /> : null}
+                <GeneralScreenSharingSection />
                 <GeneralDisplayReadingSection />
                 <GeneralDiffSection />
                 <GeneralSidebarSection railCustomized={railCustomized} onResetRail={onResetRail} />

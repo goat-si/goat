@@ -10,6 +10,7 @@ import { searchGeneralPageAndOtherSettings } from "../settingsSearch.ts";
 import { GeneralBrowserSection } from "./GeneralBrowserSection.tsx";
 import { GeneralDiffSection } from "./GeneralDiffSection.tsx";
 import { GeneralDisplayReadingSection } from "./GeneralDisplayReadingSection.tsx";
+import { GeneralScreenSharingSection } from "./GeneralScreenSharingSection.tsx";
 import { GeneralSidebarSection } from "./GeneralSidebarSection.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -62,6 +63,48 @@ it("finds settings by their Korean title and still by English words when the lan
 
   setWebLocaleForTest("en");
   expect(searchGeneralPageAndOtherSettings("diff layout", { isMac: false }).onThisPage[0]?.title).toBe("Diff layout");
+});
+
+it("keeps the privacy mask in its own section and says so when the browser cannot hide text", async () => {
+  await loadWebLocale("ko");
+  setWebLocaleForTest("ko");
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(
+      <V1I18n>
+        <GeneralScreenSharingSection />
+        <GeneralDisplayReadingSection />
+      </V1I18n>,
+    );
+  });
+
+  const row = container.querySelector("#privacy-mask");
+  expect(row?.closest("#screen-sharing")).not.toBeNull();
+  expect(container.querySelector("#reading-and-accessibility #privacy-mask")).toBeNull();
+  expect(container.querySelector("#screen-sharing")?.textContent).toContain("화면 공유");
+  // jsdom has no CSS.highlights, like an old browser: no switch that claims to work, no example that stays readable.
+  expect(row?.textContent).toContain("이 브라우저에서는 화면의 텍스트를 가릴 수 없어요.");
+  expect(row?.querySelector("[data-privacy-mask-example]")).toBeNull();
+  const toggle = row?.querySelector('[role="switch"]');
+  expect(toggle?.getAttribute("aria-checked")).toBe("false");
+  expect(toggle?.hasAttribute("data-disabled")).toBe(true);
+
+  await act(async () => root.unmount());
+});
+
+it("finds the privacy mask by screen sharing in Korean and English", async () => {
+  await loadWebLocale("ko");
+  setWebLocaleForTest("ko");
+  const korean = searchGeneralPageAndOtherSettings("화면 공유", { isMac: false }).onThisPage[0];
+  expect(korean?.targetId).toBe("privacy-mask");
+  expect(korean?.section).toBe("화면 공유");
+
+  setWebLocaleForTest("en");
+  const english = searchGeneralPageAndOtherSettings("screen share", { isMac: false }).onThisPage[0];
+  expect(english?.targetId).toBe("privacy-mask");
+  expect(english?.section).toBe("Screen sharing");
 });
 
 it("labels the machine scope in the requested language", async () => {

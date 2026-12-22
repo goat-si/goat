@@ -14,6 +14,7 @@ export function privacyMaskPaletteItem(
     value: "action:privacy-mask-toggle",
     searchTerms: [
       title,
+      t("settings.general.screenSharing.sectionTitle"),
       "privacy mask",
       "screen share",
       "redact",

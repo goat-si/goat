@@ -10,10 +10,6 @@ import {
   V1SettingsSwitch,
 } from "../../surfaces.ts";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
-import {
-  setPrivacyMaskEnabled,
-  usePrivacyMaskEnabled,
-} from "../../privacy/privacyMaskStore.ts";
 
 const PANEL_ANIMATION_SPEED_PRESETS: ReadonlyArray<{
   readonly ms: number;
@@ -28,7 +24,6 @@ const PANEL_ANIMATION_SPEED_PRESETS: ReadonlyArray<{
 export function GeneralDisplayReadingSection() {
   const webT = useWebT();
   const settings = useGeneralClientSettings();
-  const privacyMaskEnabled = usePrivacyMaskEnabled();
 
   const screenReaderAnnouncementOptions: ReadonlyArray<{
     readonly value: "status" | "messages" | "everything";
@@ -126,27 +121,6 @@ export function GeneralDisplayReadingSection() {
                 void updateGeneralClientSettings({ screenReaderAnnouncements: next });
               }
             }}
-          />
-        }
-      />
-
-      <V1SettingsRow
-        id="privacy-mask"
-        title={webT("settings.general.reading.privacyMaskTitle")}
-        description={webT("settings.general.reading.privacyMaskDescription")}
-        resetAction={
-          privacyMaskEnabled ? (
-            <V1SettingResetButton
-              label={webT("settings.general.reading.privacyMaskResetLabel")}
-              onClick={() => setPrivacyMaskEnabled(false)}
-            />
-          ) : null
-        }
-        control={
-          <V1SettingsSwitch
-            checked={privacyMaskEnabled}
-            ariaLabel={webT("settings.general.reading.privacyMaskTitle")}
-            onCheckedChange={(checked) => setPrivacyMaskEnabled(checked)}
           />
         }
       />

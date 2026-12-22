@@ -8,13 +8,14 @@ import "../app.css";
 import "../index.css";
 import { V1Boundary } from "../V1Boundary.tsx";
 import { V1I18n } from "../i18n.tsx";
-import { PrivacyMaskQuickToggle } from "./PrivacyMaskQuickToggle.tsx";
+import { GeneralScreenSharingSection } from "../settings/general/GeneralScreenSharingSection.tsx";
+import { PrivacyMaskIndicator } from "./PrivacyMaskIndicator.tsx";
 import {
   isCssHighlightSupported,
   mountPrivacyMask,
   PRIVACY_MASK_HIGHLIGHT_NAME,
 } from "./privacyMaskController.ts";
-import { setPrivacyMaskEnabled } from "./privacyMaskStore.ts";
+import { getPrivacyMaskEnabled, setPrivacyMaskEnabled } from "./privacyMaskStore.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -49,7 +50,6 @@ describe("PrivacyMask CSS.highlights (Chromium browser)", () => {
         <V1I18n>
           <V1Boundary>
             <div>
-              <PrivacyMaskQuickToggle />
               <p data-testid="transcript-line">{sampleLine}</p>
               <div data-testid="shadow-host" />
             </div>
@@ -74,13 +74,7 @@ describe("PrivacyMask CSS.highlights (Chromium browser)", () => {
     // Initially OFF: no highlight registered.
     expect(CSS.highlights.has(PRIVACY_MASK_HIGHLIGHT_NAME)).toBe(false);
 
-    // Click the Recessed Precision quick toggle button.
-    const toggleBtn = host.querySelector<HTMLButtonElement>("[data-privacy-mask-toggle='true']")!;
-    expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
-    act(() => {
-      toggleBtn.click();
-    });
-    expect(toggleBtn.getAttribute("aria-pressed")).toBe("true");
+    act(() => setPrivacyMaskEnabled(true));
     expect(document.documentElement.dataset.privacyMask).toBe("true");
 
     // Wait for async scanner chunk + highlight registration.
@@ -104,12 +98,63 @@ describe("PrivacyMask CSS.highlights (Chromium browser)", () => {
     selection.removeAllRanges();
 
     // Toggling OFF clears CSS.highlights, removes data-privacy-mask, and cleans up shadow styles.
-    act(() => {
-      toggleBtn.click();
-    });
-    expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
+    act(() => setPrivacyMaskEnabled(false));
     expect(document.documentElement.dataset.privacyMask).toBeUndefined();
     expect(CSS.highlights.has(PRIVACY_MASK_HIGHLIGHT_NAME)).toBe(false);
     expect(shadow.querySelector("style[data-goat-privacy-mask-shadow='true']")).toBeNull();
+  });
+
+  it("shows the rail indicator only while the mask is on, and a click opens the setting without revealing text", () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    cleanup = () => {
+      act(() => root.unmount());
+      host.remove();
+    };
+    let opened = 0;
+    act(() => root.render(<PrivacyMaskIndicator onOpenSetting={() => { opened += 1; }} />));
+
+    // Off: no button and no empty wrapper that would take a gap in the rail footer.
+    expect(host.childElementCount).toBe(0);
+
+    act(() => setPrivacyMaskEnabled(true));
+    const indicator = host.querySelector<HTMLButtonElement>("[data-privacy-mask-indicator]")!;
+    expect(indicator.getAttribute("aria-label")).toBe("Privacy mask is on. Open its setting");
+    act(() => indicator.click());
+    expect(opened).toBe(1);
+    expect(getPrivacyMaskEnabled()).toBe(true);
+
+    act(() => setPrivacyMaskEnabled(false));
+    expect(host.childElementCount).toBe(0);
+  });
+
+  it("masks every example value the moment the Settings switch turns on, and shows them again when it turns off", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const stopController = mountPrivacyMask(host);
+    cleanup = () => {
+      stopController();
+      act(() => root.unmount());
+      host.remove();
+    };
+    act(() => root.render(<V1I18n><V1Boundary><GeneralScreenSharingSection /></V1Boundary></V1I18n>));
+
+    const example = host.querySelector<HTMLElement>("[data-privacy-mask-example]")!;
+    const toggle = host.querySelector<HTMLElement>("#privacy-mask [role='switch']")!;
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+
+    const maskedInExample = () =>
+      [...(CSS.highlights.get(PRIVACY_MASK_HIGHLIGHT_NAME) ?? [])]
+        .filter((range) => example.contains(range.startContainer))
+        .map((range) => (range.startContainer.textContent ?? "").slice(range.startOffset, range.endOffset));
+    await expect.poll(maskedInExample).toEqual(["alex@example.com", "/Users/alex/projects", "192.168.1.24"]);
+
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(maskedInExample()).toEqual([]);
   });
 });

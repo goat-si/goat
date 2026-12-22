@@ -112,6 +112,7 @@ const defineSectionAnchor = (id: string, labelKey: WebTranslationKey): GeneralSe
 
 export const GENERAL_SECTION_ANCHORS: ReadonlyArray<GeneralSectionAnchor> = [
   defineSectionAnchor("general", "settings.general.jump.general"),
+  defineSectionAnchor("screen-sharing", "settings.general.screenSharing.sectionTitle"),
   defineSectionAnchor("reading-and-accessibility", "settings.general.jump.reading"),
   defineSectionAnchor("diff-settings", "settings.general.jump.diff"),
   defineSectionAnchor("sidebar-navigation", "settings.general.jump.sidebar"),
