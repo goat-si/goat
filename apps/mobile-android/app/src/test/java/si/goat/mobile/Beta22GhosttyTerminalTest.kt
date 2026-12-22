@@ -718,7 +718,6 @@ class Beta22GhosttyTerminalTest {
         val deadline = System.nanoTime() + 10_000_000_000L
         while (host.resizes.isEmpty() && System.nanoTime() < deadline) {
             idle(200)
-            Thread.sleep(5)
         }
         idle(500)
         return host.resizes.lastOrNull() ?: throw AssertionError("the host never got a grid")
