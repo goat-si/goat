@@ -6,9 +6,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.util.UUID
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -29,6 +31,7 @@ import si.goat.mobile.features.threads.PendingApproval
 import si.goat.mobile.features.threads.PendingUserInput
 import si.goat.mobile.features.threads.ProviderApprovalDecision
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.ThreadFeedActivity
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadFeedRunStatus
 import si.goat.mobile.features.threads.ThreadMessageKind
@@ -77,6 +80,7 @@ class ThreadFeedController(
 ) {
     val feedState = ThreadFeedState()
     internal val childApprovals = ThreadChildApprovalsController(threadId, coreClient, scope)
+    internal val extras = ThreadFeedExtrasController(threadId, coreClient, scope, dispatch = { method, params -> dispatchLiveRpcAction(method, params) }, onError = ::report)
     private val requests = ThreadPendingRequestsState()
     private val local = MutableStateFlow(FeedLocalState())
     private val olderHistoryInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -84,25 +88,37 @@ class ThreadFeedController(
     private val worktreeLock = Any()
     private var preparingStartedAtMs: Long? = null
     private var heldWorktreeSetup: WorktreeSetupSnapshot? = null
-    private val inlineDiffLoader = FileChangeInlineDiffLoader(
+    private val inlineDiffLoader = inlineDiffLoaderOf(threadId)
+    /** Rows a fork inherited read their details from the thread they ran in. */
+    private val sourceDiffLoaders = java.util.concurrent.ConcurrentHashMap<String, FileChangeInlineDiffLoader>()
+    private val sourceDetailLoaders = java.util.concurrent.ConcurrentHashMap<String, ThreadFeedLazyDetailLoader>()
+
+    private fun inlineDiffLoaderOf(threadId: String) = FileChangeInlineDiffLoader(
         threadId = threadId,
         coreClient = coreClient,
         scope = scope,
         currentStates = { local.value.inlineDiffByItemId },
         updateStates = { transform -> bump { it.copy(inlineDiffByItemId = transform(it.inlineDiffByItemId)) } },
     )
-    private val controlCoordinator = ThreadControlCoordinator(
-        threadKey = threadId,
-        environmentId = HostScopedThreadId.parse(threadId).environmentId,
-        coreClient = coreClient,
-        scope = scope,
-        onFeedback = { message -> bump { it.copy(errorMessage = message) } },
-    )
-    private val lazyDetailLoader = ThreadFeedLazyDetailLoader(
+    private val lazyDetailLoader = lazyDetailLoaderOf(threadId)
+
+    private fun diffLoaderFor(activity: ThreadFeedActivity): FileChangeInlineDiffLoader {
+        val key = extras.threadKeyOfItem(activity.resolvedTurnItemId)
+        return if (key == threadId) inlineDiffLoader else sourceDiffLoaders.getOrPut(key) { inlineDiffLoaderOf(key) }
+    }
+
+    private fun detailLoaderFor(activity: ThreadFeedActivity): ThreadFeedLazyDetailLoader {
+        val key = extras.threadKeyOfItem(activity.resolvedTurnItemId)
+        return if (key == threadId) lazyDetailLoader else sourceDetailLoaders.getOrPut(key) { lazyDetailLoaderOf(key) }
+    }
+
+    private fun lazyDetailLoaderOf(threadId: String) = ThreadFeedLazyDetailLoader(
         threadId = threadId,
         coreClient = coreClient,
         scope = scope,
-        controlCoordinator = controlCoordinator,
+        controlCoordinator = ThreadControlCoordinator(threadId, HostScopedThreadId.parse(threadId).environmentId, coreClient, scope) { message ->
+            bump { it.copy(errorMessage = message) }
+        },
         currentLazyStates = { local.value.lazyDetailByItemId },
         updateLazyStates = { transform -> bump { it.copy(lazyDetailByItemId = transform(it.lazyDetailByItemId)) } },
         onDeferredTurnItemsLoaded = { runId, items ->
@@ -127,7 +143,7 @@ class ThreadFeedController(
         threadOpenSignals(threadId, threadFlow, coreClient.workspace),
         inboxQueueFlow,
         local,
-        combine(ThreadPreferencesStore.of(coreClient).preferences, ThreadLogFactsStore.version) { saved, _ -> saved.toolCalls },
+        combine(ThreadPreferencesStore.of(coreClient).preferences, ThreadLogFactsStore.version, extras.changes) { saved, _, _ -> saved.toolCalls },
     ) { snapshot, signals, inboxSnap, state, toolCalls ->
         project(snapshot, signals, inboxSnap, state, toolCalls)
     }.stateIn(scope, SharingStarted.Eagerly, ThreadFeedUiState())
@@ -144,15 +160,16 @@ class ThreadFeedController(
         )
         if (snapshot == null) return ThreadFeedUiState(presentation = presentation, errorMessage = state.errorMessage)
         val branches = ThreadLogFactsStore.branchesFor(HostScopedThreadId.parse(threadId).threadId)
-        val branchSnapshot = if (branches.hasBranches) snapshot.copy(items = snapshot.items.filter(branches::isVisible)) else snapshot
-        val merged = DeferredWorkPageHelper.mergeDeferredTurnItemsIntoSnapshot(
+        val branchSnapshot = extras.settlePreparations(if (branches.hasBranches) snapshot.copy(items = snapshot.items.filter(branches::isVisible)) else snapshot)
+        val merged = extras.withInherited(DeferredWorkPageHelper.mergeDeferredTurnItemsIntoSnapshot(
             snapshot = branchSnapshot,
             deferredByRunId = state.deferredTurnItemsByRunId,
-        )
+        ))
         val mergedSnapshot = merged.copy(items = ThreadLogFactsStore.arrangeSteers(
             HostScopedThreadId.parse(threadId).threadId, merged.items, merged.runBoundaries.lastOrNull { it.finishedAtEpochMs == null }?.runId,
         ))
-        val source = ThreadToolCallVisibility.apply(ThreadFeedSourceResolver.resolve(mergedSnapshot), toolCalls)
+        val source = ThreadToolCallVisibility.apply(extras.decorate(ThreadFeedSourceResolver.resolve(mergedSnapshot)), toolCalls)
+        extras.noteMessages(source)
         feedState.observeLatestRun(source.latestRun)
         val rows = lazyDetailLoader.attachStates(
             inlineDiffLoader.attachStates(withMediaGenRows(withStartingRow(feedState.rows(source), snapshot, threadId), source), state.inlineDiffByItemId),
@@ -226,9 +243,10 @@ class ThreadFeedController(
             } else {
                 preparingStartedAtMs = null
             }
+            if (heldWorktreeSetup?.phase == WorktreeSetupPhase.FAILED && !extras.showsFailedSetup()) heldWorktreeSetup = null
             val derived = deriveWorktreeSetupFromItems(
                 threadId = rawTid,
-                items = branchSnapshot.items,
+                items = if (extras.state.value.preparation?.isBusy == true) emptyList() else branchSnapshot.items,
                 latestRunStatus = latestRunStatus,
                 preparingStartedAtMs = preparingStartedAtMs,
             )
@@ -251,7 +269,7 @@ class ThreadFeedController(
             ?: checkpointTurnByRunId.values.maxOrNull()
         return ThreadFeedUiState(
             rows = rows,
-            hasMoreHistory = snapshot.hasMoreHistory,
+            hasMoreHistory = snapshot.hasMoreHistory || extras.hasMoreInherited,
             presentation = presentation,
             canOperateThread = snapshot.canOperateThread,
             approval = approval,
@@ -306,9 +324,9 @@ class ThreadFeedController(
         val activity = targetRow?.activity ?: return
         if (!feedState.isWorkRowExpanded(rowId)) return
         if (inlineDiffLoader.needsLazyFetch(activity)) {
-            inlineDiffLoader.ensureLoaded(activity, forceRefresh = false)
+            diffLoaderFor(activity).ensureLoaded(activity, forceRefresh = false)
         } else if (lazyDetailLoader.needsLazyDetailFetch(activity)) {
-            lazyDetailLoader.ensureDetailLoaded(activity, forceRefresh = false)
+            detailLoaderFor(activity).ensureDetailLoaded(activity, forceRefresh = false)
         }
     }
 
@@ -319,7 +337,7 @@ class ThreadFeedController(
             ?.activity
             ?: return
         if (lazyDetailLoader.needsLazyDetailFetch(activity)) {
-            lazyDetailLoader.ensureDetailLoaded(activity, forceRefresh = true)
+            detailLoaderFor(activity).ensureDetailLoaded(activity, forceRefresh = true)
         }
     }
 
@@ -330,7 +348,7 @@ class ThreadFeedController(
             ?.activity
             ?: return
         if (inlineDiffLoader.needsLazyFetch(activity)) {
-            inlineDiffLoader.ensureLoaded(activity, forceRefresh = true)
+            diffLoaderFor(activity).ensureLoaded(activity, forceRefresh = true)
         }
     }
 
@@ -694,7 +712,7 @@ class ThreadFeedController(
 
     fun fork(runId: String, onForked: (String) -> Unit) {
         scope.launch {
-            val (result, newThreadId) = coreClient.forkThreadFromMessage(threadId, runId)
+            val (result, newThreadId) = coreClient.forkThreadFromMessage(extras.threadKeyOfRun(runId), runId)
             if (result == CoreActionResult.Accepted && newThreadId != null) onForked(newThreadId) else report(result)
         }
     }
@@ -705,7 +723,11 @@ class ThreadFeedController(
         scope.launch {
             var outcome = ThreadOlderHistory.FAILED
             try {
-                if (coreClient.loadOlderThreadHistory(threadId) == CoreActionResult.Accepted) outcome = ThreadOlderHistory.IDLE
+                val before = threadFlow.value
+                val ownIsLoaded = before?.hasMoreHistory != true && extras.hasMoreInherited
+                var result = if (ownIsLoaded) extras.loadOlderInherited() else coreClient.loadOlderThreadHistory(threadId)
+                if (!ownIsLoaded && result == CoreActionResult.Accepted && before != null && ownLogHadNothing(before) && extras.hasMoreInherited) result = extras.loadOlderInherited()
+                if (result == CoreActionResult.Accepted) outcome = ThreadOlderHistory.IDLE
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -715,6 +737,16 @@ class ThreadFeedController(
                 bump { it.copy(olderHistory = outcome) }
             }
         }
+    }
+
+    /**
+     * The computer's "there is more" can mean only the part a fork inherited, and then the thread's own log adds nothing.
+     * The app shows a copy of the thread that follows a moment later, so this waits until the copy has the answer.
+     */
+    private suspend fun ownLogHadNothing(before: ThreadDetailSnapshot): Boolean {
+        val oldest = before.items.lastOrNull()?.id
+        val after = withTimeoutOrNull(OWN_LOG_ANSWER_MS) { threadFlow.first { it?.hasMoreHistory != true || it.items.lastOrNull()?.id != oldest } }
+        return after != null && !after.hasMoreHistory && after.items.lastOrNull()?.id == oldest
     }
 
     private fun respond(requestId: String, onAccepted: () -> Unit = {}, call: suspend () -> CoreActionResult) {
@@ -747,6 +779,8 @@ class ThreadFeedController(
         errorText(result)?.let { message -> bump { it.copy(errorMessage = message) } }
     }
 }
+
+private const val OWN_LOG_ANSWER_MS = 2_000L
 
 private fun errorText(result: CoreActionResult): String? = when (result) {
     is CoreActionResult.Rejected -> result.message

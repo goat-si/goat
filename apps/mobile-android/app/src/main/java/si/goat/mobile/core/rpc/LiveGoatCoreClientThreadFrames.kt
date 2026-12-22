@@ -264,6 +264,7 @@ internal class LiveGoatCoreClientThreadFrames(
         trackedReplayGapThreads.remove(scopedId)
         threadCursorByScopedId.remove(scopedId)
         threadModels.remove(scopedId)
+        InheritedHistoryStore.remove(scopedId)
         ThreadLogFactsStore.remove(parsed.threadId)
         liveCoveredInputIdsByThread.remove(scopedId)
         liveSuppressedInputIdsByThread.remove(scopedId)
@@ -360,6 +361,7 @@ internal class LiveGoatCoreClientThreadFrames(
             onThreadCursorUpdatedProvider()?.invoke(environmentId, scopedId, cursorJson)
         }
         ThreadReplayGap.of(root)?.let { gap -> onReplayGap?.invoke(scopedId, gap) }
+        root.optJSONObject("inheritedHistory")?.let { InheritedHistoryStore.receiveFirst(scopedId, it) { source, id -> recordAttachmentThread(machineNodeId, source, id) } }
         val fold = root.optJSONObject("fold")
         var caughtUpStreaming: Boolean? = null
         if (fold != null) {

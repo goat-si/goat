@@ -452,6 +452,8 @@ internal object LiveGoatCoreClientRuntimeRouting {
                 // The registered parameters are sent again with a newer cursor after every reconnect, so the flag is
                 // always here. A host reads it only together with a cursor (goat2-host-ws `ws/replay.rs:637-665`).
                 put("allowReplayGap", true)
+                // A fork starts with the conversation it was made from. The host leaves it out unless asked.
+                put("includeInherited", true)
             }
             val subId = rt.subscribeOnHostWithSubId(
                 scopeId = "thread:${scoped.compositeId}",
