@@ -82,7 +82,7 @@ pub(super) struct Pooled {
     shared: Arc<Shared>,
 }
 
-// The connection leaves only in drop.
+// discipline-allow: suppression-reason the connection leaves only in drop, so it is always there
 #[allow(clippy::expect_used)]
 impl Deref for Pooled {
     type Target = Connection;
@@ -91,6 +91,7 @@ impl Deref for Pooled {
     }
 }
 
+// discipline-allow: suppression-reason the connection leaves only in drop, so it is always there
 #[allow(clippy::expect_used)]
 impl DerefMut for Pooled {
     fn deref_mut(&mut self) -> &mut Connection {

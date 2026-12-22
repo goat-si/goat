@@ -192,3 +192,10 @@ The merge took `replication.rs` past 1,000 lines, so the proactive part of a cop
 
 NOT RUN: iOS compile, tests, Simulator and screenshots; Android beyond `Beta21ChannelsP0AndSettingsTest`, emulator and
 screenshots; the Electron app and a real host with a real model answer; macOS and Windows.
+
+## After the pull request opened
+
+- `Repo Hygiene` failed on six lines that `scripts/check-discipline.ts` checks and that had not been run locally: four
+  fixed waits in tests and two lint exceptions without a reason. The loop tests now run on the paused clock, the Hub test
+  waits for the copy's own completion signal, and the exceptions say why. The rewritten one-briefing-a-day test still
+  counts two without the fix.

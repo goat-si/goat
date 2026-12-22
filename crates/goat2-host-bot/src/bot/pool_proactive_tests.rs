@@ -44,15 +44,10 @@ async fn on_after_stop_and_move(older_receiver: bool) -> bool {
         .update(|s| s.proactive_bot.enabled = false)
         .unwrap();
     let now = second.settings_store().get().proactive_bot;
-    crate::bot::proactive::hub_copy::follow_settings(second, &now);
-    let mut copied = clean(second).await;
-    for _ in 0..200 {
-        if copied.revision > before.revision {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        copied = clean(second).await;
-    }
+    let copying = crate::bot::proactive::hub_copy::follow_settings(second, &now);
+    let done = copying.expect("a changed setting makes a new copy").await;
+    assert!(done.is_ok(), "the copy ran to its end");
+    let copied = clean(second).await;
     assert!(copied.revision > before.revision, "a stop makes a new copy");
 
     move_home(first, second).await;

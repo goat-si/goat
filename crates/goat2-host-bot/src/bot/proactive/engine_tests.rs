@@ -463,6 +463,11 @@ async fn proactive_levels_card_only_and_the_daily_cap() {
     b.host.shutdown().await;
 }
 
+/// Runs the loop on the paused clock, which moves on only when the loop has nothing left to do.
+async fn still_running(span: Duration, running: impl Future<Output = ()>) -> bool {
+    tokio::time::timeout(span, running).await.is_err()
+}
+
 #[tokio::test(start_paused = true)]
 async fn proactive_off_or_paused_opens_no_database() {
     for stop in [
@@ -479,10 +484,8 @@ async fn proactive_off_or_paused_opens_no_database() {
         let b = bench("codex").await;
         b.end_own_loop();
         b.settings(stop);
-        tokio::select! {
-            () = run_background_loop_with_clock(b.host.clone(), now_ms) => panic!("loop ended"),
-            () = tokio::time::sleep(Duration::from_secs(600)) => {}
-        }
+        let running = run_background_loop_with_clock(b.host.clone(), now_ms);
+        assert!(still_running(Duration::from_secs(600), running).await);
         assert!(b.host.bot_services().proactive.opened().is_none());
         assert!(!b.host.options().data_dir.join(super::store::FILE).exists());
         b.host.shutdown().await;
@@ -500,10 +503,8 @@ async fn proactive_idle_loop_keeps_one_connection() {
     });
     let start = tokio::time::Instant::now();
     let clock = || 1_798_000_000_000 + start.elapsed().as_millis() as i64;
-    tokio::select! {
-        () = run_background_loop_with_clock(b.host.clone(), clock) => panic!("loop ended"),
-        () = tokio::time::sleep(Duration::from_secs(3600)) => {}
-    }
+    let running = run_background_loop_with_clock(b.host.clone(), clock);
+    assert!(still_running(Duration::from_secs(3600), running).await);
     let store = b.host.bot_services().proactive.opened().expect("armed");
     assert_eq!(store.connections_opened(), 1);
     assert!(b.said().is_empty());
@@ -511,7 +512,7 @@ async fn proactive_idle_loop_keeps_one_connection() {
 }
 
 /// "Make it 9" at 10 waits for tomorrow, and a day never gets two morning briefings.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn proactive_moved_briefing_time_never_sends_a_second_one_that_day() {
     let b = bench("codex").await;
     b.end_own_loop();
@@ -550,31 +551,26 @@ async fn proactive_moved_briefing_time_never_sends_a_second_one_that_day() {
 
     let at = std::sync::atomic::AtomicI64::new(ten);
     let clock = || at.load(std::sync::atomic::Ordering::Relaxed);
-    let pass = async |to: i64| {
+    let mut running = std::pin::pin!(run_background_loop_with_clock(b.host.clone(), clock));
+    let mut pass = async |to: i64| {
         at.store(to, std::sync::atomic::Ordering::Relaxed);
         b.host.bot_services().proactive.wake.notify_one();
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(still_running(Duration::from_secs(1), running.as_mut()).await);
     };
-    let person = async {
-        pass(ten).await;
-        for (time, now) in [("09:00", ten + minute), ("11:00", ten + 2 * minute)] {
-            b.found(&[item(
-                time,
-                Some("https://github.com/acme/web/actions/runs/2"),
-            )]);
-            b.settings(|s| s.morning_briefing_time = time.into());
-            pass(now).await;
-        }
-        pass(ten + 65 * minute).await;
-        assert_eq!(count(), 1, "one morning briefing a day");
-        // Tomorrow's comes at the new time.
-        pass(ten + 25 * 60 * minute + 3 * minute).await;
-        assert_eq!(count(), 2);
-    };
-    tokio::select! {
-        () = run_background_loop_with_clock(b.host.clone(), clock) => panic!("loop ended"),
-        () = person => {}
+    pass(ten).await;
+    for (time, now) in [("09:00", ten + minute), ("11:00", ten + 2 * minute)] {
+        b.found(&[item(
+            time,
+            Some("https://github.com/acme/web/actions/runs/2"),
+        )]);
+        b.settings(|s| s.morning_briefing_time = time.into());
+        pass(now).await;
     }
+    pass(ten + 65 * minute).await;
+    assert_eq!(count(), 1, "one morning briefing a day");
+    // Tomorrow's comes at the new time.
+    pass(ten + 25 * 60 * minute + 3 * minute).await;
+    assert_eq!(count(), 2);
     b.host.shutdown().await;
 }
 

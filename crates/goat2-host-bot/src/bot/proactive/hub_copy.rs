@@ -162,11 +162,15 @@ pub(crate) fn install(host: &Host, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// The Hub's copy learns of a changed setting, so a later move cannot undo a stop. In the
-/// background: the change already holds on this machine.
-pub(crate) fn follow_settings(host: &Host, now: &ProactiveBotSettings) {
-    if host.bot_services().proactive.note_copied(now) {
-        reseal(host);
+/// background: the change already holds on this machine. Returns what [reseal] does.
+pub(crate) fn follow_settings(
+    host: &Host,
+    now: &ProactiveBotSettings,
+) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+    if !host.bot_services().proactive.note_copied(now) {
+        return None;
     }
+    reseal(host)
 }
 
 /// Starts a new Hub copy, and says later whether it was completed. None without a Hub.
