@@ -7,6 +7,9 @@ use goat2_contracts::{DiffListState, DiffScope, RunId, ThreadId};
 use super::diff::{CHECKPOINT_DIFF_TRUNCATED_MARKER, capped_patch, checkpoint_ref};
 use super::*;
 
+#[path = "shared_lists_tests.rs"]
+mod shared_lists;
+
 fn git(cwd: &Path, args: &[&str]) -> String {
     let out = goat2_host_testkit::git()
         .args([

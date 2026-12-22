@@ -18,6 +18,7 @@ impl CheckpointService {
             baseline_budget: std::sync::Mutex::new(INITIAL_BASELINE_BUDGET),
             live_snapshots: Mutex::new(HashMap::new()),
             live_inflight: Mutex::new(HashMap::new()),
+            run_lists: Coalescer::default(),
             last_restored: Mutex::new(HashMap::new()),
             restoring: Mutex::new(HashMap::new()),
             starting: Mutex::new(Vec::new()),
@@ -43,6 +44,8 @@ impl CheckpointService {
             live_capture_count: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             live_waiter_count: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            safety_count: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             write_hook: Mutex::new(None),
         })

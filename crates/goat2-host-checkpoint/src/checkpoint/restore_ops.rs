@@ -60,6 +60,9 @@ impl CheckpointService {
         thread: &ThreadId,
         cwd: &Path,
     ) -> Result<CheckpointRestoreSafety, RestoreCheckpointError> {
+        #[cfg(test)]
+        self.safety_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // A folder with a private checkpoint git folder shows its diffs but is never restored (shadow.rs).
         if shadow::is_shadowed(cwd) {
             return Err(RestoreCheckpointError::NotRepository);

@@ -63,7 +63,7 @@ pub async fn serve_commit_diff(
 /// such thread.
 pub async fn serve_diff(
     store: &dyn crate::store::ThreadStore,
-    svc: &CheckpointService,
+    svc: &std::sync::Arc<CheckpointService>,
     thread_id: &ThreadId,
     scope: &DiffScope,
     run_id: Option<&RunId>,
@@ -117,7 +117,7 @@ pub async fn serve_diff(
 #[allow(clippy::too_many_arguments)]
 pub async fn serve_diff_in_cwd(
     store: &dyn crate::store::ThreadStore,
-    svc: &CheckpointService,
+    svc: &std::sync::Arc<CheckpointService>,
     thread_id: &ThreadId,
     cwd: &str,
     scope: &DiffScope,

@@ -2,6 +2,20 @@
 
 use super::*;
 
+/// Everything the answer of one run's list depends on besides the repository itself. The thread is
+/// in it because `vcs_patch` serves only the ranges its own thread was given.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct RunListKey {
+    pub(super) thread: ThreadId,
+    pub(super) cwd: String,
+    pub(super) scope: DiffScope,
+    pub(super) run: RunId,
+    pub(super) ignore_whitespace: bool,
+    pub(super) base_ref: Option<String>,
+    pub(super) active: Option<RunId>,
+    pub(super) latest: Option<RunId>,
+}
+
 impl CheckpointService {
     pub(super) fn issue(&self, thread: &ThreadId, list: &DiffList) {
         self.issue_range(thread, list, false, false);
@@ -55,7 +69,7 @@ impl CheckpointService {
 
     /// The Changes tab list for one scope. `active_run` is the thread's running run, if any.
     pub async fn diff_list(
-        &self,
+        self: &Arc<Self>,
         thread: &ThreadId,
         cwd: &str,
         scope: &DiffScope,
@@ -78,10 +92,13 @@ impl CheckpointService {
 
     /// `latest_run`: the thread's latest `run.started` from its durable log; a run there with no
     /// turn entry (the host stopped before reserving it) reads unavailable as itself (final review r2).
+    ///
+    /// Identical lists of one run asked at the same time share one read. A list without `run_id` is
+    /// read for every caller: the restore dialog decides from its undo state and restore safety.
     // discipline-allow: suppression-reason moved unchanged from checkpoint/mod.rs; the arguments are the call inputs.
     #[allow(clippy::too_many_arguments)]
     pub async fn diff_list_with(
-        &self,
+        self: &Arc<Self>,
         thread: &ThreadId,
         cwd: &str,
         scope: &DiffScope,
@@ -89,6 +106,58 @@ impl CheckpointService {
         ignore_whitespace: bool,
         active_run: Option<&RunId>,
         latest_run: Option<&RunId>,
+        base_ref: Option<&str>,
+    ) -> DiffList {
+        let Some(run) = run_id else {
+            return self
+                .diff_list_settled(
+                    thread,
+                    cwd,
+                    scope,
+                    None,
+                    ignore_whitespace,
+                    (active_run, latest_run),
+                    base_ref,
+                )
+                .await;
+        };
+        let key = RunListKey {
+            thread: thread.clone(),
+            cwd: cwd.to_owned(),
+            scope: scope.clone(),
+            run: run.clone(),
+            ignore_whitespace,
+            base_ref: base_ref.map(str::to_owned),
+            active: active_run.cloned(),
+            latest: latest_run.cloned(),
+        };
+        let (svc, asked) = (Arc::clone(self), key.clone());
+        self.run_lists
+            .run(key, move || async move {
+                svc.diff_list_settled(
+                    &asked.thread,
+                    &asked.cwd,
+                    &asked.scope,
+                    Some(&asked.run),
+                    asked.ignore_whitespace,
+                    (asked.active.as_ref(), asked.latest.as_ref()),
+                    asked.base_ref.as_deref(),
+                )
+                .await
+            })
+            .await
+    }
+
+    // discipline-allow: suppression-reason the arguments are the call inputs, as in diff_list_with.
+    #[allow(clippy::too_many_arguments)]
+    async fn diff_list_settled(
+        &self,
+        thread: &ThreadId,
+        cwd: &str,
+        scope: &DiffScope,
+        run_id: Option<&RunId>,
+        ignore_whitespace: bool,
+        runs: (Option<&RunId>, Option<&RunId>),
         base_ref: Option<&str>,
     ) -> DiffList {
         // A seal that ends while the list is read can leave it with the refs before the seal and
@@ -103,7 +172,7 @@ impl CheckpointService {
                     scope,
                     run_id,
                     ignore_whitespace,
-                    (active_run, latest_run),
+                    runs,
                     base_ref,
                 )
                 .await;
@@ -257,7 +326,9 @@ impl CheckpointService {
                 "checkpoint diff list unavailable"
             );
         }
+        // Only the restore dialog and the timeline's checkpoint list use it, and they ask without a run.
         if *scope == DiffScope::Turn
+            && run_id.is_none()
             && runs.0.is_none()
             && self.pending_run(thread).is_none()
             && list.state != DiffListState::WaitingForCheckpoint
@@ -501,17 +572,20 @@ pub(super) async fn turn_files_with_filter(
     to: &str,
     ignore_whitespace: bool,
 ) -> Result<(Vec<DiffFileStat>, bool), GitError> {
-    let authored = authored::list_authored_paths(cwd, from, to)
+    let start = turn_start::resolve_turn_start(cwd, from, to).await;
+    let authored = authored::list_authored_paths(cwd, &start, to)
         .await
         .unwrap_or(None);
-    let (out, _) = diff_checkpoints(
+    let (out, _) = diff::diff_range(
         cwd,
-        from,
+        &start,
         to,
         ignore_whitespace,
         DiffFormat::RawNumstat,
         CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
         None,
+        true,
+        false,
     )
     .await?;
     let files = parse_raw_numstat(&out);

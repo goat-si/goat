@@ -21,6 +21,8 @@ mod commit_cache;
 mod commit_diff;
 pub mod diff;
 pub mod git;
+#[cfg(test)]
+mod git_probe;
 mod index_store;
 mod lifecycle;
 mod lists;
@@ -69,7 +71,8 @@ use diff::{
     undo_ref,
 };
 use git::{Git, GitError};
-use lists::{turn_files, turn_files_with_filter};
+use goat2_host_kit::coalesce::Coalescer;
+use lists::{RunListKey, turn_files, turn_files_with_filter};
 
 /// v1 `CheckpointService.ts:36` (`BASELINE_CAPTURE_BUDGET`).
 pub const BASELINE_CAPTURE_BUDGET: Duration = Duration::from_secs(5);
@@ -370,6 +373,8 @@ pub struct CheckpointService {
     /// In-flight live mid-turn snapshot captures per thread so concurrent `vcs_diff` requests
     /// coalesce onto one locked capture instead of racing git index writes.
     live_inflight: Mutex<HashMap<ThreadId, LiveInflightRx>>,
+    /// Identical lists of one run asked at the same time share one read (see [RunListKey]).
+    run_lists: Coalescer<RunListKey, DiffList>,
     /// Baseline commit last restored onto disk per thread (cleared when a new turn starts or seals)
     /// so post-restore `restore_safety` checks compare against the restored commit rather than a
     /// newer turn checkpoint.
@@ -445,29 +450,43 @@ pub struct CheckpointService {
     live_capture_count: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     live_waiter_count: std::sync::atomic::AtomicUsize,
+    /// Test-only count of the restore safety reads.
+    #[cfg(test)]
+    safety_count: std::sync::atomic::AtomicUsize,
     /// Test-only step run once by the next write into the thread's `checkpoints` folder (index
     /// or revert markers), where the thread folder may disappear under it (a store delete).
     #[cfg(test)]
     write_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
+/// The caller that captures for a thread; dropped without an answer (it left), its waiters try again.
 struct LiveInflightGuard<'a> {
     svc: &'a CheckpointService,
     thread: ThreadId,
     tx: LiveInflightTx,
-    published: bool,
+    rx: LiveInflightRx,
+}
+
+impl LiveInflightGuard<'_> {
+    /// Lets no one else join: a caller from now on needs a capture of its own.
+    fn close(&self) {
+        let mut inflight = self
+            .svc
+            .live_inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if inflight
+            .get(&self.thread)
+            .is_some_and(|rx| rx.same_channel(&self.rx))
+        {
+            inflight.remove(&self.thread);
+        }
+    }
 }
 
 impl Drop for LiveInflightGuard<'_> {
     fn drop(&mut self) {
-        self.svc
-            .live_inflight
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.thread);
-        if !self.published {
-            self.tx.send_replace(Some(Err(())));
-        }
+        self.close();
     }
 }
 
