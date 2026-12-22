@@ -88,6 +88,10 @@ class Wave11FParity4N5209RemoteTest {
         AllowedLiteral("live_access_revoked", "Live view unavailable reason wire token"),
         AllowedLiteral("live_access_", "Live view unavailable reason prefix"),
         AllowedLiteral("disconnected", "Live view transport disconnect reason/code wire token"),
+        AllowedLiteral("device_preview_stream_frame", "Compose test tag"),
+        AllowedLiteral("device_preview_floating_bar_expanded", "Compose test tag"),
+        AllowedLiteral("device_preview_floating_bar_collapsed", "Compose test tag"),
+        AllowedLiteral("\${initialControl.threadId}:\${initialControl.surface.name}", "Session map key"),
         // URL scheme and loopback host constants
         AllowedLiteral("http", "Allowed web URL scheme"),
         AllowedLiteral("https", "Allowed web URL scheme"),
@@ -118,6 +122,9 @@ class Wave11FParity4N5209RemoteTest {
         AllowedLiteral("Session disconnected.", "Internal RemoteBrowserSessionClosedException default message"),
     ).associate { it.value to it.reason }
 
+    /** Key names, JSON fields and host error codes only. Its UI slots are still checked. */
+    private val wireCodecFiles = setOf("DevicePreviewLiveInput.kt")
+
     private val uiSlotPatterns = listOf(
         Regex("""\bText\s*\([^)]*""""),
         Regex("""\bcontentDescription\s*=\s*""""),
@@ -134,7 +141,7 @@ class Wave11FParity4N5209RemoteTest {
         Regex("""\bHistoryButton\s*\([^)]*""""),
         Regex("""\bDockSecondaryCapsuleButton\s*\([^)]*""""),
         Regex("""\bIcon\s*\([^)]*""""),
-        Regex("""\bImage\s*\([^)]*""""),
+        Regex("""(?<!\.)\bImage\s*\([^)]*""""),
     )
 
     private val inventedStrings = listOf(
@@ -157,7 +164,7 @@ class Wave11FParity4N5209RemoteTest {
     @Test
     fun n5_209_noHardcodedUiStringLiteralsInRemoteBrowserAndDevicePreview() {
         val sourceRoot = androidSourceRoot()
-        val files = listOf("features/remotebrowser", "features/devicepreview").flatMap { dir ->
+        val files = listOf("features/liveview/remotebrowser", "features/liveview/devicepreview").flatMap { dir ->
             File(sourceRoot, dir).listFiles { f -> f.isFile && f.extension == "kt" }?.toList().orEmpty()
         }.sortedBy { it.path }
 
@@ -177,6 +184,7 @@ class Wave11FParity4N5209RemoteTest {
                     }
                 }
                 // 2. Flag every double-quoted literal not in the explicit non-UI allowlist.
+                if (file.name in wireCodecFiles) return@forEachIndexed
                 for (literal in extractDoubleQuotedLiterals(line)) {
                     if (literal in inventedStrings) {
                         violations += "$relPath:$lineNo invented string must be removed/replaced: \"$literal\""

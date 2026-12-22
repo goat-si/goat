@@ -1154,16 +1154,17 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         bridge.emitInboundFrame("env-1", "sock-1", """{"type":"cards_caught_up","subId":"sc"}""")
         advanceUntilIdle()
 
-        // 1. cards_caught_up must NEVER automatically trigger terminal_list floods
-        assertEquals(
-            "cards_caught_up must not auto-trigger terminal_list scans",
-            0,
-            bridge.sentRpcs.count { it.method == "terminal_list" },
-        )
+        // 1. The first cards_caught_up runs one capped cold-start scan (LiveThreadsTerminalsStore); a repeat adds nothing.
+        val coldStartScans = bridge.sentRpcs.count { it.method == "terminal_list" }
+        assertTrue("Cold start must scan at most 12 of 30 threads (got $coldStartScans)", coldStartScans in 1..12)
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"cards_caught_up","subId":"sc"}""")
+        advanceUntilIdle()
+        assertEquals("A repeated cards_caught_up must not scan again", coldStartScans, bridge.sentRpcs.count { it.method == "terminal_list" })
 
         // 2. Explicit loadThreadsTerminals caps total targets at <= 12
+        fun explicitScans() = bridge.sentRpcs.count { it.method == "terminal_list" } - coldStartScans
         live.loadThreadsTerminals()
-        val firstScanCount = bridge.sentRpcs.count { it.method == "terminal_list" }
+        val firstScanCount = explicitScans()
         assertTrue("First terminal scan must cap at <= 12 targets (got $firstScanCount)", firstScanCount in 1..12)
 
         // 3. Immediate repeat within 15s cooldown sends 0 extra terminal_list RPCs
@@ -1172,13 +1173,13 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         assertEquals(
             "Repeat scan inside 15s cooldown must be skipped",
             firstScanCount,
-            bridge.sentRpcs.count { it.method == "terminal_list" },
+            explicitScans(),
         )
 
         // 4. After 15s cooldown expires, a fresh bounded scan runs
         nowMs += 15_001L
         live.loadThreadsTerminals()
-        val secondScanCount = bridge.sentRpcs.count { it.method == "terminal_list" }
+        val secondScanCount = explicitScans()
         assertEquals(firstScanCount * 2, secondScanCount)
     }
 }

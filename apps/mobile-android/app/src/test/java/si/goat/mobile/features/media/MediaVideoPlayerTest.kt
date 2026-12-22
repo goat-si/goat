@@ -40,8 +40,8 @@ class MediaVideoPlayerTest {
     }
 
     @Test
-    fun videoCacheLimitMatchesRn96MiBAndDirectUriDetectionExcludesPenInvalid() {
-        assertEquals(96L * 1024L * 1024L, MAX_VIDEO_CACHE_BYTES)
+    fun videoCacheLimitMatchesTheHostsVideoLimitAndDirectUriDetectionExcludesPenInvalid() {
+        assertEquals("MAX_GENERATED_VIDEO_BYTES in Rust", 100L * 1024L * 1024L, MAX_VIDEO_CACHE_BYTES)
 
         assertTrue(isDirectPlayableVideoUrl("https://cdn.example.com/clip.mp4"))
         assertTrue(isDirectPlayableVideoUrl("http://192.168.1.10:3000/clip.mp4"))

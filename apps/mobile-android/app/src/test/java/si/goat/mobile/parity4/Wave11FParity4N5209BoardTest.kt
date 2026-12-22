@@ -25,7 +25,7 @@ class Wave11FParity4N5209BoardTest {
     private val locales = listOf("de", "es", "fr", "ja", "ko", "pt-rBR", "ru", "zh")
 
     /**
-     * Explicit allowlist of exact string literals permitted in features/threadboard Kotlin sources, with a reason per entry.
+     * Explicit allowlist of exact string literals permitted in features/threads/board Kotlin sources, with a reason per entry.
      */
     private val allowedLiterals: Map<String, String> = mapOf(
         // Empty string defaults and fallback args
@@ -59,6 +59,7 @@ class Wave11FParity4N5209BoardTest {
         "#" to "channel/sequence token prefix matching RN MobileBoardOverview.tsx:65",
         "#\$it" to "channel token prefix matching RN MobileBoardOverview.tsx:79,137",
         "#\$seq" to "sequence label token matching RN seqLabel (boardPresentation.ts:71)",
+        "#\$name" to "channel token prefix matching RN MobileBoardTimeline.tsx:94",
         "#\$channel" to "channel token prefix matching RN MobileBoardTimeline.tsx:94",
         "r#" to "last-read sequence prefix matching RN MobileBoardOverview.tsx:138",
         "\$base \$it" to "localized Outcomes heading + count matching RN MobileBoardHandoff.tsx:90",
@@ -79,14 +80,16 @@ class Wave11FParity4N5209BoardTest {
         Regex("""\bonClickLabel\s*="""),
     )
 
+    /** Lazy list identities (item(key = "..."), items(..., key = { "..." })); nobody sees them. */
+    private val lazyListKeyRegex = Regex("""\bkey\s*=\s*(?:\{\s*)?"(?:\\.|[^"\\])*"""")
     private val stringLiteralRegex = Regex("\"(?:\\\\.|[^\"\\\\])*\"")
     private val tripleQuoteRegex = Regex("\"\"\"(.*?)\"\"\"")
     private val stringResourceNameRegex = Regex("<string\\s+name=\"([^\"]+)\"")
 
     @Test
     fun n5_209_noHardcodedUiStringsInThreadBoardSources() {
-        val dir = File(androidMainRoot(), "java/si/goat/mobile/features/threadboard")
-        assertTrue("threadboard source directory not found: ${dir.absolutePath}", dir.isDirectory)
+        val dir = File(androidMainRoot(), "java/si/goat/mobile/features/threads/board")
+        assertTrue("thread board source directory not found: ${dir.absolutePath}", dir.isDirectory)
 
         val violations = mutableListOf<String>()
         for (name in boardFiles) {
@@ -106,7 +109,7 @@ class Wave11FParity4N5209BoardTest {
                 }
                 if (trimmed.startsWith("//") || trimmed.startsWith("*")) return@forEachIndexed
 
-                val code = rawLine.substringBefore("//")
+                val code = rawLine.substringBefore("//").replace(lazyListKeyRegex, "")
                 val literals = extractStringLiterals(code)
                 if (literals.isEmpty()) return@forEachIndexed
 
@@ -120,7 +123,7 @@ class Wave11FParity4N5209BoardTest {
         }
 
         assertTrue(
-            "Found hardcoded strings in features/threadboard:\n" + violations.joinToString("\n"),
+            "Found hardcoded strings in features/threads/board:\n" + violations.joinToString("\n"),
             violations.isEmpty(),
         )
     }

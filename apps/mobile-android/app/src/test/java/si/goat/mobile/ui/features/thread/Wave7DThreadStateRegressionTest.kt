@@ -163,7 +163,7 @@ class Wave7DThreadStateRegressionTest {
         val bodyFn = functionBody(feedSource, "internal fun MarkdownMessageBody(")
         assertTrue(
             "MarkdownBlock.Heading must apply inline markdown styling",
-            Regex("""is MarkdownBlock\.Heading\s*->[\s\S]*?styleInlineMarkdownPresentation\(block\.text""").containsMatchIn(bodyFn),
+            Regex("""is MarkdownBlock\.Heading\s*->[\s\S]*?styleInlineMarkdownPresentation\(\s*raw = block\.text""").containsMatchIn(bodyFn),
         )
 
     }

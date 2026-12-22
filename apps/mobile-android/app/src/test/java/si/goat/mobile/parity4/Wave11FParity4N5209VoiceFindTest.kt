@@ -43,7 +43,7 @@ class Wave11FParity4N5209VoiceFindTest {
      * Key = "<relativePath>::<exact trimmed line>", value = reason why it is not user-visible copy.
      */
     private val allowedUiSlotLines: Map<String, String> = mapOf(
-        "features/voiceinput/GlobalVoiceInputControl.kt::label = \"EdgeDictationPillWidth\"," to
+        "features/voice/GlobalVoiceInputControl.kt::label = \"EdgeDictationPillWidth\"," to
             "Compose animateDpAsState animation inspector debug label, never rendered to the user.",
     )
 

@@ -628,7 +628,8 @@ class LiveTF2AndroidUnwiredSweepTest {
         assertEquals("mac-mini-1", noteStart.getJSONObject("target").getString("host"))
         assertEquals("codex", noteStart.getJSONObject("modelSelection").getString("instanceId"))
         live.settingsSuite.setEnvironmentEnabled("env-hub-1", true)
-        assertNotNull(lastRpcParams("set_machine_enabled").optJSONObject("machine"))
+        // The switch pauses this phone's own connection (setHostEnabledForRuntime), so no machine setting changes on the host.
+        assertTrue(bridge.sentRpcs.none { it.method == "set_machine_enabled" })
 
         // 4. PullRequest closed schemas
         val prRef = PullRequestRef("env-hub-1", "proj-goat", "goat-si/goat", 99)
@@ -683,13 +684,19 @@ class LiveTF2AndroidUnwiredSweepTest {
         live.settingsSuite.resetHostAppearance()
         assertEquals("resetToDefault", lastRpcParams("update_appearance").getJSONObject("themeAction").getString("kind"))
 
+        // Notification writes need the computer's current settings first (applyHostNotificationsPatchImpl fails closed).
+        bridge.emitInboundFrame(
+            "env-hub-1", "pen-env-hub-1-1", """{"type":"settings","settings":{"notifications":{"agentScope":"all_agents"}}}""",
+        )
+        runCurrent()
         live.settingsSuite.setAgentAlertScope(SettingsAgentAlertScope.OWNED_AGENTS_ONLY)
         assertEquals("owned_agents_only", lastRpcParams("update_settings").getJSONObject("notifications").getString("agentScope"))
 
-        live.settingsSuite.updateWorktreeCleanup("env-hub-1", WorktreeCleanupPatch(worktreeKeepRecent = 5, hasWorktreeKeepRecent = true))
-        val storageParams = lastRpcParams("update_settings")
-        assertTrue(storageParams.has("storageCleanup"))
-        assertFalse(storageParams.has("worktreeCleanup"))
+        // Android refuses worktree cleanup edits and says so (LiveSettingsSuiteService.updateWorktreeCleanup); nothing is sent.
+        val settingsWrites = bridge.sentRpcs.count { it.method == "update_settings" }
+        val cleanup = live.settingsSuite.updateWorktreeCleanup("env-hub-1", WorktreeCleanupPatch(worktreeKeepRecent = 5, hasWorktreeKeepRecent = true))
+        assertTrue(cleanup is M4CResult.Failure)
+        assertEquals(settingsWrites, bridge.sentRpcs.count { it.method == "update_settings" })
 
         live.settingsSuite.upsertScheduledTask(
             "env-hub-1",
@@ -706,8 +713,9 @@ class LiveTF2AndroidUnwiredSweepTest {
         )
         assertEquals("fixed_time", lastRpcParams("create_scheduled_task").getJSONObject("schedule").getString("type"))
 
-        live.settingsSuite.rotateScheduledTaskWebhookToken("env-hub-1", "task-1")
-        assertEquals("task-1", lastRpcParams("rotate_webhook_token").getString("scheduledTaskId"))
+        // Android refuses the URL token rotation and points to the signing secret; nothing is sent.
+        assertTrue(live.settingsSuite.rotateScheduledTaskWebhookToken("env-hub-1", "task-1") is M4CResult.Failure)
+        assertTrue(bridge.sentRpcs.none { it.method == "rotate_webhook_token" })
 
         val bot = live.goatBotFull("bot-1", "env-hub-1")
         bot.openNewChat()
@@ -730,10 +738,11 @@ class LiveTF2AndroidUnwiredSweepTest {
         (live as ThreadsListActionsClient).forkThread("env-hub-1::thr-1", newWorktree = true)
         assertTrue(lastRpcParams("fork_thread").getJSONObject("worktree").getBoolean("includeUncommitted"))
 
-        live.resolveMcpApp("env-hub-1", "thr-1", "item-1", "ui://app/index.html")
-        val mcpReq = lastRpcParams("mcp_app_request").getJSONObject("request")
-        assertEquals("read_resource", mcpReq.getString("op"))
-        assertEquals("ui://app/index.html", mcpReq.getString("uri"))
+        // The app page comes from the turn item's attachment (LiveTF5CBotsMcpLibraryTest covers the whole path).
+        live.resolveMcpApp("env-hub-1", "thr-1", "item-1", revision = "1")
+        assertEquals("item-1", lastRpcParams("get_turn_item").getString("itemId"))
+        assertEquals("thr-1", lastRpcParams("create_asset_url").getString("threadId"))
+        assertTrue(bridge.sentRpcs.none { it.method == "mcp_app_request" })
 
         // 7. Wave 11F LiveRemoteBrowserSource + LiveDevicePreviewSource
         val wave11f = wave11fServicesFor(live)
@@ -748,13 +757,14 @@ class LiveTF2AndroidUnwiredSweepTest {
         assertEquals("browser", liveInput.getString("surface"))
         assertEquals("mouse", liveInput.getJSONObject("event").getString("type"))
 
-        val tapFailure = runCatching {
-            wave11f.devicePreviewSource!!.client.sendInput(DevicePreviewKey("host-1", "dev-1"), DeviceInput.Tap(0.5, 0.25))
-        }.exceptionOrNull()
-        assertTrue(
-            "DeviceInput.Tap must honestly reject until a live device-hub stream exists",
-            tapFailure is UnsupportedOperationException,
-        )
+        // Without a binary stream a tap goes through the host's phone relay.
+        wave11f.devicePreviewSource!!.client.sendInput(DevicePreviewKey("host-1", "dev-1"), DeviceInput.Tap(0.5, 0.25))
+        val relay = lastRpcParams("device_settings").getJSONObject("request")
+        assertEquals("phoneInput", relay.getString("kind"))
+        assertEquals("dev-1", relay.getString("deviceId"))
+        val tap = relay.getJSONObject("input")
+        assertEquals("tap", tap.getString("type"))
+        assertEquals("x is twice y", tap.getDouble("x"), tap.getDouble("y") * 2, 1.0)
 
         val inspectFailure = runCatching {
             wave11f.devicePreviewSource!!.client.inspectDeviceTools()

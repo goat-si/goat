@@ -24,9 +24,10 @@ class Wave12GAgentReviewCloudTest {
             File("apps/mobile-android/app/src/main/java/si/goat/mobile/features"),
         ).firstOrNull { it.isDirectory } ?: error("features dir not found from ${File(".").absolutePath}")
         val expected = mapOf(
-            "agentawareness" to listOf("AgentAwarenessModels", "AgentAwarenessViewModel", "SubagentFloatingCapsule", "ComposerTriggerMenu"),
-            "reviewdecisions" to listOf("ReviewAndDecisionsModels", "ReviewAndDecisionsViewModel", "PRInlineReviewScreen", "DecisionHistoryScreen", "PromptLinksResolver"),
-            "cloudprojects" to listOf("CloudAndProjectsModels", "CloudAndProjectsViewModel", "CloudWorkspacesScreen", "ProjectsManagerScreen", "QRApprovalAndShareSheet"),
+            "threads/agents" to listOf("AgentAwarenessModels", "AgentAwarenessViewModel", "SubagentFloatingCapsule", "ComposerTriggerMenu"),
+            "prs/review" to listOf("ReviewAndDecisionsModels", "ReviewAndDecisionsViewModel", "PRInlineReviewScreen", "PromptLinksResolver"),
+            "inbox" to listOf("DecisionHistoryScreen"),
+            "library/projects" to listOf("CloudAndProjectsModels", "CloudAndProjectsViewModel", "CloudWorkspacesScreen", "ProjectsManagerScreen", "QRApprovalAndShareSheet"),
         )
         val forbidden = listOf(
             Regex("""(?<![\d.])(?:[0-9]|1[01])(?:\.\d+)?\.sp\b""") to "text below the 12sp floor",
@@ -44,7 +45,8 @@ class Wave12GAgentReviewCloudTest {
             names.forEach { name ->
                 if (!File(folder, "$name.kt").isFile) hits += "missing $dir/$name.kt"
             }
-            for (file in folder.walkTopDown().filter { it.isFile }) {
+            // These folders hold later screens too; the floors below belong to the Wave 12G files.
+            for (file in names.map { File(folder, "$it.kt") }.filter { it.isFile }) {
                 val path = file.relativeTo(base).path
                 if (file.extension != "kt") {
                     hits += "unexpected non-Kotlin file $path"
