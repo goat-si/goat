@@ -14,7 +14,7 @@
 //   and renders opaque #808080 boxes inside a single fixed, pointer-events:none, closed-ShadowRoot
 //   overlay attached to document.documentElement, synced on rAF/scroll/resize.
 
-import type { AdoptResult, CollectedField, CollectedFrame, CollectedText, FrameDecision, FrameVerification, LiveCandidates, LiveDecision, LiveFieldCandidate, LiveTextCandidate, LiveTextGroupSegment, RedactionRect } from "./captureRedactionTypes.ts";
+import type { AdoptResult, CollectedField, CollectedFrame, CollectedText, FrameDecision, FrameVerification, LiveCandidates, LiveDecision, LiveFieldCandidate, LiveTextCandidate, LiveTextGroupSegment, MaskGeometry, RedactionRect } from "./captureRedactionTypes.ts";
 export type { AdoptResult, CollectedField, CollectedFrame, CollectedText, FrameDecision, FrameVerification, LiveCandidates, LiveDecision, LiveFieldCandidate, LiveTextCandidate, LiveTextGroupSegment, RedactionRect };
 
 /** Installs the helper as globalThis[key] in the isolated world. Returns true once installed. */
@@ -77,7 +77,7 @@ export function captureRedactionPage(
   const overlayBoxes: HTMLDivElement[] = [];
   const knownTopLayer = new Set<Element>();
   let topLayerPromotionFailed = false;
-  let captureFrozen: ReturnType<typeof collectMaskGeometry> | null = null;
+  let captureFrozen: MaskGeometry | null = null;
   let domMutatedSinceFreeze = false;
   let animDriftedSinceFreeze = false;
   let captureWatchFrame = 0;
@@ -174,6 +174,11 @@ export function captureRedactionPage(
       afterPaint(() => done(true));
     });
   });
+  /** Ends the freeze: the next check starts a new one. */
+  const thaw = (): void => {
+    resumeAnimations();
+    captureFrozen = null; domMutatedSinceFreeze = false; animDriftedSinceFreeze = false;
+  };
   const animationsClean = (): boolean => {
     if (typeof document.getAnimations !== "function") return true;
     try {
@@ -309,6 +314,11 @@ export function captureRedactionPage(
       if (visit(node as Text) === false) return;
     }
   };
+  /** The element's text and that of its shadow root. */
+  const eachTextOf = (element: Element, visit: (text: Text) => void) => {
+    eachText(element, visit);
+    for (const root of roots) if (root instanceof ShadowRoot && root.host === element) eachText(root, visit);
+  };
   const eachTextWithSep = (root: Node, visit: (text: Text, leadingSep: string, block: Node | null) => boolean | void) => {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let prevBlock: Node | null = null;
@@ -351,9 +361,7 @@ export function captureRedactionPage(
       } else if (record.type === "childList") {
         for (const added of record.addedNodes) {
           if (added === overlayHost) continue;
-          if (!isLive && captureFrozen !== null && !isNodeInsideSkipped(added)) {
-            domMutatedSinceFreeze = true;
-          }
+          if (!isLive && captureFrozen !== null && !isNodeInsideSkipped(added)) domMutatedSinceFreeze = true;
           if (added.nodeType === Node.TEXT_NODE) {
             maskText(added, true);
             dirty = true;
@@ -402,23 +410,19 @@ export function captureRedactionPage(
     return true;
   };
 
+  const dropPendingSheet = (root: Document | ShadowRoot): void => {
+    if (Array.isArray(root.adoptedStyleSheets)) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((adopted) => !isPending(adopted));
+  };
+  const leaveRoot = (root: Document | ShadowRoot): void => {
+    root.removeEventListener("input", onInput, true);
+    root.removeEventListener("change", onInput, true);
+    if (isLive) dropPendingSheet(root);
+    roots.delete(root);
+  };
   const pruneDisconnectedRoots = () => {
-    for (const root of [...roots]) {
-      if (root instanceof ShadowRoot && (!root.host || !root.host.isConnected)) {
-        root.removeEventListener("input", onInput, true);
-        root.removeEventListener("change", onInput, true);
-        if (isLive && Array.isArray(root.adoptedStyleSheets)) {
-          root.adoptedStyleSheets = root.adoptedStyleSheets.filter((adopted) => !isPending(adopted));
-        }
-        roots.delete(root);
-      }
-    }
-    for (const text of [...maskedTextNodes]) {
-      if (!text.isConnected) maskedTextNodes.delete(text);
-    }
-    for (const el of [...maskedElements]) {
-      if (!el.isConnected) maskedElements.delete(el);
-    }
+    for (const root of [...roots]) if (root instanceof ShadowRoot && !root.host?.isConnected) leaveRoot(root);
+    for (const text of [...maskedTextNodes]) if (!text.isConnected) maskedTextNodes.delete(text);
+    for (const el of [...maskedElements]) if (!el.isConnected) maskedElements.delete(el);
   };
 
   const all = (selector: string): Element[] => {
@@ -436,12 +440,14 @@ export function captureRedactionPage(
   };
   const isClipOverflow = (val: string | undefined): boolean =>
     val === "hidden" || val === "scroll" || val === "auto" || val === "clip";
+  type Sides = { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
+  const isFiniteRect = (r: Sides): boolean => [r.left, r.top, r.right, r.bottom].every(Number.isFinite);
   const clipRectToAncestors = (
-    raw: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number },
+    raw: Sides,
     startElement: Element | null, vw: number, vh: number,
   ): RedactionRect | null => {
+    if (!isFiniteRect(raw)) return null;
     let { left, top, right, bottom } = raw;
-    if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(right) || !Number.isFinite(bottom)) return null;
     left = Math.max(0, left); top = Math.max(0, top); right = Math.min(vw, right); bottom = Math.min(vh, bottom);
     if (right <= left || bottom <= top) return null;
     for (let cur: Element | null = startElement, hops = 0; cur && hops < 64; hops += 1) {
@@ -451,7 +457,7 @@ export function captureRedactionPage(
         const cs = getComputedStyle(cur);
         if ((isClipOverflow(cs.overflowX) || isClipOverflow(cs.overflowY) || isClipOverflow(cs.overflow)) && typeof cur.getBoundingClientRect === "function") {
           const cr = cur.getBoundingClientRect();
-          if (Number.isFinite(cr.left) && Number.isFinite(cr.top) && Number.isFinite(cr.right) && Number.isFinite(cr.bottom)) {
+          if (isFiniteRect(cr)) {
             left = Math.max(left, cr.left); top = Math.max(top, cr.top); right = Math.min(right, cr.right); bottom = Math.min(bottom, cr.bottom);
             if (right <= left || bottom <= top) return null;
           }
@@ -464,7 +470,7 @@ export function captureRedactionPage(
     try {
       if (typeof el.getBoundingClientRect === "function") {
         const r = el.getBoundingClientRect();
-        if (!Number.isFinite(r.left) || !Number.isFinite(r.top) || !Number.isFinite(r.right) || !Number.isFinite(r.bottom)) return { rect: null, failed: true };
+        if (!isFiniteRect(r)) return { rect: null, failed: true };
         return { rect: clipRectToAncestors(r, el, vw, vh), failed: false };
       }
       if (typeof el.getClientRects === "function") {
@@ -475,11 +481,7 @@ export function captureRedactionPage(
     } catch { return { rect: null, failed: true }; }
   };
 
-  const textNodeRects = (
-    text: Text,
-    vw: number,
-    vh: number,
-  ): { readonly rects: RedactionRect[]; readonly failed: boolean } => {
+  const textNodeRects = (text: Text, vw: number, vh: number): { readonly rects: RedactionRect[]; readonly failed: boolean } => {
     const parent = text.parentNode;
     const ownerEl = parent instanceof Element ? parent : parent instanceof ShadowRoot ? parent.host : null;
     if (!ownerEl || !ownerEl.isConnected || isSkippedElement(ownerEl)) return { rects: [], failed: false };
@@ -492,9 +494,7 @@ export function captureRedactionPage(
         for (let i = 0; i < rawList.length; i += 1) {
           const r = rawList[i];
           if (!r) continue;
-          if (!Number.isFinite(r.left) || !Number.isFinite(r.top) || !Number.isFinite(r.right) || !Number.isFinite(r.bottom)) {
-            return { rects: [], failed: true };
-          }
+          if (!isFiniteRect(r)) return { rects: [], failed: true };
           const clipped = clipRectToAncestors(r, ownerEl, vw, vh);
           if (clipped) out.push(clipped);
         }
@@ -507,15 +507,7 @@ export function captureRedactionPage(
     }
   };
 
-  const collectMaskGeometry = (): {
-    readonly rects: RedactionRect[];
-    readonly childFrameRects: Record<string, RedactionRect>;
-    readonly failures: number;
-    readonly hiddenOwners: number;
-    readonly viewportWidth: number;
-    readonly viewportHeight: number;
-    readonly dpr: number;
-  } => {
+  const collectMaskGeometry = (): MaskGeometry => {
     const vp = viewportSize();
     const dpr =
       typeof window !== "undefined" && typeof window.devicePixelRatio === "number" && window.devicePixelRatio > 0
@@ -524,19 +516,16 @@ export function captureRedactionPage(
     const rects: RedactionRect[] = [];
     let failures = 0, hiddenOwners = 0;
 
-    for (const element of allFields()) {
-      if (!element.isConnected || shownElements.has(element)) continue;
+    const pushElement = (element: Element) => {
       const res = elementRect(element, vp.width, vp.height);
       if (res.failed) failures += 1;
       else if (res.rect) rects.push(res.rect);
-    }
-
+    };
+    for (const element of allFields()) if (element.isConnected && !shownElements.has(element)) pushElement(element);
     for (const element of all(OWNERS)) {
       if (!element.isConnected || shownOwners.has(element)) continue;
       hiddenOwners += 1;
-      const res = elementRect(element, vp.width, vp.height);
-      if (res.failed) failures += 1;
-      else if (res.rect) rects.push(res.rect);
+      pushElement(element);
     }
 
     const visitedTexts = new Set<Text>();
@@ -554,12 +543,7 @@ export function captureRedactionPage(
       for (const text of maskedTextNodes) pushText(text);
       for (const el of maskedElements) {
         if (!el.isConnected || isSkippedElement(el)) continue;
-        eachText(el, (text) => pushText(text));
-        for (const root of roots) {
-          if (root instanceof ShadowRoot && root.host === el) {
-            eachText(root, (text) => pushText(text));
-          }
-        }
+        eachTextOf(el, pushText);
       }
     }
 
@@ -569,27 +553,22 @@ export function captureRedactionPage(
       try {
         if (typeof owner.getBoundingClientRect !== "function") continue;
         const r = owner.getBoundingClientRect();
-        if (!Number.isFinite(r.left) || !Number.isFinite(r.top) || !Number.isFinite(r.right) || !Number.isFinite(r.bottom)) {
-          continue;
-        }
-        let bl = 0;
-        let bt = 0;
-        let br = 0;
-        let bb = 0;
+        if (!isFiniteRect(r)) continue;
+        let inset = [0, 0, 0, 0];
         try {
-          const cs = getComputedStyle(owner);
-          bl = (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.paddingLeft) || 0);
-          bt = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.paddingTop) || 0);
-          br = (parseFloat(cs.borderRightWidth) || 0) + (parseFloat(cs.paddingRight) || 0);
-          bb = (parseFloat(cs.borderBottomWidth) || 0) + (parseFloat(cs.paddingBottom) || 0);
+          const cs = getComputedStyle(owner), px = (value: string) => parseFloat(value) || 0;
+          inset = [
+            px(cs.borderLeftWidth) + px(cs.paddingLeft), px(cs.borderTopWidth) + px(cs.paddingTop),
+            px(cs.borderRightWidth) + px(cs.paddingRight), px(cs.borderBottomWidth) + px(cs.paddingBottom),
+          ];
         } catch {
           // Use raw bounding box if computed style is unavailable.
         }
-        const x = r.left + bl;
-        const y = r.top + bt;
-        const width = Math.max(0, r.right - r.left - bl - br);
-        const height = Math.max(0, r.bottom - r.top - bt - bb);
-        childFrameRects[frameId] = { x, y, width, height };
+        const [left = 0, top = 0, right = 0, bottom = 0] = inset;
+        childFrameRects[frameId] = {
+          x: r.left + left, y: r.top + top,
+          width: Math.max(0, r.right - r.left - left - right), height: Math.max(0, r.bottom - r.top - top - bottom),
+        };
       } catch {
         // Leave missing so host fails closed if child has sensitive rects.
       }
@@ -612,7 +591,7 @@ export function captureRedactionPage(
     }
     return reach;
   };
-  const addToSweep = (geom: ReturnType<typeof collectMaskGeometry>): void => {
+  const addToSweep = (geom: MaskGeometry): void => {
     for (const [i, rect] of geom.rects.entries()) {
       const swept = watch.swept[i] ?? rect, x = Math.min(swept.x, rect.x), y = Math.min(swept.y, rect.y);
       const right = Math.max(swept.x + swept.width, rect.x + rect.width), bottom = Math.max(swept.y + swept.height, rect.y + rect.height);
@@ -624,7 +603,7 @@ export function captureRedactionPage(
     }
   };
   /** One look at the frozen page, beforePaint: right after a write. False when a box is past the cap or moved unseen. */
-  const sampleMotion = (geom: ReturnType<typeof collectMaskGeometry>, beforePaint: boolean): boolean => {
+  const sampleMotion = (geom: MaskGeometry, beforePaint: boolean): boolean => {
     const from = captureFrozen;
     if (
       from === null || geom.failures > 0 || Math.abs(from.dpr - geom.dpr) > 0.01 ||
@@ -730,12 +709,17 @@ export function captureRedactionPage(
       isHiddenEmptyField(element, valueOf(element)) ? "1" : "0",
       valueOf(element),
     ].join("\u0000");
+  /** What main decides about a field from. */
+  const describeField = (element: Element, index: number, value: string, hiddenEmpty: boolean) => ({
+    index, type: fieldTypeOf(element), autocomplete: element.getAttribute("autocomplete"),
+    name: element.getAttribute("name"), id: element.id || null,
+    ariaLabel: element.getAttribute("aria-label"), placeholder: element.getAttribute("placeholder"),
+    title: element.getAttribute("title"), label: labelTextOf(element), value,
+    ...(hasTextSecurityMask(element) ? { maskedByCss: true } : {}), ...(hiddenEmpty ? { hiddenEmpty: true } : {}),
+  });
   const textsUnder = (element: Element): string[] => {
     const found: string[] = [];
-    eachText(element, (text) => { found.push(text.nodeValue ?? ""); });
-    for (const root of roots)
-      if (root instanceof ShadowRoot && root.host === element)
-        eachText(root, (text) => { found.push(text.nodeValue ?? ""); });
+    eachTextOf(element, (text) => { found.push(text.nodeValue ?? ""); });
     return found;
   };
   const liveTextSnapshot = (element: Element): { readonly found: string[]; readonly groupTexts?: LiveTextGroupSegment[]; readonly snapshot: string } => {
@@ -789,19 +773,14 @@ export function captureRedactionPage(
       const hooked = Array.isArray(root.adoptedStyleSheets) && root.adoptedStyleSheets.some(isOurs);
       addRoot(root);
       eachText(root, (text) => maskText(text));
-      if (Array.isArray(root.adoptedStyleSheets)) {
-        root.adoptedStyleSheets = root.adoptedStyleSheets.filter((adopted) => !isPending(adopted));
-      }
+      dropPendingSheet(root);
       if (isLive) syncOverlay();
       return hooked ? "added" : "bare";
     },
     sheets: (): { readonly mask: string; readonly pending: string } => ({ mask: maskCss, pending: pendingCss }),
     liveCandidates: (budget: number): LiveCandidates => {
-      liveFields = [];
-      liveFieldSnapshots = [];
-      liveFieldHiddenEmpty = [];
-      liveTexts = [];
-      liveTextSnapshots = [];
+      liveFields = []; liveFieldSnapshots = []; liveFieldHiddenEmpty = [];
+      liveTexts = []; liveTextSnapshots = [];
       const encoder = new TextEncoder();
       let used = 0;
       const fieldCandidates: LiveFieldCandidate[] = [];
@@ -812,22 +791,8 @@ export function captureRedactionPage(
         const value = valueOf(element);
         used += encoder.encode(value).length;
         if (used > budget) break;
-        const maskedByCss = hasTextSecurityMask(element);
         const hiddenEmpty = isHiddenEmptyField(element, value);
-        fieldCandidates.push({
-          index: liveFields.length,
-          type: fieldTypeOf(element),
-          autocomplete: element.getAttribute("autocomplete"),
-          name: element.getAttribute("name"),
-          id: element.id || null,
-          ariaLabel: element.getAttribute("aria-label"),
-          placeholder: element.getAttribute("placeholder"),
-          title: element.getAttribute("title"),
-          label: labelTextOf(element),
-          value,
-          ...(maskedByCss ? { maskedByCss: true } : {}),
-          ...(hiddenEmpty ? { hiddenEmpty: true } : {}),
-        });
+        fieldCandidates.push(describeField(element, liveFields.length, value, hiddenEmpty));
         liveFields.push(element);
         liveFieldSnapshots.push(snapshot);
         liveFieldHiddenEmpty.push(hiddenEmpty);
@@ -912,17 +877,7 @@ export function captureRedactionPage(
         if (overflow) break;
       }
       return {
-        fields: fields.map((element, index) => {
-          const maskedByCss = hasTextSecurityMask(element);
-          return {
-            index, type: fieldTypeOf(element), autocomplete: element.getAttribute("autocomplete"),
-            name: element.getAttribute("name"), id: element.id || null,
-            ariaLabel: element.getAttribute("aria-label"), placeholder: element.getAttribute("placeholder"),
-            title: element.getAttribute("title"), label: labelTextOf(element),
-            value: fieldValues[index] ?? "", ...(maskedByCss ? { maskedByCss: true } : {}),
-            ...(fieldHiddenEmpty[index] ? { hiddenEmpty: true } : {}),
-          };
-        }),
+        fields: fields.map((element, index) => describeField(element, index, fieldValues[index] ?? "", fieldHiddenEmpty[index] === true)),
         texts: collected, used, overflow,
       };
     },
@@ -950,10 +905,7 @@ export function captureRedactionPage(
         maskAllTextFlag = true;
         for (const root of roots) eachText(root, (text) => maskText(text));
       }
-      if (isLive) { ensureOverlayTopmost(true); syncOverlay(); } else {
-        resumeAnimations(); captureFrozen = null; domMutatedSinceFreeze = false;
-        animDriftedSinceFreeze = false;
-      }
+      if (isLive) { ensureOverlayTopmost(true); syncOverlay(); } else thaw();
       return true;
     },
     trackOwner: (element: unknown, frameId?: string): boolean => {
@@ -963,10 +915,7 @@ export function captureRedactionPage(
     },
     showOwner: (element: unknown, frameId?: string): boolean => {
       if (!(element instanceof Element) || !element.matches(OWNERS)) return false;
-      resumeAnimations();
-      captureFrozen = null;
-      domMutatedSinceFreeze = false;
-      animDriftedSinceFreeze = false;
+      thaw();
       shownOwners.add(element);
       if (typeof frameId === "string" && frameId.length > 0) ownerByFrameId.set(frameId, element);
       if (isLive) { ensureOverlayTopmost(true); syncOverlay(); }
@@ -1027,8 +976,7 @@ export function captureRedactionPage(
     painted,
     cleanup: (): boolean => {
       if (holdFrame !== 0) cancelAnimationFrame(holdFrame);
-      holdFrame = 0; resumeAnimations();
-      captureFrozen = null; domMutatedSinceFreeze = false; animDriftedSinceFreeze = false;
+      holdFrame = 0; thaw();
       knownTopLayer.clear(); topLayerPromotionFailed = false;
       if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
         window.removeEventListener("scroll", onViewportEvent, true); window.removeEventListener("resize", onViewportEvent, true);
@@ -1037,13 +985,10 @@ export function captureRedactionPage(
         document.removeEventListener("beforetoggle", onTopLayerEvent, true); document.removeEventListener("toggle", onTopLayerEvent, true);
       }
       observer.disconnect();
-      for (const root of roots) {
-        root.removeEventListener("input", onInput, true); root.removeEventListener("change", onInput, true);
-        if (isLive && Array.isArray(root.adoptedStyleSheets)) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((a) => !isPending(a));
-      }
+      for (const root of [...roots]) leaveRoot(root);
       if (overlayHost && overlayHost.parentNode) overlayHost.parentNode.removeChild(overlayHost);
       overlayHost = null; overlayShadow = null; overlayLayer = null; overlayBoxes.length = 0;
-      ownerByFrameId.clear(); maskedTextNodes.clear(); maskedElements.clear(); shownValues.clear(); roots.clear();
+      ownerByFrameId.clear(); maskedTextNodes.clear(); maskedElements.clear(); shownValues.clear();
       delete scope[key];
       return true;
     },

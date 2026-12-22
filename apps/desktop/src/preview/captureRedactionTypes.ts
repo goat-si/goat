@@ -100,3 +100,14 @@ export interface LiveDecision {
 
 /** adopt(): the root was already known, newly adopted with a mask from its creation, or found bare (never masked). */
 export type AdoptResult = "kept" | "added" | "bare" | "failed";
+
+/** Where everything that stays masked is in a frame, in its viewport's CSS pixels. */
+export interface MaskGeometry {
+  readonly rects: RedactionRect[];
+  readonly childFrameRects: Record<string, RedactionRect>;
+  readonly failures: number;
+  readonly hiddenOwners: number;
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly dpr: number;
+}
