@@ -339,6 +339,8 @@ class Beta21DreamingProjectsMachinesAboutTest {
         assertFalse(MemoryDreamConsent.isAllowed(last, "codex"))
         assertEquals(listOf("!*", "codex"), MemoryDreamConsent.withAccess(last, "codex", allowed = true))
         assertEquals(emptyList<String>(), MemoryDreamConsent.withAccess(listOf("!codex"), "codex", allowed = true))
+        val reopened = MemoryDreamConsent.withAccess(listOf("claudeAgent", "!codex"), "codex", allowed = true)
+        assertTrue("Allowing one provider must not turn the others off", MemoryDreamConsent.isAllowed(reopened, "gemini"))
 
         val rows = MemoryDreamConsent.rows(
             listOf("!*", "gone"),

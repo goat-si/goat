@@ -53,13 +53,17 @@ internal object MemoryDreamConsent {
         else -> true
     }
 
-    /** The whole next list. Turning the last provider off keeps `!*`, because an empty list means everyone. */
+    /**
+     * The whole next list. Turning the last provider off keeps `!*`, because an empty list means everyone.
+     * Plain ids do nothing beside an opt-out, but alone they would allow only themselves, so they go with the last one.
+     */
     fun withAccess(entries: List<String>, instanceId: String, allowed: Boolean): List<String> {
         val others = clean(entries).filter { it != instanceId && it != "!$instanceId" && it != ONLY_LISTED }
         return if (allowsOnlyListed(entries)) {
             listOf(ONLY_LISTED) + others + listOfNotNull(instanceId.takeIf { allowed })
         } else {
-            others + listOfNotNull("!$instanceId".takeUnless { allowed })
+            (others + listOfNotNull("!$instanceId".takeUnless { allowed }))
+                .takeIf { next -> next.any { it.startsWith("!") } }.orEmpty()
         }
     }
 
