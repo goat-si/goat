@@ -1746,3 +1746,95 @@ fn a_root_move_clears_the_repository_identity() {
         "identity of the old root kept"
     );
 }
+
+/// Both ways to start a project script keep out what the host's own process inherited: the folders GOAT 1
+/// names in its terminals and this host's token. The child is this test binary, so no test changes its own
+/// environment.
+#[cfg(unix)]
+#[test]
+fn project_scripts_do_not_inherit_goat1_folders_or_the_host_token() {
+    let out = std::process::Command::new(crate::test_self_exe())
+        .args([
+            "--exact",
+            "projects::tests::inherited_env_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("T3CODE_PROJECT_ROOT", "/other/project")
+        .env("T3CODE_WORKTREE_PATH", "/other/worktree")
+        .env("GOAT2_HOST_TOKEN", "inherited")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert!(stdout.contains("BOTH SCRIPTS CHECKED"), "{stdout}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "run by project_scripts_do_not_inherit_goat1_folders_or_the_host_token"]
+async fn inherited_env_child() {
+    assert_eq!(
+        std::env::var("T3CODE_PROJECT_ROOT").unwrap(),
+        "/other/project"
+    );
+    let env = env();
+    std::fs::create_dir_all(&env.data).unwrap();
+    let repo = env.repos.join("app");
+    std::fs::create_dir_all(&repo).unwrap();
+    let command = |file: &str| {
+        format!(
+            "printf '%s|%s|%s|%s' \"$GOAT_PROJECT_ROOT\" \"${{T3CODE_PROJECT_ROOT-}}\" \
+             \"${{T3CODE_WORKTREE_PATH-}}\" \"${{GOAT2_HOST_TOKEN-}}\" > '{}'",
+            env.repos.join(file).display()
+        )
+    };
+    let expected = format!("{}|||", repo.display());
+
+    let outcome = scripts::run_shell_script(
+        Path::new("/bin/sh"),
+        &command("run.txt"),
+        &repo,
+        Some(&repo),
+        &repo,
+        &env.data,
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        outcome,
+        scripts::ScriptOutcome::Completed {
+            exit_code: Some(0),
+            ..
+        }
+    ));
+    assert_eq!(
+        std::fs::read_to_string(env.repos.join("run.txt")).unwrap(),
+        expected
+    );
+
+    let tracked = scripts::ProjectScripts::open(&env.data);
+    let thread = ThreadId::from("thr-env");
+    let handle = tracked
+        .spawn_tracked_script(
+            tracked.script_epochs(&thread),
+            thread.clone(),
+            repo.display().to_string(),
+            "env",
+            Path::new("/bin/sh"),
+            &command("tracked.txt"),
+            &repo,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(handle.wait_exit().await, Some(0));
+    assert_eq!(
+        std::fs::read_to_string(env.repos.join("tracked.txt")).unwrap(),
+        expected
+    );
+    println!("BOTH SCRIPTS CHECKED");
+}
