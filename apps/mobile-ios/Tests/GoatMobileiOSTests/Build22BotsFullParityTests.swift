@@ -83,7 +83,9 @@ final class Build22BotsFullParityTests: XCTestCase {
         var socketID = ""
 
         init() {
-            bridge.rpcStructuredResponder = { [unowned self] method, paramsJSON in
+            bridge.rpcStructuredResponder = { [weak self] method, paramsJSON in
+                // A background request can outlive the test that owns this hub.
+                guard let self else { return (false, nil, "not_available", "hub released") }
                 let params = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) ?? [:]
                 let answer = lock.withLock {
                     recorded.append((method, params))
