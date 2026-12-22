@@ -144,8 +144,11 @@ impl HtmlBlock {
             Self::Until(text) => find(line, 0, text).is_some(),
             // micromark reads the brackets in pairs, so it does not see the end in `]]]>`.
             Self::CData => line.iter().enumerate().any(|(at, &b)| {
-                let brackets = line[..at].iter().rev().take_while(|&&c| c == b']').count();
-                b == b'>' && brackets >= 2 && brackets.is_multiple_of(2)
+                // Counted only before a `>`, so each bracket is read once.
+                b == b'>' && {
+                    let brackets = line[..at].iter().rev().take_while(|&&c| c == b']').count();
+                    brackets >= 2 && brackets.is_multiple_of(2)
+                }
             }),
             Self::BlankLine => false,
         }

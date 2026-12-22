@@ -284,3 +284,16 @@ fn adversarial_input_stays_linear() {
         assert!(took.as_secs() < 5, "{unit:?} took {took:?}");
     }
 }
+
+#[test]
+fn a_long_bracket_run_in_cdata_stays_linear() {
+    let markdown = format!(
+        "<![CDATA[{}\n★ Insight ───\n{FILE_CITATION}",
+        "]".repeat(200_000)
+    );
+    let started = std::time::Instant::now();
+    assert_eq!(copy(&markdown), markdown);
+    let _ = goat2_client_markdown::rewrite_assistant_insights(&markdown);
+    let took = started.elapsed();
+    assert!(took.as_secs() < 5, "took {took:?}");
+}

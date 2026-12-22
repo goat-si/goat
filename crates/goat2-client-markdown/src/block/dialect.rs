@@ -128,8 +128,9 @@ fn footnote_marker(rest: &[u8]) -> Option<usize> {
     let mut i = 2;
     let mut size = 0;
     loop {
-        // Characters, not bytes.
-        size += usize::from(rest.get(i)? & 0xC0 != 0x80);
+        // UTF-16 code units, as micromark counts.
+        let byte = *rest.get(i)?;
+        size += usize::from(byte & 0xC0 != 0x80) + usize::from(byte >= 0xF0);
         match rest[i] {
             b' ' | b'\t' | b'[' => return None,
             _ if size > 1000 => return None,
