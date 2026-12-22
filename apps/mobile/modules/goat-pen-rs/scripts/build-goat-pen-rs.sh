@@ -519,7 +519,7 @@ CALLER
     -o "$out/smoke-raw" >"$out/raw.log" 2>&1; then
     die "control: the raw staticlib linked next to expo-sqlite, so this check no longer reproduces the clash it guards"
   fi
-  duplicates="$(grep -oE "duplicate symbol '[^']+'" "$out/raw.log" | sort -u | tr '\n' ' ')"
+  duplicates="$(grep -oE "duplicate symbol '[^']+'" "$out/raw.log" | sort -u | tr '\n' ' ' || true)"
   [ -n "$duplicates" ] || die "control: the raw link failed for another reason: $(grep -E 'error' "$out/raw.log" | head -3 | tr '\n' ' ')"
   echo "control: the raw staticlib fails next to expo-sqlite: $duplicates"
   # The prelinked framework, imported as GoatClientCoreFFI, with every archive member forced in (the strictest link
