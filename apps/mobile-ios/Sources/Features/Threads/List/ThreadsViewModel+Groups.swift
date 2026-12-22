@@ -22,6 +22,10 @@ public final class ThreadGroupsStore {
     var groupTitleDraft = ""
     var parentPickerThread: ThreadSummary?
     var isArrangePresented = false
+    /// The group whose board is open, the members being stopped, and what the last stop answered.
+    var boardGroup: ThreadGroupRecord?
+    var stoppingThreadIDs: Set<String> = []
+    var boardMessage: String?
 
     @ObservationIgnored private var socketIDByEnv: [String: String] = [:]
     @ObservationIgnored private var namedThreadsCache: (rawIDs: Set<String>, workspace: [ThreadSummary], listed: [ThreadSummary], named: [ThreadSummary])?
@@ -363,6 +367,78 @@ public final class ThreadGroupsStore {
                 for: error, fallback: ThreadOrganizeCopy.text("Could not delete thread group.", "스레드 그룹을 삭제할 수 없습니다.")
             )
             return false
+        }
+    }
+
+    /// The group shown next to this one on its own computer. Another computer keeps its groups in an order of its own.
+    static func neighbour(of group: ThreadGroupRecord, _ direction: ThreadListMoveDirection,
+                          in shown: [ThreadGroupRecord]) -> ThreadGroupRecord? {
+        let own = shown.filter { $0.environmentID == group.environmentID }
+        guard let index = own.firstIndex(where: { $0.groupID == group.groupID }) else { return nil }
+        let next = direction == .up ? index - 1 : index + 1
+        return own.indices.contains(next) ? own[next] : nil
+    }
+
+    /// Moves the group to its shown neighbour's place in the computer's order (Web `ThreadGroupSections.tsx:55-67`).
+    @discardableResult
+    func moveGroup(_ group: ThreadGroupRecord, _ direction: ThreadListMoveDirection, in shown: [ThreadGroupRecord],
+                   client: any GoatCoreClientProtocol) async -> Bool {
+        let order = groupsByEnvironment[group.environmentID] ?? []
+        guard !isMutatingGroup, let neighbour = Self.neighbour(of: group, direction, in: shown),
+              let position = order.firstIndex(where: { $0.groupID == neighbour.groupID }) else { return false }
+        guard let rpcs = client as? any GoatGroupsAttentionAndExtendedRpcsProtocol else {
+            groupErrorMessage = ThreadOrganizeCopy.text("Thread groups are unavailable on this host.", "이 컴퓨터에서는 스레드 그룹을 쓸 수 없습니다.")
+            return false
+        }
+        isMutatingGroup = true
+        groupErrorMessage = nil
+        defer { isMutatingGroup = false }
+        do {
+            let moved = try await rpcs.updateThreadGroup(
+                environmentID: group.environmentID, groupID: group.groupID, expectedRevision: nil, title: nil,
+                addMembers: [], removeMembers: [], position: UInt32(position), rollbackOnEmpty: nil
+            )
+            // The host numbers every group again from 0 and answers with this one only.
+            var next = (groupsByEnvironment[group.environmentID] ?? []).filter { $0.groupID != moved.groupID }
+            next.insert(moved, at: min(position, next.count))
+            groupsByEnvironment[group.environmentID] = next.enumerated().map { $1.placed(at: UInt32($0)) }
+            return true
+        } catch {
+            groupErrorMessage = GoatCoreError.userFacingMessage(
+                for: error, fallback: ThreadOrganizeCopy.text("Could not move thread group.", "스레드 그룹을 이동할 수 없습니다.")
+            )
+            return false
+        }
+    }
+
+    /// Stops a board member's run. A computer the phone is connected to ends it at once (`force_stop`); a relayed
+    /// machine takes the ordinary stop, as on Web.
+    func stopBoardMember(_ member: ThreadGroupBoard.Member, client: any GoatCoreClientProtocol,
+                         refresh: @escaping @MainActor () async -> Void) async {
+        guard let thread = member.thread, stoppingThreadIDs.insert(thread.id).inserted else { return }
+        defer { stoppingThreadIDs.remove(thread.id) }
+        do {
+            if member.isRelayed {
+                _ = try await client.stopThreadRun(threadID: thread.id)
+            } else {
+                guard let rpcs = client as? any GoatGroupsAttentionAndExtendedRpcsProtocol else {
+                    throw GoatCoreError.rpcFailure(message: ThreadOrganizeCopy.text(
+                        "Force stop is unavailable on this host.", "이 컴퓨터에서는 강제 중지를 쓸 수 없습니다."))
+                }
+                let outcome = try await rpcs.forceStopThread(
+                    environmentID: Self.route(of: thread, client: client).environmentID, threadID: thread.id, host: nil, runID: nil,
+                    reason: "Force stopped from the thread group board"
+                )
+                if outcome.status == "pending" {
+                    boardMessage = ThreadOrganizeCopy.text(
+                        "“\(thread.title)” has not answered yet. It stops when it does.",
+                        "“\(thread.title)”이(가) 아직 응답하지 않았습니다. 응답하면 중지됩니다.")
+                }
+            }
+            await refresh()
+        } catch {
+            boardMessage = GoatCoreError.userFacingMessage(
+                for: error, fallback: ThreadOrganizeCopy.text("Could not stop thread.", "스레드를 중지할 수 없습니다."))
         }
     }
 

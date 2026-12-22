@@ -130,6 +130,12 @@ public struct ThreadGroupRecord: Identifiable, Sendable, Equatable {
 }
 
 extension ThreadGroupRecord {
+    func placed(at position: UInt32) -> ThreadGroupRecord {
+        ThreadGroupRecord(groupID: groupID, environmentID: environmentID, title: title, ownerMachine: ownerMachine,
+                          projectID: projectID, members: members, createdBy: createdBy, rollbackOnEmpty: rollbackOnEmpty,
+                          position: position, revision: revision, createdAt: createdAt, updatedAt: updatedAt)
+    }
+
     /// The member entry for a thread. `nodeID` is its machine's when that is not the group's own computer. Build 21 kept
     /// some members under the phone's environment ID.
     func member(for thread: ThreadSummary, nodeID: String? = nil) -> ThreadGroupMemberRecord? {
@@ -239,18 +245,7 @@ public enum ThreadGroupResolution {
         projectFilter: String? = nil,
         projectCatalog: ThreadProjectRepositoryCatalog = .empty
     ) -> [ResolvedThreadGroupSection] {
-        var byMachineAndRaw: [String: [String: ThreadSummary]] = [:]
-        var byRawFallback: [String: ThreadSummary] = [:]
-        var ambiguousRawIDs = Set<String>()
-        for thread in threads where !thread.isArchived {
-            let raw = HostScopedThreadID.rawThreadID(from: thread.id)
-            byMachineAndRaw[thread.machineID, default: [:]][raw] = thread
-            if byRawFallback[raw] == nil {
-                byRawFallback[raw] = thread
-            } else if byRawFallback[raw]?.id != thread.id {
-                ambiguousRawIDs.insert(raw)
-            }
-        }
+        let cards = ThreadGroupCardIndex(threads: threads)
         let targetRepoIdentity = projectFilter.flatMap { ThreadProjectRepositoryCatalog.repositoryIdentity(fromUnifiedKey: $0) }
         let sortedGroups = groups.sorted { lhs, rhs in
             if lhs.position != rhs.position { return lhs.position < rhs.position }
@@ -263,12 +258,7 @@ public enum ThreadGroupResolution {
             var working = 0
             var attention = 0
             for member in group.members {
-                let card = byMachineAndRaw[member.machineID]?[member.threadID]
-                    ?? byMachineAndRaw[group.environmentID]?[member.threadID]
-                    // A member names its machine by node ID, and the phone lists a machine it is paired with under its own
-                    // environment ID, so a thread ID only one machine has is that member.
-                    ?? (member.machineID == "local" || !ambiguousRawIDs.contains(member.threadID) ? byRawFallback[member.threadID] : nil)
-                if let card {
+                if let card = cards.thread(for: member, in: group) {
                     if let machineFilter, !machineFilter.isEmpty, card.machineID != machineFilter { continue }
                     if let projectFilter, !projectFilter.isEmpty,
                        !projectCatalog.matches(thread: card, selectedProjectKey: projectFilter) { continue }

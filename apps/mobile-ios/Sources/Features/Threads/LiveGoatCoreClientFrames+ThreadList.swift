@@ -30,6 +30,9 @@ struct LiveThreadCardLifecycleRecord: Sendable {
     let providerInstanceID: String?
     var queueRevision: UInt64? = nil
     var heldNativeTurnID: String? = nil
+    var contextUsage: ThreadCardUsage? = nil
+    /// The card names an active run, also while that run waits for the person.
+    var hasActiveRun = false
 }
 
 struct LiveHostStatusCapabilities: Sendable, Equatable {
@@ -56,6 +59,7 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
     private var inboxFeedByEnv: [String: LiveInboxFeedRecord] = [:]
     private var catchUpByEnv: [String: (socketID: String, finished: Bool)] = [:]
     private var searchGapsByQuery: [String: [HistorySearchUnavailableHost]] = [:]
+    let facts = LiveThreadListFacts()
 
     func searchGaps(query: String) -> [HistorySearchUnavailableHost] { lock.withLock { searchGapsByQuery[query] ?? [] } }
 
@@ -115,6 +119,7 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             providerDriversByEnv.removeValue(forKey: environmentID)
             inboxFeedByEnv.removeValue(forKey: environmentID)
             catchUpByEnv.removeValue(forKey: environmentID)
+            facts.forget(environmentID: environmentID)
         }
     }
 
@@ -226,7 +231,8 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
 
     func buildThreadListLifecycle(forScopedID scopedID: String, hasLocalOutboxSend: Bool, isConnected: Bool, now: Date) -> ThreadListLifecycle {
         let (rec, visited) = lock.withLock { (lifecyclesByScopedID[scopedID], localVisitedAtMsByScopedID[scopedID]) }
-        return Self.makeLifecycle(record: rec, localVisitedMs: visited, hasLocalOutboxSend: hasLocalOutboxSend, isConnected: isConnected, nowMs: Int64(now.timeIntervalSince1970 * 1000.0))
+        return Self.makeLifecycle(record: rec, localVisitedMs: visited, hasLocalOutboxSend: hasLocalOutboxSend, isConnected: isConnected,
+                                  isMarkedUnread: facts.manualUnread.threadIDs.contains(scopedID), nowMs: Int64(now.timeIntervalSince1970 * 1000.0))
     }
 
     func buildLifecycleSnapshotBatch(
@@ -234,13 +240,14 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         fallbackActiveEnv: String?, queuedScopedKeys: Set<String>, now: Date
     ) -> (lifecycles: [String: ThreadListLifecycle], hostStatusByEnv: [String: LiveHostStatusCapabilities], remoteHostStatusByNodeID: [String: LiveHostStatusCapabilities]) {
         let nowMs = Int64(now.timeIntervalSince1970 * 1000.0)
+        let markedUnread = facts.manualUnread.threadIDs
         return lock.withLock {
             var lifecycles: [String: ThreadListLifecycle] = [:], remoteCaps: [String: LiveHostStatusCapabilities] = [:]
             lifecycles.reserveCapacity(threadIDs.count)
             for id in threadIDs {
                 let rec = lifecyclesByScopedID[id]
                 let transport = rec?.transportEnvironmentID ?? HostScopedThreadID.environmentID(from: id) ?? fallbackActiveEnv ?? ""
-                lifecycles[id] = Self.makeLifecycle(record: rec, localVisitedMs: localVisitedAtMsByScopedID[id], hasLocalOutboxSend: queuedScopedKeys.contains(id), isConnected: connectedEnvs.contains(transport), nowMs: nowMs)
+                lifecycles[id] = Self.makeLifecycle(record: rec, localVisitedMs: localVisitedAtMsByScopedID[id], hasLocalOutboxSend: queuedScopedKeys.contains(id), isConnected: connectedEnvs.contains(transport), isMarkedUnread: markedUnread.contains(id), nowMs: nowMs)
                 if let rNode = rec?.remoteMachineNodeID, remoteCaps[rNode] == nil, let tEnv = rec?.transportEnvironmentID {
                     remoteCaps[rNode] = hostStatusByEnv[tEnv] ?? LiveHostStatusCapabilities()
                 }
@@ -253,20 +260,26 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         }
     }
 
-    private static func makeLifecycle(record rec: LiveThreadCardLifecycleRecord?, localVisitedMs: Int64?, hasLocalOutboxSend: Bool, isConnected: Bool, nowMs: Int64) -> ThreadListLifecycle {
+    private static func makeLifecycle(record rec: LiveThreadCardLifecycleRecord?, localVisitedMs: Int64?, hasLocalOutboxSend: Bool, isConnected: Bool, isMarkedUnread: Bool, nowMs: Int64) -> ThreadListLifecycle {
         guard let rec else { return ThreadListLifecycle(canOperate: isConnected, hasQueuedSend: hasLocalOutboxSend) }
         let raisedHand = raisedHandWhileSnoozed(rec)
+        let isQueued = hasQueuedTurnStart(rec, nowMs: nowMs) || hasLocalOutboxSend
+        let isWoke = Self.isWoke(rec, localVisitedMs: localVisitedMs, raisedHand: raisedHand, nowMs: nowMs)
+        // Web offers it for a finished thread that is not running; a thread that already reads as unread needs no mark.
+        let isFinishedAndRead = rec.latestRunCompletedAtMs != nil && !rec.unread && !isWoke && !rec.isWorking && !rec.isWaiting
+            && !rec.needsInput && !rec.hasOpenApprovalOrOtherRequest && !isQueued
         var lifecycle = ThreadListLifecycle(
             settled: rec.settled, snoozedUntil: rec.snoozedUntil, isWorking: rec.isWorking,
-            canSnooze: !rec.hasOpenApprovalOrOtherRequest && !rec.hasChildAttention && !hasQueuedTurnStart(rec, nowMs: nowMs) && !hasLocalOutboxSend,
+            canSnooze: !rec.hasOpenApprovalOrOtherRequest && !rec.hasChildAttention && !isQueued,
             branch: rec.branch, remoteMachineName: rec.remoteMachineName, canOperate: isConnected,
-            canMarkUnread: false, canTurnIntoProject: false, turnIntoProjectBlocked: false,
+            canMarkUnread: isFinishedAndRead && !isMarkedUnread, canTurnIntoProject: false, turnIntoProjectBlocked: false,
             autoSettleDisabled: rec.autoSettleDisabled, needsInput: rec.needsInput,
             hasChildAttention: rec.hasChildAttention, isWaiting: rec.isWaiting,
-            isWoke: isWoke(rec, localVisitedMs: localVisitedMs, raisedHand: raisedHand, nowMs: nowMs),
+            isWoke: isWoke,
             hasQueuedSend: hasLocalOutboxSend, raisedHandWhileSnoozed: raisedHand, operateScopePending: false
         )
         lifecycle.wokeAt = rec.wokeAt
+        lifecycle.isMarkedUnread = isMarkedUnread
         return lifecycle
     }
 
@@ -360,7 +373,8 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             remoteMachineNodeID: isRelayedRemote ? remoteNodeID : nil,
             remoteMachineName: isRelayedRemote ? (nonEmpty(remoteObj?["name"]) ?? remoteNodeID) : nil,
             autoSettleDisabled: nonEmpty(obj["autoSettleDisabledAt"]) != nil,
-            providerInstanceID: providerInstanceID, queueRevision: queueRevision, heldNativeTurnID: heldNativeTurnID
+            providerInstanceID: providerInstanceID, queueRevision: queueRevision, heldNativeTurnID: heldNativeTurnID,
+            contextUsage: ThreadCardUsage(card: obj), hasActiveRun: nonEmpty(obj["activeRunId"]) != nil
         )
     }
 

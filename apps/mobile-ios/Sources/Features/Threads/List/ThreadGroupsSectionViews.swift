@@ -9,6 +9,8 @@ public struct ThreadGroupsSectionListView: View {
     let onSelectThread: (ThreadSummary) -> Void
     let onRenameGroup: (ThreadGroupRecord) -> Void
     let onDeleteGroup: (ThreadGroupRecord) -> Void
+    let onOpenBoard: (ThreadGroupRecord) -> Void
+    let onMoveGroup: (ThreadGroupRecord, ThreadListMoveDirection) -> Void
     /// Folded groups stay folded, as web keeps them (\`sections.ts:55-91\`).
     @AppStorage("goat.threadGroups.collapsedIDs") private var collapsedIDList = ""
     private var collapsedGroupIDs: Set<String> { Set(collapsedIDList.split(separator: ",").map(String.init)) }
@@ -17,12 +19,16 @@ public struct ThreadGroupsSectionListView: View {
         sections: [ResolvedThreadGroupSection],
         onSelectThread: @escaping (ThreadSummary) -> Void,
         onRenameGroup: @escaping (ThreadGroupRecord) -> Void,
-        onDeleteGroup: @escaping (ThreadGroupRecord) -> Void
+        onDeleteGroup: @escaping (ThreadGroupRecord) -> Void,
+        onOpenBoard: @escaping (ThreadGroupRecord) -> Void,
+        onMoveGroup: @escaping (ThreadGroupRecord, ThreadListMoveDirection) -> Void
     ) {
         self.sections = sections
         self.onSelectThread = onSelectThread
         self.onRenameGroup = onRenameGroup
         self.onDeleteGroup = onDeleteGroup
+        self.onOpenBoard = onOpenBoard
+        self.onMoveGroup = onMoveGroup
     }
 
     public var body: some View {
@@ -72,9 +78,14 @@ public struct ThreadGroupsSectionListView: View {
                         .buttonStyle(.plain)
                         .accessibilityValue(isCollapsed ? (isKo ? "접힘" : "Collapsed") : (isKo ? "펼쳐짐" : "Expanded"))
                         Menu {
+                            Button(isKo ? "보드 열기" : "Open board") { onOpenBoard(section.group) }
                             Button(isKo ? "그룹 이름 변경" : "Rename group") {
                                 onRenameGroup(section.group)
                             }
+                            Button(isKo ? "위로 이동" : "Move up") { onMoveGroup(section.group, .up) }
+                                .disabled(ThreadGroupsStore.neighbour(of: section.group, .up, in: sections.map(\.group)) == nil)
+                            Button(isKo ? "아래로 이동" : "Move down") { onMoveGroup(section.group, .down) }
+                                .disabled(ThreadGroupsStore.neighbour(of: section.group, .down, in: sections.map(\.group)) == nil)
                             Button(isKo ? "그룹 삭제" : "Delete group", role: .destructive) {
                                 onDeleteGroup(section.group)
                             }

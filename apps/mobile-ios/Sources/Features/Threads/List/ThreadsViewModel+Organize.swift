@@ -11,7 +11,7 @@ extension ThreadsViewModel {
             capabilities: lifecycle.capabilities(forMachine: thread.machineID),
             calls: lifecycle.calls,
             presets: lifecycle.presets(forMachine: thread.machineID),
-            workingShelfEnabled: preferences.shelves.workingShelfEnabled,
+            workingShelfEnabled: shelves.workingShelfEnabled,
             canOpenArrangement: destinations.arrangeThreads != nil,
             canStartThreadOnBranch: destinations.newThreadOnBranch != nil && ThreadBranchDraft.projectFolder(of: thread) != nil
         )

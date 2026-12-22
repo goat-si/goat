@@ -463,6 +463,7 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
                 let hitMachineID = rawHost.flatMap { frames.catalog.transportEnvironmentID(forLocalNodeID: $0) } ?? rawHost ?? batch.transportEnvID
                 let isDirect = hitMachineID == batch.transportEnvID
                 let scopedID = HostScopedThreadID.format(environmentID: hitMachineID, threadID: hit.rawThreadId)
+                frames.threadList.facts.recordSearchMatch(threadID: scopedID, messageID: hit.messageId, query: trimmed)
                 let live = liveByScopedID[scopedID]
                 let machineName = hit.hostName?.trimmedNonEmpty ?? live?.machineName ?? machineDisplayName(for: hitMachineID)
                 let listStatus = Self.threadListStatus(from: hit.statusRaw, fallback: live?.status ?? .ready)
