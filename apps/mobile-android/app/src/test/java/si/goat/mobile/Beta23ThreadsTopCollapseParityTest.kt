@@ -390,6 +390,25 @@ class Beta23ThreadsTopCollapseParityTest {
         }
     }
 
+    /** RN reads every thread for the fold (`threadListBotsFoldRows.ts:11-24`), and a bot launches most of its coding work. */
+    @Test
+    fun codingWorkABotLaunchedIsInTheFoldAndNowhereElse() {
+        val session = thread("goat-bot-session:main", "GOAT")
+        val launched = botWork("thr_launched")
+        val nested = botWork("thr_nested", title = "Check the relay")
+        val idle = thread("thr_1", "Parser")
+        val metadata = listOf(
+            meta(session).copy(isBotSession = true), meta(launched, launchedBy = "goat-bot-session:main", isBotCoding = true),
+            meta(nested, launchedBy = "thr_launched", isBotCoding = true), meta(idle),
+        )
+        screen(client(session, launched, nested, idle, metadata = metadata)).use { screen ->
+            screen.awaitText("Bots · 2 running")
+            assertFalse("${screen.texts()}", "Fix the relay" in screen.texts() || "Check the relay" in screen.texts())
+            screen.tap("Bots, 2 running")
+            for (title in listOf("Fix the relay", "Check the relay", "Parser")) assertEquals("$title in ${screen.texts()}", 1, screen.texts().count { it == title })
+        }
+    }
+
     @Test
     fun onlyBotWorkStillSaysThatThereAreNoThreads() {
         val bot = botWork()

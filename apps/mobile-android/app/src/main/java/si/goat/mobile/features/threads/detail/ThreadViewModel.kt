@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.rpc.OutboxCopy
 import si.goat.mobile.core.rpc.PromptSuggestionFrameStore
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
@@ -780,7 +781,7 @@ class ThreadViewModel(
     /** Shows how a send went. The notice of a message that has to wait goes away once it stops waiting. */
     private fun showSendResult(result: CoreActionResult, message: String?) {
         queuedNoticeJob?.cancel()
-        val shown = if (result is CoreActionResult.QueuedOffline) say(ThreadNotice.QUEUED) else message
+        val shown = if (result is CoreActionResult.QueuedOffline) result.message.takeIf(OutboxCopy::saysSaved) ?: say(ThreadNotice.QUEUED) else message
         chrome.update { it.copy(feedbackMessage = shown) }
         if (result is CoreActionResult.QueuedOffline) queuedNoticeJob = scope.launch {
             threadFlow.awaitOutboxSettled(result.outboxId)

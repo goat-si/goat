@@ -67,16 +67,27 @@ internal fun orderedMarkerProbes(start: Int, count: Int): List<String> {
     return ('0'..'9').map { digit -> digit.toString().repeat(digits) + "." }
 }
 
-/**
- * A list with one marker column: every item's text starts at the same x whatever its number, each marker shares its
- * text's baseline, and an item draws its own blocks, so nested lists, code and tables keep their structure.
- */
+/** A list whose items draw their own blocks, so nested lists, code and tables keep their structure. */
 @Composable
 internal fun RichListView(list: RichBlock.ListBlock, env: RichBlockEnv) {
-    val markerStyle = env.body.copy(color = GoatTheme.colors.foregroundMuted)
-    val checkboxSize = with(LocalDensity.current) { (env.body.fontSize * 1.1f).toDp() }
-    val markerWidth = rememberMarkerWidth(list, markerStyle, checkboxSize)
     val inner = env.copy(listDepth = env.listDepth + 1)
+    RichListLayout(list, env.body, env.listDepth) { _, item -> RichBlockChildren(item.blocks, inner) }
+}
+
+/**
+ * The marker column of [list]: every item's text starts at the same x whatever its number, and each marker shares its
+ * text's baseline. [content] draws an item.
+ */
+@Composable
+internal fun RichListLayout(
+    list: RichBlock.ListBlock,
+    body: TextStyle,
+    depth: Int,
+    content: @Composable (index: Int, item: RichListItem) -> Unit,
+) {
+    val markerStyle = body.copy(color = GoatTheme.colors.foregroundMuted)
+    val checkboxSize = with(LocalDensity.current) { (body.fontSize * 1.1f).toDp() }
+    val markerWidth = rememberMarkerWidth(list, markerStyle, checkboxSize)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         list.items.forEachIndexed { index, item ->
             Row(Modifier.fillMaxWidth()) {
@@ -90,7 +101,7 @@ internal fun RichListView(list: RichBlock.ListBlock, env: RichBlockEnv) {
                     }
                 } else {
                     Text(
-                        text = if (list.ordered) "${list.start + index}." else bulletForDepth(env.listDepth),
+                        text = if (list.ordered) "${list.start + index}." else bulletForDepth(depth),
                         style = markerStyle.copy(textAlign = if (list.ordered) TextAlign.End else TextAlign.Start),
                         maxLines = 1,
                         softWrap = false,
@@ -101,7 +112,7 @@ internal fun RichListView(list: RichBlock.ListBlock, env: RichBlockEnv) {
                     modifier = Modifier.weight(1f).padding(start = MarkerGap).alignByBaseline(),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    RichBlockChildren(item.blocks, inner)
+                    content(index, item)
                 }
             }
         }

@@ -207,6 +207,7 @@ internal fun ThreadUserMessageRow(
             footer.onMoveQueuedDown?.let { moveDown -> ReplyActionButton(Icons.Rounded.KeyboardArrowDown, stringResource(R.string.b23t_queue_down), moveDown) }
             footer.onEditPending?.let { edit -> ReplyActionButton(Icons.Outlined.Edit, stringResource(R.string.b23t_edit_message), edit) }
             footer.onCancelQueued?.let { cancel -> ReplyActionButton(Icons.Rounded.Close, stringResource(R.string.b23t_cancel_queued), cancel) }
+            if (!footer.pending) ThreadUserMessageBranchFooterActions(item)
             if (copyText.isNotBlank()) {
                 Box {
                     ReplyActionButton(
@@ -242,6 +243,7 @@ internal fun ThreadUserMessageRow(
                 ReplyActionButton(Icons.Rounded.MoreHoriz, actionsLabel, onOpenActions)
             }
         }
+        if (!footer.pending) ThreadMessageBranchSwitcherPill(item.id)
         footer.waitReason?.let { reason ->
             Text(
                 reason, style = GoatTheme.textAppearance.text(TextStyle(fontSize = 12.sp)), color = colors.foregroundMuted,

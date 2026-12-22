@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
@@ -59,7 +58,9 @@ import si.goat.mobile.features.richcontent.markdown.MAX_DETAILS_NESTING_DEPTH
 import si.goat.mobile.features.richcontent.markdown.MarkdownDetailsFold
 import si.goat.mobile.features.richcontent.markdown.RichBlock
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownBlockCache
+import si.goat.mobile.features.richcontent.markdown.RichListLayout
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
+import si.goat.mobile.features.richcontent.markdown.richBlocksToMarkdown
 import si.goat.mobile.features.threads.composer.ComposerInlineTokens
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import kotlin.math.min
@@ -218,15 +219,17 @@ private fun userMessageBlocks(markdown: String): List<UserMessageBlock> {
     return blocks.mapIndexed { index, block ->
         val start = blockLineStart(markdown, block.sourceOffset)
         val end = blocks.getOrNull(index + 1)?.let { blockLineStart(markdown, it.sourceOffset) }?.coerceAtLeast(start) ?: markdown.length
-        val drawnHere = when (block) {
-            is RichBlock.Fence, is RichBlock.Details, is RichBlock.Quote, is RichBlock.ArtifactTemplate -> true
-            is RichBlock.Paragraph -> hasComposerTokens(block.text, atStart = index == 0)
-            is RichBlock.Heading -> hasComposerTokens(block.text)
-            is RichBlock.ListBlock -> block.items.any { hasComposerTokens(it) }
-            is RichBlock.Rule, is RichBlock.Table, is RichBlock.MathDisplay -> false
-        }
-        UserMessageBlock(block, markdown.substring(start, end).trimEnd(), drawnHere)
+        UserMessageBlock(block, markdown.substring(start, end).trimEnd(), isDrawnHere(block, atStart = index == 0))
     }
+}
+
+/** A list is drawn here as soon as one of its items holds such a block, however deep. */
+private fun isDrawnHere(block: RichBlock, atStart: Boolean = false): Boolean = when (block) {
+    is RichBlock.Fence, is RichBlock.Details, is RichBlock.Quote, is RichBlock.ArtifactTemplate -> true
+    is RichBlock.Paragraph -> hasComposerTokens(block.text, atStart)
+    is RichBlock.Heading -> hasComposerTokens(block.text)
+    is RichBlock.ListBlock -> block.items.any { item -> item.blocks.any { isDrawnHere(it) } }
+    is RichBlock.Rule, is RichBlock.Table, is RichBlock.MathDisplay -> false
 }
 
 /** Where the line of [offset] starts. The Rust parser reports a block after its indentation, which decides how a list nests. */
@@ -295,6 +298,7 @@ private fun UserMessageBlockView(
     onCopyCode: (String) -> Unit,
     onOpenThreadLink: ((String) -> Unit)?,
     foldDepth: Int,
+    listDepth: Int = 0,
 ) {
     val colors = GoatTheme.colors
     val clipboard = LocalClipboardManager.current
@@ -304,15 +308,11 @@ private fun UserMessageBlockView(
             val size = readerTextStyle(TextStyle(fontSize = HEADING_SIZES[(block.level - 1).coerceIn(HEADING_SIZES.indices)])).fontSize
             UserMessageText(block.text, body.copy(fontSize = size, lineHeight = size * 1.32f, fontWeight = FontWeight.Bold), onOpenThreadLink)
         }
-        is RichBlock.ListBlock -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            block.items.forEachIndexed { index, item ->
-                Row {
-                    Text(
-                        text = if (block.ordered) "${block.start + index}." else "•",
-                        style = body.copy(color = colors.foregroundMuted),
-                        modifier = Modifier.widthIn(min = 22.dp),
-                    )
-                    UserMessageText(item, body, onOpenThreadLink, Modifier.weight(1f))
+        is RichBlock.ListBlock -> RichListLayout(block, body, listDepth) { index, item ->
+            item.blocks.forEachIndexed { at, child ->
+                key(at) {
+                    val nested = UserMessageBlock(child, richBlocksToMarkdown(listOf(child)), drawnHere = true)
+                    UserMessageBlockView(nested, "$messageId:$index.$at", atStart = false, onCopyCode, onOpenThreadLink, foldDepth, listDepth + 1)
                 }
             }
         }
@@ -349,7 +349,9 @@ private fun UserMessageBlockView(
             Text(part.source, style = body)
         }
         is RichBlock.Paragraph -> UserMessageText(block.text, body, onOpenThreadLink, allowSlashCommand = atStart && foldDepth == 0)
-        is RichBlock.ArtifactTemplate, is RichBlock.Rule, is RichBlock.Table, is RichBlock.MathDisplay -> UserMessageText(part.source, body, onOpenThreadLink)
+        is RichBlock.ArtifactTemplate -> UserMessageText(part.source, body, onOpenThreadLink)
+        is RichBlock.Rule, is RichBlock.Table, is RichBlock.MathDisplay ->
+            RichMarkdownDocument(part.source, visualScopeId = messageId, mathRenderingEnabled = block is RichBlock.MathDisplay)
     }
 }
 

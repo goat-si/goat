@@ -185,6 +185,8 @@ class Beta23ThreadBubblesErrorsL10nTest : Beta22ThreadSteerSyncHarness() {
 
     @Test
     fun rm16_aMessageReadsAsMarkdownAndKeepsItsTokens() = bubble(everything) {
+        assertEquals("A long message is folded, and a folded part has no height", 0f, heightOf("mc^2"))
+        click("Show full message")
         val shown = texts()
         for (cell in listOf("Name", "State", "Build", "Green")) assertTrue("Cell $cell in $shown", has(cell))
         assertTrue("A quote has no marker: $shown", has("Quoted @src/Main.kt here"))
