@@ -14,11 +14,15 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
+import java.net.URLDecoder
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.transport.FleetHubClient
 import si.goat.mobile.features.library.GoatRemoteMachinesSource
 import si.goat.mobile.features.liveview.LiveViewHostRpc
@@ -182,7 +186,8 @@ object GitLiveSubscriptionStore {
             var accepted = false
             _vcsStatusByScopedCwd.update { cur ->
                 val prev = cur[key]
-                if (prev != null && prev.revision > event.revision) cur
+                // Revisions count within one host watch and start over with the next, so only the same one can be stale.
+                if (prev != null && prev.subId == event.subId && prev.revision > event.revision) cur
                 else {
                     accepted = true
                     cur + (key to event)
@@ -244,20 +249,30 @@ object GitLiveSubscriptionStore {
 }
 
 /**
- * Lifecycle-bound host subscription controller for `subscribe_vcs_branch` and `subscribe_workspace`.
- * Calling [stop] immediately unsubscribes both topics so hidden or backgrounded Git sheets never spin CPU.
+ * Lifecycle-bound host subscription controller for `subscribe_vcs_branch`, `subscribe_workspace` and, for screens that
+ * show the full status, `subscribe_vcs_status`. Calling [stop] immediately unsubscribes every topic so hidden or backgrounded Git sheets never spin CPU.
  */
-internal class GitLiveSubscriptionController {
-    private data class BindingKey(val environmentId: String, val cwd: String, val threadId: String?)
+internal class GitLiveSubscriptionController(
+    /** The id a scope has now: a reconnect replays every topic under a new one. Null when the client cannot tell. */
+    private val currentSubId: (environmentId: String, scopeId: String) -> String? = { _, _ -> null },
+) {
+    private data class ActiveSub(val environmentId: String, val scopeId: String, val firstSubId: String)
 
+    private data class BindingKey(val environmentId: String, val cwd: String, val threadId: String?, val status: Boolean)
+
+    private val instance = instances.incrementAndGet()
     private var activeKey: BindingKey? = null
     private var activeRpc: LiveViewHostRpc? = null
-    private val activeSubs = mutableListOf<Pair<String, String>>()
-    private var workspaceSubId: String? = null
+    private val activeSubs = mutableListOf<ActiveSub>()
+    private var workspaceSub: ActiveSub? = null
+    private var statusSub: ActiveSub? = null
+
+    private val ActiveSub.id: String get() = currentSubId(environmentId, scopeId) ?: firstSubId
 
     val isRunning: Boolean get() = activeKey != null && activeSubs.isNotEmpty()
-    val activeSubIds: Set<String> get() = activeSubs.mapTo(LinkedHashSet()) { it.second }
-    val activeWorkspaceSubId: String? get() = workspaceSubId
+    val activeSubIds: Set<String> get() = activeSubs.mapTo(LinkedHashSet()) { it.id }
+    val activeWorkspaceSubId: String? get() = workspaceSub?.id
+    val activeStatusSubId: String? get() = statusSub?.id
 
     fun start(
         liveRpc: LiveViewHostRpc?,
@@ -265,6 +280,7 @@ internal class GitLiveSubscriptionController {
         cwd: String?,
         threadId: String?,
         machineRef: JSONObject? = null,
+        includeStatus: Boolean = false,
     ) {
         val cleanEnv = environmentId.trim()
         val cleanCwd = cwd?.trim().orEmpty()
@@ -274,25 +290,31 @@ internal class GitLiveSubscriptionController {
             return
         }
         val machineKey = machineRef?.optString("nodeId").orEmpty()
-        val nextKey = BindingKey("$cleanEnv::$machineKey", cleanCwd, cleanThread)
+        val nextKey = BindingKey("$cleanEnv::$machineKey", cleanCwd, cleanThread, includeStatus)
         if (activeKey == nextKey && activeRpc === liveRpc) return
         stop()
 
         val hash = cleanCwd.hashCode().toUInt().toString(16)
-        val scopeHost = machineKey.ifBlank { cleanEnv }
+        // Two Git sheets can watch one folder; each needs its own scope, or one would end the other's watch.
+        val scopeSuffix = "${machineKey.ifBlank { cleanEnv }}:$hash:$instance"
         fun baseParams() = JSONObject().put("cwd", cleanCwd).apply {
             cleanThread?.let { put("threadId", it) }
             machineRef?.let { put("machine", JSONObject(it.toString())) }
         }
-        liveRpc.subscribeLiveViewTopicWithId(
-            "vcs-branch:$scopeHost:$hash", cleanEnv, TOPIC_SUBSCRIBE_VCS_BRANCH, baseParams(),
-        )?.let { activeSubs += cleanEnv to it }
-        liveRpc.subscribeLiveViewTopicWithId(
-            "workspace:$scopeHost:$hash", cleanEnv, TOPIC_SUBSCRIBE_WORKSPACE,
-            baseParams().put("directories", JSONArray().put("")),
-        )?.let { subId ->
-            activeSubs += cleanEnv to subId
-            workspaceSubId = subId
+        fun subscribe(scopeId: String, topic: String, params: JSONObject): ActiveSub? =
+            liveRpc.subscribeLiveViewTopicWithId(scopeId, cleanEnv, topic, params)
+                ?.let { ActiveSub(cleanEnv, scopeId, it) }
+                ?.also(activeSubs::add)
+
+        subscribe("vcs-branch:$scopeSuffix", TOPIC_SUBSCRIBE_VCS_BRANCH, baseParams())
+        workspaceSub = subscribe(
+            "workspace:$scopeSuffix", TOPIC_SUBSCRIBE_WORKSPACE, baseParams().put("directories", JSONArray().put("")),
+        )
+        if (includeStatus) {
+            statusSub = subscribe(
+                "vcs-status:$scopeSuffix", TOPIC_SUBSCRIBE_VCS_STATUS,
+                baseParams().put("includePr", true).put("includeBranchChanges", true),
+            )
         }
         if (activeSubs.isNotEmpty()) {
             activeRpc = liveRpc
@@ -301,16 +323,19 @@ internal class GitLiveSubscriptionController {
     }
 
     fun stop() {
-        activeRpc?.let { rpc -> activeSubs.forEach { (envId, subId) -> runCatching { rpc.unsubscribeLiveViewTopic(envId, subId) } } }
+        activeRpc?.let { rpc -> activeSubs.forEach { sub -> runCatching { rpc.unsubscribeLiveViewTopic(sub.environmentId, sub.id) } } }
         activeSubs.clear()
-        workspaceSubId = null
+        workspaceSub = null
+        statusSub = null
         activeRpc = null
         activeKey = null
     }
 
     companion object {
+        private val instances = AtomicLong()
         const val TOPIC_SUBSCRIBE_VCS_BRANCH = "subscribe_vcs_branch"
         const val TOPIC_SUBSCRIBE_WORKSPACE = "subscribe_workspace"
+        const val TOPIC_SUBSCRIBE_VCS_STATUS = "subscribe_vcs_status"
     }
 }
 
@@ -323,6 +348,8 @@ internal fun BindGitLiveSubscriptions(
     active: Boolean = true,
     onActiveChanged: (Boolean) -> Unit = {},
     onWorkspaceSubIdChanged: (String?) -> Unit = {},
+    /** Set by a screen that shows the full status: subscribes `subscribe_vcs_status` and reports its subscription. */
+    onStatusSubIdChanged: ((String?) -> Unit)? = null,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val paneVisible = LocalWorkspacePaneVisible.current
@@ -337,30 +364,61 @@ internal fun BindGitLiveSubscriptions(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val effectiveActive = active && paneVisible && lifecycleStarted
-    val controller = remember { GitLiveSubscriptionController() }
+    val controller = remember(coreClient) {
+        GitLiveSubscriptionController { envId, scopeId ->
+            LiveHostRuntimeRegistry.resolve(coreClient)?.rpcCoordinator?.subscriptionIdForScope(envId, scopeId)
+        }
+    }
     val latestOnActiveChanged by rememberUpdatedState(onActiveChanged)
     val latestOnWorkspaceSubIdChanged by rememberUpdatedState(onWorkspaceSubIdChanged)
+    val latestOnStatusSubIdChanged by rememberUpdatedState(onStatusSubIdChanged)
     val liveRpc = coreClient as? LiveViewHostRpc
 
     LaunchedEffect(controller, coreClient, liveRpc, environmentId, cwd, threadId, effectiveActive) {
         if (effectiveActive && !cwd.isNullOrBlank()) {
-            val (transportEnv, machineRef) = resolveGitSubscriptionRoute(coreClient, environmentId)
-            controller.start(liveRpc, transportEnv, cwd, threadId, machineRef)
+            val (targetEnv, rawThreadId) = decodeGitSubscriptionThread(environmentId, threadId)
+            val (transportEnv, machineRef) = resolveGitSubscriptionRoute(coreClient, targetEnv)
+            controller.start(liveRpc, transportEnv, cwd, rawThreadId, machineRef, includeStatus = latestOnStatusSubIdChanged != null)
             latestOnWorkspaceSubIdChanged(controller.activeWorkspaceSubId)
+            latestOnStatusSubIdChanged?.invoke(controller.activeStatusSubId)
         } else {
             controller.stop()
             latestOnWorkspaceSubIdChanged(null)
+            latestOnStatusSubIdChanged?.invoke(null)
         }
         latestOnActiveChanged(effectiveActive)
+        if (!controller.isRunning) return@LaunchedEffect
+        // Frames after a reconnect carry the replayed ids; tell the screen before it looks for its own.
+        merge(GitLiveSubscriptionStore.vcsStatusByScopedCwd, GitLiveSubscriptionStore.workspaceChangesBySubId).collect {
+            latestOnWorkspaceSubIdChanged(controller.activeWorkspaceSubId)
+            latestOnStatusSubIdChanged?.invoke(controller.activeStatusSubId)
+        }
     }
     DisposableEffect(controller) {
         onDispose {
             controller.stop()
             latestOnWorkspaceSubIdChanged(null)
+            latestOnStatusSubIdChanged?.invoke(null)
             latestOnActiveChanged(false)
         }
     }
 }
+
+/** The machine and wire thread id of a thread a screen names, unpacking host-scoped and `goat2-remote:node:thread` ids. */
+internal fun decodeGitSubscriptionThread(environmentId: String, threadId: String?): Pair<String, String?> {
+    val scoped = threadId?.trim()?.takeIf { it.isNotEmpty() }?.let { HostScopedThreadId.parse(it, environmentId) }
+        ?: return environmentId to null
+    val target = scoped.environmentId.ifBlank { environmentId }
+    val rest = scoped.threadId.takeIf { it.startsWith(REMOTE_THREAD_PREFIX) }?.removePrefix(REMOTE_THREAD_PREFIX)
+        ?: return target to scoped.threadId
+    val separator = rest.indexOf(':')
+    if (separator !in 1 until rest.lastIndex) return target to scoped.threadId
+    val rawNode = rest.substring(0, separator)
+    val node = runCatching { URLDecoder.decode(rawNode, "UTF-8") }.getOrDefault(rawNode).trim()
+    return if (node.isEmpty()) target to scoped.threadId else node to rest.substring(separator + 1)
+}
+
+private const val REMOTE_THREAD_PREFIX = "goat2-remote:"
 
 internal fun resolveGitSubscriptionRoute(
     coreClient: GoatCoreClient,

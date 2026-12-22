@@ -1,5 +1,11 @@
 package si.goat.mobile.features.devtools.files
 
+import si.goat.mobile.core.models.HostScopedThreadId
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
@@ -82,6 +88,9 @@ internal class FilesBrowserDestinationStoreHolder : ViewModel() {
     }
 }
 
+/** Pixels the preview scrolls to bring its [row]th line near the top: rows of [lineHeight] 2dp apart, three kept above. */
+private fun Density.previewLineOffset(row: Int, lineHeight: Int): Int = (lineHeight + 2.dp.roundToPx()) * (row - 3).coerceAtLeast(0)
+
 /**
  * Route entry for `GoatRoute.ProjectFiles`, sharing the same RN 1:1 [FilesBrowserScreen] surface
  * with project-scoped title resolution (RN `ThreadFilesRouteScreen.tsx:256-306`).
@@ -95,6 +104,7 @@ fun ProjectFilesScreen(
     modifier: Modifier = Modifier,
     cwd: String? = null,
     projectName: String? = null,
+    onOpenMarkdownFileLink: ((path: String, line: Int?) -> Unit)? = null,
 ) {
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val resolvedName = projectName?.takeIf { it.isNotBlank() }
@@ -110,6 +120,7 @@ fun ProjectFilesScreen(
         cwd = cwd,
         projectSubtitle = resolvedName,
         scopeKey = "project:$environmentId:$projectId:${cwd.orEmpty()}",
+        onOpenMarkdownFileLink = onOpenMarkdownFileLink,
     )
 }
 
@@ -129,6 +140,8 @@ fun FilesBrowserScreen(
     projectSubtitle: String? = null,
     scopeKey: String? = null,
     onCreateFolder: ((String) -> Unit)? = null,
+    /** Opens a workspace file a Markdown preview links to; without it the file replaces the preview. */
+    onOpenMarkdownFileLink: ((path: String, line: Int?) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val storeHolder: FilesBrowserDestinationStoreHolder = viewModel()
@@ -159,7 +172,22 @@ fun FilesBrowserScreen(
     BackHandler(onBack = dismissDestination)
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val contentSearch by viewModel.contentSearchState.collectAsStateWithLifecycle()
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
+    val openLink by rememberUpdatedState(onOpenMarkdownFileLink ?: viewModel::openFileAtLine)
+    val preview = remember(viewModel, coreClient, environmentId, threadId, state.selectedFilePath) {
+        val scoped = threadId?.let(HostScopedThreadId::parse)
+        WorkspacePreviewContext(
+            host = coreClient,
+            environmentId = environmentId?.takeIf { it.isNotBlank() } ?: scoped?.environmentId.orEmpty().ifBlank {
+                coreClient.workspace.value.hosts.firstOrNull { it.isActive }?.id.orEmpty()
+            },
+            threadId = scoped?.threadId?.takeIf { it.isNotBlank() },
+            path = state.selectedFilePath,
+            loadAsset = viewModel::loadAsset,
+            onOpenMarkdownFileLink = { path, line -> openLink(path, line) },
+        )
+    }
 
     var newFolderDialogOpen by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
@@ -212,6 +240,14 @@ fun FilesBrowserScreen(
             )
         }
 
+        if (state.isSearchActive) {
+            FilesSearchModeSwitch(
+                mode = contentSearch.mode,
+                onSelect = viewModel::setSearchMode,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
+
         if (state.actionErrorMessage != null) {
             GoatFeedbackBanner(
                 message = state.actionErrorMessage.orEmpty(),
@@ -222,7 +258,17 @@ fun FilesBrowserScreen(
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (state.isSearchActive) {
+            if (state.isSearchActive && contentSearch.mode == FilesSearchMode.CONTENTS) {
+                FilesContentSearchPanel(
+                    state = contentSearch,
+                    onOpenMatch = { match ->
+                        viewModel.updateSearchQuery("")
+                        viewModel.openFileAtLine(match.path, match.lineNumber)
+                    },
+                    onRetry = { viewModel.updateSearchQuery(state.searchQuery) },
+                    onClear = { viewModel.updateSearchQuery("") },
+                )
+            } else if (state.isSearchActive) {
                 when {
                     state.isSearching -> Column(modifier = Modifier.padding(16.dp)) {
                         GoatStateCard(
@@ -337,6 +383,19 @@ fun FilesBrowserScreen(
                             }
                         }
 
+                        // A file opened at a line starts with that line in view: the preview is one tall list item.
+                        val density = LocalDensity.current
+                        val textMeasurer = rememberTextMeasurer()
+                        val loadedPreview = (state.previewState as? FilePreviewLoadState.Loaded)?.result
+                        LaunchedEffect(loadedPreview, state.highlightedLine) {
+                            val firstLine = loadedPreview?.slice?.startLine ?: return@LaunchedEffect
+                            val line = state.highlightedLine ?: return@LaunchedEffect
+                            val lineHeight = textMeasurer.measure("0", GoatTokens.MonoStyle, softWrap = false).size.height
+                            listState.scrollToItem(0, density.previewLineOffset(line - firstLine, lineHeight))
+                            // This scroll can cancel the one above before it reports that it ran.
+                            viewModel.consumeScrollToPreview()
+                        }
+
                         PullToRefreshBox(
                             isRefreshing = state.isRefreshing,
                             onRefresh = viewModel::refresh,
@@ -370,24 +429,26 @@ fun FilesBrowserScreen(
                                 }
                                 is FilePreviewLoadState.Loaded -> item(key = "preview-panel") {
                                     val result = pState.result
-                                    FilePreviewPanelCard(
-                                        preview = result,
-                                        onClose = viewModel::closePreview,
-                                        onLoadPrevious = if ((result.slice?.startLine ?: 1) > 1) {
-                                            viewModel::loadPreviousPreviewPage
-                                        } else {
-                                            null
-                                        },
-                                        onLoadMore = if (result.slice?.hasMore == true) {
-                                            viewModel::loadNextPreviewPage
-                                        } else {
-                                            null
-                                        },
-                                        highlightedLine = state.highlightedLine,
-                                        richMediaState = state.richMediaState,
-                                        onRetryRichMedia = viewModel::retryFilePreview,
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                                    )
+                                    CompositionLocalProvider(LocalWorkspacePreview provides preview) {
+                                        FilePreviewPanelCard(
+                                            preview = result,
+                                            onClose = viewModel::closePreview,
+                                            onLoadPrevious = if ((result.slice?.startLine ?: 1) > 1) {
+                                                viewModel::loadPreviousPreviewPage
+                                            } else {
+                                                null
+                                            },
+                                            onLoadMore = if (result.slice?.hasMore == true) {
+                                                viewModel::loadNextPreviewPage
+                                            } else {
+                                                null
+                                            },
+                                            highlightedLine = state.highlightedLine,
+                                            richMediaState = state.richMediaState,
+                                            onRetryRichMedia = viewModel::retryFilePreview,
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                        )
+                                    }
                                 }
                             }
 

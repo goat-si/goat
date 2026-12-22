@@ -1,5 +1,7 @@
 package si.goat.mobile.features.devtools.diff
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
@@ -390,6 +392,7 @@ fun DiffHunkHeaderRow(
  * Virtualized single diff line item rendered directly inside [LazyColumn], sharing a synchronized
  * [horizontalScrollState] and uniform [sharedRowWidth] so `+`/`-` background tints span edge-to-edge.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DiffCodeLineRow(
     line: DiffLineItem,
@@ -400,7 +403,9 @@ fun DiffCodeLineRow(
     isLastInHunk: Boolean,
     modifier: Modifier = Modifier,
     wordWrap: Boolean = false,
+    selected: Boolean = false,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val bg = when (line.kind) {
@@ -430,16 +435,24 @@ fun DiffCodeLineRow(
             )
             .then(
                 if (onClick != null) {
-                    Modifier.clickable(role = Role.Button, onClick = onClick)
+                    Modifier
+                        .semantics { this.selected = selected }
+                        .combinedClickable(
+                            role = Role.Button,
+                            onLongClickLabel = "Select a range from this line",
+                            onLongClick = onLongClick,
+                            onClick = onClick,
+                        )
                 } else {
                     Modifier
                 },
             )
+            // Drawn over the +/- tint, so a selected line still shows what changed.
+            .then(if (selected) Modifier.background(colors.foreground.copy(alpha = 0.14f)) else Modifier)
             .then(if (wordWrap) Modifier else Modifier.horizontalScroll(horizontalScrollState)),
     ) {
         Row(
             modifier = (if (wordWrap) Modifier.fillMaxWidth() else Modifier.width(sharedRowWidth))
-                .background(bg)
                 .padding(horizontal = 8.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -537,7 +550,7 @@ fun DiffReviewCommentCard(
             }
             if (!comment.resolved) {
                 Text(
-                    text = stringResource(R.string.action_open),
+                    text = if (DiffReviewCommentDispatcher.isInDraft(comment)) "In draft" else stringResource(R.string.action_open),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.foregroundMuted,
                 )

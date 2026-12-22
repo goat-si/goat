@@ -66,7 +66,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
  * `ThreadSettingsSheet`, `ThreadModelPicker`, `ThreadQueue`, `ThreadBackgroundWork`) so every
  * [GoatRouteName] entry has a live Compose destination backed by [GoatCoreClient].
  */
-internal fun GoatDestinationRegistry.registerThreadSheetDestinations(coreClient: GoatCoreClient) {
+internal fun GoatDestinationRegistry.registerThreadSheetDestinations(coreClient: GoatCoreClient, draftStore: ThreadDraftStore? = null) {
     register(GoatRouteName.ThreadInspectorFullscreen) { route ->
         val ref = (route as GoatRoute.ThreadInspectorFullscreen).ref
         val navigator = LocalGoatNavigator.current
@@ -75,6 +75,7 @@ internal fun GoatDestinationRegistry.registerThreadSheetDestinations(coreClient:
             environmentId = ref.environmentId,
             coreClient = coreClient,
             onNavigateBack = { navigator.goBack() },
+            draftStore = draftStore,
         )
     }
 
