@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
 
@@ -440,4 +441,58 @@ final class Build25ThreadListInboxTests: XCTestCase {
         let ended = try await report(["state": "blocked"], live: false)
         XCTAssertEqual(ThreadsTerminalsModel.badge(for: ended).label, "Exited")
     }
+
+    // MARK: Renders
+
+    #if canImport(UIKit)
+    func testWriteSnapshots() async throws {
+        guard let path = ProcessInfo.processInfo.environment["GOAT_SNAPSHOT_DIR"], !path.isEmpty else {
+            throw XCTSkip("Set GOAT_SNAPSHOT_DIR to write PNGs")
+        }
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let host = try await makeHost()
+        func usage(_ tokens: Int, _ amount: Double) -> [String: Any] { ["usedTokens": tokens, "cost": ["amount": amount, "currency": "USD"]] }
+        await host.emit(["type": "cards_changed", "cards": [
+            card("run", ["title": "Relay reconnect fix", "status": "running", "activeRunId": "r1", "contextUsage": usage(48_200, 1.25)]),
+            card("far", ["title": "Android parity pass", "status": "running", "activeRunId": "r2", "contextUsage": usage(9_300, 0.4),
+                         "machine": ["nodeId": "node-peer", "name": "Mac mini"]]),
+            card("done", ["title": "Release checklist", "latestRunCompletedAt": "2026-12-22T09:59:00Z"]),
+        ]])
+        await host.workspace.refresh()
+        let vm = F.viewModel()
+        let store = vm.threadGroups
+        defer { store.stopAll() }
+        try await loadGroups([group("Build 25", 0, members: [
+            ["machineId": Self.nodeID, "threadId": "run", "role": "parent"], ["machineId": "node-peer", "threadId": "far", "role": "child"],
+            ["machineId": Self.nodeID, "threadId": "done", "role": "member"],
+        ])], store, host)
+        let board = try XCTUnwrap(store.allGroups.first)
+        let preview = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview, fleetUI: FleetUIStore(defaults: defaults()))
+        await preview.refresh()
+        for (language, scheme) in [("en", ColorScheme.light), ("ko", ColorScheme.dark)] {
+            GoatL10n.setActiveLocale(Locale(identifier: language))
+            func write(_ name: String, _ view: some View) async throws {
+                let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+                window.rootViewController = UIHostingController(rootView: view
+                    .environment(\.goatPalette, .resolved(for: scheme)).environment(\.colorScheme, scheme)
+                    .environment(\.locale, Locale(identifier: language)))
+                window.makeKeyAndVisible()
+                // discipline-allow: test-fixed-sleep layout settles before an opt-in render; no child process or deadline
+                try? await Task.sleep(for: .milliseconds(900))
+                let png = UIGraphicsImageRenderer(size: window.bounds.size).pngData { window.layer.render(in: $0.cgContext) }
+                window.isHidden = true
+                try png.write(to: directory.appendingPathComponent("\(name)-\(language).png"))
+            }
+            try await write("board", ThreadGroupBoardSheet(viewModel: vm, workspace: host.workspace, group: board, threads: [],
+                                                           refresh: {}, onClose: {}))
+            for (name, query) in [("inbox", ""), ("inbox-no-match", "zzz")] {
+                let inbox = InboxViewModel()
+                inbox.searchQuery = query
+                try await write(name, InboxTabView(workspace: preview, viewModel: inbox))
+            }
+        }
+        GoatL10n.setActiveLocale(Locale(identifier: "en"))
+    }
+    #endif
 }

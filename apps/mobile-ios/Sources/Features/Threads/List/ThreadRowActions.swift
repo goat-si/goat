@@ -401,9 +401,6 @@ public enum ThreadRowActionResolver {
         if ctx.calls.contains(.rename) {
             entries.append(ThreadRowMenuEntry("Rename", .rename, image: "square.and.pencil"))
         }
-        if ctx.capabilities.contains(.titleRegeneration) && ctx.calls.contains(.regenerateTitle) {
-            entries.append(ThreadRowMenuEntry("Regenerate title", .regenerateTitle, image: "arrow.clockwise"))
-        }
         if ctx.life.canMarkUnread && ctx.calls.contains(.markUnread) {
             entries.append(ThreadRowMenuEntry("Mark unread", .markUnread, image: "envelope.badge"))
         }
