@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 final class LiveSettingsAccountService: SettingsAccountServing {
     private let client: any GoatCoreClientProtocol
+    private let pollInterval: Duration
     private var sessions: [String: String] = [:]
     private var devices: [String: (socket: String, ids: Set<String>)] = [:]
 
@@ -12,7 +13,10 @@ final class LiveSettingsAccountService: SettingsAccountServing {
         return LiveSettingsAccountService(client)
     }
 
-    init(_ client: any GoatCoreClientProtocol) { self.client = client }
+    init(_ client: any GoatCoreClientProtocol, pollInterval: Duration = .seconds(1)) {
+        self.client = client
+        self.pollInterval = pollInterval
+    }
 
     private func authorized(_ id: String, refresh: Bool = false) async throws -> (LiveGoatCoreClient, String) {
         let live = try await mobileLiveClient(client)
@@ -41,8 +45,7 @@ final class LiveSettingsAccountService: SettingsAccountServing {
         guard try live.requireAttachedSocket(for: id) == socket,
               live.frames.botSettings.snapshot(for: id).canManageAccount else { throw CancellationError() }
         let object = LiveGoatCoreClientProjections.parseJSONObject(response.body)
-        if path == "delete", response.status == 504 || object?["inFlight"] as? Bool == true ||
-            object?["error"] as? String == "account_deletion_in_progress" {
+        if path == "delete", response.status == 504 || Self.isDeletionReport(object) {
             return (response.status, object ?? [:])
         }
         guard (200..<300).contains(response.status), let object else {
@@ -53,6 +56,14 @@ final class LiveSettingsAccountService: SettingsAccountServing {
             sessions[id] = socket
         }
         return (response.status, object)
+    }
+
+    /// A deletion that did not finish answers 502, 503 or 504 with what it did so far
+    /// (account_manage_http.rs:482-571). A refusal before it started carries only `error` and `message`.
+    static func isDeletionReport(_ body: [String: Any]?) -> Bool {
+        guard let body else { return false }
+        return body["inFlight"] as? Bool == true || body["error"] as? String == "account_deletion_in_progress"
+            || body["steps"] is [Any] || body["deletionPending"] is Bool || body["status"] is [String: Any]
     }
 
     func loadStatus(machineID: String) async throws -> SettingsAccountStatus {
@@ -79,9 +90,14 @@ final class LiveSettingsAccountService: SettingsAccountServing {
         if result.inFlight && !result.deleted {
             // Poll status only. A lost response is never permission to repeat the delete.
             for _ in 0..<4 {
-                try await Task.sleep(for: .seconds(1))
-                let status = try await loadStatus(machineID: machineID)
+                try await Task.sleep(for: pollInterval)
+                // A status read that fails here must not discard the steps already received.
+                guard let status = try? await loadStatus(machineID: machineID) else {
+                    try Task.checkCancellation()
+                    continue
+                }
                 result.status = status
+                if !status.pendingDeletionSteps.isEmpty { result.steps = status.pendingDeletionSteps }
                 if !status.deletionPending { break }
             }
         }

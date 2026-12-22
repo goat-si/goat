@@ -138,8 +138,22 @@ public struct SettingsScheduledTaskEditorPage: View {
                 .accessibilityLabel("Name")
             TextField("Prompt", text: $model.draft.prompt, axis: .vertical)
                 .lineLimit(3...8)
-                .disabled(model.isSaving || model.isWebhookReadOnly)
+                .disabled(model.isPromptLocked)
                 .accessibilityLabel("Prompt")
+            if model.showsDictation, let voice = model.voice {
+                HStack(spacing: 0) {
+                    ComposerDictationStatusRow(voice: voice)
+                    Spacer(minLength: 8)
+                    ComposerDictationControl(
+                        voice: voice,
+                        onStart: { Task { await model.startDictation() } },
+                        onConfirm: { Task { await model.finishDictation() } },
+                        onCancel: { Task { await voice.cancel() } }
+                    )
+                }
+                .disabled(model.isSaving)
+                .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 8))
+            }
         }
     }
 

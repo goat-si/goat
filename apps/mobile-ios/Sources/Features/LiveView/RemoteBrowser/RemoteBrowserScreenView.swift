@@ -194,32 +194,11 @@ public struct RemoteBrowserScreenView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 320)
             if viewModel.showsDesktopStatusResume {
-                Button {
-                    Task { _ = await viewModel.resumeComputerUse() }
-                } label: {
-                    HStack(spacing: 8) {
-                        if viewModel.isResuming {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(palette.primaryForeground.color)
-                        } else {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 12, weight: .semibold))
-                        }
-                        Text(viewModel.isResuming ? RemoteBrowserL10n.resumingTitle() : RemoteBrowserL10n.resumeButtonTitle())
-                            .font(.system(size: 14, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(palette.primaryForeground.color)
-                    .padding(.horizontal, 18)
-                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                    .background(palette.primary.color, in: Capsule())
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .disabled(viewModel.isResuming)
-                .accessibilityLabel(RemoteBrowserL10n.resumeActionLabel(surface: viewModel.surface))
-                .padding(.top, 4)
+                Text(RemoteBrowserPhoneCopy.resumeOnComputer(surface: viewModel.surface))
+                    .font(.footnote)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 320)
             }
         }
         .padding(.horizontal, 24)

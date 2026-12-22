@@ -404,6 +404,7 @@ public enum GoatAppDestinations {
             client: GoatCoreMachinesClient(client: workspace.client),
             routing: DevicePullRequestRoutingStore(loadedMachines: { [weak workspace] in workspace?.snapshot?.machines }),
             showsRouting: PullRequestRoutingSwitch.showsSection(for: workspace.client),
+            editor: LiveConnectionsEnvironmentEditor(client: workspace.client),
             onRemoved: { [weak workspace] in await workspace?.refresh() },
             onAdd: { [weak workspace] in workspace?.navigator.navigate(.connectionsNew(.none)) }
         )
