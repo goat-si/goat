@@ -8,8 +8,13 @@ public struct BotWorkLiveState: Sendable, Equatable {
     public var stallAlerts: Bool
     /// The host stops a stalled worker only while that exact run and quiet stretch lasts. A host without it gets Open task.
     public var stallStop: Bool
+    /// `host_status.poolBrain`; nil while the Pool is off.
+    public var poolBrain: GoatBotPoolBrain?
 
-    public init(rows: [BotWorkRowRecord]? = nil, stallAlerts: Bool = false, stallStop: Bool = false) {
+    public init(
+        rows: [BotWorkRowRecord]? = nil, stallAlerts: Bool = false, stallStop: Bool = false, poolBrain: GoatBotPoolBrain? = nil
+    ) {
+        self.poolBrain = poolBrain
         self.rows = rows
         self.stallAlerts = stallAlerts
         self.stallStop = stallStop
@@ -23,6 +28,8 @@ final class LiveBotWorkBroker: @unchecked Sendable {
         var rowsByBotID: [String: [BotWorkRowRecord]] = [:]
         var stallAlerts = false
         var stallStop = false
+        var poolBrain: GoatBotPoolBrain?
+        var executionMachineDefaults = false
     }
 
     private struct Subscriber {
@@ -59,8 +66,15 @@ final class LiveBotWorkBroker: @unchecked Sendable {
         update(environmentID) {
             $0.stallAlerts = (root["botStallAlerts"] as? Bool) ?? false
             $0.stallStop = (root["botStallStop"] as? Bool) ?? false
+            $0.poolBrain = GoatBotPoolBrain(wire: root["poolBrain"])
+            $0.executionMachineDefaults = (root["executionMachineDefaults"] as? Bool) ?? false
         }
     }
+
+    func poolBrain(environmentID: String) -> GoatBotPoolBrain? { lock.withLock { hosts[environmentID]?.poolBrain } }
+
+    /// Whether the host keeps a default work machine per bot.
+    func keepsWorkMachines(environmentID: String) -> Bool { lock.withLock { hosts[environmentID]?.executionMachineDefaults ?? false } }
 
     func resetRows(environmentID: String) { update(environmentID) { $0.rowsByBotID = [:] } }
 
@@ -82,7 +96,7 @@ final class LiveBotWorkBroker: @unchecked Sendable {
 
     private func stateLocked(environmentID: String, botID: String) -> BotWorkLiveState {
         guard let host = hosts[environmentID] else { return BotWorkLiveState() }
-        return BotWorkLiveState(rows: host.rowsByBotID[botID], stallAlerts: host.stallAlerts, stallStop: host.stallStop)
+        return BotWorkLiveState(rows: host.rowsByBotID[botID], stallAlerts: host.stallAlerts, stallStop: host.stallStop, poolBrain: host.poolBrain)
     }
 
     private func unsubscribe(_ id: UUID) { _ = lock.withLock { subscribers.removeValue(forKey: id) } }

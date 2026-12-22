@@ -54,6 +54,11 @@ public struct GoatBotChatView: View {
             guard !staticLayout else { return }
             await viewModel.start()
         }
+        .task(id: viewModel.parityTaskID) {
+            guard !staticLayout else { return }
+            await viewModel.followParity()
+        }
+        .modifier(GoatBotDraftReplyPresentation(viewModel: viewModel))
         .onAppear {
             guard !staticLayout else { return }
             isViewAppeared = true
@@ -174,6 +179,7 @@ public struct GoatBotChatView: View {
     private var liveColumn: some View {
         VStack(spacing: 0) {
             chromeTop
+            GoatBotPoolFailoverBanner(viewModel: viewModel)
             if let briefing = viewModel.briefing {
                 ScrollView(.vertical) {
                     GoatBotBriefingCardView(briefing: briefing, viewModel: viewModel)
@@ -212,6 +218,7 @@ public struct GoatBotChatView: View {
                 .frame(maxHeight: min(GoatBotFullMetrics.approvalsMaxHeight, approvalsHeight > 0 ? approvalsHeight : .infinity))
                 .layoutPriority(1)
             }
+            GoatBotChildApprovalsStack(viewModel: viewModel)
             if !viewModel.questions.isEmpty {
                 ScrollView(.vertical) {
                     GoatBotQuestionCardsStack(viewModel: viewModel, staticLayout: false)
@@ -231,6 +238,7 @@ public struct GoatBotChatView: View {
                 .layoutPriority(1)
             }
             if viewModel.showsChatChrome {
+                GoatBotPausedQueueStrip(viewModel: viewModel)
                 GoatBotComposerBar(viewModel: viewModel, staticLayout: false, chatApproval: chatApproval)
                     .layoutPriority(2)
                     .task(id: "\(viewModel.chatID ?? "")|\(viewModel.approvals.map(\.requestID).joined(separator: ","))") {
@@ -244,12 +252,15 @@ public struct GoatBotChatView: View {
     private var staticColumn: some View {
         VStack(spacing: 0) {
             chromeTop
+            GoatBotPoolFailoverBanner(viewModel: viewModel)
             if let briefing = viewModel.briefing { GoatBotBriefingCardView(briefing: briefing, viewModel: viewModel) }
             feedArea
             if let banner = viewModel.banner { bannerView(banner) }
             if !viewModel.approvals.isEmpty { approvalCards }
+            GoatBotChildApprovalsStack(viewModel: viewModel, staticLayout: true)
             if !viewModel.questions.isEmpty { GoatBotQuestionCardsStack(viewModel: viewModel, staticLayout: true) }
             if !viewModel.standaloneProposals.isEmpty { GoatBotProposalCardsStack(viewModel: viewModel) }
+            GoatBotPausedQueueStrip(viewModel: viewModel)
             if viewModel.showsChatChrome { GoatBotComposerBar(viewModel: viewModel, staticLayout: true).layoutPriority(1) }
         }
     }
