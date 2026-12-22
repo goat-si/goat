@@ -344,8 +344,7 @@ private struct FileCachedImageView<Failure: View>: View {
         Group {
             if let resolved {
                 Button(action: onOpen) {
-                    resolved.swiftUIImage
-                        .resizable()
+                    GoatAnimatedImageView(image: resolved)
                         .scaledToFit()
                 }
                 .buttonStyle(.plain)
