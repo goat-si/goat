@@ -826,12 +826,14 @@ html.dark .ms-capsule {
   padding-top: 4px;
 }
 
-/* Each section's label stays whole at the top of the sheet's scroll while its section scrolls under it (N4). */
-.ms-sheet .ms-side-label {
-  background: var(--goat2-overlay-surface, var(--surface-popover));
-  position: sticky;
-  top: 0;
-  z-index: 1;
+/* The sheet's scroll comes to rest on a section start, so no section label is left cut at its top edge (N4). */
+.ms-sheet .ms-side {
+  scroll-padding-top: 4px;
+  scroll-snap-type: y proximity;
+}
+
+.ms-sheet .ms-side-section {
+  scroll-snap-align: start;
 }
 
 .ms-sheet .ms-side > .ms-side-title {
