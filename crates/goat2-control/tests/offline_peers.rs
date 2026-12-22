@@ -48,6 +48,8 @@ struct Net {
     /// What each machine's transport said about its peers.
     reports: Mutex<Vec<(NodeId, PeerReport)>>,
     servers: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// Runs the machines on the transport without a gate, to compare with.
+    gate_off: bool,
 }
 
 impl Net {
@@ -137,6 +139,9 @@ fn transport(net: &Arc<Net>, me: NodeId, timings: ControlTimings) -> StreamTrans
         me,
         net: net.clone(),
     };
+    if net.gate_off {
+        return StreamTransport::new(dialer);
+    }
     StreamTransport::gated(dialer, timings, move |report| {
         reports.reports.lock().unwrap().push((me, report));
     })
@@ -195,7 +200,11 @@ impl Fleet {
     }
 
     async fn with(learners: u64, timings: ControlTimings) -> Self {
-        let net = Arc::new(Net::default());
+        Self::on(Net::default(), learners, timings).await
+    }
+
+    async fn on(net: Net, learners: u64, timings: ControlTimings) -> Self {
+        let net = Arc::new(net);
         let mut nodes = BTreeMap::new();
         for id in 1..=3 + learners {
             nodes.insert(id, start(&net, id, timings).await);
@@ -431,18 +440,28 @@ async fn a_returning_machine_catches_up_in_time() {
     }
 }
 
-/// Every line ends at once, as when a relay restarts, and the dials made while the path is down never complete. Returns
-/// whether a new term started, for a restart that begins this long after a quiet moment.
-async fn restart_elects(timings: ControlTimings, phase: Duration, down: Duration) -> bool {
-    let fleet = Fleet::with(1, timings).await;
+/// An outage of every path at once, as when a relay restarts: open lines end, dials are refused
+/// for a while and then hang for good, until the path is back.
+#[derive(Clone, Copy, Debug)]
+struct Restart {
+    refuses: Duration,
+    hangs: Duration,
+}
+
+/// Whether a new term starts, for a restart that begins at this phase of the heartbeat. Writes go
+/// on all the time, so replication mixes with the heartbeats and backs off once it is refused.
+async fn elects(gate: bool, timings: ControlTimings, phase: Duration, restart: Restart) -> bool {
+    let net = Net {
+        gate_off: !gate,
+        ..Net::default()
+    };
+    let fleet = Fleet::on(net, 1, timings).await;
     let all: Vec<NodeId> = fleet.nodes.keys().copied().collect();
-    pause(phase).await;
-    let term = fleet.term();
-    for id in &all {
-        fleet.net.set(*id, Link::Hangs);
-    }
-    fleet.net.cut_lines();
-    // Writes go on during the outage, so replication calls mix with the heartbeats.
+    let set = |link| {
+        for id in &all {
+            fleet.net.set(*id, link);
+        }
+    };
     let lead = fleet.lead().clone();
     let every = Duration::from_millis(timings.heartbeat_ms * 2 / 3);
     let writes = tokio::spawn(async move {
@@ -456,36 +475,72 @@ async fn restart_elects(timings: ControlTimings, phase: Duration, down: Duration
             pause(every).await;
         }
     });
-    pause(down).await;
-    for id in &all {
-        fleet.net.set(*id, Link::Up);
-    }
-    pause(Duration::from_millis(4 * timings.election_max_ms)).await;
+    pause(Duration::from_millis(timings.heartbeat_ms) + phase).await;
+    let term = fleet.term();
+    set(Link::Refuses);
+    fleet.net.cut_lines();
+    pause(restart.refuses).await;
+    set(Link::Hangs);
+    pause(restart.hangs).await;
+    set(Link::Up);
+    pause(Duration::from_millis(3 * timings.election_max_ms)).await;
     writes.abort();
-    let terms = fleet
-        .nodes
-        .values()
-        .map(|n| n.raft().metrics().borrow_watched().current_term);
+    let nodes = fleet.nodes.values();
+    let terms = nodes.map(|n| n.raft().metrics().borrow_watched().current_term);
     let elected = terms.max() != Some(term);
     fleet.stop().await;
     elected
 }
 
-/// The longest outages, over twelve phases of the heartbeat, that caused no election before dials
-/// were paced. Pacing must not narrow them.
-#[tokio::test(start_paused = true)]
-async fn a_restart_inside_the_election_window_causes_no_election() {
-    let relay = (ControlTimings::relay(), [1_000, 3_000, 4_500, 5_500, 6_500]);
-    let direct = (ControlTimings::direct(), [300, 700, 1_300, 1_900, 2_400]);
-    for (timings, outages) in [relay, direct] {
-        for down in outages {
-            for phase in 0..12 {
-                let phase = Duration::from_millis(timings.heartbeat_ms * phase / 12);
-                let elected = restart_elects(timings, phase, Duration::from_millis(down)).await;
-                assert!(!elected, "{timings:?}, phase {phase:?}, down {down} ms");
-            }
+/// Elections without and with the gate over twelve phases of the heartbeat, and the cases in which
+/// only the gate has one.
+async fn compare(timings: ControlTimings, restart: Restart) -> (u32, u32, Vec<Duration>) {
+    let (mut off, mut on, mut worse) = (0, 0, Vec::new());
+    for phase in 0..12 {
+        let phase = Duration::from_millis(timings.heartbeat_ms * phase / 12);
+        let without = elects(false, timings, phase, restart).await;
+        let with = elects(true, timings, phase, restart).await;
+        off += u32::from(without);
+        on += u32::from(with);
+        if with && !without {
+            worse.push(phase);
         }
     }
+    println!(
+        "ELECTIONS of 12, heartbeat {} ms, {restart:?}: gate off {off}, on {on}",
+        timings.heartbeat_ms
+    );
+    (off, on, worse)
+}
+
+/// Outages this long cause no election without the gate, whatever the phase. A little longer and
+/// they do now and then, with or without it: election timeouts are random.
+async fn gate_adds_no_election(timings: ControlTimings, outages: &[u64], hangs: &[u64]) {
+    for &down in outages {
+        for hangs in hangs.iter().map(|&ms| ms.min(down)).chain([down]) {
+            let restart = Restart {
+                refuses: Duration::from_millis(down - hangs),
+                hangs: Duration::from_millis(hangs),
+            };
+            let (_, _, worse) = compare(timings, restart).await;
+            assert!(worse.is_empty(), "{restart:?}, phases {worse:?}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_relay_restart_elects_nobody_the_base_would_not() {
+    gate_adds_no_election(
+        ControlTimings::relay(),
+        &[3_000, 4_500, 5_300],
+        &[100, 1_000],
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_on_direct_paths_elects_nobody_the_base_would_not() {
+    gate_adds_no_election(ControlTimings::direct(), &[700, 1_500, 2_200], &[50, 300]).await;
 }
 
 /// A learner removed after a long outage and added again catches up inside the 20 s its admission

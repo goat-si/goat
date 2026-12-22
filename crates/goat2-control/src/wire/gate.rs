@@ -114,10 +114,21 @@ struct Dial {
     id: u64,
     started: Instant,
     epoch: u64,
-    /// The failure, once there is one. Closed without a value when the dial succeeded (the line is
-    /// installed first) or was replaced.
-    failed: watch::Receiver<Option<String>>,
+    /// How it ended: with a line, which is installed first, or why not. Closed without a value when
+    /// the dial was replaced.
+    ended: watch::Receiver<Option<DialEnd>>,
     _task: AbortOnDrop,
+}
+
+type DialEnd = Result<(), String>;
+
+/// Which dial a call relies on.
+struct Slot {
+    index: usize,
+    /// The call has to start it, in place of any dial that is there.
+    start: bool,
+    /// When that dial will be too old to rely on.
+    look_again: Option<Instant>,
 }
 
 /// Slot of the dial that votes, transfers, proposals and watches share.
@@ -141,10 +152,27 @@ enum Call {
 #[derive(Clone, Copy)]
 struct Outage {
     since: Instant,
+    last_failure: Instant,
     failed_calls: u64,
     reported: bool,
     /// Outages before this one that nobody heard of.
     unreported_before: u32,
+}
+
+/// One report to make.
+struct Said {
+    kind: PeerReportKind,
+    outage: Outage,
+    silent: Duration,
+}
+
+impl Said {
+    fn of_entries(self) -> Self {
+        Self {
+            kind: self.kind.of_entries(),
+            ..self
+        }
+    }
 }
 
 /// The outages of one kind of call: each is reported once, then every [`REPORT_EVERY`], then at its
@@ -157,26 +185,29 @@ struct Outages {
 }
 
 impl Outages {
-    fn failed(&mut self, now: Instant) {
+    /// Calls come every few seconds while this node leads. A failure this long after the last one
+    /// follows a time in which nobody called, and starts another outage.
+    fn failed(&mut self, now: Instant, blip: Duration, lasting: Duration) {
+        if let Some(old) = self.outage.filter(|old| now - old.last_failure > lasting) {
+            self.unreported += u32::from(!old.reported && old.last_failure - old.since >= blip);
+            self.outage = None;
+        }
         let outage = self.outage.get_or_insert(Outage {
             since: now,
+            last_failure: now,
             failed_calls: 0,
             reported: false,
             unreported_before: 0,
         });
         outage.failed_calls += 1;
+        outage.last_failure = now;
     }
 
     /// The report that is due after a failure. An outage shorter than `blip` is not worth a line,
     /// and one that follows a report within [`REPORT_EVERY`] only once it is longer than `lasting`: a
     /// peer that comes and goes does not fill the log, and one that went for good is not last heard
     /// of as answering.
-    fn due(
-        &mut self,
-        now: Instant,
-        blip: Duration,
-        lasting: Duration,
-    ) -> Option<(PeerReportKind, Outage)> {
+    fn due(&mut self, now: Instant, blip: Duration, lasting: Duration) -> Option<Said> {
         let outage = self.outage.as_mut()?;
         let silent = now - outage.since;
         let quiet = self.last_report.is_none_or(|t| now - t >= REPORT_EVERY);
@@ -190,17 +221,28 @@ impl Outages {
         };
         outage.unreported_before = std::mem::take(&mut self.unreported);
         self.last_report = Some(now);
-        Some((kind, *outage))
+        Some(Said {
+            kind,
+            outage: *outage,
+            silent,
+        })
     }
 
-    fn ended(&mut self, now: Instant, blip: Duration) -> Option<(PeerReportKind, Outage)> {
+    /// An answer. After a time without calls the outage ended with its last failure.
+    fn ended(&mut self, now: Instant, blip: Duration, lasting: Duration) -> Option<Said> {
         let mut outage = self.outage.take()?;
+        let idle = now - outage.last_failure > lasting;
+        let silent = if idle { outage.last_failure } else { now } - outage.since;
         if !outage.reported {
-            self.unreported += u32::from(now - outage.since >= blip);
+            self.unreported += u32::from(silent >= blip);
             return None;
         }
         outage.unreported_before = 0;
-        Some((PeerReportKind::Recovered, outage))
+        Some(Said {
+            kind: PeerReportKind::Recovered,
+            outage,
+            silent,
+        })
     }
 }
 
@@ -336,42 +378,59 @@ impl PeerState {
         self.wait_until = wait.map(|wait| now + shortened(wait));
     }
 
-    /// The slot of the dial a call joins, and whether it has to start it.
+    /// The dial a call relies on.
     ///
     /// While a voter's silence is shorter than any failover, or a learner may be joining, an append
     /// does not rely on a dial older than an append's deadline: after a relay restart that one can
     /// hang to its limit while the relay is back, and the voter would campaign or the admission run
     /// out. It starts a second one and leaves the first to its end, for a path that is only slow.
-    /// With two running it replaces the older one of a voter: on direct timings a dial's limit is
-    /// longer than three heartbeats.
-    fn slot(&self, paced: bool, timings: ControlTimings) -> (usize, bool) {
+    /// With two running (direct timings, where a dial's limit is longer than three heartbeats) it
+    /// replaces a voter's newer one, so that the older one still gets its whole time.
+    fn slot(&self, paced: bool, timings: ControlTimings) -> Slot {
         let running = |slot: &usize| {
             let dial = self.dials[*slot].as_ref();
             dial.is_some_and(|dial| dial.epoch == self.epoch)
         };
         if !paced {
-            return (URGENT, !running(&URGENT));
+            return Slot {
+                index: URGENT,
+                start: !running(&URGENT),
+                look_again: None,
+            };
         }
+        let deadline = Duration::from_millis(timings.heartbeat_ms * 3 / 4);
+        let now = Instant::now();
         let started = |slot: usize| Some((self.dials[slot].as_ref()?.started, slot));
-        let paced = PACED.clone().filter(running).filter_map(started);
-        let (Some((_, oldest)), Some((newest_started, newest))) =
-            (paced.clone().min(), paced.max())
-        else {
-            return (PACED.start, true);
+        let newest = PACED.clone().filter(running).filter_map(started).max();
+        let Some((started, newest)) = newest else {
+            return Slot {
+                index: PACED.start,
+                start: true,
+                look_again: Some(now + deadline),
+            };
         };
         let free = PACED.clone().find(|slot| !running(slot));
-        let (hurry, replaced) = match self.role {
-            Role::Learner => (LEARNER_ADMISSION, None),
-            Role::Voter | Role::Unknown => {
-                (Duration::from_millis(timings.leaderless_ms()), Some(oldest))
-            }
+        let (hurry, next) = match self.role {
+            Role::Learner => (LEARNER_ADMISSION, free),
+            Role::Voter | Role::Unknown => (
+                Duration::from_millis(timings.leaderless_ms()),
+                free.or(Some(newest)),
+            ),
         };
         let streak = self.streak.as_ref();
-        let hurries = streak.is_none_or(|streak| streak.since.elapsed() <= hurry);
-        let deadline = Duration::from_millis(timings.heartbeat_ms * 3 / 4);
-        match free.or(replaced) {
-            Some(slot) if hurries && newest_started.elapsed() >= deadline => (slot, true),
-            _ => (newest, false),
+        let hurries = streak.is_none_or(|streak| now - streak.since <= hurry);
+        let too_old = started + deadline;
+        match next {
+            Some(index) if hurries && now >= too_old => Slot {
+                index,
+                start: true,
+                look_again: Some(now + deadline),
+            },
+            _ => Slot {
+                index: newest,
+                start: false,
+                look_again: Some(too_old).filter(|at| hurries && *at > now),
+            },
         }
     }
 
@@ -569,8 +628,9 @@ impl<D: Dialer> Gate<D> {
         let mut lines = peer.line.subscribe();
         // A dial this call joined can be older than the peer's return, so its failure is not the
         // last word: the call then dials itself.
-        for _ in 0..3 {
-            let (mut failed, joined) = {
+        let mut tries = 0;
+        while tries < 3 {
+            let (mut ended, joined, look_again) = {
                 let mut state = peer.lock();
                 if let Some(line) = peer.open_line() {
                     return Ok(line);
@@ -586,10 +646,10 @@ impl<D: Dialer> Gate<D> {
                         (until - now).as_millis()
                     )));
                 }
-                let (slot, start) = state.slot(paced, self.timings);
-                let old = state.dials[slot].as_ref();
-                match old.map(|dial| (dial.failed.clone(), dial.started, dial.epoch)) {
-                    Some((failed, ..)) if !start => (failed, true),
+                let slot = state.slot(paced, self.timings);
+                let old = state.dials[slot.index].as_ref();
+                match old.map(|dial| (dial.ended.clone(), dial.started, dial.epoch)) {
+                    Some((ended, ..)) if !slot.start => (ended, true, slot.look_again),
                     old => {
                         if let Some((_, started, epoch)) = old {
                             // Given up for a newer one, or left from before a reset, which does
@@ -598,20 +658,31 @@ impl<D: Dialer> Gate<D> {
                             let why = format!("no connection within {after} ms");
                             state.failed(epoch, &why, self.timings);
                         }
-                        (self.dial(peer, &mut state, target, slot), false)
+                        let ended = self.dial(peer, &mut state, target, slot.index);
+                        (ended, false, slot.look_again)
                     }
                 }
             };
-            let error = tokio::select! {
+            let too_old = async {
+                match look_again {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
+            let end = tokio::select! {
                 biased;
                 // Either dial can bring the line up.
-                _ = lines.wait_for(|line| line.as_ref().is_some_and(|l| !l.is_closed())) => None,
-                error = failed.wait_for(Option::is_some) => error.ok().and_then(|e| e.clone()),
+                _ = lines.wait_for(|line| line.as_ref().is_some_and(|l| !l.is_closed())) => {
+                    Some(Ok(()))
+                }
+                end = ended.wait_for(Option::is_some) => end.ok().and_then(|end| end.clone()),
+                () = too_old => None,
             };
-            if let Some(error) = error
-                && !joined
-            {
-                return Err(TransportError::Unreachable(error));
+            match end {
+                Some(Err(why)) if !joined => return Err(TransportError::Unreachable(why)),
+                Some(_) => tries += 1,
+                // The dial got too old or was replaced: another one is running or due.
+                None => {}
             }
         }
         Err(TransportError::Unreachable("no line came up".into()))
@@ -623,8 +694,8 @@ impl<D: Dialer> Gate<D> {
         state: &mut PeerState,
         target: NodeId,
         slot: usize,
-    ) -> watch::Receiver<Option<String>> {
-        let (failure, failed) = watch::channel(None);
+    ) -> watch::Receiver<Option<DialEnd>> {
+        let (end, ended) = watch::channel(None);
         state.next_dial += 1;
         let (id, epoch, limit) = (state.next_dial, state.epoch, state.dial_limit(self.timings));
         let (dialer, addr) = (self.dialer.clone(), state.addr.clone());
@@ -637,39 +708,37 @@ impl<D: Dialer> Gate<D> {
             if state.dials[slot].as_ref().is_none_or(|dial| dial.id != id) {
                 return;
             }
-            let error = match dialled {
+            let result = match dialled {
                 Ok(Ok(stream)) => {
                     if peer.open_line().is_none() {
                         peer.install::<D>(&mut state, stream, epoch, stall, timings);
                     }
-                    None
+                    Ok(())
                 }
                 Ok(Err(e)) => {
                     let why = e.to_string();
                     if !LocalRefusal::is(&e) {
                         state.failed(epoch, &why, timings);
                     }
-                    Some(why)
+                    Err(why)
                 }
                 Err(_) => {
                     let why = format!("no connection within {} ms", limit.as_millis());
                     state.failed(epoch, &why, timings);
-                    Some(why)
+                    Err(why)
                 }
             };
-            if error.is_some() {
-                failure.send_replace(error);
-            }
+            end.send_replace(Some(result));
             state.dials[slot] = None;
         });
         state.dials[slot] = Some(Dial {
             id,
             started: Instant::now(),
             epoch,
-            failed: failed.clone(),
+            ended: ended.clone(),
             _task: AbortOnDrop(task.abort_handle()),
         });
-        failed
+        ended
     }
 
     /// Hears how an append or snapshot call ended. An empty append tells whether the peer answers,
@@ -686,15 +755,15 @@ impl<D: Dialer> Gate<D> {
         let mut said = Vec::new();
         match (&failure, call) {
             (Some(_), Call::Heartbeat) => {
-                contact.failed(now);
+                contact.failed(now, blip, failover);
                 said.extend(contact.due(now, blip, failover));
             }
             (Some(_), Call::Entries) => {
-                copying.failed(now);
+                copying.failed(now, failover, failover);
                 // A peer that does not answer at all is reported as that.
                 if contact.outage.is_none() {
                     let due = copying.due(now, failover, failover);
-                    said.extend(due.map(|(kind, outage)| (kind.of_entries(), outage)));
+                    said.extend(due.map(Said::of_entries));
                 }
             }
             (None, _) => {
@@ -702,22 +771,28 @@ impl<D: Dialer> Gate<D> {
                     && let Some(outage) = &mut copying.outage
                 {
                     outage.since = now;
+                    outage.last_failure = now;
                 }
-                said.extend(contact.ended(now, blip));
+                said.extend(contact.ended(now, blip, failover));
                 if call == Call::Entries {
-                    let ended = copying.ended(now, failover);
-                    said.extend(ended.map(|(kind, outage)| (kind.of_entries(), outage)));
+                    let ended = copying.ended(now, failover, failover);
+                    said.extend(ended.map(Said::of_entries));
                 }
             }
         }
         let addr = state.addr.clone();
         drop(state);
-        for (kind, outage) in said {
+        for Said {
+            kind,
+            outage,
+            silent,
+        } in said
+        {
             (self.report)(PeerReport {
                 target,
                 addr: addr.clone(),
                 kind,
-                silent_for: now - outage.since,
+                silent_for: silent,
                 failed_calls: outage.failed_calls,
                 unreported_outages: outage.unreported_before,
                 error: failure.clone().unwrap_or_default(),
