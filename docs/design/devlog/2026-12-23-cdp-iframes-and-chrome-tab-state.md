@@ -60,16 +60,31 @@ The third round, on `0219bf5390`, confirmed that fix (0 of 60 passwords unmasked
 the same read: it asked every child frame for its frame tree first, so one busy or hung frame delayed the masking for all.
 Each session is now read on its own.
 
+The fourth round, on `477d6fb246`, found 0 P0 and 0 P1. Two of its P2 findings are fixed: values from an incomplete read are
+remembered for masking, and the browser test waits for every frame before it counts them (it had failed once in 173 runs).
+
+## Merge with `goat2` at `04f0236463`
+
+#7073 rewrote parts of the same files. Both sides are kept, with these choices:
+
+- The network record and `networkIdle` follow the tab's own session. Child-frame events go to the logs only.
+- Lost events also end the open requests `networkIdle` counts, as their ends may be among the lost ones.
+- `unroute` takes no agent lease, so another thread's lease cannot keep a page on mocked answers.
+- An attached frame's address and parent are always recorded, which covers the external-tab case of #7073.
+
 ## Proof
 
-- `cargo test -p goat2-host-screen`: 903 passed, 0 failed, 1 ignored (it needs a signed-in Aside app). Baseline on the
-  base commit: 877 passed.
+On the merged code:
+
+- `cargo test -p goat2-host-screen`: 943 passed, 1 failed, 1 ignored (it needs a signed-in Aside app). The failure is
+  `a_function_wait_is_read_only_bounded_and_masked` from #7073. It fails the same way on `goat2` at `04f0236463` without this
+  branch, on the same Linux machine with Chrome 157. Before the merge: 903 passed, 0 failed, 1 ignored.
+- `direct_cdp/oopif_tests.rs` passed 40 of 40 runs. It drives a real Chromium with nested same-origin frames, a stretched
+  frame, a cross-site frame that holds its own checkout, and a fenced one.
 - `cargo clippy -p goat2-host-screen --all-targets -- -D warnings`: exit 0.
 - `cargo check -p goat2-host -p goat2-host-ws --tests`: exit 0.
 - `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
-- Red check: the nine first fixes and the review fixes were undone in the source; each test that covers them failed.
-- `direct_cdp/oopif_tests.rs` drives a real Chromium with nested same-origin frames, a stretched frame, a cross-site frame
-  that holds its own checkout, and a fenced one.
+- Red check: the fixes and the merge choices with a test were undone in the source, and the tests that cover them failed.
 - `scripts/disk-preflight.sh`: enough free space, but exit 1 because this machine has no kache and no OpenSSL headers.
 
 NOT RUN: `pnpm check:ratchets` (no node packages installed on this machine).
@@ -81,6 +96,9 @@ over its real local socket.
 
 - Password fields in a closed shadow root, and same-origin pages in `<object>`, `<embed>` or a closed shadow root, are not
   read for masking, so a page that logs such a value shows it in `logs`. The tab's own page has the same gap on the base.
+- A value a page logs and clears within the same script task cannot be read in time and shows in `logs`, in the tab's own
+  page as well as in child frames.
+- A frame that logs with more than 1024 changing password values makes `logs` refuse for that tab until it closes.
 - A claim refused at the last step leaves the tab with the refused thread in the extension until its turn ends.
 - A cross-origin frame that is scaled unevenly stays an omission; same-origin ones are placed correctly.
 - A page with more than 64 child sessions has the rest omitted, picked by frame id.
