@@ -12,9 +12,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.AccessibilityAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.test.core.app.ApplicationProvider
@@ -146,16 +148,8 @@ class Beta21ThreadListAndDecisionsTest {
             return CoreActionResult.Accepted
         }
 
-        override suspend fun performLiveViewRpc(
-            environmentId: String?,
-            method: String,
-            params: JSONObject,
-            clientRequestId: String?,
-        ): CoreValueResult<String> {
-            val call = RpcCall(environmentId, method, JSONObject(params.toString()))
-            rpcCalls += call
-            return reply(call)
-        }
+        override suspend fun performLiveViewRpc(environmentId: String?, method: String, params: JSONObject, clientRequestId: String?) =
+            RpcCall(environmentId, method, JSONObject(params.toString())).also { rpcCalls += it }.let(reply)
 
         override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
     }
@@ -173,13 +167,8 @@ class Beta21ThreadListAndDecisionsTest {
 
     private fun metadata(card: JSONObject, cardEnv: String = "env_1"): ThreadListItemMetadata =
         LiveGoatCoreClientCardMetadata.parseCardMetadata(
-            transportEnvironmentId = "env_1",
-            scopedId = "$cardEnv::thr_1",
-            cardEnvId = cardEnv,
-            projectNames = emptyMap(),
-            projectRootsById = emptyMap(),
-            obj = card,
-            nowMs = 1_800_000_000_000L,
+            transportEnvironmentId = "env_1", scopedId = "$cardEnv::thr_1", cardEnvId = cardEnv,
+            projectNames = emptyMap(), projectRootsById = emptyMap(), obj = card, nowMs = 1_800_000_000_000L,
         )
 
     private fun needsYou(kind: String) = JSONObject().put("kind", kind).put("summary", "s")
@@ -211,24 +200,7 @@ class Beta21ThreadListAndDecisionsTest {
         .put("subId", "s1")
         .put("groups", JSONArray().apply { groups.forEach(::put) })
 
-    // ---- A-4: the very first thread group ----
-
-    @Test
-    fun firstThreadGroupCanBeCreatedWhenTheHostHasNone() = runTest {
-        val controller = ThreadGroupsAndAttentionController(LiveShapedClient(PreviewGoatCoreClient()), "env_1", this)
-        assertTrue(controller.onHostFrame(groupsFrame()))
-        val texts = composeTexts {
-            LazyColumn {
-                threadsListAttentionAndGroupsHeader(
-                    ThreadsListGroupsMountState(
-                        controller, controller.groupsState.value, controller.attentionState.value, emptyList(),
-                    ),
-                    "env_1",
-                ) { _, _ -> }
-            }
-        }
-        assertTrue("Create group must be offered with no groups, got $texts", texts.any { it == "Create group" })
-    }
+    // ---- A-4: thread groups ----
 
     @Test
     fun groupMembersMatchHostScopedCardsByWireThreadId() = runTest {
@@ -262,8 +234,7 @@ class Beta21ThreadListAndDecisionsTest {
 
     @Test
     fun threadsScreenShowsDecisionsWaitingRow() {
-        val screen = threadsScreen(PreviewGoatCoreClient())
-        screen.use {
+        threadsScreen(PreviewGoatCoreClient()).use {
             it.awaitText("decisions waiting")
             it.awaitText("Pen relay")
             assertEquals(1, it.texts().count { text -> text.endsWith("decisions waiting") })
@@ -378,10 +349,7 @@ class Beta21ThreadListAndDecisionsTest {
 
         fun longPress(label: String) = act(label, SemanticsActions.OnLongClick)
 
-        private fun act(
-            label: String,
-            key: androidx.compose.ui.semantics.SemanticsPropertyKey<androidx.compose.ui.semantics.AccessibilityAction<() -> Boolean>>,
-        ) {
+        private fun act(label: String, key: SemanticsPropertyKey<AccessibilityAction<() -> Boolean>>) {
             val node = nodes().firstOrNull { node ->
                 node.config.getOrNull(key)?.action != null && labels(node).any { it.contains(label) }
             } ?: throw AssertionError("Nothing to press for '$label' in ${texts()}")
@@ -418,11 +386,11 @@ class Beta21ThreadListAndDecisionsTest {
             request.getString("op") to request.getJSONObject("input")
         }
 
-    private fun liveMount(controller: ThreadGroupsAndAttentionController, cards: List<ThreadGroupCardInfo>): @Composable () -> Unit = {
+    private fun liveMount(controller: ThreadGroupsAndAttentionController, cards: List<ThreadGroupCardInfo>, canEdit: Boolean = true): @Composable () -> Unit = {
         val groups by controller.groupsState.collectAsState()
         val attention by controller.attentionState.collectAsState()
         LazyColumn {
-            threadsListAttentionAndGroupsHeader(ThreadsListGroupsMountState(controller, groups, attention, cards), "env_1") { _, _ -> }
+            threadsListAttentionAndGroupsHeader(ThreadsListGroupsMountState(controller, groups, attention, cards, canEdit), "env_1") { _, _ -> }
         }
     }
 
@@ -450,17 +418,8 @@ class Beta21ThreadListAndDecisionsTest {
         val controller = ThreadGroupsAndAttentionController(LiveShapedClient(PreviewGoatCoreClient()), "env_1", this)
         assertFalse(composeTexts(liveMount(controller, emptyList())).contains("Create group"))
         controller.onHostFrame(groupsFrame())
-        val readOnly = composeTexts {
-            LazyColumn {
-                threadsListAttentionAndGroupsHeader(
-                    ThreadsListGroupsMountState(
-                        controller, controller.groupsState.value, controller.attentionState.value, emptyList(), canEditGroups = false,
-                    ),
-                    "env_1",
-                ) { _, _ -> }
-            }
-        }
-        assertFalse(readOnly.contains("Create group"))
+        assertTrue(composeTexts(liveMount(controller, emptyList())).contains("Create group"))
+        assertFalse(composeTexts(liveMount(controller, emptyList(), canEdit = false)).contains("Create group"))
     }
 
     // ---- P2-101: group members ----
@@ -549,9 +508,7 @@ class Beta21ThreadListAndDecisionsTest {
             deviceId = "dev-1", relays = emptyList(), direct = emptyList(), routeKind = ConnectionRouteKind.PEN_RELAY,
         )
         val runtime = LiveGoatCoreClientRuntime(
-            penChannel = PenChannel.DEV,
-            onAlertFrame = null,
-            bridge = bridge,
+            penChannel = PenChannel.DEV, onAlertFrame = null, bridge = bridge,
             workspaceFlow = MutableStateFlow(
                 WorkspaceSnapshot(
                     connectionState = CoreConnectionState.Disconnected, activeEnvironmentName = "Studio Hub", accountInitial = "G",
@@ -559,12 +516,9 @@ class Beta21ThreadListAndDecisionsTest {
                 ),
             ),
             pairingFlow = MutableStateFlow(PairingState.Ready),
-            threadFlows = ConcurrentHashMap(),
-            streamingDeltaFlows = ConcurrentHashMap(),
-            hostLookup = { if (it == hub.environmentId) hub else null },
-            allHostsProvider = { listOf(hub) },
-            ioDispatcher = Dispatchers.Unconfined,
-            clockMs = { 50_000L },
+            threadFlows = ConcurrentHashMap(), streamingDeltaFlows = ConcurrentHashMap(),
+            hostLookup = { if (it == hub.environmentId) hub else null }, allHostsProvider = { listOf(hub) },
+            ioDispatcher = Dispatchers.Unconfined, clockMs = { 50_000L },
         )
         bridge.subscribeWake { _, _ -> runtime.scheduleDrain() }
         return runtime
