@@ -86,6 +86,8 @@ type Uplink struct {
 	redials uint64
 	// cur is the authenticated socket's demuxer while one is up (RefreshAuth); mu guards it.
 	cur *mux
+	// replaced is whether the last socket that was up ended 4409 (Replaced).
+	replaced atomic.Bool
 }
 
 // NewUplinkInto builds an uplink whose sessions arrive on accept (shared by several uplinks).
@@ -120,6 +122,10 @@ func (u *Uplink) Redial() {
 		drop()
 	}
 }
+
+// Replaced reports whether the last socket that was up ended because the relay took a newer uplink of this node (4409)
+// and not because it was lost. It is settled before OnState(false).
+func (u *Uplink) Replaced() bool { return u.replaced.Load() }
 
 // Accept returns the next relay session (an OPEN).
 func (u *Uplink) Accept(ctx context.Context) (Conn, error) {
@@ -327,6 +333,7 @@ func (u *Uplink) runOnce(ctx context.Context) error {
 		err = errSilent
 	}
 	code := statusCode(err)
+	u.replaced.Store(code == wire.CodeReplaced)
 	m.failAll(&CloseError{Code: wire.CodeOffline})
 	if code == wire.CodeRelayAuth && u.OnAuthRejected != nil {
 		// The relay ended the live uplink for its entitlement (expired, or refused on renewal): ask for a fresh one

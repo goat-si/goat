@@ -393,6 +393,8 @@ type Daemon struct {
 
 	// offline remembers which relays just answered that a member is offline, for op service.dial (offline_dial.go).
 	offline *pathrace.OfflineMemory
+	// pushed is what each member's last push carried (push_book.go).
+	pushed pushBook
 
 	// presence paces the syncs a polled dashboard starts so its online column stays true.
 	presenceMu      sync.Mutex
@@ -777,6 +779,10 @@ type uplinkSlot struct {
 	// this slot's socket (4409) meanwhile, which is the relay taking the renewal uplink.
 	renewal               atomic.Pointer[uplinkSlot]
 	replacedDuringRenewal atomic.Bool
+	// lostDuringRenewal records that this slot's socket ended during its renewal for any other reason than a 4409.
+	lostDuringRenewal atomic.Bool
+	// takesOver is set on a renewal uplink until it first came up: it relieves an uplink that has been live until then.
+	takesOver atomic.Bool
 	// taken closes once the relay took this renewal uplink: its first pong, or the 4409 the old socket got for it.
 	taken     chan struct{}
 	takenOnce sync.Once
@@ -882,7 +888,9 @@ func (d *Daemon) newSlotLocked(url, source string, renews *uplinkSlot) *uplinkSl
 		dropped: make(chan struct{})}
 	if renews != nil {
 		sl.renews.Store(renews)
+		sl.takesOver.Store(true)
 		renews.replacedDuringRenewal.Store(false)
+		renews.lostDuringRenewal.Store(!renews.connected.Load())
 		renews.renewal.Store(sl)
 	}
 	sl.up = relay.NewUplinkInto(url, d.id, d.accept)
@@ -913,6 +921,9 @@ func (d *Daemon) newSlotLocked(url, source string, renews *uplinkSlot) *uplinkSl
 		}
 		if !up && sl.renewal.Load() != nil {
 			// Most likely the relay replacing this socket with the renewal uplink; renewSlot settles the state.
+			if !sl.up.Replaced() {
+				sl.lostDuringRenewal.Store(true)
+			}
 			return
 		}
 		d.onUplink(sl, up)
@@ -1113,7 +1124,13 @@ func (d *Daemon) onUplink(sl *uplinkSlot, up bool) {
 	if up {
 		d.offline.Reset()
 		d.setUplinkState(sl, "up")
-		d.spawn(func() { d.pushAll(d.runCtx) })
+		push := d.pushAll
+		if sl.takesOver.Swap(false) {
+			// The node stays reachable through a renewal, so only members that missed an earlier push hear from it.
+			// renewSlot tells everyone after all when the old uplink was lost before the relay took this one.
+			push = d.pushBehind
+		}
+		d.spawn(func() { push(d.runCtx) })
 	} else if sl.get() == "up" {
 		d.setUplinkState(sl, "connecting")
 	}

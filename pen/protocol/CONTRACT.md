@@ -567,7 +567,7 @@ A second `hello`, a `done` before a `hello` (responder), or a `done` before this
 
 **Versions announced.** A node announces `"1.1"`; a node whose set is of the shared epoch announces `"2.0"`; a node with an empty set (it is joining) announces `"2.0"` too, so a shared-epoch member serves it. A node of version 1.0 sends no `pen` member. Each node keeps what every member last announced (by `noisePub`), which gates account and lock records (section "Accounts").
 
-**When nodes sync.** A node pushes (initiates a sync) to every other member with bounded concurrency (default 8 in flight) on demand, whenever one of its uplinks authenticates, after it signs a record, and when it admits a member; periodic background sync (`SyncEvery`) is disabled by default and jittered by +/- 25% when explicitly configured. Each push to a member is bounded by 30 s; a member that cannot be reached is shown offline. A dashboard that is being polled refreshes presence at most every 30 s with pushes bounded by 15 s.
+**When nodes sync.** A node pushes (initiates a sync) to every other member with bounded concurrency (default 8 in flight) on demand, whenever one of its uplinks authenticates (a renewed uplink that replaces a live one, section "Node side of the uplink", pushes only to the members whose last push was not taken or is older than the current record set), after it signs a record, and when it admits a member; periodic background sync (`SyncEvery`) is disabled by default and jittered by +/- 25% when explicitly configured. Each push to a member is bounded by 30 s; a member that cannot be reached is shown offline. A dashboard that is being polled refreshes presence at most every 30 s with pushes bounded by 15 s.
 
 ### Invite tokens
 

@@ -226,6 +226,10 @@ func (d *Daemon) renewSlot(ctx context.Context, old *uplinkSlot) bool {
 	d.relaysMu.Unlock()
 	d.writeDaemonJSON(d.now())
 	d.opt.Logf("%s: uplink renewed with the refreshed entitlement", old.url)
+	if old.lostDuringRenewal.Load() {
+		// The relay had no uplink of this node for a while: a recovery, which syncs with everyone.
+		d.spawn(func() { d.pushAll(d.runCtx) })
+	}
 	return true
 }
 
