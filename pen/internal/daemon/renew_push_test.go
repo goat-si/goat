@@ -15,7 +15,10 @@ import (
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
+	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/relaytest"
+	"github.com/goat-si/goat/apps/pen/internal/session"
+	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
 
 // pushLog records the node's member pushes and answers each with what answers names for the member ("taken" if none).
@@ -72,15 +75,22 @@ func (l *pushLog) quiet(t *testing.T, what string) {
 // every uplink to a new token.
 func renewingMesh(t *testing.T, ctx context.Context) (am *absentMesh, log *pushLog, renew func()) {
 	t.Helper()
+	return renewingMeshOn(t, ctx, legacyRelay)
+}
+
+// renewingMeshOn is renewingMesh on two relays made by newRelay.
+func renewingMeshOn(t *testing.T, ctx context.Context, newRelay func(*testing.T, ed25519.PublicKey) *relaytest.Server) (am *absentMesh, log *pushLog, renew func()) {
+	t.Helper()
 	pub, priv := genEntKey(t)
 	log = &pushLog{}
 	tokens := 0
 	var nodeID string
 	token := func() string {
 		tokens++
-		return rotateToken(t, priv, nodeID, fmt.Sprintf("jti_push_%d", tokens))
+		// Each one expires later than the last, or a relay would refuse it in band.
+		return rotateTokenUntil(t, priv, nodeID, fmt.Sprintf("jti_push_%d", tokens), time.Now().Add(time.Duration(30+tokens)*time.Minute))
 	}
-	am = startAbsentMesh(t, ctx, []*relaytest.Server{legacyRelay(t, pub), legacyRelay(t, pub)}, []string{"", "", ""}, func(d *Daemon) {
+	am = startAbsentMesh(t, ctx, []*relaytest.Server{newRelay(t, pub), newRelay(t, pub)}, []string{"", "", ""}, func(d *Daemon) {
 		nodeID = d.nodeID
 		d.opt.Now = time.Now
 		d.opt.ZeroRelayAnonymous = true
@@ -246,6 +256,8 @@ type freezingProxy struct {
 	done  chan struct{}
 	mu    sync.Mutex
 	pairs []*proxyPair
+	// stalled, while set, holds back everything on every connection until it closes (stall).
+	stalled chan struct{}
 }
 
 type proxyPair struct {
@@ -300,6 +312,16 @@ func (p *freezingProxy) copy(pr *proxyPair, dst, src net.Conn) {
 			<-p.done
 			return
 		}
+		p.mu.Lock()
+		stalled := p.stalled
+		p.mu.Unlock()
+		if stalled != nil {
+			select {
+			case <-stalled:
+			case <-p.done:
+				return
+			}
+		}
 		if n > 0 {
 			_, werr := dst.Write(buf[:n])
 			err = errors.Join(err, werr)
@@ -312,12 +334,131 @@ func (p *freezingProxy) copy(pr *proxyPair, dst, src net.Conn) {
 	}
 }
 
+// stall holds back all bytes until recover delivers them, as a network that loses packets for a while does to TCP.
+func (p *freezingProxy) stall() (recover func()) {
+	ch := make(chan struct{})
+	p.mu.Lock()
+	p.stalled = ch
+	p.mu.Unlock()
+	return func() {
+		p.mu.Lock()
+		p.stalled = nil
+		p.mu.Unlock()
+		close(ch)
+	}
+}
+
 func (p *freezingProxy) freeze() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, pr := range p.pairs {
 		pr.frozen.Store(true)
 	}
+}
+
+// revokeRig is a mesh of a, b and c on one relay: a, which signs, reaches the relay itself, b only through proxy, and c is
+// a key no process runs for. a and b hold entitlements, and a's pushes give up after 500 ms.
+type revokeRig struct {
+	rs    *relaytest.Server
+	priv  ed25519.PrivateKey
+	proxy *freezingProxy
+	a, b  *node
+	c     *ident.Identity
+}
+
+func startRevokeRig(t *testing.T, ctx context.Context, newRelay func(*testing.T, ed25519.PublicKey) *relaytest.Server, setB func(*Options)) *revokeRig {
+	t.Helper()
+	pub, priv := genEntKey(t)
+	r := &revokeRig{rs: newRelay(t, pub), priv: priv}
+	r.rs.Relay.RequireEntitlement = false
+	ast := shortDir(t)
+	aid := identity(t, ast, r.rs.URL, "a")
+	s, err := mesh.Found(ast, aid, "a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.c, err = ident.Generate(nil); err != nil {
+		t.Fatal(err)
+	}
+	card, err := mesh.MakeCard(r.c, s.MeshID, aid.NodeID(), ident.B64.EncodeToString(make([]byte, 16)), "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Append(aid, mesh.TypeAdmit, 2, mesh.Fields{Card: card}); err != nil {
+		t.Fatal(err)
+	}
+	signIn := func(d *Daemon) {
+		d.localAcct = &LocalAccountState{AccountID: "acct_rotate_01", EntitlementRaw: []byte(rotateToken(t, priv, d.nodeID, "jti_rig_"+d.nodeID))}
+	}
+	r.a = startWithDaemon(t, ctx, r.rs, ast, func(o *Options) {
+		o.ZeroRelayAnonymous = true
+		o.PushTimeout = 500 * time.Millisecond
+	}, signIn)
+	r.proxy = newFreezingProxy(t, r.rs.URL)
+	bst := shortDir(t)
+	bid := identity(t, bst, "http://"+r.proxy.ln.Addr().String(), "b")
+	joined, err := Join(ctx, bst, bid, r.a.invite(t, time.Minute), "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := joined.Save(); err != nil {
+		t.Fatal(err)
+	}
+	r.b = startWithDaemon(t, ctx, r.rs, bst, func(o *Options) {
+		o.ZeroRelayAnonymous = true
+		setB(o)
+	}, signIn)
+	waitFor(t, 10*time.Second, "b's first push to a was not taken", func() bool { return current(r.b, r.a) })
+	// b joined after a's uplink came up, so a has not pushed to it yet.
+	r.a.d.pushAll(ctx)
+	if !current(r.a, r.b) {
+		t.Fatal("a's push to b was not taken")
+	}
+	return r
+}
+
+// current reports whether to took n's last push and n's records have not changed since.
+func current(n, to *node) bool {
+	n.d.pushed.mu.Lock()
+	defer n.d.pushed.mu.Unlock()
+	return n.d.pushed.taken[to.d.nodeID] == n.d.recordSet()
+}
+
+// revokeUnheard has a revoke c while b cannot hear of it.
+func (r *revokeRig) revokeUnheard(t *testing.T, ctx context.Context) {
+	t.Helper()
+	res, err := r.a.d.revoke(ctx, ident.B64.EncodeToString(r.c.SignPub), false)
+	if err != nil || len(res) != 1 || res[0].Result == "taken" {
+		t.Fatalf("the revoke's push: %v (%v), want one that b did not take", res, err)
+	}
+	if !r.bCountsC() {
+		t.Fatal("b has the revoke already")
+	}
+}
+
+func (r *revokeRig) bCountsC() bool {
+	_, member := r.b.d.view().MemberByNodeID(r.c.NodeID())
+	return member
+}
+
+// dialAsC opens a session to b with c's key and returns the code it was refused with (0: admitted).
+func (r *revokeRig) dialAsC(ctx context.Context) uint16 {
+	sec, err := openMember(ctx, []string{r.rs.URL}, r.c, r.b.d.NodeID(), r.b.id.NoisePub, session.Payload{V: 1, Stream: "service", Name: "nosvc"})
+	if err != nil {
+		return relay.CodeOf(err)
+	}
+	sec.Close(wire.CodeNormal)
+	return 0
+}
+
+// refresh renews n's uplink with a token that expires later than its first.
+func (r *revokeRig) refresh(t *testing.T, n *node) {
+	t.Helper()
+	next := rotateTokenUntil(t, r.priv, n.d.nodeID, "jti_rig_next_"+n.d.nodeID, time.Now().Add(55*time.Minute))
+	if !n.d.applyRefreshedEntitlement("acct_rotate_01", "https://auth.example", next) {
+		t.Fatal("the refresh was refused")
+	}
+	waitCondition(t, 10*time.Second, func() bool { return n.d.uplinksRenewedTo(next) })
 }
 
 // A machine whose connection died without a word still counts its uplink as up when its token is renewed. A revoke that
@@ -337,80 +478,24 @@ func TestARevokeSignedWhileTheUplinkWasSilentlyDeadArrivesAtTheRenewal(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			pub, priv := genEntKey(t)
-			rs := tc.relay(t, pub)
-			rs.Relay.RequireEntitlement = false
-
-			// a's mesh holds c, a member no process runs for.
-			ast := shortDir(t)
-			aid := identity(t, ast, rs.URL, "a")
-			s, err := mesh.Found(ast, aid, "a", 1)
-			if err != nil {
-				t.Fatal(err)
-			}
-			c, err := ident.Generate(nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			card, err := mesh.MakeCard(c, s.MeshID, aid.NodeID(), ident.B64.EncodeToString(make([]byte, 16)), "c")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := s.Append(aid, mesh.TypeAdmit, 2, mesh.Fields{Card: card}); err != nil {
-				t.Fatal(err)
-			}
-			a := startWith(t, ctx, rs, ast, func(o *Options) { o.PushTimeout = 500 * time.Millisecond })
-
-			// b reaches the relay through the proxy.
-			proxy := newFreezingProxy(t, rs.URL)
-			bst := shortDir(t)
-			bid := identity(t, bst, "http://"+proxy.ln.Addr().String(), "b")
-			joined, err := Join(ctx, bst, bid, a.invite(t, time.Minute), "b")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := joined.Save(); err != nil {
-				t.Fatal(err)
-			}
 			var waited atomic.Int64
 			over := make(chan time.Time)
 			close(over)
-			b := startWithDaemon(t, ctx, rs, bst, func(o *Options) {
-				o.ZeroRelayAnonymous = true
+			r := startRevokeRig(t, ctx, tc.relay, func(o *Options) {
 				o.UplinkInBandTimeout = 200 * time.Millisecond
 				o.HandoverAfter = func(d time.Duration) <-chan time.Time {
 					waited.Store(int64(d))
 					return over
 				}
-			}, func(d *Daemon) {
-				d.localAcct = &LocalAccountState{AccountID: "acct_rotate_01", EntitlementRaw: []byte(rotateToken(t, priv, bid.NodeID(), "jti_silent_a"))}
 			})
-			waitFor(t, 10*time.Second, "b's first push to a was not taken", func() bool {
-				b.d.pushed.mu.Lock()
-				defer b.d.pushed.mu.Unlock()
-				return b.d.pushed.taken[aid.NodeID()] == b.d.recordSet() && b.d.status().Uplink == "up"
-			})
-			if tc.name != "by a new socket" {
-				waitCondition(t, 5*time.Second, b.d.uplinksOfferAuthRefresh)
+			if !tc.waits {
+				waitCondition(t, 5*time.Second, r.b.d.uplinksOfferAuthRefresh)
 			}
 
-			proxy.freeze()
-			res, err := a.d.revoke(ctx, ident.B64.EncodeToString(c.SignPub), false)
-			if err != nil || len(res) != 1 || res[0].Result == "taken" {
-				t.Fatalf("the revoke's push: %v (%v), want one that b did not take", res, err)
-			}
-			if _, member := b.d.view().MemberByNodeID(c.NodeID()); !member {
-				t.Fatal("b has the revoke already")
-			}
-			next := rotateTokenUntil(t, priv, bid.NodeID(), "jti_silent_b", time.Now().Add(55*time.Minute))
-			if !b.d.applyRefreshedEntitlement("acct_rotate_01", "https://auth.example", next) {
-				t.Fatal("the refresh was refused")
-			}
-			waitCondition(t, 10*time.Second, func() bool { return b.d.uplinksRenewedTo(next) })
-			waitFor(t, 5*time.Second, "b renewed its uplink and still counts the revoked member", func() bool {
-				_, member := b.d.view().MemberByNodeID(c.NodeID())
-				return !member
-			})
+			r.proxy.freeze()
+			r.revokeUnheard(t, ctx)
+			r.refresh(t, r.b)
+			waitFor(t, 5*time.Second, "b renewed its uplink and still counts the revoked member", func() bool { return !r.bCountsC() })
 			want := time.Duration(0)
 			if tc.waits {
 				want = 2 * time.Second
@@ -418,6 +503,71 @@ func TestARevokeSignedWhileTheUplinkWasSilentlyDeadArrivesAtTheRenewal(t *testin
 			if got := time.Duration(waited.Load()); got != want {
 				t.Fatalf("the renewal waited %v for the old uplink's 4409, want %v", got, want)
 			}
+		})
+	}
+}
+
+// b's connection stalls just long enough to miss the revoke and recovers by itself, so nothing on b's side ever looks
+// wrong. The signer knows that its push failed: its own next renewal, in band too, brings b the revoke.
+func TestARevokeMissedInAShortStallArrivesAtTheSignersInBandRenewal(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := startRevokeRig(t, ctx, entitledRelay, func(*Options) {})
+	waitCondition(t, 5*time.Second, r.a.d.uplinksOfferAuthRefresh)
+	r.rs.DrainUplinks(r.b.d.NodeID())
+	slotOfA := r.a.d.slots[0]
+
+	recover := r.proxy.stall()
+	r.revokeUnheard(t, ctx)
+	recover()
+	if code := r.dialAsC(ctx); code != 0 {
+		t.Fatalf("after the stall b refused c with %d: it is not back, or knows the revoke already", code)
+	}
+	r.refresh(t, r.a)
+	if r.a.d.slots[0] != slotOfA {
+		t.Fatal("a renewed by a new socket, not in band")
+	}
+	waitFor(t, 5*time.Second, "the signer renewed in band and b still counts the revoked member", func() bool { return !r.bCountsC() })
+	if code := r.dialAsC(ctx); code != wire.CodeNotAdmitted {
+		t.Fatalf("b answered the revoked member with %d, want %d", code, wire.CodeNotAdmitted)
+	}
+	if n := r.rs.UplinkSockets(r.b.d.NodeID()); n != 1 {
+		t.Fatalf("b holds %d uplink sockets, want the one that stalled", n)
+	}
+}
+
+// A refresh that renews every uplink in band pushes to nobody when all members are current, and once, not once per
+// relay, to a member that is behind.
+func TestAnInBandRenewalPushesOnceToMembersThatAreBehind(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		behind bool
+	}{{"everyone current", false}, {"one member behind", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			am, log, renew := renewingMeshOn(t, ctx, entitledRelay)
+			waitFor(t, 10*time.Second, "the first uplinks did not push to every member", func() bool { return log.count() >= 6 })
+			waitCondition(t, 5*time.Second, am.d.uplinksOfferAuthRefresh)
+			if tc.behind {
+				log.answer("absent-b", "offline")
+				if _, err := am.d.revoke(ctx, am.member(t, 0).SignPub, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			log.take()
+			slots := slices.Clone(am.d.slots)
+			renew()
+			if !slices.Equal(am.d.slots, slots) {
+				t.Fatal("an uplink was renewed by a new socket, not in band")
+			}
+			if tc.behind {
+				waitFor(t, 5*time.Second, "the member that missed the revoke was not told", func() bool { return log.count() > 0 })
+				if got := log.take(); !slices.Equal(got, []string{"absent-b"}) {
+					t.Fatalf("the renewal pushed to %v, want absent-b alone, once", got)
+				}
+			}
+			log.quiet(t, "an in-band renewal with nobody left to tell")
 		})
 	}
 }

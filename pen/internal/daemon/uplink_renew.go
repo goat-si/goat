@@ -103,7 +103,15 @@ func (d *Daemon) renewUplinksRun(run, ctx context.Context) {
 			sl.up.Redial()
 		}
 	}
-	renewed := 0
+	renewed, inBand := 0, false
+	defer func() {
+		// A member can miss a push without ever noticing: its connection stalled and recovered. Only this node knows
+		// that the push failed, so each renewal repeats it, once for all uplinks renewed in band (renewSlot sees to
+		// the others). That bounds how long a revoke signed here stays unknown to a member that is back.
+		if inBand && run.Err() == nil {
+			d.spawn(func() { d.pushBehind(run) })
+		}
+	}()
 	for _, sl := range slots {
 		if ctx.Err() != nil {
 			return
@@ -115,6 +123,7 @@ func (d *Daemon) renewUplinksRun(run, ctx context.Context) {
 		// the sessions the uplink carries go on. Others, and a renewal the relay refuses, replace the socket.
 		renewedInBand, silent := d.renewInBand(ctx, sl, tok, want)
 		if renewedInBand {
+			inBand = true
 			continue
 		}
 		if renewed > 0 {
