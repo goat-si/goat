@@ -253,10 +253,15 @@ pub(super) struct SensitiveAliases {
     classify_memo: RefCell<ClassifyMemo>,
     depth: Cell<usize>,
     too_deep: Cell<bool>,
+    /// Whether the wider rules apply: `Object.create`, `Proxy`, a statement ended by a line break, and a frame's window
+    /// or document read off a known host. An alias they add can hide one of another kind, so where one applied
+    /// (`widened`), the guard judges the expression without them too.
+    wide: bool,
+    widened: Cell<bool>,
 }
 
 impl SensitiveAliases {
-    fn new() -> Self {
+    fn new(wide: bool) -> Self {
         Self {
             doc: HashSet::from(["document".to_string()]),
             global: GLOBAL_HOSTS.iter().map(|s| (*s).to_string()).collect(),
@@ -278,7 +283,20 @@ impl SensitiveAliases {
             classify_memo: RefCell::new(HashMap::new()),
             depth: Cell::new(0),
             too_deep: Cell::new(false),
+            wide,
+            widened: Cell::new(false),
         }
+    }
+
+    /// Whether a wider rule that matched may be used here; notes that it was.
+    fn widens(&self) -> bool {
+        self.widened.set(self.widened.get() || self.wide);
+        self.wide
+    }
+
+    /// Whether a wider rule was used.
+    pub(super) fn widened(&self) -> bool {
+        self.widened.get()
     }
 
     /// True once a classification nested deeper than `MAX_HOST_NESTING`; the guard then refuses.
@@ -585,6 +603,9 @@ pub(super) fn classify_expr_at(
 ) -> Option<HostKind> {
     let end = find_expr_end(tokens, start);
     classify_host_expr(tokens, start, end, aliases).or_else(|| {
+        if !aliases.wide {
+            return None;
+        }
         let mut i = start;
         let (mut definition, mut saw_text) = (false, false);
         while i < end {
@@ -597,8 +618,11 @@ pub(super) fn classify_expr_at(
             let is_text = matches!(tok, Some(EvalTok::Str(_)));
             if boundary && !(is_text && saw_text) {
                 let kind = classify_host_expr(tokens, start, i, aliases);
-                if kind.is_some() || !is_text {
+                if kind.is_some() && aliases.widens() {
                     return kind;
+                }
+                if !is_text {
+                    return None;
                 }
                 saw_text = true;
             }
@@ -683,7 +707,9 @@ fn resolve_chain_atom(
         "Document" | "HTMLDocument" => prototype_of(HostKind::Doc),
         "Navigator" => prototype_of(HostKind::Nav),
         "Performance" => prototype_of(HostKind::Perf),
-        "Object" if match_method_after(tokens, pos + 1, &["create"]).is_some() => {
+        "Object"
+            if match_method_after(tokens, pos + 1, &["create"]).is_some() && aliases.widens() =>
+        {
             // What `Object.create(proto)` returns reads through to proto, so it is judged as proto.
             let Some(paren) = match_method_after(tokens, pos + 1, &["create"]) else {
                 return none;
@@ -720,7 +746,8 @@ fn resolve_chain_atom(
         },
         "new" => match (tokens.get(pos + 1), tokens.get(pos + 2)) {
             (Some(EvalTok::Ident(ctor)), Some(EvalTok::LParen))
-                if CONTAINER_CONSTRUCTORS.contains(&ctor.as_str()) =>
+                if CONTAINER_CONSTRUCTORS.contains(&ctor.as_str())
+                    && (ctor != "Proxy" || aliases.widens()) =>
             {
                 resolve_args_host(tokens, pos + 2, end, aliases)
             }
@@ -897,7 +924,20 @@ fn classify_host_expr_uncached(
 
     let walk = walk_host_chain(tokens, pos, end, aliases, None, None);
     if walk.atom_kind.is_some() {
-        return walk.kind.filter(|_| walk.cur == end);
+        if walk.kind.is_some() && walk.cur == end {
+            return walk.kind;
+        }
+        // `document.querySelector('iframe').contentWindow`.
+        let dotted = end >= 2 && is_dot(tokens.get(end - 2));
+        let kind = match tokens.get(end - 1) {
+            Some(EvalTok::Ident(tail)) if dotted => match tail.as_str() {
+                "contentWindow" => Some(HostKind::Global),
+                "contentDocument" => Some(HostKind::Doc),
+                _ => None,
+            },
+            _ => None,
+        };
+        return kind.filter(|_| aliases.widens());
     }
     if end >= pos + 2
         && is_dot(tokens.get(end - 2))
@@ -1120,8 +1160,8 @@ fn alias_callback_params(
     }
 }
 
-pub(super) fn collect_sensitive_aliases(tokens: &Toks) -> SensitiveAliases {
-    let mut aliases = SensitiveAliases::new();
+pub(super) fn collect_sensitive_aliases(tokens: &Toks, wide: bool) -> SensitiveAliases {
+    let mut aliases = SensitiveAliases::new(wide);
     let fn_params = collect_param_idents(tokens);
     let mut tainted: HashSet<HostKind> = HashSet::new();
     let mut bodies = BodyReturns::new(tokens.len());

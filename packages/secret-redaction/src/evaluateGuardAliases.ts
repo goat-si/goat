@@ -37,6 +37,8 @@ const ITERATION_CALLBACK_METHODS: ReadonlySet<string> = new Set([
 ]);
 const ARRAY_FACTORY_METHODS: ReadonlySet<string> = new Set(["from", "of"]);
 const CONTAINER_CONSTRUCTORS: ReadonlySet<string> = new Set(["Array", "Set", "Map", "WeakSet", "WeakMap", "WeakRef", "Proxy"]);
+/** What a frame element hands out. */
+const FRAME_HOSTS: ReadonlyMap<string, HostKind> = new Map([["contentWindow", "global"], ["contentDocument", "doc"]]);
 /** Keywords after which `[` or `(` starts a new expression rather than indexing or calling. */
 const EXPRESSION_KEYWORDS: ReadonlySet<string> = new Set([
   "return", "typeof", "void", "delete", "in", "of", "case", "yield", "await", "new", "throw", "else", "do",
@@ -71,6 +73,13 @@ export interface SensitiveAliases {
   depth: number;
   /** Set once a classification nested deeper than MAX_HOST_NESTING; the guard then refuses. */
   tooDeep: boolean;
+  /**
+   * Whether the wider rules apply: `Object.create`, `Proxy`, a statement ended by a line break, and a frame's window or
+   * document read off a known host. An alias they add can hide one of another kind, so where one applied (`widened`), the
+   * guard judges the expression without them too.
+   */
+  readonly wide: boolean;
+  widened: boolean;
 }
 
 interface DelimIndex {
@@ -346,7 +355,7 @@ export function findExprEnd(tokens: ReadonlyArray<EvalTok>, start: number): numb
 export function classifyExprAt(tokens: ReadonlyArray<EvalTok>, start: number, aliases: SensitiveAliases): HostKind | null {
   const end = findExprEnd(tokens, start);
   const whole = classifyHostExpr(tokens, start, end, aliases);
-  if (whole !== null) return whole;
+  if (whole !== null || !aliases.wide) return whole;
   const ends = delimIndex(tokens).end;
   let definition = false;
   let sawText = false;
@@ -354,14 +363,20 @@ export function classifyExprAt(tokens: ReadonlyArray<EvalTok>, start: number, al
     const tok = tokens[i];
     if (isIdent(tok, "function") || isIdent(tok, "class")) definition = true;
     if (i === start || !startsStatement(tokens, i) || (definition && tok?.kind === "lBrace")) continue;
-    if (tok?.kind !== "str") return classifyHostExpr(tokens, start, i, aliases);
     // A template after a value is a tag's, so the statement may go on.
-    if (sawText) continue;
-    sawText = true;
+    if (tok?.kind === "str" && sawText) continue;
     const kind = classifyHostExpr(tokens, start, i, aliases);
-    if (kind !== null) return kind;
+    if (kind !== null && widens(aliases)) return kind;
+    if (tok?.kind !== "str") return null;
+    sawText = true;
   }
   return null;
+}
+
+/** Whether a wider rule that matched may be used here; notes that it was. */
+function widens(aliases: SensitiveAliases): boolean {
+  if (aliases.wide) aliases.widened = true;
+  return aliases.wide;
 }
 
 function varKind(aliases: SensitiveAliases, name: string): HostKind | null {
@@ -444,7 +459,7 @@ function resolveChainAtom(
   }
   if (first.value === "Object" || first.value === "Reflect") {
     const createParen = first.value === "Object" ? matchMethodAfter(tokens, pos + 1, CREATE_METHODS) : -1;
-    if (createParen !== -1) {
+    if (createParen !== -1 && widens(aliases)) {
       const args = splitTopLevelArgs(tokens, createParen);
       const close = findMatchingParenEnd(tokens, createParen);
       const proto = args?.[0];
@@ -467,7 +482,7 @@ function resolveChainAtom(
   }
   if (first.value === "new") {
     const ctor = tokens[pos + 1];
-    if (ctor?.kind === "ident" && CONTAINER_CONSTRUCTORS.has(ctor.value) && tokens[pos + 2]?.kind === "lParen") {
+    if (ctor?.kind === "ident" && CONTAINER_CONSTRUCTORS.has(ctor.value) && tokens[pos + 2]?.kind === "lParen" && (ctor.value !== "Proxy" || widens(aliases))) {
       return resolveArgsHost(tokens, pos + 2, end, aliases);
     }
   }
@@ -600,7 +615,13 @@ function classifyHostExprUncached(
   }
 
   const walk = walkHostChain(tokens, pos, end, aliases);
-  if (walk.atomKind !== null) return walk.kind !== null && walk.cur === end ? walk.kind : null;
+  if (walk.atomKind !== null) {
+    if (walk.kind !== null && walk.cur === end) return walk.kind;
+    // `document.querySelector('iframe').contentWindow`.
+    const tail = isDot(tokens[end - 2]) && tokens[end - 1]?.kind === "ident" ? (tokens[end - 1] as { readonly value: string }).value : "";
+    const kind = FRAME_HOSTS.get(tail) ?? null;
+    return kind !== null && widens(aliases) ? kind : null;
+  }
   if (end >= pos + 2 && isDot(tokens[end - 2]) && tokens[end - 1]?.kind === "ident") {
     const tail = (tokens[end - 1] as { readonly kind: "ident"; readonly value: string }).value;
     if (aliases.docProps.has(tail)) return "doc";
@@ -761,7 +782,7 @@ function aliasCallbackParams(
   return changed;
 }
 
-export function collectSensitiveAliases(tokens: ReadonlyArray<EvalTok>): SensitiveAliases {
+export function collectSensitiveAliases(tokens: ReadonlyArray<EvalTok>, wide: boolean): SensitiveAliases {
   const aliases: SensitiveAliases = {
     doc: new Set(["document"]),
     global: new Set(GLOBAL_HOSTS),
@@ -779,6 +800,8 @@ export function collectSensitiveAliases(tokens: ReadonlyArray<EvalTok>): Sensiti
     classifyMemo: new Map(),
     depth: 0,
     tooDeep: false,
+    wide,
+    widened: false,
   };
   const index = delimIndex(tokens);
   const fnParams = collectParamIdents(tokens);

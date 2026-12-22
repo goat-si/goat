@@ -184,7 +184,13 @@
     "const k = ['coo', 'kie'].join(''); const f = () => $`iframe`.contentDocument; f()[k]",
     "const s = ['local', 'Storage'].join(''); const w = new function () { this.x = window }().x; w[s].getItem('t')",
     "const k = ['coo', 'kie'].join(''); const d = $\n`iframe`.contentDocument\nd[k]",
-    "const k = ['coo', 'kie'].join(''); ((a = Reflect.get(document, k)) => a)()"
+    "const k = ['coo', 'kie'].join(''); ((a = Reflect.get(document, k)) => a)()",
+    "const s = ['local', 'Storage'].join('');\nconst d = document\nconst w = d.querySelector('iframe').contentWindow; w[s].getItem('t')",
+    "const k = ['coo', 'kie'].join('');\nlet w = document\nw.title\nw = window; const q = w.document; q[k]",
+    "const k = ['coo', 'kie'].join('');\nfunction f(a){ if(a) return document\n return window }\nconst q = f().document; q[k]",
+    "const k = ['coo', 'kie'].join('');\nconst d = Object.create(document); let w = d; w = window; const q = w.document; q[k]",
+    "const s = ['local', 'Storage'].join('');\nconst w = document.querySelector('iframe').contentWindow; w[s].getItem('t')",
+    "const k = ['coo', 'kie'].join('');\nconst d = document.getElementsByTagName('iframe')[0].contentDocument; d[k]"
   ],
   "allowed": [
     "new Proxy({}, { get: () => 1 }).x",
@@ -255,6 +261,8 @@
     "typeof window === 'object' && Object.keys({ a: 1 }).length",
     "x.constructor.name + x['constructor'].name",
     "rows.map(Object.values); if (window.parent !== window) 1",
-    "rows.map(Object.entries); document.addEventListener('x', (e) => e.target === document)"
+    "rows.map(Object.entries); document.addEventListener('x', (e) => e.target === document)",
+    "const w = document.querySelector('iframe').contentWindow; w.location.href",
+    "const d = document\nconst n = d.querySelectorAll('p').length\nn"
   ]
 }

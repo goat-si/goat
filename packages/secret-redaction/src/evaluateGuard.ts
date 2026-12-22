@@ -26,6 +26,7 @@ import {
   splitTopLevelArgs,
   walkHostChain,
   type HostKind,
+  type SensitiveAliases,
 } from "./evaluateGuardAliases.ts";
 import { callsConstructor, callsFunction, definesEvalMethod, reachesGuardedSink, takesOnlyArithmetic } from "./evaluateGuardSinks.ts";
 import { tokenizeJsForCookieGuard, type EvalTok } from "./evaluateGuardTokenizer.ts";
@@ -557,8 +558,13 @@ function isBlockedAtDepth(expression: string, depth: number, regexDepth: number)
 
 function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: number): EvaluateGuardVerdict {
   if (blocksWithoutAliases(tokens, depth, regexDepth)) return { blocked: true, reason: COOKIE_BLOCK_REASON };
+  const aliases = collectSensitiveAliases(tokens, true);
+  const verdict = checkAliases(tokens, depth, aliases);
+  return verdict.blocked || !aliases.widened ? verdict : checkAliases(tokens, depth, collectSensitiveAliases(tokens, false));
+}
+
+function checkAliases(tokens: ReadonlyArray<EvalTok>, depth: number, aliases: SensitiveAliases): EvaluateGuardVerdict {
   const inString = depth > 0;
-  const aliases = collectSensitiveAliases(tokens);
   const sensitive = buildSensitiveTargetPrefix(tokens, aliases);
   const reflectStrs = buildStrPrefix(tokens, BLOCKED_REFLECT_PROPS);
   const chainHooks = {

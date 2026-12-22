@@ -14,10 +14,11 @@ mod timers;
 mod tokenizer;
 
 use self::aliases::{
-    HostKind, Toks, build_sensitive_target_prefix, classify_expr_at, classify_host_expr,
-    collect_sensitive_aliases, ends_value, find_matching_brace_end, find_matching_bracket_end,
-    find_matching_paren_end, is_dot, is_type_tested, match_method_after, match_simple_member_name,
-    skip_opt_dot, slice_mentions_sensitive_target, split_top_level_args, walk_host_chain,
+    HostKind, SensitiveAliases, Toks, build_sensitive_target_prefix, classify_expr_at,
+    classify_host_expr, collect_sensitive_aliases, ends_value, find_matching_brace_end,
+    find_matching_bracket_end, find_matching_paren_end, is_dot, is_type_tested, match_method_after,
+    match_simple_member_name, skip_opt_dot, slice_mentions_sensitive_target, split_top_level_args,
+    walk_host_chain,
 };
 use self::sinks::{
     calls_constructor, calls_function, defines_eval_method, reaches_guarded_sink,
@@ -540,11 +541,17 @@ fn are_tokens_blocked(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
     if blocks_without_aliases(tokens, depth, regex_depth) {
         return true;
     }
+    let aliases = collect_sensitive_aliases(tokens, true);
+    is_blocked_with(tokens, depth, &aliases)
+        || (aliases.widened()
+            && is_blocked_with(tokens, depth, &collect_sensitive_aliases(tokens, false)))
+}
+
+fn is_blocked_with(tokens: &Toks, depth: u8, aliases: &SensitiveAliases) -> bool {
     let in_string = depth > 0;
-    let aliases = collect_sensitive_aliases(tokens);
-    let sensitive = build_sensitive_target_prefix(tokens, &aliases);
+    let sensitive = build_sensitive_target_prefix(tokens, aliases);
     let reflect_strs = build_str_prefix(tokens, BLOCKED_REFLECT_PROPS);
-    if !in_string && reaches_guarded_sink(tokens, &aliases) {
+    if !in_string && reaches_guarded_sink(tokens, aliases) {
         return true;
     }
     let is_blocked_at =
@@ -561,15 +568,7 @@ fn are_tokens_blocked(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
         };
         if !preceded_by_dot
             && chain_start
-            && walk_host_chain(
-                tokens,
-                i,
-                tokens.len(),
-                &aliases,
-                Some(&is_blocked_at),
-                None,
-            )
-            .blocked
+            && walk_host_chain(tokens, i, tokens.len(), aliases, Some(&is_blocked_at), None).blocked
         {
             return true;
         }
@@ -845,7 +844,7 @@ fn are_tokens_blocked(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
                 if let Some(close) = find_matching_bracket_end(tokens, i)
                     && tokens.get(close) == Some(&EvalTok::LBracket)
                     && let Some(idx_end) = find_matching_bracket_end(tokens, close)
-                    && let Some(inner_kind) = classify_host_expr(tokens, i + 1, close - 1, &aliases)
+                    && let Some(inner_kind) = classify_host_expr(tokens, i + 1, close - 1, aliases)
                     && is_sensitive_host_member_blocked(tokens, idx_end, inner_kind)
                 {
                     return true;
@@ -853,7 +852,7 @@ fn are_tokens_blocked(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
             }
             EvalTok::LParen => {
                 if let Some(close) = find_matching_paren_end(tokens, i) {
-                    if let Some(inner_kind) = classify_host_expr(tokens, i + 1, close - 1, &aliases)
+                    if let Some(inner_kind) = classify_host_expr(tokens, i + 1, close - 1, aliases)
                         && is_sensitive_host_member_blocked(tokens, close, inner_kind)
                     {
                         return true;
@@ -923,7 +922,7 @@ fn are_tokens_blocked(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
                         _ => {}
                     }
                 }
-                let rhs_kind = classify_expr_at(tokens, j + 2, &aliases);
+                let rhs_kind = classify_expr_at(tokens, j + 2, aliases);
                 match rhs_kind {
                     Some(HostKind::Doc) if saw_cookie || saw_dynamic_or_rest => return true,
                     Some(HostKind::Global) if saw_global_blocked || saw_dynamic_or_rest => {
