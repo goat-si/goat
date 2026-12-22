@@ -1,10 +1,8 @@
 package si.goat.mobile.core.push
 
-import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.os.IBinder
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.CoroutineScope
@@ -17,23 +15,32 @@ import si.goat.mobile.core.auth.NotificationPrivacyMode
 import si.goat.mobile.navigation.GoatDeepLink
 
 /**
- * Android messaging service registered for `com.google.firebase.MESSAGING_EVENT` (`P0-16` / `S4-01`).
- * Delegates push normalization & deep-link routing to Rust `normalize_push_payload_map` via [GoatDeepLink].
+ * The one entry for FCM traffic. GoatFcmMessagingService exists twice under the same name, so the manifest entry holds
+ * for every build: src/firebaseDirect extends the SDK's FirebaseMessagingService and src/firebaseStub is a plain
+ * service for builds without the SDK. Both only forward here.
  */
-class GoatFcmMessagingService : Service() {
-    override fun onBind(intent: Intent?): IBinder? = null
+class GoatFcmPushIngressHandler(context: Context) {
+    private val app = context.applicationContext ?: context
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        intent?.extras?.let { extras ->
-            val newToken = extras.getString("token")?.trim() ?: extras.getString("fcm_token")?.trim()
-            if (!newToken.isNullOrEmpty()) GoatPushMessageHandler.onNewToken(applicationContext, newToken)
-            else GoatPushMessageHandler.onPushBundle(applicationContext, extras)
-        }
-        stopSelfResult(startId)
-        return START_NOT_STICKY
+    fun onNewToken(token: String) = GoatPushMessageHandler.onNewToken(app, token)
+
+    /** [messageId] names an alert whose payload has no event id, so FCM delivering it twice posts it once. */
+    fun onMessage(data: Map<String, String>, messageId: String? = null) {
+        if (data.isNotEmpty()) GoatPushMessageHandler.onPushData(app, data, messageId)
     }
 
-    fun onNewToken(token: String) = GoatPushMessageHandler.onNewToken(applicationContext, token)
+    fun onServiceExtras(extras: Bundle) {
+        val token = extras.getString("token")?.trim() ?: extras.getString("fcm_token")?.trim()
+        if (!token.isNullOrEmpty()) onNewToken(token) else GoatPushMessageHandler.onPushBundle(app, extras)
+    }
+
+    companion object {
+        /** Drops the display fields FCM adds for a notification message, which leaves the data for [onMessage]. */
+        fun keepOnlyData(intent: Intent) {
+            val display = intent.extras?.keySet()?.filter { it.startsWith("gcm.n.") || it.startsWith("gcm.notification.") }
+            display?.forEach(intent::removeExtra)
+        }
+    }
 }
 
 /** Central push token persistence, doorbell alert dispatch, silent dismissal, and launcher deep-link extraction. */
@@ -88,7 +95,7 @@ object GoatPushMessageHandler {
 
     fun onPushBundle(context: Context, extras: Bundle) = onPushData(context, bundleToMap(extras))
 
-    fun onPushData(context: Context, data: Map<String, String>) {
+    fun onPushData(context: Context, data: Map<String, String>, fallbackEventId: String? = null) {
         val resolved = GoatDeepLink.resolvePushNotification(data) ?: return
         if (resolved.isSilentDismiss) {
             PhoneAlertPoster.dismissFromPushData(context, data)
@@ -99,7 +106,7 @@ object GoatPushMessageHandler {
         val frame = JSONObject()
             .put("type", "phone_alert")
             .put("viaPush", false)
-            .put("eventId", resolved.eventId ?: "fcm-${System.currentTimeMillis()}")
+            .put("eventId", resolved.eventId ?: fallbackEventId ?: "fcm-${System.currentTimeMillis()}")
             .put("kind", resolved.alertKind)
             .put("resolvedDeepLink", deepLinkUrl)
             .apply {

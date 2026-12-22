@@ -193,8 +193,11 @@ class LiveGoatCoreClient private constructor(
     override fun setBridgeLifecycleOwnedByDriver(owned: Boolean) { bridgeLifecycleOwnedByDriver = owned }
     override fun setBridgeMemoryOwnedByDriver(owned: Boolean) { bridgeMemoryOwnedByDriver = owned }
 
-    private val alertPoster = (alertContext ?: applicationContext)?.let { ctx ->
-        PhoneAlertPoster(ctx.applicationContext, foreground = { visible }, pushRegistered = { pushRegisteredFlag }) { env, id ->
+    private val alertPoster: PhoneAlertPoster? = (alertContext ?: applicationContext)?.let { ctx ->
+        PhoneAlertPoster(
+            ctx.applicationContext, foreground = { visible }, pushRegistered = { pushRegisteredFlag },
+            sendsPhoneAlerts = { runtime.frames.hostSupportsCapability(it, PhoneAlertPoster.PHONE_ALERTS_CAPABILITY) },
+        ) { env, id ->
             _workspace.value.threads.firstOrNull { r -> r.environmentId == env && (r.id == id || r.id == HostScopedThreadId.format(env, id)) }?.title
         }
     }
