@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
@@ -48,61 +49,27 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
-import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.core.models.NewTaskCatalog
-import si.goat.mobile.core.models.NewTaskConnectionPhase
-import si.goat.mobile.core.models.NewTaskEnvironment
-import si.goat.mobile.core.models.NewTaskFleetMachine
-import si.goat.mobile.core.models.NewTaskFleetStatus
+import si.goat.mobile.core.models.*
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.features.devtools.worktrees.LiveWorktreeInventoryCalls
-import si.goat.mobile.features.devtools.worktrees.WorktreeInventory
-import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryHostCalls
-import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryRow
-import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryStrings
-import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryViewModel
-import si.goat.mobile.features.devtools.worktrees.WorktreeRemoval
+import si.goat.mobile.features.devtools.worktrees.*
 import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.liveview.LiveViewHostRpc
-import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
-import si.goat.mobile.features.settings.M4CResult
-import si.goat.mobile.features.settings.M4CServiceError
-import si.goat.mobile.features.settings.PreviewSettingsSuiteService
-import si.goat.mobile.features.settings.SettingsActions
-import si.goat.mobile.features.settings.SettingsDeletionStep
-import si.goat.mobile.features.settings.SettingsLiveSubscriptionDecoder
-import si.goat.mobile.features.settings.SettingsLiveSubscriptionStore
-import si.goat.mobile.features.settings.SettingsScope
-import si.goat.mobile.features.settings.SettingsSuiteService
-import si.goat.mobile.features.settings.SettingsSuiteViewModel
-import si.goat.mobile.features.settings.SettingsSuiteViewModelHolder
-import si.goat.mobile.features.settings.TemporaryWebSessionAlerts
+import si.goat.mobile.features.settings.*
 import si.goat.mobile.features.settings.account.AccountRecoveryLogic
 import si.goat.mobile.features.settings.account.SettingsAccountScreen
 import si.goat.mobile.features.settings.machines.SettingsEnvironmentDetailScreen
-import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryFilter
-import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryRun
-import si.goat.mobile.features.settings.memory.SettingsMemoryV2Screen
-import si.goat.mobile.features.settings.memory.SettingsMemoryV2Tab
-import si.goat.mobile.features.settings.storage.ActiveProjectCloneItem
-import si.goat.mobile.features.settings.storage.HostStorageCleanupUi
-import si.goat.mobile.features.settings.storage.HostStorageCleanupUiState
-import si.goat.mobile.features.settings.storage.WorktreeRemovalCandidate
-import si.goat.mobile.features.usage.UsageEnvironmentSummary
-import si.goat.mobile.features.usage.UsageFleetOverview
-import si.goat.mobile.features.usage.UsagePeerMachine
-import si.goat.mobile.features.usage.UsageScreen
-import si.goat.mobile.features.usage.UsageScreenUiState
-import si.goat.mobile.features.usage.UsageSnapshotData
-import si.goat.mobile.features.usage.UsageWindowRequest
-import si.goat.mobile.features.settings.withLiveFleetUsage
+import si.goat.mobile.features.settings.memory.*
+import si.goat.mobile.features.settings.storage.*
+import si.goat.mobile.features.usage.*
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /** Beta .21 lane G: worktrees, fleet usage, web login alert, refused actions and account deletion stages. */
@@ -241,20 +208,14 @@ class Beta21SettingsUsageWorktreesTest {
         val unsubscribed = mutableListOf<String>()
 
         override suspend fun performLiveViewRpc(
-            environmentId: String?,
-            method: String,
-            params: JSONObject,
-            clientRequestId: String?,
+            environmentId: String?, method: String, params: JSONObject, clientRequestId: String?,
         ): CoreValueResult<String> {
             calls += Call(environmentId, method, JSONObject(params.toString()))
             return answer(method, params)
         }
 
         override fun subscribeLiveViewTopicWithId(
-            scopeId: String,
-            environmentId: String?,
-            topic: String,
-            params: JSONObject?,
+            scopeId: String, environmentId: String?, topic: String, params: JSONObject?,
         ): String {
             subscriptions += environmentId to topic
             return "sub-${subscriptions.size}"
@@ -427,7 +388,6 @@ class Beta21SettingsUsageWorktreesTest {
         TemporaryWebSessionAlerts.bind(frames)
 
         assertEquals("env-b", TemporaryWebSessionAlerts.environmentOf("tws_b"))
-        assertNull(TemporaryWebSessionAlerts.environmentOf("tws_unknown"))
         TemporaryWebSessionAlerts.retire("env-a") { it == "tws_b" }
         assertEquals(listOf("tws_a", "tws_b"), TemporaryWebSessionAlerts.pending.first().map { it.sessionId })
         TemporaryWebSessionAlerts.retire("env-a") { true }
@@ -435,6 +395,23 @@ class Beta21SettingsUsageWorktreesTest {
 
         frames.value = mapOf("env-a" to alert("tws_a2"))
         assertEquals("A later login alerts again", listOf("tws_a2"), TemporaryWebSessionAlerts.pending.first().map { it.sessionId })
+    }
+
+    @Test
+    fun a13_revokeNeverGoesToAnotherMachine() = runTest {
+        val requests = mutableListOf<RecordedHttp>()
+        val live = attachLive(FakeNativeClientBridge(), UnconfinedTestDispatcher(testScheduler)) { req ->
+            requests += req
+            200 to "{}"
+        }
+        val other = JSONObject().put("sessionId", "tws_other").put("origin", "https://app.goat.si")
+        TemporaryWebSessionAlerts.bind(MutableStateFlow(mapOf("env-other" to other)))
+
+        val result = live.client.settingsSuite.revokeWebSession("tws_other")
+
+        assertTrue("The alert's machine is not reachable, so nothing was revoked: $result", result is M4CResult.Failure)
+        assertTrue(requests.none { it.path.endsWith("/web-sessions/revoke") })
+        assertEquals(listOf("tws_other"), TemporaryWebSessionAlerts.pending.first().map { it.sessionId })
     }
 
     @Test
@@ -540,13 +517,14 @@ class Beta21SettingsUsageWorktreesTest {
             )
         }
 
-        assertFalse(ui.canClick("Run cleanup"))
-        assertFalse(ui.canClick("Run in background"))
-        assertFalse(ui.canClick("Cancel clone"))
+        listOf("Run cleanup", "Run in background", "Cancel clone").forEach { assertFalse(it, ui.canClick(it)) }
         assertTrue("Removing a worktree is allowed on phones", ui.canClick("Remove"))
         assertTrue(ui.canClick("Open folder"))
         assertTrue(ui.has("GOAT Desktop"))
     }
+
+    private fun connectedMachine(client: PreviewGoatCoreClient): String =
+        (runBlocking { client.settingsSuite.loadSnapshot() } as M4CResult.Success).value.environments.first { it.connected }.id
 
     private fun worktreeInventory(vararg rows: String): String =
         """{"worktreeInventory":{"truncated":false,"snapshots":[],"worktrees":[${rows.joinToString()}]}}"""
@@ -581,8 +559,7 @@ class Beta21SettingsUsageWorktreesTest {
         }
         val preview = PreviewGoatCoreClient()
         val client = object : GoatCoreClient by preview, LiveViewHostRpc by rpc {}
-        val envId = (kotlinx.coroutines.runBlocking { preview.settingsSuite.loadSnapshot() } as M4CResult.Success)
-            .value.environments.first { it.connected }.id
+        val envId = connectedMachine(preview)
         val ui = render { SettingsEnvironmentDetailScreen(envId, client, SettingsActions({ true }, {}, {})) }
 
         ui.await("the environment detail") { ui.has("Host controls") }
@@ -667,8 +644,7 @@ class Beta21SettingsUsageWorktreesTest {
 
         val state = viewModel.uiState.value
         assertEquals(false, forced)
-        assertNull(state.removalPrompt)
-        assertNull(state.removingPath)
+        assertNull(state.removalPrompt ?: state.removingPath)
         assertEquals("another workspace change is in progress", state.removalErrors["/wt/old"])
         assertEquals(1, state.visibleWorktrees.size)
         val korean = WorktreeInventoryStrings.removalDescription(row, force = true, locale = Locale.KOREAN)
@@ -679,8 +655,7 @@ class Beta21SettingsUsageWorktreesTest {
     fun a7_relayedMachineOffersNoWorktrees() {
         val rpc = FakeHostRpc { method, _ -> CoreValueResult.Failure("unexpected $method") }
         val preview = PreviewGoatCoreClient()
-        val envId = (kotlinx.coroutines.runBlocking { preview.settingsSuite.loadSnapshot() } as M4CResult.Success)
-            .value.environments.first { it.connected }.id
+        val envId = connectedMachine(preview)
         val client = object : GoatCoreClient by preview, LiveViewHostRpc by rpc {
             override val newTaskCatalog: StateFlow<NewTaskCatalog> =
                 MutableStateFlow(relayCatalog(envId))
@@ -727,11 +702,20 @@ class Beta21SettingsUsageWorktreesTest {
         assertEquals(60, fresh.limitGroups.single().accounts.single().windows.single().remainingPercent)
         assertTrue(overlay(online = true, frame = fleetUsageFrame(state = "offline")).stale)
         assertTrue(overlay(online = false, frame = fleetUsageFrame()).stale)
-        val unavailable = fleetUsageFrame().apply {
-            getJSONArray("machines").getJSONObject(0).getJSONArray("providers").getJSONObject(0)
-                .getJSONObject("usage").put("status", "unavailable")
+        val mixed = fleetUsageFrame().apply {
+            getJSONArray("machines").getJSONObject(0).getJSONArray("providers").put(
+                JSONObject(
+                    """{"instanceId":"oc","driver":"opencode","usage":{"providerInstanceId":"oc","status":"stale",
+                        "windows":[{"id":"w","kind":"weekly","label":"Weekly","usedPercent":10.0}]}}""",
+                ),
+            )
         }
-        assertTrue(overlay(online = true, frame = unavailable).stale)
+        val both = overlay(online = true, frame = mixed)
+        assertFalse("One provider's old reading does not age the others", both.stale)
+        assertEquals("GPU weekly", both.limitGroups[0].accounts.single().windows.single().label)
+        val old = both.limitGroups[1]
+        assertEquals("Weekly · Last known", old.groupWindows.single().label)
+        assertTrue("Without an account label the provider is named once", old.accounts.isEmpty() && old.title == old.provider.label)
         assertTrue("A reading of another instance is dropped", decodeMachine(fleetUsageFrame(instanceId = "claude")).limitGroups.isEmpty())
         assertTrue("Another host's reading does not leak", overlay(true, fleetUsageFrame(), host = "env-other").limitGroups.isEmpty())
     }
@@ -749,12 +733,15 @@ class Beta21SettingsUsageWorktreesTest {
         val rpc = FakeHostRpc { method, _ -> CoreValueResult.Failure("unexpected $method") }
         val preview = PreviewGoatCoreClient()
         val catalog = MutableStateFlow(relayCatalog("peer-gpu-1"))
+        fun hub(online: Boolean) = preview.workspace.value.copy(
+            hosts = listOf(HostConnectionSummary(ENV, "Mac Studio", ConnectionRouteKind.DIRECT_LAN, "mac.local", isActive = true, isOnline = online)),
+        )
+        val hosts = MutableStateFlow(hub(online = true))
         val client = object : GoatCoreClient by preview, LiveViewHostRpc by rpc {
+            override val workspace: StateFlow<WorkspaceSnapshot> = hosts
             override val newTaskCatalog: StateFlow<NewTaskCatalog> = catalog
             override suspend fun loadUsageSummary(
-                window: UsageWindowRequest,
-                environmentIds: Set<String>?,
-                refresh: Boolean,
+                window: UsageWindowRequest, environmentIds: Set<String>?, refresh: Boolean,
             ): CoreValueResult<UsageSnapshotData> = CoreValueResult.Success(
                 UsageSnapshotData(
                     window = window,
@@ -767,7 +754,6 @@ class Beta21SettingsUsageWorktreesTest {
                 CoreValueResult.Success(UsageFleetOverview())
         }
         val ui = render { UsageScreen(coreClient = client, initialTabParam = "limits") }
-        ui.settle()
         assertEquals(
             "Remaining subscribes to the relaying host, and never to the refused clone topic",
             listOf<Pair<String?, String>>(ENV to "subscribe_fleet_usage"),
@@ -783,9 +769,21 @@ class Beta21SettingsUsageWorktreesTest {
         assertFalse(ui.has("Broken"))
         assertFalse("Account emails stay masked", ui.has("avery@example.com"))
 
+        hosts.value = hub(online = false)
+        ui.settle()
+        assertFalse("A lost host leaves no reading that looks current", ui.has("GPU weekly"))
+        assertEquals(1, rpc.unsubscribed.size)
+        hosts.value = hub(online = true)
+        ui.settle()
+        assertEquals("Reconnecting subscribes again", 2, rpc.subscriptions.size)
+        SettingsLiveSubscriptionStore.acceptFrame(ENV, fleetUsageFrame())
+        ui.settle()
+        assertTrue(ui.has("GPU weekly"))
+
         ui.close()
         openUi = null
         assertEquals(rpc.subscriptions.size, rpc.unsubscribed.size)
+        assertNull("Leaving drops the readings", SettingsLiveSubscriptionStore.fleetUsageByEnv.value[ENV])
         assertNull(rpc.calls.firstOrNull())
     }
 

@@ -13,6 +13,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.util.Locale
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,8 +48,8 @@ data class FleetUsageMachineSnapshot(
     val lastSeenAt: String? = null,
     val providerCount: Int = 0,
     val limitGroups: List<UsageLimitGroup> = emptyList(),
-    /** True when a provider reports a `usage.status`, so its windows are the last known ones. */
-    val hasStaleReading: Boolean = false,
+    /** Groups whose provider reports a `usage.status`, so their windows are the last known ones. */
+    val staleGroupIds: Set<String> = emptySet(),
 )
 
 data class FleetUsageSnapshotEvent(val subId: String, val seq: Long, val machines: List<FleetUsageMachineSnapshot>)
@@ -214,6 +215,7 @@ object SettingsLiveSubscriptionDecoder {
                 val machine = entry.optJSONObject("machine") ?: continue
                 val nodeId = machine.optString("nodeId").trim().ifEmpty { continue }
                 val providers = entry.optJSONArray("providers")
+                val readings = providers.objects().mapNotNull { p -> parseLimitGroup(nodeId, p)?.let { it to p.getJSONObject("usage") } }
                 add(
                     FleetUsageMachineSnapshot(
                         nodeId = nodeId,
@@ -221,8 +223,8 @@ object SettingsLiveSubscriptionDecoder {
                         state = entry.optString("state").ifBlank { "offline" },
                         lastSeenAt = entry.optNonNull("lastSeenAt"),
                         providerCount = providers?.length() ?: 0,
-                        limitGroups = providers.objects().mapNotNull { parseLimitGroup(nodeId, it) },
-                        hasStaleReading = providers.objects().any { it.optJSONObject("usage")?.optNonNull("status") != null },
+                        limitGroups = readings.map { it.first },
+                        staleGroupIds = readings.filter { it.second.optNonNull("status") != null }.mapTo(HashSet()) { it.first.id },
                     ),
                 )
             }
@@ -239,6 +241,7 @@ object SettingsLiveSubscriptionDecoder {
         val kind = UsageProviderKind.fromId(provider.optNonNull("driver")) ?: return null
         val title = provider.optNonNull("displayName") ?: kind.label
         val windows = usage.optJSONArray("windows").objects().mapNotNull(::parseLimitWindow)
+        // Without an account label the group carries the windows, so the card names the provider only once.
         val accountLabel = usage.optNonNull("accountLabel")
         val groupId = "fleet:$nodeId:$instanceId"
         return UsageLimitGroup(
@@ -246,13 +249,14 @@ object SettingsLiveSubscriptionDecoder {
             provider = kind,
             origin = UsageLimitOriginKind.LOGIN,
             title = title,
-            accounts = listOf(
+            groupWindows = windows,
+            accounts = if (accountLabel == null) emptyList() else listOf(
                 UsageLimitAccount(
                     key = groupId,
                     accountId = instanceId,
                     environmentId = nodeId,
                     provider = kind,
-                    displayName = accountLabel ?: title,
+                    displayName = accountLabel,
                     email = accountLabel,
                     status = if (windows.isEmpty()) UsageLimitAccountStatus.UNKNOWN else UsageLimitAccountStatus.READY,
                     observedAtEpochMs = LiveGoatCoreClientProjections.parseRfc3339Ms(usage.optNonNull("checkedAt")) ?: 0L,
@@ -418,6 +422,8 @@ object SettingsLiveSubscriptionStore {
         }
     }
 
+    fun clearFleetUsage(environmentId: String) = _fleetUsageByEnv.update { it - environmentId }
+
     fun clearEnvironment(environmentId: String) {
         _fleetUsageByEnv.update { it - environmentId }
         _clonesByEnv.update { it - environmentId }
@@ -459,12 +465,11 @@ data class SettingsLiveSubscriptionSnapshot(
 /**
  * Lifecycle-bound host subscription controller for `subscribe_fleet_usage` and
  * `subscribe_project_clones`. Unsubscribes cleanly on [stop] so hidden Settings screens never spin CPU.
- * Screens that can overlap use their own [scopePrefix], so one closing never ends the other's subscription.
+ *
+ * With a [fleetUsageScope] it follows only fleet usage, under its own scope so an overlapping screen that closes
+ * never ends it, and it drops the stored readings around each subscription so an old one never looks current.
  */
-internal class SettingsLiveSubscriptionController(
-    private val scopePrefix: String = "",
-    private val includeProjectClones: Boolean = true,
-) {
+internal class SettingsLiveSubscriptionController(private val fleetUsageScope: String? = null) {
     private var activeRpc: LiveViewHostRpc? = null
     private val subsByEnv = LinkedHashMap<String, Pair<String?, String?>>()
 
@@ -491,12 +496,15 @@ internal class SettingsLiveSubscriptionController(
                 fleetSub?.let { runCatching { liveRpc.unsubscribeLiveViewTopic(envId, it) } }
                 cloneSub?.let { runCatching { liveRpc.unsubscribeLiveViewTopic(envId, it) } }
             }
+            dropOwnReadings(envId)
         }
         for (envId in normalized) {
             if (envId !in subsByEnv) {
-                val fleetSub = liveRpc.subscribeLiveViewTopicWithId("${scopePrefix}fleet-usage:$envId", envId, TOPIC_SUBSCRIBE_FLEET_USAGE, null)
-                val cloneSub = if (includeProjectClones) {
-                    liveRpc.subscribeLiveViewTopicWithId("${scopePrefix}project-clones:$envId", envId, TOPIC_SUBSCRIBE_PROJECT_CLONES, null)
+                dropOwnReadings(envId)
+                val fleetScope = fleetUsageScope.orEmpty() + "fleet-usage:$envId"
+                val fleetSub = liveRpc.subscribeLiveViewTopicWithId(fleetScope, envId, TOPIC_SUBSCRIBE_FLEET_USAGE, null)
+                val cloneSub = if (fleetUsageScope == null) {
+                    liveRpc.subscribeLiveViewTopicWithId("project-clones:$envId", envId, TOPIC_SUBSCRIBE_PROJECT_CLONES, null)
                 } else {
                     null
                 }
@@ -510,10 +518,15 @@ internal class SettingsLiveSubscriptionController(
             for ((envId, subs) in subsByEnv) {
                 subs.first?.let { runCatching { rpc.unsubscribeLiveViewTopic(envId, it) } }
                 subs.second?.let { runCatching { rpc.unsubscribeLiveViewTopic(envId, it) } }
+                dropOwnReadings(envId)
             }
         }
         subsByEnv.clear()
         activeRpc = null
+    }
+
+    private fun dropOwnReadings(environmentId: String) {
+        if (fleetUsageScope != null) SettingsLiveSubscriptionStore.clearFleetUsage(environmentId)
     }
 
     companion object {
@@ -527,8 +540,7 @@ internal fun BindSettingsLiveSubscriptions(
     environmentIds: List<String>,
     active: Boolean = true,
     liveRpc: LiveViewHostRpc? = LiveSettingsSuiteRuntimeBindings.liveViewHttp,
-    scopePrefix: String = "",
-    includeProjectClones: Boolean = true,
+    fleetUsageScope: String? = null,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val paneVisible = LocalWorkspacePaneVisible.current
@@ -543,7 +555,7 @@ internal fun BindSettingsLiveSubscriptions(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val effectiveActive = active && paneVisible && lifecycleStarted
-    val controller = remember { SettingsLiveSubscriptionController(scopePrefix, includeProjectClones) }
+    val controller = remember { SettingsLiveSubscriptionController(fleetUsageScope) }
     LaunchedEffect(controller, liveRpc, environmentIds, effectiveActive) {
         if (effectiveActive && environmentIds.isNotEmpty()) controller.start(liveRpc, environmentIds) else controller.stop()
     }
@@ -561,11 +573,13 @@ fun rememberSettingsLiveSubscriptionSnapshot(): State<SettingsLiveSubscriptionSn
 /** Follows `subscribe_fleet_usage` while Usage > Remaining is open and returns [state] with the live limits in place. */
 @Composable
 internal fun rememberWithLiveFleetUsage(state: UsageScreenUiState, coreClient: GoatCoreClient): UsageScreenUiState {
+    // Only connected hosts: a subscribe without a socket is lost, and coming back online must subscribe again.
+    val workspace by coreClient.workspace.collectAsStateWithLifecycle()
+    val onlineHosts = workspace.hosts.filter { it.isOnline }.map { it.id }.toSet()
     BindSettingsLiveSubscriptions(
-        environmentIds = state.fleetUsageHosts(),
+        environmentIds = state.fleetUsageHosts().filter { it in onlineHosts },
         liveRpc = coreClient as? LiveViewHostRpc,
-        scopePrefix = "usage-screen:",
-        includeProjectClones = false,
+        fleetUsageScope = "usage-screen:",
     )
     val live by SettingsLiveSubscriptionStore.fleetUsageByEnv.collectAsStateWithLifecycle()
     return remember(state, live) { state.withLiveFleetUsage(live) }
@@ -585,10 +599,18 @@ internal fun UsageScreenUiState.withLiveFleetUsage(
     val current = snapshot ?: return this
     val peers = current.peers.map { peer ->
         val reading = liveByHost[peer.viaEnvironmentId]?.get(peer.nodeId) ?: return@map peer
+        val lastKnown = !peer.online || reading.state != "online"
         peer.copy(
-            limitGroups = reading.limitGroups,
-            stale = !peer.online || reading.state != "online" || reading.hasStaleReading,
+            // The card marks a whole machine, so on a live one each old provider reading says so on its own windows.
+            limitGroups = reading.limitGroups.map { if (!lastKnown && it.id in reading.staleGroupIds) it.labelledLastKnown() else it },
+            stale = lastKnown,
         )
     }
     return if (peers == current.peers) this else copy(snapshot = current.copy(peers = peers))
+}
+
+private fun UsageLimitGroup.labelledLastKnown(): UsageLimitGroup {
+    val suffix = if (Locale.getDefault().language == "ko") "마지막 확인" else "Last known"
+    fun List<UsageLimitWindow>.marked() = map { it.copy(label = "${it.label} \u00b7 $suffix") }
+    return copy(groupWindows = groupWindows.marked(), accounts = accounts.map { it.copy(windows = it.windows.marked()) })
 }
