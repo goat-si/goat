@@ -35,12 +35,20 @@ of an ended session stayed (SL-08); Git and pull request screens opened offline 
 - Pull to refresh follows `packages/client-runtime/src/connection/checkNow.ts`: one status question per link, 5 s for the
   answer, 10 s in all. Only an answer that names the question counts. A link that answers is kept.
 - A pull and opening the app skip backoff and the circuit breaker. The relay's own 4430 limit (60 s) still applies.
-- Only the machine on screen and the hub decide the result of a pull, so a sleeping second computer does not hold it up.
+- A pull succeeds when the machine on screen answers, or another connected one does while that machine is away: a sleeping
+  computer must not block an approval on a connected one. The dial of the machine on screen goes on.
 - Relayed threads follow `packages/goat2-client/src/remoteThreadRecovery.ts` (1 s to 30 s, at once when the machine is back).
 - The keepalive stays at 45 s + 10 s, the shared Rust values.
 - Subscriptions made while offline are kept only for the five Git and pull request topics. One-time questions still fail
   at once.
-- A saved list that cannot be read blocks pairing with "Could not access saved computers." until a read succeeds.
+- A saved list that cannot be read blocks pairing with "Could not access saved computers." until a read succeeds. A list
+  that reads but does not parse is copied to its own key and a new list is started.
+- A pull asks again only for the shared lists and open threads. After a reconnect, thread groups, attention and storage
+  cleanup get their frames under the id they first got, because those screens drop every other id.
+- Ending a retry pause keeps the host in the supervisor: removing it handed its hub role to a standby at once.
+- A 4401 without a reason (older Pen) names both causes, as React Native does, and retries go on.
+- The native supervisor reports every unknown close as "transport_closed" (`supervisor/governor.rs`), so the app keeps
+  "closed 4404" and "closed 4429" itself and hands them to Settings in `connectionStateFor`.
 
 ## Work Log
 - `core/transport`: `LiveHostLinkCheck`, `LiveRemoteThreadRecovery` and `LiveOutboxRetryTimer` are new;
@@ -52,11 +60,16 @@ of an ended session stayed (SL-08); Git and pull request screens opened offline 
 ## Verification
 - Red first: on the baseline 18 of 23 cases in `Beta22HostRebootReconnectTest` and 9 of 12 in
   `Beta22StuckStateRecoveryTest` failed (inert signatures added so that they compile). The others guard behaviour that must
-  not change. All 35 pass with the fix.
+  not change.
+- First review: one P1 (thread groups and attention froze after a pull) and P2/P3 findings, fixed here. The new cases for
+  the frozen groups, colliding offline ids and a damaged list failed on `d98aae5b81`.
+- All 45 cases pass with the Kotlin fallback supervisor and with the host build of the native library.
+- With the native library, three cases in `Wave19RDirectAndStubUniFfiTest` and `WaveArchAndroidBeta7DirectUniFfiTest`
+  fail, the same three as on the baseline.
 - `:app:testPreviewDebugUnitTest`: 3,468 tests, 2 failures, both also on the baseline (`AndroidPerfIntegrationGlueTest` cache
   count, `Wave12FGoatBotFullTest` day label).
 - `check-discipline`: 0 findings. `check-native-mobile-ratchets`: no file over 800 lines, no `java.util.Base64`.
 
 ## Open
 - NOT RUN: a real phone or emulator against a host that updates or reboots.
-- NOT RUN: the native library with these changes; the JVM tests use the Kotlin fallback supervisor and a fake bridge.
+- The socket itself is a fake in every test here, also with the native library.
