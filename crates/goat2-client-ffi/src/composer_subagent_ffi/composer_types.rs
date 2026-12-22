@@ -442,15 +442,23 @@ impl From<FfiComposerContextRecordInput> for core::ComposerContextRecordInput {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiComposerSendSerializeOptions {
     pub structured_records: bool,
+    /// Leaves `goat-thread://` links in the text as written, next to their records (new-task and bot sends).
+    #[uniffi(default = false)]
+    pub keep_thread_links: bool,
+    /// The machine the message goes to. Threads on it are local there and name no machine.
+    #[uniffi(default = None)]
+    pub target_environment_id: Option<String>,
 }
 
 impl From<FfiComposerSendSerializeOptions> for core::ComposerSendSerializeOptions {
     fn from(v: FfiComposerSendSerializeOptions) -> Self {
         Self {
             structured_records: v.structured_records,
+            keep_thread_links: v.keep_thread_links,
+            target_environment_id: v.target_environment_id,
         }
     }
 }
@@ -520,6 +528,70 @@ impl From<core::ExtractedGoatContext> for FfiExtractedGoatContext {
         Self {
             text: v.text,
             capabilities: v.capabilities.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// One extra field a composer row is searched by, with its weight.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiWeightedSearchField {
+    pub text: String,
+    pub weight: f64,
+}
+
+impl From<FfiWeightedSearchField> for core::WeightedSearchField {
+    fn from(v: FfiWeightedSearchField) -> Self {
+        Self {
+            text: v.text,
+            weight: v.weight,
+        }
+    }
+}
+
+/// One row to rank for a composer trigger.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiComposerRankCandidate {
+    pub id: String,
+    pub primary: String,
+    #[uniffi(default = [])]
+    pub aliases: Vec<String>,
+    #[uniffi(default = [])]
+    pub secondary: Vec<FfiWeightedSearchField>,
+    /// Points added to `100 * match`: the kind's prior plus any recency or use bonus.
+    #[uniffi(default = 0.0)]
+    pub prior: f64,
+    /// Orders equal scores. Without it `primary` does.
+    #[uniffi(default = None)]
+    pub sort_key: Option<String>,
+}
+
+impl From<FfiComposerRankCandidate> for core::ComposerRankCandidate {
+    fn from(v: FfiComposerRankCandidate) -> Self {
+        Self {
+            id: v.id,
+            primary: v.primary,
+            aliases: v.aliases,
+            secondary: v.secondary.into_iter().map(Into::into).collect(),
+            prior: v.prior,
+            sort_key: v.sort_key,
+        }
+    }
+}
+
+/// A row that matched, with its place in the input.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiComposerRankedCandidate {
+    pub id: String,
+    pub index: u32,
+    pub score: f64,
+}
+
+impl From<core::ComposerRankedCandidate> for FfiComposerRankedCandidate {
+    fn from(v: core::ComposerRankedCandidate) -> Self {
+        Self {
+            id: v.id,
+            index: v.index,
+            score: v.score,
         }
     }
 }
