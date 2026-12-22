@@ -74,7 +74,8 @@ export interface SensitiveAliases {
   /** Set once a classification nested deeper than MAX_HOST_NESTING; the guard then refuses. */
   tooDeep: boolean;
   /**
-   * Whether the wider rules apply: `Object.create`, `Proxy`, `?.['name']`, a statement ended by a line break, and a frame's window or
+   * Whether the wider rules apply: `Object.create`, `Proxy`, `?.['name']`, a callback after a spread, a statement ended by a
+   * line break, and a frame's window or
    * document read off a known host. An alias they add can hide one of another kind, so where one applied (`widened`), the
    * guard judges the expression without them too.
    */
@@ -161,6 +162,11 @@ export function skipOptDot(tokens: ReadonlyArray<EvalTok>, pos: number): number 
 
 export function isIdent(tok: EvalTok | undefined, name: string): boolean {
   return tok?.kind === "ident" && tok.value === name;
+}
+
+/** Whether `...` stands before pos: its last dot reads no member. */
+export function isSpread(tokens: ReadonlyArray<EvalTok>, pos: number): boolean {
+  return pos >= 3 && tokens[pos - 1]?.kind === "dot" && tokens[pos - 2]?.kind === "dot" && tokens[pos - 3]?.kind === "dot";
 }
 
 /** Whether the word at pos is a member or a private name (`o.class`, `this.#class`), so never a keyword. */
@@ -954,7 +960,7 @@ export function collectSensitiveAliases(tokens: ReadonlyArray<EvalTok>, wide: bo
       }
       // Iteration callbacks on containers: [document].map((d) => ...), arr.forEach(function (d) {...}).
       if (
-        !precededByDot &&
+        (!precededByDot || (isSpread(tokens, i) && widens(aliases))) &&
         (tok.kind === "ident" || ((tok.kind === "lBracket" || tok.kind === "lParen") && !endsValue(tokens, i)))
       ) {
         const callbacks: Array<readonly [number, HostKind]> = [];

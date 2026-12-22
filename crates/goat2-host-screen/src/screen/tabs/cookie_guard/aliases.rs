@@ -253,7 +253,7 @@ pub(super) struct SensitiveAliases {
     classify_memo: RefCell<ClassifyMemo>,
     depth: Cell<usize>,
     too_deep: Cell<bool>,
-    /// Whether the wider rules apply: `Object.create`, `Proxy`, `?.['name']`, a statement ended by a line break, and a frame's window
+    /// Whether the wider rules apply: `Object.create`, `Proxy`, `?.['name']`, a callback after a spread, a statement ended by a line break, and a frame's window
     /// or document read off a known host. An alias they add can hide one of another kind, so where one applied
     /// (`widened`), the guard judges the expression without them too.
     wide: bool,
@@ -587,6 +587,11 @@ pub(super) fn find_expr_end(tokens: &Toks, start: usize) -> usize {
         i += 1;
     }
     i
+}
+
+/// Whether `...` stands before `pos`: its last dot reads no member.
+pub(super) fn is_spread(tokens: &Toks, pos: usize) -> bool {
+    pos >= 3 && tokens[pos - 3..pos].iter().all(|tok| *tok == EvalTok::Dot)
 }
 
 /// Whether the word at `pos` is a member or a private name (`o.class`, `this.#class`), so never a keyword.
@@ -1371,7 +1376,7 @@ pub(super) fn collect_sensitive_aliases(tokens: &Toks, wide: bool) -> SensitiveA
                 Some(EvalTok::LBracket | EvalTok::LParen) => !ends_value(tokens, i),
                 _ => false,
             };
-            if !preceded_by_dot && chain_start {
+            if chain_start && (!preceded_by_dot || (is_spread(tokens, i) && aliases.widens())) {
                 let mut callbacks = Vec::new();
                 walk_host_chain(
                     tokens,

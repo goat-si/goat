@@ -195,7 +195,14 @@
     "const s = ['local', 'Storage'].join(''); var w = window; window?.['w'][s].getItem('t')",
     "const s = ['local', 'Storage'].join(''); window?.[s].getItem('t')",
     "const s = ['local', 'Storage'].join(''); const w = window; w?.[s]",
-    "const k = ['creden', 'tials'].join(''); navigator?.[k]"
+    "const k = ['creden', 'tials'].join(''); navigator?.[k]",
+    "const k = ['coo', 'kie'].join(''); [...document[k]].join('')",
+    "const k = ['coo', 'kie'].join(''); ({ ...document[k] })",
+    "const k = ['coo', 'kie'].join(''); f(...document[k])",
+    "const s = ['local', 'Storage'].join(''); [...window[s].getItem('t')]",
+    "[...localStorage.t]",
+    "const k = ['coo', 'kie'].join(''); const d = document; [...d[k]]",
+    "const k = ['coo', 'kie'].join(''); [...[document].map((d) => d[k])]"
   ],
   "allowed": [
     "new Proxy({}, { get: () => 1 }).x",
@@ -271,6 +278,9 @@
     "const d = document\nconst n = d.querySelectorAll('p').length\nn",
     "window?.[0]",
     "window?.['items']",
-    "window?.innerWidth"
+    "window?.innerWidth",
+    "[...document.querySelectorAll('p')].map((p) => p.id)",
+    "({ ...document.body.dataset })",
+    "Math.max(...[...document.images].map((i) => i.width))"
   ]
 }

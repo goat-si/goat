@@ -17,6 +17,7 @@ import {
   GET_PROTOTYPE_OF_METHODS,
   isDot,
   isIdent,
+  isSpread,
   isTypeTested,
   isStr,
   matchMethodAfter,
@@ -500,7 +501,7 @@ function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number, reg
       }
       // `f.constructor.call(null, text)` is `Function(text)`.
       if (!inString && tok.value === "constructor" && precededByDot && callsConstructor(tokens, i + 1)) return true;
-      if (!inString && tok.value === "import" && !precededByDot && tokens[i + 1]?.kind === "lParen") return true;
+      if (!inString && tok.value === "import" && (!precededByDot || isSpread(tokens, i)) && tokens[i + 1]?.kind === "lParen") return true;
       // A PerformanceObserver hands back the entries performance.getEntries* is refused for.
       if (!inString && tok.value === "PerformanceObserver") return true;
       if (TEXT_TIMERS.has(tok.value) && timerRunsText(tokens, i, callbacks, inString)) return true;
@@ -577,11 +578,12 @@ function checkAliases(tokens: ReadonlyArray<EvalTok>, depth: number, aliases: Se
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i] as EvalTok;
     const precededByDot = i > 0 && isDot(tokens[i - 1]);
+    const standsAlone = !precededByDot || isSpread(tokens, i);
 
     // 0. Container flow: walk the member/call/index chain from every expression start and check each step
     // (`[document].at(0).cookie`, `arr.slice(0, 1)[0].cookie`, `[window].pop().localStorage`).
     if (
-      !precededByDot &&
+      standsAlone &&
       (tok.kind === "ident" || ((tok.kind === "lBracket" || tok.kind === "lParen") && !endsValue(tokens, i))) &&
       walkHostChain(tokens, i, tokens.length, aliases, chainHooks).blocked
     ) {
@@ -592,7 +594,7 @@ function checkAliases(tokens: ReadonlyArray<EvalTok>, depth: number, aliases: Se
     if (
       tok.kind === "ident" &&
       BLOCKED_GLOBALS.has(tok.value) &&
-      !precededByDot &&
+      standsAlone &&
       tokens[i + 1]?.kind !== "colon" &&
       (!inString || ["dot", "optDot", "lBracket", "lParen"].includes(tokens[i + 1]?.kind ?? ""))
     ) {
@@ -600,7 +602,7 @@ function checkAliases(tokens: ReadonlyArray<EvalTok>, depth: number, aliases: Se
     }
 
     // 2. Dynamic code execution smuggling (`eval(...)`, `Function(...)`, `.constructor(...)`).
-    if (tok.kind === "ident" && (tok.value === "eval" || tok.value === "Function") && !precededByDot) {
+    if (tok.kind === "ident" && (tok.value === "eval" || tok.value === "Function") && standsAlone) {
       const definition = tok.value === "eval" && definesEvalMethod(tokens, i);
       if (tokens[i + 1]?.kind === "lParen" && !definition) return { blocked: true, reason: COOKIE_BLOCK_REASON };
     }
@@ -609,7 +611,7 @@ function checkAliases(tokens: ReadonlyArray<EvalTok>, depth: number, aliases: Se
     }
 
     // 3. `with (...)` statement referencing any sensitive host/alias.
-    if (tok.kind === "ident" && tok.value === "with" && !precededByDot && tokens[i + 1]?.kind === "lParen") {
+    if (tok.kind === "ident" && tok.value === "with" && standsAlone && tokens[i + 1]?.kind === "lParen") {
       const wEnd = findMatchingParenEnd(tokens, i + 1);
       if (wEnd === -1 || sliceMentionsSensitiveTarget(sensitive, i + 2, wEnd - 1)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
@@ -619,7 +621,7 @@ function checkAliases(tokens: ReadonlyArray<EvalTok>, depth: number, aliases: Se
     // 4. Global hosts, global aliases, and global-yielding properties (`.contentWindow`, `.defaultView`, etc.).
     if (
       tok.kind === "ident" &&
-      ((!precededByDot && aliases.global.has(tok.value)) || (precededByDot && aliases.globalProps.has(tok.value)))
+      ((standsAlone && aliases.global.has(tok.value)) || (precededByDot && aliases.globalProps.has(tok.value)))
     ) {
       if (matchesGlobalSensitiveChain(tokens, i + 1)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
@@ -634,7 +636,7 @@ function checkAliases(tokens: ReadonlyArray<EvalTok>, depth: number, aliases: Se
     }
 
     // 5. Storage.prototype / Storage[dynamic]
-    if (tok.kind === "ident" && tok.value === "Storage" && !precededByDot) {
+    if (tok.kind === "ident" && tok.value === "Storage" && standsAlone) {
       if (matchesMemberInSet(tokens, i + 1, new Set(["prototype"]), true)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
       }
@@ -643,7 +645,7 @@ function checkAliases(tokens: ReadonlyArray<EvalTok>, depth: number, aliases: Se
     // 6. navigator / Navigator.prototype / nav aliases / navProps
     if (
       tok.kind === "ident" &&
-      ((!precededByDot && aliases.nav.has(tok.value)) || (precededByDot && aliases.navProps.has(tok.value)))
+      ((standsAlone && aliases.nav.has(tok.value)) || (precededByDot && aliases.navProps.has(tok.value)))
     ) {
       if (matchesMemberInSet(tokens, i + 1, CREDENTIALS_SET, true)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
@@ -658,7 +660,7 @@ function checkAliases(tokens: ReadonlyArray<EvalTok>, depth: number, aliases: Se
     // 7. performance / Performance.prototype / perf aliases / perfProps
     if (
       tok.kind === "ident" &&
-      ((!precededByDot && aliases.perf.has(tok.value)) || (precededByDot && aliases.perfProps.has(tok.value)))
+      ((standsAlone && aliases.perf.has(tok.value)) || (precededByDot && aliases.perfProps.has(tok.value)))
     ) {
       if (matchesMemberInSet(tokens, i + 1, BLOCKED_PERF_METHODS, true)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
@@ -673,7 +675,7 @@ function checkAliases(tokens: ReadonlyArray<EvalTok>, depth: number, aliases: Se
     // 8. document / doc aliases / docProps / Document.prototype / HTMLDocument.prototype / ['document']
     if (
       tok.kind === "ident" &&
-      ((!precededByDot && aliases.doc.has(tok.value)) || (precededByDot && aliases.docProps.has(tok.value)))
+      ((standsAlone && aliases.doc.has(tok.value)) || (precededByDot && aliases.docProps.has(tok.value)))
     ) {
       if (matchesDocumentSensitiveMemberAccess(tokens, i + 1)) {
         return { blocked: true, reason: COOKIE_BLOCK_REASON };
@@ -694,7 +696,7 @@ function checkAliases(tokens: ReadonlyArray<EvalTok>, depth: number, aliases: Se
     }
 
     // 8b. Functions returning sensitive hosts (`getD().cookie`, `getW().localStorage`, `arr[0].cookie` / `map.get('d').cookie`).
-    if (tok.kind === "ident" && !precededByDot && tokens[i + 1]?.kind === "lParen") {
+    if (tok.kind === "ident" && standsAlone && tokens[i + 1]?.kind === "lParen") {
       const fnKind: HostKind | null = aliases.docFns.has(tok.value)
         ? "doc"
         : aliases.globalFns.has(tok.value)
@@ -713,7 +715,7 @@ function checkAliases(tokens: ReadonlyArray<EvalTok>, depth: number, aliases: Se
     }
     if (
       tok.kind === "ident" &&
-      !precededByDot &&
+      standsAlone &&
       isDot(tokens[i + 1]) &&
       (isIdent(tokens[i + 2], "get") || isIdent(tokens[i + 2], "at") || isIdent(tokens[i + 2], "pop") || isIdent(tokens[i + 2], "shift")) &&
       tokens[i + 3]?.kind === "lParen"
@@ -734,7 +736,7 @@ function checkAliases(tokens: ReadonlyArray<EvalTok>, depth: number, aliases: Se
         }
       }
     }
-    if (tok.kind === "ident" && !precededByDot && tokens[i + 1]?.kind === "lBracket") {
+    if (tok.kind === "ident" && standsAlone && tokens[i + 1]?.kind === "lBracket") {
       const containerKind: HostKind | null = aliases.global.has(tok.value)
         ? "global"
         : aliases.nav.has(tok.value)

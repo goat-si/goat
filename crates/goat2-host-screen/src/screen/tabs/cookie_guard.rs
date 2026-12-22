@@ -16,9 +16,9 @@ mod tokenizer;
 use self::aliases::{
     HostKind, SensitiveAliases, Toks, build_sensitive_target_prefix, classify_expr_at,
     classify_host_expr, collect_sensitive_aliases, ends_value, find_matching_brace_end,
-    find_matching_bracket_end, find_matching_paren_end, is_dot, is_type_tested, match_method_after,
-    match_simple_member_name, skip_opt_dot, slice_mentions_sensitive_target, split_top_level_args,
-    walk_host_chain,
+    find_matching_bracket_end, find_matching_paren_end, is_dot, is_spread, is_type_tested,
+    match_method_after, match_simple_member_name, skip_opt_dot, slice_mentions_sensitive_target,
+    split_top_level_args, walk_host_chain,
 };
 use self::sinks::{
     calls_constructor, calls_function, defines_eval_method, reaches_guarded_sink,
@@ -449,7 +449,7 @@ fn blocks_without_aliases(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
             EvalTok::Ident(id)
                 if !in_string
                     && id == "import"
-                    && !preceded_by_dot
+                    && (!preceded_by_dot || is_spread(tokens, i))
                     && tokens.get(i + 1) == Some(&EvalTok::LParen) =>
             {
                 return true;
@@ -560,6 +560,7 @@ fn is_blocked_with(tokens: &Toks, depth: u8, aliases: &SensitiveAliases) -> bool
 
     for i in 0..tokens.len() {
         let preceded_by_dot = i > 0 && is_dot(tokens.get(i - 1));
+        let stands_alone = !preceded_by_dot || is_spread(tokens, i);
         // Container flow: walk the member/call/index chain from every expression start and check
         // each step (`[document].at(0).cookie`, `arr.slice(0, 1)[0].cookie`, `[window].pop().localStorage`).
         let chain_start = match tokens.get(i) {
@@ -567,7 +568,7 @@ fn is_blocked_with(tokens: &Toks, depth: u8, aliases: &SensitiveAliases) -> bool
             Some(EvalTok::LBracket | EvalTok::LParen) => !ends_value(tokens, i),
             _ => false,
         };
-        if !preceded_by_dot
+        if stands_alone
             && chain_start
             && walk_host_chain(tokens, i, tokens.len(), aliases, Some(&is_blocked_at), None).blocked
         {
@@ -687,7 +688,7 @@ fn is_blocked_with(tokens: &Toks, depth: u8, aliases: &SensitiveAliases) -> bool
         match &tokens[i] {
             EvalTok::Ident(id)
                 if BLOCKED_GLOBALS.contains(&id.as_str())
-                    && !preceded_by_dot
+                    && stands_alone
                     && tokens.get(i + 1) != Some(&EvalTok::Colon)
                     && (!in_string
                         || matches!(
@@ -704,7 +705,7 @@ fn is_blocked_with(tokens: &Toks, depth: u8, aliases: &SensitiveAliases) -> bool
             }
             EvalTok::Ident(id)
                 if (id == "eval" || id == "Function")
-                    && !preceded_by_dot
+                    && stands_alone
                     && tokens.get(i + 1) == Some(&EvalTok::LParen)
                     && !(id == "eval" && defines_eval_method(tokens, i)) =>
             {
@@ -718,9 +719,7 @@ fn is_blocked_with(tokens: &Toks, depth: u8, aliases: &SensitiveAliases) -> bool
                 return true;
             }
             EvalTok::Ident(id)
-                if id == "with"
-                    && !preceded_by_dot
-                    && tokens.get(i + 1) == Some(&EvalTok::LParen) =>
+                if id == "with" && stands_alone && tokens.get(i + 1) == Some(&EvalTok::LParen) =>
             {
                 match find_matching_paren_end(tokens, i + 1) {
                     None => return true,
@@ -733,7 +732,7 @@ fn is_blocked_with(tokens: &Toks, depth: u8, aliases: &SensitiveAliases) -> bool
                 }
             }
             EvalTok::Ident(id)
-                if !preceded_by_dot
+                if stands_alone
                     && tokens.get(i + 1) == Some(&EvalTok::LParen)
                     && let Some(fn_kind) = aliases.fn_kind(id.as_str())
                     && let Some(close) = find_matching_paren_end(tokens, i + 1)
@@ -742,7 +741,7 @@ fn is_blocked_with(tokens: &Toks, depth: u8, aliases: &SensitiveAliases) -> bool
                 return true;
             }
             EvalTok::Ident(id)
-                if !preceded_by_dot
+                if stands_alone
                     && is_dot(tokens.get(i + 1))
                     && matches!(tokens.get(i + 2), Some(EvalTok::Ident(m)) if m == "get" || m == "at" || m == "pop" || m == "shift")
                     && tokens.get(i + 3) == Some(&EvalTok::LParen)
@@ -753,7 +752,7 @@ fn is_blocked_with(tokens: &Toks, depth: u8, aliases: &SensitiveAliases) -> bool
                 return true;
             }
             EvalTok::Ident(id)
-                if !preceded_by_dot
+                if stands_alone
                     && tokens.get(i + 1) == Some(&EvalTok::LBracket)
                     && let Some(ck) = aliases.var_kind(id.as_str())
                     && ck != HostKind::Doc
@@ -763,7 +762,7 @@ fn is_blocked_with(tokens: &Toks, depth: u8, aliases: &SensitiveAliases) -> bool
                 return true;
             }
             EvalTok::Ident(id)
-                if (!preceded_by_dot && aliases.global.contains(id.as_str()))
+                if (stands_alone && aliases.global.contains(id.as_str()))
                     || (preceded_by_dot && aliases.global_props.contains(id.as_str())) =>
             {
                 if matches_global_sensitive_chain(tokens, i + 1) {
@@ -778,13 +777,13 @@ fn is_blocked_with(tokens: &Toks, depth: u8, aliases: &SensitiveAliases) -> bool
             }
             EvalTok::Ident(id)
                 if id == "Storage"
-                    && !preceded_by_dot
+                    && stands_alone
                     && matches_member_in_set(tokens, i + 1, &["prototype"], true, false) =>
             {
                 return true;
             }
             EvalTok::Ident(id)
-                if ((!preceded_by_dot && aliases.nav.contains(id.as_str()))
+                if ((stands_alone && aliases.nav.contains(id.as_str()))
                     || (preceded_by_dot && aliases.nav_props.contains(id.as_str())))
                     && matches_member_in_set(tokens, i + 1, &["credentials"], true, false) =>
             {
@@ -799,7 +798,7 @@ fn is_blocked_with(tokens: &Toks, depth: u8, aliases: &SensitiveAliases) -> bool
                 return true;
             }
             EvalTok::Ident(id)
-                if ((!preceded_by_dot && aliases.perf.contains(id.as_str()))
+                if ((stands_alone && aliases.perf.contains(id.as_str()))
                     || (preceded_by_dot && aliases.perf_props.contains(id.as_str())))
                     && matches_member_in_set(tokens, i + 1, BLOCKED_PERF_METHODS, true, false) =>
             {
@@ -814,7 +813,7 @@ fn is_blocked_with(tokens: &Toks, depth: u8, aliases: &SensitiveAliases) -> bool
                 return true;
             }
             EvalTok::Ident(id)
-                if (!preceded_by_dot && aliases.doc.contains(id.as_str()))
+                if (stands_alone && aliases.doc.contains(id.as_str()))
                     || (preceded_by_dot && aliases.doc_props.contains(id.as_str())) =>
             {
                 if matches_cookie_member_access(tokens, i + 1) {
