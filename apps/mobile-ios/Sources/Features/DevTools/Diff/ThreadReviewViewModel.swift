@@ -13,6 +13,8 @@ public final class ThreadReviewViewModel {
     public let commentStore: ThreadReviewCommentSelectionStore
     public let feedbackStore: ThreadGitActionFeedbackStore
     public let sheetID: Int
+    let hunkActions: ThreadReviewHunkActionModel
+    let contextModel: ThreadReviewContextModel
 
     public private(set) var storedSectionID: String?
     public private(set) var sections: [ThreadReviewSectionPayload] = []
@@ -27,6 +29,8 @@ public final class ThreadReviewViewModel {
     public private(set) var isRunningGitAction: Bool = false
     public private(set) var hasLoadedOnce: Bool = false
     public private(set) var errorMessage: String?
+    /// Why the staged changes are missing from the section menu, when reading them failed.
+    public private(set) var stagedErrorMessage: String?
 
     public var selectedFileID: String?
     public var isChangedFilesPresented: Bool = false
@@ -51,6 +55,8 @@ public final class ThreadReviewViewModel {
         self.commentStore = commentStore
         self.feedbackStore = feedbackStore
         self.sheetID = commentStore.nextSheetID()
+        self.hunkActions = ThreadReviewHunkActionModel(thread: thread, client: client)
+        self.contextModel = ThreadReviewContextModel(thread: thread, client: client)
         self.storedSectionID = reviewSelection.selectedSectionID(for: thread)
     }
 
@@ -366,16 +372,20 @@ public final class ThreadReviewViewModel {
         do {
             let snapshot = try await client.loadThreadReview(thread: thread)
             guard !Task.isCancelled else { return }
-            sections = snapshot.sections
-            for section in snapshot.sections {
-                selectionStore.syncDiff(section.diff, thread: thread, sectionID: section.id)
-            }
+            // Staged changes are a second read, so the rest shows first and the last staged diff stays meanwhile.
+            showSections(snapshot.sections + (stagedSection.map { [$0] } ?? []))
             gitStatus = snapshot.gitStatus
             pendingReviewCommentCount = snapshot.pendingReviewCommentCount
             isEnvironmentConnected = snapshot.isEnvironmentConnected
             environmentLabel = snapshot.environmentLabel
             hasLoadedOnce = true
             errorMessage = nil
+            let staged = await fetchStagedSection()
+            guard !Task.isCancelled else { return }
+            showSections(snapshot.sections + (staged.map { [$0] } ?? []))
+            if let stagedErrorMessage, storedSectionID == LiveGoatCoreClient.stagedReviewSectionID {
+                errorMessage = stagedErrorMessage
+            }
             if let chrome = try? await client.loadThreadChrome(threadID: scopedThreadID) {
                 guard !Task.isCancelled else { return }
                 if resolvedProjectId == nil,
@@ -396,6 +406,65 @@ public final class ThreadReviewViewModel {
             hasLoadedOnce = true
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func showSections(_ next: [ThreadReviewSectionPayload]) {
+        guard next != sections else { return }
+        contextModel.reset()
+        sections = next
+        for section in next {
+            selectionStore.syncDiff(section.diff, thread: thread, sectionID: section.id)
+        }
+    }
+
+    /// Without the staged changes the other sections still work, so a failure is only named.
+    private func fetchStagedSection() async -> ThreadReviewSectionPayload? {
+        stagedErrorMessage = nil
+        guard let diffClient = client as? any GoatThreadReviewDiffClientProtocol else { return nil }
+        do {
+            return try await diffClient.loadStagedReviewSection(thread: thread)
+        } catch {
+            if !Task.isCancelled {
+                stagedErrorMessage = "\(ThreadReviewHunkL10n.stagedUnavailable()): \(error.localizedDescription)"
+            }
+            return nil
+        }
+    }
+
+    // MARK: - Hunk Actions & Diff Context
+
+    public var stagedSection: ThreadReviewSectionPayload? {
+        sections.first { $0.kind == .staged }
+    }
+
+    func hunkRequests(for file: ReviewRenderableFile) -> [String: [ThreadReviewHunkRequest]] {
+        guard let section = selectedSection else { return [:] }
+        return hunkActions.requests(
+            for: file, in: section, canWrite: gitStatus?.capabilities.canWriteSourceControl == true
+        )
+    }
+
+    func chooseHunkAction(_ request: ThreadReviewHunkRequest) async {
+        await hunkActions.choose(request) { await self.fetchSnapshot() }
+    }
+
+    func confirmRevert(_ request: ThreadReviewHunkRequest) async {
+        await hunkActions.confirmRevert(request) { await self.fetchSnapshot() }
+    }
+
+    func undoHunkAction() async {
+        await hunkActions.undo { await self.fetchSnapshot() }
+    }
+
+    func contextGaps(for file: ReviewRenderableFile) -> [ThreadReviewContextGap] {
+        guard let section = selectedSection else { return [] }
+        return contextModel.gaps(for: file, raw: hunkActions.patchIndex(for: section)?.rawFile(for: file), section: section)
+    }
+
+    func expandContext(_ gap: ThreadReviewContextGap, edge: ThreadReviewContextModel.Edge, file: ReviewRenderableFile) async {
+        guard let section = selectedSection,
+              let raw = hunkActions.patchIndex(for: section)?.rawFile(for: file) else { return }
+        await contextModel.expand(gap, edge: edge, file: file, raw: raw, section: section)
     }
 
     // MARK: - Section, Filter & File Selection
