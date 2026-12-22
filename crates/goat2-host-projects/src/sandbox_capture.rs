@@ -11,9 +11,9 @@ use std::collections::BTreeMap;
 
 #[cfg(windows)]
 use goat2_sandbox::SandboxError;
-use goat2_sandbox::SandboxPolicy;
 #[cfg(unix)]
 use goat2_sandbox::is_dangerous_env_key;
+use goat2_sandbox::{SandboxPolicy, StreamingPipeRedactor};
 
 #[cfg(unix)]
 use crate::sandbox::{
@@ -103,6 +103,26 @@ where
             "Windows filesystem/network sandbox enforcement is not yet implemented; dynamic workflow execution fails closed",
         )))
     }
+}
+
+/// The redactor for one output pipe of a sandboxed child: the shared rules with every live secret,
+/// and the values of `env_overrides` whose names say they are secret.
+pub fn captured_output_redactor(env_overrides: &[(String, String)]) -> StreamingPipeRedactor {
+    use goat2_secret_redaction::live::{MIN_LIVE_SECRET_BYTES, max_live_secret_len};
+
+    let secrets = env_overrides
+        .iter()
+        .filter(|(name, value)| {
+            value.len() >= MIN_LIVE_SECRET_BYTES
+                && (goat2_secret_redaction::is_secret_name(name)
+                    || goat2_sandbox::is_sensitive_credential_env_key(name))
+        })
+        .map(|(_, value)| value.clone().into_bytes());
+    StreamingPipeRedactor::new(
+        secrets,
+        max_live_secret_len(),
+        Box::new(goat2_secret_redaction::redact_text),
+    )
 }
 
 #[cfg(all(test, unix))]

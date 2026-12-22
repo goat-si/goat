@@ -14,6 +14,11 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
+/// Paths a person may approve for one run.
+pub use goat2_sandbox::{
+    ApprovalDecision as FilesystemAccessDecision, FilesystemAskAccess, FilesystemAskGrant,
+    FilesystemAskOutcome, FilesystemAskRule,
+};
 pub use goat2_sandbox::{
     ContainerBindMountSpec, ContainerLifecycleGate, ContainerMountError, ContainerStartGuard,
     VerifiedBindMount,
@@ -23,13 +28,16 @@ use goat2_sandbox::{EnvPolicy, NetworkPolicy, ResourceLimits, SandboxError, Sand
 use goat2_sandbox::{MAX_POLICY_BYTES, is_dangerous_env_key};
 
 /// Re-export H-28 dynamic workflow sandbox engine under `sandbox::workflow_sandbox`.
-pub use crate::workflow_sandbox;
+pub use crate::{workflow_access, workflow_sandbox};
 
 /// Environment variable controlling host command sandboxing mode.
 pub const SANDBOX_MODE_ENV: &str = "GOAT2_SANDBOX_MODE";
 
 /// Optional proxy port used when `GOAT2_SANDBOX_MODE=proxy_only`.
 pub const SANDBOX_PROXY_PORT_ENV: &str = "GOAT2_SANDBOX_PROXY_PORT";
+
+/// Optional comma-separated loopback ports; without it `loopback` mode opens every loopback port.
+pub const SANDBOX_LOCAL_PORTS_ENV: &str = "GOAT2_SANDBOX_ALLOW_LOCAL_PORTS";
 
 /// Optional explicit path override for the `goat2-sandbox-exec` launcher binary.
 pub const SANDBOX_EXEC_BIN_ENV: &str = "GOAT2_SANDBOX_EXEC_BIN";
@@ -136,14 +144,16 @@ impl SandboxExecutionMode {
         !matches!(self, Self::Off)
     }
 
-    /// Network policy corresponding to this enforcement mode.
-    pub const fn network_policy(self) -> NetworkPolicy {
+    /// Network policy corresponding to this enforcement mode. Loopback is limited to
+    /// `allow_local_ports` when there are any.
+    pub fn network_policy(self, allow_local_ports: Vec<u16>) -> NetworkPolicy {
         match self {
             Self::Off | Self::Enforce | Self::WindowsJobEnv => NetworkPolicy::Deny,
-            Self::EnforceLoopback => NetworkPolicy::LoopbackOnly,
+            Self::EnforceLoopback => NetworkPolicy::LoopbackOnly { allow_local_ports },
             Self::EnforceProxyOnly { proxy_port } => NetworkPolicy::ProxyOnly {
                 proxy_port: Some(proxy_port),
                 proxy_socket: None,
+                allow_local_ports,
             },
         }
     }
@@ -178,6 +188,8 @@ pub struct HostSandboxConfig {
     pub extra_read_paths: Vec<PathBuf>,
     pub extra_write_paths: Vec<PathBuf>,
     pub extra_env_allow_keys: Vec<String>,
+    /// Loopback ports for the loopback and proxy modes; empty opens every loopback port.
+    pub allow_local_ports: Vec<u16>,
     pub sandbox_temp_dir: Option<PathBuf>,
     /// Host-owned repository root (e.g. `project_root`) used to pin linked worktree `commondir`
     /// verification to `<trusted_repo_root>/.git`.
@@ -197,6 +209,7 @@ impl Default for HostSandboxConfig {
             extra_read_paths: Vec::new(),
             extra_write_paths: Vec::new(),
             extra_env_allow_keys: Vec::new(),
+            allow_local_ports: Vec::new(),
             sandbox_temp_dir: None,
             trusted_repo_root: None,
             launcher_bin: None,
@@ -212,12 +225,28 @@ impl HostSandboxConfig {
         let launcher_bin = std::env::var_os(SANDBOX_EXEC_BIN_ENV)
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
+        let allow_local_ports = match std::env::var(SANDBOX_LOCAL_PORTS_ENV) {
+            Ok(raw) => parse_local_ports(&raw)?,
+            Err(std::env::VarError::NotPresent) => Vec::new(),
+            Err(err) => return Err(HostSandboxError::InvalidMode(err.to_string())),
+        };
         Ok(Self {
             mode,
             launcher_bin,
+            allow_local_ports,
             ..Self::default()
         })
     }
+}
+
+/// `raw` as comma-separated port numbers; the policy checks their count and values.
+fn parse_local_ports(raw: &str) -> Result<Vec<u16>, HostSandboxError> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|port| !port.is_empty())
+        .map(|port| port.parse())
+        .collect::<Result<_, _>>()
+        .map_err(|_| HostSandboxError::InvalidMode(format!("{SANDBOX_LOCAL_PORTS_ENV}={raw}")))
 }
 
 /// Private per-run temporary directory owned by a sandboxed invocation and removed on drop.
@@ -526,7 +555,7 @@ pub fn build_workspace_policy(
         version: goat2_sandbox::POLICY_VERSION,
         read_paths,
         write_paths,
-        network: config.mode.network_policy(),
+        network: config.mode.network_policy(config.allow_local_ports.clone()),
         env: EnvPolicy {
             // Scrub all inherited host environment variables by default except the explicit safe
             // baseline allowlist so host tokens and API keys never leak into sandboxed scripts.
@@ -548,6 +577,9 @@ pub fn build_workspace_policy(
         mask_credentials: true,
         masked_paths: Vec::new(),
         block_exec_hijacking: true,
+        // Deleted by the host after the run, so nothing planted there is ever used.
+        scratch_paths: config.sandbox_temp_dir.iter().cloned().collect(),
+        ..SandboxPolicy::default()
     };
 
     policy.validate()?;
@@ -606,6 +638,8 @@ fn default_runtime_read_paths() -> Vec<PathBuf> {
             "/usr/libexec",
             "/etc",
             "/dev/null",
+            // Git names its temporary files with it.
+            "/dev/urandom",
         ];
         #[cfg(target_os = "macos")]
         let candidates = [
@@ -937,7 +971,9 @@ where
     }
 }
 
-pub use crate::sandbox_capture::prepare_sandboxed_captured_tokio_command;
+pub use crate::sandbox_capture::{
+    captured_output_redactor, prepare_sandboxed_captured_tokio_command,
+};
 
 #[cfg(test)]
 mod tests;

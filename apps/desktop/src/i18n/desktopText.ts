@@ -331,6 +331,7 @@ export const DESKTOP_TEXT_EN = {
   updateTrustedKeyNotConfigured: "Trusted Ed25519 release public key is not configured (set GOAT2_RELEASE_PUBLIC_KEY_PATH or GOAT2_RELEASE_PUBLIC_KEY).",
   updateBundledKeyLabel: "Bundled release public key file",
   updateTrustedKeyLabel: "Trusted release public key file",
+  updateDeltaRefused: "The update was stopped because its patch information failed a security check ({v1}).",
   updateServerTimeout: "the update server did not answer within 2 minutes.",
   updateRedactedUrl: "[redacted URL]",
   updateRedactedCredential: "[redacted credential]",

@@ -279,9 +279,6 @@ pub(super) async fn dispatch_outbound_for_thread(
     }
 
     if let Ok(Some(conv)) = deps.telegram.store().get_conversation_by_thread(tid_str) {
-        if let Replies::Local(sink) = source {
-            super::unified_telegram_turns::finish_telegram_turn_if_idle(deps, sink, tid).await;
-        }
         let Ok((replies, last)) = source
             .read(
                 tid,
@@ -295,6 +292,7 @@ pub(super) async fn dispatch_outbound_for_thread(
             return;
         };
         if replies.is_empty() {
+            deps.live.outbox_read(tid, last);
             return;
         }
         let managed = deps
@@ -341,6 +339,7 @@ pub(super) async fn dispatch_outbound_for_thread(
                     .telegram
                     .store()
                     .advance_conversation_notified_seq(tid_str, last);
+                deps.live.outbox_read(tid, last);
             }
             deps.managed_outbox_notify.notify_one();
         } else if let Some(lease_seq) = ensure_telegram_lease(deps, &conv.connection_id) {
@@ -378,6 +377,7 @@ pub(super) async fn dispatch_outbound_for_thread(
                     .telegram
                     .store()
                     .advance_conversation_notified_seq(tid_str, last);
+                deps.live.outbox_read(tid, last);
             }
             deps.outbox_notify.notify_waiters();
         }
@@ -477,12 +477,17 @@ fn renew_managed_leases(deps: &RuntimeDeps) {
 async fn flush_all_managed_outboxes(deps: &RuntimeDeps, sink: &Arc<dyn UnifiedChannelInboundSink>) {
     if let Some((jwt, nid)) = resolve_runtime_creds(deps, sink.as_ref()) {
         flush_managed_discord(deps, &jwt, &nid).await;
-        flush_managed_telegram(deps, &jwt, &nid).await;
+        flush_managed_telegram(deps, sink, &jwt, &nid).await;
     }
     flush_managed_slack(deps).await;
 }
 
-async fn flush_managed_telegram(deps: &RuntimeDeps, jwt: &str, nid: &str) {
+async fn flush_managed_telegram(
+    deps: &RuntimeDeps,
+    sink: &Arc<dyn UnifiedChannelInboundSink>,
+    jwt: &str,
+    nid: &str,
+) {
     let conns = deps.telegram.list_connections().unwrap_or_default();
     for c in conns
         .into_iter()
@@ -491,6 +496,7 @@ async fn flush_managed_telegram(deps: &RuntimeDeps, jwt: &str, nid: &str) {
         let Some(lease_seq) = ensure_telegram_lease(deps, &c.connection_id) else {
             continue;
         };
+        super::unified_telegram_turns::sweep_telegram(deps, sink, &c.connection_id);
         for _ in 0..OUTBOX_BATCH_LIMIT {
             let claim_now = now_ms();
             if deps
@@ -510,6 +516,17 @@ async fn flush_managed_telegram(deps: &RuntimeDeps, jwt: &str, nid: &str) {
             else {
                 break;
             };
+            let limiter = deps.telegram.rate_limiter();
+            let chat = crate::telegram::parse_chat_id(&entry.chat_id).ok();
+            if let Some(until) = chat.and_then(|id| limiter.blocked_until_ms(id, claim_now)) {
+                let _ = deps.telegram.store().defer_outbox(
+                    &entry.outbox_id,
+                    lease_seq,
+                    until,
+                    claim_now,
+                );
+                continue;
+            }
             let is_html = entry
                 .parse_mode
                 .as_deref()
@@ -571,6 +588,9 @@ async fn flush_managed_telegram(deps: &RuntimeDeps, jwt: &str, nid: &str) {
                     message,
                     retry_after_ms,
                 } => {
+                    if let (Some(id), Some(ms)) = (chat, retry_after_ms) {
+                        limiter.record_retry_after(Some(id), ms.div_ceil(1000), done_now);
+                    }
                     let delay = retry_after_ms.unwrap_or_else(|| {
                         retry_backoff_ms(deps.outbox_flush_interval, entry.attempts)
                     });

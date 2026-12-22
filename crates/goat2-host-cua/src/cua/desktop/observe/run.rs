@@ -462,6 +462,7 @@ pub async fn run_observe(
         ));
         let basis = tree_window_basis(&frames, next_bounds);
         bound.frames = Some(frames);
+        bound.frames_outdated = false;
         bound.frames_basis = basis;
         let render_at = driver.now_ms();
         parse_ms = render_at - parse_at;

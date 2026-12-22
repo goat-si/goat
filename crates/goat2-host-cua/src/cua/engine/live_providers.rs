@@ -487,6 +487,13 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
             window_yield: engine.window_yield.clone(),
         };
         let session = host_cursor_session_for_generation(inner.generation);
+        for bound in inner
+            .bound
+            .values_mut()
+            .filter(|b| b.pid == u64::from(target.pid))
+        {
+            bound.frames_outdated = true;
+        }
         let Some(driver) = inner.driver.as_ref() else {
             drop(span);
             return Err(LiveViewControlError::new(

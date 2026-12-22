@@ -86,58 +86,114 @@ pub struct ProviderGateSpec {
 
 /// Deterministic single-call approval target binding `workflow.run`'s security-sensitive fields
 /// (interpreter, script path or inline digest, expected SHA-256, workspace write flag, network
-/// mode, and payload digest) so an approval cannot be reused for a different script or mode.
+/// mode and ports, asked paths, and payload digest) so an approval cannot be reused for a different
+/// script or mode.
 pub fn workflow_run_gate_target(args: &crate::mcp::control_extended::WorkflowRunArgs) -> String {
-    let mut h = Sha256::new();
-    let interp = args.interpreter.trim();
-    let net = args.network.as_deref().unwrap_or("deny").trim();
-    let write = args.allow_workspace_write.unwrap_or(false);
-    h.update(b"workflow.run:v1\0");
-    h.update(interp.as_bytes());
-    h.update([0]);
-    if let Some(path) = args.script_path.as_deref() {
-        h.update(b"file\0");
-        h.update(path.as_bytes());
-    } else if let Some(script) = args.script.as_deref() {
-        h.update(b"inline\0");
-        h.update(script.as_bytes());
-    }
-    h.update([0]);
-    if let Some(expected) = args.expected_sha256.as_deref() {
-        h.update(expected.trim().to_ascii_lowercase().as_bytes());
-    }
-    h.update([0, u8::from(write), 0]);
-    h.update(net.as_bytes());
-    h.update([0]);
-    if let Some(payload) = &args.payload {
-        h.update(payload.to_string().as_bytes());
-    }
-    let digest = format!("{:x}", h.finalize());
-    let source_label = if let Some(path) = args.script_path.as_deref() {
-        let safe_name = std::path::Path::new(path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("script");
-        let safe_short: String = safe_name
+    let asks = goat2_host_projects::workflow_access::resolve_workflow_asks(
+        args.filesystem_ask.as_deref().unwrap_or_default(),
+    );
+    workflow_run_gate_target_with(args, &asks)
+}
+
+/// [workflow_run_gate_target] for `asks` that were already resolved. The first line identifies the call.
+/// Each further line is one path to show the person ([gate_policy_spec]), and with any of them the
+/// approval also binds the call's `clientRequestId`.
+pub fn workflow_run_gate_target_with(
+    args: &crate::mcp::control_extended::WorkflowRunArgs,
+    asks: &[goat2_host_projects::sandbox::FilesystemAskRule],
+) -> String {
+    let label = |text: &str| -> String {
+        text.trim()
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
             .take(32)
-            .collect();
-        format!(
-            "file:{}",
-            if safe_short.is_empty() {
-                "script"
-            } else {
-                safe_short.as_str()
-            }
-        )
+            .collect()
+    };
+    let write = args.allow_workspace_write.unwrap_or(false);
+    let net = args.network.as_deref().unwrap_or("deny");
+    let ports = args.allow_local_ports.as_deref().unwrap_or_default();
+    let (kind, source) = match (&args.script_path, &args.script) {
+        (Some(path), _) => ("file", path.as_str()),
+        (None, script) => ("inline", script.as_deref().unwrap_or_default()),
+    };
+    let payload = args.payload.as_ref().map(Value::to_string);
+    let port_list = ports
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut fields: Vec<Vec<u8>> = [
+        "workflow.run:v2",
+        args.interpreter.trim(),
+        kind,
+        source,
+        &args
+            .expected_sha256
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase(),
+        if write { "write" } else { "read" },
+        net.trim(),
+        &port_list,
+        payload.as_deref().unwrap_or_default(),
+    ]
+    .iter()
+    .map(|field| field.as_bytes().to_vec())
+    .collect();
+    for ask in asks {
+        fields.push(ask.path.as_os_str().as_encoded_bytes().to_vec());
+        fields.push(vec![u8::from(ask.access.writes()), u8::from(ask.recursive)]);
+    }
+    if !asks.is_empty() {
+        fields.push(args.client_request_id.as_bytes().to_vec());
+    }
+    // Each field with its length, so no two calls hash the same bytes.
+    let mut h = Sha256::new();
+    for field in &fields {
+        h.update((field.len() as u64).to_be_bytes());
+        h.update(field);
+    }
+    let digest = format!("{:x}", h.finalize());
+
+    let source_label = if kind == "file" {
+        let name = std::path::Path::new(source)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(label)
+            .filter(|name| !name.is_empty());
+        format!("file:{}", name.as_deref().unwrap_or("script"))
     } else {
         "inline".to_owned()
     };
-    format!(
-        "interp={interp};src={source_label};write={write};net={net};digest={}",
-        &digest[..16]
-    )
+    let ports = if ports.is_empty() {
+        String::new()
+    } else {
+        format!(";ports={port_list}")
+    };
+    let mut target = format!(
+        "interp={};src={source_label};write={write};net={}{ports};digest={digest}",
+        label(&args.interpreter),
+        label(net),
+    );
+    for ask in asks {
+        // Debug form: a path cannot fake another line or hide characters.
+        target.push_str(&format!(
+            "\n{} {:?}{}",
+            if ask.access.writes() {
+                "read and change"
+            } else {
+                "read"
+            },
+            ask.path,
+            if ask.recursive {
+                " and everything in it"
+            } else {
+                ""
+            },
+        ));
+    }
+    target
 }
 
 type ScopedInstanceTarget<'a> = (&'a str, Option<(&'a str, &'a str)>);
@@ -254,11 +310,26 @@ pub fn gate_policy_spec(
             ),
         }),
         "workflow.run" => {
-            let bound = target
+            let (bound, asks) = target
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
+                .map(|t| t.split_once('\n').unwrap_or((t, "")))
                 .ok_or("workflow.run requires a bound execution target.")?;
             let scope = format!("workflow.run:{bound}");
+            if !asks.is_empty() {
+                // Access outside the workspace: ALWAYS a person's approval of these exact paths for
+                // this exact call, in every runtime mode.
+                return Ok(ProviderGateSpec {
+                    scope,
+                    full_access_bypass: false,
+                    allow_session: false,
+                    summary: "Allow a sandboxed workflow script to use paths outside its workspace?".to_owned(),
+                    detail: format!(
+                        "The agent wants to execute a sandboxed dynamic workflow script via workflow.run ({bound}). For this run only, the script could:\n{asks}\nApprove only if you trust this exact script with these paths."
+                    ),
+                    handoff_title: "Using paths outside the workspace always needs a person's approval of these exact paths. GOAT asked them on the needs-you card; call again with the same arguments, clientRequestId included, once they answer.".to_owned(),
+                });
+            }
             Ok(ProviderGateSpec {
                 scope,
                 full_access_bypass: true,

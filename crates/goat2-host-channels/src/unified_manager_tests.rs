@@ -4786,3 +4786,6 @@ async fn telegram_app_event_retry_preserves_admission_and_plain_text() {
 
 #[path = "hub_ingress_tests.rs"]
 mod hub_ingress;
+
+#[path = "unified_live_progress_tests.rs"]
+mod live_progress;

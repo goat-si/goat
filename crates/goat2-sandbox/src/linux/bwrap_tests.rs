@@ -153,6 +153,7 @@ fn bwrap_plan_supports_proxy_only_uds_and_fails_closed_on_tcp_port() {
         network: NetworkPolicy::ProxyOnly {
             proxy_port: None,
             proxy_socket: Some(PathBuf::from("/run/goat2/egress.sock")),
+            allow_local_ports: Vec::new(),
         },
         ..Default::default()
     };
@@ -171,6 +172,7 @@ fn bwrap_plan_supports_proxy_only_uds_and_fails_closed_on_tcp_port() {
         network: NetworkPolicy::ProxyOnly {
             proxy_port: Some(8080),
             proxy_socket: None,
+            allow_local_ports: Vec::new(),
         },
         ..Default::default()
     };
@@ -613,4 +615,118 @@ fn bwrap_open_pinned_mount_fd_verifies_ancestors_and_rejects_swap_or_symlink() {
             ..
         })
     ));
+}
+
+#[cfg(unix)]
+#[test]
+fn bwrap_plan_covers_control_files_after_the_write_binds_and_before_explicit_masks() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = std::fs::canonicalize(dir.path()).unwrap();
+    let git = ws.join(".git");
+    for name in ["objects", "refs", "hooks"] {
+        std::fs::create_dir_all(git.join(name)).unwrap();
+    }
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/trunk\n").unwrap();
+    std::fs::write(git.join("config"), "").unwrap();
+    std::fs::write(ws.join(".env"), "x").unwrap();
+    let mut policy = SandboxPolicy {
+        write_paths: vec![ws.clone()],
+        masked_paths: vec![ws.join(".env")],
+        ..Default::default()
+    };
+    let plan = build_bwrap_plan_for_homes(&policy, SeccompArch::X86_64, &[], false).unwrap();
+    let at = |flag: &str, path: &Path| {
+        plan.args
+            .windows(3)
+            .position(|w| w[0] == flag && (w[1] == path || w[2] == path))
+            .unwrap_or_else(|| panic!("no {flag} for {path:?}"))
+    };
+    let root = at("--bind", &ws);
+    let pin = at("--bind", &git);
+    let hooks = at("--ro-bind", &git.join("hooks"));
+    let config = at("--ro-bind", &git.join("config"));
+    let mask = at("--ro-bind-data", &ws.join(".env"));
+    assert!(root < pin && pin < hooks && pin < config && hooks < mask && config < mask);
+    for name in ["objects", "refs"] {
+        assert!(at("--bind", &git.join(name)) > pin);
+    }
+    // Missing paths, only in a plan made without the launcher.
+    let common = at("--ro-bind-data", &git.join("commondir"));
+    let fd: i32 = plan.args[common + 1].to_str().unwrap().parse().unwrap();
+    let payload = &plan
+        .fd_bindings
+        .iter()
+        .find(|b| b.fd == fd)
+        .unwrap()
+        .payload;
+    assert_eq!(payload, b".\n", "an empty commondir breaks git");
+    let claude = ws.join(".claude");
+    assert!(at("--tmpfs", &claude) < at("--remount-ro", &claude));
+
+    let pinned = build_bwrap_plan_for_homes_with_options(
+        &policy,
+        SeccompArch::X86_64,
+        &[],
+        false,
+        None,
+        BwrapBindMode::FdPinned,
+    )
+    .unwrap();
+    assert!(pinned.fd_bindings.iter().any(|binding| matches!(
+        &binding.kind,
+        BwrapFdKind::BindMount { dest, read_only: true, .. } if *dest == git.join("hooks")
+    )));
+
+    std::os::unix::fs::symlink("elsewhere", ws.join(".cursor")).unwrap();
+    policy.masked_paths.clear();
+    assert!(matches!(
+        build_bwrap_plan_for_homes(&policy, SeccompArch::X86_64, &[], false),
+        Err(SandboxError::EnforcementFailed {
+            stage: "linux_bwrap_workspace_protect",
+            ..
+        })
+    ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bwrap_masks_credentials_of_a_home_that_links_to_a_non_utf8_folder() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let real = base.join(OsStr::from_bytes(b"h\xffme"));
+    std::fs::create_dir_all(real.join(".ssh")).unwrap();
+    let home = base.join("home");
+    std::os::unix::fs::symlink(&real, &home).unwrap();
+    let policy = SandboxPolicy {
+        read_paths: vec![home.clone(), real.clone()],
+        ..Default::default()
+    };
+    let homes = [home.to_str().unwrap().to_owned()];
+    let plan = build_bwrap_plan_for_homes(&policy, SeccompArch::X86_64, &homes, false).unwrap();
+    for masked in [home.join(".ssh"), real.join(".ssh")] {
+        assert!(plan.masked_dirs.contains(&masked), "{masked:?}");
+    }
+}
+
+#[test]
+fn linux_refuses_local_ports_because_nothing_forwards_them() {
+    for network in [
+        NetworkPolicy::LoopbackOnly {
+            allow_local_ports: vec![3000],
+        },
+        NetworkPolicy::ProxyOnly {
+            proxy_port: None,
+            proxy_socket: Some(PathBuf::from("/run/goat2/proxy.sock")),
+            allow_local_ports: vec![3000],
+        },
+    ] {
+        let policy = SandboxPolicy {
+            network,
+            ..Default::default()
+        };
+        assert!(build_bwrap_plan_for_homes(&policy, SeccompArch::X86_64, &[], false).is_err());
+        assert!(crate::linux::build_linux_plan(&policy, SeccompArch::X86_64).is_err());
+    }
 }

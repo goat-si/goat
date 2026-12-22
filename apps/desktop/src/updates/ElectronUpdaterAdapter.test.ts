@@ -151,6 +151,7 @@ describe("ElectronUpdaterAdapter", () => {
     ]);
     assert.deepEqual(requests, [
       "https://updates.example.com/desktop/latest.json",
+      "https://updates.example.com/files/delta-manifest-darwin-arm64.json",
       "https://updates.example.com/files/goat2-1.2.0-arm64.zip",
     ]);
   });

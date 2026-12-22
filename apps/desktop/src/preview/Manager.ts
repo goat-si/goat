@@ -903,6 +903,16 @@ export const createPreviewManager = (
       }
       return false;
     },
+    /** True while an agent, and no person, controls the guest. Contents that are neither a tab nor a popup count as agent-controlled. */
+    isAgentControlledWebContents: (webContentsId: number): boolean => {
+      const tabId = store.tabIdForWebContents(webContentsId);
+      const popup = tabId === null ? tabs.listPopups().find((entry) => entry.webContents.id === webContentsId) : undefined;
+      const owners = tabId !== null ? [tabId] : popup ? [popup.tabId, popup.openerTabId] : null;
+      if (owners === null) return true;
+      const controllerOf = (id: string) => store.get().get(id)?.controller;
+      if (owners.some((id) => input.isHumanControlling(id) || input.isExplicitHumanTakeover(id) || controllerOf(id) === "human")) return false;
+      return owners.some((id) => automation.isAgentTab(id) || controllerOf(id) === "agent");
+    },
     agentDownloadThreadId: (webContentsId: number): string | null => {
       const tabId = store.tabIdForWebContents(webContentsId);
       if (tabId !== null) {

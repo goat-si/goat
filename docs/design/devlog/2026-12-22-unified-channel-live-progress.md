@@ -1,0 +1,220 @@
+# Unified live progress for Slack, Discord and Telegram
+
+- **Date:** 2026-12-22
+- **Base:** `goat2` at `0d6a765007cd3ffe4bef10f4c20489e06bd1ace5`
+- **Class:** C4
+- **Status:** PR 1 (engine and Telegram, both modes) built. PR 2 to 6 planned.
+
+## Goal
+
+A person who messages a GOAT bot sees quickly that it is working, then what kind of work it is doing, then the answer. One-click (`OAuthManaged`) and personal-bot (`Byob`) connections behave the same and share one implementation.
+
+## Baseline and audit evidence
+
+Observed by reading source at the base commit.
+
+| Surface | Personal bot | One-click |
+|---|---|---|
+| Slack status, answer streaming, progress message | Yes, status text is fixed | None |
+| Telegram typing and "Working…" with Stop | Yes, text is fixed | Yes, text is fixed |
+| Discord typing or progress | None beyond the slash-command spinner | None beyond the slash-command spinner |
+| Conversations run by a Hub on another machine | None | None |
+
+Facts that shape the design:
+
+- The managed bridge is `packages/channels-bridge`. Its outbound allowlist is in `src/outbound.ts`.
+- One-click Slack stores the workspace bot token on the host (`crates/goat2-host-channels/src/managed_slack.rs`) and calls the Slack Web API directly. Slack documents `chat:write` as sufficient for [status](https://docs.slack.dev/reference/methods/assistant.threads.setStatus) and [streaming](https://docs.slack.dev/reference/methods/chat.startStream). The one-click install already requests that scope.
+- One-click Discord receives only interactions, so each turn has an `@original` message that the bridge can already edit.
+- `ThreadLive` (`crates/goat2-host-api/src/api.rs:362`) carries started items, streamed text and log lines. `goat2-host-api` is layer 1 and `goat2-host-channels` is layer 2.
+
+Defects found:
+
+| # | Defect |
+|---|---|
+| F1 | A Telegram typing failure, or the 10-minute typing limit, removes the Stop button while the run continues |
+| F2 | On one-click Telegram, a bridge credential error is treated like a rejected bot token |
+| F3 | Typing has no backoff after 429 or 5xx |
+| F4 | Slack's `feature_disabled` is missing from the errors that trigger a fallback status |
+| F5 | Slack removes an assistant status after two minutes and the host does not refresh it |
+| F6 | Loading messages allow 200 characters where Slack allows 50 |
+| F7 | The Telegram progress message is deleted before the reply is queued |
+| F8 | Progress messages are tracked in memory only, so a crash leaves them in the chat |
+| F9 | The waiting text points to a card "above" that some connections never post |
+
+## Decisions
+
+### Structure
+
+New module `crates/goat2-host-channels/src/live_progress/`:
+
+| File | Job |
+|---|---|
+| `projector.rs` | Turns `ThreadLive` events into a phase and a plan, pure |
+| `machine.rs` | Decides what to send and when, pure |
+| `render.rs` | Labels, checklist, redaction, length limits |
+| `mod.rs`, `transport.rs`, `ledger.rs` | Driver, transport trait and backoff, clean-up after a restart |
+| `slack.rs`, `slack_stream.rs`, `telegram.rs`, `discord.rs` | Platform behavior |
+| `hop.rs` | Credentials, route and cadence per connection mode |
+
+The transport has four methods: `send_typing`, `set_status`, `post_or_stream` and `edit_or_delete`. Only `hop.rs` may name `ChannelConnectionMode`, and a test caps it at 150 lines. By estimate that keeps about 95% of the code shared.
+
+`UnifiedChannelInboundSink` gains `watch_thread_live` and `live_output_allowed`. The host implements them in `crates/goat2-host-core/src/core/host_bot.rs` in about 20 lines, using the existing output checks. No contract changes.
+
+### Behavior
+
+- The durable outbox stays the only guaranteed path for the answer. Progress is best effort, never delays a reply and never marks a connection unhealthy.
+- Labels come from a fixed table, such as "Reading files…" or "Running tests…". Commands, paths, arguments, output and reasoning text are never sent.
+- Plan step text is redacted, shortened and escaped. Shared channels show step counts only.
+- The progress message is removed after the outbox reports delivery. If delivery fails, it tells the person to open GOAT.
+- 429 waits for the given time. A rejected bot token backs off from 1 s to 5 min and suspends typing after 10 in a row. A bridge credential error never counts as a rejected bot token.
+- One-click Telegram and Discord share one bot across users, so they use a slower cadence. Slack limits are per workspace, so both modes use the same one.
+
+### Per platform
+
+- **Slack:** phase text through `assistant.threads.setStatus`, refreshed every 90 s, with `agents.sessions.setStatus` and then a reaction as fallbacks. The current streaming code and its duplicate protection serve both modes. A progress message appears when no text status is available or a plan has two or more steps.
+- **Telegram:** typing, the Stop message with phase and plan, and draft streaming in private chats. The final answer is always a normal message.
+- **Discord:** slash commands update `@original`, which the answer then replaces. A lock prevents a late progress edit from overwriting the answer. Normal messages on personal bots get typing and one edited message.
+
+### Bridge additions
+
+| Route | Addition |
+|---|---|
+| `/v1/channels/telegram/send` | `sendMessageDraft`, private chats only |
+| `/v1/channels/discord/send` | `delete_message`, `delete_interaction_original` |
+| both | Optional `lane: "progress"`, held back after an upstream 429 so answers go first |
+| Slack events and interactions | Forward `agent_session_stopped`, and the action id, value and message of a click |
+
+A host with an older bridge falls back to edits. No D1 migration is needed.
+
+## Plan
+
+| PR | Content | Needs a bridge deploy |
+|---|---|---|
+| 1 | Engine and Telegram, both modes, F1 to F9 (F4 to F6 and F9 for personal Slack bots) | no |
+| 2 | Slack, both modes | no |
+| 3 | Discord, both modes | no |
+| 4 | Bridge additions | yes |
+| 5 | Telegram drafts, one-click Slack Stop and buttons | after PR 4 |
+| 6 | Conversations run by a Hub on another machine | no |
+
+Each platform lands both modes in one PR. `GOAT2_CHANNEL_LIVE_PROGRESS=off` keeps typing and the fixed working message with its Stop button, without phases or plans, for one release.
+
+## PR 1 build plan (engine and Telegram, both modes)
+
+Class C4. Decisions D1 to D6 of the design were approved as recommended on 2026-12-22.
+
+### Shape
+
+One task per followed conversation owns every progress write, so two writes for one message can never overlap. The task asks a pure machine what to do next, does it, and reports the outcome back.
+
+```rust
+enum Step { Do(Action), WaitUntil(Instant), Finished }
+enum Action { Typing, Post(String), Edit(String), Close(String), Retire }
+
+impl Machine {
+    fn next(&mut self, now: Instant) -> Step;
+    fn done(&mut self, action: &Action, outcome: Outcome<Option<LiveHandle>>, now: Instant);
+    fn set_text(&mut self, text: String, waiting: bool, now: Instant);
+    fn set_busy(&mut self, busy: bool, now: Instant);   // asked from the host, not guessed from events
+    fn set_reply(&mut self, reply: ReplyState);
+    fn answered(&mut self, seq: u64);
+    fn outbox_read(&mut self, seq: u64);
+    fn hold(&mut self, now: Instant);                   // Stop pressed, nothing is written
+    fn close(&mut self, text: String);
+    fn supersede(&mut self);                            // a newer message took over
+}
+```
+
+### Files
+
+| File | Change |
+|---|---|
+| `live_progress/projector.rs` | New. `ThreadLive` to phase and plan |
+| `live_progress/machine.rs` | New. The state table, limits and per-run backoff |
+| `live_progress/render.rs` | New. English and Korean labels, checklist, redaction, limits |
+| `live_progress/transport.rs` | New. `LiveTransport`, `Outcome`, the per-connection typing breaker |
+| `live_progress/ledger.rs` | New. `channels/live_progress.sqlite`, one table |
+| `live_progress/mod.rs` | New. Registry and driver |
+| `live_progress/telegram.rs` | New. Payloads and error classification, shared by both modes |
+| `live_progress/hop.rs` | New. The only file that knows the connection mode. At most 150 lines |
+| `telegram/turn_control.rs` | The typing loop leaves. Stop tokens, authorization and `precheck_stop_callback` stay |
+| `telegram/bot_api.rs` | New `live_call(token, method, payload)` that keeps status, description, `retry_after` and whether the request was sent |
+| `unified_telegram_turns.rs` | Becomes the runtime glue: event source, reply state, Stop callback |
+| `telegram/config_store_outbox.rs` | New read `reply_state(connection, thread, since_ms)` |
+| `unified_outbox.rs` | Reports the last log line it has queued. No longer deletes the progress message before the reply |
+| `unified_runtime.rs` | Two sink methods with defaults, `follow` on inbound, breaker reset on reconnect |
+| `goat2-host-core/src/core/host_bot.rs` | Implements `watch_thread_live` with the existing output check |
+| `slack_native/error.rs`, `slack_transport.rs`, `slack_native/agent_api.rs`, `slack/progress.rs`, `goat2-host-slack` | F4, F5, F6 and F9 for personal Slack bots |
+
+`set_status` and the streaming variants join the transport trait in PR 2, with their first caller. Shipping them now would leave unused code.
+
+### Rules the machine enforces
+
+1. **Start.** Typing goes out at once. The message with Stop follows after 1 s. If no run has appeared after 15 s, everything ends.
+2. **Typing.** Every 4 s for at most 10 min. A refusal, a breaker or the limit ends typing only. The message and its Stop button stay until the run ends (F1). One-click stops typing once the message is visible.
+3. **Edits.** An edit goes out at the later of the interval since the last write and 700 ms after the first unsent change. The newest text wins and unchanged text sends nothing. Every edit carries the Stop button.
+4. **Intervals.** Personal bots use 1.5 s in a private chat and 4 s in a group. One-click uses 2.5 s and 5 s.
+5. **End of a run.** The host is asked whether the thread is still busy (a run or queued input). Events only prompt the question, and it is repeated every 2 s, so a joined, queued, very short or missed run cannot strand the message. The run's finish line is written before the answer, so the message then waits for the answer's own log position (5 s at most), for the outbox to read past it, and for delivery (F7). An unconfirmed reply changes the text to say so.
+6. **Outer limits.** 10 min for a pending reply, 5 s for a run without an answer, 2 h of live edits.
+7. **Stop.** The callback handler authorizes as today and freezes the message before it interrupts. The task then writes "Stopped." itself, so an edit in flight cannot bring the button back.
+8. **A newer message** retires the old progress message and starts a new one below it.
+
+### Outcomes
+
+| Source | Outcome |
+|---|---|
+| 429 | `RetryAfter`, and the shared Telegram limiter learns the wait of a message call. Replies of both modes wait it out without using up a delivery attempt |
+| 401 from Telegram | `AuthRejected`. Breaker from 1 s to 5 min, suspended after 10 in a row until reconnect |
+| Bridge error whose code is not `telegram_upstream_error` | `HopUnavailable`, retried after 5 s, never counted against the bot (F2) |
+| "message is not modified" | `Done` |
+| "message to edit not found" | `Gone`, one replacement at most |
+| 5xx or lost connection on a post | `Ambiguous`, never posted twice |
+| 5xx or lost connection on an edit or delete | `RetryAfter` with backoff (F3) |
+| Other 400, 403, 404 | `Refused` for that surface |
+
+### Clean-up after a restart (F8)
+
+A row is written after a post and removed after the message is retired or closed. When a connection first holds its lease, rows no running task answers for are deleted in the chat. Rows older than 24 h are dropped. Disconnecting a channel deletes its live messages first, for at most 2 s.
+
+### Plan audit
+
+One independent read-only audit, verdict "go with fixes", no P0 and two P1. Both P1 were about rule 5: the finish line precedes the answer, and run starts are not visible for joined or queued input. The rule above is the corrected one. Its P2 notes on the Stop message id, ambiguous posts, limiter sharing, privacy and the off switch are covered by tests.
+
+### Proof
+
+Tests under a paused clock for each rule, a scenario table that runs once per mode against a fake Bot API and a fake bridge with equal visible results, canary strings for commands, paths, arguments and reasoning, and a boundary test for `hop.rs`. F1, F2, F3, F7 and F8 get tests that fail on the base commit's behavior.
+
+## Active branches
+
+| Branch | Scope | Tip |
+|---|---|---|
+| `feat/unified-channel-live-progress` | This design | based on `0d6a765007c` |
+
+## Verification proofs
+
+PR 1, on macOS:
+
+| Check | Result |
+|---|---|
+| `cargo test -p goat2-host-channels --lib` | 419 passed |
+| F7 with the old behavior put back (message leaves when the run ends) | 6 tests fail, among them the end-to-end turn |
+| `unified_live_progress_tests.rs` | One turn and one Stop through the real runtime, each in both modes with equal visible calls. The answer arrives before the progress message leaves |
+| `cargo test -p goat2-host-slack --lib` | 45 passed, including the 90 s status refresh |
+| `cargo test -p goat2-host-core --lib -- bot_channel_sink_tests` | 7 passed, including the live feed and the Hub freeze |
+| Clippy with `-D warnings`, all targets, for the three crates | clean |
+| `cargo fmt --all -- --check`, `check-layers.py --manifests`, `check-discipline.ts origin/goat2`, `check-ratchets.ts` | clean |
+
+- Independent diff review of `b1754d7bb0b`: PASS, no P0 or P1. Three of its smaller notes were fixed after it: an earlier run's answer position, a Slack rate limit that ended the status refresh, and a bridge timeout read as a refusal.
+- NOT RUN: F1, F2, F3 and F8 against the base commit. Their tests use the new interfaces.
+- NOT RUN: calls to the real Telegram, Slack or the deployed bridge.
+- NOT RUN: the workspace test suite and Linux builds. CI covers the changed crates.
+
+## Open gaps
+
+1. The central Slack app's agent settings and the deployed bridge version are not verified.
+2. Slack plans to deprecate the text status. The successor would be task and plan chunks in a stream.
+3. Slack DMs outside a thread cannot show a status line or stream. They get the progress message.
+4. Load on the shared Telegram and Discord bots is not measured.
+5. After Stop, a message that was queued behind the run starts without a progress message or Stop button, as before this change.
+6. Input that cannot start yet (a signed-out provider, a usage limit) counts as busy, so "Working…" and Stop stay up while it waits.
+7. A progress message whose deletion fails five times stays until the next reconnect or restart.

@@ -33,6 +33,7 @@ import {
   decisionAge,
   extractDecisionView,
   itemKindLabel,
+  liveRequestForItem,
   nextSelectionAfterResolve,
   resolveInboxItemMeta,
   resolveInboxSubmission,
@@ -127,7 +128,9 @@ function SelectedItemDetail({
   const parentShell = useThreadShell(item.routing.parentRef ?? null);
   const live = useLiveHostThread(hostClient, meta.threadId);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ readonly requestId: string; readonly message: string } | null>(null);
+  // The request this card shows, kept while it is open: a newer ask of the same thread never replaces it mid-answer.
+  const [shownRequestId, setShownRequestId] = useState<string | null>(null);
   const mountedRef = useRef(true);
   // ratchet-allow react-effect-hooks -- guards async submission state updates if the user switches away mid-request
   useEffect(() => {
@@ -147,9 +150,11 @@ function SelectedItemDetail({
 
   const sourceThread = source.threads[meta.threadId];
   const liveOpen =
-    live.derived.openRequests.find((r) => r.requestId === meta.requestId) ??
-    sourceThread?.open.find((r) => r.requestId === meta.requestId) ??
-    null;
+    liveRequestForItem(item, meta, live.derived.openRequests, shownRequestId) ??
+    liveRequestForItem(item, meta, sourceThread?.open ?? [], shownRequestId);
+  const requestId = liveOpen?.requestId ?? shownRequestId ?? meta.requestId;
+  if (liveOpen !== null && liveOpen.requestId !== shownRequestId) setShownRequestId(liveOpen.requestId);
+  const error = failure?.requestId === requestId ? failure.message : null;
 
   const effectiveDock =
     live.openDock ??
@@ -204,10 +209,10 @@ function SelectedItemDetail({
       return;
     }
     setSubmitting(true);
-    setError(null);
+    setFailure(null);
     const result = await resolveInboxSubmission({
       threadId: meta.threadId,
-      requestId: requestIdOverride ?? decisionView?.requestId ?? meta.requestId,
+      requestId: requestIdOverride ?? decisionView?.requestId ?? requestId,
       machine: meta.machine,
       body,
       hostClient,
@@ -216,7 +221,7 @@ function SelectedItemDetail({
     if (mountedRef.current) {
       setSubmitting(false);
       if (!result.ok) {
-        setError(result.message);
+        setFailure({ requestId, message: result.message });
         return;
       }
     } else if (!result.ok) {
@@ -363,8 +368,10 @@ function SelectedItemDetail({
             />
           ) : item.kind === "user_input" ? (
             <QuestionCardBody
-              key={item.id}
+              // A choice belongs to one request: another machine's item keeps its id when its thread asks again.
+              key={item.id + "\0" + requestId}
               item={item}
+              requestId={requestId}
               threadId={meta.threadId}
               machine={meta.machine}
               cwd={threadCwd}
