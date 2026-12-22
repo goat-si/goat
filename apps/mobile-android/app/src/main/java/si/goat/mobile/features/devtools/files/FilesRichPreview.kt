@@ -81,7 +81,6 @@ import si.goat.mobile.features.richcontent.media.AttachmentPreviewNotice
 import si.goat.mobile.features.richcontent.media.AttachmentZoomableImageBody
 import si.goat.mobile.features.richcontent.media.AudioFilePreviewBody
 import si.goat.mobile.features.richcontent.media.ExternalViewerOpenResult
-import si.goat.mobile.features.richcontent.media.LockedDownHtmlView
 import si.goat.mobile.features.richcontent.media.LockedDownSvgView
 import si.goat.mobile.features.richcontent.media.PdfPagesBody
 import si.goat.mobile.features.richcontent.media.VIDEO_CACHE_FOLDER
@@ -308,7 +307,7 @@ internal fun WorkspaceRichBinaryPreviewBody(
             WorkspaceFileRichKind.HTML -> {
                 val html = remember(payload) { payload.bytes.toString(Charsets.UTF_8) }
                 Box(Modifier.fillMaxWidth().height(380.dp)) {
-                    LockedDownHtmlView(html = html, modifier = Modifier.fillMaxWidth())
+                    WorkspaceHtmlDocument(html, LocalWorkspacePreview.current?.path, modifier = Modifier.fillMaxWidth())
                 }
             }
             WorkspaceFileRichKind.MARKDOWN -> {
@@ -539,7 +538,7 @@ internal fun WorkspaceRichTextPreviewBody(
             }
             when (kind) {
                 WorkspaceFileRichKind.HTML -> Box(Modifier.fillMaxWidth().height(380.dp)) {
-                    LockedDownHtmlView(html = text, modifier = Modifier.fillMaxWidth())
+                    WorkspaceHtmlDocument(text, path, modifier = Modifier.fillMaxWidth())
                 }
                 WorkspaceFileRichKind.SVG -> Box(Modifier.fillMaxWidth().height(300.dp).background(colors.screen).padding(12.dp)) {
                     LockedDownSvgView(svgXml = text, contentDescriptionText = path.substringAfterLast('/'), modifier = Modifier.fillMaxWidth())

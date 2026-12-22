@@ -34,7 +34,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import si.goat.mobile.designsystem.components.rememberGoatHaptics
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -43,8 +42,8 @@ import si.goat.mobile.features.threads.ThreadFeedItem
 
 private val AutomationBubbleRadius = 20.dp
 private const val AutomationBubbleMaxWidthFraction = 0.85f
-private val AutomationHeaderStyle = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium)
-private val AutomationFooterStyle = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium)
+private val AutomationHeaderStyle: TextStyle get() = ThreadWorkLogMetrics.LabelStyle.copy(fontWeight = FontWeight.Medium)
+private val AutomationFooterStyle: TextStyle get() = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium)
 
 /** Extracts the 1-line summary shown in the collapsed Automation bubble header. */
 fun resolveAutomationSummary(item: ThreadFeedItem, taskTitle: String? = null): String {
@@ -191,10 +190,7 @@ fun ThreadAutomationMessageRow(
                 if (item.timestampLabel.isNotBlank()) {
                     Text(
                         text = item.timestampLabel,
-                        style = GoatTokens.TabularNumericStyle.copy(
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
+                        style = GoatTokens.TabularNumericStyle,
                         color = colors.foregroundMuted,
                     )
                 }

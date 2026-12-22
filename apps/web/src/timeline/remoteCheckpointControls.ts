@@ -4,6 +4,7 @@
 // packages/contracts-rs/src/remoteThreadOps.ts; goat2-host-peer thread_commands.rs and rpc.rs field allowlists), so these
 // controls show there as they do for a thread on this machine. A host without the flag keeps the control hidden.
 import { useSyncExternalStore } from "react";
+import { hostStatusSubscriber } from "../host/hostStatusFlag.ts";
 
 export interface RemoteCheckpointControls {
   /** Edit from here, Roll back, Restore and Undo of a workspace checkpoint. */
@@ -25,18 +26,6 @@ const NONE: RemoteCheckpointControls = { rollback: false, worktreeFork: false };
 const ROLLBACK_ONLY: RemoteCheckpointControls = { rollback: true, worktreeFork: false };
 const WORKTREE_FORK_ONLY: RemoteCheckpointControls = { rollback: false, worktreeFork: true };
 const noSubscribe = () => () => {};
-const subscribers = new WeakMap<RemoteCheckpointClient, (cb: () => void) => () => void>();
-
-function subscriber(client: RemoteCheckpointClient): (cb: () => void) => () => void {
-  const watch = client.watchHostStatus;
-  if (typeof watch !== "function") return noSubscribe;
-  let sub = subscribers.get(client);
-  if (!sub) {
-    sub = (cb) => watch.call(client, () => cb());
-    subscribers.set(client, sub);
-  }
-  return sub;
-}
 
 /** Which checkpoint controls a thread on another machine gets from this host (bit 1 rollback, bit 2 worktree fork). */
 export function remoteCheckpointBits(client: RemoteCheckpointClient | null, hasMachine: boolean): number {
@@ -57,7 +46,7 @@ export function useRemoteCheckpointControls(
   hasMachine: boolean,
 ): RemoteCheckpointControls {
   const bits = useSyncExternalStore(
-    remote && client !== null ? subscriber(client) : noSubscribe,
+    remote && client !== null ? hostStatusSubscriber(client) : noSubscribe,
     () => (remote ? remoteCheckpointBits(client, hasMachine) : 3),
     () => (remote ? 0 : 3),
   );

@@ -95,6 +95,9 @@ internal class TerminalCanvasView(context: Context) : View(context) {
 
   var onScrollRows: ((Int) -> Unit)? = null
   var onRequestKeyboard: (() -> Unit)? = null
+
+  /** A tap that did not end a selection, with the cell it hit. */
+  var onTapCell: ((col: Int, row: Int) -> Unit)? = null
   var onCellMetricsChanged: (() -> Unit)? = null
   var selectionDelegate: TerminalSelectionDelegate? = null
 
@@ -137,6 +140,14 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     private set
   private var baselineOffsetPx: Float = 1f
 
+  /** Text the keyboard is still composing, drawn at the cursor until the shell receives it. */
+  var composingText: String = ""
+    set(value) {
+      if (field == value) return
+      field = value
+      invalidate()
+    }
+
   init {
     isClickable = true
     isFocusable = true
@@ -165,6 +176,14 @@ internal class TerminalCanvasView(context: Context) : View(context) {
   }
 
   fun hasFrame(): Boolean = frame != null
+
+  /** The text of a drawn row and the character at [col], for a tap on a link. */
+  fun textAt(col: Int, row: Int): Pair<String, Int>? {
+    val currentFrame = frame ?: return null
+    if (col !in 0 until currentFrame.cols || row !in 0 until currentFrame.rows) return null
+    val line = currentFrame.rowText(row)
+    return line.text to line.columnStarts[col]
+  }
 
   /** Memory trim while hidden: the decoded grid is rebuilt from the terminal when the view shows again. */
   fun dropFrame() {
@@ -254,6 +273,7 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     ) {
       drawCursor(canvas, currentFrame)
     }
+    drawComposingText(canvas, currentFrame)
     canvas.restore()
     drawSelectionHandles(canvas)
   }
@@ -381,6 +401,22 @@ internal class TerminalCanvasView(context: Context) : View(context) {
         }
       }
     }
+  }
+
+  private fun drawComposingText(canvas: Canvas, currentFrame: TerminalFrame) {
+    if (composingText.isEmpty()) return
+    if (currentFrame.cursorX !in 0 until currentFrame.cols || currentFrame.cursorY !in 0 until currentFrame.rows) return
+    configureTextPaint(FLAG_UNDERLINE, currentFrame.foreground)
+    val textWidth = paint.measureText(composingText)
+    val right = contentPadding + currentFrame.cols * cellWidthPx
+    // Near the edge the text moves left instead of being cut off.
+    val left = min(contentPadding + currentFrame.cursorX * cellWidthPx, max(right - textWidth, contentPadding))
+    val top = contentPadding + currentFrame.cursorY * cellHeightPx
+    paint.color = currentFrame.background
+    canvas.drawRect(left, top, left + textWidth, top + cellHeightPx, paint)
+    configureTextPaint(FLAG_UNDERLINE, currentFrame.foreground)
+    canvas.drawText(composingText, left, top + baselineOffsetPx, paint)
+    paint.isUnderlineText = false
   }
 
   private fun columnAt(px: Float): Int {
@@ -625,6 +661,7 @@ internal class TerminalCanvasView(context: Context) : View(context) {
         clearSelection()
       } else {
         performClick()
+        if (frame != null) onTapCell?.invoke(columnAt(event.x), rowAt(event.y))
       }
       return true
     }

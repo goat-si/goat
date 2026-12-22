@@ -218,6 +218,20 @@ object ThreadExtendedControlsCodec {
     }
 }
 
+private const val MALFORMED_SURFACE_ICON_URL = "malformed_surface_icon_url"
+
+/** Mints the private URL of a site or app icon the host keeps under [iconHash] (RN surfaceIconUrl.ts). */
+internal suspend fun LiveViewHostRpc.surfaceIconUrl(environmentId: String?, iconHash: String): CoreValueResult<String> {
+    val params = ThreadExtendedControlsCodec.surfaceIconUrlParams(iconHash) ?: return CoreValueResult.Failure("Invalid surface icon hash.")
+    return when (val res = performLiveViewRpc(environmentId, "surface_icon_url", params, "crq-${UUID.randomUUID()}")) {
+        is CoreValueResult.Failure -> res
+        is CoreValueResult.Success -> runCatching { JSONObject(res.value) }.getOrNull()
+            ?.let(ThreadExtendedControlsCodec::parseSurfaceIconUrl)
+            ?.let { CoreValueResult.Success(it) }
+            ?: CoreValueResult.Failure("Malformed surface icon URL response.", errorCode = MALFORMED_SURFACE_ICON_URL)
+    }
+}
+
 /** Controller wiring Beta .18 thread extended RPCs (`U-P0-8`) and `U-P1-6`. */
 internal class ThreadExtendedControlsController(
     private val threadId: String,
@@ -354,15 +368,16 @@ internal class ThreadExtendedControlsController(
     fun resolveSurfaceIconUrl(iconHash: String) {
         val rpc = liveRpc ?: return
         val cleanHash = iconHash.trim().lowercase()
-        val params = ThreadExtendedControlsCodec.surfaceIconUrlParams(cleanHash) ?: return
+        if (ThreadExtendedControlsCodec.surfaceIconUrlParams(cleanHash) == null) return
         runOp("surface_icon_url:$cleanHash") {
-            when (val res = rpc.performLiveViewRpc(environmentId, "surface_icon_url", params, "crq-${UUID.randomUUID()}")) {
-                is CoreValueResult.Success -> {
-                    val url = parseJsonOrNull(res.value)?.let(ThreadExtendedControlsCodec::parseSurfaceIconUrl)
-                    if (url == null) setError(if (isKo()) "아이콘 URL 응답을 파싱하지 못했습니다." else "Malformed surface icon URL response.")
-                    else _state.update { it.copy(resolvedSurfaceIcons = it.resolvedSurfaceIcons + (cleanHash to url), errorMessage = null) }
+            when (val res = rpc.surfaceIconUrl(environmentId, cleanHash)) {
+                is CoreValueResult.Success ->
+                    _state.update { it.copy(resolvedSurfaceIcons = it.resolvedSurfaceIcons + (cleanHash to res.value), errorMessage = null) }
+                is CoreValueResult.Failure -> if (res.errorCode == MALFORMED_SURFACE_ICON_URL) {
+                    setError(if (isKo()) "아이콘 URL 응답을 파싱하지 못했습니다." else res.message)
+                } else {
+                    setFailure(res)
                 }
-                is CoreValueResult.Failure -> setFailure(res)
             }
         }
     }

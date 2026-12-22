@@ -34,6 +34,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.dismissKeyboardOnChatTouch
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.threads.find.ConversationFindMatch
 
@@ -127,6 +128,10 @@ internal fun GoatBotTranscript(
         }
     }
 
+    val trailingOffset = (if (transcript.showsTaskSteps && transcript.activityPlacement.trailing != null) 1 else 0) +
+        (if (transcript.hasStreaming) 1 else 0)
+    val anchor = remember(listState) { GoatBotScrollAnchor(listState) }
+
     // S1-02: Track bot messages arriving while scrolled up (new-below pill).
     val botIds = remember(settledEntries, transcript.streamingId) {
         val base = goatBotNewBelowIds(settledEntries)
@@ -146,13 +151,13 @@ internal fun GoatBotTranscript(
             lastObservedSendGen = sendGeneration
             clearedAwayCount = awayIntervals.size
             newBelow = reduceGoatBotNewBelow(newBelow, GoatBotNewBelowAction.CaughtUp)
-            listState.scrollToItem(0)
+            anchor.jumpToNewest()
         }
     }
 
     val atEnd by remember(listState) {
         derivedStateOf {
-            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= 24
+            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= GOAT_BOT_END_SLOP_PX
         }
     }
     LaunchedEffect(atEnd) {
@@ -180,10 +185,23 @@ internal fun GoatBotTranscript(
         result
     }
     val reversedSlots = remember(keyedChronological) { keyedChronological.asReversed() }
+    val replySlot = remember(reversedSlots) {
+        reversedSlots.indexOfFirst { slot ->
+            val entry = ((slot as? TranscriptRenderSlot.RowSlot)?.row as? GoatBotChatRow.Item)?.entry as? GoatBotEntry.Bot
+            entry?.tone == GoatBotBotTone.REPLY
+        }
+    }
+    GoatBotScrollAnchorEffects(
+        anchor = anchor,
+        list = listState,
+        tailKey = transcript.streamingId ?: rows.lastOrNull()?.key,
+        streamingKey = transcript.streamingId,
+        replyIndex = if (replySlot < 0) -1 else replySlot + trailingOffset,
+        jumpHeld = focusedEntryId != null,
+    )
     val bodyState = remember(transcript, botName) { transcript.toEntryBodyState(botName) }
     val placement = if (transcript.showsTaskSteps) transcript.activityPlacement else GoatBotActivityPlacement.EMPTY
 
-    val trailingOffset = (if (placement.trailing != null) 1 else 0) + (if (transcript.hasStreaming) 1 else 0)
     val dividerListIndex = remember(reversedSlots, trailingOffset) {
         val idx = reversedSlots.indexOfFirst { it is TranscriptRenderSlot.UnreadDividerSlot }
         if (idx >= 0) idx + trailingOffset else -1
@@ -209,16 +227,8 @@ internal fun GoatBotTranscript(
         }
     }
 
-    var prevTailKey by remember { mutableStateOf<String?>(null) }
     var lastRequestedOlderKey by remember { mutableStateOf<String?>(null) }
     val oldestKey = rows.firstOrNull()?.key
-    val tailKey = transcript.streamingId ?: rows.lastOrNull()?.key
-    LaunchedEffect(tailKey) {
-        if (prevTailKey != null && tailKey != prevTailKey && focusedEntryId == null && listState.firstVisibleItemIndex <= 1) {
-            listState.scrollToItem(0)
-        }
-        prevTailKey = tailKey
-    }
 
     val nearTop by remember(listState) {
         derivedStateOf {
@@ -249,7 +259,7 @@ internal fun GoatBotTranscript(
     LaunchedEffect(effectiveFocusedId, focusedFindMatch?.occurrence) {
         if (effectiveFocusedId != null) {
             if (transcript.hasStreaming && transcript.streamingId == effectiveFocusedId) {
-                listState.scrollToItem(0)
+                anchor.jumpToNewest()
             } else {
                 val matchIdx = reversedSlots.indexOfFirst { slot ->
                     slot is TranscriptRenderSlot.RowSlot &&
@@ -257,7 +267,7 @@ internal fun GoatBotTranscript(
                         slot.row.entry.id == effectiveFocusedId
                 }
                 if (matchIdx >= 0) {
-                    listState.scrollToItem(matchIdx + trailingOffset)
+                    anchor.jumpTo(matchIdx + trailingOffset)
                 }
             }
         }
@@ -277,7 +287,7 @@ internal fun GoatBotTranscript(
             LazyColumn(
             state = listState,
             reverseLayout = true,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().dismissKeyboardOnChatTouch(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         ) {
             if (placement.trailing != null) {

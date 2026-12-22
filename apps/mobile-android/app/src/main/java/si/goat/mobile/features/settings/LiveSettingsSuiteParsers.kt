@@ -8,6 +8,7 @@ import si.goat.mobile.features.settings.bot.SettingsConnectorApprovalKind
 import si.goat.mobile.features.settings.pages.SettingsVoiceEnvironmentState
 import si.goat.mobile.features.settings.pages.SettingsVoiceModel
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRecord
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRunStatus
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskSchedule
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskUpsertRequest
 import si.goat.mobile.features.settings.scheduledtasks.WebhookFilterOp
@@ -170,6 +171,12 @@ internal object LiveSettingsSuiteParsers {
         projectId = obj.optString("projectId").ifBlank { fallback?.projectId.orEmpty() },
         threadId = obj.optString("boundThreadId").ifBlank { fallback?.threadId },
         webhookUrl = obj.optNullableString("webhookUrl"),
+        // A newer policy keeps its own name, so the editor can say that it stays saved.
+        notificationPolicy = obj.optNullableString("notificationPolicy") ?: fallback?.notificationPolicy ?: "all_runs",
+        lastRunStatus = ScheduledTaskRunStatus.fromWire(obj.optNullableString("lastRunStatus")),
+        lastRunAt = obj.optNullableString("lastRunAt"),
+        lastRunError = obj.optNullableString("lastRunError") ?: obj.optJSONObject("lastRun")?.optNullableString("error"),
+        nextRunAt = obj.optNullableString("nextRunAt"),
     )
 
     fun parseBotFallbackEntries(arr: JSONArray?): List<BotFallbackEntry> = arr.mapObjects { obj ->

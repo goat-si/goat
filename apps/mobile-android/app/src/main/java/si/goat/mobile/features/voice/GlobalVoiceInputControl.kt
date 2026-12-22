@@ -59,6 +59,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import si.goat.mobile.R
 import si.goat.mobile.features.liveview.overlay.resolve
+import si.goat.mobile.features.voice.live.rememberLiveVoiceCallRunning
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
@@ -81,8 +82,8 @@ val LocalGlobalVoiceInputRegistry = staticCompositionLocalOf { GlobalVoiceInputR
  * hoisted [GlobalVoiceInputRegistry] via [LocalGlobalVoiceInputRegistry], aligned with RN
  * `VoiceInputProvider.tsx:96-138`, `GlobalVoiceInputControl.tsx:50-72`, and `EdgeDictationPill.tsx`.
  *
- * Live Voice overlays (`LiveOrb`, `LiveCallSheet`, `LiveDock`) are intentionally omitted on
- * Android until a native realtime call transport exists.
+ * A sheet or dialog covers the activity and with it the composer's own dictation controls. While one is open, the pill
+ * shows above it, opened, for every running dictation.
  */
 @Composable
 fun GlobalVoiceInputControl(
@@ -106,10 +107,19 @@ fun GlobalVoiceInputControl(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(snapshot.isEdgePillVisible) {
-        if (!snapshot.isEdgePillVisible) {
-            expanded = false
-        }
+    val callRunning = rememberLiveVoiceCallRunning()
+    LaunchedEffect(callRunning) {
+        // The microphone is free again, so the message about the call is no longer true.
+        if (!callRunning && registry.snapshot.value.state.error == VoiceInputMessages.CALL_HAS_MICROPHONE) registry.cancelActive()
+    }
+
+    val windows = rememberCoveringWindows(active = snapshot.presentation.status != null)
+    val covered = windows?.covered == true
+    // Focus belongs to a composer under the sheet, where nobody can see its controls.
+    val pillSnapshot = if (covered) snapshot.copy(focusedOwners = emptySet()) else snapshot
+
+    LaunchedEffect(pillSnapshot.isEdgePillVisible, covered) {
+        expanded = covered && pillSnapshot.isEdgePillVisible
     }
 
     CompositionLocalProvider(LocalGlobalVoiceInputRegistry provides registry) {
@@ -132,7 +142,7 @@ fun GlobalVoiceInputControl(
                 content()
             }
 
-            if (snapshot.isEdgePillVisible) {
+            if (pillSnapshot.isEdgePillVisible) {
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
@@ -149,16 +159,23 @@ fun GlobalVoiceInputControl(
                     val expandedMaxWidth = (maxWidth - 32.dp)
                         .coerceAtMost(EdgePillExpandedMaxWidth)
                         .coerceAtLeast(EdgePillCollapsedWidth)
-                    EdgeDictationPill(
-                        snapshot = snapshot,
-                        expanded = expanded,
-                        expandedMaxWidth = expandedMaxWidth,
-                        onExpand = { expanded = true },
-                        onCollapse = { expanded = false },
-                        onCancel = registry::cancelActive,
-                        onFinish = registry::stopActive,
-                        onRetry = registry::retryActive,
-                    )
+                    val pill: @Composable () -> Unit = {
+                        EdgeDictationPill(
+                            snapshot = pillSnapshot,
+                            expanded = expanded,
+                            expandedMaxWidth = expandedMaxWidth,
+                            onExpand = { expanded = true },
+                            onCollapse = { expanded = false },
+                            onCancel = registry::cancelActive,
+                            onFinish = registry::stopActive,
+                            onRetry = registry::retryActive,
+                        )
+                    }
+                    if (windows != null && covered) {
+                        VoicePillWindow(windows, EdgePillAboveSheet, stringResource(R.string.b22_voice_dictation_controls)) { pill() }
+                    } else {
+                        pill()
+                    }
                 }
             }
         }

@@ -172,9 +172,12 @@ class ThreadViewModelAndParserTest {
         scopeA2.cancel()
         assertEquals(0, trackedFlowA.subscriptionCount.value)
 
-        // Verify LRU bound evicts oldest when exceeding maxEntries
-        draftStore.put("thread-c", ThreadDraftEntry(draftText = "C"))
-        assertEquals(2, draftStore.size())
+        // The bound forgets threads that were only opened, never unsent text.
+        draftStore.put("thread-c", ThreadDraftEntry(expandedRunFoldIds = setOf("fold")))
+        draftStore.put("thread-d", ThreadDraftEntry(expandedRunFoldIds = setOf("fold")))
+        assertEquals(3, draftStore.size())
+        assertEquals("Unsent draft for A", draftStore.get("thread-m3b").draftText)
+        assertEquals("Unsent draft for B", draftStore.get("thread-pen-relay").draftText)
     }
 
     @Test

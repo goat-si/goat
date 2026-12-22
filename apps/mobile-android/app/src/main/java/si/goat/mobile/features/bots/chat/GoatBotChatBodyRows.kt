@@ -32,7 +32,7 @@ internal fun GoatBotEntryBody(
             showReceipt = showReceipt,
             canRetry = canAnswer,
             onRetry = onRetryMessage?.let { cb -> { cb(entry.id) } },
-            onEdit = onEditMessage?.let { cb -> { cb(entry.id) } },
+            onEdit = onEditMessage?.takeIf { entry.canReturnToComposer }?.let { cb -> { cb(entry.id) } },
             onDiscard = onDiscardMessage?.let { cb -> { cb(entry.id) } },
             canQuote = canAnswer,
             onQuote = onQuoteMessage,

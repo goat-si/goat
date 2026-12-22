@@ -11,6 +11,10 @@ use std::process::{Command, Output};
 
 use goat2_sandbox::{MAX_POLICY_BYTES, NetworkPolicy, SandboxPolicy};
 
+#[cfg(target_os = "linux")]
+#[path = "support/userns.rs"]
+mod userns;
+
 fn sandbox_exec_bin() -> &'static str {
     env!("CARGO_BIN_EXE_goat2-sandbox-exec")
 }
@@ -218,6 +222,7 @@ fn sandbox_allows_write_in_write_paths_and_blocks_outside() {
     allow_policy
         .write_paths
         .push(allowed_dir.path().to_path_buf());
+    allow_policy.scratch_paths = allow_policy.write_paths.clone();
     allow_policy.env.set.insert(
         "TARGET_PATH".to_string(),
         allowed_target.to_string_lossy().into_owned(),
@@ -251,6 +256,7 @@ fn sandbox_allows_write_in_write_paths_and_blocks_outside() {
     deny_write_policy
         .write_paths
         .push(allowed_dir.path().to_path_buf());
+    deny_write_policy.scratch_paths = deny_write_policy.write_paths.clone();
     deny_write_policy.env.set.insert(
         "TARGET_PATH".to_string(),
         denied_target.to_string_lossy().into_owned(),
@@ -285,6 +291,7 @@ fn sandbox_allows_write_in_write_paths_and_blocks_outside() {
     deny_read_policy
         .write_paths
         .push(allowed_dir.path().to_path_buf());
+    deny_read_policy.scratch_paths = deny_read_policy.write_paths.clone();
     deny_read_policy.env.set.insert(
         "SECRET_PATH".to_string(),
         secret_file.to_string_lossy().into_owned(),
@@ -415,7 +422,9 @@ fn network_policy_rejects_allowlist_and_enforces_loopback_boundary() {
 
         // 2a. `loopback_only` permits outbound connection to local loopback listener.
         let mut lb_policy = base_shell_policy();
-        lb_policy.network = NetworkPolicy::LoopbackOnly;
+        lb_policy.network = NetworkPolicy::LoopbackOnly {
+            allow_local_ports: Vec::new(),
+        };
         let lb_payload = serde_json::to_vec(&lb_policy).unwrap();
         let lb_ok = run_with_payload_fd(
             3,
@@ -500,7 +509,9 @@ fn network_policy_rejects_allowlist_and_enforces_loopback_boundary() {
     #[cfg(target_os = "linux")]
     {
         let mut lb_policy = base_shell_policy();
-        lb_policy.network = NetworkPolicy::LoopbackOnly;
+        lb_policy.network = NetworkPolicy::LoopbackOnly {
+            allow_local_ports: Vec::new(),
+        };
         let lb_payload = serde_json::to_vec(&lb_policy).unwrap();
         let out = run_with_payload_fd(
             3,
@@ -880,10 +891,14 @@ fn rejects_home_dir_and_symlink_to_home_in_write_paths_even_without_home_env() {
     let home_subdir = temp.path().join("allowed_subdir");
     std::fs::create_dir(&home_subdir).expect("create allowed_subdir");
     let out_ok = run_exec(home_subdir, None, true);
+    #[cfg(target_os = "linux")]
+    userns::assert_ran_or_unprotectable(&out_ok, "ok", "a folder inside home");
+    #[cfg(not(target_os = "linux"))]
     assert!(
         out_ok.status.success(),
         "non-root writable directory must still succeed when HOME is unset: stderr={:?}",
         String::from_utf8_lossy(&out_ok.stderr)
     );
+    #[cfg(not(target_os = "linux"))]
     assert_eq!(String::from_utf8_lossy(&out_ok.stdout), "ok");
 }

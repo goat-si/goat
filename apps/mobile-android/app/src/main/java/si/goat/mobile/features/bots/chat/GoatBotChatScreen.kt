@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.push.ClientPresenceClient
+import si.goat.mobile.features.bots.LiveGoatBotFullSupport
 import si.goat.mobile.features.bots.editor.MemberBotEditorSheet
 import si.goat.mobile.features.bots.pool.BotPoolFailoverBanner
 import si.goat.mobile.features.bots.proactive.BotProactiveBriefing
@@ -430,7 +431,15 @@ private fun GoatBotChatScreenContent(
             )
         }
         BotChildApprovalsDock(snapshot, approvalAuthorizer, canOpenThread, onOpenThread)
-        BotStallDockHost(botWork)
+        BotStallDockHost(
+            botWork,
+            onOpenTask = onOpenThread?.let { open ->
+                { item ->
+                    val worker = LiveGoatBotFullSupport.stripRawThreadId(item.workerThreadId)
+                    snapshot?.environmentId?.takeIf { canOpenThread(it, worker) }?.let { open(it, worker) }
+                }
+            },
+        )
         GoatBotLiveStatusFooter(
             state = state,
             botName = botName,
@@ -441,6 +450,7 @@ private fun GoatBotChatScreenContent(
                 viewModel.openHomeSheet()
             },
         )
+        GoatBotStopFeedback(state, onStopAgain = viewModel::stopActiveRun)
         BotQueuedSendNow(snapshot)
         GoatBotComposerBar(
             state = state,

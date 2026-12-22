@@ -33,8 +33,16 @@ sealed interface ParsedPairingPayload {
 
 sealed interface PairingParseResult {
     data class Valid(val payload: ParsedPairingPayload) : PairingParseResult
-    data class Invalid(val reason: String) : PairingParseResult
+    /** [code] is the Rust parser's error code, or null when the input failed before or outside it. */
+    data class Invalid(val reason: String, val code: String? = null) : PairingParseResult
 }
+
+/**
+ * An error the Rust Pen service named with a code (goat2-client-ffi `PenServiceError::Failed`). [detail] is a constant
+ * text without addresses or keys, and may already start with [code].
+ */
+class PenBridgeException(val code: String, val detail: String) :
+    IllegalStateException(if (detail.startsWith(code)) detail else "$code: $detail")
 
 /**
  * Pairing link & Pen QR v1/v2 parser delegating to canonical Rust `parse_pairing_link_json`
@@ -77,7 +85,12 @@ object PairingLinkParser {
             .put("compiledRelays", JSONArray(compiledRelays))
             .put("nowUnixSeconds", nowEpochSeconds)
             .toString()
-        directParsePairingLinkJson(rawInput, optionsJson)?.let { return decodeRustParsedJson(it) }
+        val parsedJson = try {
+            directParsePairingLinkJson(rawInput, optionsJson)
+        } catch (rejected: PenBridgeException) {
+            return PairingParseResult.Invalid("Invalid or unsupported pairing link.", rejected.code)
+        }
+        parsedJson?.let { return decodeRustParsedJson(it) }
         if (directRustAvailableProbe()) {
             return PairingParseResult.Invalid("Invalid or unsupported pairing link.")
         }
