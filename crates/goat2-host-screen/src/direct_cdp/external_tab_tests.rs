@@ -679,17 +679,19 @@ async fn a_frame_scope_ends_with_its_document() {
     assert!(open());
     child_navigated(&browser, "S", "F", "REAL-MAIN", "https://widget.test/next");
     assert!(!open());
+    // After lost events the last report may be out of date; it must not close the frame for good.
+    handle_transport_event(&browser, TransportEvent::EventsLost { missed: 1 });
+    assert!(open());
 }
 
 #[tokio::test]
-async fn chatty_child_frames_share_one_sweep() {
+async fn child_lines_share_one_sweep_and_the_next_one_starts_at_once() {
     let (transport, browser, _) = external_tab().await;
     browser.with_tab(TAB, |t| t.main_frame_id = "REAL-MAIN".into());
     attach_child(&browser, "S", "F", "https://widget.test/embed");
     context(&browser, "S", 1, "F", "https://widget.test");
     let swept = || transport.sent("Page.getFrameTree");
-    let before = swept();
-    for _ in 0..50 {
+    let log = || {
         handle_transport_event(
             &browser,
             child_event(
@@ -698,13 +700,24 @@ async fn chatty_child_frames_share_one_sweep() {
                 json!({"type": "log", "executionContextId": 1, "args": []}),
             ),
         );
-        tokio::task::yield_now().await;
+    };
+    // The clock stands still while the test only yields, so a sweep that waits never comes.
+    tokio::time::pause();
+    let settle = async || {
+        for _ in 0..2000 {
+            tokio::task::yield_now().await;
+        }
+        browser.with_tab(TAB, |t| t.oopif.sweep.0)
+    };
+    settle().await;
+    let before = swept();
+    // Lines that arrive before the sweep could run share it and one more. Each reads two trees.
+    for _ in 0..50 {
+        log();
     }
-    let idle = super::test_support::eventually(|| async {
-        browser.with_tab(TAB, |t| t.oopif.sweep.0) == Some(false)
-    })
-    .await;
-    assert!(idle, "the sweep never ended");
-    // One sweep reads the page's tree and the frame's; a second one follows for the later lines.
+    assert_eq!(settle().await, Some(false));
     assert_eq!(swept(), before + 4);
+    log();
+    assert_eq!(settle().await, Some(false));
+    assert_eq!(swept(), before + 6);
 }

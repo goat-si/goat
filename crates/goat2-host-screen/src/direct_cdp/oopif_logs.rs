@@ -13,9 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// How long one background sweep of child frames may take, and the pause after it.
+/// How long one background sweep of child frames may take.
 const CHILD_SWEEP_BUDGET: Duration = Duration::from_secs(2);
-const CHILD_SWEEP_GAP: Duration = Duration::from_millis(250);
 
 /// Reads the sensitive values of every admitted child frame into the tab's seen secrets and answers
 /// the sessions that were read. Log lines of any other session cannot be masked.
@@ -47,8 +46,9 @@ pub(crate) async fn sweep_secrets(handle: &TabHandle) -> HashSet<String> {
 }
 
 /// Sweeps child frames in the background after one of them logged something, so a value it logs and
-/// clears afterwards is still masked. A page of chatty frames gets one sweep at a time, spaced by
-/// [CHILD_SWEEP_GAP]; the tab's own sweep (ops_logs.rs) never waits for this one.
+/// clears afterwards is still masked. One sweep runs at a time and lines logged meanwhile share the
+/// next one, which starts without a pause: a page can clear a field within milliseconds. The tab's own
+/// sweep (ops_logs.rs) never waits for this one.
 pub(crate) fn sweep_after_child_log(browser: &Arc<Browser>, tab_id: &str) {
     let start = browser
         .with_tab(tab_id, |t| {
@@ -78,7 +78,6 @@ pub(crate) fn sweep_after_child_log(browser: &Arc<Browser>, tab_id: &str) {
                 frame: None,
             };
             sweep_secrets(&handle).await;
-            tokio::time::sleep(CHILD_SWEEP_GAP).await;
             let again = browser.with_tab(&tab_id, |t| {
                 let (running, again) = &mut t.oopif.sweep;
                 *running = std::mem::take(again);

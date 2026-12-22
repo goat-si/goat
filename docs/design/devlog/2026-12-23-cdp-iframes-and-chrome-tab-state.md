@@ -35,7 +35,7 @@ agent may read. Everything is in `crates/goat2-host-screen/src` unless a path sa
 - **Child logs** (`direct_cdp/oopif_logs.rs`) are matched to the frame that wrote them through its script context. A line
   is kept only from the session's root frame or a frame of the same real origin below it, with no fenced or unknown frame
   above, and shown only when the values of that session were read, so they can be masked. Worker lines are not kept.
-  The background read of those values runs once at a time with a 250 ms pause.
+  The background read of those values runs one at a time and starts again at once for lines logged meanwhile.
 - **Leases.** An agent lease lasts for its op and 30 s after it, or until the turn ends. A person always takes a tab from
   an agent. A Chrome tab that one thread drives is refused to another with `presence_lease_conflict`, for ops as well as
   claims. A tab a person holds is refused with `user_in_control` even after their lease ran out, checked again under the
@@ -50,6 +50,10 @@ same-origin checkout frame inside a cross-origin one, and a thread claiming a ta
 with tests, as are its P2 findings: a stale main frame id after a prerendered page is shown, recovered pairings that
 were not written back, click points in unevenly scaled frames, agent ops that did not check other threads' leases, input
 into a document that replaced the observed one, and unthrottled reads after child log lines.
+
+The second round, on `b80915c8dd`, confirmed those fixes and found one new P1: a 250 ms pause between those reads let a frame
+log and clear a password before it was known. The pause is gone. A stale document record after lost events, which kept a
+frame refused, is fixed too.
 
 ## Proof
 
@@ -70,6 +74,9 @@ over its real local socket.
 
 ## Left as it was
 
+- Password fields in a closed shadow root, and same-origin pages in `<object>`, `<embed>` or a closed shadow root, are not
+  read for masking, so a page that logs such a value shows it in `logs`. The tab's own page has the same gap on the base.
+- A claim refused at the last step leaves the tab with the refused thread in the extension until its turn ends.
 - A cross-origin frame that is scaled unevenly stays an omission; same-origin ones are placed correctly.
 - A page with more than 64 child sessions has the rest omitted, picked by frame id.
 - File upload into a cross-origin frame works for GOAT's own browser; the Chrome extension refuses it, so external tabs

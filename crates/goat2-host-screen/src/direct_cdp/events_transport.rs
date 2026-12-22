@@ -189,6 +189,8 @@ pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEve
                 "direct CDP: browser events were lost; every tab must be observed again"
             );
             let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+            // A frame's document may have changed unseen; its last report would refuse the new one.
+            state.frames.loader.clear();
             for tab in state
                 .tabs
                 .values_mut()
