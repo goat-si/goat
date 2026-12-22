@@ -38,11 +38,11 @@ Baseline `40fefe7343` (2026-12-22). Findings from reading that commit, each with
   that answer.
 - **Answers are not typing**: they never wait for a reconnect, and closing the surface drops those on their way.
 - **Refused approvals** are recorded, removed from the outbox and shown in an alert that can open the thread.
-- **Approvals of a machine that is only away** stay. The Rust outbox gives up after five attempts, about 15 s. When the last error
-  says that the hub did not reach the machine, or cannot tell whether the answer arrived, the app queues the approval again with
-  the same request key at the start of each drain, and starts a drain every minute while one waits. The decision to try again is
-  saved with the row, because the error text follows the app's language. The first independent review found that the first version
-  deleted these, and the second that the next one still did so after a timeout in Korean.
+- **Approvals of a machine that is only away** stay. Only an answer with a reason code can refuse an approval. Errors without one
+  can arrive translated, so their text is not read. The Rust outbox gives up after five attempts, about 15 s, so each drain queues
+  failed approvals again with the same request key, and a drain starts every minute while one is left. A machine that refuses gives
+  its reason again. The independent reviews found that earlier versions, which read the error text, deleted such approvals after
+  hub errors, after a timeout in Korean and after a failed send in Korean.
 - **Adding a machine through the cloud account** discards old rows like QR pairing does. The review found this path.
 - **A refused message still blocks its thread**, because the person can retry, edit or discard it.
 
@@ -59,16 +59,16 @@ Observed on 2026-12-23 on the source of this branch:
 - Tests first: 11 tests written against the baseline, 9 failed there and 2 guards passed. The cloud account test also failed
   before its fix.
 - `swift build --build-tests -Xswiftc -warnings-as-errors` in `apps/mobile-ios`: passed.
-- `swift test` without the Rust core on the final source: 4,916 tests, 84 skipped, 0 failures. Earlier runs, on a machine loaded by
+- `swift test` without the Rust core on the final source: 4,917 tests, 84 skipped, 0 failures. Earlier runs, on a machine loaded by
   other builds, had failures that did not come back in three timing-dependent tests:
   `testViewModelQueuedEditLifecycleAndSessionActions`,
   `testBug1_BurstCardChangedCoalescesWorkspaceNotificationsAndSkipsUnopenedThreadNotifications` and
   `testP0_3_LiveClientAndMemoryHandlerDeallocateCleanlyAfterSoakBursts`. They were not run on the baseline.
 - Three older tests that asserted raw ids in error text and titles were changed to the new text.
-- iOS Simulator (`xcodebuild test-without-building`): `Build24HubPushRemovalTests` 32 of 32 and `Build24TerminalSurfaceReplyTests`
+- iOS Simulator (`xcodebuild test-without-building`): `Build24HubPushRemovalTests` 33 of 33 and `Build24TerminalSurfaceReplyTests`
   3 of 3, the latter against the real Ghostty surface. With the fence switched off, all three of the latter fail with the old
   answers.
-- `Build24HubPushRemovalTests` with the Rust core linked on macOS: 36 of 36. One of them runs an approval through all five attempts.
+- `Build24HubPushRemovalTests` with the Rust core linked on macOS: 37 of 37. One of them runs an approval through all five attempts.
 - `xcodebuild build` of `GOAT2Native`, Debug, for the simulator: passed.
 - `scripts/check-native-mobile-ratchets.ts --ios`: `ios-swift-file-lines-over-800` 0 / 0. `scripts/check-discipline.ts` over the commits
   of this branch: 0 findings. (An earlier 0 was wrong: the work was not committed yet, so the check did not see it.)

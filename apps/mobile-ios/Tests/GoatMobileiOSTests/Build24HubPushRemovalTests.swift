@@ -576,12 +576,12 @@ final class Build24HubPushRemovalTests: XCTestCase {
     /// The core gives up after five attempts, about 15 seconds. The machine can be away for longer.
     func testAnApprovalThatRanOutOfAttemptsWhileItsMachineWasAwayIsSentAgain() async throws {
         let (client, bridge) = try await makeClient()
-        let lost = ("", "socket reconnected before delivery ack")
-        for (code, message) in Self.awayAnswers + [lost] {
+        let saved = Self.awayAnswers.map(\.1) + ["socket reconnected before delivery ack", "요청 시간이 초과되었습니다. 다시 시도해 주세요."]
+        for message in saved {
             let before = bridge.recordedRPCs.filter { $0.method == "resolve_request" }.count
             bridge.rpcStructuredResponder = { _, _ -> (ok: Bool, resultJSON: String?, errorCode: String?, error: String?) in (true, "{}", nil, nil) }
             bridge.outboxEntries = [
-                row("approval-r1-c", kind: .offlineApproval, status: "failed", error: code.isEmpty ? message : "\(code): \(message)"),
+                row("approval-r1-c", kind: .offlineApproval, status: "failed", error: message),
                 row("approval-r2-c", scope: "thr-2", kind: .offlineApproval, status: "failed", error: message),
             ]
             await client.drainPendingOutbox(environmentID: Self.env)
@@ -591,34 +591,38 @@ final class Build24HubPushRemovalTests: XCTestCase {
         XCTAssertFalse(RefusedOfflineApprovalStore.shared.pending.contains { $0.environmentID == Self.env })
     }
 
-    /// The saved error follows the app's language, so it cannot tell a timeout from a refusal by its words.
-    func testAnApprovalThatTimedOutIsHeldInEveryLanguage() {
+    /// Errors without a reason code can arrive already translated, so their words say nothing about a refusal.
+    func testOnlyAnAnswerWithAReasonCodeRefusesAnApproval() async throws {
         let original = GoatL10n.activeLocale
         defer { GoatL10n.setActiveLocale(original) }
-        let temporary: [any Error] = [
-            GoatCoreError.rpcFailure(message: "RPC 'resolve_request' timed out after 15000ms."), URLError(.timedOut),
-            GoatCoreError.transportBackpressure, GoatCoreError.authExpired(environmentID: Self.env),
-            LiveStructuredRPCError(reason: "peer_unreachable", message: "Could not reach peer 'lidge' over Pen 2"),
-        ]
         for language in ["en", "ko"] {
             GoatL10n.setActiveLocale(Locale(identifier: language))
-            for error in temporary {
-                let failure = LiveGoatCoreClient.approvalFailure(error)
-                XCTAssertFalse(failure.permanent, "\(language) \(error)")
-                let last = row("approval", kind: .offlineApproval, status: "failed", error: failure.recorded)
-                XCTAssertTrue(LiveGoatCoreClient.isHeldApproval(last), "\(language) \(failure.recorded)")
-            }
-            let refused = LiveGoatCoreClient.approvalFailure(LiveStructuredRPCError(reason: "not_found", message: "This request was already answered."))
-            XCTAssertTrue(refused.permanent)
-            XCTAssertEqual(refused.recorded, "This request was already answered.")
+            let temporary: [any Error] = [
+                GoatCoreError.rpcFailure(message: "RPC 'resolve_request' timed out after 15000ms."), URLError(.timedOut),
+                GoatCoreError.transportBackpressure, GoatCoreError.authExpired(environmentID: Self.env),
+                GoatCoreError.rpcFailure(message: GoatCoreError.sanitizeErrorText("PenTransportError: stream closed")),
+                GoatCoreError.rpcFailure(message: GoatCoreError.sanitizeErrorText("socket closed")),
+                GoatCoreError.rpcFailure(message: "Session for this machine expired. Re-pair to reconnect."),
+                LiveStructuredRPCError(reason: "unavailable", message: "x"),
+            ]
+            for error in temporary { XCTAssertFalse(LiveGoatCoreClient.isApprovalRefusal(error), "\(language) \(error)") }
         }
+        XCTAssertTrue(LiveGoatCoreClient.isApprovalRefusal(LiveStructuredRPCError(reason: "not_found", message: "This request was already answered.")))
+        XCTAssertTrue(LiveGoatCoreClient.isApprovalRefusal(LiveHostRpcSessionCoordinator.mapRoutedRpcError(.payloadTooLarge(bytes: 2, limit: 1))))
+
+        // The same through a drain, with the app in Korean and an answer that carries no code.
+        let (client, bridge) = try await makeClient()
+        bridge.rpcStructuredResponder = { _, _ -> (ok: Bool, resultJSON: String?, errorCode: String?, error: String?) in
+            (false, nil, nil, "일시적인 연결 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.")
+        }
+        bridge.outboxEntries = [row("approval-r1-c", kind: .offlineApproval)]
+        await client.drainPendingOutbox(environmentID: Self.env)
+        XCTAssertEqual(bridge.outboxEntries.map(\.entryID), ["approval-r1-c"])
+        XCTAssertFalse(RefusedOfflineApprovalStore.shared.pending.contains { $0.environmentID == Self.env })
     }
 
     #if canImport(GoatClientCore)
     func testTheRustCoreQueuesAnApprovalAgainAfterItsLastAttempt() throws {
-        let original = GoatL10n.activeLocale
-        defer { GoatL10n.setActiveLocale(original) }
-        GoatL10n.setActiveLocale(Locale(identifier: "ko"))
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("b24-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -634,20 +638,18 @@ final class Build24HubPushRemovalTests: XCTestCase {
             entryID: "approval", clientRequestID: "cid", environmentID: Self.env, scopeID: "thr-1", kind: .offlineApproval,
             payloadJSON: #"{"threadId":"thr-1","requestId":"r1","outcome":"accept"}"#, attachmentPaths: []
         )
-        let failure = LiveGoatCoreClient.approvalFailure(GoatCoreError.rpcFailure(message: "RPC 'resolve_request' timed out after 15000ms."))
         var now = LiveGoatCoreClient.outboxNowMs(), attempts = 0
         while attempts < 20, try !native.composerOutbox.takeReadyForDispatch(
             environmentId: Self.env, socketGeneration: 1, nowMs: now, maxEntries: 1
         ).isEmpty {
             attempts += 1
-            _ = try native.composerOutbox.recordTransientFailure(clientRequestId: "cid", socketGeneration: 1, error: failure.recorded, nowMs: now)
+            _ = try native.composerOutbox.recordTransientFailure(clientRequestId: "cid", socketGeneration: 1, error: "요청 시간이 초과되었습니다.", nowMs: now)
             now += 60_000
         }
         XCTAssertEqual(attempts, 5)
         let last = try XCTUnwrap(native.listOutbox(environmentID: Self.env, scopeID: "").first)
         XCTAssertEqual(last.status, "failed")
-        XCTAssertTrue(LiveGoatCoreClient.isHeldApproval(last), last.lastError ?? "")
-        let again = try XCTUnwrap(client.requeueHeldApprovals(environmentID: Self.env).first)
+        let again = try XCTUnwrap(client.requeueFailedApprovals(environmentID: Self.env).first)
         XCTAssertEqual(again.status, "queued")
         XCTAssertEqual(again.clientRequestID, "cid")
     }
@@ -666,11 +668,32 @@ final class Build24HubPushRemovalTests: XCTestCase {
         XCTAssertTrue(store.pending.isEmpty)
     }
 
+    /// The saved text does not say why it failed, so the machine is asked once more.
     func testAnApprovalThatAnEarlierBuildLeftRefusedNoLongerBlocks() async throws {
         let (client, bridge) = try await makeClient()
-        bridge.outboxEntries = [row("approval-old", kind: .offlineApproval, status: "failed_permanent", error: "Already answered.")]
+        bridge.rpcStructuredResponder = { method, _ -> (ok: Bool, resultJSON: String?, errorCode: String?, error: String?) in
+            method == "resolve_request" ? (false, nil, "not_found", "This request was already answered.") : (true, "{}", nil, nil)
+        }
+        bridge.outboxEntries = [
+            row("approval-old", kind: .offlineApproval, status: "failed", error: "Already answered."), row("outbox-next", at: 2),
+        ]
         await client.drainPendingOutbox(environmentID: Self.env)
         XCTAssertEqual(bridge.outboxEntries.map(\.entryID), [])
+        XCTAssertEqual(bridge.recordedRPCs.filter { $0.method == "resolve_request" }.count, 1)
+        XCTAssertEqual(RefusedOfflineApprovalStore.shared.pending.last?.id, "approval-old")
+    }
+
+    func testAnApprovalFromBeforeANewPairingIsNotSent() async throws {
+        let (client, bridge) = try await makeClient()
+        bridge.outboxEntries = [
+            row("approval-stale", kind: .offlineApproval, status: "failed", error: "offline approval rejected by updated tombstone floor"),
+        ]
+        await client.drainPendingOutbox(environmentID: Self.env)
+        XCTAssertEqual(bridge.outboxEntries.map(\.entryID), [])
+        XCTAssertFalse(bridge.recordedRPCs.contains { $0.method == "resolve_request" })
+        let told = try XCTUnwrap(RefusedOfflineApprovalStore.shared.pending.last)
+        XCTAssertEqual(told.id, "approval-stale")
+        XCTAssertNil(told.reason)
     }
 
     func testAnApprovalThatCouldNotBeSentYetIsKept() async throws {
