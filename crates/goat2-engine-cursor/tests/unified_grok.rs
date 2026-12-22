@@ -75,6 +75,7 @@ impl Machine {
 
 fn without_clock(mut probe: ProviderProbeResult) -> ProviderProbeResult {
     probe.checked_at = String::new();
+    probe.catalog_fetched_at = None;
     probe
 }
 
