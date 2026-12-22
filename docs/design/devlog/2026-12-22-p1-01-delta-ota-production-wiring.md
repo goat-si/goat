@@ -197,11 +197,15 @@ test ties its ML-DSA-65 key to the committed file, and the opt-out has tests.
 
 ## Verification Proofs
 
-Linux x64, Node 26.12.1, on the implementation commit's tree unless a line says otherwise:
+Diff review round 2 of `a2e29db06d` (same reviewer): PASS, no open P0 or P1. It read the requirements and
+now rates the manifest question P2, for the owner. Its P3 notes are gaps 6 and 7.
+
+Linux x64, Node 26.12.1, on the code of `a2e29db06d` unless a line says otherwise:
 
 | Check | Result |
 |---|---|
-| Clippy, `goat2-host-kit`, `goat2-host-service`, `goat2-host-cli`, all targets, warnings denied | exit 0 |
+| Clippy, `goat2-host-service`, all targets, warnings denied | exit 0 |
+| Clippy, `goat2-host-kit` and `goat2-host-cli`, same flags, before `c921bc5854` was committed | exit 0 |
 | `cargo test -p goat2-host-kit --lib delta_ota` | 11 passed |
 | `cargo test -p goat2-host-service --lib -- update` | 390 passed, 1 ignored |
 | `cargo fmt --all --check`, `check-layers.py --manifests` | exit 0 |
@@ -231,11 +235,15 @@ NOT RUN: macOS and Windows, live update of an installed app, the release workflo
 2. Decision for the owner: a delta manifest answered with anything but 200 or 404 (a 403 from a mirror, a
    503, a body over 256 KiB) stops a host update and names the opt-out. The requirements ask for this.
    Desktop, for which they name no rule, downloads the full installer. The diff review would fall back on
-   both, because a server that can answer 500 can also answer 404.
+   both, because a server that can answer 500 can also answer 404. Automatic updates leave a release to a
+   person after 3 failures (`crates/goat2-fleet/src/auto_update.rs`).
 3. The 256 MiB patch limit would still exclude the measured macOS and Windows Desktop patches if only the
    70% rule changed. The Windows installer is at about 92% of the 512 MiB file limit.
 4. A new manifest field or `schemaVersion` must use a new file name: older clients refuse unknown ones and
    stop the update. A server that answers a missing manifest with a 200 HTML page has the same effect.
 5. Desktop shows no progress while a patch downloads and is applied.
-6. No test covers the line that hands the variable to the automatic updater's command line
-   (`service/auto_update_detached.rs`). Its two halves, reading the value and passing the flag, are tested.
+6. Reading the opt-out variable from the environment, and the lines that use it in `update.rs`,
+   `update_cmd.rs`, `auto_update_detached.rs` and `desktopUpdateBackend.ts`, have no test. Parsing its value
+   and passing `--no-delta` do.
+7. The release checks free space in its own folder, but rebuilds each patched file in the system temporary
+   folder. On a separate small disk that could still fail the release.
