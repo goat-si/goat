@@ -25,6 +25,7 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "allowedModelProviders",
   "enableComputerScreenCapture",
   "keepAwakeDisplay",
+  "hubStandbyReplication",
   "hubStandbyMachines",
   // Left out of the settings feed while empty (#6330; a host that keeps stars says so in phone_hello).
   "modelFavorites",
@@ -76,7 +77,6 @@ const defaults = {
   snoozeLimitedThreads: false,
   autoResumeLimitedThreads: false,
   keepAwakeWhileAgentsWork: true,
-  hubStandbyReplication: false,
   automaticRuntimeUpdates: true,
   automaticServerUpdates: true,
   computerUseEnabled: true,

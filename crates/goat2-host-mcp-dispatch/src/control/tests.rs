@@ -2206,7 +2206,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         enable_computer_screen_capture: false,
         // Left out of the JSON while false (its default).
         keep_awake_display: true,
-        // Left out of the JSON while empty (its default).
+        // Left out of the JSON while off and empty (their defaults).
+        hub_standby_replication: true,
         hub_standby_machines: vec!["m2".to_owned()],
         ..HostSettings::default()
     };

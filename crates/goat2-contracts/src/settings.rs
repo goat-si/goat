@@ -376,9 +376,9 @@ pub struct HostSettings {
     pub auto_resume_limited_threads: bool,
     /// Copy this machine's bots to a standby machine in the background while it is the bots' home
     /// (Auto Hub). Default false: bot archives leave this machine only when a person moves the home.
-    /// A person's setting: only `update_settings` changes it. Always written, so a client can tell
-    /// a host that knows the setting from an older one.
-    #[serde(default)]
+    /// A person's setting: only `update_settings` changes it. Left out of the JSON while false so the
+    /// default costs no settings bytes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub hub_standby_replication: bool,
     /// Node ids that may hold the standby copy; empty lets GOAT choose. Only read while

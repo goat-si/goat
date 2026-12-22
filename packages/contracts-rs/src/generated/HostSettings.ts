@@ -123,8 +123,8 @@ autoResumeLimitedThreads: boolean,
 /**
  * Copy this machine's bots to a standby machine in the background while it is the bots' home
  * (Auto Hub). Default false: bot archives leave this machine only when a person moves the home.
- * A person's setting: only `update_settings` changes it. Always written, so a client can tell
- * a host that knows the setting from an older one.
+ * A person's setting: only `update_settings` changes it. Left out of the JSON while false so the
+ * default costs no settings bytes.
  */
 hubStandbyReplication?: boolean,
 /**

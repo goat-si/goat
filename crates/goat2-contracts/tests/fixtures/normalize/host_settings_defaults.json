@@ -64,7 +64,6 @@
         "desktop": "control",
         "browser": "control"
       },
-      "hubStandbyReplication": false,
       "keepAwakeWhileAgentsWork": true,
       "automaticRuntimeUpdates": true,
       "automaticServerUpdates": true,
