@@ -7,7 +7,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -87,11 +89,24 @@ internal fun rememberManualUnreadThreads(metadataByThreadId: Map<String, ThreadL
     return marks
 }
 
-/** Clears the mark of the thread that a screen just opened. The app may open it before the list has loaded the marks. */
+/** The thread that a navigation entry opened last. Lives as long as the entry, so rotation does not reopen it. */
+internal class OpenedThreadHolder : ViewModel() {
+    var opened: Pair<String, String>? = null
+}
+
+/**
+ * Clears the mark of the thread that a screen just opened. A screen that is drawn again, after rotation or after
+ * going back to it, keeps a mark the person put on its thread in the meantime.
+ */
 @Composable
 internal fun ClearManualUnreadOnOpen(environmentId: String, threadId: String) {
     val context = LocalContext.current
-    LaunchedEffect(environmentId, threadId) {
+    val holder: OpenedThreadHolder = viewModel()
+    LaunchedEffect(holder, environmentId, threadId) {
+        val thread = environmentId to threadId
+        if (holder.opened == thread) return@LaunchedEffect
+        holder.opened = thread
+        // The app may open a thread before the list has loaded the marks.
         ManualUnreadThreads.attach(context)
         ManualUnreadThreads.clear(environmentId, threadId)
     }

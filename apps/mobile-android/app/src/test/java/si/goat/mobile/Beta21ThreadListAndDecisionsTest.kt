@@ -5,6 +5,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.test.core.app.ApplicationProvider
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -722,10 +725,21 @@ class Beta21ThreadListAndDecisionsTest {
         }
         val navigator = GoatNavigator(GoatNavigationState(), registry)
         // A notification names the thread by the host's own id, and the list has not loaded the marks yet.
-        val route = GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env_1", "thr_1")))
-        Screen { CompositionLocalProvider(LocalGoatNavigator provides navigator) { registry.Content(route) } }.use {
-            assertEquals("The same id on another machine keeps its mark", setOf("env_2::thr_1"), ManualUnreadThreads.marks.value.keys)
+        fun draw(threadId: String, entryStore: ViewModelStore): Set<String> {
+            val owner = object : ViewModelStoreOwner { override val viewModelStore = entryStore }
+            val route = GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env_1", threadId)))
+            return Screen {
+                CompositionLocalProvider(LocalGoatNavigator provides navigator, LocalViewModelStoreOwner provides owner) { registry.Content(route) }
+            }.use { ManualUnreadThreads.marks.value.keys }
         }
+        val entry = ViewModelStore()
+        assertEquals("The same id on another machine keeps its mark", setOf("env_2::thr_1"), draw("thr_1", entry))
+        ManualUnreadThreads.mark("env_1::thr_1", 2_000L)
+        assertTrue("Rotation draws the open thread again and keeps a new mark", "env_1::thr_1" in draw("thr_1", entry))
+        draw("thr_2", entry)
+        assertFalse("Coming back from another thread opens it again", "env_1::thr_1" in draw("thr_1", entry))
+        ManualUnreadThreads.mark("env_1::thr_1", 3_000L)
+        assertFalse("A new entry opens it", "env_1::thr_1" in draw("thr_1", ViewModelStore()))
     }
 
     @Test
