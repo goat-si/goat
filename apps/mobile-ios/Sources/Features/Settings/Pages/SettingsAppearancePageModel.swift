@@ -212,17 +212,29 @@ final class HostThemeStore {
 
     private var looks: [String: HostLook] = [:]
     private var focusedMachineID: String?
-    private(set) var isAnswering = false
-    private(set) var answerError: String?
+    private struct ReviewKey: Hashable {
+        let machineID: String
+        let generation: Int
+    }
+    /// Answers on their way and refused ones, each kept with the computer and review it belongs to.
+    private var answering: Set<ReviewKey> = []
+    private var refusals: [ReviewKey: String] = [:]
     /// Counts pushed changes, so an answer that was on its way when one arrived never puts the older look back.
     @ObservationIgnored private var changes: [String: Int] = [:]
     @ObservationIgnored private let retryDelays: [Duration]
 
-    init(retryDelays: [Duration] = [.zero, .seconds(2), .seconds(10)]) {
+    init(retryDelays: [Duration] = [.zero, .seconds(2), .seconds(10), .seconds(30), .seconds(60)]) {
         self.retryDelays = retryDelays
     }
 
     var review: HostLook.Review? { focusedMachineID.flatMap { looks[$0]?.review } }
+    var isAnswering: Bool { reviewKey.map(answering.contains) ?? false }
+    var answerError: String? { reviewKey.flatMap { refusals[$0] } }
+
+    private var reviewKey: ReviewKey? {
+        guard let focusedMachineID, let review else { return nil }
+        return ReviewKey(machineID: focusedMachineID, generation: review.generation)
+    }
 
     /// The colors to draw with, or nil to keep the phone's own. A custom theme on the computer applies over the phone's
     /// theme; a built-in one applies only while no theme was ever picked on this phone.
@@ -241,12 +253,10 @@ final class HostThemeStore {
     }
 
     /// Follows a computer: reads its look once it is connected, and keeps the last one while it is away. A review can
-    /// only be answered on a live connection, so it goes when the connection does.
+    /// only be answered on a live connection, so it goes when the connection does. The tries go on for a while, because
+    /// a computer can show as online through the hub before this phone's own connection to it is up.
     func follow(_ focus: Focus, read: (String) async throws -> String?) async {
-        if focusedMachineID != focus.machineID {
-            focusedMachineID = focus.machineID
-            answerError = nil
-        }
+        if focusedMachineID != focus.machineID { focusedMachineID = focus.machineID }
         guard let id = focus.machineID else { return }
         guard focus.isConnected else {
             looks[id]?.review = nil
@@ -265,17 +275,18 @@ final class HostThemeStore {
 
     /// Keep or Undo. A refusal leaves the banner up with the reason, so the person can try again in time.
     func answer(keep: Bool, send: (_ machineID: String, _ generation: Int, _ keep: Bool) async throws -> String?) async {
-        guard let id = focusedMachineID, let review, !isAnswering else { return }
-        isAnswering = true
-        answerError = nil
-        defer { isAnswering = false }
+        guard let key = reviewKey, !answering.contains(key) else { return }
+        let id = key.machineID
+        answering.insert(key)
+        refusals[key] = nil
+        defer { answering.remove(key) }
         let before = changes[id]
         do {
-            let json = try await send(id, review.generation, keep)
-            if looks[id]?.review?.generation == review.generation { looks[id]?.review = nil }
+            let json = try await send(id, key.generation, keep)
+            if looks[id]?.review?.generation == key.generation { looks[id]?.review = nil }
             if changes[id] == before { apply(json, to: id) }
         } catch {
-            answerError = SettingsHostErrorText.message(error)
+            refusals[key] = SettingsHostErrorText.message(error)
         }
     }
 
@@ -283,7 +294,8 @@ final class HostThemeStore {
         guard var look = HostLook(json: json) else { return }
         // The same review sent again keeps its first deadline.
         if let known = looks[machineID]?.review, known.generation == look.review?.generation { look.review = known }
-        if looks[machineID]?.review?.generation != look.review?.generation { answerError = nil }
+        let stale = refusals.keys.filter { $0.machineID == machineID && $0.generation != look.review?.generation }
+        for key in stale { refusals[key] = nil }
         if looks[machineID] != look { looks[machineID] = look }
     }
 }
@@ -302,11 +314,15 @@ enum HostThemeColors {
         let canvas = role("canvas", base.screen, over: base.screen)
         let surface = role("surface", isDark ? base.card : base.screen, over: canvas)
         let raised = role("surfaceRaised", isDark ? base.groupedCard : base.card, over: canvas)
-        let border = role("border", base.border, over: canvas)
-        let screen = isDark ? canvas : surface
-        let card = isDark ? surface : raised
-        let grouped = isDark ? raised : mix(surface, border, 0.25)
-        let selected = mix(grouped, border, 0.5)
+        var border = role("border", base.border, over: canvas)
+        var screen = isDark ? canvas : surface
+        var card = isDark ? surface : raised
+        var grouped = isDark ? raised : mix(surface, border, 0.25)
+        var selected = mix(grouped, border, 0.5)
+        if max(worst(black, on: [screen, card, grouped, selected]), worst(white, on: [screen, card, grouped, selected])) < minimumTextContrast {
+            // The surfaces are so far apart that no text can be read on all of them.
+            (screen, card, grouped, selected, border) = (base.screen, base.card, base.groupedCard, base.rowSelected, base.border)
+        }
         let surfaces = [screen, card, grouped, selected]
         func ink(_ name: String, _ fallback: GoatHexColor) -> GoatHexColor {
             readable(role(name, fallback, over: screen), on: surfaces, stock: fallback)
@@ -340,12 +356,16 @@ enum HostThemeColors {
 
     /// The wanted color when it can be read on every surface, else the most readable of the stock color, black and white.
     static func readable(_ wanted: GoatHexColor, on surfaces: [GoatHexColor], stock: GoatHexColor) -> GoatHexColor {
-        func worst(_ ink: GoatHexColor) -> Double { surfaces.map { ink.contrastRatio(against: $0) }.min() ?? 21 }
-        if worst(wanted) >= minimumTextContrast { return wanted }
-        if worst(stock) >= minimumTextContrast { return stock }
-        let black = GoatHexColor(red: 0, green: 0, blue: 0)
-        let white = GoatHexColor(red: 255, green: 255, blue: 255)
-        return worst(black) > worst(white) ? black : white
+        if worst(wanted, on: surfaces) >= minimumTextContrast { return wanted }
+        if worst(stock, on: surfaces) >= minimumTextContrast { return stock }
+        return worst(black, on: surfaces) > worst(white, on: surfaces) ? black : white
+    }
+
+    private static let black = GoatHexColor(red: 0, green: 0, blue: 0)
+    private static let white = GoatHexColor(red: 255, green: 255, blue: 255)
+
+    private static func worst(_ ink: GoatHexColor, on surfaces: [GoatHexColor]) -> Double {
+        surfaces.map { ink.contrastRatio(against: $0) }.min() ?? 21
     }
 
     private static func mix(_ from: GoatHexColor, _ to: GoatHexColor, _ amount: Double) -> GoatHexColor {
@@ -363,7 +383,7 @@ enum HostThemeColors {
     private static func components(_ value: String) -> (rgb: [Double], alpha: Double)? {
         if value.hasPrefix("#") {
             var digits = Array(value.dropFirst())
-            guard [3, 4, 6, 8].contains(digits.count), digits.allSatisfy(\.isHexDigit) else { return nil }
+            guard [3, 4, 6, 8].contains(digits.count), digits.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
             if digits.count <= 4 { digits = digits.flatMap { [$0, $0] } }
             let bytes = stride(from: 0, to: digits.count, by: 2).compactMap { Int(String(digits[$0...($0 + 1)]), radix: 16) }
             return (bytes.prefix(3).map { Double($0) / 255 }, bytes.count == 4 ? Double(bytes[3]) / 255 : 1)
@@ -374,7 +394,7 @@ enum HostThemeColors {
         func number(_ part: String, percentOf whole: Double) -> Double? {
             let percent = part.hasSuffix("%")
             let digits = percent ? String(part.dropLast()) : part
-            guard digits.allSatisfy({ $0.isASCII && ($0.isNumber || "+-.".contains($0)) }), let parsed = Double(digits) else { return nil }
+            guard digits.allSatisfy({ $0.isASCII && ($0.isNumber || "+-.".contains($0)) }), let parsed = Double(digits), abs(parsed) < 100_000 else { return nil }
             return percent ? parsed / 100 * whole : parsed
         }
         func hue(_ part: String) -> Double? { number(part.hasSuffix("deg") ? String(part.dropLast(3)) : part, percentOf: 360) }

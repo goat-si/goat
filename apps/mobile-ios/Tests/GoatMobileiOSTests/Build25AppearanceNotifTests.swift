@@ -114,9 +114,7 @@ final class Build25AppearanceNotifTests: XCTestCase {
         let window = Self.window(GoatAppRootView(client: client, identity: .preview))
         defer { window.close() }
 
-        await waitUntilPolled("the app drawn in the computer's magenta") {
-            Self.share(of: window) { $0.redComponent > 0.6 && $0.greenComponent < 0.35 && $0.blueComponent > 0.4 } > 0.3
-        }
+        await waitUntilPolled("the app drawn in the computer's magenta") { Self.isMagenta(window) }
         bridge.emitInboundFrame(
             environmentID: envID, socketID: "sock-1",
             rawJSON: Self.theme(canvas: "#0a7a20", type: "appearance_updated")
@@ -137,7 +135,7 @@ final class Build25AppearanceNotifTests: XCTestCase {
             }
             let window = Self.window(GoatAppRootView(client: client, identity: .preview))
             defer { window.close() }
-            await waitUntilPolled("the first read") { bridge.recordedRPCs.contains { $0.method == "read_appearance" } }
+            await waitUntilPolled("the app drawn in the computer's magenta") { Self.isMagenta(window) }
             XCTAssertFalse(Self.showsReview(window), "nothing is under review yet")
 
             let deadline = Date.now.addingTimeInterval(15).ISO8601Format(.iso8601(timeZone: .gmt, includingFractionalSeconds: true))
@@ -286,6 +284,45 @@ final class Build25AppearanceNotifTests: XCTestCase {
         XCTAssertNotNil(store.palette(for: .dark, document: SettingsPreferenceDocument()), "the last look stays while the computer is away")
     }
 
+    func testAnAnswerThatFailsAfterSwitchingComputersStaysWithItsOwnComputer() async {
+        let json = Self.theme(canvas: "#c01090", review: Self.review(expiresAt: .now + 12))
+        let store = HostThemeStore(retryDelays: [.zero])
+        await store.follow(.init(machineID: "a", isConnected: true, follows: true)) { _ in json }
+        await store.answer(keep: true) { _, _, _ in
+            await store.follow(.init(machineID: "b", isConnected: true, follows: true)) { _ in json }
+            await MainActor.run { XCTAssertFalse(store.isAnswering, "the other computer's buttons stay usable") }
+            throw GoatCoreError.rpcFailure(message: "No permission")
+        }
+        XCTAssertNotNil(store.review)
+        XCTAssertNil(store.answerError)
+        await store.follow(.init(machineID: "a", isConnected: true, follows: true)) { _ in json }
+        XCTAssertEqual(store.answerError, "No permission")
+    }
+
+    func testSurfacesNoTextCanBeReadOnFallBackToTheStockOnes() {
+        for isDark in [true, false] {
+            let palette = HostThemeColors.palette(
+                roles: ["canvas": "#ffffff", "surface": "#ffffff", "text": "#000000", "surfaceRaised": "#000000"], isDark: isDark
+            )
+            for surface in [palette.screen, palette.card, palette.groupedCard, palette.rowSelected] {
+                for ink in [palette.foreground, palette.foregroundMuted, palette.danger, palette.primary] {
+                    XCTAssertGreaterThanOrEqual(ink.contrastRatio(against: surface), 4.5)
+                }
+            }
+        }
+    }
+
+    func testNumbersTooLargeForAColorAreRefused() {
+        let huge = String(repeating: "9", count: 400)
+        for bad in ["hsl(\(huge), 100%, 25%)", "oklch(0.5 0.1 \(huge))", "oklch(0.5 \(huge) 20)", "rgb(\(huge) 0 0)"] {
+            XCTAssertNil(HostThemeColors.color(bad, over: GoatHexColor(red: 0, green: 0, blue: 0)), String(bad.prefix(8)))
+        }
+    }
+
+    func testHexDigitsOutsideASCIIAreRefused() {
+        XCTAssertNil(HostThemeColors.color("#ｆｆｆ", over: GoatHexColor(red: 0, green: 0, blue: 0)))
+    }
+
     func testAPhoneWithoutSettingsWriteCannotAnswer() async {
         let (client, bridge, envID) = await Self.connectedClient(scopes: ["orchestration:read"])
         do {
@@ -327,6 +364,10 @@ final class Build25AppearanceNotifTests: XCTestCase {
         window.contentView = NSHostingView(rootView: root.environment(\.scenePhase, .active))
         window.orderBack(nil)
         return window
+    }
+
+    private static func isMagenta(_ window: NSWindow) -> Bool {
+        share(of: window) { $0.redComponent > 0.6 && $0.greenComponent < 0.35 && $0.blueComponent > 0.4 } > 0.3
     }
 
     private static func share(of window: NSWindow, where matches: (NSColor) -> Bool) -> Double {

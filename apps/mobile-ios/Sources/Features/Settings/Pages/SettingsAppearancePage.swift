@@ -360,7 +360,10 @@ struct HostThemeReviewBanner: View {
             let seconds = review.secondsLeft(at: context.date)
             if seconds > 0 { card(seconds: seconds) }
         }
-        .onAppear { AccessibilityNotification.Announcement(title).post() }
+        .onAppear {
+            guard review.secondsLeft(at: .now) > 0 else { return }
+            AccessibilityNotification.Announcement(title).post()
+        }
     }
 
     private func card(seconds: Int) -> some View {

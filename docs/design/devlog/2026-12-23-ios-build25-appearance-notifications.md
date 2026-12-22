@@ -30,8 +30,14 @@ Base: `489e0e1c2d`. Findings from Audit 2524: AP-01, AP-02, AP-06, AP-08, AP-15,
 - The banner needed four new entries in `Localizable.xcstrings`, a shared file. The coordinator approved them. The nine
   translations are the ones Web uses, and no existing entry changed.
 
+- A theme whose surfaces are so far apart that no text can be read on all of them gets the stock surfaces.
+
 ## Left out
 
+- "Bot alerts on this device" covers alerts that arrive while GOAT is running, which is what its subtitle says and what
+  RN does. Remote push from a computer with a push gateway is not stopped by it. That needs the push registration, which
+  is outside this lane.
+- The banner is drawn by the app root, so an open sheet covers it.
 - The notification card on the pairing screen (the second half of AP-08) belongs to lane I8.
 - RN keeps the last computer look on disk for the first frame. iOS keeps it in memory, so a cold start draws the phone's
   own theme until the computer answers.
@@ -42,9 +48,12 @@ Base: `489e0e1c2d`. Findings from Audit 2524: AP-01, AP-02, AP-06, AP-08, AP-15,
   new way to pass in the notification center, so it was shown failing with only the root's wiring disconnected.
 - The AP-06 test flips the switch in the settings model and counts delivered alerts. The AP-02 and AS-05 tests host the
   real app root in a window, read its pixels and click the buttons.
-- swift build --build-tests with warnings as errors: 0 errors, 0 warnings. swift test: XCTest 5,114 run, 85 skipped,
-  0 failures. Swift Testing 867 passed. Build25AppearanceNotifTests: 14.
+- swift build --build-tests with warnings as errors: 0 errors, 0 warnings. swift test: XCTest 5,118 run, 85 skipped,
+  0 failures. Swift Testing 867 passed. Build25AppearanceNotifTests: 18, and 30 repeats without a failure.
 - GOAT2Native Debug Simulator build (arm64): passes with a prebuilt Rust core from a Build 23 worktree, older than this
   branch. File lines 0/0, discipline 0.
+- Independent review, round 1 on aee3e22c40: failed on a flaky Keep and Undo test. It also found a crash on hex digits
+  outside ASCII, unreadable text on conflicting surfaces, and answer state shared between computers. All are fixed, each
+  code fault with a test that failed first.
 
 NOT RUN: a real or simulated phone paired to a live computer, and the system permission prompt on iOS.
