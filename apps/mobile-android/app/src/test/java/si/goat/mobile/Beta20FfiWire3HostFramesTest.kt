@@ -21,6 +21,7 @@ import si.goat.mobile.core.ffi.RustBotChatCleanViewDecision
 import si.goat.mobile.core.ffi.RustBotChatCleanViewInput
 import si.goat.mobile.core.ffi.RustBotChatItemKind
 import si.goat.mobile.core.ffi.RustBotChatSuppressionReason
+import si.goat.mobile.core.ffi.RustGateScriptOutputFrame
 import si.goat.mobile.core.ffi.RustHistoryBackfillApplyResult
 import si.goat.mobile.core.ffi.RustHistoryBackfillCommand
 import si.goat.mobile.core.ffi.RustInternalDeliveryClassification
@@ -448,5 +449,97 @@ class Beta20FfiWire3HostFramesTest {
             assertNull(parseRichMarkdownViaRustOrNull("# Hello"))
             assertNull(openRustStreamingMarkdownSessionOrNull())
         }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun cGateR1Regressions_backfillCorrelationAndUniffiDirectSanitizeAndGateParity() {
+        // 1. P0-1: Unmatched history_backfill (`applied == false`) must NOT mutate threadFlows or complete waiters;
+        //    matched `history_backfill` completes waiter with minSeq; matching `error` fails waiter fast.
+        val (frames, threadFlows, _) = newFrames()
+        val fakeSession = object : RustThreadSessionBinding {
+            override fun setActiveSurface(surface: NativeClientSurface) = Unit
+            override fun openThreadSession(environmentId: String, threadId: String, nowMs: Long) = true
+            override fun closeThreadSession(environmentId: String, threadId: String) = true
+            override fun applyThreadCaughtUpJson(environmentId: String, caughtUpJson: String) =
+                RustThreadBackfillState(environmentId, "thr-bf2", "ep-1", 50L, RustReplayGap(10L, 40L, 30L, "ep-1", 50L), null, null, true)
+            override fun replayGapState(environmentId: String, threadId: String) = null
+            override fun beginHistoryBackfill(environmentId: String, threadId: String, reqId: String, machine: RustBackfillMachineRef?, limit: Int, maxBytes: Int?) =
+                RustHistoryBackfillCommand(reqId, threadId, machine, 10L, 40L, limit, maxBytes, "{}")
+            override fun applyHistoryBackfillJson(environmentId: String, backfillJson: String): RustHistoryBackfillApplyResult {
+                val matched = backfillJson.contains("\"bf-match\"")
+                return RustHistoryBackfillApplyResult(matched, "thr-bf2", if (matched) "bf-match" else "bf-stale", 1, false, null, null, false)
+            }
+            override fun failHistoryBackfill(environmentId: String, threadId: String, reqId: String, errorMessage: String) = true
+            override fun reconcilePageReadWithReplayGap(environmentId: String, threadId: String, requestedBeforeSeq: Long?, lineSeqs: List<Long>, hasMore: Boolean, isInternal: Boolean) = null
+            override fun noteThreadWindowEvicted(environmentId: String, threadId: String, oldestRetainedSeq: Long) = null
+            override fun clearReplayGap(environmentId: String, threadId: String) = true
+            override fun routeHostFrameJson(environmentId: String, rawJson: String) = throw UnsupportedOperationException()
+            override fun enqueueSessionDelta(environmentId: String, threadId: String, delta: String, nowMs: Long) = RustSessionCoalesceDecision(null, null, 16L)
+            override fun flushDueSessionDeltas(nowMs: Long) = emptyList<RustSessionDeltaPacket>()
+            override fun nextSessionFlushDeadlineMs(): Long? = null
+            override fun evictSessionsOnMemoryWarning(keepActiveSurface: Boolean) = RustThreadSessionMemoryEviction(emptyList(), 0, 0L)
+            override fun sessionStats() = RustThreadSessionStats(0, 0, 0, 0)
+            override fun handleStats() = RustActivityHandleStats(0, 0, 0, 0, 0)
+        }
+        frames.setThreadSessionForTests(fakeSession)
+        val waiterMatch = frames.registerBackfillWaiter("bf-match")
+        val waiterErr = frames.registerBackfillWaiter("bf-err")
+
+        // Stale/unmatched frame is ignored completely
+        frames.handleInboundFrame("env-mac", "sock-1", """{"type":"history_backfill","reqId":"bf-stale","threadId":"thr-bf2","lines":[{"seq":15,"type":"item.completed","item":{"id":"stale","type":"user_message","text":"Stale","createdBy":"user"}}],"hasMore":false}""")
+        assertTrue(threadFlows["env-mac::thr-bf2"]?.value?.items.orEmpty().isEmpty())
+        assertFalse(waiterMatch.isCompleted)
+
+        // Matched frame applies lines and completes waiter with minSeq=12
+        frames.handleInboundFrame("env-mac", "sock-1", """{"type":"history_backfill","reqId":"bf-match","threadId":"thr-bf2","lines":[{"seq":12,"type":"item.completed","item":{"id":"ok12","type":"user_message","text":"Fresh","createdBy":"user"}}],"hasMore":false}""")
+        assertTrue(waiterMatch.isCompleted)
+        assertEquals(12L, waiterMatch.getCompleted())
+        assertTrue(threadFlows["env-mac::thr-bf2"]?.value?.items.orEmpty().any { it.body == "Fresh" })
+
+        // Matching HostFrame::Error fails waiter immediately
+        frames.handleInboundFrame("env-mac", "sock-1", """{"type":"error","reqId":"bf-err","code":"not_available","message":"unsupported"}""")
+        assertTrue(waiterErr.isCompleted)
+        assertNotNull(waiterErr.getCompletionExceptionOrNull())
+
+        // 2. P1-2: uniffiDirect sanitizeLeakedProtocolTags strips stray </remote_reports> even when Rust returns input unchanged
+        ThreadRemoteReportsParser.sanitizeAssistantTextOverride = { raw, _ -> raw }
+        ThreadMessageParseCache.clearForTests()
+        assertEquals("Clean answer", ThreadRemoteReportsParser.sanitizeLeakedProtocolTags("Clean answer\n</remote_reports>"))
+
+        // 3. P1-3: uniffiDirect stripEnvelope strips [0-token gate woke] & [Triggered by schedule task:] and preserves gate body + cross-thread priority
+        ThreadInternalDeliveryClassifier.stripEnvelopeOverride = { raw ->
+            RustStrippedInternalEnvelope(raw.lineSequence().firstOrNull().orEmpty(), raw, null, null, null)
+        }
+        val strippedSchedule = ThreadInternalDeliveryClassifier.stripEnvelope("[0-token gate woke] [Triggered by schedule task: Nightly CI] Run checks")
+        assertEquals("Nightly CI", strippedSchedule.senderLabel)
+        assertEquals("Run checks", strippedSchedule.body)
+
+        val crossWithGate = "[GOAT: the agent in GOAT thread \"thr-parent\" sent this message, not the user.]\n<gate-script-output-abc>\nstatus=ok\n</gate-script-output-abc>"
+        ThreadInternalDeliveryClassifier.classifyDeliveryOverride = { _ ->
+            RustInternalDeliveryClassification(
+                kind = RustInternalDeliveryKind.AUTOMATION, watchdogCode = null, scheduledTaskId = null,
+                senderLabel = null, senderThreadId = null, senderMachine = null,
+                summary = "prompt", body = "prompt",
+                gateScriptOutput = RustGateScriptOutputFrame("abc", "status=ok", "prompt"),
+                remoteReports = null, prWatch = null, boardWake = null,
+            )
+        }
+        ThreadMessageParseCache.clearForTests()
+        assertEquals(
+            ThreadInternalDeliveryKind.CROSS_THREAD,
+            ThreadInternalDeliveryClassifier.classify(crossWithGate, isSystemRole = true)?.kind,
+        )
+
+        val pureGate = "[0-token gate woke]\n[Triggered by schedule task: Nightly]\nCheck build\n<gate-script-output-abc>\nstatus=ok\n</gate-script-output-abc>"
+        ThreadMessageParseCache.clearForTests()
+        val gatePres = ThreadInternalDeliveryClassifier.classify(pureGate, isSystemRole = true)
+        assertEquals(ThreadInternalDeliveryKind.SYSTEM_NOTICE, gatePres?.kind)
+        assertEquals("Nightly", gatePres?.senderLabel)
+        assertTrue(gatePres?.body?.contains("status=ok") == true)
+
+        // 4. Plain system text is never spuriously hidden in Bot Chat even when Rust override is active
+        ThreadInternalDeliveryClassifier.isHiddenInBotChatOverride = { inp -> inp.createdBy == "system" }
+        assertFalse(ThreadInternalDeliveryClassifier.isHiddenInBotChat("Plain system info", isSystemRole = true))
     }
 }

@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -628,24 +629,33 @@ internal class LiveNewTaskAndHistoryCalls(
             val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
             val gapState = runtime.frames.replayGapState(scoped.environmentId, scoped.threadId)
             if (gapState?.replayGap != null && gapState.inFlightReqId == null) {
-                val bfReqId = "bf-${UUID.randomUUID()}"
-                val rustMachine = machineRef?.let {
-                    RustBackfillMachineRef(it.optNonNullString("nodeId"), it.optNonNullString("name"))
-                }
-                val cmd = runtime.frames.beginHistoryBackfill(scoped.environmentId, scoped.threadId, bfReqId, rustMachine, limit = 100)
-                if (cmd != null) {
-                    val bfParams = JSONObject().put("threadId", cmd.threadId).put("fromSeq", cmd.fromSeq)
-                        .put("beforeSeq", cmd.beforeSeq).put("limit", cmd.limit)
-                        .apply { machineRef?.let { put("machine", it) }; cmd.maxBytes?.let { put("maxBytes", it) } }
-                    when (val bfRes = runtime.performCanonicalRpc(transportEnv, "history_backfill", bfParams, null)) {
-                        is CoreValueResult.Success -> {
-                            runCatching { JSONObject(bfRes.value) }.getOrNull()?.let { root ->
-                                runtime.frames.threadFrames.handleHistoryBackfill(transportEnv ?: scoped.environmentId, bfRes.value, root, scoped.environmentId)
+                val socket = runtime.resolveAttachedSocket(transportEnv)
+                if (socket != null) {
+                    val bfReqId = "bf-${UUID.randomUUID()}"
+                    val rustMachine = machineRef?.let {
+                        RustBackfillMachineRef(it.optNonNullString("nodeId"), it.optNonNullString("name"))
+                    }
+                    val cmd = runtime.frames.beginHistoryBackfill(scoped.environmentId, scoped.threadId, bfReqId, rustMachine, limit = 100)
+                    if (cmd != null) {
+                        val waiter = runtime.frames.registerBackfillWaiter(bfReqId)
+                        try {
+                            runtime.bridge.sendRawTextFrame(socket.socketId, cmd.wireJson)
+                            val appliedMinSeq = withTimeoutOrNull(5_000L) { waiter.await() }
+                            if (waiter.isCompleted && !waiter.isCancelled) {
+                                if (appliedMinSeq != null && appliedMinSeq > 0L) {
+                                    oldestLoadedSeqByThread.merge(scoped.compositeId, appliedMinSeq, ::minOf)
+                                    runtime.recordOldestLoadedSeq(scoped.compositeId, appliedMinSeq)
+                                }
+                                return CoreActionResult.Accepted
                             }
-                            return CoreActionResult.Accepted
-                        }
-                        is CoreValueResult.Failure -> {
-                            runtime.frames.failHistoryBackfill(scoped.environmentId, scoped.threadId, bfReqId, bfRes.message)
+                            runtime.frames.failHistoryBackfill(scoped.environmentId, scoped.threadId, bfReqId, "history_backfill timeout")
+                        } catch (cancelled: CancellationException) {
+                            runtime.frames.failHistoryBackfill(scoped.environmentId, scoped.threadId, bfReqId, "cancelled")
+                            throw cancelled
+                        } catch (err: Throwable) {
+                            runtime.frames.failHistoryBackfill(scoped.environmentId, scoped.threadId, bfReqId, err.message ?: "history_backfill failed")
+                        } finally {
+                            runtime.frames.removeBackfillWaiter(bfReqId)
                         }
                     }
                 }

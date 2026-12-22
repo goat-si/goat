@@ -1,5 +1,6 @@
 package si.goat.mobile.core.rpc
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -120,6 +121,19 @@ internal class LiveGoatCoreClientThreadFrames(
     val agentCursorsByThread: StateFlow<Map<String, Map<String, JSONObject>>> = _agentCursorsByThread.asStateFlow()
 
     private val browserTabOwnerEpochByThread = ConcurrentHashMap<String, String>()
+    private val pendingBackfillWaiters = ConcurrentHashMap<String, CompletableDeferred<Long?>>()
+
+    fun registerBackfillWaiter(reqId: String): CompletableDeferred<Long?> =
+        CompletableDeferred<Long?>().also { pendingBackfillWaiters[reqId] = it }
+
+    fun removeBackfillWaiter(reqId: String) {
+        pendingBackfillWaiters.remove(reqId)
+    }
+
+    fun failBackfillWaiter(reqId: String, message: String) {
+        if (reqId.isBlank()) return
+        pendingBackfillWaiters.remove(reqId)?.completeExceptionally(IllegalStateException(message.ifBlank { "history_backfill failed" }))
+    }
 
     fun browserTabOwnerEpochFor(scopedThreadId: String): String? = browserTabOwnerEpochByThread[scopedThreadId]
 
@@ -220,6 +234,7 @@ internal class LiveGoatCoreClientThreadFrames(
         _threadUsageByScopedId.update { map -> map.filterKeys { HostScopedThreadId.parse(it, environmentId).environmentId != environmentId } }
         _threadFindMatchesByScopedId.update { map -> map.filterKeys { HostScopedThreadId.parse(it, environmentId).environmentId != environmentId } }
         _agentCursorsByThread.update { map -> map.filterKeys { HostScopedThreadId.parse(it, environmentId).environmentId != environmentId } }
+        pendingBackfillWaiters.keys.toList().forEach { reqId -> failBackfillWaiter(reqId, "environment cleared") }
     }
 
     fun handleThreadReset(environmentId: String, root: JSONObject) {
@@ -318,10 +333,13 @@ internal class LiveGoatCoreClientThreadFrames(
     ) {
         val rawThreadId = root.optNullableString("threadId")?.trim().orEmpty()
         if (rawThreadId.isEmpty()) return
+        val reqId = root.optNullableString("reqId")?.trim().orEmpty()
         val targetEnv = canonicalScopeEnv?.trim()?.takeIf(String::isNotEmpty) ?: resolveFrameScopeEnv(environmentId, root)
         val scopedId = HostScopedThreadId.format(targetEnv, rawThreadId)
         val rustApplied = runCatching { session()?.applyHistoryBackfillJson(targetEnv, rawJson) }.getOrNull()
+        if (rustApplied != null && !rustApplied.applied) return
         val lines = root.optJSONArray("lines")?.let(::collectJsonObjects).orEmpty()
+        val minAppliedSeq = lines.mapNotNull { it.optLong("seq", 0L).takeIf { s -> s > 0L } }.minOrNull()
         if (lines.isNotEmpty()) {
             applyThreadLines(targetEnv, rawThreadId, lines, replace = false, transportEnvId = environmentId)
         }
@@ -330,6 +348,7 @@ internal class LiveGoatCoreClientThreadFrames(
             val base = current ?: defaultThreadSnapshot(scopedId)
             base.copy(hasMoreHistory = nextHasMore, hasLoadedHistory = base.hasLoadedHistory || lines.isNotEmpty())
         }
+        if (reqId.isNotEmpty()) pendingBackfillWaiters.remove(reqId)?.complete(minAppliedSeq)
     }
 
     fun handleThreadUsage(targetEnv: String, root: JSONObject) {

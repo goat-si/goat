@@ -123,10 +123,10 @@ object ThreadRemoteReportsParser {
                         status = ThreadRemoteReportStatus.fromRust(r.status),
                         statusText = r.statusText,
                         observedByGoat = r.observedByGoat,
-                        body = r.body,
+                        body = sanitizeLeakedProtocolTags(r.body).trim(),
                     )
                 },
-                outside = rustParsed.outside,
+                outside = sanitizeLeakedProtocolTags(rustParsed.outside),
             )
         }
         val reports = ArrayList<ThreadRemoteReport>()
@@ -152,9 +152,11 @@ object ThreadRemoteReportsParser {
     }
 
     private fun sanitizeUncached(text: String): String {
-        (sanitizeAssistantTextOverride?.invoke(text, false) ?: DirectWave19RoutingAndDeliveryUniFfi.sanitizeAssistantText(text, false))
-            ?.let { return it }
-        val lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+        val afterRust = sanitizeAssistantTextOverride?.invoke(text, false)
+            ?: DirectWave19RoutingAndDeliveryUniFfi.sanitizeAssistantText(text, false)
+        if (afterRust != null && !ThreadMessageParseCache.containsProtocolTagToken(afterRust)) return afterRust
+        val source = afterRust ?: text
+        val lines = source.replace("\r\n", "\n").replace('\r', '\n').split('\n')
         val out = ArrayList<String>(lines.size)
         var fenceChar: Char? = null
         var fenceLen = 0
@@ -499,15 +501,43 @@ object ThreadInternalDeliveryClassifier {
                 return ThreadInternalDeliveryPresentation(ThreadInternalDeliveryKind.BOARD_WAKE, null, bw.boardId, null, null, bw.summary, bw.body)
             }
         }
+        val afterRuntime = stripLeadingRuntimeNotes(trimmed)
+        val hasExplicitCrossThreadPrefix = AGENT_SENDER_REGEX.containsMatchIn(afterRuntime) ||
+            TOOLS_SENDER_REGEX.containsMatchIn(afterRuntime) ||
+            LOCAL_PARENT_REGEX.containsMatchIn(afterRuntime) ||
+            CHILD_WAKE_HEADER_REGEX.containsMatchIn(afterRuntime) ||
+            trimmed.contains("<goat_skill")
         val rustInput = RustInternalDeliveryInput(text = trimmed)
         (classifyDeliveryOverride?.invoke(rustInput) ?: DirectWave19RoutingAndDeliveryUniFfi.classifyInternalDelivery(rustInput))?.let { rust ->
+            if (rust.kind == RustInternalDeliveryKind.AUTOMATION && rust.gateScriptOutput != null) {
+                if (hasExplicitCrossThreadPrefix) {
+                    val strippedCross = stripEnvelope(trimmed)
+                    val childRawId = CHILD_WAKE_HEADER_REGEX.find(afterRuntime)?.groupValues?.get(1)?.takeIf(String::isNotBlank)
+                    return ThreadInternalDeliveryPresentation(
+                        kind = ThreadInternalDeliveryKind.CROSS_THREAD,
+                        senderLabel = strippedCross.senderLabel ?: childRawId?.let(ThreadRemoteReportsParser::shortThreadIdLabel),
+                        senderThreadId = strippedCross.senderThreadId ?: childRawId,
+                        senderMachine = strippedCross.senderMachine,
+                        summary = strippedCross.summary,
+                        body = strippedCross.body,
+                    )
+                }
+                ThreadGateScriptMatcher.parse(afterRuntime)?.let { gate ->
+                    val strippedGate = stripEnvelope(trimmed)
+                    return ThreadInternalDeliveryPresentation(
+                        kind = ThreadInternalDeliveryKind.SYSTEM_NOTICE,
+                        senderLabel = gate.taskTitle ?: strippedGate.senderLabel,
+                        summary = gate.summary,
+                        body = gate.body,
+                    )
+                }
+            }
             return mapRustClassification(rust)
         }
         if (trimmed.startsWith("<remote_reports>")) {
             val clean = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(trimmed)
             return ThreadInternalDeliveryPresentation(ThreadInternalDeliveryKind.REMOTE_REPORTS, summary = firstNonEmptyLine(clean), body = clean)
         }
-        val afterRuntime = stripLeadingRuntimeNotes(trimmed)
         val stripped = stripEnvelope(trimmed)
         if (DECISION_CLOSED_REGEX.containsMatchIn(afterRuntime) || afterRuntime.startsWith("Decision answered:")) {
             return ThreadInternalDeliveryPresentation(ThreadInternalDeliveryKind.DECISION, senderLabel = stripped.senderLabel, summary = stripped.summary, body = stripped.body)
@@ -554,35 +584,47 @@ object ThreadInternalDeliveryClassifier {
 
     /** Delegates `isHiddenInBotChat` to Rust R-19C (hides internal turns in Bot Chat except person-facing decisions). */
     fun isHiddenInBotChat(rawText: String, isSystemRole: Boolean): Boolean {
-        val rustInput = RustInternalDeliveryInput(text = rawText, createdBy = if (isSystemRole) "system" else null)
-        (isHiddenInBotChatOverride?.invoke(rustInput) ?: DirectWave19RoutingAndDeliveryUniFfi.isHiddenInBotChat(rustInput))?.let { return it }
+        if (!ThreadMessageParseCache.hasDeliverySignal(rawText, isSystemRole)) return false
+        val trimmed = rawText.trim()
+        val systemWake = isSystemRole && (
+            (parsePrWatchOverride?.invoke(trimmed) ?: DirectWave19RoutingAndDeliveryUniFfi.parsePrWatchWake(trimmed)) != null ||
+                (parseBoardWakeOverride?.invoke(trimmed) ?: DirectWave19RoutingAndDeliveryUniFfi.parseBoardWake(trimmed)) != null
+            )
+        val rustInput = RustInternalDeliveryInput(text = rawText, createdBy = if (systemWake) "system" else null)
+        val rustHidden = isHiddenInBotChatOverride?.invoke(rustInput) ?: DirectWave19RoutingAndDeliveryUniFfi.isHiddenInBotChat(rustInput)
+        if (rustHidden == true) return true
+        if (rustHidden == false && isSystemRole) {
+            if (ThreadPrWatchParser.parse(trimmed) != null || ThreadBoardWakeParser.isBoardWake(trimmed)) return true
+            return extractBotRouteSender(stripEnvelope(trimmed).body) != null
+        }
+        if (rustHidden != null) return false
         if (ThreadRemoteReportsParser.parse(rawText) != null) return true
         val classified = classify(rawText, isSystemRole) ?: return false
         return classified.kind != ThreadInternalDeliveryKind.DECISION
     }
 
     fun stripEnvelope(text: String): StrippedDeliveryEnvelope {
-        (stripEnvelopeOverride?.invoke(text) ?: DirectWave19RoutingAndDeliveryUniFfi.stripInternalEnvelope(text))?.let { rust ->
-            return StrippedDeliveryEnvelope(rust.summary, rust.body, rust.senderLabel, rust.senderThreadId, rust.senderMachine)
-        }
-        var remaining = text.trim()
+        val rustStripped = stripEnvelopeOverride?.invoke(text) ?: DirectWave19RoutingAndDeliveryUniFfi.stripInternalEnvelope(text)
+        var remaining = rustStripped?.body?.trim() ?: text.trim()
         var runtimeNoteInner: String? = null
-        var senderLabel: String? = null
-        var senderThreadId: String? = null
-        var senderMachine: String? = null
+        var senderLabel: String? = rustStripped?.senderLabel
+        var senderThreadId: String? = rustStripped?.senderThreadId
+        var senderMachine: String? = rustStripped?.senderMachine
         for (guard in 0 until 6) {
-            AGENT_SENDER_REGEX.find(remaining)?.let { m ->
-                val env = m.groupValues[2].trim(); val thr = m.groupValues[1].trim()
-                if (senderThreadId == null && thr.isNotEmpty()) senderThreadId = thr
-                if (senderMachine == null && env.isNotEmpty()) senderMachine = env
-                if (senderLabel == null) senderLabel = env.ifEmpty { thr.takeIf(String::isNotEmpty)?.let(ThreadRemoteReportsParser::shortThreadIdLabel) }
-                remaining = remaining.substring(m.range.last + 1).trim(); continue
-            }
-            val simple = TOOLS_SENDER_REGEX.find(remaining) ?: LOCAL_PARENT_REGEX.find(remaining)
-                ?: WATCHDOG_REGEX.find(remaining) ?: WORK_QUEUE_REGEX.find(remaining)
-            if (simple != null) { remaining = remaining.substring(simple.range.last + 1).trim(); continue }
-            RUNTIME_NOTE_REGEX.find(remaining)?.let { m ->
-                runtimeNoteInner = m.groupValues[1].trim(); remaining = remaining.substring(m.range.last + 1).trim(); continue
+            if (rustStripped == null) {
+                AGENT_SENDER_REGEX.find(remaining)?.let { m ->
+                    val env = m.groupValues[2].trim(); val thr = m.groupValues[1].trim()
+                    if (senderThreadId == null && thr.isNotEmpty()) senderThreadId = thr
+                    if (senderMachine == null && env.isNotEmpty()) senderMachine = env
+                    if (senderLabel == null) senderLabel = env.ifEmpty { thr.takeIf(String::isNotEmpty)?.let(ThreadRemoteReportsParser::shortThreadIdLabel) }
+                    remaining = remaining.substring(m.range.last + 1).trim(); continue
+                }
+                val simple = TOOLS_SENDER_REGEX.find(remaining) ?: LOCAL_PARENT_REGEX.find(remaining)
+                    ?: WATCHDOG_REGEX.find(remaining) ?: WORK_QUEUE_REGEX.find(remaining)
+                if (simple != null) { remaining = remaining.substring(simple.range.last + 1).trim(); continue }
+                RUNTIME_NOTE_REGEX.find(remaining)?.let { m ->
+                    runtimeNoteInner = m.groupValues[1].trim(); remaining = remaining.substring(m.range.last + 1).trim(); continue
+                }
             }
             if (remaining.startsWith("[0-token gate woke]", ignoreCase = true) && (remaining.length == 19 || remaining[19].isWhitespace())) {
                 remaining = remaining.substring(19).trim(); continue
@@ -600,7 +642,7 @@ object ThreadInternalDeliveryClassifier {
             }
             break
         }
-        val rawBody = remaining.ifEmpty { runtimeNoteInner ?: text.trim() }
+        val rawBody = remaining.ifEmpty { runtimeNoteInner ?: rustStripped?.body ?: text.trim() }
         val effectiveBody = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(rawBody).ifEmpty { rawBody }
         extractBotRouteSender(effectiveBody)?.let { senderLabel = it }
         return StrippedDeliveryEnvelope(firstNonEmptyLine(effectiveBody), effectiveBody, senderLabel, senderThreadId, senderMachine)

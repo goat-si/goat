@@ -43,8 +43,9 @@ internal object LiveGoatCoreClientFeedParser {
         Beta18TurnItemHelpers.recordFoldedTurns(root, pageObj)
         val rustCursors = rustProjected?.optJSONObject("cursors")
         val rustMeta = rustProjected?.optJSONObject("metadata")
+        val rustHasSeq = (rustCursors?.optLong("minSeq", 0L) ?: 0L) > 0L || root.has("inheritedHistory") || pageObj?.has("inheritedHistory") == true
         val hasMore = when {
-            rustProjected != null && rustProjected.has("hasMore") -> rustProjected.optBoolean("hasMore", false)
+            rustProjected != null && rustProjected.has("hasMore") && rustHasSeq -> rustProjected.optBoolean("hasMore", false)
             root.has("hasMore") -> root.optBoolean("hasMore", false)
             pageObj != null && pageObj.has("hasMore") -> pageObj.optBoolean("hasMore", false)
             else -> false

@@ -279,6 +279,8 @@ internal class LiveGoatCoreClientFrames(
     ): RustThreadBackfillState? = threadFrames.reconcilePageReadWithReplayGap(environmentId, rawThreadId, requestedBeforeSeq, lineSeqs, hasMore, isInternal)
     fun noteThreadWindowEvicted(environmentId: String, rawThreadId: String, oldestRetainedSeq: Long): RustThreadBackfillState? =
         threadFrames.noteThreadWindowEvicted(environmentId, rawThreadId, oldestRetainedSeq)
+    fun registerBackfillWaiter(reqId: String) = threadFrames.registerBackfillWaiter(reqId)
+    fun removeBackfillWaiter(reqId: String) = threadFrames.removeBackfillWaiter(reqId)
 
     fun memoryStatusFor(environmentId: String): MemoryStatus? = memoryStatusByEnv[environmentId]
     fun hostSettingsFor(environmentId: String): JSONObject? = hostSettingsByEnv[environmentId]
@@ -523,11 +525,15 @@ internal class LiveGoatCoreClientFrames(
             "artifact_updated", "artifact_changed" ->
                 runCatching { onArtifactFrame?.invoke(targetEnv, root) ?: ArtifactInvalidationEpochStore.handleArtifactUpdatedFrame(targetEnv, root) }
             "notification_dismissed" -> handleNotificationDismissed(environmentId, root)
-            "error" -> GoatCoreLog.w(
-                "Host error frame env=$environmentId code=${routed?.errorCode ?: root.optString("code", "unknown")} " +
-                    "reqId=${routed?.reqId ?: root.optString("reqId", "")} subId=${routed?.subId ?: root.optString("subId", "")} " +
-                    "msg=${routed?.errorMessage ?: root.optString("message", "")}",
-            )
+            "error" -> {
+                val errReqId = routed?.reqId ?: root.optNullableString("reqId").orEmpty()
+                val errMsg = routed?.errorMessage ?: root.optString("message", "")
+                if (errReqId.isNotBlank()) threadFrames.failBackfillWaiter(errReqId, errMsg)
+                GoatCoreLog.w(
+                    "Host error frame env=$environmentId code=${routed?.errorCode ?: root.optString("code", "unknown")} " +
+                        "reqId=$errReqId subId=${routed?.subId ?: root.optString("subId", "")} msg=$errMsg",
+                )
+            }
         }
         return type
     }
