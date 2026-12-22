@@ -46,11 +46,22 @@ internal object GoatBotFollowUpBridge {
 /** The queue calls of [client]. The core keeps a message it is sending right now, so a cancel is checked. */
 internal fun goatBotQueueCalls(client: GoatCoreClient) = GoatBotQueueCalls(
     cancel = { threadId, entryId ->
-        val result = client.cancelOutboxItem(threadId, entryId)
-        val stillThere = GoatBotQueueCalls.isOnThisPhone(entryId) && resolveLiveThreadRuntime(client)?.let { LiveGoatBotOutbox.isWaiting(it, entryId) } == true
-        if (result == CoreActionResult.Accepted && stillThere) CoreActionResult.Rejected("This message is being sent.") else result
+        val runtime = resolveLiveThreadRuntime(client)?.takeIf { GoatBotQueueCalls.isOnThisPhone(entryId) }
+        if (runtime != null && !LiveGoatBotOutbox.isWaiting(runtime, entryId)) {
+            CoreActionResult.Rejected("This message was already sent.")
+        } else {
+            val result = client.cancelOutboxItem(threadId, entryId)
+            if (runtime != null && LiveGoatBotOutbox.isWaiting(runtime, entryId)) {
+                CoreActionResult.Rejected("This message is being sent.")
+            } else {
+                runtime?.let { LiveGoatBotOutbox.drainThread(it, threadId) }
+                result
+            }
+        }
     },
-    retry = client::retryOutboxItem,
+    retry = { threadId, entryId ->
+        client.retryOutboxItem(threadId, entryId).also { resolveLiveThreadRuntime(client)?.let { runtime -> LiveGoatBotOutbox.drainThread(runtime, threadId) } }
+    },
 )
 
 /** Takes back or retries a waiting message through the client the threads use for their own queue. */

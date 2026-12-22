@@ -1,6 +1,7 @@
 package si.goat.mobile.features.bots
 
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -26,9 +27,9 @@ internal object LiveGoatBotOutbox {
     /** When this phone first saw a waiting message, so its row does not move with every refresh. */
     private val firstSeenMs = ConcurrentHashMap<String, Long>()
 
-    /** Pauses between tries while the computer stays connected. After a disconnect the reconnect sends what waits. */
+    /** Pauses after passes that delivered nothing. The last one repeats until the core gives the message up as failed. */
     private val RETRY_PAUSES_MS = longArrayOf(2_000L, 4_000L, 8_000L, 16_000L, 30_000L)
-    private val retries = ConcurrentHashMap<String, Job>()
+    private val drains = ConcurrentHashMap<Pair<LiveGoatCoreClientRuntime, String>, Job>()
 
     sealed interface Outcome {
         /** [answer] is empty for a message that went through the outbox, which keeps no answers. */
@@ -65,32 +66,61 @@ internal object LiveGoatBotOutbox {
                 runtime.refreshOutboxSnapshots()
                 Outcome.Refused(CoreValueResult.Failure(result.message))
             }
-            is CoreActionResult.QueuedOffline, is CoreActionResult.Unavailable -> if (isWaiting(runtime, entryId)) {
-                retryWhileConnected(runtime, environmentId)
+            is CoreActionResult.QueuedOffline, is CoreActionResult.Unavailable -> {
+                // An entry that is gone was delivered by another pass or taken back. Only the host's copy can tell, so no
+                // sent row is added here.
+                drain(runtime, environmentId)
                 Outcome.Kept
-            } else {
-                // Another pass over the outbox delivered it first.
-                Outcome.Delivered("")
             }
         }
     }
 
     fun isWaiting(runtime: LiveGoatCoreClientRuntime, entryId: String): Boolean = runtime.bridge.listOutboxEntries(null).any { it.entryId == entryId }
 
-    private fun retryWhileConnected(runtime: LiveGoatCoreClientRuntime, environmentId: String) {
-        retries.compute(environmentId) { _, running ->
-            if (running?.isActive == true) return@compute running
-            runtime.scope.launch {
-                for (pause in RETRY_PAUSES_MS) {
-                    delay(pause)
-                    val waits = runtime.bridge.listOutboxEntries(environmentId).any { it.entryId.startsWith(ENTRY_PREFIX) && it.status != OutboxStatus.FAILED }
-                    val attached = runtime.resolveAttachedSocket(environmentId)
-                    if (!waits || attached == null) break
-                    runtime.dispatchReadyOutbox(attached, targetClientRequestId = null, targetEntryId = null)
-                }
+    /**
+     * Sends what waits for a connected computer. One pass of the outbox takes only the oldest message of each thread, so
+     * this goes on until nothing is left. It starts when a computer reports in, after a send it did not answer, and after
+     * a failed message was retried or removed.
+     */
+    fun drain(runtime: LiveGoatCoreClientRuntime, environmentId: String) {
+        if (sendable(runtime, environmentId).isEmpty()) return
+        val key = runtime to environmentId
+        // Started only after it is registered, so a second caller never runs next to it.
+        val job = runtime.scope.launch(start = CoroutineStart.LAZY) { drainNow(runtime, environmentId) }
+        job.invokeOnCompletion { failure ->
+            // A message saved while this drain was ending found it still registered, so look once more.
+            if (drains.remove(key, job) && failure == null && runtime.resolveAttachedSocket(environmentId) != null) drain(runtime, environmentId)
+        }
+        if (drains.putIfAbsent(key, job) == null) job.start() else job.cancel()
+    }
+
+    private suspend fun drainNow(runtime: LiveGoatCoreClientRuntime, environmentId: String) {
+        var idlePasses = 0
+        while (true) {
+            val before = sendable(runtime, environmentId)
+            val attached = runtime.resolveAttachedSocket(environmentId)
+            if (before.isEmpty() || attached == null) return
+            runtime.dispatchReadyOutbox(attached, targetClientRequestId = null, targetEntryId = null)
+            if (sendable(runtime, environmentId).containsAll(before)) {
+                delay(RETRY_PAUSES_MS[idlePasses.coerceAtMost(RETRY_PAUSES_MS.lastIndex)])
+                idlePasses += 1
+            } else {
+                idlePasses = 0
             }
         }
     }
+
+    /** Drains the computer that carries [threadId], which for a relayed Hub is the paired one. */
+    fun drainThread(runtime: LiveGoatCoreClientRuntime, threadId: String) {
+        val environmentId = runtime.resolveScopedThreadId(threadId).environmentId
+        drain(runtime, runtime.resolveTransportAndMachine(environmentId).first ?: environmentId)
+    }
+
+    /** Waiting messages, without those a failed earlier message of their thread holds back. */
+    private fun sendable(runtime: LiveGoatCoreClientRuntime, environmentId: String): Set<String> =
+        runtime.bridge.listOutboxEntries(environmentId).groupBy { it.threadId }.values
+            .filter { it.first().status != OutboxStatus.FAILED }
+            .flatMapTo(HashSet()) { thread -> thread.map { it.entryId }.filter { it.startsWith(ENTRY_PREFIX) } }
 
     /** Messages the host holds until the turn ends, then those this phone could not deliver yet. */
     fun waiting(scopedThreadId: String, thread: ThreadDetailSnapshot?): List<OutboxMessageItem> = ServerQueueAndHoldStore.mergeOutbox(

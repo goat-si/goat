@@ -49,11 +49,13 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLooper
 import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientBridge
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.NativeOutboxEntryRecord
+import si.goat.mobile.core.ffi.NativeOutboxKind
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
@@ -73,6 +75,7 @@ import si.goat.mobile.features.bots.chat.GoatBotTranscriptState
 import si.goat.mobile.features.bots.chat.GoatBotUserAttachment
 import si.goat.mobile.features.bots.chat.GoatBotViewModelHolder
 import si.goat.mobile.features.bots.chat.canReturnToComposer
+import si.goat.mobile.features.bots.chat.goatBotQueueCalls
 import si.goat.mobile.features.bots.chat.goatBotRichContentScope
 import si.goat.mobile.features.bots.pool.BotHostStatus
 import si.goat.mobile.features.bots.pool.BotHostStatusStore
@@ -93,6 +96,7 @@ import si.goat.mobile.features.notes.NotesEnvironmentAccess
 import si.goat.mobile.features.notes.NotesFeedSnapshot
 import si.goat.mobile.features.notes.NotesOutboxRegistry
 import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -138,12 +142,16 @@ class Beta22BotsAndNotesTest {
 
     // ---- harness ----
 
-    /** Like the native outbox (outbox_delivery/dispatch.rs), it takes an ack only for a message it handed out to be sent. */
+    /**
+     * Like the native outbox (outbox_delivery/dispatch.rs), it hands out only the oldest message of each thread, holds the
+     * later ones back behind a failed one, and takes an ack only for a message it handed out.
+     */
     private class DispatchedAckBridge(private val fake: FakeNativeClientBridge) : NativeClientBridge by fake {
         private val dispatched = HashSet<String>()
 
         override fun takeReadyOutboxEntries(environmentId: String, socketGeneration: Long, nowMs: Long, maxEntries: Int): List<NativeOutboxEntryRecord> =
-            fake.takeReadyOutboxEntries(environmentId, socketGeneration, nowMs, maxEntries).onEach { dispatched += it.clientRequestId }
+            fake.listOutboxEntries(environmentId).distinctBy { it.threadId }.filter { it.status == OutboxStatus.QUEUED }.take(maxEntries)
+                .onEach { dispatched += it.clientRequestId }
 
         override fun ackOutboxDelivered(clientRequestId: String, nowMs: Long) {
             if (clientRequestId in dispatched) fake.ackOutboxDelivered(clientRequestId, nowMs)
@@ -734,6 +742,69 @@ class Beta22BotsAndNotesTest {
         idle(300)
         assertEquals(listOf("First", "Second"), taken)
         assertTrue(bridge.outbox.isEmpty())
+    }
+
+    private fun writeOffline(vararg messages: String) {
+        disconnect()
+        for (message in messages) {
+            type(message)
+            viewModel.send()
+            idle(10)
+        }
+        assertEquals(messages.size, bridge.outbox.size)
+    }
+
+    private fun sentTexts() = sent("send_input").map { it.getString("text") }
+
+    @Test
+    fun ts06_everyMessageWrittenOfflineGoesOutInOrderWithoutOpeningTheChat() {
+        openChat()
+        writeOffline("One", "Two", "Three")
+        controller!!.pause().stop().destroy()
+        controller = null
+        connect()
+        hostStatus { }
+        idle(60)
+        assertEquals(listOf("One", "Two", "Three"), sentTexts())
+        assertTrue(bridge.outbox.isEmpty())
+    }
+
+    @Test
+    fun ts06_discardingAFailedMessageLetsTheNextOnesGo() {
+        openChat()
+        bridge.enqueueOutboxMessage(
+            "outbox-old", "crq-old", "env-1", "thr-bot", JSONObject().put("threadId", "thr-bot").put("text", "Old").toString(), 1L, NativeOutboxKind.THREAD_MESSAGE,
+        )
+        bridge.recordOutboxFailure("crq-old", 1L, "No", permanent = true, nowMs = 1L)
+        type("New")
+        viewModel.send()
+        idle(20)
+        assertEquals("The failed message holds the next one back", emptyList<String>(), sentTexts())
+        viewModel.discardMessage("outbox-old")
+        idle(60)
+        assertEquals(listOf("New"), sentTexts())
+    }
+
+    @Test
+    fun ts06_aMessageCancelledBeforeItsTurnNeverReadsSent() {
+        openChat()
+        val pass = client.runtime.frames.threadModels.delivery("env-1")
+        assertTrue("Another pass over the outbox runs", pass.tryLock())
+        type("Never mind")
+        viewModel.send()
+        idle(10)
+        assertEquals(CoreActionResult.Accepted, run { goatBotQueueCalls(client).cancel("env-1::thr-bot", bridge.outbox.single().entryId) })
+        pass.unlock()
+        idle(20)
+        assertEquals(emptyList<String>(), sentTexts())
+        assertTrue("It must not read Sent: ${viewModel.uiState.value.snapshot!!.entries}", viewModel.uiState.value.snapshot!!.entries.none { it is GoatBotEntry.User })
+    }
+
+    @Test
+    fun ts06_aDeliveredMessageCannotBeTakenBack() {
+        openChat()
+        val calls = goatBotQueueCalls(client)
+        assertTrue(run { calls.cancel("env-1::thr-bot", "outbox-gone") } is CoreActionResult.Rejected)
     }
 
     @Test
