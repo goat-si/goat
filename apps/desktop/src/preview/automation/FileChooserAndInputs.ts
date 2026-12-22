@@ -117,8 +117,9 @@ async function coveringFileInput(send: FileChooserSession["send"], frameId: stri
       return wrapper.querySelectorAll('input[type="file"]').length === 1 ? hit : null;
     }`,
     returnByValue: false,
-  }).finally(() => send("Runtime.releaseObject", { objectId }).catch(() => undefined))) as { readonly result?: { readonly objectId?: string } } | null;
-  const inputId = found?.result?.objectId;
+  }).finally(() => send("Runtime.releaseObject", { objectId }).catch(() => undefined))) as { readonly exceptionDetails?: unknown; readonly result?: { readonly objectId?: string } } | null;
+  // A page can break the check (a form field named "contains"): then nothing stands in for the trigger.
+  const inputId = found?.exceptionDetails === undefined ? found?.result?.objectId : undefined;
   if (!inputId) return null;
   const described = (await send("DOM.describeNode", { objectId: inputId }).finally(() => send("Runtime.releaseObject", { objectId: inputId }).catch(() => undefined))) as {
     readonly node?: { readonly backendNodeId?: unknown };

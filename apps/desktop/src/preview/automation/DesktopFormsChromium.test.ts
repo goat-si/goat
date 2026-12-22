@@ -298,7 +298,7 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
       assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "ok");
       assert.equal(await evaluate("picked"), "photo.png");
       // Another control's input over the button is not the button's own: its upload must not get the file.
-      for (const move of ["document.body.append(over)", "const d = document.createElement('div'); d.setAttribute('role', 'dialog'); pick.parentElement.append(d); d.append(over)", "pick.after(over); over.insertAdjacentHTML('afterend', '<input type=file>')"]) {
+      for (const move of ["document.body.append(over)", "const d = document.createElement('div'); d.setAttribute('role', 'dialog'); pick.parentElement.append(d); d.append(over)", "pick.after(over); over.insertAdjacentHTML('afterend', '<input type=file>')", "const form = document.createElement('form'); form.innerHTML = '<input name=contains>'; const [button, input] = [pick, over]; button.parentElement.replaceWith(form); form.append(button, input)"]) {
         await open("/covered");
         await evaluate(`(() => { ${move}; })()`);
         assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "occluded", move);

@@ -3,7 +3,7 @@
 - **Date:** 2026-12-23
 - **Base:** `goat2` at `041eafec55` (contains #7050, `78084f57a0`)
 - **Class:** C4 (credential fills, sensitive-field detection, uploads)
-- **Status:** built, under independent review
+- **Status:** built, independent review closed with 0 P0 and 0 P1
 
 ## Goal
 
@@ -64,14 +64,14 @@ The directory limits are 1,000 files, 4,000 entries, 16 levels and 100 MiB. The 
 
 All on Linux with Node 22.24.0, Electron 45.7.0 and Chrome 157, after the review fixes unless noted.
 
-- `node --test 'src/**/*.test.ts'` in `apps/desktop`: 2156 tests, 2140 pass, 8 skipped, 4 failures and 4 cancellations that also occur on the base
+- `node --test 'src/**/*.test.ts'` in `apps/desktop`: 2174 tests, 2157 pass, 9 skipped, 4 failures and 4 cancellations that also occur on the base (on `92a8edd744`)
 - The same 4 failures and 4 cancellations occur on the base commit in `BrowserSession`, `compileCache`, `stopComputerUse` and `updaterAsarFs`.
 - New tests against the base commit's production files, before the review fixes: 26 of 35 fail.
 - `packages/secret-redaction`: 598 of 598 pass.
 - `pnpm -C apps/desktop typecheck`, and the typechecks of both packages: clean.
 - `node scripts/check-discipline.ts origin/goat2 HEAD`: `discipline: 0 finding(s)`.
-- `pnpm check:regex-linear`: 0 open.
-- The shipped `dispatchGuestDirectInput` in Electron with an unfocused guest: text and keys reach the shadow-root field or the cross-origin iframe, IME reaches the iframe, and the embedding window's field stays empty.
+- `pnpm check:regex-linear`: 0 open. `pnpm check:ratchets`: exit 0.
+- The shipped `dispatchGuestDirectInput` in Electron with an unfocused guest: text and keys reach the shadow-root field or the cross-origin iframe, IME reaches the iframe, and the embedding window's field stays empty. This ran before the review; that code has not changed since.
 
 NOT RUN: `pnpm -C apps/desktop exec vitest run ...`, because `apps/desktop` has no `vitest` and its tests use `node:test`. The same files ran under `node --test`.
 
@@ -90,6 +90,9 @@ The disk preflight reported enough free space but exited 1, because this machine
 5. `pasteVirtualClipboard` with the id of an in-process frame sends its fallback text to root CDP. No production code calls it with one.
 6. If focus moves into a cross-origin iframe between the focus probe and `webContents.insertText`, the guest can still crash. The two calls are adjacent; Electron offers no way to make them one.
 7. The old page check also withheld the hash of names that merely contain "pass" or "ssn", such as `passenger` and `classname`. Those now get a keyed hash.
+8. A plain overlay with no dialog role, close to an upload button and holding the only file input there, still counts as the button's own input.
+9. An upload button and its covering input placed directly in a shadow root answer `occluded`. The agent can target the input itself.
+10. A login fill with an unknown outcome also drops the authenticator setup that came with it, so the person is asked again. Next step: settle `unknown_outcome` as uncertain delivery in the host.
 
 ## Independent review
 
@@ -102,8 +105,8 @@ Round 1, by a separate Opus 5.6 task on `e93d24e9d9`, found four P1, each reprod
 | A fill that threw after writing was reported as nothing typed | No | An unknown effect in the helper and in the receipt (completed in round 2) |
 | Every upload through a button was refused by the relay, because a monotonic deadline was compared with the wall clock | Yes | `deadlineClock`, checked again right before the click |
 
-Its P2 findings on frame ids, field words, the deadline recheck and covered upload buttons are fixed too. Each P1 has a test that fails without its fix. 
+Its P2 findings on frame ids, field words, the deadline recheck and covered upload buttons are fixed too. Each P1 has a test that fails without its fix.
 
 Round 2, on `b75c05a328`, reran every reproduction. The three other P1 were closed. The third was still open one layer up, where the receipt said that nothing was sent. It is fixed for all three fills, with a test on the receipt. Its smaller findings are fixed too: which covering file input counts, a file input disabled by its fieldset, a clearer answer for a missing target, and number fields such as `businessnumber` that had become sensitive.
 
-ROUND_THREE
+Round 3, on `92a8edd744`: 0 P0, 0 P1 and four P3. The covering-input check now also refuses when a page breaks its script, which was changed after that round and has its own test. The other three are open gaps 8 to 10.
