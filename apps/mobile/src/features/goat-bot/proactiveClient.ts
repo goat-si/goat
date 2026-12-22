@@ -289,9 +289,10 @@ function handleInboundFrame(tracked: TrackedSocket, raw: unknown): void {
   // Settings may arrive before the supervisor selects a winner. Never let a
   // candidate change the displayed state or answer another session's request.
   if (frame.type === "settings" && frame.machine === undefined) {
-    tracked.settings = frame.settings?.proactiveBot ?? DEFAULT_PROACTIVE_BOT_SETTINGS;
+    // Absent means this computer reported no Proactive Bot settings, so there is nothing to show or save.
+    tracked.settings = frame.settings?.proactiveBot;
     if (active) {
-      getOrCreateStore(envId).settings = tracked.settings;
+      getOrCreateStore(envId).settings = tracked.settings ?? null;
       refreshEnvSnapshot(envId);
     }
     return;
