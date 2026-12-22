@@ -70,8 +70,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.designsystem.theme.GoatTokens
-import si.goat.mobile.features.richcontent.media.LightStatusBarIcons
-import si.goat.mobile.features.richcontent.media.backgroundUpToStatusBar
+import si.goat.mobile.features.richcontent.media.darkOverlayBackground
 
 /**
  * Fullscreen interactive Media Studio inpainting mask painter with Brush, Eraser,
@@ -96,12 +95,11 @@ internal fun MediaMaskCanvasOverlay(
     }
 
     BackHandler(enabled = !saving, onBack = onCancel)
-    LightStatusBarIcons()
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .backgroundUpToStatusBar(Color.Black.copy(alpha = 0.94f))
+            .darkOverlayBackground(Color.Black.copy(alpha = 0.94f))
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {

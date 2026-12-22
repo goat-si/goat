@@ -209,8 +209,8 @@ internal fun applyMediaExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap
 }
 
 /**
- * The box, in pixels, an image is drawn in. A feed image decoded for its box takes 2 to 8 MiB. A 1179x2556 screenshot
- * takes 11.5 MiB at full size, so only two of them fit in the memory cache.
+ * The box, in pixels, an image is drawn in. A 1179x2556 screenshot takes 11.5 MiB at full size, so only two of them fit
+ * in the memory cache. Decoded for its box it takes 2 to 8 MiB on most phones.
  *
  * [cover] is true when the image fills the box and is cropped, false when all of it is shown.
  */

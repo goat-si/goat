@@ -8,10 +8,12 @@ import android.view.Window
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -41,6 +43,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -131,9 +134,8 @@ internal sealed interface DecodedMedia {
 
         fun hasRetainedRawBytes(): Boolean = ephemeralBytes != null
 
-        /** False when [bytes] could only re-encode a smaller or still copy, so sharing has to load the file again. */
-        fun hasOriginal(): Boolean =
-            ephemeralBytes != null || diskFile?.let { it.isFile && it.length() > 0L } == true || !(reduced || animated)
+        /** False when [bytes] could only re-encode the bitmap, so copy and share have to load the file again. */
+        fun hasOriginal(): Boolean = ephemeralBytes != null || diskFile?.let { it.isFile && it.length() > 0L } == true
 
         fun withOriginalBytes(original: ByteArray): Raster = copy(ephemeralBytes = original)
 
@@ -690,14 +692,23 @@ internal fun DecodedMedia.hasOriginalMedia(): Boolean =
     this is DecodedMedia.Svg || (this is DecodedMedia.Raster && hasOriginal())
 
 /**
- * Paints [color] behind a dark full-screen surface and over the status bar strip above it. A pushed page starts below the
- * status bar, and the navigation host paints that strip in the theme's screen color, where light icons are unreadable.
+ * Background of a dark overlay inside a page. A pushed page starts below the status bar, and the navigation host paints
+ * the strip behind the bar in the theme's screen color. An overlay as wide as the window paints [color] over that strip
+ * and turns the icons light. Beside a rail or a list, or below a fold, the bar lies over light content, so the strip and
+ * the icons stay as the theme has them.
  */
 @Composable
-internal fun Modifier.backgroundUpToStatusBar(color: Color): Modifier {
-    var windowTop by remember { mutableFloatStateOf(0f) }
-    return onGloballyPositioned { windowTop = it.positionInWindow().y }
-        .drawBehind { drawRect(color, Offset(0f, -windowTop), Size(size.width, size.height + windowTop)) }
+internal fun Modifier.darkOverlayBackground(color: Color): Modifier {
+    val windowView = LocalView.current.rootView
+    val statusBarHeight = WindowInsets.statusBars.getTop(LocalDensity.current)
+    var ownsStatusBar by remember { mutableStateOf(false) }
+    var stripHeight by remember { mutableFloatStateOf(0f) }
+    if (ownsStatusBar) LightStatusBarIcons()
+    return onGloballyPositioned { overlay ->
+        val top = overlay.positionInWindow().y
+        ownsStatusBar = overlay.size.width >= windowView.width && top <= statusBarHeight
+        stripHeight = if (ownsStatusBar) top.coerceAtLeast(0f) else 0f
+    }.drawBehind { drawRect(color, Offset(0f, -stripHeight), Size(size.width, size.height + stripHeight)) }
 }
 
 /**

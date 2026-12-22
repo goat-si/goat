@@ -11,7 +11,13 @@ import android.view.ViewGroup
 import android.view.Window
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -93,6 +99,7 @@ import si.goat.mobile.navigation.GoatRouteName
 
 private const val SHOT_WIDTH = 1179
 private const val SHOT_HEIGHT = 2556
+private const val STATUS_BAR = 72
 
 /** Feed images are decoded at the size they are drawn, the viewer keeps full resolution (Audit-G6 IC-08, IC-09, IC-12). */
 @RunWith(RobolectricTestRunner::class)
@@ -187,7 +194,7 @@ class Beta22MediaDecodingGalleryTest {
         file.delete()
         assertFalse(reduced.hasOriginalMedia())
         assertFalse(reduced.copy(reduced = false, animated = true).hasOriginalMedia())
-        assertTrue(reduced.copy(reduced = false).hasOriginalMedia())
+        assertFalse("a PNG made from the bitmap is not the JPEG that was sent", reduced.copy(reduced = false).hasOriginalMedia())
         assertFalse(DecodedMedia.Failed(null).hasOriginalMedia())
     }
 
@@ -304,7 +311,7 @@ class Beta22MediaDecodingGalleryTest {
     fun theMaskEditorUsesLightStatusBarIconsInTheLightTheme() {
         host.activity.applySystemBarAppearance(darkTheme = false)
         var open by mutableStateOf(true)
-        show(iphoneScreenshot()) {
+        show(iphoneScreenshot(), wholeWindow = true) {
             if (open) MaskEditor()
         }
         assertFalse("mask editor open", darkStatusBarIcons(host.activity.window))
@@ -317,7 +324,7 @@ class Beta22MediaDecodingGalleryTest {
     fun theMediaStudioViewerUsesLightStatusBarIconsInTheLightTheme() {
         host.activity.applySystemBarAppearance(darkTheme = false)
         var open by mutableStateOf(true)
-        show(iphoneScreenshot()) {
+        show(iphoneScreenshot(), wholeWindow = true) {
             if (open) StudioViewer()
         }
         assertFalse("viewer open", darkStatusBarIcons(host.activity.window))
@@ -333,21 +340,49 @@ class Beta22MediaDecodingGalleryTest {
         for ((name, overlay) in overlays) {
             val registry = GoatDestinationRegistry().apply { register(GoatRouteName.MediaStudio) { overlay() } }
             val navigator = GoatNavigator(GoatNavigationState(), registry)
-            show(iphoneScreenshot()) { GoatNavigationHost(navigator) {} }
+            show(iphoneScreenshot(), wholeWindow = true) { GoatNavigationHost(navigator) {} }
             navigator.navigate(GoatRoute.MediaStudio("env-1"))
             host.pumpFrames(40)
-            val statusBar = 72
-            val insets = WindowInsetsCompat.Builder()
-                .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, statusBar, 0, 0))
-                .setVisible(WindowInsetsCompat.Type.statusBars(), true)
-                .build()
-            composeRoots(host.activity.window.decorView).forEach { ViewCompat.dispatchApplyWindowInsets(it as View, insets) }
-            host.pumpFrames()
+            showStatusBar()
             val drawn = draw(host.activity.window.decorView)
-            for (y in listOf(2, statusBar - 2, statusBar + 2)) {
+            for (y in listOf(2, STATUS_BAR - 2, STATUS_BAR + 2)) {
                 assertTrue("$name at y=$y", Color.luminance(drawn.getPixel(300, y)) < 0.05f)
             }
         }
+    }
+
+    /** On a tablet Media Studio is the right column, and the clock stays over the light rail and list on the left. */
+    @Test
+    fun besideALightColumnTheStatusBarKeepsTheIconsOfTheTheme() {
+        for (overlay in listOf<@Composable () -> Unit>({ StudioViewer() }, { MaskEditor() })) {
+            host.activity.applySystemBarAppearance(darkTheme = false)
+            show(iphoneScreenshot(), wholeWindow = true) {
+                Row {
+                    Box(Modifier.width(120.dp))
+                    Box(Modifier.weight(1f).windowInsetsPadding(WindowInsets.statusBars)) { overlay() }
+                }
+            }
+            showStatusBar()
+            assertTrue("the icons stay dark", darkStatusBarIcons(host.activity.window))
+            val drawn = draw(host.activity.window.decorView)
+            assertTrue("the strip above the overlay stays light", Color.alpha(drawn.getPixel(600, 2)) == 0 || Color.luminance(drawn.getPixel(600, 2)) > 0.5f)
+        }
+    }
+
+    /** Below a horizontal fold the overlay does not touch the status bar, so the half above it is left alone. */
+    @Test
+    fun anOverlayInTheLowerHalfLeavesTheUpperHalfAndItsIconsAlone() {
+        host.activity.applySystemBarAppearance(darkTheme = false)
+        show(iphoneScreenshot(), wholeWindow = true) {
+            Column {
+                Box(Modifier.height(300.dp))
+                Box(Modifier.weight(1f)) { StudioViewer() }
+            }
+        }
+        showStatusBar()
+        assertTrue(darkStatusBarIcons(host.activity.window))
+        val above = draw(host.activity.window.decorView).getPixel(600, 600)
+        assertTrue("painted above the fold", Color.alpha(above) == 0 || Color.luminance(above) > 0.5f)
     }
 
     // ---- Helpers ----
@@ -368,14 +403,14 @@ class Beta22MediaDecodingGalleryTest {
         createdAtMs = 0L, fileName = "a.png", mimeType = "image/png", inputPath = "/a.png",
     )
 
-    private fun show(image: ByteArray, content: @Composable () -> Unit) {
+    private fun show(image: ByteArray, wholeWindow: Boolean = false, content: @Composable () -> Unit) {
         val scope = RichContentScope(FixedImageHost(image), "env-1", "thr-1", "Mac")
         host.setContent {
             GoatNativeTheme(darkTheme = false) {
                 CompositionLocalProvider(
                     LocalRichContentScope provides scope,
                     LocalMediaDecodeDispatcher provides Dispatchers.Unconfined,
-                ) { Box(Modifier.width(360.dp)) { content() } }
+                ) { Box(if (wholeWindow) Modifier.fillMaxSize() else Modifier.width(360.dp)) { content() } }
             }
         }
         host.pumpFrames()
@@ -409,6 +444,15 @@ class Beta22MediaDecodingGalleryTest {
         is ViewRootForTest -> listOf(view)
         is ViewGroup -> (0 until view.childCount).flatMap { composeRoots(view.getChildAt(it)) }
         else -> emptyList()
+    }
+
+    private fun showStatusBar() {
+        val insets = WindowInsetsCompat.Builder()
+            .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, STATUS_BAR, 0, 0))
+            .setVisible(WindowInsetsCompat.Type.statusBars(), true)
+            .build()
+        composeRoots(host.activity.window.decorView).forEach { ViewCompat.dispatchApplyWindowInsets(it as View, insets) }
+        host.pumpFrames()
     }
 
     private fun darkStatusBarIcons(window: Window): Boolean =
