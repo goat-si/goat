@@ -12,8 +12,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.BuildConfig
@@ -94,19 +92,26 @@ internal class LivePairingHost(
 
     init {
         scope.launch {
-            combine(workspaceFlow, snapshotRevision) { ws, _ -> buildConnectionsSnapshot(ws) }.collect { _connections.value = it }
-        }
-        // The runtime publishes a failed dial before the supervisor records it and nothing follows, so an open connections
-        // page reads the supervisor again. No page, no timer; an unchanged snapshot is not published.
-        scope.launch {
-            _connections.subscriptionCount.map { it > 0 }.distinctUntilChanged().collectLatest { watched ->
-                while (watched) {
-                    delay(CONNECTIONS_REFRESH_INTERVAL_MS)
-                    _connections.value = buildConnectionsSnapshot(workspaceFlow.value)
-                }
+            combine(workspaceFlow, snapshotRevision) { _, _ -> }.collectLatest {
+                publishConnections()
+                // The runtime publishes a failed dial before the supervisor records it, and a machine that never connected
+                // changes nothing else. So each change is read once more, and on while a dial runs, then the timer stops.
+                var reads = 0
+                do {
+                    delay(CONNECTION_REREAD_INTERVAL_MS)
+                    publishConnections()
+                    reads += 1
+                } while (reads < MAX_CONNECTION_REREADS && isAnyMachineDialing())
             }
         }
     }
+
+    private fun publishConnections() {
+        _connections.value = buildConnectionsSnapshot(workspaceFlow.value)
+    }
+
+    private fun isAnyMachineDialing(): Boolean =
+        pairingController.allHosts().any { it.isEnabled && supervisorStateFor(it.environmentId) is SupervisorHostState.Connecting }
 
     override suspend fun connectHub(
         pairingUrl: String,
@@ -364,7 +369,9 @@ internal class LivePairingHost(
     }
 
     companion object {
-        private const val CONNECTIONS_REFRESH_INTERVAL_MS = 1_000L
+        private const val CONNECTION_REREAD_INTERVAL_MS = 1_000L
+        /** Outlasts the 30 s socket dial (LiveGoatCoreClientRuntimeSocketLifecycle.openSerially). */
+        private const val MAX_CONNECTION_REREADS = 45
         private const val IDENTITY_WAIT_TIMEOUT_MS = 8_000L
         private const val IDENTITY_POLL_INTERVAL_MS = 100L
         internal const val ACCOUNT_SIGN_IN_UNAVAILABLE_MESSAGE =
@@ -409,6 +416,13 @@ internal fun diagnoseHostConnection(
             steps = listOf("Pair this phone with $host again.")
             cause = "phone_key_missing"
         }
+        dialFailure != null -> {
+            // The dial threw on this phone, so nothing was sent to the machine.
+            failedHop = PenHop.DEVICE
+            headline = "This device could not prepare the connection"
+            steps = listOf("Restart GOAT on this device.", "If it keeps failing, remove $host from this device and add it again.")
+            cause = "dial_failed"
+        }
         refused -> {
             failedHop = PenHop.SERVER
             provenHops = true
@@ -431,8 +445,13 @@ internal fun diagnoseHostConnection(
         }
         else -> {
             failedHop = PenHop.SERVER
-            headline = "GOAT on $host did not answer"
-            steps = listOf("Make sure GOAT is running on $host.", "Retry. If it keeps failing, copy the diagnostics.")
+            // A dropped socket does not say which side lost it, so the text blames neither.
+            headline = "This device can't reach GOAT on $host"
+            steps = listOf(
+                "Check this device's internet connection.",
+                "Make sure GOAT is running on $host.",
+                "Retry. If it keeps failing, copy the diagnostics.",
+            )
             cause = reason
         }
     }

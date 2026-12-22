@@ -51,12 +51,21 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.ffi.DirectFleetBoardUsageUniFfi
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.RustBoardApplyResult
+import si.goat.mobile.core.ffi.RustBoardPatch
+import si.goat.mobile.core.ffi.RustBoardProjectorHandle
+import si.goat.mobile.core.ffi.RustBoardScope
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.MobileWireFfi
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
 import si.goat.mobile.core.storage.SecureSecretStore
+import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.transport.SupervisorHostState
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.liveview.overlay.Wave11FBoardBinding
 import si.goat.mobile.features.liveview.overlay.Wave11FBrowserTab
@@ -85,11 +94,13 @@ import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTabOwner
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserViewModel
 import si.goat.mobile.features.pairing.pairing.ConnectionHopResult
 import si.goat.mobile.features.pairing.pairing.ConnectionPhase
+import si.goat.mobile.features.pairing.pairing.LivePairingHost
 import si.goat.mobile.features.pairing.pairing.SavedEnvironment
 import si.goat.mobile.features.threads.board.BoardAuthor
 import si.goat.mobile.features.threads.board.BoardEvent
 import si.goat.mobile.features.threads.board.BoardEventKind
 import si.goat.mobile.features.threads.board.BoardPlanInput
+import si.goat.mobile.features.threads.board.BoardPlanView
 import si.goat.mobile.features.threads.board.BoardPostInput
 import si.goat.mobile.features.threads.board.BoardReceiptState
 import si.goat.mobile.features.threads.board.BoardWriteResult
@@ -260,6 +271,20 @@ class Beta21BrowserBoardConnDiagTest {
         assertTrue("the host ended the takeover itself, so no release follows", client.released.isEmpty())
         vm.onFrame(image(3L))
         assertNotNull(vm.uiState.value.frame)
+    }
+
+    /** The thread's "View browser" chip opens the view without naming a tab. */
+    @Test
+    fun aViewOpenedWithoutATabCanCloseTheOneTheHostNames() = browserTest {
+        val client = BrowserClient()
+        val vm = browserViewModel(client, tabId = null)
+        assertFalse(vm.uiState.value.canCloseTab)
+        vm.onControlState(RemoteBrowserControlState("thr-1", RemoteBrowserSurface.BROWSER, "tab-9", RemoteBrowserController.AGENT))
+        assertTrue(vm.uiState.value.canCloseTab)
+        vm.closeTab(vm.uiState.value.openTabId!!)
+        runCurrent()
+        assertEquals(listOf("thr-1" to "tab-9"), client.closed)
+        assertEquals("windowGone", vm.uiState.value.unavailableReason)
     }
 
     @Test
@@ -438,6 +463,54 @@ class Beta21BrowserBoardConnDiagTest {
         assertFalse(projected(null).isExternalContent)
     }
 
+    /** The shipped app reads boards through Rust bindings whose Kotlin events carry no source. */
+    @Test
+    fun aRustProjectionWithoutTheSourceKeepsTheMarkOfTheRawFrame() {
+        val raw = JSONObject().put("boardId", "brd_1").put("epoch", "e1").put("highWater", 2).put(
+            "events",
+            org.json.JSONArray().put(rawEvent("ev-1", 1, JSONObject().put("kind", "trusted"))).put(rawEvent("ev-2", 2, untrusted("web"))),
+        )
+        val bare = listOf(1L, 2L).map { BoardEvent(it, "ev-$it", BoardAuthor.Member("m1"), BoardEventKind.PROGRESS, "post $it") }
+        try {
+            DirectFleetBoardUsageUniFfi.boardProjectorFactoryOverride = { BareRustProjector(bare) }
+            val native = requireNotNull(MobileWireBoardProjector.projectBoardReadResult(raw.toString()))
+            assertEquals(listOf(null, "web"), native.events.map { it.untrustedSource })
+
+            DirectFleetBoardUsageUniFfi.boardProjectorFactoryOverride = null
+            MobileWireFfi.setTestAdapter(object : MobileWireFfi.Adapter {
+                override fun projectBoardReadResultJson(rawJson: String): String = withoutProvenance(rawJson)
+                override fun projectBoardUpdateJson(rawJson: String): String = withoutProvenance(rawJson)
+            })
+            val read = requireNotNull(MobileWireBoardProjector.projectBoardReadResult(raw.toString()))
+            assertEquals(listOf(null, "web"), read.events.map { it.untrustedSource })
+            val frame = JSONObject().put("type", "board_update").put("boardId", "brd_1")
+                .put("update", JSONObject().put("type", "event").put("event", rawEvent("ev-4", 4, untrusted("mail"))))
+            val update = MobileWireBoardProjector.projectBoardUpdate(frame.toString()) as ProjectedBoardUpdate.Event
+            assertEquals("mail", update.event.untrustedSource)
+        } finally {
+            DirectFleetBoardUsageUniFfi.boardProjectorFactoryOverride = null
+            MobileWireFfi.resetTestAdapter()
+        }
+    }
+
+    private fun withoutProvenance(rawJson: String): String = JSONObject(rawJson).apply {
+        optJSONArray("events")?.let { events -> for (i in 0 until events.length()) events.getJSONObject(i).remove("provenance") }
+        optJSONObject("update")?.optJSONObject("event")?.remove("provenance")
+    }.toString()
+
+    private class BareRustProjector(private val events: List<BoardEvent>) : RustBoardProjectorHandle {
+        override fun resetSnapshotJson(scope: RustBoardScope, snapshotJson: String) = RustBoardPatch(
+            boardId = "brd_1", epoch = "e1", revision = 1L, highWaterSeq = 2L, activeMemberCount = 0, readOnly = false, tombstoned = false,
+            events = events, receipts = emptyMap(), members = emptyList(), channels = emptyList(), plan = BoardPlanView(),
+        )
+        override fun applyUpdateJson(scope: RustBoardScope, updateJson: String): RustBoardApplyResult? = null
+        override fun drainPatch(scope: RustBoardScope, fromRevision: Long): RustBoardPatch? = null
+        override fun markRead(scope: RustBoardScope, seq: Long) = false
+        override fun removeScope(scope: RustBoardScope) = true
+        override fun revision(scope: RustBoardScope): Long? = null
+        override fun scopeCount() = 0
+    }
+
     @Test
     @Config(sdk = [34], qualifiers = "w411dp-h1600dp")
     fun boardTimelineMarksOnlyExternalPosts() {
@@ -513,12 +586,12 @@ class Beta21BrowserBoardConnDiagTest {
         body: suspend TestScope.(Link) -> Unit,
     ) = runTest {
         val link = link(store, bridge)
-        // An open connections page.
-        val page = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { link.client.pairingHost.connections.collect {} }
+        // The shipped client (CutoverGatedGoatCoreClient) always subscribes, page open or not.
+        val subscriber = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { link.client.pairingHost.connections.collect {} }
         try {
             body(link)
         } finally {
-            page.cancel()
+            subscriber.cancel()
             link.client.disconnectHost("a")
         }
     }
@@ -545,13 +618,13 @@ class Beta21BrowserBoardConnDiagTest {
         link.close(1006, "drop")
         val row = link.row
         val diagnosis = requireNotNull(row.diagnosis)
-        assertEquals("GOAT on Alpha did not answer", diagnosis.headline)
+        assertEquals("This device can't reach GOAT on Alpha", diagnosis.headline)
         assertEquals(listOf("This device", "GOAT on Alpha"), diagnosis.hops.map { it.label })
         assertEquals(
             "nothing proved where the drop happened, so the earlier hop stays unchecked",
             listOf(ConnectionHopResult.UNCHECKED, ConnectionHopResult.FAILED), diagnosis.hops.map { it.result },
         )
-        assertEquals("Make sure GOAT is running on Alpha.", diagnosis.steps.first())
+        assertEquals("Check this device's internet connection.", diagnosis.steps.first())
         val facts = diagnosis.facts.toMap()
         assertEquals("transport_closed", facts["Cause"])
         assertEquals("1", facts["Attempts"])
@@ -564,7 +637,7 @@ class Beta21BrowserBoardConnDiagTest {
         assertTrue(
             diagnosis.copyText,
             diagnosis.copyText.startsWith(
-                "GOAT connection to Alpha: GOAT on Alpha did not answer\n\nThis device: not checked\nGOAT on Alpha: FAILED\n\nCause: ",
+                "GOAT connection to Alpha: This device can't reach GOAT on Alpha\n\nThis device: not checked\nGOAT on Alpha: FAILED\n\nCause: ",
             ),
         )
     }
@@ -589,6 +662,36 @@ class Beta21BrowserBoardConnDiagTest {
         assertFalse(link.row.connectionFailed)
         link.client.disconnectHost("a")
         assertNull("a machine the person disconnected did not fail", link.row.diagnosis)
+    }
+
+    /** A repeating timer would keep the shipped client busy for as long as the app runs. */
+    @Test
+    fun aConnectedMachineIsNotReadAgainAndAgain() = linkTest { link ->
+        link.connect()
+        runCurrent()
+        var reads = 0
+        val host = LivePairingHost(
+            scope = backgroundScope,
+            workspaceFlow = MutableStateFlow(link.client.workspace.value),
+            pairingController = LiveGoatCoreClientPairing(
+                bridge = FakeNativeClientBridge(), penChannel = PenChannel.DEV, secretStore = HostStore(),
+                onPairingState = {}, onHostPaired = {}, onOpenManagedSocket = { _, _ -> },
+            ).apply { loadPersistedHosts() },
+            cloudAuth = link.client.cloudAuthController,
+            isConnected = { true },
+            isAuthExpired = { false },
+            onSelectHost = { CoreActionResult.Accepted },
+            onReconnectHost = { CoreActionResult.Accepted },
+            onForgetHost = { CoreActionResult.Accepted },
+            supervisorStateFor = { reads += 1; SupervisorHostState.Connected("s", 0L, 0L) },
+        )
+        backgroundScope.launch { host.connections.collect {} }
+        testScheduler.advanceTimeBy(5_000L)
+        runCurrent()
+        val settled = reads
+        testScheduler.advanceTimeBy(600_000L)
+        runCurrent()
+        assertEquals(settled, reads)
     }
 
     @Test
@@ -622,6 +725,9 @@ class Beta21BrowserBoardConnDiagTest {
         link.client.pairingHost.reconnectEnvironment("a")
         val diagnosis = requireNotNull(link.row.diagnosis)
         assertEquals("ERR_PEN_DIAL_FAILED", diagnosis.facts.toMap()["Error"])
+        assertEquals("This device could not prepare the connection", diagnosis.headline)
+        assertEquals("nothing left the phone", ConnectionHopResult.FAILED, diagnosis.hops.first().result)
+        assertTrue(diagnosis.hops.drop(1).all { it.result == ConnectionHopResult.UNCHECKED })
         assertFalse(diagnosis.toString(), "private-detail" in diagnosis.toString())
     }
 

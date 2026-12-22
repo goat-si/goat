@@ -77,7 +77,7 @@ fun RemoteBrowserScreen(
             onBack = onBack,
             onSelectTab = viewModel::selectTab,
             canCloseTab = state.canCloseTab,
-            onCloseTab = { state.selectedTabId?.let(viewModel::closeTab) },
+            onCloseTab = { state.openTabId?.let(viewModel::closeTab) },
         )
         if (state.canInteract) ControllingStrip()
         RemoteBrowserStage(

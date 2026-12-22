@@ -600,7 +600,13 @@ private fun Wave11FBrowserFloatCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(icon, contentDescription = null, tint = colors.foreground, modifier = Modifier.size(16.dp))
+                // The picture well already shows the lock; the label shows it only when the well is gone.
+                Icon(
+                    imageVector = if (showsPicture) Icons.Rounded.Public else icon,
+                    contentDescription = null,
+                    tint = colors.foreground,
+                    modifier = Modifier.size(16.dp),
+                )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = stringResource(R.string.w11f_remote_browser),
@@ -613,7 +619,8 @@ private fun Wave11FBrowserFloatCard(
                         text = subtitle,
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.foregroundMuted,
-                        maxLines = 1,
+                        // RN wraps the machine name (flex-wrap) instead of cutting it.
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }

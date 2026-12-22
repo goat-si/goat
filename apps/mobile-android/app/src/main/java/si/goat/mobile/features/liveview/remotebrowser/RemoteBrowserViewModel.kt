@@ -77,9 +77,13 @@ data class RemoteBrowserUiState(
     val canReleaseControl: Boolean
         get() = hasControlLease && pendingReleaseCount == 0 && !addressOpening && !stopInFlight
 
+    /** The tab on screen. A view opened without one learns it from the host's control state. */
+    val openTabId: String?
+        get() = (selectedTabId ?: control.tabId)?.ifBlank { null }
+
     /** The host closes a tab only for a caller with live control access (Rust connection/dispatch.rs LiveViewCloseTab). */
     val canCloseTab: Boolean
-        get() = control.surface == RemoteBrowserSurface.BROWSER && !selectedTabId.isNullOrBlank() && closingTabId == null &&
+        get() = control.surface == RemoteBrowserSurface.BROWSER && openTabId != null && closingTabId == null &&
             phoneMayOperate && hostAdvertisesControl && liveAccess == RemoteBrowserLiveAccess.CONTROL &&
             unavailableReason != "windowGone" && unavailableReason != "disconnected"
 
@@ -209,7 +213,7 @@ class RemoteBrowserViewModel(
             is RemoteBrowserFrame.Image -> {
                 disconnected = false
                 val state = _uiState.value
-                if (state.liveAccess == RemoteBrowserLiveAccess.OFF || state.selectedTabId in closedTabIds) return
+                if (state.liveAccess == RemoteBrowserLiveAccess.OFF || state.openTabId in closedTabIds) return
                 if (state.desktopStopped && !isFrameAfterStop(frame, state.stopAckAtMs)) return
                 withLiveStoreSession {
                     liveViewStore.setSessionStatus(storeSessionId, RustLiveViewSessionStatus.STREAMING)
@@ -284,13 +288,13 @@ class RemoteBrowserViewModel(
     }
 
     /**
-     * Closes the real tab on its host (web hostBrowserTabClose.ts:98-129). The host ends a takeover of the tab itself, so
-     * the phone keeps control until the close succeeds and a refused close changes nothing but the error line.
+     * Closes the real tab on its host (web hostBrowserTabClose.ts:98-129). The host ends a takeover of the tab itself
+     * (live_control/close.rs:148) and says so in its control state, so the phone sends no release of its own.
      */
     fun closeTab(tabId: String) {
         val snap = _uiState.value
         // Live hosts push no tab list, so the open tab may be the only one this view knows.
-        if (!snap.canCloseTab || (tabId != snap.selectedTabId && snap.tabs.none { it.tabId == tabId })) return
+        if (!snap.canCloseTab || (tabId != snap.openTabId && snap.tabs.none { it.tabId == tabId })) return
         _uiState.update { it.copy(closingTabId = tabId, errorMessage = null) }
         viewModelScope.launch {
             var failure: Throwable? = null
@@ -302,7 +306,7 @@ class RemoteBrowserViewModel(
                 failure = error
             }
             val now = _uiState.value
-            val reportedClosed = if (tabId == now.selectedTabId) {
+            val reportedClosed = if (tabId == now.openTabId) {
                 now.unavailableReason == "windowGone"
             } else {
                 now.tabs.none { it.tabId == tabId }
@@ -328,7 +332,7 @@ class RemoteBrowserViewModel(
             _uiState.update { it.copy(control = it.control.copy(controller = RemoteBrowserController.NONE, canOperate = false)) }
         }
         if (snap.tabs.any { it.tabId == tabId }) onTabs(snap.tabs.filterNot { it.tabId == tabId }, snap.ownersReady)
-        if (_uiState.value.selectedTabId == tabId) {
+        if (_uiState.value.openTabId == tabId) {
             _uiState.update { it.copy(frame = null, streamUnavailableReason = "windowGone") }
         }
     }
@@ -443,7 +447,7 @@ class RemoteBrowserViewModel(
         pendingReleaseTabs.clear()
         releaseGeneration++
         invalidateControlEpoch(releasePendingOpened = false)
-        controlQueue.clearAll(targetOf(_uiState.value.control))
+        if (!viewOnly) controlQueue.clearAll(targetOf(_uiState.value.control))
         _uiState.update {
             it.copy(
                 control = it.control.copy(controller = RemoteBrowserController.NONE, canOperate = false),
