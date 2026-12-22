@@ -179,6 +179,88 @@ final class Build23StorageMediaCacheTests: XCTestCase {
 
     // MARK: - IC-06: images inside text paragraphs
 
+    // MARK: - C-Gate findings
+
+    func testOmittedImageMustBeAnImageFile() throws {
+        let detail = try parse(#"{"item":{"type":"dynamic_tool","output":[{"type":"text","text":"t"},{"type":"image_omitted","viewedImagePath":"build/data.sqlite"}]}}"#)
+        XCTAssertTrue(detail.images.isEmpty)
+        XCTAssertEqual(detail.outputText, "t\n[image not available]")
+    }
+
+    /// The feed's own projection makes the inline text. The row shows that text when the detail has none, so an output
+    /// that is only a picture must answer with empty text.
+    func testPictureOnlyInlineOutputLeavesNoJSONUnderThePicture() throws {
+        let output: [String: Any] = ["content": [["type": "image", "mimeType": "image/png", "attachmentId": "timg_1"]]]
+        let inline = activity(detail: LiveGoatCoreClientFeedProjection.projectedTextValue(output))
+        XCTAssertTrue(inline.needsLazyDetailFetch)
+        let raw = LiveGoatCoreClientProjections.encodeJSON(["item": ["type": "dynamic_tool", "output": output]])
+        let detail = try XCTUnwrap(ThreadWorkItemDetailParser.parse(rawJSON: raw, activity: inline))
+        XCTAssertEqual(detail.images.map(\.id), ["timg_1"])
+        XCTAssertEqual(detail.outputText, "")
+    }
+
+    func testCodeThatLooksLikeAnImageIsNotDrawn() {
+        let code = "![a](https://example.test/x.png)"
+        let text = RustRichMarkdownTextDTO(
+            text: code + " b",
+            runs: [
+                .init(kind: .code, style: 0, linkIndex: nil, imageIndex: nil, mathIndex: nil, byteStart: 0, byteEnd: code.utf8.count),
+                .init(kind: .image, style: 0, linkIndex: nil, imageIndex: 0, mathIndex: nil, byteStart: code.utf8.count + 1, byteEnd: code.utf8.count + 2),
+            ],
+            links: [.init(href: "https://example.test/y.png", target: .web(url: "https://example.test/y.png"))], mathRanges: []
+        )
+        let doc = RustRichMarkdownDocumentDTO(blocks: [.init(id: 0, nodes: [.init(parent: nil, depth: 0, kind: .paragraph(text: text))])])
+        let parsed = RustRichMarkdownBridge.project(document: doc, preserveSoftBreaks: true)
+        let drawn = ThreadMarkdownProseGroupBuilder.group(blocks: parsed.blocks).flatMap { segment -> [String] in
+            if case .images(_, let images) = segment { return images.map(\.source) }
+            return []
+        }
+        XCTAssertFalse(drawn.contains("https://example.test/x.png"))
+    }
+
+    func testDownloadThatEndsAfterItsMachineWasRemovedKeepsNoFile() async throws {
+        let (client, bridge) = try await makeClient()
+        bridge.penHttpFetchHandler = { _, _ in
+            client.lock.withLock { _ = client.pairedMachines.removeValue(forKey: Self.envID) }
+            return PenHttpBinaryResponse(status: 200, contentType: "image/png", data: Data([1, 2]))
+        }
+        do {
+            let file = try await client.downloadMediaFile(
+                environmentId: Self.envID, path: "/api/media-gen/file/late", fileName: "late.png", mimeType: "image/png",
+                imageCache: GoatImageCache(diskCache: nil)
+            )
+            try? FileManager.default.removeItem(at: file.localFileURL)
+            XCTFail("a removed machine's media must not be written")
+        } catch {}
+    }
+
+    func testMachinePurgeEmptiesTheURLCaches() async throws {
+        let (base, root) = try makeStorage()
+        let responses = URLCache(memoryCapacity: 4 << 20, diskCapacity: 32 << 20, directory: root.appendingPathComponent("urlcache"))
+        let request = URLRequest(url: try XCTUnwrap(URL(string: "https://example.test/thumb.png")))
+        let response = try XCTUnwrap(HTTPURLResponse(url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: ["Cache-Control": "max-age=9999"]))
+        responses.storeCachedResponse(CachedURLResponse(response: response, data: Data([1])), for: request)
+        XCTAssertNotNil(responses.cachedResponse(for: request))
+        let storage = GoatClientCacheStorage(
+            cachesDirectory: base.cachesDirectory, temporaryDirectory: base.temporaryDirectory, imageCache: base.imageCache,
+            sentAttachmentCache: base.sentAttachmentCache, urlCaches: { [responses] }
+        )
+        await storage.removeMachineFiles(environmentID: Self.envID)
+        XCTAssertNil(responses.cachedResponse(for: request))
+    }
+
+    func testFileScreenAndViewerDrawTheAnimatedView() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/Features")
+        for file in ["DevTools/Files/FileScreen.swift", "Media/Viewer/ImageLightboxView.swift"] {
+            let source = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
+            XCTAssertTrue(source.contains("GoatAnimatedImageView(image:"), file)
+            XCTAssertFalse(source.contains(".swiftUIImage"), file)
+        }
+    }
+
+    // MARK: - IC-06: images inside text paragraphs
+
     private func mixedParagraph() -> RustRichMarkdownDocumentDTO {
         let text = RustRichMarkdownTextDTO(
             text: "Before shot after",

@@ -381,6 +381,7 @@ extension LiveGoatCoreClient {
                     try? FileManager.default.removeItem(at: dest)
                     throw GoatCoreError.rpcFailure(message: "Could not download file asset (HTTP \(sinkResp.status)).")
                 }
+                try requirePairedMachine(envID)
                 return dest
             } catch {
                 try? FileManager.default.removeItem(at: dest)
@@ -391,6 +392,7 @@ extension LiveGoatCoreClient {
         guard (200..<300).contains(binary.status) else {
             throw GoatCoreError.rpcFailure(message: "Could not download file asset (HTTP \(binary.status)).")
         }
+        try requirePairedMachine(envID)
         try binary.data.write(to: dest, options: .atomic)
         return dest
     }

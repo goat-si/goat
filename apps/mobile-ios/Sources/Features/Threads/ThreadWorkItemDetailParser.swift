@@ -58,11 +58,12 @@ public enum ThreadWorkItemDetailParser {
 
         let links = collectOutputLinks(rawOutput, depth: 0)
         var images = collectImages(rawOutput, itemID: activity.id)
-        if images.isEmpty, let path = viewedImagePath(in: bodyObj) ?? viewedImagePath(in: itemObj) ?? viewedImagePath(in: rawOutput),
-           viewedImageExtensions.contains((path as NSString).pathExtension.lowercased()) {
+        if images.isEmpty, let path = viewedImagePath(in: bodyObj) ?? viewedImagePath(in: itemObj) ?? viewedImagePath(in: rawOutput) {
             images = [viewedImage(path: path, mimeType: nil, itemID: activity.id)]
         }
         let outputText = formatOutputValue(rawOutput, hasImageBlocks: !images.isEmpty, omitLinks: !links.isEmpty)
+            // Without a text the row shows the JSON the feed received inline, under the picture it describes.
+            ?? (activity.outputNamesImages && !images.isEmpty ? "" : nil)
         let exitCode = (bodyObj["exitCode"] as? NSNumber)?.intValue ?? (itemObj["exitCode"] as? NSNumber)?.intValue
 
         var parsedScreenCell: ThreadScreenCellData?
@@ -252,9 +253,11 @@ public enum ThreadWorkItemDetailParser {
         ))
     }
 
+    /// The image file a tool viewed. Other file types are refused, as in RN (`isWorkspaceImagePreviewPath`).
     private static func viewedImagePath(in raw: Any?) -> String? {
         guard let dict = raw as? [String: Any] else { return nil }
         guard let path = viewedImageKeys.lazy.compactMap({ (dict[$0] as? String)?.feedTrimmedNonEmpty }).first,
+              viewedImageExtensions.contains((path as NSString).pathExtension.lowercased()),
               path.count <= 4096, path.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
         return path
     }

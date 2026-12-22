@@ -86,7 +86,11 @@ struct GoatClientCacheStorage: Sendable {
                 removeFiles(in: location)
             }
         }
-        for cache in urlCaches() { await Self.removeResponses(in: cache) }
+        for cache in urlCaches() {
+            let before = cache.currentDiskUsage
+            cache.removeAllCachedResponses()
+            await Self.waitForDeletion(in: cache, before: before)
+        }
     }
 
     func removeFiles(in location: Location) {
@@ -96,9 +100,7 @@ struct GoatClientCacheStorage: Sendable {
 
     /// `URLCache` deletes in the background, so this waits until its disk use has dropped. An empty cache never drops, so
     /// a small one gets one second, and only one worth reporting gets up to five.
-    private static func removeResponses(in cache: URLCache) async {
-        let before = cache.currentDiskUsage
-        cache.removeAllCachedResponses()
+    private static func waitForDeletion(in cache: URLCache, before: Int) async {
         guard before > 0 else { return }
         let deadline = ContinuousClock.now + .seconds(before > 1_000_000 ? 5 : 1)
         while cache.currentDiskUsage >= before, ContinuousClock.now < deadline, !Task.isCancelled {
@@ -151,6 +153,13 @@ struct GoatClientCacheStorage: Sendable {
         }
         await sentAttachmentCache.trimMemory()
         removeFiles(in: .sentAttachments)
+        // Web responses and Media Studio thumbnails are stored by address, which does not name the machine either.
+        for cache in urlCaches() {
+            let before = cache.currentDiskUsage
+            cache.removeAllCachedResponses()
+            // Removing a machine does not wait for the disk; the task keeps the cache alive until it is done.
+            Task.detached(priority: .utility) { await Self.waitForDeletion(in: cache, before: before) }
+        }
     }
 }
 

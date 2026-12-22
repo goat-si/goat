@@ -16,6 +16,8 @@ GIFs play.
   - Storage showed `ffiDrainBytesTotal`, a network counter. Clear trimmed memory, returned zeros and deleted no file.
   - The host sends `fileRevision` with each workspace asset URL, and iOS ignored it.
 - Red: with only the new tests added, 8 of 8 failed (16 assertions), each on the behaviour it names.
+- Independent review at a60e91e437: VERDICT: PASS, no P0 or P1, 3 P2 and 5 P3. The later fixes for its findings started
+  from 5 failing tests and were not reviewed again.
 
 ## Decisions
 
@@ -29,6 +31,8 @@ GIFs play.
   spare files newer than 10 minutes, which a share sheet may still be reading.
 - A viewed image travels as an attachment ID that holds its path, because the row views draw images by attachment ID.
   IDs in tool output must look like host IDs, so a tool cannot forge one that holds a path.
+- Web responses and Media Studio thumbnails are stored by address, so removing any machine empties both caches.
+- A viewed path must name an image file, as in React Native.
 - A GIF decodes one frame at a time. With Reduce Motion on, its first frame shows.
 
 ## Branch & Commits
@@ -40,11 +44,12 @@ goat2_ios_b23_l8_storage_media_cache.
 Observed 2026-12-22:
 
 - swift build --build-tests with warnings as errors: 0 errors, 0 warnings.
-- swift test --filter Build23StorageMediaCacheTests: 23 of 23 passed.
-- The same tests in a scratch copy of the package that links the macOS slice of the Rust core: 24 of 24 passed. The
+- swift test --filter Build23StorageMediaCacheTests: 29 of 29 passed.
+- The same tests in a scratch copy of the package that links the macOS slice of the Rust core: 30 of 30 passed. The
   extra test clears offline threads from the real SQLite store and checks that a composer draft is kept.
 - iOS Simulator build of the package, warnings as errors: passed. It does not link the Rust core.
-- Full swift test: 4540 run, 67 tests failed. The base, run the same way on the same loaded machine, fails 66 of
+- The same tests on an iOS 27.3 iPhone simulator: 28 of 28 passed. The GIF render test is macOS only.
+- Full swift test: FULLRESULT The base, run the same way on the same loaded machine, fails 66 of
   them. The other, a governor eviction test in Build15Live21HostP0FixesTests, failed 1 of 5 runs on each tree.
 
 NOT RUN: a build with the iOS slice of the Rust core (the Rust iOS targets are not installed on the build machine).

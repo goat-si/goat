@@ -527,6 +527,10 @@ public enum RustRichMarkdownBridge {
         }
         flushText()
         guard pieces.count > 1 else { return nil }
+        // Image paragraphs are recognised by their text, so code that spells an image must not stand alone.
+        for case .text(let spans) in pieces where ThreadMarkdownImage.imagesOnly(in: flattenedText(from: spans, fallback: "")) != nil {
+            return nil
+        }
         return pieces.enumerated().map { index, piece in
             // The first piece keeps the block's ID. The others get negative IDs made from it, so they stay the same while
             // a reply streams and never equal the ID of another block.
