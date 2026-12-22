@@ -131,25 +131,18 @@ class Beta21LiveVoiceParityTest {
     }
 
     @Test
-    fun p1_59_declineSendsDecideFalse() {
-        val call = Call()
-        call.start()
-        call.emit(1, work(state = "needs_confirmation", summary = "Delete the branch"))
-        val root = render { call.Overlay() }
-        click(root, "Decline")
-        assertEquals(listOf(false), call.decisions("req-1"))
-    }
-
-    @Test
     fun p1_59_approvalWithoutItsPayloadCanOnlyBeDeclined() {
         val call = Call()
         call.start()
         call.emit(1, work(state = "needs_confirmation", summary = null))
-        val names = labels(render { call.Overlay() })
+        val root = render { call.Overlay() }
+        val names = labels(root)
         assertTrue("Decline" in names)
         assertFalse("Approve" in names)
         call.holder.decide("req-1", true)
         assertEquals(emptyList<Boolean>(), call.decisions("req-1"))
+        click(root, "Decline")
+        assertEquals(listOf(false), call.decisions("req-1"))
     }
 
     @Test
