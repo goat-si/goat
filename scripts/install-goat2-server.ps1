@@ -569,8 +569,13 @@ try {
         # so a node outside ~\.goat2 (also not reached through a link) gets an ssh folder of its own, as goat2-host gives it.
         $resolveFolder = {
           param($Path)
-          $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
-          if ($item -and $item.Target) { $Path = @($item.Target)[0] }
+          for ($hop = 0; $hop -lt 16; $hop++) {
+            $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+            if (-not $item -or -not $item.Target) { break }
+            $linkTarget = @($item.Target)[0]
+            if (-not [IO.Path]::IsPathRooted($linkTarget)) { $linkTarget = Join-Path (Split-Path -Parent $Path) $linkTarget }
+            $Path = $linkTarget
+          }
           [IO.Path]::GetFullPath($Path).TrimEnd('\')
         }
         if ((& $resolveFolder $DataDir) -ine (& $resolveFolder (Join-Path $env:USERPROFILE '.goat2'))) {
