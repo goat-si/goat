@@ -122,7 +122,8 @@ fn matches_member_in_set(
     block_dynamic: bool,
     allow_numeric_index: bool,
 ) -> bool {
-    if is_dot(tokens.get(pos)) {
+    // `x?.[key]` is judged as `x[key]`.
+    if is_dot(tokens.get(pos)) && tokens.get(pos + 1) != Some(&EvalTok::LBracket) {
         return matches!(tokens.get(pos + 1), Some(EvalTok::Ident(m)) if names.contains(&m.as_str()));
     }
     let p = skip_opt_dot(tokens, pos);

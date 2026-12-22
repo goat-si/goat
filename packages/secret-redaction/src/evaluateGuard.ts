@@ -141,7 +141,8 @@ function matchesMemberInSet(
   if (isDot(tokens[pos])) {
     const m = tokens[pos + 1];
     if (m?.kind === "ident" && names.has(m.value)) return true;
-    return false;
+    // `x?.[key]` is judged as `x[key]`.
+    if (m?.kind !== "lBracket") return false;
   }
   const p = skipOptDot(tokens, pos);
   if (tokens[p]?.kind !== "lBracket") return false;

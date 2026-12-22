@@ -30,9 +30,9 @@ Baseline: `origin/goat2` at `041eafec55` (2026-12-22), which holds #7050 (`78084
 - (lane) A value only counts as compared or type-tested when nothing calls or indexes it (`1 === Object[k](window)`).
 - (lane) A method named `eval` may be defined in an object literal only. In a class body the guard cannot tell a definition from a
   call before a block (a field named `class`, then `static {`), so that stays refused, as on the baseline.
-- (lane) Four rules find aliases the baseline did not: `Object.create`, `new Proxy`, a statement ended by a line break
+- (lane) Five rules find aliases the baseline did not: `Object.create`, `new Proxy`, a name in `?.['name']`, a statement ended by a line break
   (`const d = document`, then `d[k]`), and a frame's window or document read off a known document. A name can stand for a document and
-  a window, and a new alias of one kind can hide the other. So where one of the four applied, the guard judges the expression a
+  a window, and a new alias of one kind can hide the other. So where one of the five applied, the guard judges the expression a
   second time without them, and refuses it if either look does. It then finds at least what the baseline finds.
 - (lane) A dynamic tag name in `createElement` is refused, as a dynamic key on `document` already is.
 - (lane) Electron checks a cross-origin subframe's permission without contents. The embedding origin decides whose tab it is, so
@@ -78,6 +78,9 @@ Linux x64, 2026-12-22, on the reviewed tree:
 - Its fourth round (`d48c135cd2`): 0 P0, 1 P1 (an alias found by a new rule hid one the baseline used, as in
   `let w = document`, `w.title`, `w = window; w.document[k]`). Fixed by the second look above. Its P2, a frame's window read off
   `document.querySelector(...)`, is closed too.
+- Its fifth round (`51b6ea3485`): 0 P0, 1 P1 (`window?.['frame1'][s]`, which only the baseline's TypeScript guard refused). Fixed by making
+  the reading of `?.['name']` the fifth rule above. While checking it, the fuzz found that `window?.[s]` passed both guards, on the
+  baseline too. That is closed as well.
 
 NOT RUN: macOS and Windows. NOT RUN: the packaged app with a live host. NOT RUN: `cargo test --workspace`.
 
@@ -93,6 +96,8 @@ NOT RUN: macOS and Windows. NOT RUN: the packaged app with a live host. NOT RUN:
   Still allowed, as on the baseline: active HTML in pieces (`[...].join('')`, or around a value it cannot read), nodes moved in from a
   `DOMParser` document, `Object` or `Function` stored from `x.constructor` under another name,
   an alias set through a condition, a parenthesised target or a function called where it is written
-  (`const o = c ? document : 0; o[k]`, `const d = (() => document)(); d[k]`), and `{ __proto__: window }` read directly. Some harmless expressions
+  (`const o = c ? document : 0; o[k]`, `const d = (() => document)(); d[k]`), `{ __proto__: window }` read directly, a frame's window taken by
+  `['contentWindow']` or destructured, or its `document` stored in a variable, a named frame read as a member (`window.frame1[s]`), and a
+  name that held a document before a window. The guard stops direct reads, not a determined script. Some harmless expressions
   stay refused: a computed tag name, and a constant `innerHTML` write beside a decoder such as `decodeURIComponent`. The refusal
   now names the rules, so the expression can be changed.

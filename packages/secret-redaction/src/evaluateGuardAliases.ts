@@ -74,7 +74,7 @@ export interface SensitiveAliases {
   /** Set once a classification nested deeper than MAX_HOST_NESTING; the guard then refuses. */
   tooDeep: boolean;
   /**
-   * Whether the wider rules apply: `Object.create`, `Proxy`, a statement ended by a line break, and a frame's window or
+   * Whether the wider rules apply: `Object.create`, `Proxy`, `?.['name']`, a statement ended by a line break, and a frame's window or
    * document read off a known host. An alias they add can hide one of another kind, so where one applied (`widened`), the
    * guard judges the expression without them too.
    */
@@ -379,6 +379,18 @@ function widens(aliases: SensitiveAliases): boolean {
   return aliases.wide;
 }
 
+/** The member read at pos, for a host's chain; `?.['name']` is read by its name only as a wider rule, else it stays a host's. */
+function readMember(tokens: ReadonlyArray<EvalTok>, pos: number, aliases: SensitiveAliases): { readonly name: string; readonly next: number } | null {
+  const member = matchSimpleMemberName(tokens, pos);
+  const optionalKey = tokens[pos]?.kind === "optDot" && tokens[pos + 1]?.kind === "lBracket";
+  return member !== null && optionalKey && !widens(aliases) ? null : member;
+}
+
+function readMethod(tokens: ReadonlyArray<EvalTok>, pos: number, names: ReadonlySet<string>, aliases: SensitiveAliases): number {
+  const member = readMember(tokens, pos, aliases);
+  return member !== null && names.has(member.name) ? member.next : -1;
+}
+
 function varKind(aliases: SensitiveAliases, name: string): HostKind | null {
   if (aliases.doc.has(name)) return "doc";
   if (aliases.global.has(name)) return "global";
@@ -446,19 +458,19 @@ function resolveChainAtom(
     return none;
   }
   if (first.value === "Document" || first.value === "HTMLDocument") {
-    const m = matchSimpleMemberName(tokens, pos + 1);
+    const m = readMember(tokens, pos + 1, aliases);
     return m?.name === "prototype" ? { kind: "doc", cur: m.next } : none;
   }
   if (first.value === "Navigator") {
-    const m = matchSimpleMemberName(tokens, pos + 1);
+    const m = readMember(tokens, pos + 1, aliases);
     return m?.name === "prototype" ? { kind: "nav", cur: m.next } : none;
   }
   if (first.value === "Performance") {
-    const m = matchSimpleMemberName(tokens, pos + 1);
+    const m = readMember(tokens, pos + 1, aliases);
     return m?.name === "prototype" ? { kind: "perf", cur: m.next } : none;
   }
   if (first.value === "Object" || first.value === "Reflect") {
-    const createParen = first.value === "Object" ? matchMethodAfter(tokens, pos + 1, CREATE_METHODS) : -1;
+    const createParen = first.value === "Object" ? readMethod(tokens, pos + 1, CREATE_METHODS, aliases) : -1;
     if (createParen !== -1 && widens(aliases)) {
       const args = splitTopLevelArgs(tokens, createParen);
       const close = findMatchingParenEnd(tokens, createParen);
@@ -466,7 +478,7 @@ function resolveChainAtom(
       if (proto === undefined || close > end) return none;
       return { kind: classifySpreadableHost(tokens, proto.start, proto.end, aliases), cur: close };
     }
-    const protoParen = matchMethodAfter(tokens, pos + 1, GET_PROTOTYPE_OF_METHODS);
+    const protoParen = readMethod(tokens, pos + 1, GET_PROTOTYPE_OF_METHODS, aliases);
     if (protoParen === -1) return none;
     const close = findMatchingParenEnd(tokens, protoParen);
     if (close === -1 || close > end) return none;
@@ -476,7 +488,7 @@ function resolveChainAtom(
     return none;
   }
   if (first.value === "Array") {
-    const factoryParen = matchMethodAfter(tokens, pos + 1, ARRAY_FACTORY_METHODS);
+    const factoryParen = readMethod(tokens, pos + 1, ARRAY_FACTORY_METHODS, aliases);
     if (factoryParen === -1 || tokens[factoryParen]?.kind !== "lParen") return none;
     return resolveArgsHost(tokens, factoryParen, end, aliases);
   }
@@ -520,7 +532,7 @@ export function walkHostChain(
   let afterNext = false;
   while (kind !== null && cur < end) {
     if (hooks.isBlockedAt?.(cur, kind)) return stop(kind, cur, true);
-    const m = matchSimpleMemberName(tokens, cur);
+    const m = readMember(tokens, cur, aliases);
     if (m) {
       const name = m.name;
       const callParen = tokens[m.next]?.kind === "lParen" ? m.next : -1;

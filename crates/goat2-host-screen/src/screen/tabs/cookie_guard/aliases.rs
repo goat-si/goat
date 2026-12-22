@@ -253,7 +253,7 @@ pub(super) struct SensitiveAliases {
     classify_memo: RefCell<ClassifyMemo>,
     depth: Cell<usize>,
     too_deep: Cell<bool>,
-    /// Whether the wider rules apply: `Object.create`, `Proxy`, a statement ended by a line break, and a frame's window
+    /// Whether the wider rules apply: `Object.create`, `Proxy`, `?.['name']`, a statement ended by a line break, and a frame's window
     /// or document read off a known host. An alias they add can hide one of another kind, so where one applied
     /// (`widened`), the guard judges the expression without them too.
     wide: bool,
@@ -495,6 +495,28 @@ pub(super) fn match_method_after(tokens: &Toks, pos: usize, names: &[&str]) -> O
     names.contains(&name).then_some(next)
 }
 
+/// The member read at `pos`, for a host's chain; `?.['name']` is read by its name only as a wider rule, else it stays
+/// a host's.
+fn read_member<'a>(
+    tokens: &'a Toks,
+    pos: usize,
+    aliases: &SensitiveAliases,
+) -> Option<(&'a str, usize)> {
+    let optional_key = tokens.get(pos) == Some(&EvalTok::OptDot)
+        && tokens.get(pos + 1) == Some(&EvalTok::LBracket);
+    match_simple_member_name(tokens, pos).filter(|_| !optional_key || aliases.widens())
+}
+
+fn read_method(
+    tokens: &Toks,
+    pos: usize,
+    names: &[&str],
+    aliases: &SensitiveAliases,
+) -> Option<usize> {
+    let (name, next) = read_member(tokens, pos, aliases)?;
+    names.contains(&name).then_some(next)
+}
+
 fn slice_mentions_doc_proto_target(tokens: &Toks, start: usize, end: usize) -> bool {
     let hi = end.min(tokens.len());
     hi > start && tokens.doc_proto_prefix[hi] > tokens.doc_proto_prefix[start]
@@ -699,7 +721,7 @@ fn resolve_chain_atom(
         }
         return none;
     }
-    let prototype_of = |kind: HostKind| match match_simple_member_name(tokens, pos + 1) {
+    let prototype_of = |kind: HostKind| match read_member(tokens, pos + 1, aliases) {
         Some(("prototype", next)) => (Some(kind), next),
         _ => none,
     };
@@ -708,10 +730,10 @@ fn resolve_chain_atom(
         "Navigator" => prototype_of(HostKind::Nav),
         "Performance" => prototype_of(HostKind::Perf),
         "Object"
-            if match_method_after(tokens, pos + 1, &["create"]).is_some() && aliases.widens() =>
+            if read_method(tokens, pos + 1, &["create"], aliases).is_some() && aliases.widens() =>
         {
             // What `Object.create(proto)` returns reads through to proto, so it is judged as proto.
-            let Some(paren) = match_method_after(tokens, pos + 1, &["create"]) else {
+            let Some(paren) = read_method(tokens, pos + 1, &["create"], aliases) else {
                 return none;
             };
             let Some(close) = find_matching_paren_end(tokens, paren).filter(|&c| c <= end) else {
@@ -723,7 +745,8 @@ fn resolve_chain_atom(
             }
         }
         "Object" | "Reflect" => {
-            let Some(proto_paren) = match_method_after(tokens, pos + 1, &["getPrototypeOf"]) else {
+            let Some(proto_paren) = read_method(tokens, pos + 1, &["getPrototypeOf"], aliases)
+            else {
                 return none;
             };
             let Some(close) = find_matching_paren_end(tokens, proto_paren).filter(|&c| c <= end)
@@ -738,7 +761,7 @@ fn resolve_chain_atom(
                 none
             }
         }
-        "Array" => match match_method_after(tokens, pos + 1, ARRAY_FACTORY_METHODS) {
+        "Array" => match read_method(tokens, pos + 1, ARRAY_FACTORY_METHODS, aliases) {
             Some(paren) if tokens.get(paren) == Some(&EvalTok::LParen) => {
                 resolve_args_host(tokens, paren, end, aliases)
             }
@@ -804,7 +827,7 @@ pub(super) fn walk_host_chain(
         if is_blocked_at.is_some_and(|check| check(cur, k)) {
             return stop(kind, cur, true);
         }
-        if let Some((name, next)) = match_simple_member_name(tokens, cur) {
+        if let Some((name, next)) = read_member(tokens, cur, aliases) {
             let mapped = match name {
                 "__proto__" => Some(k),
                 "document" if k == HostKind::Global => Some(HostKind::Doc),

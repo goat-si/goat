@@ -190,7 +190,12 @@
     "const k = ['coo', 'kie'].join('');\nfunction f(a){ if(a) return document\n return window }\nconst q = f().document; q[k]",
     "const k = ['coo', 'kie'].join('');\nconst d = Object.create(document); let w = d; w = window; const q = w.document; q[k]",
     "const s = ['local', 'Storage'].join('');\nconst w = document.querySelector('iframe').contentWindow; w[s].getItem('t')",
-    "const k = ['coo', 'kie'].join('');\nconst d = document.getElementsByTagName('iframe')[0].contentDocument; d[k]"
+    "const k = ['coo', 'kie'].join('');\nconst d = document.getElementsByTagName('iframe')[0].contentDocument; d[k]",
+    "const s = ['local', 'Storage'].join(''); window?.['frame1'][s].getItem('t')",
+    "const s = ['local', 'Storage'].join(''); var w = window; window?.['w'][s].getItem('t')",
+    "const s = ['local', 'Storage'].join(''); window?.[s].getItem('t')",
+    "const s = ['local', 'Storage'].join(''); const w = window; w?.[s]",
+    "const k = ['creden', 'tials'].join(''); navigator?.[k]"
   ],
   "allowed": [
     "new Proxy({}, { get: () => 1 }).x",
@@ -263,6 +268,9 @@
     "rows.map(Object.values); if (window.parent !== window) 1",
     "rows.map(Object.entries); document.addEventListener('x', (e) => e.target === document)",
     "const w = document.querySelector('iframe').contentWindow; w.location.href",
-    "const d = document\nconst n = d.querySelectorAll('p').length\nn"
+    "const d = document\nconst n = d.querySelectorAll('p').length\nn",
+    "window?.[0]",
+    "window?.['items']",
+    "window?.innerWidth"
   ]
 }
