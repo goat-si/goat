@@ -30,6 +30,9 @@ private const val MAX_DECODE_WIDTH_PX: Int = 2048
 /** Widest box a feed image is decoded for. */
 internal const val MAX_FEED_DECODE_WIDTH_PX: Int = 1200
 
+/** Longest side of a cropped feed image. A long page needs more than [MAX_DECODE_WIDTH_PX] to fill its tile sharply. */
+private const val MAX_CROPPED_DECODE_SIDE_PX: Int = 4096
+
 internal data class CachedMediaBitmap(
     val image: ImageBitmap,
     val byteCount: Int,
@@ -215,14 +218,14 @@ internal data class MediaDecodeTarget(val widthPx: Int, val heightPx: Int, val c
     /** Appended to the memory cache key, so the same image can be cached for several boxes. */
     val cacheKeySuffix: String get() = "#${widthPx}x$heightPx${if (cover) "c" else "f"}"
 
-    /** Never larger than the source, and never longer than [MAX_DECODE_WIDTH_PX] on one side. */
+    /** Never larger than the source, and bounded on its longest side. */
     fun decodedSize(sourceWidth: Int, sourceHeight: Int): Pair<Int, Int> {
         val byWidth = widthPx.toFloat() / sourceWidth
         val byHeight = heightPx.toFloat() / sourceHeight
         val scale = minOf(
             1f,
             if (cover) maxOf(byWidth, byHeight) else minOf(byWidth, byHeight),
-            MAX_DECODE_WIDTH_PX.toFloat() / maxOf(sourceWidth, sourceHeight),
+            (if (cover) MAX_CROPPED_DECODE_SIDE_PX else MAX_DECODE_WIDTH_PX).toFloat() / maxOf(sourceWidth, sourceHeight),
         )
         return (sourceWidth * scale).roundToInt().coerceAtLeast(1) to (sourceHeight * scale).roundToInt().coerceAtLeast(1)
     }

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.media.ExifInterface
+import android.os.Build
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -26,13 +27,19 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -43,6 +50,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.util.ReflectionHelpers
 import si.goat.mobile.core.media.DirectDiskRichMediaHost
 import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.core.media.HostCallResult
@@ -58,10 +66,15 @@ import si.goat.mobile.features.mcpapp.McpAppTestComposeHost
 import si.goat.mobile.features.media.studio.MediaDecodeTarget
 import si.goat.mobile.features.media.studio.MediaMaskCanvasOverlay
 import si.goat.mobile.features.media.studio.MediaViewerOverlay
+import si.goat.mobile.features.media.studio.PenMediaCacheKind
+import si.goat.mobile.features.media.studio.PenMediaDiskCacheBackend
+import si.goat.mobile.features.media.studio.PenMediaDiskCacheConfig
+import si.goat.mobile.features.media.studio.PenMediaDiskCacheEntry
 import si.goat.mobile.features.media.studio.UnifiedMediaCache
 import si.goat.mobile.features.media.studio.decodeAnimatedDrawable
 import si.goat.mobile.features.media.studio.decodeBitmapForTarget
 import si.goat.mobile.features.media.studio.isAnimatedImageHeader
+import si.goat.mobile.features.media.studio.openPenMediaDiskCacheBackend
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.media.DecodedMedia
@@ -70,8 +83,14 @@ import si.goat.mobile.features.richcontent.media.MarkdownImageRef
 import si.goat.mobile.features.richcontent.media.MessageAttachmentList
 import si.goat.mobile.features.richcontent.media.RichMarkdownImage
 import si.goat.mobile.features.richcontent.media.hasOriginalMedia
+import si.goat.mobile.features.richcontent.media.loadAndDecodeCachedMedia
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationHost
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
 
-private const val MIB = 1024 * 1024
 private const val SHOT_WIDTH = 1179
 private const val SHOT_HEIGHT = 2556
 
@@ -112,8 +131,9 @@ class Beta22MediaDecodingGalleryTest {
     fun aScreenshotOnATileOfAFourImageMessageUsesUnderTwoMebibytes() {
         val images = (1..4).map { MessageAttachmentRef("att-$it", "photo-$it.png", "image/png", 0L) }
         show(iphoneScreenshot()) { MessageAttachmentList(images) }
-        val used = UnifiedMediaCache.store.memorySizeBytes()
-        assertTrue("four grid tiles used $used bytes", used in 1..8 * MIB)
+        assertEquals("four grid tiles of 480 x 1041", 4 * 480 * 1041 * 4, UnifiedMediaCache.store.memorySizeBytes())
+        UnifiedMediaCache.purgeEnvironment("env-1")
+        assertEquals("purging the machine drops its feed images", 0, UnifiedMediaCache.store.memorySizeBytes())
     }
 
     /** 1 px stripes survive only when the viewer draws the file's own pixels. */
@@ -137,7 +157,7 @@ class Beta22MediaDecodingGalleryTest {
         assertEquals(40 to 30, fitted.decodedSize(40, 30))
         val tile = MediaDecodeTarget(480, 288, cover = true)
         assertEquals("a cropped tile is filled", 480 to 1041, tile.decodedSize(SHOT_WIDTH, SHOT_HEIGHT))
-        assertEquals("a long strip stays bounded", 41 to 2048, tile.decodedSize(400, 20_000))
+        assertEquals("a long strip stays bounded", 82 to 4096, tile.decodedSize(400, 20_000))
     }
 
     /** A camera photo is stored sideways with an EXIF quarter turn. Its target describes the upright image. */
@@ -169,6 +189,39 @@ class Beta22MediaDecodingGalleryTest {
         assertFalse(reduced.copy(reduced = false, animated = true).hasOriginalMedia())
         assertTrue(reduced.copy(reduced = false).hasOriginalMedia())
         assertFalse(DecodedMedia.Failed(null).hasOriginalMedia())
+    }
+
+    /** With a full disk there is no file to read later, so the viewer's result carries the downloaded bytes. */
+    @Test
+    fun withoutADiskCacheCopyAndShareStillGetTheDownloadedFile() {
+        val gif = redThenBlueGif()
+        val cacheDir = host.activity.cacheDir
+        val disk = openPenMediaDiskCacheBackend(PenMediaDiskCacheConfig(File(cacheDir, "full-disk").absolutePath))!!
+        PenMediaDiskCacheBackend.directBindingFactory = {
+            object : PenMediaDiskCacheBackend by disk {
+                override fun publishPart(
+                    environmentId: String,
+                    path: String,
+                    kind: PenMediaCacheKind,
+                    partPath: String,
+                    contentType: String,
+                    nowMs: Long,
+                ): PenMediaDiskCacheEntry = error("disk full")
+            }
+        }
+        try {
+            UnifiedMediaCache.initCacheDir(File(cacheDir, "full-disk"))
+            val loaded = runBlocking {
+                loadAndDecodeCachedMedia("live:md:env-1:thr-1:/loop.gif", "loop.gif", "image/gif", Dispatchers.Unconfined) {
+                    HostCallResult.Success(HostMediaPayload("loop.gif", "image/gif", gif))
+                }
+            }
+            assertArrayEquals(gif, (loaded as DecodedMedia.Raster).bytes)
+            assertEquals("a full-size image stays out of memory", 0, UnifiedMediaCache.store.memorySizeBytes())
+        } finally {
+            PenMediaDiskCacheBackend.directBindingFactory = null
+            UnifiedMediaCache.initCacheDir(cacheDir)
+        }
     }
 
     // ---- IC-09: tool screenshots ----
@@ -226,8 +279,10 @@ class Beta22MediaDecodingGalleryTest {
             file.writeBytes(content)
             assertNull(decodeAnimatedDrawable(file, null))
         }
-        file.delete()
-        assertNull(decodeAnimatedDrawable(file, null))
+        file.writeBytes(redThenBlueGif())
+        assertNotNull(decodeAnimatedDrawable(file, null))
+        ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", 27)
+        assertNull("Android 8.1 has no ImageDecoder", decodeAnimatedDrawable(file, null))
     }
 
     // ---- Status bar icons over dark surfaces ----
@@ -250,7 +305,7 @@ class Beta22MediaDecodingGalleryTest {
         host.activity.applySystemBarAppearance(darkTheme = false)
         var open by mutableStateOf(true)
         show(iphoneScreenshot()) {
-            if (open) MediaMaskCanvasOverlay("/repo/a.png", loadBitmap = { null }, onCancel = {}, onExportMask = { true })
+            if (open) MaskEditor()
         }
         assertFalse("mask editor open", darkStatusBarIcons(host.activity.window))
         open = false
@@ -263,13 +318,7 @@ class Beta22MediaDecodingGalleryTest {
         host.activity.applySystemBarAppearance(darkTheme = false)
         var open by mutableStateOf(true)
         show(iphoneScreenshot()) {
-            if (open) {
-                MediaViewerOverlay(
-                    environmentId = "env-1", items = listOf(imageItem()), initialId = "m1", capabilities = null,
-                    hostCalls = object : MediaHostCalls {}, findItem = { null }, loadMediaBitmap = { null },
-                    onClose = {}, onToggleSaved = {}, onDelete = {}, onEdit = {}, onReuse = {},
-                )
-            }
+            if (open) StudioViewer()
         }
         assertFalse("viewer open", darkStatusBarIcons(host.activity.window))
         open = false
@@ -277,7 +326,42 @@ class Beta22MediaDecodingGalleryTest {
         assertTrue("viewer closed", darkStatusBarIcons(host.activity.window))
     }
 
+    /** Media Studio is a pushed page. The navigation host paints the strip behind the status bar in the light screen color. */
+    @Test
+    fun theStudioViewerAndTheMaskEditorAreDarkBehindTheStatusBar() {
+        val overlays = listOf<Pair<String, @Composable () -> Unit>>("viewer" to { StudioViewer() }, "mask editor" to { MaskEditor() })
+        for ((name, overlay) in overlays) {
+            val registry = GoatDestinationRegistry().apply { register(GoatRouteName.MediaStudio) { overlay() } }
+            val navigator = GoatNavigator(GoatNavigationState(), registry)
+            show(iphoneScreenshot()) { GoatNavigationHost(navigator) {} }
+            navigator.navigate(GoatRoute.MediaStudio("env-1"))
+            host.pumpFrames(40)
+            val statusBar = 72
+            val insets = WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, statusBar, 0, 0))
+                .setVisible(WindowInsetsCompat.Type.statusBars(), true)
+                .build()
+            composeRoots(host.activity.window.decorView).forEach { ViewCompat.dispatchApplyWindowInsets(it as View, insets) }
+            host.pumpFrames()
+            val drawn = draw(host.activity.window.decorView)
+            for (y in listOf(2, statusBar - 2, statusBar + 2)) {
+                assertTrue("$name at y=$y", Color.luminance(drawn.getPixel(300, y)) < 0.05f)
+            }
+        }
+    }
+
     // ---- Helpers ----
+
+    @Composable
+    private fun StudioViewer() = MediaViewerOverlay(
+        environmentId = "env-1", items = listOf(imageItem()), initialId = "m1", capabilities = null,
+        hostCalls = object : MediaHostCalls {}, findItem = { null }, loadMediaBitmap = { null },
+        onClose = {}, onToggleSaved = {}, onDelete = {}, onEdit = {}, onReuse = {},
+    )
+
+    @Composable
+    private fun MaskEditor() =
+        MediaMaskCanvasOverlay("/repo/a.png", loadBitmap = { null }, onCancel = {}, onExportMask = { true })
 
     private fun imageItem() = MediaLibraryItem(
         id = "m1", kind = MediaKind.IMAGE, operation = MediaOperation.GENERATE_IMAGE, prompt = "", provider = "p", model = "m",

@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,6 +59,7 @@ import si.goat.mobile.core.media.MediaHostCalls
 import si.goat.mobile.core.media.MediaKind
 import si.goat.mobile.core.media.MediaLibraryItem
 import si.goat.mobile.features.richcontent.media.LightStatusBarIcons
+import si.goat.mobile.features.richcontent.media.backgroundUpToStatusBar
 
 /**
  * Fullscreen Media viewer ported 1:1 from
@@ -135,7 +135,7 @@ fun MediaViewerOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = backdropAlpha)),
+                .backgroundUpToStatusBar(Color.Black.copy(alpha = backdropAlpha)),
         )
         Column(
             modifier = Modifier

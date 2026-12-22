@@ -21,6 +21,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -30,9 +31,15 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -128,6 +135,8 @@ internal sealed interface DecodedMedia {
         fun hasOriginal(): Boolean =
             ephemeralBytes != null || diskFile?.let { it.isFile && it.length() > 0L } == true || !(reduced || animated)
 
+        fun withOriginalBytes(original: ByteArray): Raster = copy(ephemeralBytes = original)
+
         fun withMaterializedBytes(): Raster =
             if (ephemeralBytes != null) this else copy(ephemeralBytes = bytes)
     }
@@ -181,7 +190,7 @@ private fun storeUnifiedDecodedMedia(cacheKey: String, target: MediaDecodeTarget
     when (media) {
         is DecodedMedia.Raster -> {
             // The viewer reads a full-size image from disk again. In memory it would push out the feed's images.
-            if (target == null && diskFile != null) return
+            if (target == null) return
             UnifiedMediaCache.putMemory(
                 memoryKey(cacheKey, target),
                 CachedDecodedMedia.Raster(
@@ -320,7 +329,12 @@ internal suspend fun loadAndDecodeCachedMedia(
                 if (decoded !is DecodedMedia.Failed) {
                     storeUnifiedDecodedMedia(cacheKey, target, decoded, diskFile)
                 }
-                decoded
+                // Without a file on disk, copy and share need the bytes that were just downloaded.
+                if (target == null && diskFile == null && decoded is DecodedMedia.Raster) {
+                    decoded.withOriginalBytes(payload.bytes)
+                } else {
+                    decoded
+                }
             }
         }
     }
@@ -674,6 +688,17 @@ private fun GalleryPageContent(
 /** True when sharing or copying this media gives the person the file itself. */
 internal fun DecodedMedia.hasOriginalMedia(): Boolean =
     this is DecodedMedia.Svg || (this is DecodedMedia.Raster && hasOriginal())
+
+/**
+ * Paints [color] behind a dark full-screen surface and over the status bar strip above it. A pushed page starts below the
+ * status bar, and the navigation host paints that strip in the theme's screen color, where light icons are unreadable.
+ */
+@Composable
+internal fun Modifier.backgroundUpToStatusBar(color: Color): Modifier {
+    var windowTop by remember { mutableFloatStateOf(0f) }
+    return onGloballyPositioned { windowTop = it.positionInWindow().y }
+        .drawBehind { drawRect(color, Offset(0f, -windowTop), Size(size.width, size.height + windowTop)) }
+}
 
 /**
  * Keeps the clock and battery icons light while a dark full-screen surface is open, whatever the app theme is. They
