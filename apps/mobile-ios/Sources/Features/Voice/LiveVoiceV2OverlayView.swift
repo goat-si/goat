@@ -150,6 +150,8 @@ public struct LiveVoiceV2OverlayView: View {
     public let onMinimize: (() -> Void)?
     public let onDismiss: () -> Void
     public let onOpenSystemSettings: (() -> Void)?
+    /// Opens a work card's thread and keeps the call. Nil hides the button.
+    public let onOpenThread: ((String) -> Void)?
 
     @State private var showByokSettings = false
 
@@ -161,7 +163,8 @@ public struct LiveVoiceV2OverlayView: View {
         handlesBackgroundTransitions: Bool = true,
         onMinimize: (() -> Void)? = nil,
         onDismiss: @escaping () -> Void,
-        onOpenSystemSettings: (() -> Void)? = nil
+        onOpenSystemSettings: (() -> Void)? = nil,
+        onOpenThread: ((String) -> Void)? = nil
     ) {
         self.controller = controller
         self.byokViewModel = byokViewModel
@@ -171,7 +174,11 @@ public struct LiveVoiceV2OverlayView: View {
         self.onMinimize = onMinimize
         self.onDismiss = onDismiss
         self.onOpenSystemSettings = onOpenSystemSettings
+        self.onOpenThread = onOpenThread
     }
+
+    /// Kept with the call, so minimizing does not lose what was typed.
+    private var typedReply: LiveVoiceTypedReply { controller.typedReply }
 
     public var body: some View {
         VStack(spacing: 0) {
@@ -406,53 +413,15 @@ public struct LiveVoiceV2OverlayView: View {
     private var workCardsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(controller.workItems) { work in
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        if work.state == .needsConfirmation {
-                            Circle()
-                                .fill(palette.attention.color)
-                                .frame(width: GoatTokens.Layout.attentionDotSize, height: GoatTokens.Layout.attentionDotSize)
-                        }
-                        Text(work.title)
-                            .font(GoatTokens.Typography.rowTitle)
-                            .foregroundStyle(palette.foreground.color)
+                LiveVoiceV2WorkCardView(
+                    work: work,
+                    canType: controller.canType,
+                    onOpenThread: onOpenThread,
+                    onType: { typedReply.open(subject: work.title) },
+                    onDecide: { requestID, approve in
+                        Task { await controller.decideWork(requestID: requestID, approve: approve) }
                     }
-
-                    if let summary = work.summary, !summary.isEmpty {
-                        Text(summary)
-                            .font(GoatTokens.Typography.caption)
-                            .foregroundStyle(palette.foregroundMuted.color)
-                    }
-
-                    if work.state == .needsConfirmation, let requestID = work.requestID {
-                        HStack(spacing: 10) {
-                            Button("Approve") {
-                                Task { await controller.decideWork(requestID: requestID, approve: true) }
-                            }
-                            .font(GoatTokens.Typography.pill)
-                            .foregroundStyle(palette.primaryForeground.color)
-                            .padding(.horizontal, 16)
-                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                            .background(palette.primary.color)
-                            .clipShape(Capsule())
-                            .buttonStyle(.plain)
-
-                            Button("Decline") {
-                                Task { await controller.decideWork(requestID: requestID, approve: false) }
-                            }
-                            .font(GoatTokens.Typography.pill)
-                            .foregroundStyle(palette.foreground.color)
-                            .padding(.horizontal, 16)
-                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                            .background(palette.groupedCard.color)
-                            .clipShape(Capsule())
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(GoatTokens.Layout.cardPadding)
-                .goatCardStyle(palette, radius: GoatTokens.Radius.card)
+                )
             }
         }
     }
@@ -499,51 +468,15 @@ public struct LiveVoiceV2OverlayView: View {
     // MARK: - Thumb-Zone Bottom Control Dock (`PHIL-01`, `PHIL-04`, `PHIL-07`)
 
     private var bottomControlDock: some View {
-        HStack(spacing: 12) {
-            dockButton(
-                symbol: controller.isMuted ? "mic.slash.fill" : "mic.fill",
-                label: controller.isMuted ? "Unmute" : "Mute",
-                isPrimary: controller.isMuted,
-                isDestructive: false,
-                isDisabled: !controller.phase.isActiveSession
-            ) {
-                Task { await controller.toggleMute() }
-            }
-
-            dockButton(
-                symbol: controller.isSpeakerEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
-                label: controller.isSpeakerEnabled ? "Speaker on" : "Speaker off",
-                isPrimary: false,
-                isDestructive: false,
-                isDisabled: !controller.phase.isActiveSession
-            ) {
-                Task { await controller.toggleSpeaker() }
-            }
-
-            dockButton(
-                symbol: "hand.raised.fill",
-                label: "Stop speaking",
-                isPrimary: controller.canBargeIn,
-                isDestructive: false,
-                isDisabled: !controller.canBargeIn
-            ) {
-                Task { await controller.bargeIn(reason: "user_barge_in") }
-            }
-
-            dockButton(
-                symbol: "phone.down.fill",
-                label: "End call",
-                isPrimary: false,
-                isDestructive: true,
-                isDisabled: false
-            ) {
-                Task {
-                    await controller.endSession(reason: "user_end")
-                    onDismiss()
+        VStack(spacing: 12) {
+            if typedReply.isOpen, controller.phase.isActiveSession {
+                LiveVoiceTypedReplyField(reply: typedReply, canType: controller.canType) {
+                    Task { await typedReply.send(with: controller) }
                 }
             }
+            dockButtons
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 12)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity)
         .background(palette.card.color)
@@ -556,9 +489,71 @@ public struct LiveVoiceV2OverlayView: View {
         .padding(.bottom, 12)
     }
 
+    private var dockButtons: some View {
+        HStack(spacing: 4) {
+            dockButton(
+                symbol: controller.isMuted ? "mic.slash.fill" : "mic.fill",
+                label: controller.isMuted ? "Unmute" : "Mute",
+                isPrimary: controller.isMuted,
+                isDestructive: false,
+                isDisabled: !controller.phase.isActiveSession
+            ) {
+                Task { await controller.toggleMute() }
+            }
+
+            dockButton(
+                symbol: controller.isSpeakerEnabled ? "speaker.wave.2.fill" : "ear",
+                label: controller.isSpeakerEnabled ? "Speaker" : "Earpiece",
+                accessibilityLabel: controller.isSpeakerEnabled ? "Speaker on, switch to earpiece" : "Earpiece on, switch to speaker",
+                isPrimary: false,
+                isDestructive: false,
+                isDisabled: !controller.phase.isActiveSession
+            ) {
+                Task { await controller.toggleSpeaker() }
+            }
+
+            dockButton(
+                symbol: "hand.raised.fill",
+                label: "Stop",
+                accessibilityLabel: "Stop speaking",
+                isPrimary: controller.canBargeIn,
+                isDestructive: false,
+                isDisabled: !controller.canBargeIn
+            ) {
+                Task { await controller.bargeIn(reason: "user_barge_in") }
+            }
+
+            dockButton(
+                symbol: "keyboard",
+                label: "Type",
+                accessibilityLabel: "Type a message",
+                isPrimary: false,
+                isDestructive: false,
+                isDisabled: !controller.canType
+            ) {
+                if typedReply.isOpen { typedReply.close() } else { typedReply.open() }
+            }
+
+            dockButton(
+                symbol: "phone.down.fill",
+                label: "End",
+                accessibilityLabel: "End call",
+                isPrimary: false,
+                isDestructive: true,
+                isDisabled: false
+            ) {
+                Task {
+                    await controller.endSession(reason: "user_end")
+                    onDismiss()
+                }
+            }
+        }
+    }
+
     private func dockButton(
         symbol: String,
         label: String,
+        accessibilityLabel: String? = nil,
         isPrimary: Bool,
         isDestructive: Bool,
         isDisabled: Bool,
@@ -601,7 +596,7 @@ public struct LiveVoiceV2OverlayView: View {
         }
         .buttonStyle(OpaqueComposerActionButtonStyle())
         .disabled(isDisabled)
-        .accessibilityLabel(label)
+        .accessibilityLabel(accessibilityLabel ?? label)
     }
 
     private func openSystemSettings() {

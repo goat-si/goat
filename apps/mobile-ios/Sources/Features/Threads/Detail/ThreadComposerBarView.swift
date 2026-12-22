@@ -9,6 +9,7 @@ public struct ThreadComposerBarView: View {
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.liveVoiceRootHostID) private var voiceRootHostID
     @Bindable public var viewModel: ThreadDetailViewModel
     public let onMessageSent: () -> Void
     /// Destinations outside the composer go out as closures until the shell route table lands (coordinator ruling);
@@ -31,8 +32,12 @@ public struct ThreadComposerBarView: View {
     @State private var externalMutationRevision: UInt64 = 0
     @State private var draftOriginTracker = ComposerDraftOriginTracker()
     @State private var skillCatalog = ComposerSkillCatalogController()
-    @State private var voice: VoiceInputViewModel
-    @State private var liveVoiceStore = ThreadLiveVoiceSessionStore()
+    /// Records the next dictation of this composer; `voice` is the one to show.
+    @State private var nextVoice: VoiceInputViewModel
+    /// Used only without a root voice overlay (see `liveVoiceOverlayMount`): they end with this composer.
+    @State private var ownLiveVoiceStore = ThreadLiveVoiceSessionStore()
+    @State private var ownDictationStore = GlobalVoiceInputStore()
+    @State private var voiceComposerID = UUID()
     @State private var wrappedCompactLatchLength: Int?
     #if !os(iOS)
     @FocusState private var isMacEditorFocused: Bool
@@ -51,7 +56,7 @@ public struct ThreadComposerBarView: View {
     ) {
         self.onOpenSideChat = onOpenSideChat
         self.viewModel = viewModel
-        _voice = State(initialValue: voiceInput ?? ComposerDictationEngine.makeVoiceInput())
+        _nextVoice = State(initialValue: voiceInput ?? ComposerDictationEngine.makeVoiceInput())
         self.onOpenMediaStudio = onOpenMediaStudio
         self.onOpenStatus = onOpenStatus
         self.onOpenBoard = onOpenBoard
@@ -59,6 +64,11 @@ public struct ThreadComposerBarView: View {
         self.onClear = onClear
         self.onMessageSent = onMessageSent
     }
+
+    private var liveVoiceStore: ThreadLiveVoiceSessionStore { voiceRootHostID == nil ? ownLiveVoiceStore : .shared }
+    private var dictationStore: GlobalVoiceInputStore { voiceRootHostID == nil ? ownDictationStore : .shared }
+
+    private var voice: VoiceInputViewModel { dictationStore.voiceInput(for: viewModel.draftKey) ?? nextVoice }
 
     private var isThreadLoaded: Bool {
         if case .loaded = viewModel.loadState { return true }
@@ -195,7 +205,20 @@ public struct ThreadComposerBarView: View {
         .modifier(
             ThreadLiveVoicePresentationModifier(
                 store: liveVoiceStore,
-                threadID: viewModel.threadID
+                presenterID: voiceComposerID,
+                ownsLifecycle: voiceRootHostID == nil,
+                boundThreadID: voiceRootHostID == nil ? viewModel.threadID : nil,
+                // Only the root overlay can show this call over another thread.
+                onOpenThread: nil
+            )
+        )
+        .modifier(
+            ComposerDictationPresence(
+                store: dictationStore,
+                composerID: voiceComposerID,
+                ownerKey: viewModel.draftKey,
+                draft: dictationDraft,
+                isShown: !viewModel.isComposerSlotHidden
             )
         )
     }
@@ -276,7 +299,9 @@ public struct ThreadComposerBarView: View {
                 liveReconnectStartedAt: viewModel.liveReconnectStartedAt
             )
             ComposerDictationStatusRow(voice: voice)
-            ThreadLiveVoicePillView(store: liveVoiceStore)
+            if voiceRootHostID == nil {
+                ThreadLiveVoicePillView(store: liveVoiceStore)
+            }
             if viewModel.editingQueuedEntry != nil {
                 HStack(spacing: 8) {
                     Image(systemName: "pencil")
@@ -327,6 +352,7 @@ public struct ThreadComposerBarView: View {
                 cursorRequest = end
             }
 
+            ThreadContextUsageMeterView(viewModel: viewModel)
             composerCapsule
                 .animation(.snappy(duration: 0.18), value: layoutMode)
         }
@@ -420,9 +446,9 @@ public struct ThreadComposerBarView: View {
                         voice: voice,
                         onStart: startDictation,
                         onConfirm: finishDictation,
-                        onCancel: { Task { await voice.cancel() } }
+                        onCancel: { Task { await dictationStore.cancel() } }
                     )
-                    .disabled(liveVoiceStore.isSessionActive)
+                    .disabled(liveVoiceStore.isSessionActive || dictationStore.isBusy(outside: viewModel.draftKey))
                     switch ComposerActionSlot.resolve(
                         trailing: viewModel.trailingControl,
                         dictation: ComposerDictationButtons.resolve(state: voice.state, isAvailable: voice.isAvailable)
@@ -536,33 +562,37 @@ public struct ThreadComposerBarView: View {
         #endif
     }
 
-    private var draftSnapshot: VoiceDraftSnapshot {
-        let count = viewModel.draftText.count
-        return VoiceDraftSnapshot(
-            ownerKey: viewModel.threadID,
-            text: viewModel.draftText,
-            selectionStart: count,
-            selectionEnd: count,
-            revision: 0
+    /// Bound to the view model, so the transcript still lands in this draft after the composer is gone. A visible
+    /// editor picks the change up through `onChange(of: viewModel.draftText)`.
+    private var dictationDraft: VoiceDraftEndpoint {
+        let viewModel = viewModel
+        return VoiceDraftEndpoint(
+            read: {
+                let count = viewModel.draftText.count
+                return VoiceDraftSnapshot(
+                    ownerKey: viewModel.draftKey,
+                    text: viewModel.draftText,
+                    selectionStart: count,
+                    selectionEnd: count,
+                    revision: 0
+                )
+            },
+            commit: { text, _ in viewModel.draftText = text }
         )
     }
 
-    private func commitTranscript(_ text: String, _ cursor: Int) {
-        draftOriginTracker.resetPending()
-        viewModel.draftText = text
-        externalMutationRevision &+= 1
-    }
-
     private func startDictation() {
+        let title: String? = if case .loaded(let detail) = viewModel.loadState { detail.summary.title } else { nil }
+        let recording = voice
+        // The recording belongs to this draft from now on; another thread shown here starts with a fresh one.
+        if recording === nextVoice { nextVoice = ComposerDictationEngine.makeVoiceInput() }
         Task {
-            await voice.start(draftSnapshot: draftSnapshot, readDraft: { draftSnapshot }, onCommit: commitTranscript)
+            await dictationStore.start(recording, ownerKey: viewModel.draftKey, label: title ?? "Draft", hostID: voiceRootHostID)
         }
     }
 
     private func finishDictation() {
-        Task {
-            _ = await voice.stopAndTranscribe(readCurrentDraft: { draftSnapshot }, onCommit: commitTranscript)
-        }
+        Task { await dictationStore.finish() }
     }
 
     /// While recording the send control becomes arrow.up "Stop and send": transcribe, then send
@@ -571,7 +601,7 @@ public struct ThreadComposerBarView: View {
         let style = capsuleStyle
         return Button {
             Task {
-                let transcript = await voice.stopAndTranscribe(readCurrentDraft: { draftSnapshot }, onCommit: commitTranscript)
+                let transcript = await dictationStore.finish()
                 guard ComposerDictationButtons.shouldSendAfterStop(
                     transcript: transcript,
                     phaseAfter: voice.state.phase,
@@ -666,7 +696,7 @@ public struct ThreadComposerBarView: View {
                 isEditingQueuedMessage: viewModel.editingQueuedEntry != nil,
                 isThreadLoaded: isThreadLoaded,
                 isSending: viewModel.isSending,
-                isDictationBusy: voice.state.blocksSubmission,
+                isDictationBusy: voice.state.blocksSubmission || dictationStore.isBusy,
                 connection: viewModel.connection,
                 isMachineOffline: viewModel.isMachineOffline,
                 isStagingAttachments: viewModel.isStagingAttachments,
@@ -684,7 +714,8 @@ public struct ThreadComposerBarView: View {
                     liveVoiceStore.openOrResume(
                         target: target,
                         computerName: loadedDetail?.summary.machineName,
-                        client: viewModel.client as? any GoatCoreLiveVoiceProviding
+                        client: viewModel.client as? any GoatCoreLiveVoiceProviding,
+                        presenterID: voiceRootHostID ?? voiceComposerID
                     )
                 }
             case .standardSend:
