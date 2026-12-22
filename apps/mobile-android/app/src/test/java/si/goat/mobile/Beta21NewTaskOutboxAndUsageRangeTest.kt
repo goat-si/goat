@@ -116,7 +116,7 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
 private fun waitFor(condition: () -> Boolean) {
     val deadline = System.nanoTime() + 10_000_000_000L
     while (!condition() && System.nanoTime() < deadline) {
-        Thread.sleep(10)
+        Thread.sleep(10) // discipline-allow: test-fixed-sleep poll step of a bounded wait for a condition
     }
 }
 
