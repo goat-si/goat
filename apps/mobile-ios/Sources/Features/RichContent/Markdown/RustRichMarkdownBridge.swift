@@ -255,7 +255,10 @@ public enum RustRichMarkdownBridge {
                 appendSpan(.text(preserveSoftBreaks ? "\n" : " "))
             case .hardBreak:
                 appendSpan(.text("\n"))
-            case .inlineMath, .displayMath:
+            case .displayMath:
+                let tex = displayTeX(run, in: richText)
+                if !tex.isEmpty { appendSpan(mathSpan(tex)) }
+            case .inlineMath:
                 if let mathIdx = run.mathIndex, richText.mathRanges.indices.contains(mathIdx) {
                     appendSpan(mathSpan(richText.mathRanges[mathIdx].tex))
                 } else {
@@ -280,6 +283,18 @@ public enum RustRichMarkdownBridge {
             }
         }
         return spans
+    }
+
+    /// The formula of a display math run. In a quote the parser's TeX keeps the `>` of every line, and only the
+    /// paragraph's text is free of them.
+    static func displayTeX(_ run: RustRichMarkdownInlineRunDTO, in richText: RustRichMarkdownTextDTO) -> String {
+        let raw = sliceUTF8(richText.text, byteStart: run.byteStart, byteEnd: run.byteEnd)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.count >= 4, raw.hasPrefix("$$"), raw.hasSuffix("$$") {
+            return raw.dropFirst(2).dropLast(2).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard let index = run.mathIndex, richText.mathRanges.indices.contains(index) else { return raw }
+        return richText.mathRanges[index].tex
     }
 
     private static func resolveLinkSpan(

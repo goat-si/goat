@@ -104,6 +104,12 @@ final class Build24MarkdownMermaidTests: XCTestCase {
         ("participant with a space", "sequenceDiagram\nparticipant Web App\nWeb App->>Host: open", ["open"]),
         ("participant with a hyphen", "sequenceDiagram\nweb-app->>host: open\nhost->>host: check", ["open", "check"]),
         ("two-way message", "sequenceDiagram\nAlice<<->>Bob: sync", ["sync"]),
+        ("two messages on a line", "sequenceDiagram\nAlice->>Bob: hi; Bob->>Alice: hello", ["hi", "hello"]),
+        ("flowchart text in a dotted edge", "flowchart LR\nA-.maybe.->B", ["maybe"]),
+        ("flowchart text in an edge", "flowchart LR\nA--maybe-->B", ["maybe"]),
+        ("flowchart circle edge", "flowchart LR\nFirst --> Second\nSecond o--o Third", ["First", "Second", "Third"]),
+        ("flowchart invisible edge", "flowchart LR\nFirst ~~~ Second", ["First", "Second"]),
+        ("flowchart shape", "flowchart LR\nA[/Input/] --> B>Flag]", ["Input", "Flag"]),
         ("participant group", "sequenceDiagram\nbox Phones\nparticipant A\nend\nA->>B: hi", ["Phones"]),
     ]
 
@@ -136,6 +142,8 @@ final class Build24MarkdownMermaidTests: XCTestCase {
             "sequenceDiagram\n클라이언트->>서버: 요청",
             "stateDiagram-v2\ndirection LR\n[*] --> Idle\nIdle --> Busy : start\nBusy --> [*]",
             "classDiagram\nclass Animal\nAnimal <|-- Duck : is a",
+            "flowchart LR\nA[시작] -->|예| B(둘 이상; 확인) & C{x}\nC -- 아니오 --> D:::warn\nclassDef warn fill:#f00\nweb-app --> D\nE",
+            "sequenceDiagram\nA->>B: first; then rest",
             "erDiagram\nCUSTOMER ||--o{ ORDER : places\nORDER ||--|{ LINE-ITEM : contains",
         ]
         for source in sources { XCTAssertFalse(MermaidParser.parse(source).isFallback, source) }
@@ -289,6 +297,69 @@ final class Build24MarkdownMermaidTests: XCTestCase {
             containerIDs: Set(doc.containerChildBlocksByBlockID.keys)
         )
         XCTAssertEqual(segments, [.block(quote)])
+    }
+
+    func testAPlainQuoteInAListItemIsIndented() throws {
+        let doc = Self.project([
+            (nil, .listBlock(ordered: false, start: 1)),
+            (0, .listItem(taskChecked: nil)),
+            (1, .paragraph(text: Self.text("Step"))),
+            (1, .blockQuote(alert: nil)),
+            (3, .paragraph(text: Self.text("Be careful"))),
+            (0, .listItem(taskChecked: nil)),
+            (5, .paragraph(text: Self.text("Next"))),
+        ])
+        let quote = try XCTUnwrap(doc.renderBlocks.first { if case .blockquote = $0 { true } else { false } })
+        XCTAssertEqual(doc.contentIndentByBlockID[quote.id], MarkdownContentIndent(level: 0, marker: "•"))
+        let segments = Builder.group(
+            blocks: doc.renderBlocks, inlineSpansByBlockID: doc.inlineSpansByBlockID,
+            containerIDs: Set(doc.containerChildBlocksByBlockID.keys)
+        )
+        XCTAssertTrue(segments.contains(.block(quote)), "Only a block of its own takes the item's indent")
+    }
+
+    func testDisplayMathInAQuoteIsABlockWithoutQuoteMarks() throws {
+        // What the Rust parser gives for "> Energy\n> $$\n> y^2\n> $$": its TeX still has the marks of the lines.
+        let line = "Energy\n$$\ny^2\n$$"
+        let paragraph = RustRichMarkdownTextDTO(
+            text: line,
+            runs: [
+                .init(kind: .text, style: 0, linkIndex: nil, imageIndex: nil, mathIndex: nil, byteStart: 0, byteEnd: 6),
+                .init(kind: .softBreak, style: 0, linkIndex: nil, imageIndex: nil, mathIndex: nil, byteStart: 6, byteEnd: 7),
+                .init(kind: .displayMath, style: 0, linkIndex: nil, imageIndex: nil, mathIndex: 0, byteStart: 7, byteEnd: line.utf8.count),
+            ],
+            links: [], mathRanges: [.init(displayMode: true, tex: "> y^2\n>")]
+        )
+        let doc = Self.project([(nil, .blockQuote(alert: nil)), (0, .paragraph(text: paragraph)), (0, .paragraph(text: Self.text("after")))])
+        let held = try XCTUnwrap(doc.containerChildBlocksByBlockID[7])
+        XCTAssertEqual(held.count, 3)
+        guard case .paragraph(_, "Energy") = held[0], case .mathBlock(_, "y^2") = held[1],
+              case .paragraph(_, "after") = held[2] else { return XCTFail("\(held)") }
+        XCTAssertEqual(doc.inlineSpansByBlockID[7]?.contains(.inlineMath("y^2")), true)
+    }
+
+    func testMathTheParserLiftsOutOfAListKeepsItsIndent() {
+        let source = "10. item\n\n    $$\n    x\n    $$\n\n$$\ny\n$$"
+        func at(_ needle: String) -> Int { source.utf8.count - (source.range(of: needle).map { source[$0.lowerBound...].utf8.count } ?? 0) }
+        let doc = RustRichMarkdownBridge.project(document: .init(blocks: [
+            .init(id: 1, nodes: [
+                .init(parent: nil, depth: 0, kind: .listBlock(ordered: true, start: 10)),
+                .init(parent: 0, depth: 1, kind: .listItem(taskChecked: nil)),
+                .init(parent: 1, depth: 2, kind: .paragraph(text: Self.text("item"))),
+            ]),
+            .init(id: 2, nodes: [.init(parent: nil, depth: 0, kind: .mathBlock(tex: "x"), sourceByteStart: at("$$\n    x"), sourceByteEnd: at("\n\n$$\ny"))]),
+            .init(id: 3, nodes: [.init(parent: nil, depth: 0, kind: .mathBlock(tex: "y"), sourceByteStart: at("$$\ny"), sourceByteEnd: source.utf8.count)]),
+        ], sourceMarkdown: source), preserveSoftBreaks: true)
+        XCTAssertEqual(doc.contentIndentByBlockID, [2: MarkdownContentIndent(level: 0, marker: "10.")])
+    }
+
+    func testTextAfterAPlainNestedListStaysAfterIt() {
+        let doc = Self.project([
+            (nil, .listBlock(ordered: false, start: 1)), (0, .listItem(taskChecked: nil)), (1, .paragraph(text: Self.text("a"))),
+            (1, .listBlock(ordered: false, start: 1)), (3, .listItem(taskChecked: nil)), (4, .paragraph(text: Self.text("b"))),
+            (1, .paragraph(text: Self.text("d"))),
+        ])
+        XCTAssertEqual(Self.attributed(doc.renderBlocks, doc).string, "•\ta\n◦\tb\nd")
     }
 
     func testPlainListsAndQuotesStayWhole() {
@@ -475,6 +546,10 @@ final class Build24MarkdownMermaidTests: XCTestCase {
         XCTAssertEqual(
             MarkdownTableClipboard.markdown(headers: ["**A**"], alignments: [], rows: [["b|c"]], spans: nil),
             "| **A** |\n| --- |\n| b\\|c |"
+        )
+        XCTAssertEqual(
+            MarkdownTableClipboard.csv(headers: ["**A**"], rows: [["[b](https://e.com)"]], spans: nil), "A\nb",
+            "A table without parsed cells is copied as it reads too"
         )
     }
 

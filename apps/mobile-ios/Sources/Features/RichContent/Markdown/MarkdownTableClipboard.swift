@@ -30,14 +30,14 @@ enum MarkdownTableClipboard {
 
     /// Comma-separated text as the cells read, one line per row.
     static func csv(headers: [String], rows: [[String]], spans: RustRichTableCellSpans?) -> String {
-        let header = headers.indices.map { column in
-            csvCell(MarkdownTableCellLineBreaks.displayText(source: headers[column], parsed: spans?.headerSpans[safe: column]))
+        func cell(_ source: String, _ parsed: [MarkdownInlineSpan]?) -> String {
+            let spans = MarkdownTableCellLineBreaks.normalized(parsed ?? RustRichMarkdownBridge.parseInlineSpansCached(source))
+            return csvCell(RustRichMarkdownBridge.flattenedText(from: spans, fallback: ""))
         }
+        let header = headers.indices.map { cell(headers[$0], spans?.headerSpans[safe: $0]) }
         let body = rows.enumerated().map { row, cells in
             headers.indices.map { column in
-                csvCell(MarkdownTableCellLineBreaks.displayText(
-                    source: cells[safe: column] ?? "", parsed: spans?.rowSpans[safe: row]?[safe: column]
-                ))
+                cell(cells[safe: column] ?? "", spans?.rowSpans[safe: row]?[safe: column])
             }
         }
         return ([header] + body).map { $0.joined(separator: ",") }.joined(separator: "\n")

@@ -65,14 +65,92 @@ struct RustRichMarkdownProjection {
         self.preserveSoftBreaks = preserveSoftBreaks
         nextSyntheticID = max(1, (source.blocks.map(\.id).max() ?? 0) + 1)
         for (index, block) in source.blocks.enumerated() where !block.nodes.isEmpty {
-            nodes = block.nodes
+            nodes = Self.separatingDisplayMath(in: block.nodes)
             children = Array(repeating: [], count: nodes.count)
             for (child, node) in nodes.enumerated() {
                 if let parent = node.parent, parent < child, children.indices.contains(parent) { children[parent].append(child) }
             }
             let blocks = blocks(at: 0, id: block.id, isLast: index == source.blocks.count - 1)
             document.blocks.append(contentsOf: blocks)
+            indentIfLifted(block.nodes[0], id: block.id)
         }
+    }
+
+    // MARK: - Math and folds inside containers
+
+    /// The parser leaves `$$` lines of a quote in its paragraph. Each formula on lines of its own becomes a math node there.
+    private static func separatingDisplayMath(in nodes: [RustRichMarkdownBlockNodeDTO]) -> [RustRichMarkdownBlockNodeDTO] {
+        guard Bridge.rendersMath, nodes.count > 1 else { return nodes }
+        var result: [RustRichMarkdownBlockNodeDTO] = []
+        var newIndex: [Int] = []
+        for node in nodes {
+            newIndex.append(result.count)
+            let parent = node.parent.flatMap { $0 < newIndex.count - 1 ? newIndex[$0] : nil }
+            if case .paragraph(let text) = node.kind, let parent, let parts = mathParts(of: text) {
+                switch result[parent].kind {
+                case .blockQuote, .listItem:
+                    result.append(contentsOf: parts.map { .init(parent: parent, depth: node.depth, kind: $0) })
+                    continue
+                default: break
+                }
+            }
+            result.append(.init(
+                parent: parent, depth: node.depth, kind: node.kind,
+                sourceByteStart: node.sourceByteStart, sourceByteEnd: node.sourceByteEnd
+            ))
+        }
+        return result
+    }
+
+    /// Nil when no formula is on lines of its own.
+    private static func mathParts(of text: RustRichMarkdownTextDTO) -> [RustRichMarkdownNodeKindDTO]? {
+        let runs = text.runs
+        func isBreak(_ index: Int) -> Bool {
+            !runs.indices.contains(index) || runs[index].kind == .softBreak || runs[index].kind == .hardBreak
+        }
+        guard runs.indices.contains(where: { runs[$0].kind == .displayMath && isBreak($0 - 1) && isBreak($0 + 1) }) else { return nil }
+        var parts: [RustRichMarkdownNodeKindDTO] = [], line: [RustRichMarkdownInlineRunDTO] = []
+        func finishText() {
+            while let last = line.last, last.kind == .softBreak || last.kind == .hardBreak { line.removeLast() }
+            if !line.isEmpty {
+                parts.append(.paragraph(text: .init(text: text.text, runs: line, links: text.links, mathRanges: text.mathRanges)))
+            }
+            line = []
+        }
+        for (index, run) in runs.enumerated() {
+            if run.kind == .displayMath, isBreak(index - 1), isBreak(index + 1) {
+                finishText()
+                parts.append(.mathBlock(tex: Bridge.displayTeX(run, in: text)))
+            } else if !(line.isEmpty && isBreak(index)) {
+                line.append(run)
+            }
+        }
+        finishText()
+        return parts
+    }
+
+    /// The widest marker of each list level still open after the last list, until another block closes it.
+    private var openListMarkers: [String] = []
+
+    /// The parser lifts math and folds out of a list item to the top level. Their indent in the source tells the item.
+    private mutating func indentIfLifted(_ node: RustRichMarkdownBlockNodeDTO, id: Int) {
+        switch node.kind {
+        case .listBlock: return
+        case .mathBlock, .details: break
+        default: openListMarkers = []; return
+        }
+        guard let sourceMarkdown, let start = node.sourceByteStart, start >= 0, start <= sourceMarkdown.utf8.count else { return }
+        let bytes = sourceMarkdown.utf8
+        let position = bytes.index(bytes.startIndex, offsetBy: start)
+        let lineStart = bytes[..<position].lastIndex { $0 == 0x0A || $0 == 0x0D }.map(bytes.index(after:)) ?? bytes.startIndex
+        let column = bytes[lineStart...].prefix { $0 == 0x20 || $0 == 0x09 }.reduce(0) { $0 + ($1 == 0x09 ? 4 : 1) }
+        var textColumn = 0
+        var indent: MarkdownContentIndent?
+        for (level, marker) in openListMarkers.enumerated() {
+            textColumn += marker.count + 1
+            if textColumn <= column { indent = MarkdownContentIndent(level: level, marker: marker) }
+        }
+        if let indent { document.contentIndentByBlockID[id] = indent } else { openListMarkers = [] }
     }
 
     // MARK: - Nodes
@@ -106,7 +184,7 @@ struct RustRichMarkdownProjection {
             return [.codeBlock(id: id, language: language, code: code)]
 
         case .blockQuote(let alert):
-            return [quote(at: index, id: id, alert: alert, isLast: isLast)]
+            return [quote(at: index, id: id, alert: alert, isLast: isLast, isInList: false)]
 
         case .listBlock(let ordered, let start):
             return list(at: index, id: id, ordered: ordered, start: max(0, start), isLast: isLast)
@@ -180,21 +258,29 @@ struct RustRichMarkdownProjection {
         }
     }
 
-    private func listHoldsBlocks(_ list: Int) -> Bool {
+    /// Text after a nested list counts too, since a list in one piece has the text of an item before the lists in it.
+    private func listNeedsPieces(_ list: Int) -> Bool {
         children[list].contains { item in
-            children[item].contains { child in
-                if case .listBlock = nodes[child].kind { return listHoldsBlocks(child) }
-                return isBlockContent(nodes[child].kind)
+            var hasSublist = false
+            return children[item].contains { child in
+                if case .listBlock = nodes[child].kind {
+                    hasSublist = true
+                    return listNeedsPieces(child)
+                }
+                return hasSublist || isBlockContent(nodes[child].kind)
             }
         }
     }
 
-    /// The quote as text, and when it holds a list or another block its content as blocks too.
-    private mutating func quote(at index: Int, id: Int, alert: RustGithubAlertKind?, isLast: Bool) -> MarkdownBlock {
+    /// The quote as text, and when it holds a list or another block its content as blocks too. A quote in a list item always
+    /// has its content as blocks: the text view that draws plain quotes cannot indent them under the item.
+    private mutating func quote(
+        at index: Int, id: Int, alert: RustGithubAlertKind?, isLast: Bool, isInList: Bool
+    ) -> MarkdownBlock {
         if let alert { document.blockquoteAlertByBlockID[id] = alert }
         let quoted = Bridge.quotedSpans(nodes: nodes, ancestorIndex: index, preserveSoftBreaks: preserveSoftBreaks)
         let text = storeInline(quoted, id: id, fallback: "")
-        let holdsBlocks = children[index].contains { child in
+        let holdsBlocks = isInList || children[index].contains { child in
             if case .listBlock = nodes[child].kind { return true }
             return isBlockContent(nodes[child].kind)
         }
@@ -234,7 +320,11 @@ struct RustRichMarkdownProjection {
             isNested || entries.contains { $0.marker != "•" }
                 ? Self.bulletList(entries, texts: texts, id: id) : .bulletList(id: id, items: texts)
         }
-        guard listHoldsBlocks(index) else { return [list] }
+        let markers = MarkdownListColumns.widestMarkers(levels: entries.map(\.level), markers: entries.map(\.marker))
+        openListMarkers = zip(entries, markers).reduce(into: []) { open, item in
+            open = Array(open.prefix(item.0.level)) + [item.1]
+        }
+        guard listNeedsPieces(index) else { return [list] }
 
         var parts: [ListEntry] = []
         collect(list: index, ordered: ordered, start: start, level: 0, splitsBlocks: true, into: &parts)
@@ -245,7 +335,13 @@ struct RustRichMarkdownProjection {
             let part = parts[position]
             let pieceID = Self.pieceID(in: id, node: part.node)
             if part.isBlock {
-                for block in blocks(at: part.node, id: pieceID, isLast: isLast && position == parts.count - 1) {
+                let isLastPart = isLast && position == parts.count - 1
+                let held: [MarkdownBlock] = if case .blockQuote(let alert) = nodes[part.node].kind {
+                    [quote(at: part.node, id: pieceID, alert: alert, isLast: isLastPart, isInList: true)]
+                } else {
+                    blocks(at: part.node, id: pieceID, isLast: isLastPart)
+                }
+                for block in held {
                     document.contentIndentByBlockID[block.id] = MarkdownContentIndent(level: part.level, marker: columns[position])
                     pieces.append(block)
                 }

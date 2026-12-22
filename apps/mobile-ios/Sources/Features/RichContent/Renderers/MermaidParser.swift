@@ -357,6 +357,11 @@ public enum MermaidParser {
             var counter = MarkdownScanCounter()
             guard let match = RichLineScanners.sequenceMessage(in: normalizedLine, counter: &counter),
                   isPlainName(match.sender), isPlainName(match.receiver) else { return unsupported() }
+            // A semicolon can end a message and start the next one on the same line.
+            if let semicolon = match.label.firstIndex(of: ";") {
+                let rest = match.label[match.label.index(after: semicolon)...].trimmingCharacters(in: .whitespaces)
+                if RichLineScanners.sequenceMessage(in: rest, counter: &counter) != nil { return unsupported() }
+            }
             guard messages.count < maxSequenceMessages else {
                 return budgetExceeded()
             }
