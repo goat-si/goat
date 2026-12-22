@@ -40,6 +40,8 @@ async fn run_for(d: Duration) {
 enum Far {
     /// Answers every memory request with this HTTP response.
     Says(&'static str),
+    /// Takes the request and never answers.
+    Hangs,
     /// A running host: its memory route.
     Host(tokio::sync::mpsc::UnboundedSender<PeerIo>),
 }
@@ -102,6 +104,7 @@ impl PeerTransport for NetTransport {
                 let far = net.far.lock().unwrap().get(&to).cloned();
                 match far {
                     None => {}
+                    Some(Far::Hangs) => std::future::pending().await,
                     Some(Far::Says(answer)) => {
                         let _ = server.write_all(answer.as_bytes()).await;
                         let _ = server.shutdown().await;
@@ -581,6 +584,25 @@ async fn a_person_who_asks_during_the_write_debounce_still_ends_the_wait() {
     me.person_syncs(None).await;
     run_for(Duration::from_secs(1)).await;
     assert_eq!((me.dials(A), me.dials(B)), (3, 2), "all");
+}
+
+/// One machine holds the round for its whole 30 s while more requests come in than the trigger channel holds.
+#[tokio::test(start_paused = true)]
+async fn a_request_by_a_person_survives_a_slow_round_and_many_automatic_requests() {
+    let net = Arc::new(Net::default());
+    let me = Host::start(&net, ME, &[A, B], true);
+    net.put(A, Far::Hangs);
+    net.put(B, Far::Says(DISABLED));
+    me.write("first").await;
+    run_for(Duration::from_secs(5)).await;
+    assert_eq!((me.dials(A), me.dials(B)), (1, 1));
+    me.person_syncs(Some(B)).await;
+    for _ in 0..200 {
+        notify_memory_mesh_ready(Some(me.memory.clone()));
+        run_for(Duration::from_millis(10)).await;
+    }
+    run_for(Duration::from_secs(30)).await;
+    assert_eq!(me.dials(B), 2);
 }
 
 #[tokio::test(start_paused = true)]
