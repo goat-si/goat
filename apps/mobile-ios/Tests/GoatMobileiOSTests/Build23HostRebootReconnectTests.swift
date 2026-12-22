@@ -1,0 +1,346 @@
+import Foundation
+import XCTest
+@testable import GoatMobileiOSCore
+
+/// Build 23 L7: a paired machine that shuts down and comes back must reconnect on its own, and pull-to-refresh must
+/// recover a wedged connection, without a force-kill. The bridge is a fake host the tests stop, wedge and restart.
+final class Build23HostRebootReconnectTests: XCTestCase {
+    private static let hub = "env-hub-23"
+    private static let hubNode = "node-hub-23"
+    private static let peer = "11111111-2222-4333-8444-555555555555"
+    private static let thread = "thr-23"
+
+    private enum HostMode { case answering, wedged }
+
+    /// What the fake host does with the next dial, switched by a test while the client runs.
+    private final class HostSwitch: @unchecked Sendable {
+        private let lock = NSLock()
+        private var mode: HostMode
+        init(_ mode: HostMode) { self.mode = mode }
+        func set(_ next: HostMode) { lock.withLock { mode = next } }
+        func reply(environmentID: String, request: PenOpenSocketRequest) -> NativeChangeBatch {
+            guard lock.withLock({ mode }) == .answering else { return NativeChangeBatch(changes: [], hasMore: false) }
+            return NativeChangeBatch(
+                changes: [.socketStateChanged(environmentID: environmentID, socketID: request.socketID, state: "connected", detail: nil)],
+                hasMore: false
+            )
+        }
+    }
+
+    private func makeClient(
+        bridge: FakeNativeClientBridge, host: HostSwitch, backoff: TimeInterval = 60
+    ) -> LiveGoatCoreClient {
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        store.savePairedMachines([
+            PersistedPairedMachineRecord(
+                environmentID: Self.hub, nodeID: Self.hubNode, displayName: "Hub",
+                remoteNoisePubB64: Data(repeating: 0x23, count: 32).base64EncodedString(),
+                relays: ["https://relay.example.test"], direct: ["100.64.0.23:8787"],
+                hostAddress: "100.64.0.23:8787", routeKindRaw: ConnectionRouteKind.penRelay.rawValue
+            ),
+        ])
+        bridge.openSocketHandler = { envID, request, _ in host.reply(environmentID: envID, request: request) }
+        return LiveGoatCoreClient(
+            bridge: bridge, identity: .preview, machineStore: store,
+            reconnectBaseDelaySeconds: backoff, reconnectMaxDelaySeconds: backoff, enableNetworkMonitor: false
+        )
+    }
+
+    private func drop(_ bridge: FakeNativeClientBridge, socketID: String, code: UInt16) {
+        bridge.triggerWake(with: NativeChangeBatch(
+            changes: [.socketStateChanged(environmentID: Self.hub, socketID: socketID, state: "disconnected", detail: "closeCode=\(code)")],
+            hasMore: false
+        ))
+    }
+
+    /// Pen's close as the native bridge reports it: the state change, then the listener with the refusal reason.
+    private func dropFromPen(_ bridge: FakeNativeClientBridge, socketID: String, code: UInt16, refusal: String?) {
+        drop(bridge, socketID: socketID, code: code)
+        bridge.socketCloseDetailHandler?(Self.hub, socketID, code, "closed", refusal)
+    }
+
+    private func settle(_ client: LiveGoatCoreClient) async {
+        await client.waitForDrainIdle()
+        await client.waitForDrainIdle()
+    }
+
+    private func waitUntil(_ what: String, timeout: TimeInterval = 3, _ condition: @escaping @Sendable () -> Bool) async {
+        let met = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
+        let result = await XCTWaiter().fulfillment(of: [met], timeout: timeout)
+        XCTAssertEqual(result, .completed, what)
+    }
+
+    private func isOnline(_ client: LiveGoatCoreClient) -> Bool {
+        client.lock.withLock { client.connectionStatusByEnv[Self.hub] == .online && client.socketIDByEnv[Self.hub] != nil }
+    }
+
+    private func socketID(_ client: LiveGoatCoreClient) -> String? { client.lock.withLock { client.socketIDByEnv[Self.hub] } }
+
+    private static func threadSubscriptions(_ bridge: FakeNativeClientBridge) -> Int {
+        bridge.subscribedTopics.filter { $0.topic == "subscribe_thread" && ($0.paramsJSON ?? "").contains(thread) }.count
+    }
+
+    // MARK: - Pull-to-refresh
+
+    func testPullWhileBackedOffRedialsNowAndResubscribesWorkspaceAndOpenThread() async throws {
+        let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering)
+        let client = makeClient(bridge: bridge, host: host)
+        _ = try await client.loadWorkspaceSnapshot()
+        await settle(client)
+        client.focusThreadSurface(threadID: HostScopedThreadID.format(environmentID: Self.hub, threadID: Self.thread), machineID: Self.hub)
+
+        drop(bridge, socketID: try XCTUnwrap(socketID(client)), code: 1006)
+        await settle(client)
+        XCTAssertTrue(client.hasPendingReconnectTimerForTesting, "The drop leaves a 60 s backoff timer")
+        XCTAssertFalse(isOnline(client))
+        bridge.subscribedTopics.removeAll()
+
+        await client.forceReconnectAndRefresh()
+        await settle(client)
+
+        XCTAssertEqual(bridge.openedSockets.count, 2, "A pull must not wait for the backoff timer")
+        XCTAssertTrue(isOnline(client))
+        XCTAssertFalse(client.hasPendingReconnectTimerForTesting)
+        let topics = Set(bridge.subscribedTopics.map(\.topic))
+        XCTAssertTrue(topics.isSuperset(of: ["subscribe_cards", "subscribe_inbox", "subscribe_fleet_summary", "subscribe_thread"]), "\(topics)")
+    }
+
+    func testPullReplacesAWedgedDial() async throws {
+        let bridge = FakeNativeClientBridge(), host = HostSwitch(.wedged)
+        let client = makeClient(bridge: bridge, host: host)
+        client.setConnectionRecoveryIntervalsForTesting(freshDialGrace: 0)
+        _ = try await client.loadWorkspaceSnapshot()
+        await settle(client)
+        let wedged = try XCTUnwrap(bridge.openedSockets.first?.socketID)
+        host.set(.answering)
+
+        await client.forceReconnectAndRefresh()
+        await settle(client)
+
+        XCTAssertTrue(bridge.closedSockets.contains(wedged), "The wedged dial must be cancelled")
+        XCTAssertEqual(bridge.openedSockets.count, 2)
+        XCTAssertTrue(isOnline(client))
+    }
+
+    func testPullReplacesAHalfOpenSocketAndClearsTheOfflineState() async throws {
+        let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering)
+        let client = makeClient(bridge: bridge, host: host)
+        client.setForegroundProbeTimeoutForTesting(0.05)
+        let workspace = await WorkspaceViewModel(client: client, identity: .preview)
+        await workspace.refresh()
+        await settle(client)
+        let dead = try XCTUnwrap(socketID(client))
+
+        // The host rebooted without a close: the socket still reads as connected and never answers.
+        await workspace.forceReconnectAndRefresh()
+        await settle(client)
+
+        XCTAssertTrue(bridge.closedSockets.contains(dead), "The dead socket must be torn down before the redial")
+        XCTAssertEqual(bridge.openedSockets.count, 2)
+        XCTAssertNotEqual(socketID(client), dead)
+        let status = await workspace.machines.first?.status
+        XCTAssertEqual(status, .online)
+    }
+
+    func testPullKeepsASocketThatAnswers() async throws {
+        let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering)
+        let client = makeClient(bridge: bridge, host: host)
+        client.setForegroundProbeTimeoutForTesting(5)
+        _ = try await client.loadWorkspaceSnapshot()
+        await settle(client)
+        let live = try XCTUnwrap(socketID(client))
+
+        async let pull: Void = client.forceReconnectAndRefresh()
+        await waitUntil("The pull probes the socket") { bridge.rawFramesSent.contains { $0.text.contains("probe-fg-") } }
+        bridge.emitInboundFrame(environmentID: Self.hub, socketID: live, rawJSON: #"{"type":"host_status"}"#)
+        await pull
+
+        XCTAssertEqual(socketID(client), live, "A healthy socket keeps its turns and calls")
+        XCTAssertEqual(bridge.openedSockets.count, 1)
+    }
+
+    // MARK: - Liveness while the app stays open
+
+    func testHalfOpenSocketIsFoundAndReplacedWithoutAnyUserAction() async throws {
+        let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering)
+        let client = makeClient(bridge: bridge, host: host)
+        client.setConnectionRecoveryIntervalsForTesting(heartbeat: 0.05, heartbeatProbeTimeout: 0.05)
+        _ = try await client.loadWorkspaceSnapshot()
+        await settle(client)
+        let dead = try XCTUnwrap(bridge.openedSockets.first?.socketID)
+
+        await waitUntil("The heartbeat replaces a silent socket") { bridge.closedSockets.contains(dead) && bridge.openedSockets.count >= 2 }
+        client.handleSceneDidEnterBackground()
+    }
+
+    /// The 0/N watchdog only runs with no socket at all, so a second machine that is online must not hide a stuck home dial.
+    func testWedgedHomeDialIsReplacedWhileAnotherMachineIsOnline() async throws {
+        let bridge = FakeNativeClientBridge(), host = HostSwitch(.wedged)
+        let client = makeClient(bridge: bridge, host: host)
+        client.setForegroundWatchdogIntervalsForTesting(interval: 60, pendingDialTimeout: 0.05)
+        client.setConnectionRecoveryIntervalsForTesting(heartbeat: 0.1, heartbeatProbeTimeout: 5)
+        client.lock.withLock { client.socketIDByEnv["env-other"] = "sock-other"; client.connectionStatusByEnv["env-other"] = .online }
+        _ = try await client.loadWorkspaceSnapshot()
+        await settle(client)
+        let wedged = try XCTUnwrap(bridge.openedSockets.first?.socketID)
+
+        await waitUntil("The heartbeat cancels the stuck dial") { bridge.closedSockets.contains(wedged) }
+        XCTAssertTrue(client.hasPendingReconnectTimerForTesting, "and leaves a redial scheduled")
+        client.handleSceneDidEnterBackground()
+    }
+
+    func testBackgroundStopsTheHeartbeat() async throws {
+        let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering)
+        let client = makeClient(bridge: bridge, host: host)
+        _ = try await client.loadWorkspaceSnapshot()
+        await settle(client)
+        XCTAssertTrue(client.hasConnectionHeartbeatForTesting)
+        client.handleSceneDidEnterBackground()
+        XCTAssertFalse(client.hasConnectionHeartbeatForTesting)
+    }
+
+    // MARK: - 4401 while the host restarts
+
+    func testOnlyAnUnlistedRefusalIsPermanent() throws {
+        let bridge = FakeNativeClientBridge()
+        let client = makeClient(bridge: bridge, host: HostSwitch(.answering))
+        func code(_ detail: String?) -> UInt16? {
+            client.effectiveSocketCloseCode(environmentID: Self.hub, socketID: "pen-\(Self.hub)-1", detail: detail)
+        }
+        XCTAssertEqual(code("closeCode=4401"), 1006, "A live session ended by a host restart")
+        XCTAssertEqual(code("closeCode=4401 refusalReason=unregistered"), 1006, "GOAT there is restarting")
+        XCTAssertEqual(code("closeCode=4401 refusalReason=unlisted"), 4401, "The machine removed this phone")
+        XCTAssertEqual(code("closeCode=4404"), 4404)
+        XCTAssertNil(code(nil))
+    }
+
+    func testADialRefusedAsUnlistedStaysPermanent() async throws {
+        let bridge = FakeNativeClientBridge(), host = HostSwitch(.wedged)
+        let client = makeClient(bridge: bridge, host: host)
+        _ = try await client.loadWorkspaceSnapshot()
+        await settle(client)
+        let dial = try XCTUnwrap(bridge.openedSockets.first?.socketID)
+        dropFromPen(bridge, socketID: dial, code: 4401, refusal: "unlisted")
+        await settle(client)
+        XCTAssertEqual(client.effectiveSocketCloseCode(environmentID: Self.hub, socketID: dial, detail: "closeCode=4401"), 4401)
+
+        await client.forceReconnectAndRefresh()
+        await settle(client)
+        XCTAssertEqual(bridge.openedSockets.count, 1, "A removed phone must pair again")
+        XCTAssertEqual(client.lock.withLock { client.connectionStatusByEnv[Self.hub] }, .authExpired)
+    }
+
+    func testPullRecoversAHostThatClosedWith4401WhileRestarting() async throws {
+        let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering)
+        let client = makeClient(bridge: bridge, host: host)
+        _ = try await client.loadWorkspaceSnapshot()
+        await settle(client)
+        dropFromPen(bridge, socketID: try XCTUnwrap(socketID(client)), code: 4401, refusal: nil)
+        await settle(client)
+
+        await client.forceReconnectAndRefresh()
+        await settle(client)
+        XCTAssertEqual(bridge.openedSockets.count, 2)
+        XCTAssertTrue(isOnline(client))
+    }
+
+    func testForegroundRecoversAHostThatRefusedAsUnregistered() async throws {
+        let bridge = FakeNativeClientBridge(), host = HostSwitch(.wedged)
+        let client = makeClient(bridge: bridge, host: host)
+        _ = try await client.loadWorkspaceSnapshot()
+        await settle(client)
+        dropFromPen(bridge, socketID: try XCTUnwrap(bridge.openedSockets.first?.socketID), code: 4401, refusal: "unregistered")
+        await settle(client)
+        host.set(.answering)
+
+        client.handleSceneDidEnterBackground()
+        client.handleSceneDidBecomeActive()
+        await settle(client)
+        XCTAssertTrue(isOnline(client))
+    }
+
+    func testEveryRedialClearsTheRustRevocationLatchFirst() async throws {
+        let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering)
+        let client = makeClient(bridge: bridge, host: host)
+        let cleared = LockedValue<[Int]>([])
+        client.setRevocationClearerForTesting { _ in cleared.withValue { $0.append(bridge.openedSockets.count) } }
+        _ = try await client.loadWorkspaceSnapshot()
+        await settle(client)
+        drop(bridge, socketID: try XCTUnwrap(socketID(client)), code: 1006)
+        await settle(client)
+        await client.forceReconnectAndRefresh()
+        XCTAssertEqual(cleared.withValue { $0 }, [0, 1], "Cleared before each of the two dials")
+    }
+
+    // MARK: - Relayed machine restart
+
+    private func openPeerThread(_ client: LiveGoatCoreClient, _ bridge: FakeNativeClientBridge) async throws -> String {
+        _ = try await client.loadWorkspaceSnapshot()
+        await settle(client)
+        let socket = try XCTUnwrap(socketID(client))
+        emitFleet(bridge, socket: socket, seq: 1, peerState: "online")
+        client.focusThreadSurface(threadID: HostScopedThreadID.format(environmentID: Self.peer, threadID: Self.thread), machineID: Self.peer)
+        client.resubscribeFocusedThreadIfNeeded(environmentID: Self.hub)
+        XCTAssertEqual(Self.threadSubscriptions(bridge), 1)
+        return socket
+    }
+
+    private func emitFleet(_ bridge: FakeNativeClientBridge, socket: String, seq: Int, peerState: String) {
+        bridge.emitInboundFrame(
+            environmentID: Self.hub, socketID: socket,
+            rawJSON: #"{"type":"fleet_summary","seq":\#(seq),"homeNodeId":"\#(Self.hub)","machines":[{"machine":{"nodeId":"\#(Self.peer)","name":"Mac mini"},"state":"\#(peerState)","enabled":true,"hidden":false}]}"#
+        )
+    }
+
+    private func emitUnreachable(_ bridge: FakeNativeClientBridge, socket: String) {
+        bridge.emitInboundFrame(
+            environmentID: Self.hub, socketID: socket,
+            rawJSON: #"{"type":"error","subId":"sub-peer","code":"remote_unreachable","message":"Mac mini is offline or unreachable"}"#
+        )
+    }
+
+    func testOpenPeerThreadResubscribesAfterTheHubGivesUp() async throws {
+        let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering)
+        let client = makeClient(bridge: bridge, host: host)
+        client.setConnectionRecoveryIntervalsForTesting(threadRetryBase: 0.02)
+        let socket = try await openPeerThread(client, bridge)
+        emitUnreachable(bridge, socket: socket)
+        await waitUntil("The open thread subscribes again") { Self.threadSubscriptions(bridge) >= 2 }
+        XCTAssertEqual(bridge.openedSockets.count, 1, "The hub's own socket is healthy")
+    }
+
+    func testPeerBackOnlineResubscribesTheOpenThreadAtOnce() async throws {
+        let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering)
+        let client = makeClient(bridge: bridge, host: host)
+        client.setConnectionRecoveryIntervalsForTesting(threadRetryBase: 60)
+        let socket = try await openPeerThread(client, bridge)
+        emitUnreachable(bridge, socket: socket)
+        emitFleet(bridge, socket: socket, seq: 2, peerState: "offline")
+        await settle(client)
+        XCTAssertEqual(Self.threadSubscriptions(bridge), 1, "Nothing to retry while the machine is away")
+
+        emitFleet(bridge, socket: socket, seq: 3, peerState: "online")
+        await settle(client)
+        XCTAssertEqual(Self.threadSubscriptions(bridge), 2, "The machine came back")
+    }
+
+    func testPullResubscribesAPeerThreadWaitingForItsRetry() async throws {
+        let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering)
+        let client = makeClient(bridge: bridge, host: host)
+        client.setForegroundProbeTimeoutForTesting(5)
+        client.setConnectionRecoveryIntervalsForTesting(settleDeadline: 0.1, threadRetryBase: 60)
+        let socket = try await openPeerThread(client, bridge)
+        emitUnreachable(bridge, socket: socket)
+        await settle(client)
+        await client.forceReconnectAndRefresh()
+        XCTAssertEqual(Self.threadSubscriptions(bridge), 2)
+    }
+}
+
+private final class LockedValue<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+    init(_ value: Value) { self.value = value }
+    @discardableResult
+    func withValue<Result>(_ body: (inout Value) -> Result) -> Result { lock.withLock { body(&value) } }
+}
