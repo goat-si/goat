@@ -118,7 +118,7 @@ function BotModelPicker({ bot, running, openRequestNonce, welcome }: { bot: BotR
       switchingStopsTurn={running}
       scopeKey={bot.threadId ?? bot.botId}
       locked={null}
-      {...(machine ? { entriesOverride: machineProviders.entries, lockedReason } : {})}
+      {...(machine ? { machine, entriesOverride: machineProviders.entries, lockedReason } : {})}
       {...(openRequestNonce !== undefined ? { openRequestNonce } : {})}
     />
     {welcome.canRetry ? <ProviderButton onClick={welcome.retry}>{webTForLocale("status.action.retry")}</ProviderButton> : null}

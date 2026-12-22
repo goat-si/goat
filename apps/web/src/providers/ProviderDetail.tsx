@@ -117,7 +117,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 12, paddingBottom: 6 }}>
         <Logo icon={iconOf(e)} tile={36} />
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
-          <h1 style={{ margin: 0, ...text(18, INK, 600) }}>{t.name}{t.account ? <span style={{ color: FAINT }}> · {t.account}</span> : null}</h1>
+          <h1 tabIndex={-1} style={{ margin: 0, ...text(18, INK, 600) }}>{t.name}{t.account ? <span style={{ color: FAINT }}> · {t.account}</span> : null}</h1>
           <div style={{ alignItems: "center", display: "flex", gap: 6 }}>
             <DotMark dot={state.dot} />
             <span data-provider-state="" style={text(12, MUTED)}>{headerLine(e, now, locale)}</span>

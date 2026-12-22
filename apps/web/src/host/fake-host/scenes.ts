@@ -494,7 +494,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.managedSecrets !== null ? { secrets: true } : {}),
       ...(this.devImportStatus !== null ? { devImport: this.devImportStatus } : {}),
       ...(this.lanScene !== null ? { lanConnections: this.lanStatus(this.lanScene) } : {}),
-      ...(this.fleetProviders !== null ? { remoteSettings: true } : {}),
+      ...(this.fleetProviders !== null ? { remoteSettings: true, remoteProviderFlows: true, remoteProviderSetup: true } : {}),
       ...(this.artifacts !== null ? { artifacts: true, remoteArtifacts: true } : {}),
       ...(this.fleetUsageMachines !== null ? { fleetUsage: true } : {}),
       ...(this.threadGroups !== null ? { threadGroups: true } : {}),

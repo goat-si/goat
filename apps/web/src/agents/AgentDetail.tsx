@@ -478,6 +478,7 @@ function AgentDetailDockedComposer({
       locked={providerLock}
       {...(childCard.machine
         ? {
+            machine: childCard.machine,
             entriesOverride: childMachineProviders.entries,
             ...(remoteLocked
               ? {

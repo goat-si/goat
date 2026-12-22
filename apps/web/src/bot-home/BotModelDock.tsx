@@ -189,7 +189,7 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
       case "setup_guide": {
         const instanceId = unavailable?.selection.instanceId ?? threadProvider;
         if (args.onOpenProviderSettings) args.onOpenProviderSettings(instanceId);
-        else openProviders({ instanceId });
+        else openProviders({ instanceId, scopeMachine: machine?.nodeId ?? null });
         return;
       }
       case "view_models":

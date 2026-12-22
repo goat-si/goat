@@ -29,5 +29,5 @@ export function RemoteProvidersScope({
     };
   }, [client, machine.nodeId, machine.name]);
 
-  return <ProvidersProvider port={port}>{children}</ProvidersProvider>;
+  return <ProvidersProvider port={port} machine={machine}>{children}</ProvidersProvider>;
 }

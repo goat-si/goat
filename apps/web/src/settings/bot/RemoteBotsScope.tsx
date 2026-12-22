@@ -97,7 +97,7 @@ export function RemoteBotsScope({ machine, children }: { readonly machine: Machi
   }, [reader]);
   return (
     <ScopedClientProvider client={client}>
-      <ScopedProviderEntries entries={providers.entries}>
+      <ScopedProviderEntries entries={providers.entries} machine={machine}>
         <RemoteBotsContext.Provider value={{ machine, ...state }}>{children}</RemoteBotsContext.Provider>
       </ScopedProviderEntries>
     </ScopedClientProvider>

@@ -9,7 +9,7 @@ import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { ProvidersProvider } from "./context.tsx";
 import type { HostProviderPort } from "./hostProviderPort.ts";
 import { ModelPicker } from "./ModelPickerPanel.tsx";
-import { setProvidersOpener } from "./navigation.ts";
+import { setProvidersOpener, type ProvidersTarget } from "./navigation.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -38,7 +38,7 @@ function renderPicker(props: { readonly onClose: () => void; readonly remote?: b
 
 it("says a provider is needed and offers Add a provider instead of an empty Favorites list", () => {
   const onClose = vi.fn();
-  const opened: Array<{ view?: "add"; instanceId?: string }> = [];
+  const opened: ProvidersTarget[] = [];
   setProvidersOpener((target) => opened.push(target));
   const host = renderPicker({ onClose });
   expect(host.querySelectorAll("[data-model-section]")).toHaveLength(0);
@@ -50,7 +50,7 @@ it("says a provider is needed and offers Add a provider instead of an empty Favo
   expect(add?.textContent).toBe("Add a provider");
   act(() => add?.click());
   expect(onClose).toHaveBeenCalledTimes(1);
-  expect(opened).toEqual([{ view: "add" }]);
+  expect(opened).toEqual([{ view: "add", scopeMachine: null }]);
 });
 
 it("tells another machine's picker where to set a provider up, with no Add action here", () => {

@@ -47,6 +47,7 @@ export function Button({ children, primary, danger, actionId, onClick, disabled,
       <button type="button" onClick={onClick} disabled={disabled} aria-label={label}
         data-danger-button={isDanger ? "" : undefined}
         data-provider-action={actionId}
+        data-provider-primary={primary ? "" : undefined}
         style={{ all: "unset", boxSizing: "border-box", display: "flex", alignItems: "center", gap: 6, height: 28, paddingInline: 12, borderRadius: 8, cursor: disabled ? "default" : "pointer",
           opacity: disabled ? (isDanger ? 0.65 : 0.5) : 1, flexShrink: 0, color: fg,
           ...(primary

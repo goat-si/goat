@@ -12,6 +12,7 @@ import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
 import type { HostProviderPort } from "../providers/hostProviderPort.ts";
 import { noModelReason } from "../providers/ModelChip.tsx";
+import { setProvidersOpener, type ProvidersTarget } from "../providers/navigation.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -367,6 +368,34 @@ describe("NewBotDialog multi-provider model picker", () => {
     });
     expect(host.querySelector('[role="alert"]')?.textContent).toBe(noModelReason);
     expect(command).not.toHaveBeenCalled();
+  });
+});
+
+describe("NewBotDialog leaving for Settings > Providers", () => {
+  it("closes, opens this machine's Providers and keeps what was typed for the next New bot", async () => {
+    const opened: ProvidersTarget[] = [];
+    setProvidersOpener((target) => opened.push(target));
+    const signedOut = multiProviderEntries().map((e) => (e.instanceId === "claudeAgent" ? { ...e, probe: { ...e.probe, auth: { status: "unauthenticated" as const } } } : e));
+    const { port } = makePort(signedOut);
+    const { client } = makeClient();
+    const onClose = vi.fn();
+    const dialog = () => render(
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <ProvidersProvider port={port}><NewBotDialog onClose={onClose} onCreated={vi.fn()} /></ProvidersProvider>
+      </HostProvider>,
+    );
+    const nameInput = (root: HTMLElement) => root.querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
+    const host = dialog();
+    act(() => setInputValue(nameInput(host), "Triage"));
+    openMoreOptions(host);
+    act(() => host.querySelector<HTMLButtonElement>("[data-model-chip-trigger]")!.click());
+    act(() => document.querySelector<HTMLButtonElement>('[data-rail-provider="claudeAgent"]')!.click());
+    await act(async () => { document.querySelector<HTMLButtonElement>("[data-needs-you-action]")!.click(); await Promise.resolve(); });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(opened).toEqual([{ instanceId: "claudeAgent", scopeMachine: null }]);
+    cleanup?.();
+    expect(nameInput(dialog()).value).toBe("Triage");
+    setProvidersOpener(null);
   });
 });
 
