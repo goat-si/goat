@@ -1,17 +1,17 @@
 //! Stateless `HostFrame::Page` thread-page wire projector UniFFI export (`R-17C`).
 //!
 //! Wraps `goat2_client_core::feed_projection` (`classify_log_line`,
-//! `extract_inherited_input_role`, `compute_history_pagination_state`, `is_placeholder_reply`)
-//! and `goat2_client_core::mobile_ui_contracts::is_no_reply_suppressed` into a single JSON
-//! projection export shared by iOS Swift and Android Kotlin.
+//! `extract_inherited_input_role`, `compute_history_pagination_state`,
+//! `project_usage_limit_recovery`) and the reply rules of `goat2_client_core::internal_delivery`
+//! (`is_suppressed_assistant_message`, `sanitize_assistant_reply`) into a single JSON projection export shared by iOS Swift and Android Kotlin.
 
 use std::collections::{HashMap, HashSet};
 
 use goat2_client_core::feed_projection::{
     PaginationNextAction, ProjectedLogEvent, ProjectedMessageRole, ProjectedRequestResolved,
-    classify_log_line, compute_history_pagination_state,
+    ProjectedUsageLimitRecovery, classify_log_line, compute_history_pagination_state,
+    project_usage_limit_recovery,
 };
-use goat2_client_core::mobile_ui_contracts::is_no_reply_suppressed;
 use goat2_client_core::routing::WireMachineRef;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -26,7 +26,7 @@ mod prepass;
 use items::{
     apply_active_markdown_override, apply_request_resolution, build_completed_item,
     build_request_opened_item, collect_pending_request_ids, insert_or_merge_item,
-    is_work_turn_item, project_legacy_flat_line, role_label,
+    is_work_turn_item, project_legacy_flat_line, role_label, visible_reply_text,
 };
 use prepass::{
     extract_attachments, extract_inherited_lines, extract_own_lines, extract_slash_commands,
@@ -138,6 +138,8 @@ struct ProjectedPageMetadata {
     pending_request_ids: Vec<String>,
     slash_commands: Vec<ProjectedSlashCommand>,
     inherited_history: Option<ProjectedInheritedSummary>,
+    /// The usage limit card of this page's own lines. Current only on the newest page.
+    usage_limit_recovery: Option<ProjectedUsageLimitRecovery>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -241,7 +243,11 @@ pub fn wire_project_thread_page_json(
         combined_lines.push((l, false));
     }
 
-    let prepass_state = run_prepass(&combined_lines, options.inherited_input_roles);
+    let prepass_state = run_prepass(
+        &combined_lines,
+        options.inherited_input_roles,
+        suppress_placeholders,
+    );
     let inherited_roles_json = if prepass_state.inherited_roles.is_empty() {
         None
     } else {
@@ -276,6 +282,7 @@ pub fn wire_project_thread_page_json(
                     entry,
                     index,
                     from_inherited,
+                    suppress_placeholders,
                     &prepass_state,
                     active_run_id.as_deref(),
                 ) {
@@ -364,16 +371,15 @@ pub fn wire_project_thread_page_json(
                 run_id,
                 role,
                 text,
-                suppressed_placeholder,
                 stall,
                 ..
             } => {
-                let trimmed = text.trim();
-                let is_suppressed = suppress_placeholders
-                    && (*suppressed_placeholder || is_no_reply_suppressed(trimmed));
-                if stall.is_none() && (trimmed.is_empty() || is_suppressed) {
+                let shown = visible_reply_text(text, false, suppress_placeholders);
+                if stall.is_none() && shown.is_none() {
                     continue;
                 }
+                let shown = shown.unwrap_or_default();
+                let trimmed = shown.trim();
                 if let Some(st) = stall
                     && !seen_stall_keys.insert(st.dedup_key.clone())
                 {
@@ -381,11 +387,10 @@ pub fn wire_project_thread_page_json(
                 }
                 let effective_run_id = run_id.clone().or_else(|| active_run_id.clone());
                 if *role == ProjectedMessageRole::Assistant
+                    && !trimmed.is_empty()
                     && let Some(ref rid) = effective_run_id
                     && let Some(replies) = prepass_state.completed_assistant_texts_by_run.get(rid)
-                    && replies
-                        .iter()
-                        .any(|r| r == trimmed || r.starts_with(trimmed) || trimmed.starts_with(r))
+                    && replies_cover(trimmed, replies)
                 {
                     continue;
                 }
@@ -410,7 +415,7 @@ pub fn wire_project_thread_page_json(
                     text: if trimmed.is_empty() && stall.is_some() {
                         "Worker stalled".into()
                     } else {
-                        text.clone()
+                        shown
                     },
                     read_at_ms: None,
                     attachments: Vec::new(),
@@ -473,6 +478,7 @@ pub fn wire_project_thread_page_json(
                     entry,
                     index,
                     from_inherited,
+                    suppress_placeholders,
                     &prepass_state,
                     active_run_id.as_deref(),
                 ) {
@@ -584,6 +590,7 @@ pub fn wire_project_thread_page_json(
             pending_request_ids,
             slash_commands: extract_slash_commands(page_obj, root, &own_lines),
             inherited_history: parse_inherited_summary(inherited_val),
+            usage_limit_recovery: project_usage_limit_recovery(&own_lines),
         },
         items: projected_items,
     };
@@ -591,6 +598,21 @@ pub fn wire_project_thread_page_json(
     serde_json::to_string(&output).map_err(|e| FfiMobileWireError::InvalidJson {
         reason: e.to_string(),
     })
+}
+
+/// Whether the replies of a run already show all of a notification: one starts with it, or it is made of
+/// them in order.
+fn replies_cover(notification: &str, replies: &[String]) -> bool {
+    let mut rest = notification;
+    for reply in replies {
+        if reply.starts_with(notification) {
+            return true;
+        }
+        if let Some(after) = rest.strip_prefix(reply.as_str()) {
+            rest = after.trim_start();
+        }
+    }
+    rest.is_empty()
 }
 
 fn parse_options(raw: Option<&str>) -> Result<ThreadPageProjectOptions, FfiMobileWireError> {
@@ -650,6 +672,9 @@ fn serialize_normalized_line(entry: &Map<String, Value>) -> Result<String, FfiMo
     }
 }
 
+#[cfg(test)]
+#[path = "thread_page_reply_tests.rs"]
+mod reply_tests;
 #[cfg(test)]
 #[path = "thread_page_tests.rs"]
 mod tests;

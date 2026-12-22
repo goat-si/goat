@@ -8,6 +8,7 @@ use goat2_client_core::routing::WireMachineRef;
 use goat2_client_wire::time::parse_rfc3339_ms;
 use serde_json::{Map, Value};
 
+use super::items::visible_reply_text;
 use super::{ProjectedInheritedSummary, ProjectedRunBoundary, ProjectedSlashCommand};
 
 pub(super) struct PrepassState {
@@ -93,6 +94,7 @@ pub(super) fn sort_lines_by_seq_asc(lines: Vec<&Map<String, Value>>) -> Vec<&Map
 pub(super) fn run_prepass(
     lines: &[(&Map<String, Value>, bool)],
     seed_roles: Option<Map<String, Value>>,
+    suppress_placeholders: bool,
 ) -> PrepassState {
     let mut inherited_roles = seed_roles.unwrap_or_default();
     let mut covered_input_ids = HashSet::new();
@@ -262,11 +264,13 @@ pub(super) fn run_prepass(
                         && let Some(rid) = opt_str(entry, "runId")
                             .or_else(|| opt_str(nested, "runId"))
                             .or_else(|| active_run.clone())
+                        // An empty text would match every notification of the run.
+                        && let Some(text) = visible_reply_text(&text, false, suppress_placeholders)
                     {
                         completed_assistant_texts_by_run
                             .entry(rid)
                             .or_default()
-                            .push(text);
+                            .push(text.trim().to_owned());
                     }
                 }
             }

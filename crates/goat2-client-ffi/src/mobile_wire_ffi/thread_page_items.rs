@@ -5,9 +5,11 @@ use std::collections::HashSet;
 
 use goat2_client_core::feed_projection::{
     ProjectedLogEvent, ProjectedLogLine, ProjectedMessageRole, ProjectedRequestOpened,
-    ProjectedRequestResolved, ProjectedTurnItem, is_human_input_source_kind, is_placeholder_reply,
+    ProjectedRequestResolved, ProjectedTurnItem, is_human_input_source_kind,
 };
-use goat2_client_core::mobile_ui_contracts::is_no_reply_suppressed;
+use goat2_client_core::internal_delivery::{
+    is_suppressed_assistant_message, sanitize_assistant_reply,
+};
 use serde_json::{Map, Value};
 
 use super::ProjectedThreadPageItem;
@@ -39,6 +41,23 @@ pub(super) fn role_label(role: ProjectedMessageRole) -> &'static str {
         ProjectedMessageRole::System => "system",
         ProjectedMessageRole::Tool => "tool",
     }
+}
+
+/// The reply text a person sees: without leaked echoes and envelopes, `None` when nothing is left or the
+/// whole reply is silent. With `suppress_placeholders` off the text stays raw.
+pub(super) fn visible_reply_text(
+    text: &str,
+    streaming: bool,
+    suppress_placeholders: bool,
+) -> Option<String> {
+    let shown = if !suppress_placeholders {
+        text.to_owned()
+    } else if is_suppressed_assistant_message(text, streaming) {
+        return None;
+    } else {
+        sanitize_assistant_reply(text, streaming)
+    };
+    (!shown.trim().is_empty()).then_some(shown)
 }
 
 // discipline-allow: suppression-reason internal builder taking prepass context without duplicating structs
@@ -135,14 +154,11 @@ pub(super) fn build_completed_item(
             )
         }
         ProjectedTurnItem::AssistantMessage {
-            text,
-            streaming,
-            suppressed_placeholder,
-            ..
+            text, streaming, ..
         } => {
-            let suppressed =
-                suppress_placeholders && (*suppressed_placeholder || is_no_reply_suppressed(text));
-            if (text.trim().is_empty() || suppressed) && raw_attachments.is_empty() {
+            let streaming = *streaming && !run_finished;
+            let shown = visible_reply_text(text, streaming, suppress_placeholders);
+            if shown.is_none() && raw_attachments.is_empty() {
                 return None;
             }
             (
@@ -150,8 +166,8 @@ pub(super) fn build_completed_item(
                 "item_completed:assistant_message",
                 "assistant",
                 false,
-                text.clone(),
-                if run_finished { false } else { *streaming },
+                shown.unwrap_or_default(),
+                streaming,
                 raw_attachments,
                 raw_mentions,
                 None,
@@ -537,6 +553,7 @@ pub(super) fn project_legacy_flat_line(
     entry: &Map<String, Value>,
     index: usize,
     from_inherited: bool,
+    suppress_placeholders: bool,
     prepass: &PrepassState,
     active_run_id: Option<&str>,
 ) -> Option<ProjectedThreadPageItem> {
@@ -597,10 +614,20 @@ pub(super) fn project_legacy_flat_line(
         }
         _ => return None,
     };
-    let text = ["text", "body", "content", "summary", "message"]
+    let streaming = entry
+        .get("streaming")
+        .or_else(|| entry.get("isStreaming"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let raw_text = ["text", "body", "content", "summary", "message"]
         .iter()
         .find_map(|k| opt_str(entry, k))
         .unwrap_or_default();
+    let text = if matches!(lower.as_str(), "assistant" | "assistant_message") {
+        visible_reply_text(&raw_text, streaming, suppress_placeholders).unwrap_or_default()
+    } else {
+        raw_text
+    };
     let own_attachments = extract_attachments(entry.get("attachments"));
     let attachments = if own_attachments.is_empty() {
         inherited_atts
@@ -627,11 +654,7 @@ pub(super) fn project_legacy_flat_line(
         is_human,
         is_work_item: role == "tool",
         clears_assistant_streaming: is_human,
-        streaming: entry
-            .get("streaming")
-            .or_else(|| entry.get("isStreaming"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        streaming,
         from_inherited_history: from_inherited,
         run_id: opt_str(entry, "runId").or_else(|| active_run_id.map(str::to_owned)),
         text,
@@ -717,13 +740,13 @@ pub(super) fn apply_active_markdown_override(
     items: &mut Vec<ProjectedThreadPageItem>,
 ) {
     let Some(raw) = override_text else { return };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || (saw_run_lifecycle && !has_open_run) {
+    if saw_run_lifecycle && !has_open_run {
         return;
     }
-    if suppress_placeholders && (is_placeholder_reply(trimmed) || is_no_reply_suppressed(trimmed)) {
+    let Some(shown) = visible_reply_text(raw, true, suppress_placeholders) else {
         return;
-    }
+    };
+    let trimmed = shown.trim();
     let covered = items.iter().any(|it| {
         if it.role != "assistant" || it.streaming {
             return false;
@@ -736,7 +759,7 @@ pub(super) fn apply_active_markdown_override(
         .rev()
         .find(|it| it.role == "assistant" && it.streaming)
     {
-        last_streaming.text = raw.to_owned();
+        last_streaming.text = shown;
         last_streaming.streaming = true;
     } else if !covered {
         items.push(ProjectedThreadPageItem {
@@ -753,7 +776,7 @@ pub(super) fn apply_active_markdown_override(
             streaming: true,
             from_inherited_history: false,
             run_id: active_run_id.map(str::to_owned),
-            text: raw.to_owned(),
+            text: shown,
             read_at_ms: None,
             attachments: Vec::new(),
             context_record_mention_ids: Vec::new(),
