@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 use crate::domains::bot_session::approvals::{
     apply_approval_log_line, decode_approval_card, parse_approvals_from_page_json,
 };
+use crate::domains::bot_session::message_delivery::MessageDeliveryTracker;
 use crate::domains::bot_session::projections::{
     normalize_raw_thread_id, parse_routines_from_json, project_bot_chat_tabs,
 };
@@ -29,6 +30,19 @@ fn has_non_null_machine(obj: &Map<String, Value>) -> bool {
     obj.get("machine").is_some_and(|v| !v.is_null())
 }
 
+/// The log lines of a read_page answer.
+fn page_lines(raw_page_json: &str) -> Result<Vec<Value>, BotSessionDomainError> {
+    let root: Value =
+        serde_json::from_str(raw_page_json).map_err(|e| BotSessionDomainError::InvalidJson {
+            reason: e.to_string(),
+        })?;
+    let page = root.get("page").unwrap_or(&root);
+    Ok(["lines", "items", "messages"]
+        .iter()
+        .find_map(|key| page.get(*key).and_then(Value::as_array).cloned())
+        .unwrap_or_default())
+}
+
 /// Checks whether a cards-subscription frame matches `env.cards_sub_id` (binding it on first
 /// observation when `cards_sub_id` is unset).
 fn accept_cards_subscription(env: &mut EnvironmentRosterState, sub_id: Option<&str>) -> bool {
@@ -43,6 +57,22 @@ fn accept_cards_subscription(env: &mut EnvironmentRosterState, sub_id: Option<&s
 }
 
 impl BotSessionStore {
+    fn deliveries(&mut self, env_id: &str, raw_thread_id: &str) -> &mut MessageDeliveryTracker {
+        let key = (env_id.to_owned(), normalize_raw_thread_id(raw_thread_id));
+        self.deliveries_by_env_thread.entry(key).or_default()
+    }
+
+    /// Joins the message states of a page with those of the live lines.
+    fn ingest_page_deliveries(
+        &mut self,
+        env_id: &str,
+        thread_id: &str,
+        raw_page_json: &str,
+    ) -> Result<(), BotSessionDomainError> {
+        let lines = page_lines(raw_page_json)?;
+        self.deliveries(env_id, thread_id).join_page(&lines)
+    }
+
     /// Ingests one raw host WebSocket JSON frame for `environment_id`.
     ///
     /// Critical `IMG_3526` invariants enforced:
@@ -268,8 +298,23 @@ impl BotSessionStore {
                     .and_then(Value::as_str)
                 {
                     let tid = normalize_raw_thread_id(raw_tid);
-                    self.approvals_by_env_thread
-                        .remove(&(env_id.to_owned(), tid));
+                    let key = (env_id.to_owned(), tid);
+                    self.approvals_by_env_thread.remove(&key);
+                    self.deliveries_by_env_thread.remove(&key);
+                    true
+                } else {
+                    false
+                }
+            }
+            // A compact replay carries the queue of the lines it left out.
+            "thread_caught_up" if !has_machine_field || host_is_remote => {
+                if let Some(raw_tid) = obj
+                    .get("threadId")
+                    .or_else(|| obj.get("thread_id"))
+                    .and_then(Value::as_str)
+                    && obj.get("fold").is_some_and(Value::is_object)
+                {
+                    self.deliveries(env_id, raw_tid).apply_caught_up(obj)?;
                     true
                 } else {
                     false
@@ -289,6 +334,7 @@ impl BotSessionStore {
                         .entry((env_id.to_owned(), tid.clone()))
                         .or_default();
                     apply_approval_log_line(list, &tid, line_obj, can_operate);
+                    self.deliveries(env_id, raw_tid).apply_line(line_obj)?;
                     true
                 } else {
                     false
@@ -319,8 +365,12 @@ impl BotSessionStore {
                         .approvals_by_env_thread
                         .entry((env_id.to_owned(), tid.clone()))
                         .or_default();
-                    for (_, _, line_obj) in indexed {
+                    for (_, _, line_obj) in &indexed {
                         apply_approval_log_line(list, &tid, line_obj, can_operate);
+                    }
+                    let deliveries = self.deliveries(env_id, raw_tid);
+                    for (_, _, line_obj) in indexed {
+                        deliveries.apply_line(line_obj)?;
                     }
                     true
                 } else {
@@ -554,6 +604,7 @@ impl BotSessionStore {
             });
         }
         let approvals = parse_approvals_from_page_json(&tid, raw_page_json, can_operate)?;
+        self.ingest_page_deliveries(env_id, &tid, raw_page_json)?;
         self.approvals_by_env_thread
             .insert((env_id.to_owned(), tid), approvals.clone());
         Ok(approvals)
