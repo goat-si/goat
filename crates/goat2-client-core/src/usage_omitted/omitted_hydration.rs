@@ -5,14 +5,16 @@ use serde_json::{Map, Value};
 
 use super::inline_diff::{extract_file_change_failure_detail, extract_inline_file_patch_from_obj};
 use super::omitted_parsers::{
-    bool_any, collect_output_images, collect_output_links, collect_screen_cell_images,
-    compact_output_meta_summary, extract_screen_cell_error, extract_screen_cell_receipts,
-    format_tool_input_value, format_tool_output_value, i32_opt_any, is_summarized_value,
-    non_empty_str_any, parse_file_search_results, parse_web_search_results, string_list_opt,
-    unwrap_turn_item_objects,
+    bool_any, collect_output_links, compact_output_meta_summary, extract_screen_cell_error,
+    extract_screen_cell_receipts, format_tool_input_value, format_tool_output_value, i32_opt_any,
+    is_summarized_value, non_empty_str_any, parse_file_search_results, parse_web_search_results,
+    string_list_opt, unwrap_turn_item_objects,
 };
 use super::screen_cell::{
     ScreenCellDetail, parse_dynamic_tool_screen_cell, parse_screen_cell_item,
+};
+use super::tool_images::{
+    ToolImageItem, ToolOutputImage, collect_screen_cell_images, collect_tool_images,
 };
 use super::{MAX_USAGE_OMITTED_PAYLOAD_BYTES, UsageOmittedError};
 
@@ -68,15 +70,6 @@ pub struct ToolOutputLink {
     pub name: String,
 }
 
-/// Normalized image extracted from tool outputs (attachment-backed or safe raster base64; SVG blocked).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToolOutputImage {
-    pub index: u32,
-    pub attachment_id: Option<String>,
-    pub mime_type: String,
-    pub base64_data: Option<String>,
-}
-
 /// Canonical summary of a turn item from a log line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedTurnItemSummary {
@@ -106,6 +99,7 @@ pub struct ParsedTurnItemSummary {
     pub search_target: Option<String>,
     pub search_results: Vec<SearchResultEntry>,
     pub output_links: Vec<ToolOutputLink>,
+    /// Every image of the item, from kept attachments, inline bytes and files the agent viewed.
     pub output_images: Vec<ToolOutputImage>,
     /// Set for `screen_cell` items and `screen_run` tools.
     pub screen_cell: Option<ScreenCellDetail>,
@@ -129,6 +123,7 @@ pub struct HydratedTurnItemDetail {
     pub output_still_omitted: bool,
     pub empty_note: Option<String>,
     pub links: Vec<ToolOutputLink>,
+    /// Every image of the item, from kept attachments, inline bytes and files the agent viewed.
     pub images: Vec<ToolOutputImage>,
     /// Set for `screen_cell` items and `screen_run` tools, also when `status` is `Empty`.
     pub screen_cell: Option<ScreenCellDetail>,
@@ -265,22 +260,28 @@ fn parse_dynamic_tool_summary(
     let raw_output = obj
         .get("output")
         .or_else(|| obj.get("result"))
-        .filter(|v| !v.is_null());
+        .filter(|v| !v.is_null() && !output_omitted);
 
-    let (output_links, output_images, raw_out_text, full_output_text) = if output_omitted {
-        (Vec::new(), Vec::new(), None, None)
-    } else if let Some(val) = raw_output {
+    let screen_cell = parse_dynamic_tool_screen_cell(obj, obj, false);
+    let output_images = collect_tool_images(ToolImageItem {
+        body: obj,
+        item: obj,
+        output: raw_output,
+        output_pending: output_omitted,
+        screen_cell: screen_cell.as_ref(),
+    });
+    let (output_links, raw_out_text, full_output_text) = if let Some(val) = raw_output {
         let links = collect_output_links(val, 0);
-        let images = collect_output_images(val, 0);
-        let text = format_tool_output_value(val, !images.is_empty(), !links.is_empty());
+        let omit_images = !output_images.is_empty();
+        let text = format_tool_output_value(val, omit_images, !links.is_empty());
         let full_text = if links.is_empty() {
             text.clone()
         } else {
-            format_tool_output_value(val, !images.is_empty(), false)
+            format_tool_output_value(val, omit_images, false)
         };
-        (links, images, text, full_text)
+        (links, text, full_text)
     } else {
-        (Vec::new(), Vec::new(), None, None)
+        (Vec::new(), None, None)
     };
     let output_meta_summary = compact_output_meta_summary(output_meta);
     let output_text = raw_out_text
@@ -324,7 +325,7 @@ fn parse_dynamic_tool_summary(
         can_expand,
         output_links,
         output_images,
-        screen_cell: parse_dynamic_tool_screen_cell(obj, obj, false),
+        screen_cell,
         ..empty_turn_summary(ParsedTurnItemKind::DynamicTool)
     }
 }
@@ -594,29 +595,21 @@ pub fn parse_get_turn_item_response_json(
     let links = raw_output
         .map(|v| collect_output_links(v, 0))
         .unwrap_or_default();
-    let mut images = raw_output
-        .map(|v| collect_output_images(v, 0))
-        .unwrap_or_default();
-    let output_text =
-        raw_output.and_then(|v| format_tool_output_value(v, !images.is_empty(), !links.is_empty()));
     let known_screen_cell =
         expected_item_type.is_some_and(|t| t.trim().eq_ignore_ascii_case("screen_cell"));
     let screen_cell = matches!(raw_type.as_deref(), Some("dynamic_tool" | "tool_call"))
         .then(|| parse_dynamic_tool_screen_cell(body_obj, item_obj, known_screen_cell))
         .flatten();
-    for shot in screen_cell.iter().flat_map(|cell| &cell.images) {
-        let known = images
-            .iter()
-            .any(|img| img.attachment_id.as_ref() == Some(&shot.attachment_id));
-        if !known {
-            images.push(ToolOutputImage {
-                index: u32::try_from(images.len()).unwrap_or(u32::MAX),
-                attachment_id: Some(shot.attachment_id.clone()),
-                mime_type: shot.mime_type.clone(),
-                base64_data: None,
-            });
-        }
-    }
+    // This is the full item, so an output that is still missing will not come later.
+    let images = collect_tool_images(ToolImageItem {
+        body: body_obj,
+        item: item_obj,
+        output: raw_output,
+        output_pending: false,
+        screen_cell: screen_cell.as_ref(),
+    });
+    let output_text =
+        raw_output.and_then(|v| format_tool_output_value(v, !images.is_empty(), !links.is_empty()));
 
     if call_text.is_none()
         && output_text.is_none()
