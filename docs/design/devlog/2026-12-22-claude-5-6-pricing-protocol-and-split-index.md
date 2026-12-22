@@ -65,3 +65,30 @@ the copy step.
 - Git reads `<git dir>/sharedindex.<oid>` first and the file beside `GIT_INDEX_FILE` second, so the copy matters
   once the live file is pruned. The test removes the live file to prove it.
 - Claude Code 2.1.355 reports `supportsThinkingOff: false` for Opus 5.6 and Sonnet 5.6.
+
+## Verification
+
+- `cargo test --locked`: `goat2-host-engines usage_ledger` 103 passed, `goat2-engine-claude` all targets passed,
+  `goat2-host-worktree` 341 passed, `goat2-parity --no-run` built.
+- Clippy with `-D warnings` on the three crates, `cargo fmt --check`, `check-layers.py --manifests` and
+  `pnpm check:ratchets` passed.
+- With ten of the new behaviours switched off, twelve tests failed. Restored, they pass.
+- The ignored smoke test passed against the published 2.1.355 binary, signed out: both confined launches start and
+  answer `initialize`.
+- `isolated_index` tests: 50 runs with a busy loop on each of four cores, no failure.
+- `process::scan::tests::a_scan_finds_the_launchs_processes_and_nothing_else` failed once in three full package runs, while other
+  work ran on the machine. This branch does not touch it. It then passed 25 runs alone and 6 with the whole library.
+- NOT RUN: a signed-in turn, so no live thinking title, `stoppedByMessage` or `outsideLoop` result was seen. Windows
+  and macOS builds. The parity suite itself (built only).
+
+## Review (independent, Sonnet 5.6): pass, no P0 or P1
+
+Reported, not changed:
+
+- P2: Claude's own `errors[]` text still comes before the fixed schema message, as for every other terminal reason.
+- P2: the retry test needs its helper thread to run within the one second lock wait.
+- P2, older than this change: `worktree/snapshot.rs` writes index copies without `NO_SPLIT_INDEX`, so with
+  `core.splitIndex=true` it can still add a `sharedindex.*` file to the live git directory.
+- P3: a failed `set_config` rolls back the model id but not `mandatory_thinking`, with no visible effect found.
+- P3: a second title inside one thinking block has no line break before it while it streams.
+- P3: `--max-thinking-tokens 0` in the launch arguments still reaches a model that always thinks.
