@@ -26,12 +26,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.bot.AutomationPillButton
@@ -82,6 +84,18 @@ internal fun DeletedThreadRecoverySection(
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
             )
+        }
+
+        if (state.unreadMachines.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = stringResource(R.string.b22_deleted_load_failed_on, state.unreadMachines.joinToString(", ")),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.danger,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onRetry) { Text(stringResource(R.string.settings_suite_retry), color = colors.foreground) }
+            }
         }
 
         if (state.statusMessage != null) {
@@ -254,6 +268,7 @@ private fun DeletedThreadReceiptRow(
     val title = receipt.title ?: if (ko) "제목 없는 스레드" else "Untitled thread"
     val daysLeft = receipt.remainingDays()
     val metaParts = buildList {
+        receipt.machine?.let(::add)
         receipt.branch?.let(::add)
         if (daysLeft != null) {
             add(

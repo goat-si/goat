@@ -36,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -45,7 +46,9 @@ import androidx.compose.ui.unit.dp
 import java.util.Locale
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.R
 import si.goat.mobile.features.settings.bot.AutomationPillButton
+import si.goat.mobile.features.threads.ThreadListStatus
 
 @Composable
 internal fun rememberGroupsKorean(): Boolean {
@@ -70,6 +73,17 @@ private fun localizeAttentionKind(kind: ChannelAttentionKind, ko: Boolean): Stri
     ChannelAttentionKind.UNKNOWN -> if (ko) "알림" else "Notice"
 }
 
+private fun ThreadListStatus.groupLabel(): Int = when (this) {
+    ThreadListStatus.APPROVAL -> R.string.b22_list_status_approval
+    ThreadListStatus.INPUT -> R.string.b22_list_status_input
+    ThreadListStatus.REQUEST -> R.string.b22_list_status_request
+    ThreadListStatus.WORKING -> R.string.b22_list_status_working
+    ThreadListStatus.WAITING -> R.string.b22_list_status_waiting
+    ThreadListStatus.FAILED -> R.string.b22_list_status_failed
+    ThreadListStatus.LIMITED -> R.string.b22_list_status_limited
+    ThreadListStatus.READY -> R.string.b22_list_status_ready
+}
+
 private data class ForceStopTarget(
     val threadId: String,
     val title: String,
@@ -78,20 +92,19 @@ private data class ForceStopTarget(
 )
 
 /**
- * Compact live bot attention strip backed by `subscribe_attention` (`U-P0-13`).
- * Mount point: top of the Threads list container (`ThreadsListV2Partition.kt` / `ThreadsListScreen.kt`,
- * outside strict AND-20-19F ownership).
+ * The newest thing each bot thread asks for or finished, at most [THREADS_ATTENTION_MAX_ROWS] rows. The count in the
+ * title says how many wait.
  */
 @Composable
 internal fun LiveAttentionStrip(
-    state: LiveAttentionUiState,
-    onOpenThread: (threadId: String) -> Unit,
-    onDismissEvent: (eventId: String) -> Unit,
+    rows: List<ThreadsAttentionRow>,
+    gap: AttentionGapNotice?,
+    onOpenRow: (ThreadsAttentionRow) -> Unit,
+    onDismissRow: (ThreadsAttentionRow) -> Unit,
     onDismissGap: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val visible = state.visibleEvents
-    if (visible.isEmpty() && state.gap == null) return
+    if (rows.isEmpty() && gap == null) return
     val colors = GoatTheme.colors
     val ko = rememberGroupsKorean()
 
@@ -110,13 +123,13 @@ internal fun LiveAttentionStrip(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = if (ko) "확인이 필요해요 (${visible.size})" else "Needs attention (${visible.size})",
+                text = if (ko) "확인이 필요해요 (${rows.size})" else "Needs attention (${rows.size})",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = GoatTokens.emphasisWeight(FontWeight.SemiBold),
                 color = colors.foregroundMuted,
                 modifier = Modifier.semantics { heading() },
             )
-            state.gap?.let { gap ->
+            if (gap != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget),
                     verticalAlignment = Alignment.CenterVertically,
@@ -144,13 +157,14 @@ internal fun LiveAttentionStrip(
                     }
                 }
             }
-            visible.forEachIndexed { index, event ->
+            rows.take(THREADS_ATTENTION_MAX_ROWS).forEachIndexed { index, row ->
+                val event = row.event
                 if (index > 0) HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = GoatTokens.MinTouchTarget)
-                        .clickable(role = Role.Button) { onOpenThread(event.threadId) },
+                        .clickable(role = Role.Button) { onOpenRow(row) },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -163,15 +177,17 @@ internal fun LiveAttentionStrip(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            text = event.threadId,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.foregroundMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        if (row.title != null) {
+                            Text(
+                                text = row.title,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.foregroundMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
-                    IconButton(onClick = { onDismissEvent(event.eventId) }) {
+                    IconButton(onClick = { onDismissRow(row) }) {
                         Icon(
                             imageVector = Icons.Outlined.Close,
                             contentDescription = if (ko) "알림 닫기" else "Dismiss attention",
@@ -190,8 +206,7 @@ internal fun LiveAttentionStrip(
  * inline Orchestration Board with confirmed Force Stop, and Create / Rename / Move / Delete actions
  * (`U-P0-13`, mirroring Web `ThreadGroupSections.tsx` & RN `MobileThreadGroupsSection.tsx`).
  *
- * Mount point: inside the Threads list container (`ThreadsListV2Partition.kt` / `ThreadsListScreen.kt`,
- * outside strict AND-20-19F ownership).
+ * [shownGroups] are the ones the list's filters leave; a move still names a place among all of [state]'s groups.
  */
 @Composable
 internal fun ThreadGroupsSection(
@@ -208,6 +223,9 @@ internal fun ThreadGroupsSection(
     modifier: Modifier = Modifier,
     onAddMember: ((groupId: String, member: ThreadGroupMemberInputSpec, expectedRevision: Long) -> Unit)? = null,
     onRemoveMember: ((groupId: String, member: ThreadGroupMemberRefSpec, expectedRevision: Long) -> Unit)? = null,
+    shownGroups: List<ThreadGroupRecord> = state.groups,
+    /** Names the machine when several have groups. */
+    machineLabel: String? = null,
 ) {
     val colors = GoatTheme.colors
     val ko = rememberGroupsKorean()
@@ -230,11 +248,17 @@ internal fun ThreadGroupsSection(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = if (ko) "스레드 그룹" else "Thread groups",
+                text = when {
+                    machineLabel != null -> stringResource(R.string.b22_list_groups_on_machine, machineLabel)
+                    ko -> "스레드 그룹"
+                    else -> "Thread groups"
+                },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = GoatTokens.emphasisWeight(FontWeight.SemiBold),
                 color = colors.foreground,
-                modifier = Modifier.semantics { heading() },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false).semantics { heading() },
             )
             TextButton(
                 onClick = { showCreateDialog = true },
@@ -276,11 +300,11 @@ internal fun ThreadGroupsSection(
                 )
             }
         } else {
-            state.groups.forEachIndexed { index, group ->
+            shownGroups.forEachIndexed { index, group ->
                 ThreadGroupCardSection(
                     group = group,
                     index = index,
-                    totalGroups = state.groups.size,
+                    totalGroups = shownGroups.size,
                     collapsed = group.groupId in state.collapsedGroupIds,
                     boardOpen = state.activeBoardGroupId == group.groupId,
                     busy = group.groupId in state.busyGroupIds,
@@ -291,8 +315,8 @@ internal fun ThreadGroupsSection(
                     onToggleBoard = { onToggleBoard(group.groupId) },
                     onOpenThread = onOpenThread,
                     onRequestRename = { renamingGroup = group },
-                    onMoveUp = { if (index > 0) onMoveGroup(group.groupId, index - 1) },
-                    onMoveDown = { if (index < state.groups.lastIndex) onMoveGroup(group.groupId, index + 1) },
+                    onMoveUp = { shownGroups.getOrNull(index - 1)?.let { onMoveGroup(group.groupId, state.groups.indexOf(it)) } },
+                    onMoveDown = { shownGroups.getOrNull(index + 1)?.let { onMoveGroup(group.groupId, state.groups.indexOf(it)) } },
                     onRequestDelete = { deletingGroup = group },
                     onRequestMemberEdit = if (onAddMember != null && onRemoveMember != null) {
                         { edit -> editingMembers = ThreadGroupMemberEditTarget(group.groupId, edit) }
@@ -442,9 +466,9 @@ private fun ThreadGroupCardSection(
         val card = cardLookup["${member.machineId}:${member.threadId}"] ?: cardLookup[":${member.threadId}"]
         member to card
     }
-    val runningCount = resolvedMembers.count { it.second?.status == "running" }
+    val runningCount = resolvedMembers.count { it.second?.isRunning == true }
     val openPrCount = resolvedMembers.sumOf { it.second?.openPrCount ?: 0 }
-    val urgentMembers = resolvedMembers.filter { (_, card) -> card?.status == "running" || card?.needsYou == true }
+    val urgentMembers = resolvedMembers.filter { (_, card) -> card?.isRunning == true || card?.needsYou == true }
     val label = group.title?.takeIf { it.isNotBlank() } ?: if (ko) "스레드 그룹 (${group.members.size})" else "Thread group (${group.members.size})"
     val subtitleParts = buildList {
         add(if (ko) "스레드 ${group.members.size}개" else "${group.members.size} threads")
@@ -565,7 +589,6 @@ private fun ThreadGroupCardSection(
                 HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
                 rowsToShow.forEach { (member, card) ->
                     val memberTitle = card?.title?.takeIf { it.isNotBlank() } ?: if (ko) "제목 없는 스레드" else "Untitled thread"
-                    val isRunning = card?.status == "running"
                     val stopping = member.threadId in stoppingThreadIds
                     Row(
                         modifier = Modifier
@@ -589,14 +612,14 @@ private fun ThreadGroupCardSection(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "${localizeRole(member.role, ko)} \u00b7 ${card?.status ?: "idle"}",
+                                text = "${localizeRole(member.role, ko)} \u00b7 ${stringResource((card?.status ?: ThreadListStatus.READY).groupLabel())}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.foregroundMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (boardOpen && isRunning) {
+                        if (boardOpen && card?.canForceStop == true) {
                             AutomationPillButton(
                                 label = when {
                                     stopping -> if (ko) "중지 중…" else "Stopping…"

@@ -28,6 +28,8 @@ pub const COALESCE: Duration = Duration::from_millis(400);
 pub const WATCH_IDLE: Duration = Duration::from_secs(120);
 /// How long a finished stream waits for the line of its run that repeats it.
 pub const STREAMED_KEEP_MS: u64 = 24 * 60 * 60 * 1000;
+/// Slack drops an Assistant status after two minutes: it is set again before that.
+pub const STATUS_REFRESH: Duration = Duration::from_secs(90);
 /// The Assistant thread status line and its rotating loading messages.
 pub const LOADING_MESSAGES: [&str; 3] = ["Thinking…", "Working on it…", "Wrapping up…"];
 /// v1 SlackChannelAdapter.ts:295 SLACK_GOAT_ICON (verbatim).
@@ -121,6 +123,8 @@ pub struct ThreadState {
     /// The bot works on the conversation (a run started and has not finished).
     pub want_busy: bool,
     pub shown: Shown,
+    /// Counts the statuses shown, so a refresh loop ends when its status is not the one shown.
+    pub shown_epoch: u64,
     /// One status change at a time per conversation.
     pub ops: Arc<tokio::sync::Mutex<()>>,
     /// A Slack stream of this conversation is open or being stopped: the outbox scan waits.

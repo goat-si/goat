@@ -101,7 +101,9 @@ internal class ThreadContextUsageSource(
 ) {
     private val stored = MutableStateFlow<ThreadContextUsageReading?>(null)
 
-    fun observe(): Flow<ThreadContextUsage?> {
+    fun observe(): Flow<ThreadContextUsage?> = observeReading().map { it?.usage }.distinctUntilChanged()
+
+    fun observeReading(): Flow<ThreadContextUsageReading?> {
         val live: Flow<ThreadContextUsageReading?> = resolveLiveThreadRuntime(coreClient)
             ?.frames
             ?.threadUsageByScopedId
@@ -111,7 +113,7 @@ internal class ThreadContextUsageSource(
                 }
             }
             ?: flowOf(null)
-        return combine(live, stored) { a, b -> newerReading(a, b)?.usage }.distinctUntilChanged()
+        return combine(live, stored) { a, b -> newerReading(a, b) }.distinctUntilChanged()
     }
 
     suspend fun loadStored() {

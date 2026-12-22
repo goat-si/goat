@@ -279,6 +279,12 @@ internal class LiveGoatCoreClientCardsStore(
         if (needsFlush) schedulePublishCards()
     }
 
+    /** The next card subscription asks for the whole list. The cards on screen stay until it arrives. */
+    fun forgetCursor(environmentId: String) {
+        cardsCursorByEnv.remove(environmentId)
+        onCardsCursorUpdatedProvider()?.invoke(environmentId, null)
+    }
+
     fun clearEnvironment(environmentId: String) {
         synchronized(cardsLock) {
             catchupGuard.clearEnvironment(environmentId)

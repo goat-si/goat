@@ -119,7 +119,7 @@ internal class LiveGoatCoreClientFrames(
     )
     val threadModels = LiveThreadModels(usageAndCatalog, threadFlows, clockMs, ::remoteCardWireNodeId)
 
-    private val cardsStore = LiveGoatCoreClientCardsStore(
+    internal val cardsStore = LiveGoatCoreClientCardsStore(
         workspaceFlow, threadFlows, streamingDeltaFlows, latestSeqByThread, threadModels,
         onFleetUpdated, { onCardsCaughtUp }, { onCardsCursorUpdated }, ::localNodeIdToEnvironmentIdSnapshot,
         clockMs, coalesceScope, cardsPublishDebounceMs, coalesceYieldOnly,
@@ -410,7 +410,7 @@ internal class LiveGoatCoreClientFrames(
                 botRoster.accept(environmentId, socketId, root)
         }
         when (type) {
-            "phone_hello" -> { ThreadHostAccessStore.acceptFrame(environmentId, root); handlePhoneHello(environmentId, socketId, root) }
+            "phone_hello" -> { ThreadHostAccessStore.acceptFrame(environmentId, root); HostLiveFeatureFrameBus.dispatch(targetEnv, root); handlePhoneHello(environmentId, socketId, root) }
             "projects" -> {
                 clearCardDigestsForEnv(environmentId)
                 cardsStore.handleProjectsFrame(environmentId, root)
@@ -420,7 +420,7 @@ internal class LiveGoatCoreClientFrames(
             "providers" -> { usageAndCatalog.handleProvidersFrame(environmentId, root, targetEnv); threadModels.providers(targetEnv) }
             "usage" -> usageAndCatalog.handleUsageFrame(environmentId, root)
             "settings" -> { root.optJSONObject("settings")?.let { hostSettingsByEnv[targetEnv] = it }; HostLiveFeatureFrameBus.dispatch(targetEnv, root) }
-            "memory_status" -> handleMemoryStatusFrame(environmentId, root)
+            "memory_status" -> { handleMemoryStatusFrame(environmentId, root); HostLiveFeatureFrameBus.dispatch(targetEnv, root) }
             "fleet" -> if (fleetState.handleFleetFrame(environmentId, root)) { _fleetVersion.value += 1L; onFleetUpdated() }
             "fleet_summary" -> if (fleetState.handleFleetSummaryFrame(environmentId, root)) { _fleetVersion.value += 1L; onFleetUpdated() }
             "fleet_delta" -> if (fleetState.handleFleetDeltaFrame(environmentId, root)) { _fleetVersion.value += 1L; onFleetUpdated() }

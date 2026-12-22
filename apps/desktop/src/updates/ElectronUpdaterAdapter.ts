@@ -19,7 +19,8 @@ import {
 } from "./updateIntegrity.ts";
 export { MAX_UPDATE_MANIFEST_BYTES, validateFeedUrl, type ValidateFeedUrlOptions } from "./updateIntegrity.ts";
 import { buildManifestUrl, isRecord, parseOfferFromManifest, type PendingOffer } from "./updateFeedOffer.ts";
-import { applyVerifiedDelta, DeltaFallback, findCachedFileBySha256 } from "./deltaOta.ts";
+import { DeltaSecurityError, DesktopDeltas } from "./deltaOta.ts";
+import { RELEASE_MLDSA65_PUBLIC_KEY_PEM } from "./deltaManifest.ts";
 import type { DownloadedUpdateInfo, QuitAndInstallOutcome, QuitAndInstallRequest, UpdaterEvent, UpdaterListener, UpdaterPort } from "./UpdaterPort.ts";
 
 export interface NativeAutoUpdaterLike {
@@ -76,6 +77,10 @@ export interface ElectronUpdaterAdapterOptions {
   readonly maxEd25519Bytes?: number;
   /** Updater log line sink (delta fallback reasons). */
   readonly log?: (line: string) => void;
+  /** Always download full installers. */
+  readonly disableDeltas?: boolean;
+  /** Trusted ML-DSA-65 key for delta manifests (default: the built-in one); null checks Ed25519 alone. */
+  readonly mldsa65PublicKeyPem?: string | null;
   readonly now?: () => number;
   readonly nativeAutoUpdater?: NativeAutoUpdaterLike;
   /** Trusted PEM-encoded public keys used for detached artifact/manifest signature verification. */
@@ -155,6 +160,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
   private readonly listeners = new Map<UpdaterEvent, Set<UpdaterListener>>();
   private readonly lastSeenFeedSerial = new Map<string, number>();
 
+  private readonly deltas: DesktopDeltas;
   private pendingOffer: PendingOffer | null = null;
   private lastDownloaded: {
     readonly file: string;
@@ -190,6 +196,25 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
     this.downloadTimeoutMs = options.downloadTimeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS;
     this.maxDownloadBytes = options.maxDownloadBytes ?? DEFAULT_MAX_DOWNLOAD_BYTES;
     this.maxEd25519Bytes = options.maxEd25519Bytes ?? DEFAULT_MAX_IN_MEMORY_ED25519_BYTES;
+    const mldsa65KeyPem = options.mldsa65PublicKeyPem !== undefined ? options.mldsa65PublicKeyPem : RELEASE_MLDSA65_PUBLIC_KEY_PEM;
+    this.deltas = new DesktopDeltas({
+      cacheDir: resolve(options.cacheDir),
+      currentVersion: options.currentVersion,
+      platform: this.platform,
+      arch: this.arch,
+      // With a built-in key a stable app requires the second signature, like a stable host.
+      trust: {
+        ed25519KeysPem: options.trustedPublicKeysPem ?? [],
+        mldsa65KeyPem,
+        requireMldsa65: mldsa65KeyPem !== null && !options.currentVersion.includes("-"),
+      },
+      maxDownloadBytes: this.maxDownloadBytes,
+      disabled: options.disableDeltas === true,
+      now: () => options.now?.() ?? Date.now(),
+      fetch: (url, init) =>
+        this.fetchValidated(url, { timeoutMs: init.timeout === "request" ? this.requestTimeoutMs : this.downloadTimeoutMs, urlPolicy: init.urlPolicy }),
+      log: (line) => options.log?.(line),
+    });
   }
 
   on(event: UpdaterEvent, listener: UpdaterListener): void {
@@ -467,25 +492,9 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
     }
   }
 
-  private async stageVerifiedDelta(offer: PendingOffer, cacheDir: string): Promise<string> {
-    if (offer.delta === undefined) throw new DeltaFallback("no delta");
-    const trustedKeys = this.options.trustedPublicKeysPem ?? [];
-    const mustVerifyArtifact =
-      this.options.requireSignature === true || offer.signature !== null || trustedKeys.length > 0;
-    const basePath = await findCachedFileBySha256(cacheDir, offer.delta.baseSha256, this.maxDownloadBytes);
-    return applyVerifiedDelta({
-      delta: offer.delta,
-      urlPolicy: offer.urlPolicy,
-      cacheDir,
-      basePath,
-      expectedSha256: offer.sha256,
-      expectedSha512Hex: offer.sha512Hex,
-      expectedSize: offer.expectedSize,
-      requirePatchSignature: mustVerifyArtifact && !this.manifestWasSigned,
-      trustedPublicKeysPem: trustedKeys,
-      maxBytes: this.maxDownloadBytes,
-      fetchValidated: (url, init) => this.fetchValidated(new URL(url), { timeoutMs: this.downloadTimeoutMs, urlPolicy: init.urlPolicy }),
-    });
+  /** What no cache cleanup may remove: installers a helper still reads, and the base of the next delta update. */
+  private async protectedFiles(): Promise<readonly string[]> {
+    return [...((await this.options.protectedCacheFiles?.()) ?? []), ...(await this.deltas.keptFiles())];
   }
 
   private async finishDownloadedFile(
@@ -547,7 +556,8 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       signatureVerified,
     };
     this.emit("download-progress", { percent: 100, bytesTransferred: offer.expectedSize, total: offer.expectedSize });
-    const protectedFiles = (await this.options.protectedCacheFiles?.().catch(() => null)) ?? [];
+    await this.deltas.remember(offer, finalPath).catch(() => this.options.log?.("updates: could not record a delta base"));
+    const protectedFiles = await this.protectedFiles().catch(() => []);
     await pruneUpdateCache({ cacheDir, keep: [finalPath, this.handedOffFile, ...protectedFiles], partialMaxAgeMs: 0, now: Date.now(), mayContinue: () => true });
     this.emit("update-downloaded", downloadedInfo);
     return [finalPath];
@@ -597,15 +607,20 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       ) {
         throw new UpdateDiagnostic("updateDiagnostic50");
       }
-      if (offer.delta !== undefined) {
-        // Any delta failure falls back to the full installer; a resumable .part from an earlier attempt is left alone.
-        let reconstructed: string | null = null;
+      let reconstructed: string | null;
+      try {
+        reconstructed = await this.deltas.stage(offer, this.manifestWasSigned);
+      } catch (error) {
+        // A partial full download has nothing to do with the refused delta: it can still resume later.
+        preservePartialForResume = true;
+        throw error instanceof DeltaSecurityError ? new UpdateDiagnostic("updateDeltaRefused", { v1: error.message }) : error;
+      }
+      if (reconstructed !== null) {
         try {
-          reconstructed = await this.stageVerifiedDelta(offer, cacheDir);
           return await this.finishDownloadedFile(offer, cacheDir, reconstructed, finalPath, metaPath);
         } catch (deltaError) {
-          this.options.log?.(`updates: delta not used (${deltaError instanceof DeltaFallback ? deltaError.message : "error"}); downloading the full installer`);
-          if (reconstructed !== null) await rm(reconstructed, { force: true }).catch(() => undefined);
+          this.options.log?.(`updates: the rebuilt installer was not accepted (${deltaError instanceof Error ? deltaError.message : "error"}); downloading the full installer`);
+          await rm(reconstructed, { force: true }).catch(() => undefined);
         }
       }
       let resumable = await this.readResumableState(partPath, metaPath, offer);
@@ -828,7 +843,8 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       emitProgress(100);
       // One artifact in the cache: older releases and partial downloads of other offers go (an artifact handed to a
       // waiting helper stays).
-      const protectedFiles = (await this.options.protectedCacheFiles?.().catch(() => null)) ?? [];
+      await this.deltas.remember(offer, finalPath).catch(() => this.options.log?.("updates: could not record a delta base"));
+      const protectedFiles = await this.protectedFiles().catch(() => []);
       await pruneUpdateCache({ cacheDir, keep: [finalPath, this.handedOffFile, ...protectedFiles], partialMaxAgeMs: 0, now: Date.now(), mayContinue: () => true });
       this.emit("update-downloaded", downloadedInfo);
       return [finalPath];
@@ -937,7 +953,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
   /** Startup: drops every cached artifact except the one waiting to install, and partial downloads gone stale. */
   async pruneCache(): Promise<readonly string[]> {
     if (this.downloadInFlight) return [];
-    const keep = [this.lastDownloaded?.file, this.handedOffFile, ...((await this.options.protectedCacheFiles?.()) ?? [])];
+    const keep = [this.lastDownloaded?.file, this.handedOffFile, ...(await this.protectedFiles())];
     const now = this.options.now?.() ?? Date.now();
     return pruneUpdateCache({ cacheDir: this.options.cacheDir, keep, partialMaxAgeMs: PARTIAL_DOWNLOAD_KEEP_MS, now, mayContinue: () => !this.downloadInFlight });
   }

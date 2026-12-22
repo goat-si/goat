@@ -56,6 +56,7 @@ const SUMMARIES: Readonly<Record<string, string>> = {
   move_cursor: "Move the pointer",
   set_value: "Set a value",
   invoke_menu: "Choose a menu item",
+  select_option: "Choose an option",
   bring_to_front: "Bring a window to the front",
   kill_app: "Force quit an app",
   set_window_frame: "Move a window",

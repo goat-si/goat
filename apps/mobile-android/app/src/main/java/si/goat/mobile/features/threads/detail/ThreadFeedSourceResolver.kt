@@ -112,6 +112,7 @@ object ThreadFeedSourceResolver {
                 val kind = when {
                     call.itemType == "error" || call.isSevereError -> ThreadFeedItemKind.ERROR
                     item.isReasoning || call.itemType == "reasoning" -> ThreadFeedItemKind.REASONING
+                    call.itemType == COMPACTION_ITEM_TYPE -> ThreadFeedItemKind.COMPACTION
                     call.itemType == "command_execution" || call.toolName == "shell" -> ThreadFeedItemKind.COMMAND_EXECUTION
                     call.itemType == "file_change" -> ThreadFeedItemKind.FILE_CHANGE
                     call.itemType == "file_search" || call.toolName == "file_search" -> ThreadFeedItemKind.FILE_SEARCH
@@ -150,6 +151,7 @@ object ThreadFeedSourceResolver {
                     inlineAppItemId = item.id.takeIf { item.hasInlineApp },
                     inlineAppRevision = item.revision,
                     threadCardTargets = item.threadCardTargets,
+                    wasInterrupted = item.wasInterrupted,
                 )))
             }
             if (item.diff != null || item.kind == ThreadMessageKind.DIFF) {
@@ -180,6 +182,7 @@ object ThreadFeedSourceResolver {
                     patchOmitted = !failed && diff?.patchOmitted == true && inlineDiff == null,
                     turnItemId = item.id,
                     indicatesFailure = failed,
+                    wasInterrupted = item.wasInterrupted,
                 )))
             }
             if (item.kind == ThreadMessageKind.TOOL || item.kind == ThreadMessageKind.DIFF || item.kind == ThreadMessageKind.SUBAGENT) continue
@@ -194,9 +197,11 @@ object ThreadFeedSourceResolver {
                     ThreadFeedMessage(
                         item = message,
                         runId = item.runId,
+                        intent = item.intent,
                         phase = item.phase,
                         createdAt = at,
                         lifecycle = lifecycle,
+                        isUnread = item.waitsToBeRead(run),
                     ),
                 ),
             )
@@ -210,6 +215,10 @@ object ThreadFeedSourceResolver {
         )
     }
 
+    /** A steer waits until the running turn takes it; once that turn ends there is nothing left to wait for. */
+    private fun ThreadFeedItem.waitsToBeRead(latestRun: ThreadFeedRun?): Boolean =
+        intent.isSteer && readAtEpochMs == null && latestRun?.isUnsettled == true && (runId == null || runId == latestRun.runId)
+
     /** Preserve run, phase and checkpoint metadata when a newer message replaces its feed copy. */
     fun merge(feed: ThreadFeedSource, chronologicalItems: List<ThreadFeedItem>): ThreadFeedSource {
         val latest = chronologicalItems.associateBy { it.id }
@@ -218,7 +227,13 @@ object ThreadFeedSourceResolver {
             if (entry !is ThreadFeedSourceEntry.Message) return@map entry
             seen.add(entry.message.item.id)
             val item = latest[entry.message.item.id] ?: return@map entry
-            entry.copy(message = entry.message.copy(item = item))
+            entry.copy(
+                message = entry.message.copy(
+                    item = item,
+                    intent = if (item.intent.isSteer) item.intent else entry.message.intent,
+                    isUnread = item.waitsToBeRead(feed.latestRun),
+                ),
+            )
         }.toMutableList()
         val tail = feed.entries.lastOrNull()?.let {
             when (it) {
@@ -236,7 +251,9 @@ object ThreadFeedSourceResolver {
                 is ThreadFeedSourceEntry.Message -> next.message.createdAt
                 is ThreadFeedSourceEntry.Activity -> next.activity.createdAt
             }
-            val entry = ThreadFeedSourceEntry.Message(ThreadFeedMessage(item, runId = null, createdAt = time))
+            val entry = ThreadFeedSourceEntry.Message(ThreadFeedMessage(
+                item, runId = item.runId, intent = item.intent, createdAt = time, isUnread = item.waitsToBeRead(feed.latestRun),
+            ))
             if (insertion < 0) entries.add(entry) else entries.add(insertion, entry)
             seen.add(item.id)
         }

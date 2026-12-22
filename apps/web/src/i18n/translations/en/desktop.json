@@ -265,6 +265,7 @@
   "desktop.updateCheckReason": "Could not check for updates: {reason}",
   "desktop.updateChecking": "Checking for updates",
   "desktop.updateConfirmFailed": "Could not confirm the downloaded update. Retry the download.",
+  "desktop.updateDeltaRefused": "The update was stopped because its patch information failed a security check ({v1}).",
   "desktop.updateDiagnostic01": "Update URL must not contain embedded credentials.",
   "desktop.updateDiagnostic02": "Update URL must use HTTPS (got {v1}).",
   "desktop.updateDiagnostic03": "Update artifact filename is unsafe.",

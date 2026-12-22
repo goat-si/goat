@@ -16,6 +16,10 @@ use crate::unix_paths::{
     validate_unix_write_path,
 };
 
+#[path = "macos_workspace.rs"]
+mod workspace;
+use workspace::{local_port_rules, workspace_protection_rules};
+
 /// One resolved macOS Seatbelt credential-masking rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeatbeltCredentialRule {
@@ -222,6 +226,7 @@ pub fn compile_seatbelt_profile_for_homes(
     homes: &[String],
 ) -> Result<String, SandboxError> {
     policy.validate()?;
+    crate::policy::verify_approved_paths(policy)?;
 
     let mut read_set: Vec<String> = Vec::new();
     let mut read_seen: BTreeSet<String> = BTreeSet::new();
@@ -392,6 +397,8 @@ pub fn compile_seatbelt_profile_for_homes(
         ));
     }
 
+    out.push_str(&workspace_protection_rules(policy)?);
+
     // Child process creation.
     if policy.allow_fork {
         out.push_str("(allow process-fork)\n");
@@ -404,18 +411,26 @@ pub fn compile_seatbelt_profile_for_homes(
         NetworkPolicy::Deny => {
             out.push_str("(deny network*)\n");
         }
-        NetworkPolicy::LoopbackOnly => {
+        NetworkPolicy::LoopbackOnly { allow_local_ports } if !allow_local_ports.is_empty() => {
+            out.push_str(&local_port_rules(allow_local_ports));
+        }
+        NetworkPolicy::LoopbackOnly { .. } => {
             out.push_str("(allow network-outbound (remote ip \"localhost:*\"))\n");
             out.push_str("(allow network-bind (local ip \"localhost:*\"))\n");
             out.push_str("(allow network-inbound (local ip \"localhost:*\"))\n");
         }
-        NetworkPolicy::ProxyOnly { proxy_port, .. } => {
+        NetworkPolicy::ProxyOnly {
+            proxy_port,
+            allow_local_ports,
+            ..
+        } => {
             out.push_str("(deny network*)\n");
             if let Some(port) = proxy_port {
                 out.push_str(&format!(
                     "(allow network-outbound (remote tcp \"localhost:{port}\"))\n"
                 ));
             }
+            out.push_str(&local_port_rules(allow_local_ports));
             for escaped_sock in &proxy_socket_literals {
                 out.push_str(&format!(
                     "(allow network-outbound (remote unix-socket (path-literal \"{escaped_sock}\")))\n"
@@ -632,6 +647,7 @@ mod tests {
             network: NetworkPolicy::ProxyOnly {
                 proxy_port: Some(8899),
                 proxy_socket: Some(PathBuf::from("/var/run/goat2-proxy.sock")),
+                allow_local_ports: Vec::new(),
             },
             ..Default::default()
         };
@@ -652,7 +668,9 @@ mod tests {
     #[test]
     fn compile_network_modes_and_prevents_sbpl_injection() {
         let loopback = SandboxPolicy {
-            network: NetworkPolicy::LoopbackOnly,
+            network: NetworkPolicy::LoopbackOnly {
+                allow_local_ports: Vec::new(),
+            },
             ..Default::default()
         };
         let profile = compile_seatbelt_profile(&loopback).unwrap();

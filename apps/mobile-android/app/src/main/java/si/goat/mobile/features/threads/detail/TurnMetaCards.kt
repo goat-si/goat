@@ -44,17 +44,16 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.MobileWireFfi
+import si.goat.mobile.core.rpc.TOOL_IMAGE_NAME_PREFIX
 import si.goat.mobile.core.rpc.ToolOutputLink
 import si.goat.mobile.core.rpc.TurnThreadCreatedTarget
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -141,12 +140,12 @@ internal fun StandingInstructionsRow(
             )
             Text(
                 text = "Standing instructions",
-                style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                style = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium),
                 color = colors.foregroundMuted,
             )
             Text(
                 text = block.version,
-                style = TextStyle(fontSize = 12.sp),
+                style = ThreadWorkLogMetrics.NoteStyle,
                 color = colors.foregroundTertiary,
             )
         }
@@ -154,7 +153,7 @@ internal fun StandingInstructionsRow(
             SelectionContainer {
                 Text(
                     text = block.text,
-                    style = TextStyle(fontSize = 12.sp, lineHeight = 17.sp),
+                    style = ThreadWorkLogMetrics.ProseNoteStyle,
                     color = colors.foregroundMuted,
                 )
             }
@@ -192,7 +191,7 @@ internal fun SessionClearedDividerRow(
             )
             Text(
                 text = label,
-                style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                style = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium),
                 color = colors.foregroundMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -234,18 +233,18 @@ internal fun TurnDiffStat(
         if (!compact && checkpoint.fileCount > 0) {
             Text(
                 text = "± $fileCountLabel",
-                style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+                style = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
                 color = colors.foregroundMuted,
             )
         }
         Text(
             text = "+${checkpoint.additions}",
-            style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+            style = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
             color = colors.diffAddForeground,
         )
         Text(
             text = "\u2212${checkpoint.deletions}",
-            style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+            style = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
             color = colors.diffRemoveForeground,
         )
         if (onOpenTurnDiff != null) {
@@ -313,7 +312,7 @@ internal fun ThreadRunFoldRowWithDiff(
             if (onRevert != null) {
                 Text(
                     text = "Revert",
-                    style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                    style = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium),
                     color = colors.foregroundMuted,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
@@ -458,14 +457,14 @@ internal fun TurnThreadCards(
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = title,
-                        style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                        style = ThreadWorkLogMetrics.LabelStyle.copy(fontWeight = FontWeight.Medium),
                         color = colors.foreground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = detail,
-                        style = TextStyle(fontSize = 12.sp),
+                        style = ThreadWorkLogMetrics.NoteStyle,
                         color = colors.foregroundMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -479,7 +478,7 @@ internal fun TurnThreadCards(
                         Box(Modifier.size(6.dp).background(statusColor, CircleShape))
                         Text(
                             text = statusLabel,
-                            style = TextStyle(fontSize = 12.sp),
+                            style = ThreadWorkLogMetrics.NoteStyle,
                             color = colors.foregroundMuted,
                         )
                     }
@@ -488,7 +487,7 @@ internal fun TurnThreadCards(
         }
         if (hidden > 0) {
             TextButton(onClick = { showAll = true }) {
-                Text("+$hidden more", style = TextStyle(fontSize = 12.sp), color = colors.foregroundMuted)
+                Text("+$hidden more", style = ThreadWorkLogMetrics.NoteStyle, color = colors.foregroundMuted)
             }
         }
     }
@@ -563,7 +562,7 @@ internal fun CollapsibleUserMessageBody(
             ) {
                 Text(
                     text = if (expanded) "Show less" else "Show full message",
-                    style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                    style = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium),
                     color = colors.foregroundMuted,
                 )
             }
@@ -616,9 +615,10 @@ internal fun WorkLogOutputLinksAndImages(
         modifier = modifier.fillMaxWidth().padding(start = ThreadWorkLogMetrics.DetailIndent, end = 4.dp, bottom = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (attachments.isNotEmpty()) {
-            ThreadAttachmentStrip(attachments)
-        }
+        // A tool's own images are drawn whole. A screen step can hold many screenshots, so it keeps the small tiles (RN ThreadScreenCellCard.tsx).
+        val (toolImages, others) = remember(attachments) { attachments.partition { it.name.startsWith(TOOL_IMAGE_NAME_PREFIX) } }
+        if (toolImages.isNotEmpty()) WorkLogOutputImages(toolImages)
+        if (others.isNotEmpty()) ThreadAttachmentStrip(others)
         links.forEach { link ->
             Row(
                 modifier = Modifier
@@ -640,7 +640,7 @@ internal fun WorkLogOutputLinksAndImages(
                 Icon(Icons.Rounded.Link, contentDescription = null, tint = colors.foregroundMuted, modifier = Modifier.size(14.dp))
                 Text(
                     text = link.name,
-                    style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                    style = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium),
                     color = colors.foreground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -649,7 +649,7 @@ internal fun WorkLogOutputLinksAndImages(
         }
         if (!errorMessage.isNullOrBlank() && onRetry != null) {
             TextButton(onClick = onRetry) {
-                Text("Retry loading output", style = TextStyle(fontSize = 12.sp), color = colors.foreground)
+                Text("Retry loading output", style = ThreadWorkLogMetrics.NoteStyle, color = colors.foreground)
             }
         }
     }

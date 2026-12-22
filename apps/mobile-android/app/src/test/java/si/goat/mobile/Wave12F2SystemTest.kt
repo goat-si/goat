@@ -239,7 +239,8 @@ class Wave12F2SystemTest {
                 "Open source licenses",
                 "Legal",
                 "Version",
-            ),
+                // Only the production app offers the beta builds.
+            ) + if (BuildConfig.APPLICATION_ID == "si.goat.goat2.mobile") listOf("Check beta builds") else emptyList(),
             labels,
         )
         val diagnostics = about.sections.single().controls[1] as SettingsControl.Action

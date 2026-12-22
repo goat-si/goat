@@ -20,11 +20,14 @@ pub fn run(options: &Options) -> Result<String, String> {
         |pid| crate::host_process::process_gone(pid) != Some(true),
         |target| switch_launchers(&options.prefix, &bin, target),
     )?;
-    let StagedRelease {
-        version,
-        target,
-        relocated_host,
-    } = stage_and_publish(options)?;
+    let (
+        StagedRelease {
+            version,
+            target,
+            relocated_host,
+        },
+        stage,
+    ) = stage_and_publish_keeping_stage(options)?;
     if options.stage_only {
         return Ok(format!(
             "Staged {version} at {}; launchers and service unchanged.",
@@ -45,6 +48,9 @@ pub fn run(options: &Options) -> Result<String, String> {
         &mut activated,
     );
     if result.is_ok() {
+        if activated && !options.no_delta {
+            keep_delta_base(&options.prefix, &version, &stage);
+        }
         finalize_relocation_handoff(&options.prefix, relocated_host.as_ref(), activated);
         collect_versions(
             options,
@@ -58,6 +64,17 @@ pub fn run(options: &Options) -> Result<String, String> {
     match recovered {
         Some(note) => result.map(|done| format!("{done} (Earlier: {note}.)")),
         None => result,
+    }
+}
+
+/// Keeps the archive the now active `version` came from as the base of the next delta update. Without
+/// it that update downloads the full archive, so a failure here is only reported.
+pub(super) fn keep_delta_base(prefix: &Path, version: &str, stage: &Stage) {
+    let Some((_, asset)) = release_source::host_platform() else {
+        return;
+    };
+    if let Err(e) = delta_base::store(prefix, version, &asset, &stage.root.join("archive")) {
+        tracing::warn!(error = %e, "update: could not keep the release archive for delta updates");
     }
 }
 

@@ -222,7 +222,17 @@ val wave21RequiredUniFfiExports = listOf(
     "method_notesstorehandle_clear_in_flight",
     "method_usageandqueueopshandle_widget_summary_in_zone_json",
 )
-val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports
+// The Wave 22-R exports (#7043) the adapters call: the cache clear, and holding a message nobody confirmed.
+val wave22RequiredUniFfiExports = listOf(
+    "method_nativeclienthandle_machine_cache_sizes",
+    "method_nativeclienthandle_clear_machine_cache",
+    "method_nativeclienthandle_clear_all_caches",
+    "method_nativeclienthandle_card_sync_restarted",
+    "method_composeroutboxhandle_set_hold_uncertain_outbox_messages",
+    "method_composeroutboxhandle_resend_uncertain_outbox_entry",
+    "method_pentransportmanager_clear_direct_addrs",
+)
+val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 fun missingWave20UniFfiExports(file: File?): List<String> {
     if (file == null || !file.isFile) return requiredUniFfiExports
@@ -546,6 +556,9 @@ dependencies {
         implementation(libs.firebase.messaging)
     }
 
+    // Terminal emulation: libghostty-vt with its canvas view (native/android/libs/goat-terminal-core).
+    implementation(project(":goat-terminal-core"))
+
     if (includeSharedNativeLibs) {
         if (findProject(":goat-platform-core") != null) {
             implementation(project(":goat-platform-core"))
@@ -699,6 +712,8 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.Beta21DarkChromeTest",
     "si.goat.mobile.Beta21PullRequestsParityTest",
     "si.goat.mobile.Beta21ThreadDetailWiringTest",
+    "si.goat.mobile.Beta22BotsAndNotesTest",
+    "si.goat.mobile.Beta22GhosttyTerminalTest",
     "si.goat.mobile.features.devtools.diff.Beta18DiffLiveSubsWidgetVisTest",
     "si.goat.mobile.features.liveview.Beta18DevicePreviewTest",
     "si.goat.mobile.features.voiceinput.Beta18LiveVoiceV2Test",

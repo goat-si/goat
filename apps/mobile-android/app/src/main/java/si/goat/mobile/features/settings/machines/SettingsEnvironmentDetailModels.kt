@@ -82,6 +82,8 @@ data class EnvironmentProviderInfo(
     val availability: String = "available", // available | unavailable
     val version: String? = null,
     val status: String = "ready",
+    /** The computer's own answer: authenticated, unauthenticated or unknown. Null when it has not probed this provider. */
+    val authStatus: String? = null,
     val authSourceInstanceId: String? = null,
     val versionAdvisory: EnvironmentProviderAdvisory? = null,
     val compatibilityLatestStatus: String? = null,
@@ -89,7 +91,15 @@ data class EnvironmentProviderInfo(
     val unavailableReason: String? = null,
     val message: String? = null,
     val updateState: EnvironmentProviderUpdateState? = null,
-)
+) {
+    /** Installed here, but the sign-in is missing or expired. */
+    val needsSignIn: Boolean
+        get() = installed && if (authSourceInstanceId != null && authSourceInstanceId != instanceId) {
+            status != "ready"
+        } else {
+            authStatus == "unauthenticated"
+        }
+}
 
 data class WorktreeCleanupSettings(
     val worktreeKeepRecent: Int? = null,
@@ -150,12 +160,18 @@ data class EnvironmentDirectAddress(
 
 data class EnvironmentDirectConnectionState(
     val activePath: String = "Relay", // "Direct" | "Relay"
-    val causeCode: String? = "mdns_not_found",
+    val causeCode: String? = null,
     val relays: List<String> = emptyList(),
     val directMode: EnvironmentDirectMode = EnvironmentDirectMode.LAN_AND_TAILNET,
     val listenerError: String? = null,
     val listenerAddress: String? = null,
     val savedAddresses: List<EnvironmentDirectAddress> = emptyList(),
+    /** Null while this phone cannot tell yet. */
+    val diagnosis: DirectDiagnosis? = null,
+    val zeroDirectCause: ZeroDirectCause? = null,
+    val modeNotes: List<DirectModeNote> = emptyList(),
+    /** False when the computer is connected and does not say which direct mode it uses. */
+    val modeReported: Boolean = true,
 )
 
 data class EnvironmentDetailData(
@@ -185,6 +201,8 @@ data class EnvironmentDetailData(
     val worktreePreview: WorktreeCleanupPreview? = null,
     val providers: List<EnvironmentProviderInfo> = emptyList(),
     val directConnection: EnvironmentDirectConnectionState = EnvironmentDirectConnectionState(),
+    /** The last update check of this machine, or null when none has run. */
+    val updateReport: EnvironmentUpdateReport? = null,
 ) {
     fun toSummary(): EnvironmentDetailSummary = EnvironmentDetailSummary(
         environmentId = environmentId,

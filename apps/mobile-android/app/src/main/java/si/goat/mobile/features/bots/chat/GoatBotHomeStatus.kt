@@ -12,20 +12,31 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import org.json.JSONObject
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.bots.BotCard
 import si.goat.mobile.features.bots.BotPill
 import si.goat.mobile.features.bots.BotText
 import si.goat.mobile.features.bots.botCall
+import si.goat.mobile.features.bots.pool.moveBotHome
+import si.goat.mobile.features.bots.pool.rememberBotHomeMoveTarget
 import si.goat.mobile.features.bots.rememberBotText
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
@@ -74,53 +85,91 @@ private fun unavailableModel(snapshot: GoatBotFullSnapshot): String? {
 internal fun GoatBotHomeStatusCard(
     snapshot: GoatBotFullSnapshot?,
     onManageComputers: (() -> Unit)?,
+    onHomeMoved: () -> Unit,
     onChooseModel: () -> Unit,
     onOpenTask: (GoatBotWorkTask) -> Unit,
     onOpenChat: () -> Unit,
 ) {
     val lines = goatBotHomeStatusLines(snapshot)
     if (lines.isEmpty()) return
-    val text = rememberBotText()
     val colors = GoatTheme.colors
     val down = lines.any { it is GoatBotHomeStatusLine.HomeOffline || it is GoatBotHomeStatusLine.ModelUnavailable }
     BotCard {
         Text(
-            if (down) text.of("Not working", "작동하지 않음") else text.of("Needs attention", "확인 필요"),
+            stringResource(if (down) R.string.b22_bot_status_down else R.string.b22_bot_status_attention),
             style = MaterialTheme.typography.titleSmall,
             color = colors.foreground,
             modifier = Modifier.semantics { heading() },
         )
         lines.forEach { line ->
             when (line) {
-                is GoatBotHomeStatusLine.HomeOffline -> StatusRow(
-                    text.of("Home machine is offline (${line.machineName})", "홈 기기가 오프라인이에요 (${line.machineName})"),
-                    danger = true,
-                    action = onManageComputers?.let { text.of("Manage computers", "컴퓨터 관리") to it },
-                )
+                is GoatBotHomeStatusLine.HomeOffline -> HomeOfflineRow(snapshot, line.machineName, onManageComputers, onHomeMoved)
                 is GoatBotHomeStatusLine.ModelUnavailable -> StatusRow(
-                    text.of("Model unavailable: ${line.model}", "모델을 사용할 수 없어요: ${line.model}"),
+                    stringResource(R.string.b22_bot_model_unavailable, line.model),
                     danger = true,
-                    action = text.of("Choose another model", "다른 모델 선택") to onChooseModel,
+                    action = stringResource(R.string.b22_bot_choose_model) to onChooseModel,
                 )
                 is GoatBotHomeStatusLine.WorkWaiting -> StatusRow(
-                    waitingAnswers(line.count, text),
+                    stringResource(R.string.b22_bot_waiting_answer, line.count),
                     danger = false,
-                    action = text.of("Answer", "응답하기") to { onOpenTask(line.oldest) },
+                    action = stringResource(R.string.b22_bot_answer) to { onOpenTask(line.oldest) },
                 )
                 is GoatBotHomeStatusLine.ChatWaiting -> StatusRow(
                     listOfNotNull(
-                        line.approvals.takeIf { it > 0 }?.let { text.of("$it waiting for your approval", "승인 대기 ${it}건") },
-                        line.answers.takeIf { it > 0 }?.let { waitingAnswers(it, text) },
+                        line.approvals.takeIf { it > 0 }?.let { stringResource(R.string.b22_bot_waiting_approval, it) },
+                        line.answers.takeIf { it > 0 }?.let { stringResource(R.string.b22_bot_waiting_answer, it) },
                     ).joinToString(" · "),
                     danger = false,
-                    action = text.of("Open the chat", "채팅 열기") to onOpenChat,
+                    action = stringResource(R.string.b22_bot_open_chat) to onOpenChat,
                 )
             }
         }
     }
 }
 
-private fun waitingAnswers(count: Int, text: BotText) = text.of("$count waiting for your answer", "답변 대기 ${count}건")
+/** One tap moves the main bot to a connected computer of its Pool. Without one, the row leads to the computers. */
+@Composable
+private fun HomeOfflineRow(snapshot: GoatBotFullSnapshot?, machineName: String, onManageComputers: (() -> Unit)?, onMoved: () -> Unit) {
+    val target = rememberBotHomeMoveTarget(snapshot)
+    val rpc = LocalRichContentScope.current?.host as? LiveViewHostRpc
+    val scope = rememberCoroutineScope()
+    var moving by remember(target) { mutableStateOf(false) }
+    var movedTo by remember(snapshot?.environmentId) { mutableStateOf<String?>(null) }
+    var problem by remember(target) { mutableStateOf<String?>(null) }
+    val action: Pair<String, () -> Unit>? = when {
+        movedTo != null || moving -> null
+        target != null && rpc != null -> stringResource(R.string.b22_bot_move_home, target.name) to {
+            moving = true
+            problem = null
+            scope.launch {
+                val refused = rpc.moveBotHome(target)
+                moving = false
+                if (refused == null) {
+                    movedTo = target.name
+                    onMoved()
+                } else {
+                    problem = refused
+                }
+            }
+        }
+        else -> onManageComputers?.let { stringResource(R.string.b22_bot_manage_computers) to it }
+    }
+    val moved = movedTo
+    val message = when {
+        moved != null -> stringResource(R.string.b22_bot_moved_home, moved)
+        moving -> stringResource(R.string.b22_bot_moving_home)
+        else -> stringResource(R.string.b22_bot_home_offline, machineName)
+    }
+    StatusRow(message, danger = moved == null && !moving, action = action)
+    problem?.let {
+        Text(
+            stringResource(R.string.b22_bot_move_home_failed, it),
+            style = MaterialTheme.typography.bodySmall,
+            color = GoatTheme.colors.danger,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+    }
+}
 
 @Composable
 private fun StatusRow(message: String, danger: Boolean, action: Pair<String, () -> Unit>?) {

@@ -16,12 +16,21 @@ import si.goat.mobile.features.threads.toolResult
 import si.goat.mobile.features.threads.turnArtifact
 import java.util.Locale
 
+/** Start of the file name every image of a tool output gets, also in TurnItemLazyDetail.kt. Images of a screen_cell item have other names. */
+internal const val TOOL_IMAGE_NAME_PREFIX = "tool-image-"
+
 /**
  * Pure turn-item parsers matching RN `packages/client-runtime/src/work-log/itemDetail.ts`,
  * `crates/goat2-contracts/src/turn_item/body.rs`, and `TurnThreadCards.tsx`.
  */
 internal object Beta18TurnItemHelpers {
     private const val MAX_BLOCK_DEPTH = 4
+    private const val MAX_PATH_CHARS = 4096
+    private val IMAGE_READ_TOOLS = setOf("viewimage", "read", "readfile", "view", "viewfile", "fileread")
+    private val PATH_ARGUMENTS = listOf("path", "file_path", "filePath", "absolute_path", "absolutePath")
+    private val IMAGE_EXTENSIONS = listOf(
+        ".avif", ".bmp", ".gif", ".ico", ".heic", ".heif", ".jpeg", ".jpg", ".png", ".svg", ".tif", ".tiff", ".webp",
+    )
 
     fun isSummarizedValue(value: Any?): Boolean {
         val obj = value as? JSONObject ?: return false
@@ -107,7 +116,7 @@ internal object Beta18TurnItemHelpers {
             val attId = ref.attachmentId ?: return@mapNotNull null
             ComposerAttachment(
                 id = attId,
-                name = "tool-image-${ref.index}.png",
+                name = "$TOOL_IMAGE_NAME_PREFIX${ref.index}.png",
                 kind = AttachmentKind.IMAGE,
                 sizeLabel = "",
                 mimeType = ref.mimeType ?: "image/png",
@@ -120,6 +129,8 @@ internal object Beta18TurnItemHelpers {
                 .ifBlank { outputMeta?.optJSONObject("htmlRender")?.optNonNullString("title").orEmpty() }
                 .ifBlank { outputMeta?.optJSONObject("screenRun")?.optNonNullString("title").orEmpty() }
         }
+        val viewedPaths = if (outputOmitted) emptyList() else collectViewedImagePaths(rawOutput)
+        val namedImage = namedImagePath(item, toolName, rawInput as? JSONObject, summary)
         val status = parseToolStatus(item)
         val isCompleted = item.optNonNullString("status").lowercase(Locale.ROOT) in setOf("", "completed", "succeeded")
         val result = if (isCompleted) toolResult(rawOutput) else null
@@ -137,6 +148,10 @@ internal object Beta18TurnItemHelpers {
                 outputImages = outputImages,
                 outputLinks = outputLinks,
                 attachments = imageAttachments,
+                screenRun = ScreenRunParser.parse(item, toolName),
+                viewsImage = viewedPaths.isNotEmpty() || namedImage != null || isImageViewer(toolName),
+                viewedImagePaths = viewedPaths,
+                namedImagePath = namedImage,
             ),
         )
         MediaGenItemParser.parse(item, id, toolName, outputImages.firstNotNullOfOrNull { it.attachmentId })
@@ -366,6 +381,7 @@ internal object Beta18TurnItemHelpers {
             TurnItemDetailMeta(
                 itemId = id, itemType = "screen_cell", outputOmitted = outputOmitted,
                 attachments = imageAttachments, screenCellReceipts = receipts, screenCellError = errorText,
+                screenRun = ScreenRunParser.parseCell(item),
             ),
         )
         val detailLines = buildList {
@@ -470,6 +486,38 @@ internal object Beta18TurnItemHelpers {
         walk(value, depth)
         return found
     }
+
+    /**
+     * Paths of workspace images the agent viewed. The host serves the file itself instead of keeping a copy, and leaves
+     * image_omitted with viewedImagePath in the output (crates/goat2-host-ports/src/core/tool_images.rs:176-188).
+     */
+    fun collectViewedImagePaths(rawOutput: Any?): List<String> {
+        val blocks = when (rawOutput) {
+            is JSONArray -> rawOutput
+            is JSONObject -> rawOutput.optJSONArray("content") ?: JSONArray().put(rawOutput)
+            else -> return emptyList()
+        }
+        return (0 until blocks.length()).mapNotNull { blocks.optJSONObject(it) }
+            .filter { it.optNonNullString("type") == "image_omitted" }
+            .mapNotNull { singleLinePath(it.optNonNullString("viewedImagePath").ifBlank { it.optNonNullString("viewed_image_path") }) }
+            .distinct()
+    }
+
+    /** RN isInlinePromotedImageToolName (apps/mobile/src/lib/threadActivity.ts:151-159). */
+    private fun isImageViewer(toolName: String): Boolean = toolLeaf(toolName) == "viewimage"
+
+    private fun toolLeaf(toolName: String): String =
+        toolName.trim().lowercase(Locale.ROOT).substringAfterLast("__").substringAfterLast('.').substringAfterLast('/').replace("_", "")
+
+    /** The image file a read or view call names: viewedImagePath, its path argument, or its one-line summary (RN viewedImagePathOf). */
+    private fun namedImagePath(item: JSONObject, toolName: String, input: JSONObject?, summary: String): String? {
+        val reads = toolLeaf(toolName) in IMAGE_READ_TOOLS
+        val named = listOf(item.optNonNullString("viewedImagePath")) +
+            if (reads) PATH_ARGUMENTS.map { input?.optNonNullString(it).orEmpty() } + summary else emptyList()
+        return named.firstNotNullOfOrNull { path -> singleLinePath(path)?.takeIf { IMAGE_EXTENSIONS.any(it.lowercase(Locale.ROOT)::endsWith) } }
+    }
+
+    private fun singleLinePath(raw: String): String? = raw.trim().takeIf { it.isNotEmpty() && it.length <= MAX_PATH_CHARS && it.none(Char::isISOControl) }
 
     fun extractScreenCellImages(imagesArr: JSONArray?): List<ComposerAttachment> = buildList {
         for (i in 0 until (imagesArr?.length() ?: 0)) {

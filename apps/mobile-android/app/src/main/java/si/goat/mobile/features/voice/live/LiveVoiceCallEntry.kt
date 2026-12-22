@@ -1,8 +1,6 @@
 package si.goat.mobile.features.voice.live
 
-import android.app.Activity
 import android.content.Context
-import android.content.ContextWrapper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
@@ -11,9 +9,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.voice.LocalGlobalVoiceInputRegistry
 import si.goat.mobile.features.voice.VoicePhase
+import si.goat.mobile.features.voice.findActivity
+
+/** Remembers on which computers the person has read what live voice shares (RN `liveVoiceConsent`). */
+interface LiveVoicePrivacyRecord {
+    fun isAccepted(environmentId: String): Boolean
+    fun accept(environmentId: String)
+}
+
+internal class PreferencesLiveVoicePrivacyRecord(context: Context) : LiveVoicePrivacyRecord {
+    private val preferences = context.applicationContext.getSharedPreferences("goat_live_voice_privacy", Context.MODE_PRIVATE)
+
+    override fun isAccepted(environmentId: String): Boolean = preferences.getBoolean(environmentId, false)
+
+    override fun accept(environmentId: String) = preferences.edit().putBoolean(environmentId, true).apply()
+}
 
 /**
  * A screen's live voice button. It opens the app's one call in [store], which [LiveVoiceCallHost] draws above
@@ -23,17 +39,26 @@ import si.goat.mobile.features.voice.VoicePhase
 class LiveVoiceCallEntry(
     val target: LiveVoiceCallTarget,
     internal val store: LiveVoiceCallStore = LiveVoiceCallStore.Default,
-    private val isDictating: () -> Boolean = { false },
+    internal val isDictating: () -> Boolean = { false },
+    private val privacy: LiveVoicePrivacyRecord? = null,
     internal val createController: (CoroutineScope) -> LiveVoiceSessionController,
 ) {
     /**
      * Starts a call here, or shows the one already running elsewhere without a second microphone session. Dictation keeps
-     * the microphone it has (RN `state/liveCall.ts:91-92`).
+     * the microphone it has (RN `state/liveCall.ts:91-92`), and the person is told so. The first call to a computer waits
+     * for the privacy notice.
      */
     fun open() {
-        if (isDictating()) return
-        val call = store.open(target, createController)
+        if (isDictating()) return store.explain(LiveVoiceNotice.DICTATION_HAS_MICROPHONE)
+        val call = store.open(this)
+        if (call.awaitsPrivacyNotice) return
         if (call.target.isSameAs(target) && !call.controller.snapshot.value.isActive) call.controller.start()
+    }
+
+    internal fun needsPrivacyNotice(): Boolean = privacy?.isAccepted(target.environmentId) == false
+
+    internal fun acceptPrivacyNotice() {
+        privacy?.accept(target.environmentId)
     }
 }
 
@@ -55,12 +80,27 @@ internal fun rememberLiveVoiceCallEntry(
     }
     val appContext = context.applicationContext
     val dictation = LocalGlobalVoiceInputRegistry.current
-    return remember(coreClient, environmentId, targetRef, title, store, appContext, dictation) {
+    val computer = rememberComputerName(coreClient, environmentId)
+    val entry = remember(coreClient, environmentId, targetRef, title, computer, store, appContext, dictation) {
         val isDictating = { dictation.snapshot.value.state.phase !in setOf(VoicePhase.IDLE, VoicePhase.ERROR) }
-        LiveVoiceCallEntry(LiveVoiceCallTarget(environmentId, targetRef, title), store, isDictating) { scope ->
-            hostLiveVoiceController(appContext, coreClient, environmentId, targetRef, scope)
-        }
+        LiveVoiceCallEntry(
+            LiveVoiceCallTarget(environmentId, targetRef, title, computer), store, isDictating,
+            PreferencesLiveVoicePrivacyRecord(appContext),
+        ) { scope -> hostLiveVoiceController(appContext, coreClient, environmentId, targetRef, scope) }
     }
+    DisposableEffect(entry) {
+        store.view(entry)
+        onDispose { store.leave(entry) }
+    }
+    return entry
+}
+
+@Composable
+private fun rememberComputerName(coreClient: GoatCoreClient, environmentId: String): String? {
+    fun name(workspace: WorkspaceSnapshot): String? =
+        workspace.hosts.firstOrNull { it.id == environmentId }?.name?.takeIf(String::isNotBlank)
+    val names = remember(coreClient, environmentId) { coreClient.workspace.map(::name).distinctUntilChanged() }
+    return names.collectAsStateWithLifecycle(initialValue = name(coreClient.workspace.value)).value
 }
 
 /** True while any call runs: the button then opens it instead of starting one (RN `LivePrimaryAction.tsx:32-34`). */
@@ -94,10 +134,4 @@ private fun hostLiveVoiceController(
         scope = scope,
     )
     return HostBackedLiveVoiceSessionController(targetRef, wireClient, byokStore, scope, holder)
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
 }

@@ -58,6 +58,8 @@ internal class LiveWave11FThreadServices(
 ) : Wave11FThreadServices, AutoCloseable {
     private val liveRpc: LiveViewHostRpc? get() = coreClient as? LiveViewHostRpc
     private val browserTabFlows = ConcurrentHashMap<String, MutableStateFlow<List<Wave11FBrowserTab>>>()
+    /** Which subscription last named each tab: "$thread" to tab to subscription id. */
+    private val browserTabSubs = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
     private val computerUseEmergencyStoppedByEnv = ConcurrentHashMap<String, Boolean>()
     private val clearedAutomationDetailByKey = ConcurrentHashMap<String, WeakReference<si.goat.mobile.features.threads.ThreadDetailSnapshot>>()
     private val automationSignalVersion = MutableStateFlow(0L)
@@ -104,18 +106,23 @@ internal class LiveWave11FThreadServices(
         val key = threadFlowKey(environmentId, threadId)
         // Rust hosts push `HostFrame::BrowserTabOwner` on the active `subscribe_thread` stream;
         // there is no separate `subscribe_browser_tab_owners` ClientFrame.
-        return browserTabFlows.computeIfAbsent(key) { MutableStateFlow(emptyList()) }.asStateFlow()
+        val tabs = browserTabFlows.computeIfAbsent(key) { MutableStateFlow(emptyList()) }
+        val env = environmentId.trim()
+        // The host owns the tabs: without a connection none of them is known to be open.
+        return DerivedStateFlow(tabs, coreClient.workspace) {
+            if (coreClient.workspace.value.hosts.any { it.id == env && !it.isOnline }) {
+                browserTabSubs.remove(key)
+                tabs.value = emptyList()
+            }
+            tabs.value
+        }
     }
 
     override fun automationFeed(environmentId: String, threadId: String): StateFlow<List<AutomationFeedEntry>> {
         val key = threadFlowKey(environmentId, threadId)
         val env = environmentId.trim()
         val threadFlow = coreClient.observeThread(scopedThreadKey(environmentId, threadId))
-        return DerivedAutomationFeedStateFlow(
-            threadFlow = threadFlow,
-            signalFlow = automationSignalVersion,
-            project = { detail -> computeAutomationFeed(key, env, threadId, detail) },
-        )
+        return DerivedStateFlow(threadFlow, automationSignalVersion) { computeAutomationFeed(key, env, threadId, threadFlow.value) }
     }
 
     private fun computeAutomationFeed(
@@ -152,11 +159,23 @@ internal class LiveWave11FThreadServices(
         }
     }
 
-    /** Applies a host `browser_tab_owner` frame into [browserTabFlows]. */
+    /**
+     * Applies a host `browser_tab_owner` frame into [browserTabFlows]. `browser_tab_owners_caught_up` ends the full
+     * list of a new subscription: a tab that list did not name was closed while nobody listened.
+     */
     internal fun onBrowserTabOwnerFrame(environmentId: String, root: JSONObject) {
         val threadId = root.optString("threadId", "").trim()
+        val subId = root.optString("subId", "").trim()
+        if (root.optString("type") == "browser_tab_owners_caught_up") {
+            if (threadId.isEmpty() || subId.isEmpty()) return
+            val key = threadFlowKey(environmentId, threadId)
+            val named = browserTabSubs[key]?.filterValues { it == subId }?.keys.orEmpty()
+            browserTabFlows[key]?.update { tabs -> tabs.filter { it.tabId in named } }
+            return
+        }
         val tabId = root.optString("tabId", "").trim()
         if (threadId.isEmpty() || tabId.isEmpty()) return
+        if (subId.isNotEmpty()) browserTabSubs.computeIfAbsent(threadFlowKey(environmentId, threadId)) { ConcurrentHashMap() }[tabId] = subId
         val closed = root.optBoolean("closed", false)
         val machine = root.optJSONObject("machine")?.optString("name", "")?.trim()?.ifEmpty { null }
         if (closed) {
@@ -521,19 +540,20 @@ internal class LiveWave11FThreadServices(
 private class HistorySearchFailedException(message: String) : Exception(message)
 
 @OptIn(kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi::class)
-private class DerivedAutomationFeedStateFlow(
-    private val threadFlow: StateFlow<si.goat.mobile.features.threads.ThreadDetailSnapshot?>,
-    private val signalFlow: StateFlow<Long>,
-    private val project: (si.goat.mobile.features.threads.ThreadDetailSnapshot?) -> List<AutomationFeedEntry>,
-) : StateFlow<List<AutomationFeedEntry>> {
-    override val value: List<AutomationFeedEntry>
-        get() = project(threadFlow.value)
+/** A list computed from two states on every read, without a coroutine of its own. */
+private class DerivedStateFlow<T>(
+    private val first: StateFlow<*>,
+    private val second: StateFlow<*>,
+    private val project: () -> List<T>,
+) : StateFlow<List<T>> {
+    override val value: List<T>
+        get() = project()
 
-    override val replayCache: List<List<AutomationFeedEntry>>
+    override val replayCache: List<List<T>>
         get() = listOf(value)
 
-    override suspend fun collect(collector: FlowCollector<List<AutomationFeedEntry>>): Nothing {
-        combine(threadFlow, signalFlow) { detail, _ -> project(detail) }
+    override suspend fun collect(collector: FlowCollector<List<T>>): Nothing {
+        combine(first, second) { _, _ -> project() }
             .distinctUntilChanged()
             .collect(collector)
         awaitCancellation()

@@ -27,9 +27,9 @@ import {
   DECISION_QUESTION_ID,
   dockRequests,
   HANDOFF_QUESTION_ID,
-  RESEND_QUESTION_ID,
+  resendUserInput,
   SECRET_QUESTION_ID,
-  SIGNIN_QUESTION_ID,
+  signinUserInput,
 } from "../dock/requests.ts";
 import { webT } from "../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -61,7 +61,8 @@ export function scopedInboxThreadKey(item: HostDecisionItem): string | null {
   return rawThreadId ? threadKey(rawThreadId, item.machine) : null;
 }
 
-const hasAuthoritativeHostRequestId = (item: HostDecisionItem): boolean =>
+/** False for another machine's ask, which the host lists as a summary without the id of the thread's own request. */
+export const hasAuthoritativeHostRequestId = (item: HostDecisionItem): boolean =>
   trimNonEmpty(item.pending?.requestId) !== undefined ||
   trimNonEmpty(item.dock?.requestId) !== undefined;
 
@@ -288,13 +289,6 @@ export function hostInboxItemForPending(
   return getHostInboxIndex(source)?.byPendingKey.get(pendingHostKey(threadId, requestId));
 }
 
-const SYNTHETIC_KIND_QUESTION_ID: Readonly<Record<string, string>> = {
-  resend: RESEND_QUESTION_ID,
-  signin: SIGNIN_QUESTION_ID,
-  secret: SECRET_QUESTION_ID,
-  handoff: HANDOFF_QUESTION_ID,
-};
-
 function hostItemToPendingRequest(
   item: HostDecisionItem,
 ): { readonly kind: "approval"; readonly request: ThreadPendingApproval } | { readonly kind: "user_input"; readonly request: ThreadPendingUserInput } {
@@ -362,23 +356,45 @@ function hostItemToPendingRequest(
       },
     };
   }
-  const syntheticQuestionId = item.kind !== undefined ? SYNTHETIC_KIND_QUESTION_ID[item.kind] : undefined;
-  const questions: ThreadUserInputQuestion[] =
-    syntheticQuestionId !== undefined
-      ? [{ id: syntheticQuestionId, header: title, question: context ? `${title}\n\n${context}` : title, options: [], multiSelect: false }]
-      : Array.isArray(item.pending?.questions) && item.pending.questions.length > 0
-        ? item.pending.questions.map((question, index) => sanitizeHostQuestion(question, index))
-        : [{ id: "question-1", header: title, question: context ? `${title}\n\n${context}` : title, options: [], multiSelect: false }];
-  return {
-    kind: "user_input",
+  // Only the thread's own request can be answered: a summary or a shortened item waits for its live request.
+  const addressable = hasAuthoritativeHostRequestId(item) && item.truncated !== true;
+  const gate = (request: ThreadPendingUserInput) => ({
+    kind: "user_input" as const,
     request: {
-      requestId,
-      createdAt: item.createdAt,
-      questions,
+      ...request,
+      responseCapability: addressable ? request.responseCapability : ("not_resumable" as const),
+      dismissible: addressable && request.dismissible === true,
+    },
+  });
+  const base = { requestId, createdAt: item.createdAt };
+  const fixedChoice = { ...base, summary: title, context: context !== title ? context : undefined };
+  if (item.kind === "resend") return gate(resendUserInput(fixedChoice));
+  if (item.kind === "signin") return gate(signinUserInput(fixedChoice));
+  const hostQuestions = Array.isArray(item.pending?.questions) ? item.pending.questions : [];
+  if (item.kind !== "secret" && item.kind !== "handoff" && hostQuestions.length > 0) {
+    return gate({
+      ...base,
+      questions: hostQuestions.map((question, index) => sanitizeHostQuestion(question, index)),
       responseCapability: "live",
       dismissible: true,
-    },
-  };
+    });
+  }
+  // A secret or handoff has its own card, loaded with its thread. A question without its questions, or a kind this
+  // client does not know, can only be dismissed, as in the dock. None of them takes typed words here.
+  const [id, header] =
+    item.kind === "secret"
+      ? [SECRET_QUESTION_ID, webT("dock.secret.header")]
+      : item.kind === "handoff"
+        ? [HANDOFF_QUESTION_ID, webT("dock.handoff.header")]
+        : ["unloaded:" + requestId, item.kind === "question" ? webT("dock.question.header") : webT("dock.request.header")];
+  return gate({
+    ...base,
+    questions: [
+      { id, header, question: context && context !== title ? title + "\n\n" + context : title, options: [], multiSelect: false, allowCustomAnswer: false },
+    ],
+    responseCapability: item.kind === "secret" || item.kind === "handoff" ? "live" : "not_resumable",
+    dismissible: true,
+  });
 }
 
 function threadToPendingRequests(thread: Goat2InboxThread): PendingThreadRequests {

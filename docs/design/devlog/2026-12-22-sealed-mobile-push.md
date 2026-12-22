@@ -110,7 +110,16 @@ Observed on `f3177da422`, on a Mac build machine, unless a line says otherwise.
 - `pnpm check:ratchets`, `check-layers.py --manifests`, `pnpm check:parity` -> pass. No ceiling was raised.
 - Independent diff review, two rounds. Round 1 on `7355459602`: two P1 (decisions 10 and 15). Round 2 on `f3177da422`: PASS,
   no open P0 or P1.
+- CI on `43af406d5c`: all checks passed. The Rust core job first failed on
+  `g2b_temporary_web_grants_are_admitted_listed_revoked_and_replays_refused_as_by_go` (the Go node's identity line did not arrive in
+  time) and passed when run again on the same commit. This branch does not change that test or the Pen node.
+- Merged `goat2` at `fbab10c1f9`. One conflict, in the Android client runtime: both sides added a listener, and both are kept. The
+  new frame consumers neither store nor log the frame that carries the key. On the merged tree: workspace clippy, the push tests of
+  six crates, the Go relay tests, vectors, ratchets, layers, parity and discipline pass, and so do the Android unit tests (3727
+  tests, 13 skipped).
 
+NOT RUN: the Android APK and emulator on the merged tree. Packaging now needs NDK 27.1.12297006, which the build machine lacks. The
+screenshots in the PR are from `43af406d5c`.
 NOT RUN: the extension opening a push. `simctl push` delivered the alert without starting the extension, so its code ran only in
 unit tests.
 NOT RUN: delivery through APNs or FCM, on any device.

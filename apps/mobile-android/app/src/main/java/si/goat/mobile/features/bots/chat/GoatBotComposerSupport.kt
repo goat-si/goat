@@ -16,6 +16,7 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.detail.ComposerDispatchMode
 import si.goat.mobile.features.threads.attach.COMPOSER_MAX_FILE_BYTES
 import si.goat.mobile.features.threads.attach.COMPOSER_MAX_IMAGE_BYTES
 import si.goat.mobile.features.threads.attach.clampFileAttachmentUploadBytes
@@ -175,6 +176,9 @@ internal data class GoatBotComposerRenderSlice(
     val showsStopAction: Boolean,
     val isStoppingRun: Boolean,
     val canResetSession: Boolean = false,
+    /** Typing works while the computer is away when the message can wait on this phone. */
+    val canType: Boolean = canSend,
+    val followUpMode: ComposerDispatchMode? = null,
 )
 
 internal fun buildGoatBotComposerRenderSlice(
@@ -204,6 +208,8 @@ internal fun buildGoatBotComposerRenderSlice(
         showsStopAction = state.showsStopAction,
         isStoppingRun = state.isStoppingRun,
         canResetSession = snapshot?.canResetSession == true,
+        canType = snapshot?.isOnline == true || snapshot?.keepsUnsent("", 0) == true,
+        followUpMode = state.offeredFollowUpMode(),
     )
 }
 

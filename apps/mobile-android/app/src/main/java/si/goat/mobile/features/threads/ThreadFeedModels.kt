@@ -79,6 +79,7 @@ data class ThreadFeedActivity(
     val notifiedChildThreadId: String? = null,
     val commandActions: List<ThreadFeedCommandAction> = emptyList(),
     val threadCardTargets: List<TurnThreadCardTarget> = emptyList(),
+    val wasInterrupted: Boolean = false,
 ) {
     val isSevereProviderError get() = kind == ThreadFeedItemKind.ERROR && lifecycle == ThreadFeedLifecycle.FAILED
     val isProminent get() = isProminentItem || isSevereProviderError

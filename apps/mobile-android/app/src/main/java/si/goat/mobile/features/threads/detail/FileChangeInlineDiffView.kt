@@ -41,19 +41,23 @@ import androidx.compose.ui.unit.sp
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.readerCodeStyle
+import si.goat.mobile.designsystem.theme.readerTextStyle
 
 private val MAX_INLINE_DIFF_CARD_HEIGHT = 288.dp
 private val INLINE_DIFF_CORNER_RADIUS = 8.dp
 private val INLINE_DIFF_HEADER_MIN_HEIGHT = 36.dp
-private val INLINE_DIFF_CODE_STYLE = TextStyle(
+private val INLINE_DIFF_CODE_BASE = TextStyle(
     fontFamily = FontFamily.Monospace,
     fontSize = 12.sp,
     lineHeight = 18.sp,
 )
-private val INLINE_DIFF_NOTE_STYLE = TextStyle(
+private val INLINE_DIFF_NOTE_BASE = TextStyle(
     fontSize = 12.sp,
     lineHeight = 16.sp,
 )
+private val INLINE_DIFF_CODE_STYLE: TextStyle get() = readerCodeStyle(INLINE_DIFF_CODE_BASE)
+private val INLINE_DIFF_NOTE_STYLE: TextStyle get() = readerTextStyle(INLINE_DIFF_NOTE_BASE)
 
 /**
  * Recessed Precision inline diff block rendered beneath an expanded `file_change` work-log row
@@ -119,6 +123,8 @@ internal fun FileChangeInlineDiffCard(
         is FileChangeInlineDiffState.Loaded -> {
             val shape = RoundedCornerShape(INLINE_DIFF_CORNER_RADIUS)
             val lineKinds = remember(state.renderedLines) { classifyDiffLines(state.renderedLines) }
+            val lineStyle = INLINE_DIFF_CODE_STYLE
+            val boldLineStyle = lineStyle.copy(fontWeight = FontWeight.Medium)
             Column(
                 modifier = containerModifier
                     .clip(shape)
@@ -135,7 +141,7 @@ internal fun FileChangeInlineDiffCard(
                 ) {
                     Text(
                         text = state.displayPath,
-                        style = INLINE_DIFF_CODE_STYLE,
+                        style = lineStyle,
                         color = colors.foregroundMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -177,11 +183,7 @@ internal fun FileChangeInlineDiffCard(
                             val style = inlineDiffLineColors(kind, colors)
                             Text(
                                 text = if (line.isEmpty()) " " else line,
-                                style = if (style.isBold) {
-                                    INLINE_DIFF_CODE_STYLE.copy(fontWeight = FontWeight.Medium)
-                                } else {
-                                    INLINE_DIFF_CODE_STYLE
-                                },
+                                style = if (style.isBold) boldLineStyle else lineStyle,
                                 color = style.foreground,
                                 softWrap = false,
                                 maxLines = 1,

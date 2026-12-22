@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.newtask
 
+import si.goat.mobile.features.threads.composer.rememberMentionLabels
+import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -328,6 +330,7 @@ fun NewTaskDraftScreen(
                 onTextChange = { if (!state.submitting) controller.setText(requestId, it) },
                 onAttachmentsAdded = { controller.addAttachments(requestId, it) },
                 onRemoveAttachment = { if (!state.submitting) controller.removeAttachment(requestId, it) },
+                onOpenAttachment = { navigator.navigate(newTaskAttachmentRoute(it)) },
                 onPasteImageUris = pasteImages,
             )
             return@Column
@@ -419,6 +422,7 @@ fun NewTaskDraftScreen(
             onTextChange = { if (!state.submitting) controller.setText(requestId, it) },
             onAttachmentsAdded = { controller.addAttachments(requestId, it) },
             onRemoveAttachment = { if (!state.submitting) controller.removeAttachment(requestId, it) },
+            onOpenAttachment = { navigator.navigate(newTaskAttachmentRoute(it)) },
             onOpenModelPicker = { if (!state.submitting) navigator.navigate(GoatRoute.NewTaskThreadSettings) },
             onSend = { controller.send(requestId, project) },
             isFleetTarget = isFleetTarget,
@@ -552,6 +556,7 @@ private fun NoModelDraft(
     onTextChange: (String) -> Unit,
     onAttachmentsAdded: (List<ComposerAttachment>) -> Int,
     onRemoveAttachment: (String) -> Unit,
+    onOpenAttachment: (ComposerAttachment) -> Unit,
     onPasteImageUris: (List<Uri>) -> Unit,
 ) {
     val colors = GoatTheme.colors
@@ -601,6 +606,7 @@ private fun NoModelDraft(
                             ComposerAttachmentStrip(
                                 attachments = attachments,
                                 onRemove = { id -> if (!submitting) onRemoveAttachment(id) },
+                                onOpen = onOpenAttachment,
                             )
                         }
                     }
@@ -608,6 +614,8 @@ private fun NoModelDraft(
                 field = {
                     GoatComposerFieldText(
                         value = text,
+                        visualTransformation = rememberMentionLabels(),
+                        reviseEdit = ComposerMentionLinks::keepWhole,
                         onValueChange = onTextChange,
                         placeholder = "Ask anything",
                         enabled = !submitting,
