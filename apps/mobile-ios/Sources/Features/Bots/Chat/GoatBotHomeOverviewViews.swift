@@ -63,8 +63,15 @@ struct GoatBotHomeIdentityHeroCard: View {
                 Spacer(minLength: 0)
             }
 
-            if viewModel.showsBotSettingsAction || viewModel.showsMemoryAction {
-                HStack(spacing: 8) {
+            GoatBotHomeStatusLinesView(viewModel: viewModel)
+
+            if viewModel.canEditMember || viewModel.showsBotSettingsAction || viewModel.showsMemoryAction {
+                GoatBotWrapLayout(spacing: 8) {
+                    if viewModel.canEditMember {
+                        homeHeroChip(icon: "pencil", title: GoatBotParityCopy(effectiveLocale).editBot) {
+                            Task { await viewModel.openMemberEditor() }
+                        }
+                    }
                     if viewModel.showsBotSettingsAction {
                         homeHeroChip(
                             icon: "slider.horizontal.3",
@@ -79,9 +86,17 @@ struct GoatBotHomeIdentityHeroCard: View {
                             action: viewModel.openMemory
                         )
                     }
-                    Spacer(minLength: 0)
                 }
             }
+            if let error = viewModel.parity.memberError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(palette.danger.color)
+            }
+        }
+        .sheet(item: Binding(get: { viewModel.parity.memberEditor }, set: { if $0 == nil { viewModel.closeMemberEditor() } })) { editor in
+            GoatBotMemberEditorSheet(viewModel: viewModel, editor: viewModel.parity.memberEditor ?? editor)
+                .environment(\.goatPalette, palette)
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .padding(.vertical, 14)
