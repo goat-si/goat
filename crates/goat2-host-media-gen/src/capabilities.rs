@@ -398,6 +398,10 @@ pub fn to_wire_capability(profile: &ModelProfile, configured: bool) -> MediaMode
             .collect(),
         durations_seconds: profile.durations_seconds.to_vec(),
         r2v_max_resolution: profile.r2v_max_resolution.map(str::to_owned),
+        output_formats: Vec::new(),
+        qualities: Vec::new(),
+        output_sizes: Vec::new(),
+        output_sizes_approximate: false,
     }
 }
 

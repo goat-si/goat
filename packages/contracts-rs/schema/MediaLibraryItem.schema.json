@@ -120,11 +120,32 @@
     "origin": {
       "$ref": "#/$defs/MediaLibraryOrigin"
     },
+    "outputFormat": {
+      "description": "Output file format the request asked for, when known.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "prompt": {
       "type": "string"
     },
     "provider": {
       "type": "string"
+    },
+    "quality": {
+      "description": "Rendering effort the item was generated with, when known.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "resolution": {
+      "description": "Output tier the item was generated at (`1K`, `2K`, `720p`, or a pixel size), when known.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "revisedPrompt": {
       "type": [
@@ -163,6 +184,13 @@
       "description": "Short-lived host-relative capability URL for a small preview (images only).",
       "type": [
         "string",
+        "null"
+      ]
+    },
+    "transparentBackground": {
+      "description": "True when a transparent background was requested for the item.",
+      "type": [
+        "boolean",
         "null"
       ]
     },

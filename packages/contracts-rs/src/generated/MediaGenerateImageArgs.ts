@@ -4,4 +4,4 @@ import type { MediaProviderChoice } from "./MediaProviderChoice.ts";
 /**
  * Input arguments for `media.generate_image`.
  */
-export type MediaGenerateImageArgs = { prompt: string, provider?: MediaProviderChoice, model?: string, referenceImages?: Array<string>, aspectRatio?: string, resolution?: string, transparentBackground?: boolean, outputFormat?: string, outputPath?: string, clientRequestId?: string, };
+export type MediaGenerateImageArgs = { prompt: string, provider?: MediaProviderChoice, model?: string, referenceImages?: Array<string>, aspectRatio?: string, resolution?: string, quality?: string, transparentBackground?: boolean, outputFormat?: string, outputPath?: string, clientRequestId?: string, };

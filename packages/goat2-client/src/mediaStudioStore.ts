@@ -18,6 +18,7 @@ import {
   mergeMediaLibraryItems,
   type MediaLibraryFilter,
 } from "./mediaLibrary.ts";
+import { classifyMediaGenerationError, type MediaGenerationErrorKind } from "./mediaGen.ts";
 import { createStaticActionsStore } from "./reactiveStore.ts";
 
 export type MediaStudioGenerateRequest =
@@ -52,6 +53,8 @@ export interface MediaPendingJob {
   readonly startedAtMs: number;
   readonly status: "running" | "failed";
   readonly error: string | null;
+  /** Known cause of a failed job (missing key, rate limit, safety, timeout, upstream...), for one plain sentence. */
+  readonly errorKind?: MediaGenerationErrorKind | null;
 }
 
 export interface MediaStudioState {
@@ -208,7 +211,7 @@ export function createMediaStudioStore<S extends MediaAbortSignal>(
           if (disposed || controller.signal.aborted || isAbort(err)) return;
           set({
             pending: get().pending.map((p) =>
-              p.id === id ? { ...p, status: "failed" as const, error: errorMessage(err, "Generation failed.") } : p,
+              p.id === id ? { ...p, status: "failed" as const, error: errorMessage(err, "Generation failed."), errorKind: classifyMediaGenerationError(err) } : p,
             ),
           });
         },
