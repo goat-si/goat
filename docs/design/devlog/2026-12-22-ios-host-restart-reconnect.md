@@ -32,8 +32,9 @@ to be force-quit.
   is kept with its turns and calls. The spinner is held for 8 s at most.
 - A 4401 without "unlisted" counts as a lost connection. After "unregistered" the phone redials at least
   every 5 s, as the React Native app does. The Rust latch is cleared before each dial.
-- The relayed thread on screen subscribes again after 1 s doubling to 30 s, and at once when its machine is
-  back. Other relayed threads subscribe again when they are opened.
+- A relayed thread or bot chat on screen subscribes again after 1 s doubling to 30 s, and at once when its
+  machine is back. Other relayed threads subscribe again when they are opened.
+- Only the pull itself recovers connections. List actions such as rename or arrange refresh without it.
 - Machines the startup read missed stay in the saved list. While the list is unreadable nothing is written.
 
 ## Branch & Commits
@@ -49,4 +50,6 @@ and the pull is not wired.
   guards that an unlisted phone stays blocked.
 - Full macOS suite, failing tests: 68 on the base, 64 on the branch, none new.
 - Simulator build with the Rust bindings and the integration hooks: succeeded.
+- Independent review of f1c43d9df5: no P0 or P1. Its four P2 findings are fixed after it, three of them red
+  first. The fixes themselves had no second review.
 - NOT RUN: a real host restart against a simulator or phone.

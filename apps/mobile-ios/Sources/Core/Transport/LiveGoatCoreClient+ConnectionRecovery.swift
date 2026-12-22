@@ -196,7 +196,10 @@ extension LiveGoatCoreClient {
         switch event.kind {
         case .error:
             guard event.errorCode == "remote_unreachable", event.reqID == nil, let subID = event.subID else { return }
-            reconnectQueue.async { [weak self] in self?.handleRelayedThreadUnreachable(environmentID: envID, socketID: event.socketID, subID: subID) }
+            let message = event.errorMessage ?? ""
+            reconnectQueue.async { [weak self] in
+                self?.handleRelayedThreadUnreachable(environmentID: envID, socketID: event.socketID, subID: subID, message: message)
+            }
         case .threadCaughtUp:
             guard let nodeID = event.machineNodeID, nodeID != envID, let threadID = event.threadID else { return }
             state.noteThreadLive(environmentID: envID, key: "\(nodeID)::\(threadID)", subID: event.subID)
@@ -214,22 +217,15 @@ extension LiveGoatCoreClient {
     }
 
     /// The hub stops redialing a machine after three attempts (goat2-host-ws remote_thread.rs REDIAL_BACKOFF) and ends the
-    /// subscription. The thread on screen retries; any other subscribes again when it is opened.
-    private func handleRelayedThreadUnreachable(environmentID: String, socketID: String, subID: String) {
+    /// subscription. Its thread subscribes again after a backoff if it is still on screen.
+    private func handleRelayedThreadUnreachable(environmentID: String, socketID: String, subID: String, message: String) {
         guard let subscribed: Set<String> = lock.withLock({
             socketIDByEnv[environmentID] == socketID ? (subscribedThreadsByEnv[environmentID] ?? []).filter { $0.contains("::") } : nil
         }) else { return }
         let state = connectionRecovery
-        // The error names only the subscription. One that never caught up is any relayed thread still waiting to.
-        let failed = state.takeLiveThread(environmentID: environmentID, subID: subID).map { [$0] }
-            ?? subscribed.filter { !state.isThreadLive(environmentID: environmentID, key: $0) }
-        let focused = focusedRelayedThread(environmentID: environmentID)
-        for key in failed where subscribed.contains(key) {
-            guard let focused, focused.key == key else {
-                lock.withLock { _ = subscribedThreadsByEnv[environmentID]?.remove(key) }
-                continue
-            }
-            state.scheduleThreadRetry(environmentID: environmentID, key: key, nodeID: focused.nodeID) { token, delay in
+        forgetRustSubscription(subID)
+        for key in failedRelayedThreads(environmentID: environmentID, subID: subID, message: message, subscribed: subscribed) {
+            state.scheduleThreadRetry(environmentID: environmentID, key: key, nodeID: Self.relayedThreadParts(key).nodeID) { token, delay in
                 let item = DispatchWorkItem { [weak self] in
                     guard state.consumeThreadRetry(environmentID: environmentID, key: key, token: token) else { return }
                     self?.resumeRelayedThread(environmentID: environmentID, key: key)
@@ -240,13 +236,44 @@ extension LiveGoatCoreClient {
         }
     }
 
-    private func resumeRelayedThread(environmentID: String, key: String) {
-        lock.withLock { _ = subscribedThreadsByEnv[environmentID]?.remove(key) }
-        guard !isEffectivelyBackgrounded(), focusedRelayedThread(environmentID: environmentID)?.key == key else { return }
-        resubscribeFocusedThreadIfNeeded(environmentID: environmentID)
+    /// The error names its subscription, which is known once the thread caught up. Before that it is one of the threads
+    /// still waiting, narrowed to the machine the hub's message starts with when that names one of them.
+    private func failedRelayedThreads(environmentID: String, subID: String, message: String, subscribed: Set<String>) -> [String] {
+        let state = connectionRecovery
+        if let known = state.takeLiveThread(environmentID: environmentID, subID: subID) { return subscribed.contains(known) ? [known] : [] }
+        let waiting = subscribed.filter { !state.isThreadLive(environmentID: environmentID, key: $0) }
+        let named = waiting.filter {
+            guard let label = frames.catalog.fleetPeer(nodeID: Self.relayedThreadParts($0).nodeID)?.label else { return false }
+            return message.hasPrefix("\(label) is ")
+        }
+        return Array(named.isEmpty ? waiting : named)
     }
 
-    private func focusedRelayedThread(environmentID: String) -> (key: String, nodeID: String)? {
+    private static func relayedThreadParts(_ key: String) -> (nodeID: String, threadID: String) {
+        guard let range = key.range(of: "::") else { return ("", key) }
+        return (String(key[..<range.lowerBound]), String(key[range.upperBound...]))
+    }
+
+    /// The hub already ended it; without this each retry would leave one more record in the Rust core.
+    private func forgetRustSubscription(_ subID: String) {
+        #if canImport(GoatClientCore)
+        _ = try? (bridge as? UniFFINativeClientBridge)?.handle.rpc().unsubscribe(subscriptionId: subID)
+        #endif
+    }
+
+    private func resumeRelayedThread(environmentID: String, key: String) {
+        lock.withLock { _ = subscribedThreadsByEnv[environmentID]?.remove(key) }
+        guard !isEffectivelyBackgrounded() else { return }
+        if focusedRelayedThreadKey(environmentID: environmentID) == key {
+            resubscribeFocusedThreadIfNeeded(environmentID: environmentID)
+        } else {
+            // A bot chat on screen reloads on this and subscribes again. Nothing listens for a thread that is not shown.
+            let thread = Self.relayedThreadParts(key)
+            notifyThreadChanged(environmentID: thread.nodeID, rawThreadID: thread.threadID)
+        }
+    }
+
+    private func focusedRelayedThreadKey(environmentID: String) -> String? {
         let focused: (envID: String, rawThreadID: String)? = surfaceLock.withLock {
             guard case .thread(let envID, let raw) = focusedThreadSurface, !raw.isEmpty else { return nil }
             return (envID, raw)
@@ -254,7 +281,7 @@ extension LiveGoatCoreClient {
         guard let focused, let target = try? resolveReadPageTarget(
             threadID: HostScopedThreadID.format(environmentID: focused.envID, threadID: focused.rawThreadID), machineID: focused.envID
         ), target.transportEnvironmentID == environmentID, let nodeID = target.remoteMachineNodeID else { return nil }
-        return ("\(nodeID)::\(target.wireThreadID)", nodeID)
+        return "\(nodeID)::\(target.wireThreadID)"
     }
 
     private func handleRelayedMachineBack(nodeID: String) {
@@ -305,9 +332,14 @@ extension DeferredLiveGoatCoreClient {
 }
 
 extension WorkspaceViewModel {
-    /// Pull-to-refresh. `refresh()` alone also runs on every live change, so it must never redial.
-    func forceReconnectAndRefresh() async {
+    /// Pull-to-refresh runs this before its refresh. `refresh()` also runs on every live change and after each list
+    /// action, so it must never redial.
+    func recoverConnections() async {
         await (client as? any LiveReconnectLifecycleClient)?.forceReconnectAndRefresh()
+    }
+
+    func forceReconnectAndRefresh() async {
+        await recoverConnections()
         await refresh()
     }
 }

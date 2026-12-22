@@ -324,6 +324,67 @@ final class Build23HostRebootReconnectTests: XCTestCase {
         XCTAssertEqual(Self.threadSubscriptions(bridge), 2, "The machine came back")
     }
 
+    /// A relayed bot chat is on screen without being the focused thread; its stream reloads on this notification.
+    func testARelayedBotChatIsToldToReloadAfterTheHubGivesUp() async throws {
+        let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering)
+        let client = makeClient(bridge: bridge, host: host)
+        client.setConnectionRecoveryIntervalsForTesting(threadRetryBase: 0.02)
+        _ = try await client.loadWorkspaceSnapshot()
+        await settle(client)
+        client.ensureThreadSubscribed(environmentID: Self.hub, rawThreadID: "bot-chat", remoteMachineWire: ["nodeId": Self.peer, "name": "Mac mini"])
+        let told = expectation(forNotification: .goatLiveThreadDidChange, object: nil) {
+            $0.userInfo?["rawThreadId"] as? String == "bot-chat" && $0.userInfo?["environmentId"] as? String == Self.peer
+        }
+        emitUnreachable(bridge, socket: try XCTUnwrap(socketID(client)))
+        await fulfillment(of: [told], timeout: 3)
+        client.ensureThreadSubscribed(environmentID: Self.hub, rawThreadID: "bot-chat", remoteMachineWire: ["nodeId": Self.peer, "name": "Mac mini"])
+        XCTAssertEqual(bridge.subscribedTopics.filter { ($0.paramsJSON ?? "").contains("bot-chat") }.count, 2, "Its reload subscribes again")
+    }
+
+    func testAnotherMachinesFailureLeavesTheOpenThreadAlone() async throws {
+        let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering)
+        let client = makeClient(bridge: bridge, host: host)
+        client.setConnectionRecoveryIntervalsForTesting(threadRetryBase: 0.02)
+        let socket = try await openPeerThread(client, bridge)
+        let away = "99999999-2222-4333-8444-555555555555"
+        bridge.emitInboundFrame(
+            environmentID: Self.hub, socketID: socket,
+            rawJSON: #"{"type":"fleet_delta","seq":2,"updated":[{"machine":{"nodeId":"\#(away)","name":"Studio"},"state":"offline","enabled":true}],"removed":[]}"#
+        )
+        client.ensureThreadSubscribed(environmentID: Self.hub, rawThreadID: "thr-away", remoteMachineWire: ["nodeId": away, "name": "Studio"])
+        let retried = expectation(forNotification: .goatLiveThreadDidChange, object: nil) { $0.userInfo?["rawThreadId"] as? String == "thr-away" }
+        bridge.emitInboundFrame(
+            environmentID: Self.hub, socketID: socket,
+            rawJSON: #"{"type":"error","subId":"sub-away","code":"remote_unreachable","message":"Studio is offline or unreachable"}"#
+        )
+        await fulfillment(of: [retried], timeout: 3)
+        await settle(client)
+        XCTAssertEqual(Self.threadSubscriptions(bridge), 1, "The open thread's own subscription is still running")
+    }
+
+    /// The old socket's close can arrive after its replacement is already being dialed.
+    func testALateCloseOfTheOldSocketDoesNotHideAStuckRedial() async throws {
+        let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering)
+        let client = makeClient(bridge: bridge, host: host)
+        client.setForegroundProbeTimeoutForTesting(0.02)
+        client.setConnectionRecoveryIntervalsForTesting(freshDialGrace: 0.01, settleDeadline: 0.2)
+        _ = try await client.loadWorkspaceSnapshot()
+        await settle(client)
+        let old = try XCTUnwrap(socketID(client))
+        host.set(.wedged)
+        await client.forceReconnectAndRefresh()
+        XCTAssertEqual(bridge.openedSockets.count, 2)
+        let stuck = try XCTUnwrap(bridge.openedSockets.last?.socketID)
+        drop(bridge, socketID: old, code: 1006)
+        await settle(client)
+
+        host.set(.answering)
+        await client.forceReconnectAndRefresh()
+        await settle(client)
+        XCTAssertTrue(bridge.closedSockets.contains(stuck), "The next pull still sees the stuck dial")
+        XCTAssertTrue(isOnline(client))
+    }
+
     func testPullResubscribesAPeerThreadWaitingForItsRetry() async throws {
         let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering)
         let client = makeClient(bridge: bridge, host: host)

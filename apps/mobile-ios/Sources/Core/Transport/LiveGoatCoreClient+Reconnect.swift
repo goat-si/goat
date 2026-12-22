@@ -99,8 +99,11 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
         lock.withLock { pendingDialStartedAtByEnv[environmentID] = (socketID, now) }
     }
 
-    func clearPendingDial(environmentID: String) {
-        lock.withLock { _ = pendingDialStartedAtByEnv.removeValue(forKey: environmentID) }
+    func clearPendingDial(environmentID: String, unlessSocketID current: String? = nil) {
+        lock.withLock {
+            if let current, pendingDialStartedAtByEnv[environmentID]?.socketID == current { return }
+            pendingDialStartedAtByEnv.removeValue(forKey: environmentID)
+        }
     }
 
     func stalePendingDials(now: Date = Date(), minimumAge: TimeInterval? = nil) -> [(environmentID: String, socketID: String)] {
@@ -256,7 +259,9 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
     }
 
     func clearPendingDialTimestamp(environmentID: String) {
-        roamingState.clearPendingDial(environmentID: environmentID)
+        // The close of an older socket must not hide how long the current dial has been waiting.
+        let pending = lock.withLock { pendingSocketIDByEnv[environmentID] }
+        roamingState.clearPendingDial(environmentID: environmentID, unlessSocketID: pending)
         signalRecoveryProgress()
     }
 
@@ -275,6 +280,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
     /// under `client.lock` -> `roamingState.lock` so concurrent `promoteConnectedSocket` or
     /// `handleSceneDidEnterBackground` can NEVER leave a live watchdog armed while connected/backgrounded.
     func armForegroundReconnectWatchdogIfNeeded() {
+        defer { signalRecoveryProgress() }
         let overrides = machineStore.currentOverrides()
         let presenceVisible = presenceAndPush.currentPresence().visible
         let state = roamingState
