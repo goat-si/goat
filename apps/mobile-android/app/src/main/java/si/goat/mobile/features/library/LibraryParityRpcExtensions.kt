@@ -4,12 +4,8 @@ import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.MobileWireFfi
 import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.features.threads.CheckpointRestoreResult
-import si.goat.mobile.features.threads.CodexHooksRequestSpec
-import si.goat.mobile.features.threads.ThreadControlExtendedOpsCodec
-import si.goat.mobile.features.threads.ThreadLocationResult
-import si.goat.mobile.features.threads.WorktreeRemoveTarget
 import si.goat.mobile.features.git.GitBranchPrInfo
 import si.goat.mobile.features.git.GitChangedFile
 import si.goat.mobile.features.git.GitDeleteBranchOutcome
@@ -39,6 +35,11 @@ import si.goat.mobile.features.settings.GlobalSkillsInventoryResult
 import si.goat.mobile.features.settings.PublishRepositoryResult
 import si.goat.mobile.features.settings.VcsPatchResult
 import si.goat.mobile.features.settings.WebhookDeliveryRecord
+import si.goat.mobile.features.threads.CheckpointRestoreResult
+import si.goat.mobile.features.threads.CodexHooksRequestSpec
+import si.goat.mobile.features.threads.ThreadControlExtendedOpsCodec
+import si.goat.mobile.features.threads.ThreadLocationResult
+import si.goat.mobile.features.threads.WorktreeRemoveTarget
 
 private const val MAX_COMPUTER_USE_REASON_CHARS = 512
 private const val MAX_WORKSPACE_SEARCH_QUERY_CHARS = 256
@@ -61,17 +62,42 @@ internal inline fun <T> JSONArray.mapObjectsIndexed(transform: (Int, JSONObject)
 private fun stableScopeHash(raw: String): String =
     MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8)).take(8).joinToString("") { "%02x".format(it) }
 
+private fun rawThreadId(threadId: String?): String? =
+    threadId?.trim()?.takeIf { it.isNotEmpty() }?.let { HostScopedThreadId.parse(it).threadId.trim() }?.takeIf { it.isNotEmpty() }
+
+private fun buildPullRequestRef(host: String, repository: String, number: Int): JSONObject =
+    JSONObject().put("host", host.trim().ifEmpty { "github.com" }).put("repository", repository).put("number", number)
+
+private fun LiveLibraryAndMemoryClients.isRemotePeer(environmentId: String): Boolean =
+    environmentId.isNotBlank() && runtime.resolveRouteTarget(environmentId)?.remoteMachine != null
+
+/** Shared R-19A local-only guard replacing hand-rolled per-method remote checks. */
+private suspend fun <T> LiveLibraryAndMemoryClients.execLocalOnlyR19ARpc(
+    effectiveEnv: String,
+    callerEnv: String,
+    method: String,
+    params: JSONObject?,
+    includeClientRequestId: Boolean = true,
+    parse: (JSONObject) -> T,
+): CoreValueResult<T> {
+    val isRemote = isRemotePeer(effectiveEnv) || (callerEnv.isNotBlank() && isRemotePeer(callerEnv))
+    if (isRemote && !MobileWireFfi.methodSupportsRemoteMachine(method)) {
+        return CoreValueResult.Failure("$method is only supported on a direct local host.", isUnavailable = true, errorCode = "local_ui_only")
+    }
+    if (params == null) return CoreValueResult.Failure("Invalid $method parameters.", errorCode = "invalid_request")
+    return performDirectOneHopRpc(effectiveEnv, method, params, includeClientRequestId, parse)
+}
+
 internal suspend fun LiveLibraryAndMemoryClients.execListForgeProviders(
     environmentId: String, cwd: String?, threadId: String?,
 ): CoreValueResult<List<ForgeProviderStatusRecord>> {
-    val cleanTid = threadId?.trim()?.takeIf { it.isNotEmpty() }?.let { HostScopedThreadId.parse(it).threadId.trim() }?.takeIf { it.isNotEmpty() }
-    val isRemotePeer = runtime.resolveRouteTarget(environmentId)?.remoteMachine != null
+    val cleanTid = rawThreadId(threadId)
     val params = JSONObject().apply {
-        // remote_settings.rs:138 (skills_mcp_refusal): remote Source Control check without threadId must omit cwd.
-        if (!(isRemotePeer && cleanTid == null)) putTrimmed("cwd", cwd)
+        // remote_settings.rs:138: remote Source Control check without threadId must omit cwd.
+        if (!(isRemotePeer(environmentId) && cleanTid == null)) putTrimmed("cwd", cwd)
         cleanTid?.let { put("threadId", it) }
     }
-    val parse: (JSONObject) -> List<ForgeProviderStatusRecord> = { root ->
+    return performRoutedJsonRpc(environmentId, "forge_providers", params) { root ->
         (root.optJSONArray("forgeProviders") ?: JSONArray()).mapObjects { obj ->
             val kind = obj.optText("kind").trim().ifEmpty { obj.optText("provider").trim() }.ifEmpty { return@mapObjects null }
             val auth = obj.optJSONObject("auth")
@@ -83,14 +109,12 @@ internal suspend fun LiveLibraryAndMemoryClients.execListForgeProviders(
                 else -> status == "ready" || status == "available"
             }
             ForgeProviderStatusRecord(
-                provider = kind,
-                configured = configured,
-                account = auth?.optText("account").orEmpty().ifBlank { obj.optText("account") }.ifBlank { null },
-                host = auth?.optText("host").orEmpty().ifBlank { obj.optText("host") }.ifBlank { null },
+                kind, configured,
+                auth?.optText("account").orEmpty().ifBlank { obj.optText("account") }.ifBlank { null },
+                auth?.optText("host").orEmpty().ifBlank { obj.optText("host") }.ifBlank { null },
             )
         }
     }
-    return performRoutedJsonRpc(environmentId, "forge_providers", params, parse = parse)
 }
 
 internal suspend fun LiveLibraryAndMemoryClients.execPublishRepository(
@@ -111,8 +135,7 @@ internal suspend fun LiveLibraryAndMemoryClients.execPublishRepository(
         .apply { putTrimmed("threadId", threadId) }
     return performRoutedJsonRpc(environmentId, "publish_repository", params) { root ->
         val obj = root.optJSONObject("publishRepository") ?: root
-        val url = obj.optJSONObject("repository")?.optText("url").orEmpty()
-            .ifBlank { obj.optText("remoteUrl") }.ifBlank { obj.optText("url") }.ifBlank { null }
+        val url = obj.optJSONObject("repository")?.optText("url").orEmpty().ifBlank { obj.optText("remoteUrl") }.ifBlank { obj.optText("url") }.ifBlank { null }
         PublishRepositoryResult(url, obj.optText("remoteName").ifBlank { cRem }, obj)
     }
 }
@@ -137,8 +160,7 @@ internal suspend fun LiveLibraryAndMemoryClients.execVcsPatch(
 ): CoreValueResult<VcsPatchResult> {
     val tid = threadId.trim(); val f = from.trim(); val t = to.trim()
     if (tid.isEmpty() || f.isEmpty() || t.isEmpty()) return CoreValueResult.Failure("threadId, from, and to are required for vcs_patch.")
-    val params = JSONObject().put("threadId", tid).put("from", f).put("to", t)
-        .put("paths", JSONArray(paths)).put("ignoreWhitespace", ignoreWhitespace)
+    val params = JSONObject().put("threadId", tid).put("from", f).put("to", t).put("paths", JSONArray(paths)).put("ignoreWhitespace", ignoreWhitespace)
     return performRoutedJsonRpc(environmentId, "vcs_patch", params, includeClientRequestId = false) { root ->
         val obj = root.optJSONObject("patch") ?: root
         VcsPatchResult(obj.optText("patch"), obj.optBoolean("truncated", false))
@@ -149,30 +171,29 @@ internal suspend fun LiveLibraryAndMemoryClients.execReadAppearance(environmentI
     performDirectOneHopRpc(environmentId, "read_appearance", JSONObject()) { root ->
         val obj = root.optJSONObject("appearance") ?: root
         AppearanceSettingsResult(
-            theme = obj.optText("themeId").ifBlank { obj.optText("theme").ifBlank { null } },
-            colorScheme = obj.optText("themeMode").ifBlank { obj.optText("colorScheme").ifBlank { null } },
-            raw = obj,
+            obj.optText("themeId").ifBlank { obj.optText("theme").ifBlank { null } },
+            obj.optText("themeMode").ifBlank { obj.optText("colorScheme").ifBlank { null } },
+            obj,
         )
     }
 
-internal suspend fun LiveLibraryAndMemoryClients.execStopComputerUse(
-    environmentId: String, reason: String?,
-): CoreValueResult<ComputerUseControlStateResult> {
+private fun parseComputerUseState(root: JSONObject, defaultStopped: Boolean, fallbackReason: String? = null): ComputerUseControlStateResult {
+    val obj = root.optJSONObject("computerUseState") ?: root
+    return ComputerUseControlStateResult(obj.optBoolean("emergencyStopped", defaultStopped), obj.optText("reason").ifBlank { fallbackReason }, obj.optNullableLong("stoppedAt"))
+}
+
+internal suspend fun LiveLibraryAndMemoryClients.execStopComputerUse(environmentId: String, reason: String?): CoreValueResult<ComputerUseControlStateResult> {
     val sanitized = reason?.filter { !it.isISOControl() }?.trim()?.take(MAX_COMPUTER_USE_REASON_CHARS)?.takeIf { it.isNotEmpty() }
     val params = JSONObject().apply { sanitized?.let { put("reason", it) } }
-    return performRoutedJsonRpc(environmentId, "stop_computer_use", params) { root ->
-        val obj = root.optJSONObject("computerUseState") ?: root
-        ComputerUseControlStateResult(obj.optBoolean("emergencyStopped", true), obj.optText("reason").ifBlank { sanitized }, obj.optNullableLong("stoppedAt"))
-    }
+    return performRoutedJsonRpc(environmentId, "stop_computer_use", params) { parseComputerUseState(it, true, sanitized) }
 }
 
 internal suspend fun LiveLibraryAndMemoryClients.execComputerUsePermissions(environmentId: String): CoreValueResult<ComputerUsePermissionsResult> =
     performRoutedJsonRpc(environmentId, "computer_use_permissions", JSONObject()) { root ->
         val obj = root.optJSONObject("computerUsePermissions") ?: root
         ComputerUsePermissionsResult(
-            obj.optText("platform"), obj.optText("state"),
-            obj.optText("accessibility").ifBlank { null }, obj.optText("screenRecording").ifBlank { null },
-            obj.optText("nextStep").ifBlank { null }, obj.optNullableLong("checkedAt"),
+            obj.optText("platform"), obj.optText("state"), obj.optText("accessibility").ifBlank { null },
+            obj.optText("screenRecording").ifBlank { null }, obj.optText("nextStep").ifBlank { null }, obj.optNullableLong("checkedAt"),
         )
     }
 
@@ -181,29 +202,22 @@ internal fun LiveLibraryAndMemoryClients.execSubscribePullRequest(
 ): AutoCloseable? {
     val cCwd = cwd.trim(); val cRepo = repository.trim()
     if (cCwd.isEmpty() || cRepo.isEmpty() || number <= 0) return null
-    val params = JSONObject().put("cwd", cCwd).put(
-        "pullRequest",
-        JSONObject().put("host", host.trim().ifEmpty { "github.com" }).put("repository", cRepo).put("number", number),
-    ).apply { putTrimmed("threadId", threadId) }
+    val params = JSONObject().put("cwd", cCwd).put("pullRequest", buildPullRequestRef(host, cRepo, number)).apply { putTrimmed("threadId", threadId) }
     return openRoutedSubscription(environmentId, "pr:${environmentId.trim()}:$cRepo#$number", "subscribe_pull_request", params)
 }
 
 internal fun LiveLibraryAndMemoryClients.execSubscribeVcsBranch(environmentId: String, cwd: String, threadId: String?): AutoCloseable? {
     val cCwd = cwd.trim().ifEmpty { return null }
-    return openRoutedSubscription(
-        environmentId, "vcs-branch:${environmentId.trim()}:${stableScopeHash(cCwd)}", "subscribe_vcs_branch",
-        JSONObject().put("cwd", cCwd).apply { putTrimmed("threadId", threadId) },
-    )
+    return openRoutedSubscription(environmentId, "vcs-branch:${environmentId.trim()}:${stableScopeHash(cCwd)}", "subscribe_vcs_branch",
+        JSONObject().put("cwd", cCwd).apply { putTrimmed("threadId", threadId) })
 }
 
 internal fun LiveLibraryAndMemoryClients.execSubscribeWorkspace(
     environmentId: String, cwd: String, directories: List<String>, threadId: String?,
 ): AutoCloseable? {
     val cCwd = cwd.trim().ifEmpty { return null }
-    return openRoutedSubscription(
-        environmentId, "workspace:${environmentId.trim()}:${stableScopeHash(cCwd)}", "subscribe_workspace",
-        JSONObject().put("cwd", cCwd).put("directories", JSONArray(directories)).apply { putTrimmed("threadId", threadId) },
-    )
+    return openRoutedSubscription(environmentId, "workspace:${environmentId.trim()}:${stableScopeHash(cCwd)}", "subscribe_workspace",
+        JSONObject().put("cwd", cCwd).put("directories", JSONArray(directories)).apply { putTrimmed("threadId", threadId) })
 }
 
 internal suspend fun LiveLibraryAndMemoryClients.execListWebhookDeliveries(
@@ -215,11 +229,9 @@ internal suspend fun LiveLibraryAndMemoryClients.execListWebhookDeliveries(
         (root.optJSONArray("webhookDeliveries") ?: JSONArray()).mapObjects { obj ->
             val id = obj.optText("id").trim().ifEmpty { obj.optText("deliveryId").trim() }.ifEmpty { return@mapObjects null }
             WebhookDeliveryRecord(
-                deliveryId = id,
-                status = obj.optText("outcome").ifBlank { obj.optText("status") }.ifBlank { "unknown" },
-                receivedAt = obj.optText("receivedAt").ifBlank { null },
-                error = obj.optText("error").ifBlank { null },
-                payloadPreview = obj.optText("body").ifBlank { obj.optText("payloadPreview") }.ifBlank { null },
+                id, obj.optText("outcome").ifBlank { obj.optText("status") }.ifBlank { "unknown" },
+                obj.optText("receivedAt").ifBlank { null }, obj.optText("error").ifBlank { null },
+                obj.optText("body").ifBlank { obj.optText("payloadPreview") }.ifBlank { null },
             )
         }
     }
@@ -239,8 +251,7 @@ internal suspend fun LiveLibraryAndMemoryClients.execTestWebhookTask(
     environmentId: String, scheduledTaskId: String, body: String?,
 ): CoreValueResult<String> {
     val t = scheduledTaskId.trim().ifEmpty { return CoreValueResult.Failure("scheduledTaskId is required.") }
-    val params = JSONObject().put("scheduledTaskId", t).apply { body?.let { put("body", it) } }
-    return performLocalUiGuardedRpc(environmentId, "test_webhook_task", params) { root ->
+    return performLocalUiGuardedRpc(environmentId, "test_webhook_task", JSONObject().put("scheduledTaskId", t).apply { body?.let { put("body", it) } }) { root ->
         root.optText("webhookDeliveryId").ifBlank { root.optJSONObject("scheduledTaskRun")?.optText("runId").orEmpty() }.ifBlank { t }
     }
 }
@@ -249,18 +260,15 @@ internal suspend fun LiveLibraryAndMemoryClients.execListAppEventCatalog(environ
     performLocalUiGuardedRpc(environmentId, "list_app_event_catalog", JSONObject()) { root ->
         (root.optJSONArray("appEventCatalog") ?: JSONArray()).mapObjects { obj ->
             val id = obj.optText("connectionId").trim().ifEmpty { obj.optText("id").trim() }.ifEmpty { return@mapObjects null }
-            AppEventCatalogEntry(id, obj.optText("label").ifBlank { id },
-                obj.optText("unavailableReason").ifBlank { obj.optText("description") }.ifBlank { null })
+            AppEventCatalogEntry(id, obj.optText("label").ifBlank { id }, obj.optText("unavailableReason").ifBlank { obj.optText("description") }.ifBlank { null })
         }
     }
 
 private fun parseAppEventAttempt(obj: JSONObject, fallbackId: String? = null): AppEventAttemptRecord? {
-    val id = obj.optText("id").trim().ifEmpty { obj.optText("attemptId").trim() }.ifEmpty { fallbackId.orEmpty() }
-    if (id.isEmpty()) return null
+    val id = obj.optText("id").trim().ifEmpty { obj.optText("attemptId").trim() }.ifEmpty { fallbackId.orEmpty() }.ifEmpty { return null }
     val outcome = obj.optText("outcome").ifBlank { obj.optText("status") }.ifBlank { null }
     val matched = outcome?.let { it.equals("started", true) || it.equals("joined", true) } ?: obj.optBoolean("matched", false)
-    val createdAt = obj.optText("receivedAt").ifBlank { obj.optText("createdAt") }.ifBlank { null }
-    return AppEventAttemptRecord(id, matched, outcome, createdAt)
+    return AppEventAttemptRecord(id, matched, outcome, obj.optText("receivedAt").ifBlank { obj.optText("createdAt") }.ifBlank { null })
 }
 
 internal suspend fun LiveLibraryAndMemoryClients.execListAppEventAttempts(
@@ -276,8 +284,7 @@ internal suspend fun LiveLibraryAndMemoryClients.execTestAppEventTask(
     environmentId: String, scheduledTaskId: String, text: String?,
 ): CoreValueResult<AppEventAttemptRecord> {
     val t = scheduledTaskId.trim().ifEmpty { return CoreValueResult.Failure("scheduledTaskId is required.") }
-    val params = JSONObject().put("scheduledTaskId", t).apply { text?.let { put("text", it) } }
-    return performLocalUiGuardedRpc(environmentId, "test_app_event_task", params) { root ->
+    return performLocalUiGuardedRpc(environmentId, "test_app_event_task", JSONObject().put("scheduledTaskId", t).apply { text?.let { put("text", it) } }) { root ->
         parseAppEventAttempt(root.optJSONObject("appEventAttempt") ?: root, fallbackId = t)!!
     }
 }
@@ -291,40 +298,32 @@ private fun parseComputerUseApps(root: JSONObject, fallbackThreadId: String): Co
     return ComputerUseAppsResult(c.optText("threadId").ifBlank { fallbackThreadId }, apps)
 }
 
-internal suspend fun LiveLibraryAndMemoryClients.execListComputerUseApps(
-    environmentId: String, threadId: String,
-): CoreValueResult<ComputerUseAppsResult> {
-    val tid = HostScopedThreadId.parse(threadId.trim()).threadId.trim().ifEmpty { return CoreValueResult.Failure("threadId is required.") }
+internal suspend fun LiveLibraryAndMemoryClients.execListComputerUseApps(environmentId: String, threadId: String): CoreValueResult<ComputerUseAppsResult> {
+    val tid = rawThreadId(threadId) ?: return CoreValueResult.Failure("threadId is required.")
     return performRoutedJsonRpc(environmentId, "list_computer_use_apps", JSONObject().put("threadId", tid)) { parseComputerUseApps(it, tid) }
 }
 
 internal suspend fun LiveLibraryAndMemoryClients.execResumeComputerUse(environmentId: String): CoreValueResult<ComputerUseControlStateResult> =
-    performRoutedJsonRpc(environmentId, "resume_computer_use", JSONObject()) { root ->
-        val obj = root.optJSONObject("computerUseState") ?: root
-        ComputerUseControlStateResult(obj.optBoolean("emergencyStopped", false), obj.optText("reason").ifBlank { null }, obj.optNullableLong("stoppedAt"))
-    }
+    performRoutedJsonRpc(environmentId, "resume_computer_use", JSONObject()) { parseComputerUseState(it, false) }
 
 internal suspend fun LiveLibraryAndMemoryClients.execRevokeComputerUseApp(
     environmentId: String, threadId: String, app: String,
 ): CoreValueResult<ComputerUseAppsResult> {
-    val tid = HostScopedThreadId.parse(threadId.trim()).threadId.trim(); val cleanApp = app.trim()
-    if (tid.isEmpty() || cleanApp.isEmpty()) return CoreValueResult.Failure("threadId and app are required.")
-    return performRoutedJsonRpc(environmentId, "revoke_computer_use_app", JSONObject().put("threadId", tid).put("app", cleanApp)) {
-        parseComputerUseApps(it, tid)
-    }
+    val tid = rawThreadId(threadId); val cleanApp = app.trim()
+    if (tid == null || cleanApp.isEmpty()) return CoreValueResult.Failure("threadId and app are required.")
+    return performRoutedJsonRpc(environmentId, "revoke_computer_use_app", JSONObject().put("threadId", tid).put("app", cleanApp)) { parseComputerUseApps(it, tid) }
 }
 
 internal suspend fun LiveLibraryAndMemoryClients.execRescanGlobalSkills(
     environmentId: String, threadId: String?, cwd: String?, includeBuiltIn: Boolean?,
 ): CoreValueResult<GlobalSkillsInventoryResult> {
-    val cleanTid = threadId?.trim()?.takeIf { it.isNotEmpty() }?.let { HostScopedThreadId.parse(it).threadId.trim() }?.takeIf { it.isNotEmpty() }
-    val isRemotePeer = runtime.resolveRouteTarget(environmentId)?.remoteMachine != null
+    val cleanTid = rawThreadId(threadId)
     val params = JSONObject().apply {
         cleanTid?.let { put("threadId", it) }
-        if (!isRemotePeer) putTrimmed("cwd", cwd)
+        if (!isRemotePeer(environmentId)) putTrimmed("cwd", cwd)
         includeBuiltIn?.let { put("includeBuiltIn", it) }
     }
-    val parse: (JSONObject) -> GlobalSkillsInventoryResult = { root ->
+    return performRoutedJsonRpc(environmentId, "rescan_global_skills", params) { root ->
         val arr = (root.optJSONObject("globalSkills") ?: root).optJSONArray("skills") ?: JSONArray()
         GlobalSkillsInventoryResult(
             arr.mapObjects { obj ->
@@ -334,7 +333,6 @@ internal suspend fun LiveLibraryAndMemoryClients.execRescanGlobalSkills(
             },
         )
     }
-    return performRoutedJsonRpc(environmentId, "rescan_global_skills", params, parse = parse)
 }
 
 internal suspend fun LiveLibraryAndMemoryClients.execWriteBotNotes(
@@ -353,8 +351,7 @@ internal suspend fun LiveLibraryAndMemoryClients.execGitDeleteBranch(
 ): CoreValueResult<GitDeleteBranchOutcome> {
     val cCwd = cwd.trim(); val cBranch = branch.trim()
     if (cCwd.isEmpty() || cBranch.isEmpty()) return CoreValueResult.Failure("cwd and branch are required for git_delete_branch.")
-    val cleanTid = threadId?.trim()?.takeIf { it.isNotEmpty() }?.let { HostScopedThreadId.parse(it).threadId.trim() }
-    val params = JSONObject().put("cwd", cCwd).put("branch", cBranch).put("force", force).apply { putTrimmed("threadId", cleanTid) }
+    val params = JSONObject().put("cwd", cCwd).put("branch", cBranch).put("force", force).apply { putTrimmed("threadId", rawThreadId(threadId)) }
     return performRoutedJsonRpc(environmentId, "git_delete_branch", params) { root ->
         val obj = root.optJSONObject("gitDeleteBranch") ?: root
         GitDeleteBranchOutcome(obj.optText("branch").ifBlank { cBranch }, obj.optBoolean("deleted", true))
@@ -370,10 +367,7 @@ internal suspend fun LiveLibraryAndMemoryClients.execGitPreparePullRequestThread
     return performRoutedJsonRpc(environmentId, "git_prepare_pull_request_thread", params) { root ->
         val obj = root.optJSONObject("gitPreparePullRequestThread") ?: root
         val parsedMode = if (obj.optText("mode").equals("local", true)) GitPreparePullRequestThreadMode.LOCAL else mode
-        GitPreparePullRequestThreadOutcome(
-            obj.optText("branch").ifBlank { "pr/$cRef" }, obj.optText("worktreePath").ifBlank { null },
-            parsedMode, obj.optText("cwd").ifBlank { cCwd },
-        )
+        GitPreparePullRequestThreadOutcome(obj.optText("branch").ifBlank { "pr/$cRef" }, obj.optText("worktreePath").ifBlank { null }, parsedMode, obj.optText("cwd").ifBlank { cCwd })
     }
 }
 
@@ -385,19 +379,15 @@ internal suspend fun LiveLibraryAndMemoryClients.execPullRequestDiffFileContents
     if (cCwd.isEmpty() || cRepo.isEmpty() || number <= 0 || oldPath.isBlank() || newPath.isBlank()) {
         return CoreValueResult.Failure("Valid cwd, repository, PR number, oldPath, and newPath are required.")
     }
-    val params = JSONObject().put("cwd", cCwd)
-        .put("pullRequest", JSONObject().put("host", host.trim().ifEmpty { "github.com" }).put("repository", cRepo).put("number", number))
+    val params = JSONObject().put("cwd", cCwd).put("pullRequest", buildPullRequestRef(host, cRepo, number))
         .put("changeType", changeType.wireValue).put("oldPath", oldPath).put("newPath", newPath)
         .apply { putTrimmed("commit", commit); putTrimmed("threadId", threadId) }
     return performRoutedJsonRpc(environmentId, "pull_request_diff_file_contents", params) { root ->
         val obj = root.optJSONObject("pullRequestDiffFileContents") ?: root
-        fun optStr(a: String, b: String): String? = when {
-            obj.has(a) && !obj.isNull(a) -> obj.optString(a)
-            obj.has(b) && !obj.isNull(b) -> obj.optString(b)
-            else -> null
+        fun optStr(a: String, b: String) = when {
+            obj.has(a) && !obj.isNull(a) -> obj.optString(a); obj.has(b) && !obj.isNull(b) -> obj.optString(b); else -> null
         }
-        PullRequestDiffFileContentsResult(optStr("oldContents", "oldContent"), optStr("newContents", "newContent"),
-            obj.optBoolean("truncated", false), obj.optBoolean("binary", false))
+        PullRequestDiffFileContentsResult(optStr("oldContents", "oldContent"), optStr("newContents", "newContent"), obj.optBoolean("truncated", false), obj.optBoolean("binary", false))
     }
 }
 
@@ -405,34 +395,23 @@ internal suspend fun LiveLibraryAndMemoryClients.execVcsRefreshUpstream(
     environmentId: String, cwd: String, threadId: String?, includePr: Boolean, includeBranchChanges: Boolean,
 ): CoreValueResult<GitThreadStatusSnapshot> {
     val cCwd = cwd.trim().ifEmpty { return CoreValueResult.Failure("cwd is required for vcs_refresh_upstream.") }
-    val params = JSONObject().put("cwd", cCwd).put("includePr", includePr).put("includeBranchChanges", includeBranchChanges)
-        .apply { putTrimmed("threadId", threadId) }
+    val params = JSONObject().put("cwd", cCwd).put("includePr", includePr).put("includeBranchChanges", includeBranchChanges).apply { putTrimmed("threadId", threadId) }
     return performRoutedJsonRpc(environmentId, "vcs_refresh_upstream", params) { root ->
         val obj = root.optJSONObject("gitStatus") ?: root.optJSONObject("status") ?: root
         val files = (obj.optJSONObject("workingTree")?.optJSONArray("files") ?: obj.optJSONArray("files") ?: JSONArray()).mapObjects { f ->
             val p = f.optText("path").ifBlank { return@mapObjects null }
             GitChangedFile(p, f.optInt("insertions", 0), f.optInt("deletions", 0))
         }
-        val pr = obj.optJSONObject("pr")?.let { p ->
-            p.optInt("number", 0).takeIf { it > 0 }?.let { GitBranchPrInfo(it, p.optText("state").ifBlank { "open" }, p.optText("url").ifBlank { null }) }
-        }
+        val pr = obj.optJSONObject("pr")?.let { p -> p.optInt("number", 0).takeIf { it > 0 }?.let { GitBranchPrInfo(it, p.optText("state").ifBlank { "open" }, p.optText("url").ifBlank { null }) } }
         val branch = obj.optText("refName").ifBlank { obj.optText("branch").ifBlank { null } }
         val scp = obj.optJSONObject("sourceControlProvider")
         GitThreadStatusSnapshot(
-            isRepo = obj.optBoolean("isRepo", true),
-            refName = branch,
-            threadBranch = obj.optText("threadBranch").ifBlank { branch },
-            isDefaultRef = obj.optBoolean("isDefaultRef", false),
-            hasPrimaryRemote = obj.optBoolean("hasPrimaryRemote", false),
-            hasUpstream = obj.optBoolean("hasUpstream", false),
-            aheadCount = obj.optInt("aheadCount", 0),
-            behindCount = obj.optInt("behindCount", 0),
-            aheadOfDefaultCount = obj.optNullableInt("aheadOfDefaultCount"),
-            hasWorkingTreeChanges = obj.optBoolean("hasWorkingTreeChanges", files.isNotEmpty()),
-            workingTreeFiles = files,
-            pr = pr,
-            cwd = obj.optText("cwd").ifBlank { cCwd },
-            worktreePath = obj.optText("worktreePath").ifBlank { null },
+            isRepo = obj.optBoolean("isRepo", true), refName = branch, threadBranch = obj.optText("threadBranch").ifBlank { branch },
+            isDefaultRef = obj.optBoolean("isDefaultRef", false), hasPrimaryRemote = obj.optBoolean("hasPrimaryRemote", false),
+            hasUpstream = obj.optBoolean("hasUpstream", false), aheadCount = obj.optInt("aheadCount", 0),
+            behindCount = obj.optInt("behindCount", 0), aheadOfDefaultCount = obj.optNullableInt("aheadOfDefaultCount"),
+            hasWorkingTreeChanges = obj.optBoolean("hasWorkingTreeChanges", files.isNotEmpty()), workingTreeFiles = files, pr = pr,
+            cwd = obj.optText("cwd").ifBlank { cCwd }, worktreePath = obj.optText("worktreePath").ifBlank { null },
             repositoryHost = obj.optText("repositoryHost").ifBlank { scp?.optText("host").orEmpty().ifBlank { null } },
             repositoryName = obj.optText("repositoryName").ifBlank { scp?.optText("repository").orEmpty().ifBlank { null } },
         )
@@ -443,8 +422,7 @@ internal suspend fun LiveLibraryAndMemoryClients.execWorkspaceGitStatus(
     environmentId: String, cwd: String, threadId: String?,
 ): CoreValueResult<WorkspaceGitStatusResult> {
     val cCwd = cwd.trim().ifEmpty { return CoreValueResult.Failure("cwd is required for workspace_git_status.") }
-    val params = JSONObject().put("cwd", cCwd).apply { putTrimmed("threadId", threadId) }
-    return performRoutedJsonRpc(environmentId, "workspace_git_status", params) { root ->
+    return performRoutedJsonRpc(environmentId, "workspace_git_status", JSONObject().put("cwd", cCwd).apply { putTrimmed("threadId", threadId) }) { root ->
         val obj = root.optJSONObject("workspaceGitStatus") ?: root
         val entries = (obj.optJSONArray("entries") ?: JSONArray()).mapObjects { e ->
             val p = e.optText("path").trim().ifEmpty { return@mapObjects null }
@@ -464,146 +442,89 @@ internal suspend fun LiveLibraryAndMemoryClients.execWorkspaceSearchContents(
     }
     val input = JSONObject().put("cwd", cCwd).put("query", query).put("limit", limit.coerceIn(1, 500))
         .put("caseSensitive", caseSensitive).put("wholeWord", wholeWord).put("useRegex", useRegex)
-    val params = JSONObject().put("input", input).apply { putTrimmed("threadId", threadId) }
-    return performRoutedJsonRpc(environmentId, "workspace_search_contents", params) { root ->
+    return performRoutedJsonRpc(environmentId, "workspace_search_contents", JSONObject().put("input", input).apply { putTrimmed("threadId", threadId) }) { root ->
         val obj = root.optJSONObject("workspaceSearchContents") ?: root
         val matches = (obj.optJSONArray("matches") ?: JSONArray()).mapObjects { m ->
             val p = m.optText("path").trim().ifEmpty { return@mapObjects null }
-            val ranges = (m.optJSONArray("matchRanges") ?: JSONArray()).mapObjects { r ->
-                WorkspaceSearchMatchRange(r.optInt("start", 0), r.optInt("end", 0))
-            }
+            val ranges = (m.optJSONArray("matchRanges") ?: JSONArray()).mapObjects { r -> WorkspaceSearchMatchRange(r.optInt("start", 0), r.optInt("end", 0)) }
             WorkspaceSearchMatch(p, m.optInt("lineNumber", 1), m.optText("lineContent"), ranges)
         }
         WorkspaceSearchContentsResult(matches, obj.optBoolean("truncated", false), obj.optText("regexFallbackError").ifBlank { null })
     }
 }
 
-// ---- P1-A5 & P1-A7: Checkpoint Restore/Redo, Codex Hooks, Project Clone Cancel, Remove Worktree, Machine/Locate & Storage Cleanup ----
+// ---- P1-A5 & P1-A7: R-19A Guarded Extended Operations ----
 
 internal suspend fun LiveLibraryAndMemoryClients.execCheckpointRestore(
-    environmentId: String,
-    threadId: String,
-    checkpointId: String,
-    dryRun: Boolean,
-    expectedPlanHash: String?,
+    environmentId: String, threadId: String, checkpointId: String, dryRun: Boolean, expectedPlanHash: String?,
 ): CoreValueResult<CheckpointRestoreResult> {
     val scoped = HostScopedThreadId.parse(threadId.trim())
-    val effectiveEnv = scoped.environmentId.trim().ifEmpty { environmentId.trim() }
-    val isRemote = runtime.resolveRouteTarget(effectiveEnv)?.remoteMachine != null ||
-        (environmentId.isNotBlank() && runtime.resolveRouteTarget(environmentId)?.remoteMachine != null)
-    if (isRemote) {
-        return CoreValueResult.Failure("checkpoint_restore is only supported on a direct local host.", isUnavailable = true, errorCode = "local_ui_only")
-    }
-    val params = ThreadControlExtendedOpsCodec.checkpointRestoreParams(scoped.threadId, checkpointId, dryRun, expectedPlanHash)
-        ?: return CoreValueResult.Failure("Invalid checkpoint_restore parameters.", errorCode = "invalid_request")
-    return performDirectOneHopRpc(effectiveEnv, "checkpoint_restore", params, includeClientRequestId = false) {
-        ThreadControlExtendedOpsCodec.parseCheckpointRestoreResult(it)
-    }
+    return execLocalOnlyR19ARpc(
+        scoped.environmentId.trim().ifEmpty { environmentId.trim() }, environmentId, "checkpoint_restore",
+        ThreadControlExtendedOpsCodec.checkpointRestoreParams(scoped.threadId, checkpointId, dryRun, expectedPlanHash),
+        includeClientRequestId = false, parse = ThreadControlExtendedOpsCodec::parseCheckpointRestoreResult,
+    )
 }
 
 internal suspend fun LiveLibraryAndMemoryClients.execCheckpointRedo(
-    environmentId: String,
-    threadId: String,
-    redoId: String,
+    environmentId: String, threadId: String, redoId: String,
 ): CoreValueResult<CheckpointRestoreResult> {
     val scoped = HostScopedThreadId.parse(threadId.trim())
-    val effectiveEnv = scoped.environmentId.trim().ifEmpty { environmentId.trim() }
-    val isRemote = runtime.resolveRouteTarget(effectiveEnv)?.remoteMachine != null ||
-        (environmentId.isNotBlank() && runtime.resolveRouteTarget(environmentId)?.remoteMachine != null)
-    if (isRemote) {
-        return CoreValueResult.Failure("checkpoint_redo is only supported on a direct local host.", isUnavailable = true, errorCode = "local_ui_only")
-    }
-    val params = ThreadControlExtendedOpsCodec.checkpointRedoParams(scoped.threadId, redoId)
-        ?: return CoreValueResult.Failure("Invalid checkpoint_redo parameters.", errorCode = "invalid_request")
-    return performDirectOneHopRpc(effectiveEnv, "checkpoint_redo", params, includeClientRequestId = false) {
-        ThreadControlExtendedOpsCodec.parseCheckpointRestoreResult(it)
-    }
+    return execLocalOnlyR19ARpc(
+        scoped.environmentId.trim().ifEmpty { environmentId.trim() }, environmentId, "checkpoint_redo",
+        ThreadControlExtendedOpsCodec.checkpointRedoParams(scoped.threadId, redoId),
+        includeClientRequestId = false, parse = ThreadControlExtendedOpsCodec::parseCheckpointRestoreResult,
+    )
 }
 
-internal suspend fun LiveLibraryAndMemoryClients.execCodexHooks(
-    environmentId: String,
-    request: CodexHooksRequestSpec,
-): CoreValueResult<JSONObject> {
-    val scopedThreadEnv = request.threadId?.trim()?.takeIf { it.isNotEmpty() }
-        ?.let { HostScopedThreadId.parse(it).environmentId.trim().takeIf(String::isNotEmpty) }
-    val effectiveEnv = scopedThreadEnv ?: environmentId
-    val isRemote = runtime.resolveRouteTarget(effectiveEnv)?.remoteMachine != null
-    val params = ThreadControlExtendedOpsCodec.codexHooksParams(request, isRemotePeer = isRemote)
+internal suspend fun LiveLibraryAndMemoryClients.execCodexHooks(environmentId: String, request: CodexHooksRequestSpec): CoreValueResult<JSONObject> {
+    val effectiveEnv = request.threadId?.trim()?.takeIf { it.isNotEmpty() }
+        ?.let { HostScopedThreadId.parse(it).environmentId.trim().ifEmpty { null } } ?: environmentId
+    val params = ThreadControlExtendedOpsCodec.codexHooksParams(request, isRemotePeer = isRemotePeer(effectiveEnv))
         ?: return CoreValueResult.Failure("Invalid codex_hooks parameters.", errorCode = "invalid_request")
     return performRoutedJsonRpc(effectiveEnv, "codex_hooks", params) { it }
 }
 
-internal suspend fun LiveLibraryAndMemoryClients.execCancelProjectClone(
-    environmentId: String,
-    cloneId: String,
-): CoreValueResult<JSONObject> {
-    val isRemote = runtime.resolveRouteTarget(environmentId)?.remoteMachine != null
-    if (isRemote) {
-        return CoreValueResult.Failure("cancel_project_clone is only supported on a direct local host.", isUnavailable = true, errorCode = "local_ui_only")
-    }
-    val params = ThreadControlExtendedOpsCodec.cancelProjectCloneParams(cloneId)
-        ?: return CoreValueResult.Failure("Invalid cancel_project_clone parameters.", errorCode = "invalid_request")
-    return performDirectOneHopRpc(environmentId, "cancel_project_clone", params) { it }
-}
+internal suspend fun LiveLibraryAndMemoryClients.execCancelProjectClone(environmentId: String, cloneId: String): CoreValueResult<JSONObject> =
+    execLocalOnlyR19ARpc(environmentId, environmentId, "cancel_project_clone", ThreadControlExtendedOpsCodec.cancelProjectCloneParams(cloneId)) { it }
 
 internal suspend fun LiveLibraryAndMemoryClients.execRemoveWorktree(
-    environmentId: String,
-    target: WorktreeRemoveTarget,
-    force: Boolean?,
-    deleteBranch: Boolean?,
-    deleteUnsavedBranch: Boolean?,
+    environmentId: String, target: WorktreeRemoveTarget, force: Boolean?, deleteBranch: Boolean?, deleteUnsavedBranch: Boolean?,
 ): CoreValueResult<JSONObject> {
     val effectiveEnv = when (target) {
         is WorktreeRemoveTarget.Thread -> HostScopedThreadId.parse(target.threadId.trim()).environmentId.trim().ifEmpty { environmentId }
         is WorktreeRemoveTarget.Path -> environmentId
     }
-    val isRemote = runtime.resolveRouteTarget(effectiveEnv)?.remoteMachine != null
-    if (target is WorktreeRemoveTarget.Path && isRemote) {
+    if (target is WorktreeRemoveTarget.Path && isRemotePeer(effectiveEnv)) {
         return CoreValueResult.Failure("remove_worktree by path is only valid on a direct local host.", isUnavailable = true, errorCode = "invalid_request")
     }
     val params = ThreadControlExtendedOpsCodec.removeWorktreeParams(target, force, deleteBranch, deleteUnsavedBranch)
         ?: return CoreValueResult.Failure("Invalid remove_worktree parameters.", errorCode = "invalid_request")
-    return when (target) {
-        is WorktreeRemoveTarget.Path -> performDirectOneHopRpc(effectiveEnv, "remove_worktree", params) { it }
-        is WorktreeRemoveTarget.Thread -> performRoutedJsonRpc(effectiveEnv, "remove_worktree", params) { it }
-    }
+    return if (target is WorktreeRemoveTarget.Path) performDirectOneHopRpc(effectiveEnv, "remove_worktree", params) { it }
+    else performRoutedJsonRpc(effectiveEnv, "remove_worktree", params) { it }
 }
 
 internal suspend fun LiveLibraryAndMemoryClients.execOpenMachine(
-    environmentId: String,
-    machineNodeId: String,
-    machineName: String,
+    environmentId: String, machineNodeId: String, machineName: String,
 ): CoreValueResult<JSONObject> {
     val params = ThreadControlExtendedOpsCodec.openMachineParams(machineNodeId, machineName)
         ?: return CoreValueResult.Failure("Invalid open_machine parameters.", errorCode = "invalid_request")
     val transportEnv = runtime.resolveRouteTarget(machineNodeId)?.transportEnvironmentId
         ?.takeUnless { it == machineNodeId && runtime.resolveAttachedSocket(machineNodeId) == null }
-        ?: runtime.resolveRouteTarget(environmentId)?.transportEnvironmentId
-        ?: environmentId
+        ?: runtime.resolveRouteTarget(environmentId)?.transportEnvironmentId ?: environmentId
     return performDirectOneHopRpc(transportEnv, "open_machine", params) { it }
 }
 
-internal suspend fun LiveLibraryAndMemoryClients.execLocateThread(
-    environmentId: String,
-    threadId: String,
-): CoreValueResult<ThreadLocationResult> {
+internal suspend fun LiveLibraryAndMemoryClients.execLocateThread(environmentId: String, threadId: String): CoreValueResult<ThreadLocationResult> {
     val cleanTid = HostScopedThreadId.parse(threadId.trim()).threadId.trim()
     val params = ThreadControlExtendedOpsCodec.locateThreadParams(cleanTid)
         ?: return CoreValueResult.Failure("Invalid locate_thread parameters.", errorCode = "invalid_request")
     val transportEnv = runtime.resolveRouteTarget(environmentId)?.transportEnvironmentId ?: environmentId
-    return performDirectOneHopRpc(transportEnv, "locate_thread", params) {
-        ThreadControlExtendedOpsCodec.parseThreadLocationResult(it, cleanTid)
-    }
+    return performDirectOneHopRpc(transportEnv, "locate_thread", params) { ThreadControlExtendedOpsCodec.parseThreadLocationResult(it, cleanTid) }
 }
 
 internal fun LiveLibraryAndMemoryClients.execSubscribeStorageCleanup(environmentId: String): AutoCloseable? =
     openRoutedSubscription(environmentId, "storage-cleanup:${environmentId.trim()}", "subscribe_storage_cleanup", null)
 
-internal suspend fun LiveLibraryAndMemoryClients.execRunStorageCleanup(
-    environmentId: String,
-    background: Boolean,
-): CoreValueResult<JSONObject> {
-    val isRemote = runtime.resolveRouteTarget(environmentId)?.remoteMachine != null
-    val params = ThreadControlExtendedOpsCodec.runStorageCleanupParams(background, isRemotePeer = isRemote)
-    return performRoutedJsonRpc(environmentId, "run_storage_cleanup", params) { it }
-}
+internal suspend fun LiveLibraryAndMemoryClients.execRunStorageCleanup(environmentId: String, background: Boolean): CoreValueResult<JSONObject> =
+    performRoutedJsonRpc(environmentId, "run_storage_cleanup", ThreadControlExtendedOpsCodec.runStorageCleanupParams(background, isRemotePeer(environmentId))) { it }
