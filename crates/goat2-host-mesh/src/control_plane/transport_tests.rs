@@ -290,3 +290,91 @@ async fn a_returning_learner_is_dialled_at_once_when_pen_or_the_learner_says_so(
         assert!(took < Duration::from_secs(1), "{signal:?}: {took:?}");
     }
 }
+
+/// Answers the preface of an automatic record as node 2, then accepts every append.
+async fn answer_as_voter(mut stream: DuplexStream, lineage: LineageId) {
+    let bound = super::transport::bind_auto(&mut stream, &lineage, 2, 1, false).await;
+    bound.expect("both ends name the same record");
+    let accept = |_: RaftRequest| async {
+        serde_json::from_value(serde_json::json!({
+            "type": "reply",
+            "body": { "type": "append", "body": { "Ok": { "accepted": null } } }
+        }))
+        .expect("valid reply")
+    };
+    goat2_control::wire::serve_line(stream, accept).await;
+}
+
+/// A voter of an automatic record goes off for two minutes, on the transport the host runs, with
+/// the policy that allows or forbids each peer in place.
+#[tokio::test(start_paused = true)]
+async fn an_automatic_voter_that_is_off_is_paced_and_policy_still_decides() {
+    let lineage = LineageId {
+        n: 1,
+        id: uuid::Uuid::new_v4().to_string(),
+    };
+    let script = Script::default();
+    let routes = SwappableRaftDialer::with_dialer(Arc::new(script.clone()));
+    let allowed =
+        tokio::sync::watch::Sender::new(std::collections::BTreeSet::from(["B".to_owned()]));
+    let check = allowed.clone();
+    let _ = routes.policy.set(Box::new(move |machine| {
+        let peers = check.subscribe();
+        let allows = peers.borrow().contains(machine);
+        allows.then_some(peers)
+    }));
+    let identity = Some((1, lineage.clone()));
+    let transport = ClusterTransport::new(routes, identity, ControlTimings::relay());
+    transport.set_peers(&PeerRoles {
+        voters: [1, 2, 3].into(),
+        learners: [].into(),
+    });
+    let transport = Arc::new(transport);
+    let connect = async || {
+        let call = send(&transport, &lineage).await;
+        let (near, far) = tokio::io::duplex(1 << 16);
+        script.next().send(Ok(Box::pin(near))).ok().unwrap();
+        let server = tokio::spawn(answer_as_voter(far, lineage.clone()));
+        assert!(matches!(call.await.unwrap(), Ok(RaftResponse::Reply(_))));
+        server
+    };
+    let server = connect().await;
+    server.abort();
+    settle().await;
+
+    // A heartbeat every 3 s, and every dial is refused.
+    let (mut early, mut late) = (0, 0);
+    for beat in 0..40 {
+        let call = send(&transport, &lineage).await;
+        if !script.is_idle() {
+            *(if beat < 6 { &mut early } else { &mut late }) += 1;
+            let refused = io::ErrorKind::ConnectionRefused.into();
+            script.next().send(Err(refused)).ok().unwrap();
+        }
+        let failed = call.await.unwrap();
+        assert!(
+            matches!(failed, Err(TransportError::Unreachable(_))),
+            "{failed:?}"
+        );
+        tokio::time::advance(Duration::from_secs(3)).await;
+    }
+    println!("AUTO_VOTER_OFF dials in the first 18 s {early}, in the next 102 s {late}");
+    assert_eq!(
+        early, 6,
+        "every heartbeat dials while the voter could still cause an election"
+    );
+    assert!((10..=20).contains(&late), "{late} dials for 34 heartbeats");
+
+    // Forbidden: refused here, without a dial.
+    allowed.send_modify(|peers| peers.clear());
+    let failed = send(&transport, &lineage).await.await.unwrap();
+    let expected = TransportError::Unreachable("automatic Raft peer not authorized".into());
+    assert_eq!(failed.unwrap_err(), expected);
+    assert!(script.is_idle());
+
+    // Allowed again: that is a new route, so the next call dials whatever wait was left.
+    allowed.send_modify(|peers| {
+        peers.insert("B".into());
+    });
+    connect().await;
+}
