@@ -192,6 +192,8 @@ pub struct PriorityThreadCandidate {
     pub archived: bool,
     pub snoozed_at_ms: Option<i64>,
     pub needs_you_at_ms: Option<i64>,
+    /// More than one ask is open. `needs_you_at_ms` is the oldest, so the newest one's time is unknown.
+    pub has_other_open_requests: bool,
     pub child_kind: ThreadChildKind,
 }
 
@@ -393,20 +395,26 @@ pub fn resolve_thread_card_status(
         ),
         _ => false,
     };
-    let last_visited = resolve_last_visited_at_ms(candidate);
+    let raised_hand = raised_hand_while_snoozed(candidate, status);
+    // Port of RN `threadWokeAt`: an early wake keeps its own time after the snooze expires, so a row
+    // the person already read does not resurface.
+    let woke_at = match candidate.snoozed_until_ms {
+        None => candidate.woke_at_ms,
+        Some(_) if raised_hand => match status {
+            ThreadListStatus::Failed | ThreadListStatus::Limited => {
+                candidate.latest_run_completed_at_ms
+            }
+            _ => candidate.needs_you_at_ms,
+        }
+        .or(candidate.snoozed_at_ms),
+        Some(until) => (until <= now_ms).then_some(until),
+    };
     // Matches RN `resolveThreadListV2WokeAt`: older servers omitting `lastVisitedAt`
     // (`server_last_visited_at_ms == None`) cannot persist wake acknowledgements.
-    let effective_woke = if candidate.server_last_visited_at_ms.is_none()
-        || candidate.settled_override == SettledOverride::Settled
-    {
-        None
-    } else {
-        // An expired snooze woke the thread even before the host records `wokeAt`.
-        candidate
-            .snoozed_until_ms
-            .filter(|until| *until <= now_ms)
-            .or(candidate.woke_at_ms)
-    };
+    let effective_woke = woke_at.filter(|_| {
+        candidate.server_last_visited_at_ms.is_some()
+            && candidate.settled_override != SettledOverride::Settled
+    });
     ThreadCardStatus {
         status,
         runtime_status,
@@ -414,40 +422,51 @@ pub fn resolve_thread_card_status(
         waiting_on_background: runtime_status == Some(ThreadRuntimeStatus::Idle)
             && background_work_holds_completion(&candidate.pending_background_tasks),
         unread: has_unseen_completion(candidate),
-        woke: is_thread_woke(effective_woke, last_visited),
+        woke: is_thread_woke(effective_woke, resolve_last_visited_at_ms(candidate)),
         snoozed: candidate
             .snoozed_until_ms
             .is_some_and(|until| until > now_ms)
-            && !raised_hand_while_snoozed(candidate, status),
+            && !raised_hand,
         settled: is_thread_settled(candidate),
         archived: candidate.archived,
         child_kind: candidate.child_kind,
     }
 }
 
-/// Port of RN `threadRaisedHandWhileSnoozed` (`threadSettled.ts`): a request or a fresh failure ends
-/// a snooze early. A question already open when the thread was snoozed means "ask me later".
+/// The host's `is_snoozed` rule (`goat2-host-ports` `thread_rules.rs`, RN
+/// `threadRaisedHandWhileSnoozed`): a request or a fresh failure ends a snooze early.
 fn raised_hand_while_snoozed(
     candidate: &PriorityThreadCandidate,
     status: ThreadListStatus,
 ) -> bool {
-    let after_snooze = |at: Option<i64>| match (candidate.snoozed_at_ms, at) {
-        (Some(snoozed_at), Some(at)) => at > snoozed_at,
-        (None, _) => true,
-        (Some(_), None) => false,
-    };
     match status {
         ThreadListStatus::Approval | ThreadListStatus::Request => true,
+        // Snoozing an open question means "ask me later". Every other request wakes the row, and so
+        // does a question whose time is unknown.
         ThreadListStatus::Input => {
-            candidate.pending_subagent_request.is_some()
-                || candidate.pending_guest_message_count > 0
-                || candidate.needs_you_at_ms.is_none()
-                || after_snooze(candidate.needs_you_at_ms)
+            let only_a_question = matches!(
+                candidate.request_kind,
+                None | Some(ThreadRequestKind::Question)
+            ) && candidate.pending_subagent_request.is_none()
+                && candidate.pending_guest_message_count == 0
+                && !candidate.has_other_open_requests;
+            match (candidate.snoozed_at_ms, candidate.needs_you_at_ms) {
+                (Some(snoozed_at), Some(asked_at)) if only_a_question => asked_at > snoozed_at,
+                _ => true,
+            }
         }
-        ThreadListStatus::Failed => after_snooze(candidate.latest_run_completed_at_ms),
-        ThreadListStatus::Limited => {
-            candidate.request_kind != Some(ThreadRequestKind::UsageLimit)
-                && after_snooze(candidate.latest_run_completed_at_ms)
+        ThreadListStatus::Limited
+            if candidate.request_kind == Some(ThreadRequestKind::UsageLimit) =>
+        {
+            false
+        }
+        // A failure with an unknown finish time does not wake.
+        ThreadListStatus::Failed | ThreadListStatus::Limited => {
+            candidate.snoozed_at_ms.is_none_or(|snoozed_at| {
+                candidate
+                    .latest_run_completed_at_ms
+                    .is_some_and(|failed_at| failed_at > snoozed_at)
+            })
         }
         _ => false,
     }
