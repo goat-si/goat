@@ -72,8 +72,15 @@ class Wave20RDirectAndStubUniFfiTest {
         val counts = modules.keys.map { rustExports(it).size }
         assertEquals(listOf(20, 24, 19), counts)
 
-        val gate = File(repoRoot, "apps/mobile-android/app/build.gradle.kts").readText()
-            .substringAfter("val wave20RequiredUniFfiExports = listOf(").substringBefore("\n)")
+        val buildGradle = File(repoRoot, "apps/mobile-android/app/build.gradle.kts").readText()
+        for (condition in listOf(
+            "missingWave20StandaloneExports.isEmpty()",
+            "missingWave20UniFfiExports(sharedPenCoreBindingsFile).isEmpty()",
+            "missingWave20StandaloneExports.isNotEmpty()",
+        )) {
+            assertTrue("build.gradle.kts must still gate on $condition", buildGradle.contains(condition))
+        }
+        val gate = buildGradle.substringAfter("val wave20RequiredUniFfiExports = listOf(").substringBefore("\n)")
         val markers = Regex("\"([^\"]+)\"").findAll(gate).map { it.groupValues[1] }.toList()
         assertEquals(63, markers.size)
         assertEquals(modules.keys.flatMap(::rustExports).map { it.marker }.sorted(), markers.sorted())
@@ -111,11 +118,15 @@ class Wave20RDirectAndStubUniFfiTest {
         assertEquals(direct, DirectWave20UsageOmittedUniFfi.IS_DIRECT_COMPILED)
         assertEquals(direct, DirectWave20AwarenessUniFfi.IS_DIRECT_COMPILED)
 
-        val files = listOf("main", "uniffiDirect", "uniffiStub").flatMap { set ->
-            File(appSrc, "$set/java/si/goat/mobile/core/ffi").listFiles().orEmpty().filter { "Wave20" in it.name }
+        val shims = modules.values + "DirectWave20AwarenessUniFfi.kt"
+        val contracts = shims.map { it.removePrefix("Direct").replace("UniFfi.kt", "Contracts.kt") }
+        val mappers = modules.values.map { it.replace("UniFfi.kt", "Mappers.kt") }
+        val expected = mapOf("main" to contracts, "uniffiDirect" to shims + mappers, "uniffiStub" to shims)
+        val files = expected.flatMap { (set, names) ->
+            names.map { File(appSrc, "$set/java/si/goat/mobile/core/ffi/$it") }
         }
-        assertEquals(15, files.size)
         for (file in files) {
+            assertTrue("Missing ${file.path}", file.isFile)
             val text = file.readText()
             assertTrue("${file.name} must stay below 800 lines", text.lines().size < 800)
             for (banned in listOf("Class.forName", "java.lang.reflect", "java.util.Base64")) {
