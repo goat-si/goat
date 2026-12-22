@@ -34,10 +34,11 @@ enum LiveGoatCoreClientFeedProjection {
         foldedTurns: [[String: Any]]?,
         messages: [ThreadMessageItem],
         isStreamingActive: Bool,
-        threadID: String = ""
+        threadID: String = "",
+        runningTools: [LiveRunningToolItem] = []
     ) -> ThreadFeedSource? {
         let rawEntries = inheritedEntries + LiveGoatCoreClientProjections.sortedEntriesBySeqAscending(unsortedEntries)
-        guard !rawEntries.isEmpty else { return nil }
+        guard !rawEntries.isEmpty || !runningTools.isEmpty else { return nil }
 
         let messagesByID = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         let (coveredInputIDs, suppressedInputIDs) = LiveGoatCoreClientProjections.collectCoveredAndSuppressedInputIDs(from: rawEntries)
@@ -225,6 +226,35 @@ enum LiveGoatCoreClientFeedProjection {
         }
 
         attachCheckpoints(checkpointsByRunID, to: &entries)
+
+        // Tools the page does not hold yet: running ones, and ones that finished after the page was read.
+        let pageEndSeq = unsortedEntries.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }.max() ?? 0
+        let liveTools = runningTools.filter { tool in
+            if let rid = tool.runID, finishedRunIDs.contains(rid) { return false }
+            return tool.completedSeq.map { $0 > pageEndSeq } ?? true
+        }
+        if activeRunID == nil, let rid = liveTools.first(where: { $0.completedSeq == nil && $0.runID != nil })?.runID {
+            // The page starts after this run's `run.started` line.
+            activeRunID = rid
+            if latestRunID != rid {
+                latestRunID = rid
+                latestRunStart = liveTools.filter { $0.runID == rid }.compactMap(\.startedAt).min()
+                latestRunEnd = nil
+                latestRunStatus = .running
+            }
+        }
+        for (index, tool) in liveTools.enumerated() {
+            appendCompletedTurnItem(
+                tool.item, seq: tool.completedSeq, index: rawEntries.count + index,
+                createdAt: tool.startedAt, updatedAt: tool.startedAt,
+                fallbackDate: tool.startedAt ?? lastKnownDate ?? Date(),
+                runID: tool.runID ?? activeRunID, threadID: threadID, finishedRunIDs: finishedRunIDs,
+                inputAttributionByID: inputAttributionByID, inputAttachmentsByID: inputAttachmentsByID,
+                contextRecordsByInputID: contextRecordsByInputID, messagesByID: messagesByID,
+                requestLookup: requestLookup, isRunning: tool.completedSeq == nil,
+                seenEntryIDs: &seenEntryIDs, entries: &entries
+            )
+        }
 
         if let tailMsg = messages.first(where: { $0.id == "streaming-tail" }), seenEntryIDs.insert(tailMsg.id).inserted {
             let tailDate = lastKnownDate ?? Date()
@@ -512,5 +542,163 @@ extension String {
     var feedTrimmedNonEmpty: String? {
         let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+// MARK: - Running Tool Items (`item_started`)
+
+/// One tool item the host reported as running (`HostFrame::ItemStarted`: live only, never in the log).
+struct LiveRunningToolItem: @unchecked Sendable {
+    let itemID: String
+    let runID: String?
+    let startedAt: Date?
+    /// Arrival order; a resent start keeps its place.
+    let order: UInt64
+    /// Set once `item.completed` arrived. The item is kept until a page holds that line, so the row does not blink out.
+    let completedSeq: UInt64?
+    /// The wire item with its body fields at the top level. Never mutated after init.
+    let item: [String: Any]
+}
+
+extension LiveThreadRuntimeStore {
+    /// Item types the feed draws as work rows. Messages, plans and requests have their own live paths.
+    static let runningToolTypes: Set<String> = [
+        "command_execution", "file_change", "file_search", "web_search", "dynamic_tool", "tool_call", "screen_cell",
+        "subagent", "todo_list",
+    ]
+    static let maxCompletedToolsKept = 8
+
+    /// Applies one log line or `item.started` to the running set (RN `applyThreadLines`, `threadProjection.ts:685-730`).
+    func trackRunningToolLocked(_ line: [String: Any], lineType: String, threadKey: String) {
+        if lineType == "run.finished" {
+            guard let runID = line["runId"] as? String, var tools = runningToolsByEnvThread[threadKey] else { return }
+            let ended = Set(tools.values.filter { $0.runID == nil || $0.runID == runID }.map(\.itemID))
+            tools = tools.filter { !ended.contains($0.key) }
+            runningToolsByEnvThread[threadKey] = tools.isEmpty ? nil : tools
+            toolOutputs.remove { $0.threadKey == threadKey && ended.contains($0.itemID) }
+            return
+        }
+        guard lineType == "item.started" || lineType == "item.updated" || lineType == "item.completed",
+              var item = line["item"] as? [String: Any],
+              let itemID = ((item["id"] as? String) ?? (item["itemId"] as? String))?.feedTrimmedNonEmpty else { return }
+        if let body = item["body"] as? [String: Any] { item.merge(body) { _, inner in inner } }
+        item["id"] = itemID
+        let runID = (item["runId"] as? String)?.feedTrimmedNonEmpty ?? (line["runId"] as? String)?.feedTrimmedNonEmpty
+        let known = runningToolsByEnvThread[threadKey]?[itemID]
+
+        if lineType == "item.completed" {
+            // A later run may reuse an item id, so only the item's own run completes it.
+            guard let known, known.runID == nil || runID == nil || known.runID == runID else { return }
+            toolOutputs.remove { $0.threadKey == threadKey && $0.itemID == itemID }
+            guard let seq = LiveGoatCoreClientProjections.uint64Value(line["seq"]) else {
+                runningToolsByEnvThread[threadKey]?.removeValue(forKey: itemID)
+                return
+            }
+            runningToolsByEnvThread[threadKey]?[itemID] = LiveRunningToolItem(
+                itemID: itemID, runID: known.runID ?? runID, startedAt: known.startedAt, order: known.order,
+                completedSeq: seq, item: item
+            )
+            let completed = (runningToolsByEnvThread[threadKey] ?? [:]).values
+                .filter { $0.completedSeq != nil }
+                .sorted { ($0.completedSeq ?? 0) > ($1.completedSeq ?? 0) }
+            for stale in completed.dropFirst(Self.maxCompletedToolsKept) {
+                runningToolsByEnvThread[threadKey]?.removeValue(forKey: stale.itemID)
+            }
+            return
+        }
+        guard Self.runningToolTypes.contains(((item["type"] as? String) ?? "").lowercased()),
+              known?.completedSeq == nil || known?.runID != runID else { return }
+        runningToolOrder &+= 1
+        runningToolsByEnvThread[threadKey, default: [:]][itemID] = LiveRunningToolItem(
+            itemID: itemID, runID: runID,
+            startedAt: LiveGoatCoreClientProjections.parseSingleDate(item, keys: ["startedAt", "updatedAt"]),
+            order: known.flatMap { $0.completedSeq == nil ? $0.order : nil } ?? runningToolOrder, completedSeq: nil, item: item
+        )
+    }
+
+    func dropRunningToolsLocked(where matches: (String) -> Bool) {
+        runningToolsByEnvThread = runningToolsByEnvThread.filter { !matches($0.key) }
+        toolOutputs.remove { matches($0.threadKey) }
+    }
+
+    func migrateRunningToolsLocked(from nodeID: String, to transportEnv: String) {
+        let prefix = "\(nodeID)::"
+        func renamed(_ key: String) -> String {
+            key.hasPrefix(prefix) ? Self.threadKey(environmentID: transportEnv, rawThreadID: String(key.dropFirst(prefix.count))) : key
+        }
+        runningToolsByEnvThread = Dictionary(runningToolsByEnvThread.map { (renamed($0.key), $0.value) }) { current, moved in
+            current.merging(moved) { kept, _ in kept }
+        }
+        toolOutputs.rename(renamed)
+    }
+
+    /// The thread's running tools in start order, each command with the output received so far.
+    func runningToolItems(environmentID: String, rawThreadID: String) -> [LiveRunningToolItem] {
+        lock.withLock {
+            let key = canonicalThreadTargetLocked(environmentID: environmentID, rawThreadID: rawThreadID).threadKey
+            return (runningToolsByEnvThread[key] ?? [:]).values.sorted { $0.order < $1.order }.map { tool in
+                guard tool.completedSeq == nil, (tool.item["type"] as? String)?.lowercased() == "command_execution",
+                      let output = toolOutputs.buffers[.init(threadKey: key, itemID: tool.itemID)]?.text, !output.isEmpty else { return tool }
+                var item = tool.item
+                item["output"] = output
+                return LiveRunningToolItem(
+                    itemID: tool.itemID, runID: tool.runID, startedAt: tool.startedAt, order: tool.order, completedSeq: nil, item: item
+                )
+            }
+        }
+    }
+
+    func canonicalThreadKey(environmentID: String, rawThreadID: String) -> String {
+        lock.withLock { canonicalThreadTargetLocked(environmentID: environmentID, rawThreadID: rawThreadID).threadKey }
+    }
+
+    /// Keeps one output chunk. A chunk may arrive before its item's start: the host sends live text first on subscribe.
+    func recordToolOutput(_ delta: LiveToolOutputDelta) -> (threadKey: String, text: String)? {
+        lock.withLock {
+            let key = canonicalThreadTargetLocked(environmentID: delta.environmentID, rawThreadID: delta.threadID).threadKey
+            return toolOutputs.apply(delta, key: .init(threadKey: key, itemID: delta.itemID)).map { (key, $0) }
+        }
+    }
+
+    func toolOutput(environmentID: String, rawThreadID: String, itemID: String) -> String? {
+        lock.withLock {
+            let key = canonicalThreadTargetLocked(environmentID: environmentID, rawThreadID: rawThreadID).threadKey
+            return toolOutputs.buffers[.init(threadKey: key, itemID: itemID)]?.text
+        }
+    }
+
+    /// `pullRequests` from a card or status answer: every PR once, in host order. A card carries no line counts, so the ones
+    /// already known stay.
+    static func parseLinkedPRs(_ list: [[String: Any]], known: [ThreadGitLinkedPullRequest] = []) -> [ThreadGitLinkedPullRequest] {
+        list.compactMap(parseLinkedPR).reduce(into: []) { result, pr in
+            guard !result.contains(where: { isSamePR($0, pr) }) else { return }
+            result.append(known.first { isSamePR($0, pr) }.map { merging(pr, over: $0, isWatching: pr.isWatching) } ?? pr)
+        }
+    }
+
+    /// One changed PR. Its summary does not say whether the thread watches it, so a known watch stays until the next card.
+    static func upserting(_ pr: ThreadGitLinkedPullRequest, into list: [ThreadGitLinkedPullRequest]) -> [ThreadGitLinkedPullRequest] {
+        guard let index = list.firstIndex(where: { isSamePR($0, pr) }) else { return list + [pr] }
+        var next = list
+        next[index] = merging(pr, over: list[index], isWatching: pr.isWatching || list[index].isWatching)
+        return next
+    }
+
+    private static func merging(
+        _ pr: ThreadGitLinkedPullRequest, over old: ThreadGitLinkedPullRequest, isWatching: Bool
+    ) -> ThreadGitLinkedPullRequest {
+        let hasCounts = pr.additions != 0 || pr.deletions != 0
+        return ThreadGitLinkedPullRequest(
+            repository: pr.repository, number: pr.number, url: pr.url, title: pr.title ?? old.title, state: pr.state,
+            isDraft: pr.isDraft, checksState: pr.checksState ?? old.checksState,
+            additions: hasCounts ? pr.additions : old.additions, deletions: hasCounts ? pr.deletions : old.deletions,
+            isWatching: isWatching, hasConflicts: pr.hasConflicts, source: pr.source ?? old.source,
+            stackSize: pr.stackSize ?? old.stackSize, depth: max(pr.depth, old.depth), projectId: pr.projectId ?? old.projectId
+        )
+    }
+
+    private static func isSamePR(_ a: ThreadGitLinkedPullRequest, _ b: ThreadGitLinkedPullRequest) -> Bool {
+        a.number == b.number && a.repository.caseInsensitiveCompare(b.repository) == .orderedSame
+            && URL(string: a.url)?.host?.lowercased() == URL(string: b.url)?.host?.lowercased()
     }
 }

@@ -59,8 +59,21 @@ public enum ThreadScreenCellParser {
             receipts: extractReceipts(outputRecord, run, item),
             diagnosticNote: resolveDiagnostic(status: status, rawStatus: rawStatus, outputRecord: outputRecord, item: item),
             engineLabel: formatEngine(engRaw)?.label,
-            engineReason: sanitizeText(engChoice?["reason"] as? String, maxLen: 160)
+            engineReason: sanitizeText(engChoice?["reason"] as? String, maxLen: 160),
+            iconHash: extractIconHash(run)
         )
+    }
+
+    /// The icon of the target the row names: the last labelled target, else the last labelled call subject
+    /// (RN `extractTargetFromScreenRun`, `screenCellPresentation.ts:252-289`).
+    private static func extractIconHash(_ run: [String: Any]?) -> String? {
+        let targets = (run?["targets"] as? [[String: Any]]) ?? []
+        let subjects = ((run?["calls"] as? [[String: Any]]) ?? []).compactMap { $0["subject"] as? [String: Any] }
+        for list in [targets, subjects] {
+            guard let named = list.last(where: { sanitizeText($0["label"] as? String, maxLen: 60) != nil }) else { continue }
+            return WorkLogSurfaceIconLoader.cleanHash(named["iconHash"] as? String)
+        }
+        return nil
     }
 
     private static func fallbackTitle(_ action: String) -> String {

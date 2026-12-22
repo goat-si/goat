@@ -18,12 +18,15 @@ extension LiveGoatCoreClientFeedProjection {
         contextRecordsByInputID: [String: [[String: Any]]],
         messagesByID: [String: ThreadMessageItem],
         requestLookup: RequestLookup,
+        isRunning: Bool = false,
         seenEntryIDs: inout Set<String>,
         entries: inout [ThreadFeedSourceEntry]
     ) {
         let id = (item["id"] as? String) ?? seq.map { "seq-\($0)" } ?? "item-\(index)"
         let bodyType = ((item["type"] as? String) ?? "").lowercased()
         let hostTitle = (item["title"] as? String)?.feedTrimmedNonEmpty ?? ""
+        // `item_started` items carry no outcome yet; the types below without a status of their own read this.
+        let settledLifecycle: ThreadFeedLifecycle = isRunning ? .inProgress : .completed
 
         switch bodyType {
         case "user_message":
@@ -108,7 +111,7 @@ extension LiveGoatCoreClientFeedProjection {
             guard seenEntryIDs.insert(id).inserted else { return }
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
-                kind: .commandExecution, lifecycle: failed ? .failed : .completed, action: .command,
+                kind: .commandExecution, lifecycle: failed ? .failed : settledLifecycle, action: .command,
                 label: hostTitle,
                 callText: cmd.isEmpty ? nil : cmd,
                 detail: out.isEmpty ? nil : out,
@@ -148,7 +151,7 @@ extension LiveGoatCoreClientFeedProjection {
             }()
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
-                kind: .fileChange, lifecycle: failed ? .failed : .completed, action: .edit,
+                kind: .fileChange, lifecycle: failed ? .failed : settledLifecycle, action: .edit,
                 label: hostTitle,
                 detail: failureDetail,
                 changedFiles: files,
@@ -172,7 +175,7 @@ extension LiveGoatCoreClientFeedProjection {
             guard seenEntryIDs.insert(id).inserted else { return }
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
-                kind: isWeb ? .webSearch : .fileSearch, lifecycle: .completed,
+                kind: isWeb ? .webSearch : .fileSearch, lifecycle: settledLifecycle,
                 action: isWeb ? .search : .codeSearch,
                 label: hostTitle,
                 callText: query,
@@ -323,6 +326,13 @@ extension LiveGoatCoreClientFeedProjection {
                     )))
                 }
             }
+            if let media = ThreadMediaGenCardModel(item: item, itemID: id, toolName: name),
+               seenEntryIDs.insert("media-gen:\(id)").inserted {
+                // A retained item, so the card stays when its turn folds (RN `viewed-images`, `threadActivity.ts:900-905`).
+                entries.append(.item(ThreadFeedRetainedItem(
+                    id: "media-gen:\(id)", createdAt: fallbackDate, runID: runID, content: .mediaGen(media)
+                )))
+            }
 
         case "subagent":
             guard seenEntryIDs.insert(id).inserted else { return }
@@ -471,7 +481,8 @@ extension LiveGoatCoreClientFeedProjection {
                 id: id, createdAt: fallbackDate, runID: runID,
                 kind: .proposedPlan, lifecycle: anyRunning ? .inProgress : .completed, action: .update,
                 label: label,
-                detail: detail
+                detail: detail,
+                taskList: ThreadFeedTaskList(item: item)
             )))
 
         case "screen_cell":
