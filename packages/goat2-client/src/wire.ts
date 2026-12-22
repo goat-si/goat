@@ -126,6 +126,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   phone_invite_ended: true,
   phones: true,
   ping: true,
+  client_pong: true,
   preview_frame: true,
   project_clones: true,
   projects: true,

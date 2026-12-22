@@ -570,7 +570,7 @@ enum MobileWireRoutingBridge {
         "subscribe_vcs_status", "subscribe_workspace", "unsubscribe",
     ]
     private static let fallbackBareHeaderMethods: Set<String> = [
-        "permission_guide_reply", "pong", "screen_tab_event", "screen_tab_favicon", "screen_tab_reply",
+        "client_ping", "permission_guide_reply", "pong", "screen_tab_event", "screen_tab_favicon", "screen_tab_reply",
         "set_client_presence", "set_push", "terminal_input", "terminal_resize",
     ]
     private static let fallbackRequestNoCidHeaderMethods: Set<String> = [
@@ -622,7 +622,7 @@ enum MobileWireRoutingBridge {
         "set_provider_instance", "delete_provider_instance",
     ])
     private static let fallbackLocalOnlyMethods: Set<String> = [
-        "list_bot_notes", "write_bot_notes", "read_appearance", "update_appearance", "update_project", "delete_project",
+        "client_ping", "list_bot_notes", "write_bot_notes", "read_appearance", "update_appearance", "update_project", "delete_project",
         "list_app_event_catalog", "create_attachment_upload_url", "proactive_action", "search_threads",
     ]
     private static let fallbackRemotePanelCommands: Set<String> = [

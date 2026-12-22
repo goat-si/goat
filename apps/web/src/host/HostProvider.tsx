@@ -274,6 +274,12 @@ export function useOptionalHostClient(): HostClient | null {
   return useContext(Ctx)?.client ?? null;
 }
 
+/** Reads the smoothed round trip to this window's host (ms); null without a host or before the first sample. */
+export function useOptionalHostRtt(): () => number | null {
+  const transport = useContext(Ctx)?.rawTransport;
+  return () => transport?.getSmoothedRttMs?.() ?? null;
+}
+
 export function useOptionalHostNow(): () => Date {
   return useContext(Ctx)?.now ?? DEFAULT_HOST_NOW;
 }

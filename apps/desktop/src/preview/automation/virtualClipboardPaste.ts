@@ -1,3 +1,5 @@
+import { OWNER_REALM_VALUE_SOURCE } from "./OwnerRealmValue.ts";
+
 const MAX_VIRTUAL_PASTE_BYTES = 512 * 1024;
 const MAX_SHADOW_DESCENT_DEPTH = 32;
 
@@ -23,7 +25,7 @@ export interface VirtualClipboardPasteResult {
  */
 export function buildVirtualClipboardPasteExpression(text: string, html?: string): string {
   const payloadJson = JSON.stringify({ text, html: html ?? null, maxDepth: MAX_SHADOW_DESCENT_DEPTH });
-  return `(() => {
+  return `(() => {${OWNER_REALM_VALUE_SOURCE}
     const payload = ${payloadJson};
     let active = document.activeElement;
     let depth = 0;
@@ -68,12 +70,25 @@ export function buildVirtualClipboardPasteExpression(text: string, html?: string
     let insertedFallback = false;
     if (!handledByPage) {
       const tag = String(target.tagName || "").toUpperCase();
-      if ((tag === "INPUT" || tag === "TEXTAREA") && !target.readOnly && !target.disabled) {
-        const start = typeof target.selectionStart === "number" ? target.selectionStart : target.value.length;
-        const end = typeof target.selectionEnd === "number" ? target.selectionEnd : target.value.length;
-        target.setRangeText(payload.text, start, end, "end");
-        target.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertFromPaste", data: payload.text }));
-        insertedFallback = true;
+      const textual = tag === "TEXTAREA" || (tag === "INPUT" && /^(?:text|search|url|tel|email|password|number)$/i.test(target.type || "text"));
+      if (textual && !target.readOnly && !target.disabled) {
+        // Email and number fields have no text selection: the text goes at the end there.
+        const hasSelection = typeof target.selectionStart === "number" && typeof target.selectionEnd === "number";
+        const current = target.value;
+        const start = hasSelection ? target.selectionStart : current.length;
+        const end = hasSelection ? target.selectionEnd : current.length;
+        const next = current.slice(0, start) + payload.text + current.slice(end);
+        goatWriteValue(target, next);
+        if (target.value === "" && next !== "") {
+          // The field rejects this text (letters in a number field): it keeps what it had.
+          goatWriteValue(target, current);
+        } else {
+          const caret = target.value.length - (current.length - end);
+          if (hasSelection) target.setSelectionRange(caret, caret);
+          const PageInputEvent = goatRealmOf(target).InputEvent || InputEvent;
+          goatNotifyValue(target, current, new PageInputEvent("input", { bubbles: true, composed: true, inputType: "insertFromPaste", data: payload.text }));
+          insertedFallback = true;
+        }
       } else if (target.isContentEditable) {
         try {
           insertedFallback = document.execCommand("insertText", false, payload.text);

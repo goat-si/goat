@@ -401,6 +401,9 @@ pub(super) fn runs_off_the_command_lock(frame: &Command) -> bool {
         | Command::HandoffWorktree { .. }
         | Command::ChangeThreadWorkspace { .. }
         | Command::RevertCheckpoint { .. }
+        // A provider fork and a file restore; the thread's actor serializes them per thread.
+        | Command::RewindBranch { .. }
+        | Command::SwitchBranch { .. }
         // Local Git commit/push/create-PR & branch ops (P3-G): serialized per-repo, never under the command lock.
         | Command::GitRunAction { .. }
         | Command::GitPull { .. }

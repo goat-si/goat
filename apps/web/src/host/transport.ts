@@ -1,20 +1,27 @@
 // Transport to the host: JSON frames over WebSocket (docs/structure/30_wire.md), or the in-page fake host.
 // Wake policy adapts v1 supervisor.ts:380-400,760-790,1195 and connectedLease.ts:45-70 @ 502ef3875c5.
-// GOAT 2 has no client probe: a host frame within one ping interval plus 3s proves liveness.
+// After a wake or a stalled event loop the transport asks the host (client_ping) and gives it 1 to 3 s. A host without
+// client-ping/1 is only watched: a host frame within one ping interval plus 3s proves liveness.
 import { PING_INTERVAL_SECS } from "@goat2/contracts-rs";
 import {
+  CLIENT_PING_CAP,
+  ControlFrameBuffer,
+  SmoothedRtt,
+  TERMINAL_SEQ_CAP,
   TERMINAL_WS_BINARY_CAP,
   createReconnectBackoff,
   createSilenceWatchdog,
   decodeTerminalBinaryFrame,
   isTerminalBinaryFrame,
   parseInboundWireMessage,
+  wakeProbeTimeoutMs,
   type BackoffPolicy,
 } from "@goat2/client";
 import type { ClientWsZstdCodec, ClientWsZstdGrantedMode } from "@goat2/client/client-ws-zstd";
 import type { DesktopWakeup } from "./desktopWakeups.ts";
 import type { ClientFrame, HostFrame } from "./wire.ts";
 import { recordSendTrace } from "./sendTrace.ts";
+import { recordTransportTrace } from "./transportTrace.ts";
 
 let sharedZstdCodecPromise: Promise<ClientWsZstdCodec | null> | null = null;
 function loadSharedClientWsZstdCodec(): Promise<ClientWsZstdCodec | null> {
@@ -43,6 +50,8 @@ export interface Transport {
   onRefusal?(cb: (reason: AccessRefusal) => void): () => void;
   /** Optional: reset backoff and reconnect immediately (H-41). */
   reconnectNow?(): void;
+  /** Optional: the smoothed round trip to the host (ms), or null before the first sample. */
+  getSmoothedRttMs?(): number | null;
   close(): void;
 }
 
@@ -57,7 +66,12 @@ export interface TransportEndpoint {
 
 /** Reconnect ladder: 500 ms doubling to 8 s, no jitter (one local host per page), back to 500 ms on every open. */
 const WEB_RECONNECT_POLICY: BackoffPolicy = { baseMs: 500, maxMs: 8_000 };
-/** After a wake, an open socket must show a frame within one ping interval plus the v1 resume budget of 3 s. */
+/** How often the page checks that its own event loop kept running, and how late a tick may be. */
+const HEARTBEAT_MS = 5_000;
+const HEARTBEAT_LATE_MS = 2_000;
+/** Close code of a socket that did not answer the wake probe. */
+const WAKE_PROBE_CLOSE_CODE = 4008;
+/** Without client-ping/1: after a wake, an open socket must show a frame within one ping interval plus the v1 resume budget of 3 s. */
 const WAKE_PROBE_MS = PING_INTERVAL_SECS * 1000 + 3_000;
 
 function deriveWsTicketUrl(wsUrl: string): string | null {
@@ -101,6 +115,15 @@ export class WebSocketTransport implements Transport {
     timeoutMs: WAKE_PROBE_MS,
     timers: { setTimeout: (callback, ms) => setTimeout(callback, ms), clearTimeout: (handle) => clearTimeout(handle) },
     onSilent: () => this.onProbeSilent(),
+  });
+  private activeProbe: ReturnType<typeof setTimeout> | null = null;
+  private probeStartedAt = 0;
+  private pingGranted = false;
+  private readonly rtt = new SmoothedRtt();
+  private heartbeat: ReturnType<typeof setInterval> | null = null;
+  private readonly controls = new ControlFrameBuffer({
+    now: () => performance.now(),
+    onDropped: (reason, count) => recordTransportTrace(reason === "overflow" ? "control_frames_overflow" : "control_frames_expired", count),
   });
   private suspended = false;
   private connectGen = 0;
@@ -162,10 +185,10 @@ export class WebSocketTransport implements Transport {
     this.connectGen++;
     this.cancelPendingTicket();
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
-    this.stopProbe();
-    const ws = this.ws;
-    this.ws = null;
-    ws?.close();
+    this.dropSocket();
+    // Another host: what was meant for the old one, and its distance, mean nothing there.
+    this.controls.clear();
+    this.rtt.reset();
     if (hadConnection && this.state !== "closed") this.setState("closed");
     this.backoff.reset();
     if (url === null) {
@@ -256,6 +279,7 @@ export class WebSocketTransport implements Transport {
       // never silently leak the long-lived token into the WebSocket query string.
       if (response.status === 401 || response.status === 403) {
         const reason: AccessRefusal = response.status === 401 ? "authentication" : "permission";
+        this.controls.clear();
         for (const cb of this.refusalCbs) cb(reason);
       }
       this.setState("closed");
@@ -297,10 +321,14 @@ export class WebSocketTransport implements Transport {
       // Host latches on the first valid `transport_negotiate` frame; send one combined
       // offer as soon as the lazy zstd codec load has settled (or immediately if settled).
       this.maybeOfferTransportCapabilities(ws);
+      this.startHeartbeat(ws);
       this.setState("open");
+      // The listeners subscribed again just now; only what they did not send goes out after them.
+      this.flushControls(ws);
     };
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return;
+      if (this.activeProbe !== null) recordTransportTrace("wake_probe_answered", performance.now() - this.probeStartedAt);
       this.stopProbe();
       const isBinary = typeof ev.data !== "string";
       if (isBinary) {
@@ -358,20 +386,28 @@ export class WebSocketTransport implements Transport {
           this.terminalBinaryOfferedForWs === ws &&
           Array.isArray(granted) &&
           granted.includes(TERMINAL_WS_BINARY_CAP);
+        this.pingGranted = Array.isArray(granted) && granted.includes(CLIENT_PING_CAP);
+        this.sendPing(ws);
         return;
       }
       const frame = parsed.frame as unknown as HostFrame;
+      if (frame.type === "client_pong") {
+        this.rtt.answered(frame.id, performance.now());
+        return;
+      }
+      // One sample for each host ping keeps the estimate current without a timer of its own.
+      if (frame.type === "ping") this.sendPing(ws);
       for (const cb of this.frameCbs) cb(frame);
     };
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = null;
+      this.dropSocket();
       this.zstdMode = "off";
       this.terminalBinaryGranted = false;
       this.transportOfferedForWs = null;
       this.zstdOfferedForWs = null;
       this.terminalBinaryOfferedForWs = null;
-      this.stopProbe();
       this.setState("closed");
       this.scheduleReconnect();
     };
@@ -415,7 +451,7 @@ export class WebSocketTransport implements Transport {
       offer.push(TERMINAL_WS_BINARY_CAP);
       offeredTerminalBinary = true;
     }
-    if (offer.length === 0) return;
+    offer.push(CLIENT_PING_CAP, TERMINAL_SEQ_CAP);
 
     this.transportOfferedForWs = ws;
     this.zstdOfferedForWs = offeredZstd ? ws : null;
@@ -444,12 +480,15 @@ export class WebSocketTransport implements Transport {
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
     const ws = this.ws;
     if (ws?.readyState !== WebSocket.OPEN) {
-      if (ws) { this.ws = null; ws.close(); }
+      this.dropSocket();
       this.open();
       return;
     }
-    this.probedWs = ws;
-    this.probe.start();
+    this.startProbe(ws);
+  }
+
+  getSmoothedRttMs(): number | null {
+    return this.rtt.ms;
   }
 
   /** Resets backoff and immediately reconnects when disconnected or waiting on a timer (H-41). */
@@ -464,26 +503,95 @@ export class WebSocketTransport implements Transport {
     if (this.ws?.readyState === WebSocket.OPEN) return;
     this.connectGen++;
     this.cancelPendingTicket();
+    this.dropSocket();
+    this.open();
+  }
+
+  /** Lets go of the current socket, whatever its state, with everything that belongs to it. */
+  private dropSocket(code?: number, reason?: string) {
     this.stopProbe();
+    this.stopHeartbeat();
+    this.pingGranted = false;
+    this.rtt.connectionLost();
+    this.controls.connectionLost();
     const ws = this.ws;
     this.ws = null;
-    ws?.close();
-    this.open();
+    if (code === undefined) ws?.close();
+    else ws?.close(code, reason);
+  }
+
+  private flushControls(ws: WebSocket) {
+    if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+    const frames = this.controls.take();
+    for (const frame of frames) ws.send(JSON.stringify(frame));
+    if (frames.length > 0) recordTransportTrace("control_frames_flushed", frames.length);
+  }
+
+  private sendPing(ws: WebSocket) {
+    if (!this.pingGranted || this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ type: "client_ping", id: this.rtt.sent(performance.now()), clientTsMs: Date.now() } satisfies ClientFrame));
+  }
+
+  /** Is this socket still alive? Any frame from the host answers. A probe that already runs keeps its deadline. */
+  private startProbe(ws: WebSocket) {
+    if (this.activeProbe !== null && this.probedWs === ws) return;
+    this.probedWs = ws;
+    if (!this.pingGranted) {
+      this.probe.start();
+      return;
+    }
+    this.probe.stop();
+    this.probeStartedAt = performance.now();
+    this.sendPing(ws);
+    this.activeProbe = setTimeout(() => {
+      // After a stall the answer may already wait behind this timer: let it in first.
+      this.activeProbe = setTimeout(() => this.onProbeSilent(), 0);
+    }, wakeProbeTimeoutMs(this.rtt.ms));
   }
 
   private stopProbe() {
     this.probe.stop();
+    if (this.activeProbe !== null) {
+      clearTimeout(this.activeProbe);
+      this.activeProbe = null;
+    }
     this.probedWs = null;
   }
 
   private onProbeSilent() {
     const ws = this.probedWs;
-    this.probedWs = null;
+    const active = this.activeProbe !== null;
+    this.stopProbe();
     if (!ws || this.ws !== ws || this.closed) return;
-    this.ws = null;
-    ws.close();
+    if (active) {
+      recordTransportTrace("wake_probe_timeout", performance.now() - this.probeStartedAt);
+      this.dropSocket(WAKE_PROBE_CLOSE_CODE, "wake_probe_timeout");
+      this.backoff.reset();
+    } else {
+      this.dropSocket();
+    }
     this.setState("closed");
     this.open();
+  }
+
+  /** A tick that comes late means the page was frozen (a throttled tab, App Nap, a sleep nobody announced). */
+  private startHeartbeat(ws: WebSocket) {
+    this.stopHeartbeat();
+    let monotonic = performance.now();
+    let wall = Date.now();
+    this.heartbeat = setInterval(() => {
+      // Some systems stop the monotonic clock during sleep, so the wall clock counts too.
+      const elapsed = Math.max(performance.now() - monotonic, Date.now() - wall);
+      monotonic = performance.now();
+      wall = Date.now();
+      if (elapsed > HEARTBEAT_MS + HEARTBEAT_LATE_MS && !this.suspended && this.ws === ws && ws.readyState === WebSocket.OPEN) this.startProbe(ws);
+    }, HEARTBEAT_MS);
+  }
+
+  private stopHeartbeat() {
+    if (this.heartbeat === null) return;
+    clearInterval(this.heartbeat);
+    this.heartbeat = null;
   }
 
   private setState(s: ConnectionState) {
@@ -494,11 +602,13 @@ export class WebSocketTransport implements Transport {
   send(frame: ClientFrame) {
     this.trySend(frame);
   }
-  /** Writes the frame when the socket is open; false when it was not written (connecting, closing or closed). */
+  /** Writes the frame when the socket is open, or keeps a terminal or watch control for the next open. False when
+   * neither happened: typing and messages are never kept here. */
   trySend(frame: ClientFrame): boolean {
     if (frame.type === "send_input") recordSendTrace({ clientRequestId: frame.clientRequestId, stage: "websocket_send", readyState: this.ws?.readyState ?? null, bufferedAmount: this.ws?.bufferedAmount ?? null });
-    if (this.ws?.readyState !== WebSocket.OPEN) return false;
+    if (this.ws?.readyState !== WebSocket.OPEN) return !this.closed && this.url !== null && this.controls.offer(frame);
     this.ws.send(JSON.stringify(frame));
+    this.controls.noteSent(frame);
     return true;
   }
   onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
@@ -511,10 +621,8 @@ export class WebSocketTransport implements Transport {
     this.connectGen++;
     this.cancelPendingTicket();
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
-    this.stopProbe();
-    const ws = this.ws;
-    this.ws = null;
-    ws?.close();
+    this.dropSocket();
+    this.controls.clear();
   }
 }
 

@@ -35,6 +35,7 @@ mod binding;
 mod blocked_host;
 mod cookie_guard;
 pub(crate) use self::cookie_guard::is_blocked_cookie_evaluate_expression;
+pub(crate) use self::leapfrog_args::route_host_blocked;
 mod cursor;
 mod images;
 mod inspect_args;

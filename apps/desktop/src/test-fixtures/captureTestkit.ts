@@ -57,6 +57,8 @@ export const makeFakeCdp = (page: {
   readonly failScripts?: ReadonlySet<string | undefined>;
   /** Commands that never answer (method@sessionId, sessionId empty for the tab's own session). */
   readonly hang?: ReadonlySet<string>;
+  /** Report each child session once, as Chromium does while auto-attach stays on (default: on every enable). */
+  readonly attachOnce?: boolean;
   /** Optional base64 PNG answer (or thunk) for Page.captureScreenshot fallback tests. */
   readonly captureScreenshot?: () => Promise<{ readonly data?: string }> | { readonly data?: string };
 }) => {
@@ -69,6 +71,7 @@ export const makeFakeCdp = (page: {
   const verifyCounts = new Map<string, number>();
   const candidateCounts = new Map<string, number>();
   const adopted = new Set<string>();
+  const reported = new Set<string>();
   const lostFrames = new Set<string>();
   let nextScript = 1;
   let nextContextId = 100;
@@ -132,7 +135,7 @@ export const makeFakeCdp = (page: {
       case "Target.setAutoAttach":
         if (params["autoAttach"] === true)
           for (const child of page.childSessions ?? [])
-            if (child.parentSessionId === sessionId)
+            if (child.parentSessionId === sessionId && !(page.attachOnce && reported.has(child.sessionId)) && reported.add(child.sessionId))
               emit(
                 "Target.attachedToTarget",
                 {

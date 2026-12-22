@@ -77,6 +77,8 @@ export abstract class FakeHostState {
   protected stateCbs = new Set<(s: ConnectionState) => void>();
   protected cardSubs = new Set<string>();
   protected threadSubs = new Map<string, string>(); // subId -> threadId
+  /** subId -> the other machine a thread subscription named: its live lines name that machine too, as its replay does. */
+  protected threadSubMachines = new Map<string, MachineRef>();
   protected browserOwners = new Map<string, Map<string, { generation: number; owner: string; sequence: number }>>();
   protected browserOwnerSequence = 0;
   protected browserOwnerEpoch = "fake-owner-epoch";
@@ -560,7 +562,11 @@ export abstract class FakeHostState {
       t.card = { ...t.card, queueRevision: rev, appliedSeq: l.seq, cardSeq: ++fakeHostCounters.cardSeq };
       for (const sub of this.cardSubs) this.emit({ type: "card_changed", subId: sub, card: t.card });
     }
-    for (const [subId, threadId] of this.threadSubs) if (threadId === t.card.id) this.emit({ type: "thread_event", subId, threadId, line: l });
+    for (const [subId, threadId] of this.threadSubs) {
+      if (threadId !== t.card.id) continue;
+      const machine = this.threadSubMachines.get(subId);
+      this.emit({ type: "thread_event", subId, threadId, line: l, ...(machine ? { machine } : {}) } as HostFrame);
+    }
   }
   protected touch(t: FakeThread, patch: Partial<ThreadCard>) {
     const held = this.isQueueHeld(t.card.id);

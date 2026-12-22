@@ -219,6 +219,12 @@ remoteRemoveWorktree?: boolean,
  */
 remoteWorktreeScripts?: boolean,
 /**
+ * This host forwards `rewind_branch`, `switch_branch`, `checkpoint_restore` and `checkpoint_redo` naming
+ * another machine to that machine (`ui_thread_control.branch/1`). Omitted when false; an older
+ * host refuses the machine, so a client never sends these frames for a remote thread.
+ */
+remoteConversationBranching?: boolean,
+/**
  * This host accepts `background` on `run_storage_cleanup` and
  * `respond_worktree_cleanup_preview` and sends `storage_cleanup_run` frames (lane WC).
  * Omitted when false; older hosts refuse the field.
@@ -931,7 +937,7 @@ machine?: MachineRef, reqId: string, threadId: ThreadId, contents: DiffFileConte
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, cwd: string, action: GitStackedAction, event: GitActionProgressEvent, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "bot_work_changed", subId: string, botId: BotId, rows: Array<BotWorkRow>, } | { "type": "proactive_changed", subId: string, status: ProactiveStatusSnapshot, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "terminal_resized", subId: string, terminalId: string, cols: number, rows: number,
+machine?: MachineRef, reqId: string, cwd: string, action: GitStackedAction, event: GitActionProgressEvent, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "client_pong", id: number, clientTsMs: number, hostTsMs: number, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "bot_work_changed", subId: string, botId: BotId, rows: Array<BotWorkRow>, } | { "type": "proactive_changed", subId: string, status: ProactiveStatusSnapshot, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, seq?: number, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, finalSeq?: number, } | { "type": "terminal_resized", subId: string, terminalId: string, cols: number, rows: number,
 /**
  * Whether this host's core attach leads sizing. Absent for legacy cores.
  */

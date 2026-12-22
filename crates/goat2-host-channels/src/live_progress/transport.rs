@@ -83,6 +83,10 @@ pub(crate) trait LiveTransport: Send + Sync {
     fn cadence(&self) -> Cadence;
     /// Whether the message's controls (Stop) act on a run now.
     fn set_active(&self, _active: bool) {}
+    /// Whether the message is still progress. An answer may have replaced it.
+    fn shows_progress(&self, _handle: &LiveHandle) -> bool {
+        true
+    }
     async fn send_typing(&self) -> Outcome;
     async fn post_or_stream(&self, text: &str) -> Outcome<LiveHandle>;
     async fn edit_or_delete(&self, handle: &LiveHandle, change: LiveChange) -> Outcome;

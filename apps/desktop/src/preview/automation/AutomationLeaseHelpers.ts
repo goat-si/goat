@@ -3,7 +3,7 @@
 //   never deadlock click/key dispatch, and mask pendingDialog messages through DeliverySession.
 // - BT-E03a: Playwright-style Input.setInterceptDrags + Input.dragIntercepted capture kept strictly
 //   inside the desktop process (sanitized, never exposing raw DragData to untrusted lease callers).
-import { REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
+import { REDACTION_REPLACEMENT, SENSITIVE_FIELD_PAGE_SOURCE } from "@goat2/secret-redaction";
 import type { AutomationCdpSession, AutomationTabSource } from "./AutomationPorts.ts";
 import { refusal, type AutomationReceipt, type AutomationRefusal, type CdpLease } from "./AutomationPort.ts";
 import type { createDeliverySessions } from "./DeliverySession.ts";
@@ -236,7 +236,7 @@ export function buildSyntheticHtml5DragExpression(
     ty: Math.round(to.y),
     text: fallbackText.slice(0, MAX_SYNTHETIC_DRAG_TEXT_CHARS),
   });
-  return `(function(cfg){
+  return `(function(cfg){${SENSITIVE_FIELD_PAGE_SOURCE}
     var deep = function(x, y){
       var el = document.elementFromPoint(x, y);
       for (var d = 0; el && el.shadowRoot && d < 32; d++) {
@@ -257,9 +257,7 @@ export function buildSyntheticHtml5DragExpression(
     var src = draggableFrom(elFrom) || elFrom;
     var dst = deep(cfg.tx, cfg.ty);
     if (!src || !dst) return { ok: false };
-    var sel = 'input[type="password"],input[autocomplete*="password"],input[autocomplete*="cc-"]';
-    var isSensitive = function(n){ return !!(n && ((n.matches && n.matches(sel)) || (n.querySelector && n.querySelector(sel)))); };
-    var safeText = isSensitive(src) ? "" : String(cfg.text || "").slice(0, 256);
+    var safeText = goatHoldsSensitiveField(src) ? "" : String(cfg.text || "").slice(0, 256);
     var store = Object.create(null);
     var types = [];
     var put = function(k, v){

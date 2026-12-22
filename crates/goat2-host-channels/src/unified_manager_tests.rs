@@ -284,7 +284,7 @@ fn test_ctx() -> ChannelOpContext {
 
 fn build_mgr(
     dir: &std::path::Path,
-    d_api: RecordingDiscordApi,
+    d_api: impl DiscordApiClient + 'static,
     tg_url: Option<String>,
     bridge_url: &str,
 ) -> UnifiedBotChannelsManager {
@@ -299,7 +299,7 @@ fn build_mgr(
 
 fn build_mgr_with_pending(
     dir: &std::path::Path,
-    d_api: RecordingDiscordApi,
+    d_api: impl DiscordApiClient + 'static,
     tg_url: Option<String>,
     bridge_url: &str,
     pending: Arc<PendingChannelOAuthStore>,
@@ -1680,6 +1680,10 @@ async fn managed_outbox_partial_chunk_ambiguous_500_never_replays_delivered_chun
                     }
                     match uri.path() {
                         "/v1/channels/discord/send" => {
+                            // Ignore typing of the active turn.
+                            if b["action"] == "typing" {
+                                return (StatusCode::OK, Json(json!({"ok":true})));
+                            }
                             let content = b["content"].as_str().unwrap_or("");
                             if content.contains("CHUNK_ONE") {
                                 dc1.fetch_add(1, Ordering::SeqCst);
@@ -4789,3 +4793,6 @@ mod hub_ingress;
 
 #[path = "unified_live_progress_tests.rs"]
 mod live_progress;
+
+#[path = "unified_live_discord_tests.rs"]
+mod live_discord;

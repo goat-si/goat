@@ -116,6 +116,7 @@ export abstract class HostClientWorkspace extends HostClientThreads {
 
   protected subscribeTerminal(watch: TerminalWatch) {
     this.terminalSnapshots.delete(watch);
+    watch.ended = null;
     if (watch.subId !== null) {
       if (this.terminalSubs.delete(watch.subId)) {
         this.send({ type: "unsubscribe", subId: watch.subId });

@@ -136,9 +136,81 @@ pub(crate) fn own_non_loopback_addresses() -> Vec<IpAddr> {
     }
     result
 }
-#[cfg(not(unix))]
+/// Every unicast address of this computer's network adapters except loopback, as getifaddrs answers on
+/// Unix.
+#[cfg(windows)]
 pub(crate) fn own_non_loopback_addresses() -> Vec<IpAddr> {
-    Vec::new()
+    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_FRIENDLY_NAME,
+        GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows_sys::Win32::Networking::WinSock::{
+        AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6,
+    };
+
+    /// The size Microsoft's documentation starts with; the call names the size it needs instead.
+    const FIRST_BYTES: u32 = 16 * 1024;
+    /// The list may grow between two calls.
+    const TRIES: usize = 4;
+
+    let mut result = Vec::new();
+    let mut size = FIRST_BYTES;
+    for _ in 0..TRIES {
+        // u64 elements keep the list aligned for its structures.
+        let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+        size = (buffer.len() * 8) as u32;
+        let first = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        // SAFETY: `first` points to `size` writable, aligned bytes; the reserved argument is null.
+        let status = unsafe {
+            GetAdaptersAddresses(
+                u32::from(AF_UNSPEC),
+                GAA_FLAG_SKIP_ANYCAST
+                    | GAA_FLAG_SKIP_MULTICAST
+                    | GAA_FLAG_SKIP_DNS_SERVER
+                    | GAA_FLAG_SKIP_FRIENDLY_NAME,
+                std::ptr::null(),
+                first,
+                &mut size,
+            )
+        };
+        if status == ERROR_BUFFER_OVERFLOW {
+            continue;
+        }
+        if status != NO_ERROR {
+            break;
+        }
+        let mut adapter = first.cast_const();
+        // SAFETY: on success the buffer holds a null-terminated list of adapters, each with a
+        // null-terminated list of addresses whose sockaddr matches its family. All of it points into
+        // `buffer`, which outlives these reads.
+        unsafe {
+            while let Some(a) = adapter.as_ref() {
+                let mut unicast = a.FirstUnicastAddress.cast_const();
+                while let Some(u) = unicast.as_ref() {
+                    if let Some(addr) = u.Address.lpSockaddr.as_ref() {
+                        let ip = match addr.sa_family {
+                            AF_INET => {
+                                let v4 = &*u.Address.lpSockaddr.cast::<SOCKADDR_IN>();
+                                Some(IpAddr::from(v4.sin_addr.S_un.S_addr.to_ne_bytes()))
+                            }
+                            AF_INET6 => {
+                                let v6 = &*u.Address.lpSockaddr.cast::<SOCKADDR_IN6>();
+                                Some(IpAddr::from(v6.sin6_addr.u.Byte))
+                            }
+                            _ => None,
+                        };
+                        result.extend(ip.filter(|ip| !ip.is_loopback()));
+                    }
+                    unicast = u.Next;
+                }
+                adapter = a.Next;
+            }
+        }
+        return result;
+    }
+    tracing::warn!("this computer's own network addresses could not be listed");
+    result
 }
 fn normalize(host: &str) -> String {
     host.trim()

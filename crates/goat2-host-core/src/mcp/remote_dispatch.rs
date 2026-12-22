@@ -67,6 +67,8 @@ pub use goat2_host_ports::core::worktree_folder::{
 
 /// Default RPC round-trip timeout over Pen 2.
 pub const DEFAULT_PEER_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+/// A checkpoint restore hashes, records and rewrites many files: it gets this many RPC timeouts.
+const FILE_RESTORE_DEADLINES: u32 = 4;
 
 /// Backoff schedule for transient completion-wake retries; after the last step every retry waits
 /// [COMPLETION_WAKE_RETRY_MAX], so a peer that comes back is woken within a minute.
@@ -276,6 +278,8 @@ pub struct PeerRpcClient {
     pub supports_ui_merge_receipts: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_WORKTREE_SCRIPTS].
     pub supports_ui_worktree_scripts: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_BRANCH].
+    pub supports_ui_branch: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC].
     pub supports_opencodex_child_sync: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_REPORT].

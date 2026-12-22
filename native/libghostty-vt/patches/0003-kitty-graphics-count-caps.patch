@@ -1,0 +1,171 @@
+diff --git a/src/terminal/kitty/graphics_storage.zig b/src/terminal/kitty/graphics_storage.zig
+index ba82ea4..76a4b94 100644
+--- a/src/terminal/kitty/graphics_storage.zig
++++ b/src/terminal/kitty/graphics_storage.zig
+@@ -3,6 +3,7 @@ const assert = @import("../../quirks.zig").inlineAssert;
+ const Allocator = std.mem.Allocator;
+ const ArenaAllocator = std.heap.ArenaAllocator;
+ 
++const build_options = @import("terminal_options");
+ const terminal = @import("../main.zig");
+ const point = @import("../point.zig");
+ const size = @import("../size.zig");
+@@ -146,6 +147,17 @@ pub const ImageStorage = struct {
+         self.placements.deinit(alloc);
+     }
+ 
++    /// The most images and placements one screen stores. The byte limit
++    /// alone does not bound them: a program can send endless tiny images.
++    pub const max_images = 4096;
++    pub const max_placements = 4096;
++
++    /// The highest byte limit an embedder of the library can set.
++    pub const max_total_limit: usize = switch (build_options.artifact) {
++        .ghostty => std.math.maxInt(usize),
++        .lib => 32 * 1024 * 1024,
++    };
++
+     /// Kitty image protocol is enabled if we have a non-zero limit.
+     pub fn enabled(self: *const ImageStorage) bool {
+         return self.total_limit != 0;
+@@ -172,8 +184,10 @@ pub const ImageStorage = struct {
+         self: *ImageStorage,
+         alloc: Allocator,
+         s: *terminal.Screen,
+-        limit: usize,
++        requested_limit: usize,
+     ) !void {
++        const limit = @min(requested_limit, max_total_limit);
++
+         // Special case disabling by quickly deleting all
+         if (limit == 0) {
+             const image_limits = self.image_limits;
+@@ -200,6 +214,16 @@ pub const ImageStorage = struct {
+         // If the image itself is over the limit, then error immediately
+         if (img.data.len > self.total_limit) return error.OutOfMemory;
+ 
++        // A new id over the image count takes the place of the oldest image
++        // nothing shows. If every image is shown, the new one is dropped.
++        if (self.images.count() >= max_images and
++            !self.images.contains(img.id) and
++            !try self.evictOldestUnused(alloc))
++        {
++            log.warn("dropping image, {} images are in use", .{max_images});
++            return error.OutOfMemory;
++        }
++
+         // If this would put us over the limit, then evict.
+         const total_bytes = self.total_bytes + img.data.len;
+         if (total_bytes > self.total_limit) {
+@@ -272,6 +296,9 @@ pub const ImageStorage = struct {
+             },
+         };
+ 
++        if (self.placements.count() >= max_placements and
++            !self.placements.contains(key)) return error.OutOfMemory;
++
+         const gop = try self.placements.getOrPut(alloc, key);
+         gop.value_ptr.* = p;
+ 
+@@ -593,6 +620,43 @@ pub const ImageStorage = struct {
+         }
+     }
+ 
++    /// Evict the oldest images without a placement to make space for new
++    /// ids. Evicts a small batch, so a flood of images does not scan the
++    /// storage for every single one. Returns false if every image is used.
++    fn evictOldestUnused(self: *ImageStorage, alloc: Allocator) Allocator.Error!bool {
++        var used: std.AutoHashMapUnmanaged(u32, void) = .empty;
++        defer used.deinit(alloc);
++        var p_it = self.placements.keyIterator();
++        while (p_it.next()) |key| try used.put(alloc, key.image_id, {});
++
++        // The oldest unused images, oldest first.
++        const Candidate = struct { id: u32, generation: u64 };
++        var oldest: [64]Candidate = undefined;
++        var len: usize = 0;
++        var it = self.images.valueIterator();
++        while (it.next()) |img| {
++            if (used.contains(img.id)) continue;
++            if (len == oldest.len and
++                img.generation >= oldest[len - 1].generation) continue;
++            var i = if (len < oldest.len) len else len - 1;
++            while (i > 0 and oldest[i - 1].generation > img.generation) : (i -= 1) {
++                oldest[i] = oldest[i - 1];
++            }
++            oldest[i] = .{ .id = img.id, .generation = img.generation };
++            if (len < oldest.len) len += 1;
++        }
++        if (len == 0) return false;
++
++        for (oldest[0..len]) |c| {
++            const entry = self.images.getEntry(c.id).?;
++            self.total_bytes -= entry.value_ptr.data.len;
++            entry.value_ptr.deinit(alloc);
++            self.images.removeByPtr(entry.key_ptr);
++        }
++        self.markMutated();
++        return true;
++    }
++
+     /// Evict image to make space. This will evict the oldest image,
+     /// prioritizing unused images first, as recommended by the published
+     /// Kitty spec.
+@@ -940,6 +1004,57 @@ test "storage: add placement with zero placement id" {
+     }) != null);
+ }
+ 
++test "storage: image count evicts the oldest unused images and keeps shown ones" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    var t = try terminal.Terminal.init(alloc, .{ .rows = 3, .cols = 3 });
++    defer t.deinit(alloc);
++
++    var s: ImageStorage = .{};
++    defer s.deinit(alloc, t.screens.active);
++    for (1..ImageStorage.max_images + 1) |id| {
++        try s.addImage(alloc, .{ .id = @intCast(id) });
++    }
++    try s.addPlacement(alloc, 1, 1, .{ .location = .{ .virtual = {} } });
++
++    // Image 1 is the oldest, but it is shown.
++    for (0..1000) |i| {
++        try s.addImage(alloc, .{ .id = @intCast(100_000 + i) });
++        try testing.expect(s.images.count() <= ImageStorage.max_images);
++    }
++    try testing.expect(s.imageById(1) != null);
++    try testing.expect(s.imageById(2) == null);
++    try testing.expect(s.imageById(100_999) != null);
++
++    // Sending a stored id again replaces it.
++    try s.addImage(alloc, .{ .id = 100_999 });
++}
++
++test "storage: a full set of shown images drops new ones" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    var t = try terminal.Terminal.init(alloc, .{ .rows = 3, .cols = 3 });
++    defer t.deinit(alloc);
++
++    var s: ImageStorage = .{};
++    defer s.deinit(alloc, t.screens.active);
++    for (1..ImageStorage.max_images + 1) |id| {
++        try s.addImage(alloc, .{ .id = @intCast(id) });
++        try s.addPlacement(alloc, @intCast(id), 1, .{ .location = .{ .virtual = {} } });
++    }
++    try testing.expectError(error.OutOfMemory, s.addImage(alloc, .{ .id = 900_000 }));
++    try testing.expectError(error.OutOfMemory, s.addPlacement(
++        alloc,
++        1,
++        2,
++        .{ .location = .{ .virtual = {} } },
++    ));
++    // An existing placement can still move.
++    try s.addPlacement(alloc, 1, 1, .{ .location = .{ .virtual = {} } });
++    try testing.expectEqual(ImageStorage.max_images, s.images.count());
++    try testing.expectEqual(ImageStorage.max_placements, s.placements.count());
++}
++
+ test "storage: delete all placements and images" {
+     const testing = std.testing;
+     const alloc = testing.allocator;

@@ -86,10 +86,11 @@ impl ItemOwners {
 /// Frame types never taken, checked before any route lookup: the handshake and the SchemaBinary grant
 /// (`transport_negotiated`, and every other `transport_*` name, `transport_grant` included), host status and
 /// keepalive, command answers and errors, and the host's pushes.
-pub const NEVER_TAKEN_TYPES: [&str; 12] = [
+pub const NEVER_TAKEN_TYPES: [&str; 13] = [
     "phone_hello",
     "host_status",
     "ping",
+    "client_pong",
     "command_result",
     "error",
     "phone_alert",

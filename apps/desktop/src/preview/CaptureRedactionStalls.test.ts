@@ -123,6 +123,29 @@ describe("prepareCaptureRedaction with CDP commands that never answer", () => {
     assert.equal(cdp.nodeCalls.filter((call) => call.method === "showOwner").length, 0);
   });
 
+  it("refuses the capture when the top page does not say that it painted, and goes on without an iframe that does not", async () => {
+    for (const [silent, answered] of [["top", false], ["child", true]] as const) {
+      const cdp = makeFakeCdp({ frames: [TOP_FRAME, { frameId: "child", parentId: "top", ownerBackendNodeId: 9 }] });
+      const contexts: string[] = [];
+      const debuggee = {
+        ...cdp.debuggee,
+        sendCommand: async (method: string, params: Record<string, unknown> = {}, sessionId?: string) => {
+          if (method === "Page.createIsolatedWorld") {
+            const world = (await cdp.debuggee.sendCommand(method, params, sessionId)) as { executionContextId: number };
+            contexts[world.executionContextId] = String(params["frameId"]);
+            return world;
+          }
+          if (String(params["expression"]).includes(".painted(") && contexts[Number(params["contextId"])] === silent) return new Promise(() => undefined);
+          return cdp.debuggee.sendCommand(method, params, sessionId);
+        },
+      };
+      const redaction = await prepareCaptureRedaction({ debuggee, tabId: "tab_1", webContentsId: 42, log: () => undefined, token: silent, timeouts: FAST });
+      const checked = await settlesWithin(2_000, redaction.verify().then(() => true, () => false));
+      assert.equal(checked, answered, silent);
+      await redaction.cleanup();
+    }
+  });
+
   it("bounds verify and cleanup commands too", async () => {
     const hang = new Set<string>();
     const cdp = makeFakeCdp({ frames: [TOP_FRAME], hang });

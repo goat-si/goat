@@ -749,3 +749,20 @@ it("isolates terminal program and size snapshots by active subscription and clea
   deliver({ ...status, programState });
   expect(client.terminalSnapshot(subId)).toBeUndefined();
 });
+
+it("ignores output after an attach's end and keeps the restarted shell's, whatever its numbers", () => {
+  const { client, sent, deliver } = setup();
+  const received: unknown[] = [];
+  client.watchTerminal("t1", { cols: 80, rows: 24 }, (frame) => received.push(frame));
+  const watch = sent.find((frame) => frame.type === "subscribe_terminal");
+  if (!watch) throw new Error("missing terminal watch");
+  const { subId, terminalId } = watch;
+  const output = (epoch: number, seq: number) => deliver({ type: "terminal_output", subId, terminalId, cursor: { epoch, position: seq }, data: String(seq), seq });
+  output(1, 3);
+  deliver({ type: "terminal_exited", subId, terminalId, reason: "signaled", finalSeq: 4 });
+  output(1, 5);
+  expect(received).toHaveLength(2);
+  output(2, 1);
+  output(2, 9);
+  expect(received).toHaveLength(4);
+});

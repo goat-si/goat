@@ -1,0 +1,14 @@
+{
+  "terminalPaste.cancel": "キャンセル",
+  "terminalPaste.clean": "制御文字を除いて貼り付け",
+  "terminalPaste.hazard.bracketed_paste_escape": "貼り付けを途中で終わらせるコードが含まれているため、残りがコマンドとして入力されるおそれがあります。",
+  "terminalPaste.hazard.dangerous_control": "ターミナルが動作として解釈する制御文字が含まれています。",
+  "terminalPaste.hazard.large_payload": "サイズが大きいです。",
+  "terminalPaste.hazard.multiline_unbracketed": "このプログラムは各行を Enter を押したものとして受け取るため、コマンドがすぐに実行されることがあります。",
+  "terminalPaste.hazard.nul_byte": "NUL バイトが含まれています。",
+  "terminalPaste.paste": "そのまま貼り付け",
+  "terminalPaste.preview": "貼り付ける内容",
+  "terminalPaste.previewCut": "先頭部分のみを表示しています。",
+  "terminalPaste.summary": "行数: {lines} · サイズ: {size}",
+  "terminalPaste.title": "貼り付ける前に確認してください"
+}

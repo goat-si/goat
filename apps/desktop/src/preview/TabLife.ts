@@ -6,6 +6,7 @@ import { createBrowserJavaScriptDialogs, type BeforeUnloadPrompt, type JavaScrip
 import { trackEphemeralGuest, releaseEphemeralGuest } from "./BrowserSession.ts";
 import type { ControlSessions } from "./ControlSession.ts";
 import { detachDestroyedTab, replaceMap } from "./detachDestroyedTab.ts";
+import { createRendererCrashRecovery } from "./RendererCrashRecovery.ts";
 import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./FaviconCapture.ts";
 import { watchFirstPaint } from "./FirstPaintWatch.ts";
 import type { GuestInput } from "./Input.ts";
@@ -159,6 +160,7 @@ export const createTabLife = (deps: {
   let disposing = false;
   // A guest can fail its first load before registerWebview installs its tab listeners.
   const guestLoadFailures = new Map<number, PreviewAutomationLoadError>();
+  const crashRecovery = createRendererCrashRecovery({ port, store, control, onGone: (id, failure) => guestLoadFailures.set(id, failure) });
   const paintWatches = new Map<number, ReturnType<typeof watchFirstPaint>>();
   const ensurePaintWatch = (wc: Electron.WebContents) => {
     const existing = paintWatches.get(wc.id);
@@ -276,6 +278,7 @@ export const createTabLife = (deps: {
       () => undefined,
     );
   const attachListeners = (tabId: string, wc: Electron.WebContents): void => {
+    crashRecovery.watch(wc);
     const detachLifecycle = control.attachGuestLifecycle(tabId, wc, deps.mainWindow);
     const attachmentId = Symbol();
     let popups: ReturnType<typeof createPreviewPopupLifecycle> | undefined;
@@ -316,8 +319,9 @@ export const createTabLife = (deps: {
       const canGoForward = wc.navigationHistory.canGoForward();
       const current = store.get().get(tabId);
       if (!current || current.webContentsId !== wc.id || port.fromId(wc.id) !== wc) return;
+      const crash = preserveLoadFailure && computedNavStatus.kind === "Success" ? crashRecovery.failureOf(wc) : undefined;
       // did-stop-loading follows did-fail-load without proving successful navigation.
-      const navStatus =
+      const navStatus = crash ? { kind: "LoadFailed" as const, title: wc.getTitle(), ...crash } :
         preserveLoadFailure &&
         current.navStatus.kind === "LoadFailed" &&
         computedNavStatus.kind === "Success"
@@ -787,6 +791,7 @@ export const createTabLife = (deps: {
     trackEphemeralGuest(session, webContentsId);
     try { if (typeof wc.setBackgroundThrottling === "function") wc.setBackgroundThrottling(true); } catch { /* destroyed guest */ }
     ensurePaintWatch(wc);
+    crashRecovery.watch(wc);
     const previousDownload = downloadListeners.get(webContentsId);
     if (previousDownload) { try { previousDownload.session.off("will-download", previousDownload.listener); } catch { /* destroyed */ } }
     const willDownload = (

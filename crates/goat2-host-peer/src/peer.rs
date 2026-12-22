@@ -127,6 +127,10 @@ pub const MESH_CAP_UI_MERGE_RECEIPTS: &str = "ui_thread_control.merge_receipts/1
 /// only the thread, the refusal's run and the shown digest travel, and this machine records the
 /// approval only while its setup script or Git hook still hashes to that digest.
 pub const MESH_CAP_UI_WORKTREE_SCRIPTS: &str = "ui_thread_control.worktree_scripts/1";
+/// Peer accepts a person's `rewind_branch` and `switch_branch` for its own threads through
+/// [MESH_CAP_UI_THREAD_CONTROL], and `checkpoint_restore` / `checkpoint_redo` through
+/// [MESH_CAP_UI_REMOTE_PANELS]: files are restored only by the plan hash the owner previewed.
+pub const MESH_CAP_UI_BRANCH: &str = "ui_thread_control.branch/1";
 /// Peer mints asset URLs for its own threads' files for a person on another machine
 /// (`ui_asset_open`) and serves their bytes by chunks (`ui_asset_read`).
 pub const MESH_CAP_UI_ASSETS: &str = "ui_assets/1";
@@ -456,6 +460,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_THREAD_WORKSPACE,
     MESH_CAP_UI_MERGE_RECEIPTS,
     MESH_CAP_UI_WORKTREE_SCRIPTS,
+    MESH_CAP_UI_BRANCH,
     // The owner removes only a checkout whose managed-record folder identity it can verify:
     // device and inode on Unix, volume serial and file index on Windows (managed_record.rs).
     #[cfg(any(unix, windows))]

@@ -137,6 +137,25 @@ pub(crate) async fn ui_thread_panel(
             details: None,
         });
     }
+    let checkpoint = matches!(
+        frame,
+        goat2_contracts::ClientFrame::CheckpointRestore { .. }
+            | goat2_contracts::ClientFrame::CheckpointRedo { .. }
+    );
+    if checkpoint && !client.supports_ui_branch {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("Update GOAT 2 on {label} to restore files of its threads from here"),
+            retryable: false,
+            details: None,
+        });
+    }
+    if checkpoint {
+        client.deadline = tokio::time::Instant::now()
+            + host.inner.mesh.remote_dispatch().rpc_timeout() * FILE_RESTORE_DEADLINES;
+    }
     if matches!(frame, goat2_contracts::ClientFrame::CodexHooks { .. })
         && !client.supports_ui_remote_codex_hooks
     {
@@ -224,6 +243,8 @@ pub(crate) async fn ui_thread_panel(
             goat2_contracts::ClientFrame::PullRequestTimeline { .. }
         );
     let mutating = crate::ws::remote_panel::is_mutating_panel_frame(&frame);
+    let checkpoint_write =
+        goat2_host_ports::ws::remote_panel::is_checkpoint_write_panel_frame(&frame);
     let forge_write = crate::ws::remote_panel::is_forge_write_panel_frame(&frame);
     let issue_write = matches!(&frame, goat2_contracts::ClientFrame::IssueWrite { .. });
     let rerun_all = matches!(&frame, goat2_contracts::ClientFrame::PullRequestRunAction { input, .. } if matches!(input.action, goat2_contracts::PullRequestAction::RerunAllChecks));
@@ -262,6 +283,12 @@ pub(crate) async fn ui_thread_panel(
                 return surface_error(result);
             }
             if forge_write { return unknown_forge(); }
+            if checkpoint_write {
+                return crate::api::command_error(
+                    crate::api::Reason::UnknownOutcome,
+                    format!("The files on {label} may have changed. Check them before trying again."),
+                );
+            }
             if mutating {
                 let mut error = crate::api::command_error(
                     crate::api::Reason::UnknownOutcome,

@@ -53,6 +53,8 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/voiceModels.json",
     // groups/terminals.ts
     "!./translations/en/terminals.json",
+    // groups/terminalPaste.ts
+    "!./translations/en/terminalPaste.json",
   ],
   { eager: true, import: "default" },
 );

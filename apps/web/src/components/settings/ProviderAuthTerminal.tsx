@@ -4,6 +4,8 @@ import { useWebT, webT } from "../../i18n/index.ts";
 import type { ProviderAuthResponse } from "@goat2/contracts";
 import { useEffect, useRef, useState } from "react";
 import { GhosttyTerminalSurface } from "../../terminal/ghostty/surface";
+import { TerminalPasteConfirm } from "../../terminal/TerminalPasteConfirm";
+import { useTerminalPasteConfirm } from "../../terminal/useTerminalPasteConfirm";
 import { ensureLocalApi } from "../../localApi";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { terminalThemeFromApp } from "../ThreadTerminalDrawer";
@@ -23,6 +25,8 @@ export default function ProviderAuthTerminal({
   const [error, setError] = useState<string | null>(null);
   // The surface captures its callbacks once at creation.
   const respond = useStableCallback(onResponse);
+  // The two functions never change. The whole object does with each question, and would make mountSurface a new ref.
+  const { report, ask: askPaste, answer: answerPaste } = useTerminalPasteConfirm();
   const offset = outputOffset ?? output.length;
   useEffect(() => {
     if (!surface) return;
@@ -40,6 +44,7 @@ export default function ProviderAuthTerminal({
       theme: terminalThemeFromApp(element),
       font: { size: 13 },
       onData: (data) => respond({ type: "terminal", data }),
+      confirmPaste: askPaste,
       onResize: (cols, rows) => respond({ type: "terminal", data: "", size: { cols, rows } }),
       onSelectionChange: () => {},
       beforeKey: (event) => event.key !== "Tab",
@@ -64,6 +69,7 @@ export default function ProviderAuthTerminal({
       });
     return () => {
       disposed = true;
+      answerPaste("cancel");
       created?.dispose();
       setSurface(null);
     };
@@ -75,6 +81,7 @@ export default function ProviderAuthTerminal({
         aria-label={t("terminal.providerSignIn")}
         className="relative h-64 overflow-hidden rounded-md border border-border"
       />
+      <TerminalPasteConfirm report={report} onChoice={answerPaste} />
       {error ? (
         <p role="alert" className="text-destructive">
           <HostErrorText message={error} />

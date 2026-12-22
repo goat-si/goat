@@ -158,6 +158,9 @@ pub struct WsOptions {
     /// (Part 14 P14-3). On by default; `GOAT2_CLIENT_WS_ZSTD=0` turns it off
     /// ([client_ws_zstd_from_env]). Clients that never negotiate stay on plain text.
     pub client_ws_zstd: bool,
+    /// Size the S2 credit window to the path. On by default; `GOAT2_TERMINAL_ADAPTIVE_WINDOW=0` keeps it at
+    /// 256 KiB. Only matters with [Self::schema_binary].
+    pub terminal_adaptive_window: bool,
     /// What answers the person's thread group frames (`subscribe_thread_groups`, `orchestration_change`,
     /// P15-6); goat2-host sets it. None: this router serves neither.
     pub orchestration: Option<Arc<dyn crate::api::OrchestrationUi>>,
@@ -178,12 +181,20 @@ impl Default for WsOptions {
             client_ws_zstd: client_ws_zstd_from_env(
                 std::env::var("GOAT2_CLIENT_WS_ZSTD").ok().as_deref(),
             ),
+            terminal_adaptive_window: on_unless_disabled(
+                std::env::var("GOAT2_TERMINAL_ADAPTIVE_WINDOW")
+                    .ok()
+                    .as_deref(),
+            ),
             orchestration: None,
         }
     }
 }
 /// `GOAT2_CLIENT_WS_ZSTD`: `client_ws.zstd/1` is served unless the variable says `0`, `false` or `off`.
 pub fn client_ws_zstd_from_env(value: Option<&str>) -> bool {
+    on_unless_disabled(value)
+}
+fn on_unless_disabled(value: Option<&str>) -> bool {
     !value.is_some_and(|v| {
         matches!(
             v.trim().to_ascii_lowercase().as_str(),
@@ -647,7 +658,7 @@ async fn upgrade(
 /// One frame on a connection's outgoing queue, with the subscription that queued it.
 // `Tagged` lives in goat2-host-ports (PART_HOT Wave 2 W2-ports): the terminal and forge WebSocket handlers
 // moved there send it.
-pub(crate) use goat2_host_ports::ws::{Tagged, TaggedTerminal, TerminalOutFrame};
+pub(crate) use goat2_host_ports::ws::{Tagged, TerminalOutFrame};
 
 // The per-host test-only overflow trigger lives in goat2-host-peer (PART_HOT Wave 0b).
 pub use goat2_host_peer::overflow::OverflowTrigger;

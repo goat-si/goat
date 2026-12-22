@@ -448,6 +448,20 @@ fn native_fork_fallback_only_allows_unsupported_and_input_size_rejects_oversized
         context_records: Vec::new(),
         restore_checkpoint_turn: None,
         expected_plan_hash: None,
+        authority: None,
     };
     assert!(validate_rewind_request_input_size(&big_req).is_err());
+}
+
+#[test]
+fn a_rewind_with_files_names_a_well_formed_plan() {
+    let hash = "a".repeat(64);
+    assert!(check_rewind_restore_fields(None, None).is_ok());
+    assert!(check_rewind_restore_fields(Some(0), Some(&hash)).is_ok());
+    for bad in [None, Some(""), Some("abc"), Some("Z".repeat(64).as_str())] {
+        assert!(
+            check_rewind_restore_fields(Some(0), bad).is_err(),
+            "{bad:?}"
+        );
+    }
 }
