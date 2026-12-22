@@ -58,7 +58,7 @@ public enum ThreadsSnoozePresets {
             return ThreadListSnoozePreset(
                 id: "in-\(duration(minutes, korean: false).replacingOccurrences(of: " ", with: "-"))",
                 label: isKorean(locale) ? "\(duration(minutes, korean: true)) 후" : "In \(duration(minutes, korean: false))",
-                whenLabel: whenLabel(until, now: now, namesDay: false, calendar: calendar, locale: locale), until: until
+                whenLabel: whenLabel(until, now: now, namesDay: false, calendar: calendar, locale: locale), until: until, minutes: minutes
             )
         case .at(let day, let hour, let minute):
             guard let ahead = daysAhead(day, now: now, calendar: calendar),

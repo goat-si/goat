@@ -63,13 +63,13 @@ extension LiveGoatCoreClient: InboxFeedGapsReading {
         environmentIDs.map(frames.inboxFeedGaps(environmentID:)).filter { !$0.isEmpty }
     }
 
+    /// One fixed `subId`: the host replaces the feed that has it, so repeated retries never add up.
     func reloadInboxFeed(environmentIDs: [String]) {
         for id in environmentIDs {
             guard let socketID = try? requireAttachedSocket(for: id) else { continue }
-            try? bridge.subscribeTopic(
-                socketID: socketID, environmentID: id, topic: "subscribe_inbox",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["acceptParts": true]), cursor: nil
-            )
+            try? bridge.sendRawText(socketID: socketID, text: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "subscribe_inbox", "subId": "decisions-retry", "acceptParts": true,
+            ]))
         }
     }
 }

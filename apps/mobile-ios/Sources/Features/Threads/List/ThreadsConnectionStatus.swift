@@ -76,6 +76,7 @@ struct ThreadsSyncStatusObserver: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onAppear(perform: refresh)
+            .onChange(of: workspace.machines) { refresh() }
             .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange).receive(on: DispatchQueue.main)) { _ in refresh() }
     }
 

@@ -438,4 +438,114 @@ final class Build23SchedMemSettingsTests: XCTestCase {
         client.frames.threadList.beginConnection(environmentID: envID, socketID: "sock-2")
         XCTAssertTrue(client.isCatchingUp(environmentID: envID))
     }
+
+    // MARK: C-Gate round 1
+
+    private static func memoryEntry(_ path: String, kind: String) -> SettingsMemoryV2FileItem {
+        SettingsMemoryV2Builder.toFileItem(GoatCoreMemoryFileEntry(
+            path: path, kind: kind, bytes: 1, revision: "r", updatedAt: "2026-12-22T00:00:00Z", synced: true, virtualMerged: false, hasConflict: false
+        ))
+    }
+
+    func testReadOnlyAndBotMemoryFilesFollowTheHostsKind() {
+        XCTAssertFalse(SettingsMemoryFileLimits.isEditable(Self.memoryEntry("bots/ops/episodic/2026-12-22/dev-a.md", kind: "episodic")))
+        XCTAssertFalse(SettingsMemoryFileLimits.isEditable(Self.memoryEntry("external/docs/a.md", kind: "external")))
+        XCTAssertTrue(SettingsMemoryFileLimits.isEditable(Self.memoryEntry("bots/ops/MEMORY.md", kind: "bot")))
+        XCTAssertEqual(SettingsMemoryFileLimits.capBytes(path: "bots/ops/MEMORY.md", kind: "bot"), 8 * 1024)
+        XCTAssertEqual(SettingsMemoryFileLimits.capBytes(path: "work/plan.md", kind: "page"), 64 * 1024)
+    }
+
+    @MainActor
+    func testEditingIsOfferedOnlyWithMemoryWriteAccess() async throws {
+        let file = Self.memoryEntry("work/plan.md", kind: "page")
+        for (permissions, allowed) in [(["memory:read"], false), (["memory:read", "memory:write"], true)] {
+            let machine = SettingsMachineRecord(id: "synthetic-selected-tunnel", label: "Test hub", status: .online)
+            let client = PreviewGoatCoreClient()
+            try client.setPreviewLegacyMemoryAccess(
+                environmentID: machine.id,
+                snapshot: .init(authenticated: true, permissions: permissions, proxiedByHub: false, isGoat2Pen: true)
+            )
+            let route = SettingsMemoryRouteViewModel(params: ["environmentId": machine.id], machines: [machine], client: client)
+            await route.load()
+            defer { route.stop() }
+            XCTAssertTrue(route.v2.online)
+            XCTAssertEqual(route.v2.canEdit(file), allowed)
+            route.v2.beginEditing(file)
+            XCTAssertEqual(route.v2.fileEditor?.path, allowed ? file.path : nil)
+        }
+    }
+
+    @MainActor
+    func testASnoozeDurationCountsFromThePick() throws {
+        let menuBuilt = Date()
+        let preset = try XCTUnwrap(ThreadsSnoozePresets.resolve([.after(minutes: 60)], now: menuBuilt).first)
+        let entry = try XCTUnwrap(ThreadRowMenuEntry.snoozeChoices([preset]).first)
+        let action = try XCTUnwrap(entry.action)
+        let picked = menuBuilt.addingTimeInterval(40 * 60)
+        XCTAssertEqual(try XCTUnwrap(action.snoozeUntil(now: picked)).timeIntervalSince(picked), 3600, accuracy: 1)
+    }
+
+    func testSnoozeRowsFollowTheDayRules() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let en = Locale(identifier: "en_US")
+        func labels(_ iso: String, _ settings: [ThreadsSnoozePresetSetting]) throws -> [String] {
+            let now = try XCTUnwrap(ISO8601DateFormatter().date(from: iso))
+            return ThreadsSnoozePresets.resolve(settings, now: now, calendar: calendar, locale: en).map(\.label)
+        }
+        let monday = ThreadsSnoozePresetSetting.at(day: "monday", hour: 9, minute: 0)
+        XCTAssertEqual(try labels("2026-12-20T12:00:00Z", [monday]), ["Tomorrow"], "Sunday")
+        XCTAssertEqual(try labels("2026-12-21T12:00:00Z", [monday]), ["Next week"], "Monday")
+        XCTAssertEqual(try labels("2026-12-22T19:00:00Z", ThreadsSnoozePresetSetting.hostDefaults), ["In 1 hour", "In 3 hours", "Tomorrow", "Next week"], "18:00 has passed")
+        XCTAssertEqual(try labels("2026-12-22T17:00:00Z", ThreadsSnoozePresetSetting.hostDefaults).first, "In 1 hour", "One row per wake minute")
+        XCTAssertEqual(try labels("2026-12-22T17:00:00Z", ThreadsSnoozePresetSetting.hostDefaults).count, 4)
+    }
+
+    func testRetryingDecisionsKeepsOneExtraSubscription() async {
+        let envID = "env-b23-retry"
+        let (client, bridge) = await Self.makeLiveClient(envID: envID)
+        let before = bridge.rawFramesSent.count
+        client.reloadInboxFeed(environmentIDs: [envID])
+        client.reloadInboxFeed(environmentIDs: [envID])
+        let frames = bridge.rawFramesSent.dropFirst(before).compactMap { LiveGoatCoreClientProjections.parseJSONObject($0.text) }
+            .filter { $0["type"] as? String == "subscribe_inbox" }
+        XCTAssertEqual(frames.count, 2)
+        XCTAssertEqual(Set(frames.compactMap { $0["subId"] as? String }).count, 1, "The host replaces a feed that has the same id")
+        XCTAssertEqual(frames.first?["acceptParts"] as? Bool, true)
+    }
+
+    func testAnUndatedReadingStillReplacesAnUnreadableReport() {
+        let window = UsageLimitWindow(id: "w", label: "5h", usedPercent: 10)
+        func environment(_ id: String, _ account: UsageLimitAccount) -> UsageEnvironmentRecord {
+            UsageEnvironmentRecord(id: id, label: id, enabled: true, connected: true, limits: [account])
+        }
+        let pooled = pooledUsageAccounts([
+            environment("a", UsageLimitAccount(id: "acct", provider: .codex, name: "Codex", note: "too old", checkedAt: Date())),
+            environment("b", UsageLimitAccount(id: "acct", provider: .codex, name: "Codex", status: .ready, windows: [window])),
+        ])
+        XCTAssertEqual(pooled.first?.windows.count, 1)
+        XCTAssertNil(pooled.first?.unreadableReason)
+    }
+
+    @MainActor
+    func testSyncingAppearsOnlyAfterItsDelay() async throws {
+        let model = ThreadsSyncStatusModel()
+        model.delay = .milliseconds(200)
+        model.update(catchingUp: true)
+        XCTAssertFalse(model.isSyncing)
+        model.update(catchingUp: false)
+        // discipline-allow: test-fixed-sleep Proves a cancelled in-process timer never fires; no child process.
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertFalse(model.isSyncing, "A fast catch-up never shows")
+        model.delay = .zero
+        model.update(catchingUp: true)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !model.isSyncing && ContinuousClock.now < deadline {
+            // discipline-allow: test-fixed-sleep Bounded polling of an in-process model; no child process.
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(model.isSyncing)
+        model.update(catchingUp: false)
+        XCTAssertFalse(model.isSyncing)
+    }
 }

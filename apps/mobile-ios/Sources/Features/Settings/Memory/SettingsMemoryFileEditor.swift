@@ -8,7 +8,10 @@ enum SettingsMemoryFileLimits {
     static let shrinkGateBytes = 4 * 1024
     static let shrinkGatePercent = 50
 
-    static func capBytes(path: String, kind: String) -> Int { kind == "l1" || l1Files.contains(path) ? l1Bytes : pageBytes }
+    /// `MemoryStore::file_cap_for` (`crates/goat2-memory/src/store_search.rs`): a bot's MEMORY.md has the L1 limit too.
+    static func capBytes(path: String, kind: String) -> Int {
+        kind == "l1" || kind == "bot" || l1Files.contains(path) ? l1Bytes : pageBytes
+    }
 
     static func needsShrinkConfirmation(from old: String, to new: String) -> Bool {
         let (before, after) = (old.utf8.count, new.utf8.count)
@@ -16,9 +19,9 @@ enum SettingsMemoryFileLimits {
         return (before - after) * 100 / before > shrinkGatePercent
     }
 
-    /// Journal days and external folders are read-only (web `MemoryFileView.tsx:459`).
+    /// Journal days, a bot's included, and external folders are read-only (web `MemoryFileView.tsx:459`).
     static func isEditable(_ file: SettingsMemoryV2FileItem) -> Bool {
-        file.group != .episodic && file.group != .external
+        file.kind != "episodic" && file.kind != "external" && file.group != .episodic && file.group != .external
             && !file.path.hasPrefix("episodic/") && !file.path.hasPrefix("external/")
     }
 }

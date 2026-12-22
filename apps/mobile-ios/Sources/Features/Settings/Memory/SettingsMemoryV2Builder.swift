@@ -133,7 +133,8 @@ public enum SettingsMemoryV2Builder {
             currentFacts: document.map { SettingsMemoryFormatting.contentLines($0.content) } ?? [],
             historyEntries: historyLines,
             historyVersionCount: includeHistory ? (document?.history?.count ?? 0) : 0,
-            contentLoaded: document != nil
+            contentLoaded: document != nil,
+            kind: entry.kind
         )
     }
 
@@ -148,7 +149,8 @@ public enum SettingsMemoryV2Builder {
             currentFacts: SettingsMemoryFormatting.contentLines(document.content),
             historyEntries: (document.history ?? []).flatMap { SettingsMemoryFormatting.contentLines($0.content) },
             historyVersionCount: document.history?.count ?? 0,
-            contentLoaded: true
+            contentLoaded: true,
+            kind: file.kind
         )
     }
 

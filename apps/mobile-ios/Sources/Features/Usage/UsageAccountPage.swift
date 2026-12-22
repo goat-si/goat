@@ -109,20 +109,18 @@ func pooledUsageAccounts(_ environments: [UsageEnvironmentRecord], now: Date = D
             accounts[index].plan = plan
             planCheckedAt[account.id] = .some(account.checkedAt)
         }
-        if let checkedAt = account.checkedAt {
-            // A computer that could not read the account never hides another computer's reading.
-            let isNewest = accounts[index].checkedAt.map { checkedAt > $0 } ?? true
-            let wasUnreadable = accounts[index].unreadableReason != nil, isUnreadable = account.unreadableReason != nil
-            if wasUnreadable != isUnreadable ? wasUnreadable : isNewest {
-                // The fresher report wins the windows and its own limits fields (usageLimits.ts:213, 254-257).
-                accounts[index].windows = account.windows
-                accounts[index].unreadableReason = account.unreadableReason
-                accounts[index].note = account.note
-                accounts[index].checkedAt = checkedAt
-                accounts[index].status = account.status
-                accounts[index].releaseAt = account.releaseAt
-                accounts[index].zeroSpendCap = account.zeroSpendCap
-            }
+        // A computer that could not read the account never hides another computer's reading.
+        let isNewest = account.checkedAt.map { next in accounts[index].checkedAt.map { next > $0 } ?? true } ?? false
+        let wasUnreadable = accounts[index].unreadableReason != nil, isUnreadable = account.unreadableReason != nil
+        if wasUnreadable != isUnreadable ? wasUnreadable : isNewest {
+            // The fresher report wins the windows and its own limits fields (usageLimits.ts:213, 254-257).
+            accounts[index].windows = account.windows
+            accounts[index].unreadableReason = account.unreadableReason
+            accounts[index].note = account.note
+            accounts[index].checkedAt = account.checkedAt
+            accounts[index].status = account.status
+            accounts[index].releaseAt = account.releaseAt
+            accounts[index].zeroSpendCap = account.zeroSpendCap
         }
         for label in account.signedInLabels where !accounts[index].signedInLabels.contains(label) {
             accounts[index].signedInLabels.append(label)

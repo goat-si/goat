@@ -112,12 +112,15 @@ public struct ThreadListSnoozePreset: Sendable, Equatable, Identifiable {
     public let label: String
     public let whenLabel: String
     public let until: Date
+    /// Set for a duration, which counts from the pick and not from when the menu was built.
+    public let minutes: Int?
 
-    public init(id: String, label: String, whenLabel: String, until: Date) {
+    public init(id: String, label: String, whenLabel: String, until: Date, minutes: Int? = nil) {
         self.id = id
         self.label = label
         self.whenLabel = whenLabel
         self.until = until
+        self.minutes = minutes
     }
 }
 
