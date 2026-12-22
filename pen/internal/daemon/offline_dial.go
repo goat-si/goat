@@ -15,9 +15,9 @@ import (
 const raftService = "goat2-raft"
 
 // raftOfflineWait bounds how long a relay's 4404 holds back a Raft stream. Raft paces its dials to an unreachable
-// machine itself, and the two waits add up: a machine that is back must be reached within the 20 s it has to be
-// admitted again.
-const raftOfflineWait = 2 * time.Second
+// machine itself, and the two waits add up: in restart sweeps with this memory in front, 2 s led to elections (18 in
+// 960 runs) and 1 s to none.
+const raftOfflineWait = time.Second
 
 // startOfflineDial starts the offline memory's side of one op service.dial to member m, over plan's relays with the
 // entitlement token tok. The caller has checked m against the view: the memory never stands in for that.

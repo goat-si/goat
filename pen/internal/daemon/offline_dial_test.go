@@ -216,8 +216,8 @@ func TestOneOfflineAnswerRemembersNothing(t *testing.T) {
 	}
 }
 
-// The wait doubles from 5 s to 30 s and stops there, and a Raft stream never waits longer than 2 s.
-func TestTheOfflineWaitDoublesToThirtySecondsAndRaftNeverWaitsPastTwo(t *testing.T) {
+// The wait doubles from 5 s to 30 s and stops there, and a Raft stream never waits longer than 1 s.
+func TestTheOfflineWaitDoublesToThirtySecondsAndRaftNeverWaitsPastOne(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	am := startAbsentMesh(t, ctx, relayServers(t, 1), []string{""}, nil)
@@ -237,11 +237,11 @@ func TestTheOfflineWaitDoublesToThirtySecondsAndRaftNeverWaitsPastTwo(t *testing
 		am.clk.advance(time.Millisecond)
 		expect("goat2", 1, "as the "+wait.String()+" wait ends")
 	}
-	am.clk.advance(2*time.Second - time.Millisecond)
-	expect("goat2-raft", 0, "Raft just before 2 s")
+	am.clk.advance(time.Second - time.Millisecond)
+	expect("goat2-raft", 0, "Raft just before 1 s")
 	am.clk.advance(time.Millisecond)
-	expect("goat2", 0, "another service after 2 s of a 30 s wait")
-	expect("goat2-raft", 1, "Raft after 2 s of a 30 s wait")
+	expect("goat2", 0, "another service after 1 s of a 30 s wait")
+	expect("goat2-raft", 1, "Raft after 1 s of a 30 s wait")
 	expect("goat2-raft", 0, "Raft right after its dial")
 }
 
@@ -538,8 +538,8 @@ func TestTenMinutesOfHostDialsToOneOfflineMember(t *testing.T) {
 			}
 			got := am.upgrades(0)
 			t.Logf("10 virtual minutes, %d Raft and %d other dials to one offline member: %v relay upgrades", raft, others, got)
-			// One per 2 s at most, and the two answers it takes to remember.
-			most := min(raft, int(span/(2*time.Second))) + 2
+			// One per second at most, and the two answers it takes to remember.
+			most := min(raft, int(span/time.Second)) + 2
 			for r, n := range got {
 				if n > most {
 					t.Errorf("relay %d upgraded %d sockets in 10 minutes, want at most %d", r+1, n, most)
