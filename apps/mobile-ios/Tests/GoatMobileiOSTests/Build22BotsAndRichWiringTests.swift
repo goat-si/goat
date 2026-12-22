@@ -149,7 +149,13 @@ final class Build22BotsAndRichWiringTests: XCTestCase {
         private var storedLines: [[String: Any]]
         private var refusals: [String: (code: String, message: String)] = [:]
 
-        init(lines: [[String: Any]] = []) { storedLines = lines }
+        /// Runs before each answer, outside the lock, so a test can hold one.
+        private let onCall: @Sendable (String) -> Void
+
+        init(lines: [[String: Any]] = [], onCall: @escaping @Sendable (String) -> Void = { _ in }) {
+            storedLines = lines
+            self.onCall = onCall
+        }
 
         var lines: [[String: Any]] {
             get { lock.withLock { storedLines } }
@@ -160,6 +166,7 @@ final class Build22BotsAndRichWiringTests: XCTestCase {
 
         func attach(to bridge: FakeNativeClientBridge) {
             bridge.rpcStructuredResponder = { [self] method, paramsJSON in
+                onCall(method)
                 let (refusal, page) = lock.withLock {
                     recorded.append((method, LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) ?? [:]))
                     return (refusals[method], storedLines)
@@ -373,6 +380,11 @@ final class Build22BotsAndRichWiringTests: XCTestCase {
         touch(to: CGPoint(x: 0, y: 40), at: 30)
         XCTAssertFalse(gate.consumeTouch(at: 30.1), "a scroll over the visual is not a tap on it")
         gate.touchBegan(at: .zero)
+        gate.touchMoved(to: CGPoint(x: 0, y: 80))
+        gate.touchMoved(to: .zero)
+        gate.touchEnded(at: .zero, now: 35)
+        XCTAssertFalse(gate.consumeTouch(at: 35.1), "a drag back to its start is still a drag")
+        gate.touchBegan(at: .zero)
         gate.touchCancelled()
         gate.touchEnded(at: .zero, now: 40)
         XCTAssertFalse(gate.consumeTouch(at: 40.1))
@@ -465,9 +477,11 @@ final class Build22BotsAndRichWiringTests: XCTestCase {
     }
 
     /// The live client's bot chat with one approval open, its host, and the answer controller.
-    func approvalChat(trust: String = "owner") async throws -> (GoatBotFullViewModel, Host, GoatBotChatApprovalController) {
+    func approvalChat(
+        trust: String = "owner", onCall: @escaping @Sendable (String) -> Void = { _ in }
+    ) async throws -> (GoatBotFullViewModel, Host, GoatBotChatApprovalController) {
         let bridge = FakeNativeClientBridge()
-        let host = Host(lines: [Self.approvalLine()])
+        let host = Host(lines: [Self.approvalLine()], onCall: onCall)
         host.attach(to: bridge)
         let (client, _) = try await connectedHub(bridge, trust: trust)
         let viewModel = GoatBotFullViewModel(service: ClientGoatBotFullService(client: client))
@@ -504,6 +518,30 @@ final class Build22BotsAndRichWiringTests: XCTestCase {
         let second = approval.submit(viewModel)
         await first?.value
         await second?.value
+        XCTAssertEqual(host.calls("send_chat_approval").count, 1)
+        XCTAssertEqual(viewModel.rows.count, rows)
+        XCTAssertEqual(viewModel.composerText, "")
+    }
+
+    /// The same while the card is locked and the host holds its reply.
+    func testASendWhileTheHostHoldsTheAnswerAddsNothing() async throws {
+        let arrived = expectation(description: "send_chat_approval")
+        let reply = DispatchSemaphore(value: 0)
+        let (viewModel, host, approval) = try await approvalChat { method in
+            guard method == "send_chat_approval" else { return }
+            arrived.fulfill()
+            reply.wait()
+        }
+        let rows = viewModel.rows.count
+        viewModel.composerText = "yes"
+        let first = approval.submit(viewModel)
+        await fulfillment(of: [arrived], timeout: 10)
+        XCTAssertTrue(viewModel.approvalsInFlight.contains("req-1"))
+        XCTAssertNil(approval.submit(viewModel))
+        XCTAssertEqual(viewModel.rows.count, rows)
+        XCTAssertEqual(viewModel.composerText, "yes")
+        reply.signal()
+        await first?.value
         XCTAssertEqual(host.calls("send_chat_approval").count, 1)
         XCTAssertEqual(viewModel.rows.count, rows)
         XCTAssertEqual(viewModel.composerText, "")

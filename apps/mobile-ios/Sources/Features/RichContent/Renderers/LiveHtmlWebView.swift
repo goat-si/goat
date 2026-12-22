@@ -81,12 +81,16 @@ final class LiveHtmlTouchGate {
 
     /// Points are in the window, so the feed moving under the finger counts as travel.
     func touchBegan(at point: CGPoint) { touchStart = point }
+    func touchMoved(to point: CGPoint) { if !isTap(endingAt: point) { touchStart = nil } }
     func touchCancelled() { touchStart = nil }
 
     func touchEnded(at point: CGPoint, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         defer { touchStart = nil }
-        guard let start = touchStart, hypot(point.x - start.x, point.y - start.y) <= Self.tapTravel else { return }
-        lastTouchEnd = now
+        if isTap(endingAt: point) { lastTouchEnd = now }
+    }
+
+    private func isTap(endingAt point: CGPoint) -> Bool {
+        touchStart.map { hypot(point.x - $0.x, point.y - $0.y) <= Self.tapTravel } ?? false
     }
 
     func takePrompt(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
@@ -152,6 +156,10 @@ private struct LiveHtmlTouchObserver: UIViewRepresentable {
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
             guard numberOfTouches == 1, let touch = touches.first else { return gate.touchCancelled() }
             gate.touchBegan(at: touch.location(in: nil))
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+            if let touch = touches.first { gate.touchMoved(to: touch.location(in: nil)) }
         }
 
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {

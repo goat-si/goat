@@ -97,8 +97,8 @@ final class GoatBotChatApprovalController {
     /// The card a typed answer binds to, read while it is on screen.
     private(set) var target: Target?
     private(set) var isSending = false
-    /// The answer on its way: Send tapped again with the same text adds nothing.
-    private var sendingText: String?
+    /// The answer on its way and the chat it belongs to.
+    private var sending: (text: String, generation: Int)?
     private(set) var error: String?
 
     /// The only open request of the chat, when it is a card the person can answer now.
@@ -123,15 +123,20 @@ final class GoatBotChatApprovalController {
     @discardableResult
     func submit(_ viewModel: GoatBotFullViewModel, locale: Locale = GoatL10n.activeLocale) -> Task<Void, Never>? {
         let text = viewModel.composerText, opened = viewModel.generation
-        if sendingText == text { return nil }
-        guard sendingText == nil, isAnswer(viewModel) else {
+        if let sending {
+            // Send tapped again adds nothing, and an answer to another card waits in the box for this one to finish.
+            let repeated = sending.text == text && sending.generation == opened
+            if !repeated, !isAnswer(viewModel) { viewModel.sendWithComposerTriggers() }
+            return nil
+        }
+        guard isAnswer(viewModel) else {
             viewModel.sendWithComposerTriggers()
             return nil
         }
-        sendingText = text
+        sending = (text, opened)
         return Task {
             let answer = await self.answer(viewModel, locale: locale)
-            sendingText = nil
+            sending = nil
             guard viewModel.generation == opened, viewModel.composerText == text else { return }
             switch answer {
             case .sent: viewModel.composerText = ""
