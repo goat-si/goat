@@ -64,6 +64,7 @@ Mounted screens need a JVM of their own and a list in `app/build.gradle.kts`, so
   answer that froze the defaults, a runtime mode that pinned the model, and queued drafts of an earlier version.
 - Review round 2 of `179ad8662f`: PASS, no P0 or P1. Two P2 and one P3 were fixed afterwards and not reviewed again: a paired default
   machine is waited for until its projects arrived, and the automatic open gives way once the person left, picked or searches.
-- Full `testPreviewDebugUnitTest` on `4466fc3a50`, JDK 17: 3787 tests and 641 isolated screen tests, 0 failures, 14 skipped.
+- Full `testPreviewDebugUnitTest` on `b513c9cdf9` (the last code commit), JDK 17: 3793 tests and 641 isolated screen tests, 0 failures,
+  14 skipped. Native Android ratchets 0/0/0, `check-discipline` 0 findings.
 - Choose project was drawn headless in Light (machine not available) and Dark (machine did not open) and looked at.
 - NOT RUN: a real phone or emulator, the dev and production flavors, a release build.
