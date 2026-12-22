@@ -36,9 +36,9 @@ struct NewTaskDraftComposer: View {
 
     private var composerCursor: Int {
         #if os(iOS)
-        min(cursorUTF16, (viewModel.text as NSString).length)
+        min(cursorUTF16, (viewModel.composerText as NSString).length)
         #else
-        (viewModel.text as NSString).length
+        (viewModel.composerText as NSString).length
         #endif
     }
 
@@ -115,10 +115,10 @@ struct NewTaskDraftComposer: View {
                     onNavigate: onNavigate
                 ) { nextText, nextCursor in
                     draftOriginTracker.resetPending()
-                    viewModel.text = nextText
+                    let caret = viewModel.applyComposerText(nextText, cursorUTF16: nextCursor)
                     externalMutationRevision &+= 1
-                    cursorUTF16 = nextCursor
-                    cursorRequest = nextCursor
+                    cursorUTF16 = caret
+                    cursorRequest = caret
                 }
             }
             .modifier(ComposerDictationPresence(
@@ -129,7 +129,7 @@ struct NewTaskDraftComposer: View {
                 isShown: true
             ))
         }
-        .onChange(of: viewModel.text) { _, nextText in
+        .onChange(of: viewModel.composerText) { _, nextText in
             updateWrapLatch(draftLength: nextText.count, editorHeight: measuredEditorHeight)
             if !draftOriginTracker.consumeEditorEmitIfMatching(nextText) {
                 externalMutationRevision &+= 1
@@ -173,10 +173,10 @@ struct NewTaskDraftComposer: View {
         #if os(iOS)
         ComposerTextEditor(
             text: Binding(
-                get: { viewModel.text },
+                get: { viewModel.composerText },
                 set: { next in
                     draftOriginTracker.recordEditorEmit(next)
-                    viewModel.text = next
+                    viewModel.composerText = next
                 }
             ),
             placeholder: "Ask anything",
@@ -206,12 +206,12 @@ struct NewTaskDraftComposer: View {
         } action: { _, newHeight in
             guard abs(measuredEditorHeight - newHeight) > 0.5 else { return }
             measuredEditorHeight = newHeight
-            updateWrapLatch(draftLength: viewModel.text.count, editorHeight: newHeight)
+            updateWrapLatch(draftLength: viewModel.composerText.count, editorHeight: newHeight)
         }
         #else
         TextField(
             "",
-            text: $viewModel.text,
+            text: $viewModel.composerText,
             prompt: Text("Ask anything").foregroundStyle(palette.iconMuted.color),
             axis: .vertical
         )
@@ -227,7 +227,7 @@ struct NewTaskDraftComposer: View {
             proxy.size.height
         } action: { _, newHeight in
             measuredEditorHeight = newHeight
-            updateWrapLatch(draftLength: viewModel.text.count, editorHeight: newHeight)
+            updateWrapLatch(draftLength: viewModel.composerText.count, editorHeight: newHeight)
         }
         .accessibilityLabel("Ask anything")
         #endif
@@ -274,11 +274,11 @@ struct NewTaskDraftComposer: View {
         let store = dictationStore
         return VoiceDraftEndpoint(
             read: {
-                let cursor = store.isShown(owner) ? composerCursor : (viewModel.text as NSString).length
-                return VoiceDraftSnapshot(ownerKey: owner, text: viewModel.text, selectionStart: cursor, selectionEnd: cursor, revision: 0)
+                let cursor = store.isShown(owner) ? composerCursor : (viewModel.composerText as NSString).length
+                return VoiceDraftSnapshot(ownerKey: owner, text: viewModel.composerText, selectionStart: cursor, selectionEnd: cursor, revision: 0)
             },
             commit: { text, cursor in
-                guard store.isShown(owner) else { return viewModel.text = text }
+                guard store.isShown(owner) else { return viewModel.composerText = text }
                 commitTranscript(text, cursor)
             }
         )
@@ -286,7 +286,7 @@ struct NewTaskDraftComposer: View {
 
     private func commitTranscript(_ text: String, _ cursor: Int) {
         draftOriginTracker.resetPending()
-        viewModel.text = text
+        viewModel.composerText = text
         externalMutationRevision &+= 1
         cursorUTF16 = cursor
         cursorRequest = cursor

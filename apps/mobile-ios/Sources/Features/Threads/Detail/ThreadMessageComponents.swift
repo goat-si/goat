@@ -298,14 +298,14 @@ public struct ThreadMessageCardView: View, Equatable {
         case .standard(let sanitizedBody):
             switch ThreadMessageSurfaceTier.tier(for: message.role) {
             case .l2UserBubble:
-                userBubbleBody(displayBody: sanitizedBody)
+                userBubbleBody(displayBody: ThreadUserMessageText.display(sanitizedBody), messageText: ThreadUserMessageText.display(message.body))
             case .l1FlatCanvas:
                 flatCanvasBody(sanitizedBody: sanitizedBody)
             }
         }
     }
 
-    private func userBubbleBody(displayBody: String) -> some View {
+    private func userBubbleBody(displayBody: String, messageText: String) -> some View {
         VStack(alignment: .trailing, spacing: 2) {
             UserBubbleShrinkWrapLayout(
                 maxWidthFraction: ThreadRNFeedStyle.userBubbleMaxWidthFraction,
@@ -327,14 +327,14 @@ public struct ThreadMessageCardView: View, Equatable {
                         )
                     )
                     .contextMenu {
-                        messageContextMenuItems(role: .user, actionText: message.body)
+                        messageContextMenuItems(role: .user, actionText: messageText)
                     }
                     .accessibilityAction(named: "Copy") {
-                        copyMessageText(message.body)
+                        copyMessageText(messageText)
                     }
                     .accessibilityAction(named: "Select text") {
-                        let trimmed = message.body.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty { selectedTextForSheet = message.body }
+                        let trimmed = messageText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { selectedTextForSheet = messageText }
                     }
             }
             .sheet(isPresented: Binding(get: { selectedTextForSheet != nil }, set: { if !$0 { selectedTextForSheet = nil } })) {
@@ -344,7 +344,7 @@ public struct ThreadMessageCardView: View, Equatable {
             HStack(spacing: 0) {
                 ThreadMessageFooterView(
                     alignment: .trailing,
-                    copyText: message.body,
+                    copyText: messageText,
                     timestampLabel: ThreadMessageTimestamp.label(for: message),
                     steer: message.steer
                 )
@@ -435,7 +435,7 @@ public struct ThreadMessageCardView: View, Equatable {
                 if let editRunID {
                     Button(ThreadBranchL10n.edit(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), systemImage: "pencil") {
                         haptics?.selectionTick()
-                        branchHost?.beginRewindEdit(targetRunID: editRunID, originalText: actionText)
+                        branchHost?.beginRewindEdit(targetRunID: editRunID, originalText: message.body)
                     }
                 }
             case .fork:

@@ -88,7 +88,7 @@ extension ThreadDetailViewModel {
             stashedDraftBeforeQueuedEdit = draftText
         }
         editingQueuedEntry = entry
-        draftText = entry.text
+        draftText = ThreadUserMessageText.draft(entry.text)
         requestComposerFocus()
     }
 
@@ -97,7 +97,7 @@ extension ThreadDetailViewModel {
         editingQueuedEntry = nil
         let stashed = stashedDraftBeforeQueuedEdit
         stashedDraftBeforeQueuedEdit = nil
-        if draftText == entry.text {
+        if draftText == ThreadUserMessageText.draft(entry.text) {
             draftText = stashed ?? ""
         }
     }

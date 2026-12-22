@@ -22,9 +22,11 @@ public final class ThreadDetailViewModel {
     /// Coalesces live thread notifications targeting this view model without cancelling in-flight refreshes.
     @ObservationIgnored private let liveRefreshCoalescer = LiveRefreshCoalescer()
 
+    /// The stored draft. The editor shows `composerText`, where a picked reference reads as a mention.
     public var draftText: String = "" {
         didSet { persistDraft() }
     }
+    @ObservationIgnored var composerMentions = ComposerMentionText()
     public var sendErrorMessage: String?
     /// Each increase asks the thread screen to dismiss the keyboard (RN `collapseComposer`).
     public internal(set) var keyboardDismissRequests = 0

@@ -170,14 +170,14 @@ public struct ThreadComposerBarView: View {
                 ComposerDraftLifecycle.handleScenePhaseChange(phase, store: store)
             }
         }
-        .onChange(of: viewModel.draftText) { _, newDraft in
+        .onChange(of: viewModel.composerText) { _, newDraft in
             updateWrapLatch(draftLength: newDraft.count, editorHeight: measuredEditorHeight)
             if !draftOriginTracker.consumeEditorEmitIfMatching(newDraft) {
                 externalMutationRevision &+= 1
             }
         }
         .onChange(of: viewModel.isSending) { _, isSending in
-            // Covers synchronous Send clear even if SwiftUI coalesces `"" -> typed -> ""` before `.onChange(of: draftText)`.
+            // Covers synchronous Send clear even if SwiftUI coalesces `"" -> typed -> ""` before `.onChange(of: composerText)`.
             if isSending {
                 draftOriginTracker.resetPending()
                 externalMutationRevision &+= 1
@@ -227,9 +227,9 @@ public struct ThreadComposerBarView: View {
     /// The caret for `@` and `/` detection: the UITextView selection on iOS, the end of the draft for macOS TextField.
     private var composerCursor: Int {
         #if os(iOS)
-        min(cursorUTF16, (viewModel.draftText as NSString).length)
+        min(cursorUTF16, (viewModel.composerText as NSString).length)
         #else
-        (viewModel.draftText as NSString).length
+        (viewModel.composerText as NSString).length
         #endif
     }
 
@@ -371,10 +371,10 @@ public struct ThreadComposerBarView: View {
                 cursorUTF16: composerCursor
             ) { text, cursor in
                 draftOriginTracker.resetPending()
-                viewModel.draftText = text
+                let caret = viewModel.applyComposerText(text, cursorUTF16: cursor)
                 externalMutationRevision &+= 1
-                cursorUTF16 = cursor
-                cursorRequest = cursor
+                cursorUTF16 = caret
+                cursorRequest = caret
             }
             .id(viewModel.threadID)
 
@@ -384,19 +384,19 @@ public struct ThreadComposerBarView: View {
                 cursorUTF16: composerCursor
             ) { text, cursor in
                 draftOriginTracker.resetPending()
-                viewModel.draftText = text
+                let caret = viewModel.applyComposerText(text, cursorUTF16: cursor)
                 externalMutationRevision &+= 1
-                cursorUTF16 = cursor
-                cursorRequest = cursor
+                cursorUTF16 = caret
+                cursorRequest = caret
             }
             .id(viewModel.threadID)
 
             ComposerPullRequestMenu(viewModel: viewModel, cursorUTF16: composerCursor) { text, cursor in
                 draftOriginTracker.resetPending()
-                viewModel.draftText = text
+                let caret = viewModel.applyComposerText(text, cursorUTF16: cursor)
                 externalMutationRevision &+= 1
-                cursorUTF16 = cursor
-                cursorRequest = cursor
+                cursorUTF16 = caret
+                cursorRequest = caret
             }
             .id(viewModel.threadID)
 
@@ -437,11 +437,10 @@ public struct ThreadComposerBarView: View {
         return VStack(alignment: .leading, spacing: 0) {
             if !contextChips.isEmpty {
                 ComposerContextChipsStripView(chips: contextChips) { chip in
-                    let next = ComposerContextSerializer.removingChip(chip, from: viewModel.draftText)
                     draftOriginTracker.resetPending()
-                    viewModel.draftText = next
+                    viewModel.removeComposerChip(chip)
                     externalMutationRevision &+= 1
-                    let clamped = min(cursorUTF16, (next as NSString).length)
+                    let clamped = min(cursorUTF16, (viewModel.composerText as NSString).length)
                     cursorUTF16 = clamped
                     cursorRequest = clamped
                 }
@@ -493,7 +492,7 @@ public struct ThreadComposerBarView: View {
         #if os(iOS)
         ComposerTextEditor(
             text: Binding(
-                get: { viewModel.draftText },
+                get: { viewModel.composerText },
                 set: { next in
                     draftOriginTracker.recordEditorEmit(next)
                     if !next.isEmpty && !viewModel.isRestoringDraft {
@@ -502,7 +501,7 @@ public struct ThreadComposerBarView: View {
                             threadID: viewModel.threadID
                         )
                     }
-                    viewModel.draftText = next
+                    viewModel.composerText = next
                 }
             ),
             placeholder: viewModel.composerPlaceholder,
@@ -536,13 +535,13 @@ public struct ThreadComposerBarView: View {
         } action: { _, newHeight in
             guard abs(measuredEditorHeight - newHeight) > 0.5 else { return }
             measuredEditorHeight = newHeight
-            updateWrapLatch(draftLength: viewModel.draftText.count, editorHeight: newHeight)
+            updateWrapLatch(draftLength: viewModel.composerText.count, editorHeight: newHeight)
         }
         #else
         TextField(
             "",
             text: Binding(
-                get: { viewModel.draftText },
+                get: { viewModel.composerText },
                 set: { next in
                     if !next.isEmpty && !viewModel.isRestoringDraft {
                         ThreadPromptSuggestionStore.shared.dismiss(
@@ -550,7 +549,7 @@ public struct ThreadComposerBarView: View {
                             threadID: viewModel.threadID
                         )
                     }
-                    viewModel.draftText = next
+                    viewModel.composerText = next
                 }
             ),
             prompt: Text(viewModel.composerPlaceholder).foregroundStyle(palette.iconMuted.color),
@@ -573,28 +572,28 @@ public struct ThreadComposerBarView: View {
             proxy.size.height
         } action: { _, newHeight in
             measuredEditorHeight = newHeight
-            updateWrapLatch(draftLength: viewModel.draftText.count, editorHeight: newHeight)
+            updateWrapLatch(draftLength: viewModel.composerText.count, editorHeight: newHeight)
         }
         .accessibilityLabel(viewModel.composerPlaceholder)
         #endif
     }
 
     /// Bound to the view model, so the transcript still lands in this draft after the composer is gone. A visible
-    /// editor picks the change up through `onChange(of: viewModel.draftText)`.
+    /// editor picks the change up through `onChange(of: viewModel.composerText)`.
     private var dictationDraft: VoiceDraftEndpoint {
         let viewModel = viewModel
         return VoiceDraftEndpoint(
             read: {
-                let count = viewModel.draftText.count
+                let count = viewModel.composerText.count
                 return VoiceDraftSnapshot(
                     ownerKey: viewModel.draftKey,
-                    text: viewModel.draftText,
+                    text: viewModel.composerText,
                     selectionStart: count,
                     selectionEnd: count,
                     revision: 0
                 )
             },
-            commit: { text, _ in viewModel.draftText = text }
+            commit: { text, _ in viewModel.composerText = text }
         )
     }
 

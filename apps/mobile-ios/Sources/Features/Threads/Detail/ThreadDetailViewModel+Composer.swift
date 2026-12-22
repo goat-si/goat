@@ -4,7 +4,7 @@ import SwiftUI
 /// Composer-facing state of the thread view model: follow-up, trailing control, placeholder and resume.
 extension ThreadDetailViewModel {
     public var isMultilineDraft: Bool {
-        draftText.contains("\n") || draftText.count > 44
+        composerText.contains("\n") || composerText.count > 44
     }
 
     public var composerCornerRadius: CGFloat {

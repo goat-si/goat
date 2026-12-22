@@ -376,7 +376,7 @@ extension ThreadDetailViewModel {
         }
         guard editingQueuedEntry == nil, outboxEntries.contains(where: { $0.id == id }) else { return false }
         let isKo = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
-        let mergedText = Self.mergedPendingEditDraftText(currentDraft: draftText, pendingText: entry.text)
+        let mergedText = Self.mergedPendingEditDraftText(currentDraft: draftText, pendingText: ThreadUserMessageText.draft(entry.text))
         let uniqueIncoming = entry.attachments.filter { incoming in
             !stagedAttachments.contains(where: { $0.id == incoming.id })
         }

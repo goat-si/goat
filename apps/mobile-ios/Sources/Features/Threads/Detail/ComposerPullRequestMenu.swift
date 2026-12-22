@@ -97,7 +97,7 @@ struct ComposerPullRequestMenu: View {
     }
 
     private var trigger: ComposerTrigger? {
-        guard let found = detectComposerTrigger(text: viewModel.draftText, cursorUTF16: cursorUTF16),
+        guard let found = detectComposerTrigger(text: viewModel.composerText, cursorUTF16: cursorUTF16),
               found.kind == .pullRequest else { return nil }
         return found
     }
@@ -112,7 +112,7 @@ struct ComposerPullRequestMenu: View {
                         ?? composerTriggerEmptyMessage(kind: .pullRequest, isLoading: search.isLoading, query: trigger.query),
                     errorMessage: search.errorMessage,
                     onSelect: { row in
-                        let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.draftText)
+                        let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.composerText)
                         onApply(applied.text, applied.cursorUTF16)
                     },
                     onDismiss: { dismissedStart = trigger.rangeStart },

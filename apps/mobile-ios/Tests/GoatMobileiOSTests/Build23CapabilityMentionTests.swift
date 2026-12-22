@@ -1,0 +1,200 @@
+import XCTest
+@testable import GoatMobileiOSCore
+
+/// CEO phone report on Build 22 (2026-12-22): a sent `@Browser` message showed its raw `<goat_context>` block and
+/// `[Capability: Browser; ref=capability_browser]`, and the composer showed `[Browser](goat-context://…)`.
+@MainActor
+final class Build23CapabilityMentionTests: XCTestCase {
+    private nonisolated static let browserLink = "[Browser](goat-context://v1/capability/capability_browser)"
+    private nonisolated static let phoneLink = "[Phone](goat-context://v1/phone-capability/capability_phone)"
+
+    private func makeViewModel() -> ThreadDetailViewModel {
+        ThreadDetailViewModel(threadID: "thr", machineID: "env", client: PreviewGoatCoreClient())
+    }
+
+    /// Picks a row of the `@` menu the way `ComposerMentionMenu` does, with the caret at the end of the shown text.
+    private func pick(_ candidate: ComposerTriggerCandidate, in composer: some ComposerMentionDrafting) throws -> Int {
+        let text = composer.composerText
+        let trigger = try XCTUnwrap(ComposerMentionSource.mentionTrigger(text: text, cursorUTF16: text.utf16.count))
+        let applied = applyComposerTriggerAction(candidate.action, trigger: trigger, text: text)
+        return composer.applyComposerText(applied.text, cursorUTF16: applied.cursorUTF16)
+    }
+
+    private func capability(_ id: String) throws -> ComposerTriggerCandidate {
+        try XCTUnwrap(ComposerMentionSource.capabilityCandidates().first { $0.id == "capability:\(id)" })
+    }
+
+    private func thread(_ id: String, title: String) throws -> ComposerTriggerCandidate {
+        let summary = ThreadSummary(
+            id: "env::\(id)", title: title, projectName: "p", machineName: "Mac", previewText: "",
+            runState: .idle, unreadCount: 0, isPinned: false, machineID: "env"
+        )
+        return try XCTUnwrap(ComposerMentionSource.threadCandidates([summary]).first)
+    }
+
+    private func assertClean(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
+        for leak in ["goat_context", "goat-context://", "ref=capability", "[Capability", "capability:", "<context"] {
+            XCTAssertFalse(text.contains(leak), "\(leak) in \(text)", file: file, line: line)
+        }
+    }
+
+    // MARK: - Sent message
+
+    func testASentBrowserMessageReadsAsWritten() {
+        let sent = ComposerContextSerializer.prepareForSend(text: "직접 상황을 \(Self.browserLink) 로봐봐").text
+        XCTAssertTrue(sent.contains("[Capability: Browser; ref=capability_browser]"))
+        XCTAssertTrue(sent.contains(#"<goat_context version="1">"#))
+        XCTAssertEqual(ThreadUserMessageText.display(sent), "직접 상황을 @Browser 로봐봐")
+        XCTAssertEqual(ThreadUserMessageText.display(sent.replacingOccurrences(of: "\n", with: "\r\n")), "직접 상황을 @Browser 로봐봐")
+        XCTAssertTrue(ComposerInlineTokens.collect(in: "직접 상황을 @Browser 로봐봐").contains { $0.source == "@Browser" }, "drawn as a tinted mention")
+
+        let newTask = ComposerContextWireSerializer.prepareForSend(text: "\(Self.browserLink) and \(Self.phoneLink)").text
+        XCTAssertEqual(ThreadUserMessageText.display(newTask), "@Browser and @Phone")
+        XCTAssertEqual(ThreadUserMessageText.display("Queued \(Self.browserLink) and [@Computer](capability:computer-use)"), "Queued @Browser and @Computer")
+    }
+
+    func testCopyAndPromptLinkHoldNoRawContext() throws {
+        let sent = ComposerContextSerializer.prepareForSend(text: "Check \(Self.browserLink) now").text
+        let link = try XCTUnwrap(ThreadPromptLink.link(forMessage: ThreadUserMessageText.display(sent)))
+        XCTAssertEqual(link, "goat2://new?prompt=Check+%40Browser+now")
+        let source = try String(contentsOf: Self.detail("ThreadMessageComponents.swift"), encoding: .utf8)
+        let bubble = try XCTUnwrap(source.components(separatedBy: "private func userBubbleBody").last?.components(separatedBy: "private func flatCanvasBody").first)
+        XCTAssertEqual(bubble.components(separatedBy: "message.body").count, 2, "only Edit may read the stored text")
+        XCTAssertTrue(bubble.contains("ThreadMessageEditButton(messageID: message.id, text: message.body)"))
+        let strip = try String(contentsOf: Self.detail("ThreadQueueStripView.swift"), encoding: .utf8)
+        XCTAssertFalse(strip.contains(": input.text)") || strip.contains(": entry.text)"))
+    }
+
+    func testOnlyARecognizedBlockAtTheEndIsRemoved() {
+        let browser = "<context kind=\"capability\" id=\"capability_browser\">\ncapability: browser\n</context>"
+        func block(_ entries: String) -> String { "<goat_context version=\"1\">\n\(entries)\n</goat_context>" }
+        let marker = "[Capability: Browser; ref=capability_browser]"
+        let unchanged = [
+            "What does `<goat_context version=\"1\">` mean?",
+            "```xml\nUse \(marker)\n\(block(browser))\n```",
+            "Use \(marker)\n\n\(block(browser))\n\nand more text",
+            "Use `\(marker)`\n\n\(block(browser))",
+            "No marker\n\n\(block(browser))",
+            "Use \(marker) without a block",
+            "Use \(marker)\n\n\(block("free text"))",
+        ]
+        for text in unchanged { XCTAssertEqual(ThreadUserMessageText.display(text), text) }
+
+        let file = "<context kind=\"file\" id=\"f1\">\na.txt\n</context>"
+        XCTAssertEqual(ThreadUserMessageText.display("Use \(marker)\n\n\(block(browser + "\n" + file))"), "Use @Browser\n\n\(block(file))")
+        let review = "<review_comment id=\"1\">\nFix\n</review_comment>"
+        XCTAssertEqual(ThreadUserMessageText.display("Use \(marker)\n\n\(block(browser))\n\n\(review)"), "Use @Browser\n\n\(review)")
+        XCTAssertEqual(ThreadUserMessageText.display("`\(marker)` is \(marker)\n\n\(block(browser))"), "`\(marker)` is @Browser")
+    }
+
+    // MARK: - Composer
+
+    func testPickingBrowserShowsAMentionAndSendsTheSameMessage() throws {
+        let vm = makeViewModel()
+        vm.composerText = "직접 상황을 @bro"
+        let caret = try pick(capability("browser"), in: vm)
+        XCTAssertEqual(vm.composerText, "직접 상황을 @Browser ")
+        XCTAssertEqual(caret, vm.composerText.utf16.count)
+        XCTAssertEqual(ComposerContextSerializer.extractChips(from: vm.draftText).map(\.label), ["Browser"])
+
+        // Every step of Hangul composition: the editor must get back exactly what it holds.
+        for step in ["ㄹ", "로", "롭", "로보", "로봐", "로봐ㅂ", "로봐봐"] {
+            let shown = "직접 상황을 @Browser " + step
+            vm.composerText = shown
+            XCTAssertEqual(vm.composerText, shown)
+        }
+        assertClean(vm.composerText)
+        XCTAssertEqual(
+            ComposerContextSerializer.prepareForSend(text: vm.draftText),
+            ComposerContextSerializer.prepareForSend(text: "직접 상황을 \(Self.browserLink) 로봐봐")
+        )
+    }
+
+    func testAMentionStaysAReferenceWhileTheTextAroundItChanges() throws {
+        let vm = makeViewModel()
+        vm.composerText = "@phone"
+        _ = try pick(capability("phone"), in: vm)
+        for shown in ["@Phone로", "see @Phone, then", "@Phone.", "(@Phone)", "A\n@Phone\nB"] {
+            vm.composerText = shown
+            XCTAssertEqual(vm.composerText, shown)
+            XCTAssertTrue(vm.draftText.contains(Self.phoneLink), shown)
+        }
+        for shown in ["@Phon", "@Phones", "x@Phone", "@Phone/a", "@Phone.md", "`@Phone`", "!@Phone"] {
+            vm.composerText = shown
+            XCTAssertEqual(vm.composerText, shown)
+            XCTAssertEqual(vm.draftText, shown, "no longer a reference")
+        }
+        vm.composerText = ""
+        vm.composerText = "@Phone"
+        XCTAssertEqual(vm.draftText, "@Phone", "typing the word asks for nothing")
+    }
+
+    func testRemovingAChipRemovesItsMention() throws {
+        let vm = makeViewModel()
+        vm.composerText = "Use @bro"
+        _ = try pick(capability("browser"), in: vm)
+        vm.composerText += "now"
+        vm.removeComposerChip(try XCTUnwrap(ComposerContextSerializer.extractChips(from: vm.draftText).first))
+        XCTAssertEqual(vm.composerText, "Use now")
+        vm.composerText = "Use @Browser now"
+        XCTAssertEqual(vm.draftText, "Use @Browser now")
+    }
+
+    func testThreadsWithOneTitleKeepTheirOwnTargets() throws {
+        let vm = makeViewModel()
+        vm.composerText = "@thread:fix"
+        _ = try pick(thread("t1", title: "Fix `login` flow"), in: vm)
+        vm.composerText += "@thread:fix"
+        let caret = try pick(thread("t2", title: "Fix `login` flow"), in: vm)
+        XCTAssertEqual(vm.composerText, "@Fix 'login' flow @Fix 'login' flow (2) ")
+        XCTAssertEqual(caret, vm.composerText.utf16.count)
+        XCTAssertEqual(ComposerContextSerializer.prepareForSend(text: vm.draftText).contextRecords.map(\.threadID), ["t1", "t2"])
+        vm.composerText = "@Fix 'login' flow (2) "
+        XCTAssertEqual(vm.composerText, "@Fix 'login' flow (2) ")
+        XCTAssertEqual(ComposerContextSerializer.prepareForSend(text: vm.draftText).contextRecords.map(\.threadID), ["t2"])
+    }
+
+    func testStoredLinksAndEditedMessagesOpenClean() {
+        let vm = makeViewModel()
+        vm.draftText = "Go [@Browser](capability:browser)now"
+        XCTAssertEqual(vm.composerText, "Go @Browser now")
+        vm.composerText = "Go @Browser now!"
+        XCTAssertEqual(ComposerContextSerializer.extractChips(from: vm.draftText).count, 1)
+
+        let sent = ComposerContextSerializer.prepareForSend(text: "Open \(Self.browserLink) here").text
+        let entry = OutboxMessageEntry(
+            id: "q1", threadID: "thr", text: sent, attachments: [], createdAt: Date()
+        )
+        vm.beginEditingQueuedMessage(entry)
+        XCTAssertEqual(vm.composerText, "Open @Browser here")
+        XCTAssertEqual(ComposerContextSerializer.prepareForSend(text: vm.draftText).text, sent)
+        vm.cancelEditingQueuedMessage()
+        XCTAssertEqual(vm.composerText, "Go @Browser now!")
+
+        let edit = ThreadBranchState()
+        edit.rewindEditedText = ThreadUserMessageText.draft(sent)
+        XCTAssertEqual(edit.composerText, "Open @Browser here")
+        edit.composerText = "Open @Browser there"
+        XCTAssertEqual(ComposerContextSerializer.prepareForSend(text: edit.rewindEditedText).text, sent.replacingOccurrences(of: "here\n", with: "there\n"))
+    }
+
+    func testTheNewTaskComposerShowsMentionsToo() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("b23-mention-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let store = NewTaskDraftStore(fileURL: directory.appendingPathComponent("drafts.json"), scheduler: { _, work in work() })
+        let flow = NewTaskFlowStore(client: PreviewGoatCoreClient(), store: store)
+        store.update("d1") { $0.environmentId = "mac-studio"; $0.projectId = "proj-goat" }
+        let vm = NewTaskDraftViewModel(draftId: "d1", flow: flow, onOpenThread: { _ in })
+        vm.composerText = "@bro"
+        _ = try pick(XCTUnwrap(NewTaskComposerTriggerLogic.capabilityCandidates().first { $0.id == "capability:browser" }), in: vm)
+        vm.composerText += "@app:saf"
+        _ = try pick(XCTUnwrap(NewTaskComposerTriggerLogic.appCandidates([NewTaskMentionApp(bundleID: "com.apple.Safari", name: "Safari")]).first), in: vm)
+        XCTAssertEqual(vm.composerText, "@Browser @Safari ")
+        XCTAssertEqual(vm.text, "\(Self.browserLink) [Safari](goat-context://v1/app/com.apple.Safari) ")
+    }
+
+    private nonisolated static func detail(_ name: String) -> URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Features/Threads/Detail/\(name)")
+    }
+}
