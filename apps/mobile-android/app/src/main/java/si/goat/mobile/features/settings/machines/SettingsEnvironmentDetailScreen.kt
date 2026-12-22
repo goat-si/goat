@@ -106,6 +106,7 @@ fun SettingsEnvironmentDetailScreen(
         },
     )
     val worktrees = rememberWorktreeInventory(environmentId, coreClient)
+    val computerUse = rememberComputerUseReadiness(environmentId, coreClient)
     var worktreesOpen by rememberSaveable(environmentId) { mutableStateOf(false) }
     if (worktrees != null && worktreesOpen) {
         BackHandler { worktreesOpen = false }
@@ -115,6 +116,7 @@ fun SettingsEnvironmentDetailScreen(
             viewModel = viewModel,
             actions = actions,
             modifier = modifier,
+            computerUse = computerUse,
             onOpenWorktrees = worktrees?.let { inventory ->
                 {
                     if (inventory.uiState.value.inventory != null) inventory.load()
@@ -125,12 +127,32 @@ fun SettingsEnvironmentDetailScreen(
     }
 }
 
-/** Null when this phone cannot ask the machine itself: `list_worktrees` takes no `machine`, so a relayed one never answers. */
+/**
+ * Null when this phone cannot ask the machine itself. The host refuses `list_worktrees` and `computer_use_permissions`
+ * for another machine on a phone connection, so a relayed one never answers.
+ */
+@Composable
+private fun directHostRpc(environmentId: String, coreClient: GoatCoreClient): LiveViewHostRpc? {
+    val catalog by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
+    val relayed = catalog.environments.any { it.environmentId == environmentId && it.fleet != null }
+    return (coreClient as? LiveViewHostRpc)?.takeUnless { relayed }
+}
+
+@Composable
+private fun rememberComputerUseReadiness(environmentId: String, coreClient: GoatCoreClient): ComputerUseReadinessViewModel? {
+    val hostRpc = directHostRpc(environmentId, coreClient) ?: return null
+    return viewModel(
+        key = "computer-use-readiness-$environmentId",
+        factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST") // Builds only ComputerUseReadinessViewModel.
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = ComputerUseReadinessViewModel(hostRpc, environmentId) as T
+        },
+    )
+}
+
 @Composable
 private fun rememberWorktreeInventory(environmentId: String, coreClient: GoatCoreClient): WorktreeInventoryViewModel? {
-    val hostRpc = coreClient as? LiveViewHostRpc ?: return null
-    val catalog by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
-    if (catalog.environments.any { it.environmentId == environmentId && it.fleet != null }) return null
+    val hostRpc = directHostRpc(environmentId, coreClient) ?: return null
     return viewModel(
         key = "worktree-inventory-$environmentId",
         factory = object : ViewModelProvider.Factory {
@@ -146,6 +168,7 @@ internal fun SettingsEnvironmentDetailContent(
     viewModel: SettingsEnvironmentDetailViewModel,
     actions: SettingsActions,
     modifier: Modifier = Modifier,
+    computerUse: ComputerUseReadinessViewModel? = null,
     onOpenWorktrees: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -212,6 +235,9 @@ internal fun SettingsEnvironmentDetailContent(
                     item { EnvironmentDirectConnectionSection(detail, state, viewModel) }
                     item { EnvironmentDirectModeSection(detail) }
                     item { EnvironmentDirectAddressesSection(detail, viewModel) }
+                    if (computerUse != null && state.isConnected && detail.canRead) {
+                        item(key = "computer-use") { EnvironmentComputerUseSection(computerUse) }
+                    }
                     if (actions.canOpen(SettingsTarget.PairMachine(routeFor = detail.environmentId))) {
                         item {
                             EnvironmentRoutesCard(detail = detail, actions = actions)

@@ -22,6 +22,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,12 +32,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.settings.bot.AutomationInsetSection
 import si.goat.mobile.features.settings.bot.AutomationPillButton
 import si.goat.mobile.features.settings.bot.AutomationToggleRow
 import si.goat.mobile.features.settings.bot.AutomationValueRow
+import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
 import si.goat.mobile.features.settings.pages.ProjectOverviewState
+import si.goat.mobile.features.settings.pages.SettingsProjectCheckout
 import si.goat.mobile.features.settings.SettingsConfirmation
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.pages.SettingsProjectOverviewLogic
@@ -61,6 +68,9 @@ internal fun SettingsProjectOverviewScreen(
     val colors = GoatTheme.colors
     var scopeOpen by remember { mutableStateOf(false) }
     val resolved = SettingsProjectOverviewLogic.resolve(snapshot, state.effectiveScope)
+    val checkouts = (resolved as? ProjectOverviewState.Ready)?.visibleCheckouts.orEmpty()
+    val details = rememberProjectDetails(checkouts)
+    val detailState = details?.uiState?.collectAsStateWithLifecycle()?.value ?: ProjectDetailsUiState()
 
     Column(Modifier.fillMaxWidth()) {
         Row(
@@ -150,17 +160,23 @@ internal fun SettingsProjectOverviewScreen(
                 }
                 is ProjectOverviewState.Ready -> {
                     item {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = resolved.displayName,
-                                style = MaterialTheme.typography.titleLarge,
-                                color = colors.foreground,
-                            )
-                            Text(
-                                text = SettingsProjectOverviewLogic.checkoutCountLabel(resolved.visibleCheckouts.size),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.foregroundMuted,
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            if (details != null) {
+                                val icon = checkouts.firstNotNullOfOrNull { detailState.projects[ProjectRef(it.environmentId, it.id)]?.icon }
+                                ProjectIconBadge(icon, size = 48.dp)
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = resolved.displayName,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = colors.foreground,
+                                )
+                                Text(
+                                    text = SettingsProjectOverviewLogic.checkoutCountLabel(resolved.visibleCheckouts.size),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.foregroundMuted,
+                                )
+                            }
                         }
                     }
 
@@ -284,6 +300,8 @@ internal fun SettingsProjectOverviewScreen(
                         }
                     }
 
+                    if (details != null) projectDetailItems(checkouts, snapshot.environments, detailState, details)
+
                     item {
                         AutomationInsetSection(title = stringResource(R.string.settings_suite_danger)) {
                             AutomationValueRow(
@@ -308,4 +326,21 @@ internal fun SettingsProjectOverviewScreen(
             }
         }
     }
+}
+
+/** Null in previews and demo, where no machine can be asked. */
+@Composable
+private fun rememberProjectDetails(checkouts: List<SettingsProjectCheckout>): ProjectDetailsViewModel? {
+    val rpc = LiveSettingsSuiteRuntimeBindings.liveViewHttp ?: return null
+    val details: ProjectDetailsViewModel = viewModel(
+        // A new client (another pairing, or demo off) starts from an empty page instead of the old client's rows.
+        key = "settings-project-details-${System.identityHashCode(rpc)}",
+        factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST") // Builds only ProjectDetailsViewModel.
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = ProjectDetailsViewModel(rpc) as T
+        },
+    )
+    val environmentIds = checkouts.mapTo(LinkedHashSet()) { it.environmentId }
+    LaunchedEffect(details, environmentIds) { details.follow(environmentIds) }
+    return details
 }
