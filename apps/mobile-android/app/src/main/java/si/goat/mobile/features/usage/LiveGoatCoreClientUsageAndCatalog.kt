@@ -215,14 +215,16 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         resolvedRt?.let { params.put("runtimeMode", it) }
         mapSelectionToInteractionMode(selection.mode)?.let { mode ->
             // A host with Plan off refuses the whole change, so "plan" only goes to a provider that offers it.
-            val offered = { listOfNotNull(environmentId, fallbackEnvId).any { offersPlan(it, selection.providerInstanceId ?: current.providerInstanceId, modelId) } }
-            if (mode != "plan" || offered()) params.put("interactionMode", mode)
+            if (mode != "plan" || offersPlan(listOfNotNull(environmentId, fallbackEnvId), selection.providerInstanceId ?: current.providerInstanceId, modelId)) {
+                params.put("interactionMode", mode)
+            }
         }
         return params
     }
 
-    private fun offersPlan(environmentId: String, instanceId: String?, modelId: String): Boolean =
-        ProviderSlashCommandParser.resolveFor(environmentId, instanceId, modelId).providerOffersPlan
+    /** The first of [environments] whose providers are known decides, so another computer never answers for the thread's own. */
+    private fun offersPlan(environments: List<String>, instanceId: String?, modelId: String): Boolean =
+        environments.map { ProviderSlashCommandParser.resolveFor(it, instanceId, modelId) }.firstOrNull { it.hasCatalogEntry }?.providerOffersPlan == true
 
     private data class CatalogLookup(val allowed: Set<String>?, val unique: String?, val loaded: Boolean, val env: String)
 

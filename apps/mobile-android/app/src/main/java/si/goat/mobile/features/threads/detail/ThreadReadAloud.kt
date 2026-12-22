@@ -29,10 +29,12 @@ internal class ThreadReadAloud(private val engine: ThreadSpeechEngine) {
     private val mutable = MutableStateFlow(ThreadReadAloudState())
     val state: StateFlow<ThreadReadAloudState> = mutable.asStateFlow()
     private var turn = 0
+    private var reader: Any? = null
 
-    /** Starts reading [key], in place of any other message. */
-    fun read(key: String, markdown: String, ui: Locale, codeSummary: String) {
+    /** Starts reading [key], in place of any other message. [screen] is the thread on screen that asked. */
+    fun read(screen: Any, key: String, markdown: String, ui: Locale, codeSummary: String) {
         engine.stop()
+        reader = screen
         val mine = ++turn
         val spoken = ThreadSpokenText.of(markdown, codeSummary)
         if (spoken.isEmpty()) { mutable.value = ThreadReadAloudState(); return }
@@ -50,9 +52,11 @@ internal class ThreadReadAloud(private val engine: ThreadSpeechEngine) {
         mutable.value = ThreadReadAloudState()
     }
 
-    /** Leaving the thread ends the reading and frees the engine. */
-    fun leave() {
+    /** Leaving the thread ends its reading and frees the engine. Another thread's reading goes on. */
+    fun leave(screen: Any) {
+        if (reader != null && reader !== screen) return
         stop()
+        reader = null
         engine.release()
     }
 

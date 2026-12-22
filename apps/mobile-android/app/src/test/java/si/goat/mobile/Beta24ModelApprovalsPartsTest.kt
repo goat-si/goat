@@ -12,6 +12,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.core.rpc.LiveGoatCoreClientCardMetadata
 import si.goat.mobile.features.threads.ComposerModelBlock
 import si.goat.mobile.features.threads.ComposerModelDetails
 import si.goat.mobile.features.threads.ComposerModelOption
@@ -128,12 +129,26 @@ class Beta24ModelApprovalsPartsTest : Beta23BranchingHarness() {
         fun parent(meta: ThreadListItemMetadata.() -> ThreadListItemMetadata) =
             resolveThreadParent(ref, ThreadListItemMetadata("$env::child", env).meta(), workspace)?.ref
         assertEquals(GoatThreadRef(env, "p"), parent { copy(directParentThreadId = "p") })
-        assertEquals("A fork", GoatThreadRef(env, "f"), parent { copy(launchedByKind = "fork", rawLaunchedByThreadId = "f") })
         assertEquals("Started from the other computer", GoatThreadRef(hub, "l"), parent { copy(launchedByThreadId = "l", launchedByEnvironmentId = hub) })
         assertNull("A computer this phone does not know", parent { copy(rawLaunchedByThreadId = "l", rawLaunchedByEnvironmentId = "node-x") })
+        assertEquals("Moved under another thread in the list", GoatThreadRef(env, "g"), parent { copy(launchedByThreadId = "g") })
         assertNull("It has Back to main thread", parent { copy(sideChatOfThreadId = "p", directParentThreadId = "p") })
         assertNull(parent { copy(directParentThreadId = "child") })
         assertNull(parent { this })
+    }
+
+    /** What the host writes on a card (core/fork/coordinator.rs): a plain fork has neither a parent nor a launch source. */
+    @Test
+    fun aForkLeadsBackToItsSource() {
+        fun meta(card: String) = LiveGoatCoreClientCardMetadata.parseCardMetadata(
+            transportEnvironmentId = env, scopedId = "$env::child", cardEnvId = env, projectNames = emptyMap(), projectRootsById = emptyMap(),
+            obj = JSONObject(card), nowMs = 1L,
+        )
+        fun parent(card: String) = resolveThreadParent(GoatThreadRef(env, "child"), meta(card), BranchClient(snapshot()).workspace.value)?.ref?.threadId
+        assertEquals("src", parent("""{"id":"child","kind":"user","forkedFrom":{"threadId":"src","seq":4,"runId":"r1"}}"""))
+        assertEquals("The parent comes first", "p", parent("""{"id":"child","kind":"user","forkedFrom":{"threadId":"src","seq":4},"parent":{"threadId":"p"}}"""))
+        assertEquals("Then who started it", "l", parent("""{"id":"child","kind":"user","forkedFrom":{"threadId":"src","seq":4},"launchedBy":{"kind":"launch","threadId":"l"}}"""))
+        assertNull(parent("""{"id":"child","kind":"user","forkedFrom":null}"""))
     }
 
     // ---- Reading aloud ----
@@ -155,24 +170,29 @@ class Beta24ModelApprovalsPartsTest : Beta23BranchingHarness() {
     fun oneMessageIsReadAtATime() {
         val engine = FakeEngine()
         val reader = ThreadReadAloud(engine)
-        reader.read("a", "Hello.", Locale.US, "Code.")
+        val here = Any()
+        reader.read(here, "a", "Hello.", Locale.US, "Code.")
         val endOfA = engine.onEnd
         assertEquals("a", reader.state.value.readingKey)
-        reader.read("b", "안녕하세요", Locale.US, "Code.")
+        reader.read(here, "b", "안녕하세요", Locale.US, "Code.")
         endOfA()
         assertEquals("The end of the first one does not end the second", "b", reader.state.value.readingKey)
         reader.stop()
         assertNull(reader.state.value.readingKey)
         engine.onError()
         assertNull("Stopped is not failed", reader.state.value.failedKey)
-        reader.read("c", "Again.", Locale.US, "Code.")
+        reader.read(here, "c", "Again.", Locale.US, "Code.")
         engine.onError()
         assertEquals("c", reader.state.value.failedKey)
         reader.failureShown()
         assertNull(reader.state.value.failedKey)
-        reader.leave()
-        assertEquals("release", engine.log.last())
-        assertEquals(listOf("en-US: Hello.", "ko-KR: 안녕하세요", "en-US: Again."), engine.log.filter { ':' in it })
+        reader.read(here, "d", "More.", Locale.US, "Code.")
+        reader.leave(Any())
+        assertEquals("Another thread that closes does not stop this one", "d", reader.state.value.readingKey)
+        reader.leave(here)
+        assertNull("Leaving the thread stops it", reader.state.value.readingKey)
+        assertEquals(listOf("stop", "release"), engine.log.takeLast(2))
+        assertEquals(listOf("en-US: Hello.", "ko-KR: 안녕하세요", "en-US: Again.", "en-US: More."), engine.log.filter { ':' in it })
     }
 
     @Test
@@ -198,6 +218,16 @@ class Beta24ModelApprovalsPartsTest : Beta23BranchingHarness() {
         assertEquals("Name, Size a, 1", said("| Name | Size |\n|---|---|\n| a | 1 |"))
         assertEquals("snake_case_name stays", said("snake_case_name stays"))
         assertEquals("", said("---\n\n"))
+        assertEquals("Build status", said("[![Build status](https://ci/x.svg)](https://ci)"))
+    }
+
+    @Test
+    fun hostileTextDoesNotHoldUpTheScreen() {
+        val lines = listOf("|" + "-".repeat(60_000) + "x", "[".repeat(60_000), "[a](".repeat(15_000), "[^".repeat(30_000), "`a".repeat(30_000), "<a".repeat(30_000), "*a".repeat(30_000), "- ".repeat(30_000) + "x", "> ".repeat(30_000) + "x", "_".repeat(60_000), "`".repeat(60_000))
+        val start = System.nanoTime()
+        lines.forEach { ThreadSpokenText.chunks(ThreadSpokenText.of(it, "Code.")) }
+        val seconds = (System.nanoTime() - start) / 1e9
+        assertTrue("It took $seconds s", seconds < 10)
     }
 
     @Test

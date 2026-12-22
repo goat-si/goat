@@ -168,6 +168,12 @@ class Beta24ModelApprovalsTest : Beta23BranchingHarness() {
             press("Context Window")
             Popups.press("1M")
             assertTrue("${texts()}", has("1M"))
+            press("Change model, current Opus")
+            press("Close")
+            assertEquals(
+                mapOf("ultracode" to ComposerOptionValue.Flag(true), "contextWindow" to ComposerOptionValue.Text("1m")),
+                sent.single().optionSelections,
+            )
         }
         picker(all[1]) { assertTrue("${texts()}", has("Thinking")) }
     }
@@ -303,12 +309,25 @@ class Beta24ModelApprovalsTest : Beta23BranchingHarness() {
     }
 
     @Test
+    fun nq06_typingNoDeclinesOnce() {
+        val plain = ApprovalHost(card, openedLine)
+        type("no", plain) { assertEquals("no", plain.answers.single().first); assertEquals(emptyList<String>(), plain.outcomes()) }
+        val relayed = ApprovalHost(card, openedLine, relayed = true)
+        type("거절", relayed) { viewModel ->
+            assertEquals("Chat cannot reach it, so it is declined as before", listOf("decline"), relayed.outcomes())
+            assertTrue(relayed.answers.isEmpty())
+            assertEquals("", viewModel.uiState.value.draftText)
+        }
+    }
+
+    @Test
     fun nq06_yesNeverDeclinesACardThatNeedsATap() {
         val second = openedLine.replace("req-1", "req-2").replace("\"seq\":9", "\"seq\":10")
         val hosts = mapOf(
             "two open requests" to ApprovalHost(card, "$openedLine,$second"),
             "another computer" to ApprovalHost(card, openedLine, relayed = true),
             "a card that changed" to ApprovalHost(card.copy(detail = "rm -rf /"), openedLine),
+            "a computer use request" to ApprovalHost(card, openedLine.dropLast(1) + ",\"computerUseApp\":{\"app\":\"Safari\"}}"),
             "a refusal" to ApprovalHost(card, openedLine).apply { result = CoreActionResult.Rejected("Approval card changed; tap the card to review.") },
         )
         for ((case, host) in hosts) type("yes", host) { viewModel ->

@@ -12,18 +12,21 @@ import si.goat.mobile.navigation.GoatThreadRef
 internal data class ThreadParentLink(val ref: GoatThreadRef, val title: String?)
 
 /**
- * Web shows the parent, and without one the thread that launched this (ThreadHeaderBreadcrumb.tsx:25). A side chat has its
- * own "Back to main thread". A parent on a computer this phone does not know cannot be opened, so it gets no link.
+ * Web shows the parent, else the thread that launched this one, else the one it was forked from (ThreadHeaderBreadcrumb.tsx:25,
+ * ThreadColumn.tsx:859). A side chat has its own "Back to main thread". A parent on a computer this phone does not know
+ * cannot be opened, so it gets no link.
  */
 internal fun resolveThreadParent(ref: GoatThreadRef, meta: ThreadListItemMetadata?, workspace: WorkspaceSnapshot): ThreadParentLink? {
     if (meta != null && (meta.isSideChat || !meta.sideChatOfThreadId.isNullOrBlank())) return null
     val own = workspace.threads.firstOrNull { it.at(ref.environmentId) == ref }
-    // Each id comes with the computer it is on; a direct parent is always on the same one.
+    // Each id comes with the computer it is on; a direct parent and the source of a fork are always on the same one.
     val (id, environment) = listOf(
         meta?.directParentThreadId to null,
-        own?.parentThreadId to own?.parentEnvironmentId,
+        meta?.rawLaunchedByThreadId to meta?.rawLaunchedByEnvironmentId,
+        meta?.forkedFromThreadId to null,
+        // Where the person put it in the list.
         meta?.launchedByThreadId to meta?.launchedByEnvironmentId,
-        meta?.rawLaunchedByThreadId to (meta?.launchedByEnvironmentId ?: meta?.rawLaunchedByEnvironmentId),
+        own?.parentThreadId to own?.parentEnvironmentId,
     ).firstOrNull { !it.first.isNullOrBlank() } ?: return null
     val scoped = HostScopedThreadId.parse(id!!.trim(), environment?.trim()?.ifEmpty { null } ?: ref.environmentId)
     val parent = GoatThreadRef(scoped.environmentId.ifBlank { ref.environmentId }, scoped.threadId)

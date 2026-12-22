@@ -361,11 +361,12 @@ internal fun ThreadMessageActionSheetHost(
     val branchState by (branches?.state ?: NoBranchControls).collectAsStateWithLifecycle()
     val canSwitch = branchState.canUseControls && actions.siblingBranches.any { !it.isActive && it.targetRunId.isNotBlank() }
     val reader = remember(context) { ThreadReadAloud.of(context) }
+    val screen = remember { Any() }
     val reading by reader.state.collectAsStateWithLifecycle()
     val codeSummary = stringResource(R.string.b24m_read_aloud_code)
     val readFailed = stringResource(R.string.b24m_read_aloud_failed)
     // Turning the phone builds the screen anew, and the reading goes on.
-    DisposableEffect(reader) { onDispose { if ((context as? Activity)?.isChangingConfigurations != true) reader.leave() } }
+    DisposableEffect(reader) { onDispose { if ((context as? Activity)?.isChangingConfigurations != true) reader.leave(screen) } }
     LaunchedEffect(reading.failedKey) {
         if (reading.failedKey == null) return@LaunchedEffect
         Toast.makeText(context, readFailed, Toast.LENGTH_LONG).show()
@@ -416,7 +417,7 @@ internal fun ThreadMessageActionSheetHost(
                     ThreadMessageActionKind.QUOTE_REPLY ->
                         actions.onQuoteReply?.invoke(target.rawMarkdown)
                     ThreadMessageActionKind.READ_ALOUD ->
-                        reader.read(target.key, target.rawMarkdown, context.resources.configuration.locales[0], codeSummary)
+                        reader.read(screen, target.key, target.rawMarkdown, context.resources.configuration.locales[0], codeSummary)
                     ThreadMessageActionKind.STOP_READING -> reader.stop()
                     ThreadMessageActionKind.EDIT_AND_RESEND ->
                         branches?.beginEdit(target.item.id, target.editText)

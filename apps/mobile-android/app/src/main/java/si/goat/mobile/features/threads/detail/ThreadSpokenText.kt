@@ -6,13 +6,12 @@ import java.util.Locale
 internal object ThreadSpokenText {
     private const val MAX_CHUNK = 600
     private val FENCE = Regex("""^\s*(`{3,}|~{3,})([^\n]*)$""")
-    private val RULE = Regex("""^(?:[-*_]\s*){3,}$""")
-    private val TABLE_RULE = Regex("""^[|\s:-]*-[|\s:-]*$""")
-    private val LINE_MARK = Regex("""^(?:>\s*)*(?:#{1,6}\s+|(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]]\s+)?)?""")
+    private val LINE_MARK = Regex("""^(?:>[>\s]*)?(?:#{1,6}\s+|(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]]\s+)?)?""")
     private val CODE = Regex("""(`+)([^`]+)\1""")
-    private val LINK = Regex("""!?\[([^\]\n]*)]\([^)\n]*\)""")
-    private val REFERENCE = Regex("""!?\[([^\]\n]+)]\[[^\]\n]*]""")
-    private val FOOTNOTE = Regex("""\[\^[^\]\n]+]:?""")
+    // The limits keep a long line of open brackets from taking quadratic time.
+    private val LINK = Regex("""!?\[([^\[\]\n]{0,400})]\([^)\n]{0,1000}\)""")
+    private val REFERENCE = Regex("""!?\[([^\[\]\n]{1,400})]\[[^\[\]\n]{0,400}]""")
+    private val FOOTNOTE = Regex("""\[\^[^\[\]\n]{1,100}]:?""")
     private val URL = Regex("""<?\bhttps?://[^\s)>]+>?""", RegexOption.IGNORE_CASE)
     private val COMMENT = Regex("""<!--[\s\S]*?(?:-->|$)""")
     private val TAG = Regex("""</?[A-Za-z][^<>\n]*>""")
@@ -39,12 +38,15 @@ internal object ThreadSpokenText {
                 continue
             }
             val text = line.trim()
-            if (text.isEmpty() || RULE.matches(text) || ('|' in text && TABLE_RULE.matches(text))) continue
+            if (text.isEmpty() || isRule(text) || isTableRule(text)) continue
             parts += if (text.startsWith("|")) text.trim('|').split('|').map(::inline).filter(String::isNotEmpty).joinToString(", ")
             else inline(LINE_MARK.replaceFirst(text, ""))
         }
         return parts.filter(String::isNotBlank).joinToString(" ").replace(SPACES, " ").trim()
     }
+
+    private fun isRule(text: String) = text.all { it in "-*_ \t" } && text.count { it in "-*_" } >= 3
+    private fun isTableRule(text: String) = '|' in text && '-' in text && text.all { it in "|-: \t" }
 
     private fun inline(line: String): String = buildString {
         var from = 0
@@ -56,7 +58,8 @@ internal object ThreadSpokenText {
     }.replace(SPACES, " ").trim()
 
     private fun prose(text: String): String = text
-        .replace(LINK, "$1").replace(FOOTNOTE, "").replace(REFERENCE, "$1").replace(URL, " ").replace(TAG, " ")
+        // Twice, for an image inside a link.
+        .replace(LINK, "$1").replace(LINK, "$1").replace(FOOTNOTE, "").replace(REFERENCE, "$1").replace(URL, " ").replace(TAG, " ")
         .replace(STRONG, "").replace(EMPHASIS, "$2")
 
     /** Pieces an engine accepts: it refuses a text over 4,000 characters, and a stop acts between pieces at the latest. */

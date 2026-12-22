@@ -144,11 +144,12 @@ internal fun declineApprovalWithDraft(viewModel: ThreadViewModel, controller: Th
     val word = BotChatApprovalCodec.classify(feedback)?.takeIf { approval.canOperateThread && approval.presentation.confirmsRequests } ?: return decline()
     if (approval.respondingRequestId != null) return true
     val requestId = approval.approval.requestId
+    val isStillOpen = { controller.uiState.value.let { it.approval?.requestId == requestId && !it.approvalClosed && it.respondingRequestId == null } }
     viewModel.answerApproval(
         shown = approval.approval,
-        isStillOpen = { controller.uiState.value.let { it.approval?.requestId == requestId && !it.approvalClosed } },
-        // A "no" that chat cannot deliver is still a reason to decline. A "yes" never is.
-        otherwise = { word == ChatApprovalWord.DECLINE && decline() },
+        isStillOpen = isStillOpen,
+        // A "no" that chat cannot deliver is still a reason to decline the same card. A "yes" never is.
+        otherwise = { word == ChatApprovalWord.DECLINE && isStillOpen() && decline() },
     )
     return true
 }
