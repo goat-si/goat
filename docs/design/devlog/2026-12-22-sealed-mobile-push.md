@@ -54,33 +54,66 @@ Relay:
    to exactly those, never to an id that has held a key.
 9. A relay that once took `pen-push/3` never gets routing ids for these phones again, also when it later refuses.
    `sealV1Enabled: false` in `push-relay.json` turns sealing off.
-10. The host merges bot replies (3 s, the newest wins), because the relay can no longer see that a push is one.
+10. A damaged or deleted key file does not look like a host that never sealed. The loss is remembered for 30 days (a
+    marker file covers deletion). Until then a device without an envelope gets the kind alone. The limit exists because phones that
+    never take keys would otherwise lose their deep links for good.
+11. The host merges bot replies (3 s, the newest wins), because the relay can no longer see that a push is one.
 
 Phones:
 
-11. iOS: a notification service extension opens alerts. It cannot hide one, so a replayed or outdated alert keeps the
+12. iOS: a notification service extension opens alerts. It cannot hide one, so a replayed or outdated alert keeps the
     neutral words and makes no sound. A clear is an alert-type push with only a badge and `content-available`: iOS updates
     the icon itself and wakes the app to remove delivered alerts, which iOS does not guarantee.
-12. The iPhone asks for a key only when its bundle contains the extension, and turns sealing off if a later build does not.
+13. The iPhone asks for a key only when its bundle contains the extension, and turns sealing off if a later build does not.
     The extension target builds but is not embedded: that needs App IDs and provisioning in Apple's portal. **Until
     then iPhones keep today's alerts.**
-13. Android gets data-only messages, so its service always runs. Whatever does not open rings neutrally, because it may be
+14. Android gets data-only messages, so its service always runs. Whatever does not open rings neutrally, because it may be
     an ask. Exact replays, stale alerts and ones cleared by a later push stay silent.
-14. The Rust opener and ledger in `goat2-client-core` are the reference for the shared traces. No app calls them.
+15. A clear can arrive after an alert that was sent later. Each delivered alert keeps its key id and sequence number, and a
+    clear leaves later ones alone.
+16. The Rust opener and ledger in `goat2-client-core` are the reference for the shared traces. No app calls them.
 
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/p1-04-e2ee-sealed-push` | P1-04 | all of the above | IMPL_SHA (2026-12-22) |
+| `feat/p1-04-e2ee-sealed-push` | P1-04 | all of the above | `f3177da422` (2026-12-23), then this entry |
 
 ## Verification Proofs
 
-VERIFY
+Observed on `f3177da422`, on a Mac build machine, unless a line says otherwise.
+
+- `node scripts/sealed-push-vectors.ts --check` -> fixture is current.
+- `cargo test --locked` for contracts, host-kit, host-ports, host-core, host-ws, pen-relay, client-core and client-ffi. All
+  pass except:
+  - `p3c_go_parity` (cases `time_4` and `rev_push`) fails the same way on the baseline.
+  - `checkpoint_stop_tests::a_run_stopped_after_editing_files_keeps_its_turn_diff` is intermittent: it failed in both full runs and in one of
+    three host-core runs, and passed alone five times. On the baseline host-core passed twice. The failure was not
+    reproduced there. By reading, nothing in this change reaches that test.
+  - `hundred_agent_2000_eps_zero_ping_pong_stress_proof` failed once while other builds ran, and passed alone.
+- `cargo clippy --locked --all-targets -- -D warnings` on the changed crates, `cargo fmt --check` -> clean.
+- `go vet` and `go test ./internal/relayserver/...` in `pen/` -> pass.
+- `swift test` -> 79 failing assertions, all in tests that also fail on the baseline (80 there); no new failing test. The 10 sealed
+  push tests and the live key exchange test pass.
+- iOS Simulator builds of the package, the extension, and (at `7355459602`) the app with the extension embedded -> pass.
+  That app starts, and iOS registers the extension for its extension point.
+- `./gradlew :app:testPreviewDebugUnitTest :app:assemblePreviewDebug` -> pass (3442 tests, 13 skipped).
+- Android 15 emulator: a sealed message without a key, handed to the app's messaging service, posts "GOAT / New
+  notification" on the needs-you channel with no thread data.
+- `pnpm check:ratchets`, `check-layers.py --manifests`, `pnpm check:parity` -> pass. No ceiling was raised.
+- Independent diff review, two rounds. Round 1 on `7355459602`: two P1 (decisions 10 and 15). Round 2 on `f3177da422`: PASS,
+  no open P0 or P1.
+
+NOT RUN: the extension opening a push. `simctl push` delivered the alert without starting the extension, so its code ran only in
+unit tests.
+NOT RUN: delivery through APNs or FCM, on any device.
+NOT RUN: physical iPhone or Android phone, including the locked-before-first-unlock case.
+NOT RUN: a phone paired to a real host with a real relay, end to end.
+NOT RUN: Android builds that link the Firebase SDK. The emulator ran the stub service, which has the same entry point.
 
 ## Open Gaps
 
-- iPhones do not get sealed alerts until the extension is embedded (decision 12). Next: create the App ID
+- iPhones do not get sealed alerts until the extension is embedded (decision 13). Next: create the App ID
   `si.goat.goat2.native.notifications` with the App Group and keychain group, add Push Notifications to the app's
   App ID, then uncomment the target in `apps/mobile-ios/project.yml`.
 - A relay that never accepts `pen-push/3` keeps a host on `pen-push/2`, and one that lies in its answer can obtain one event's
@@ -89,3 +122,8 @@ VERIFY
 - Two running copies of one data folder can still take the same sequence number.
 - Bot replies are merged per computer, while the relay's rate limit is per phone. Several busy computers can use it up.
 - The React Native app names no key and keeps today's alerts.
+- From the diff review, not fixed here: an Android registration made for a computer that was offline when the FCM token
+  changed can still be rung with ids until FCM reports the old token gone. A relay that lost its registrations leaves a
+  phone silent until it reconnects. A key file restored from before a phone's first key is not recognised as a loss.
+  Alerts without a sequence number are compared with a clear by clock. No test covers the wiring in
+  `crates/goat2-host/src/server.rs`. The Go relay accepts member names inside an envelope in another letter case.
