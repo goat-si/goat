@@ -54,7 +54,10 @@ final class Build24HubPushRemovalTests: XCTestCase {
 
     private func waitUntil(_ what: String, _ condition: () -> Bool) async {
         let deadline = ContinuousClock.now + .seconds(10)
-        while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        while !condition(), ContinuousClock.now < deadline {
+            // discipline-allow: test-fixed-sleep polls the condition with a deadline; it never reads a result after a fixed wait
+            try? await Task.sleep(for: .milliseconds(5))
+        }
         XCTAssertTrue(condition(), what)
     }
 
@@ -111,6 +114,28 @@ final class Build24HubPushRemovalTests: XCTestCase {
         let machine = try await client.pairMachine(input: .qrPayload("goat2://pair?pen=\(Self.penLink())"))
         XCTAssertEqual(machine.id, "env-mbp")
         XCTAssertEqual(bridge.outboxEntries.map(\.entryID), ["outbox-other"])
+    }
+
+    /// A machine that is already paired is admitted again on every account refresh, and must keep its messages.
+    func testAdmittingANewMachineThroughTheAccountSendsNothingOld() throws {
+        let bridge = FakeNativeClientBridge()
+        let client = LiveGoatCoreClient(
+            bridge: bridge, identity: .preview, machineStore: NativePairedMachineStore(backend: InMemoryKeychainForRealHub()),
+            enableNetworkMonitor: false
+        )
+        let phoneKey = try bridge.newPhoneIdentity().noiseKeyB64
+        func admit() throws {
+            try client.admitCloudAccountMachine(
+                environmentID: "env-cloud", nodeID: "node-cloud", displayName: "Studio", remoteNoisePubB64: "pub-1",
+                relays: ["wss://relay.example.test"], phoneKey: phoneKey, keyRef: "goat.native.cloud.identity.b24"
+            )
+        }
+        bridge.outboxEntries = [row("outbox-old", env: "env-cloud"), row("outbox-other", env: Self.other)]
+        try admit()
+        XCTAssertEqual(bridge.outboxEntries.map(\.entryID), ["outbox-other"])
+        bridge.outboxEntries.append(row("outbox-new", env: "env-cloud"))
+        try admit()
+        XCTAssertEqual(bridge.outboxEntries.map(\.entryID), ["outbox-other", "outbox-new"])
     }
 
     /// The core refuses to delete a message that is being sent, so it goes when the send ends.
@@ -529,25 +554,73 @@ final class Build24HubPushRemovalTests: XCTestCase {
         )
     }
 
+    /// What a hub answers when it cannot reach the machine behind it, or lost it after sending (reason code, message).
+    private static let awayAnswers = [
+        ("peer_unreachable", "Peer host 'lidge' is unknown or offline"),
+        ("peer_unreachable", "Could not reach peer 'lidge' over Pen 2"),
+        ("peer_unreachable", "node-9 did not answer in time: it may be asleep or offline, or its Pen link is down"),
+        ("unknown_outcome", "The remote machine may have applied this command; retry with the same request key"),
+    ]
+
     func testAnApprovalForAMachineBehindAHubThatIsAwayIsKept() async throws {
         let (client, bridge) = try await makeClient()
-        bridge.rpcStructuredResponder = { _, _ -> (ok: Bool, resultJSON: String?, errorCode: String?, error: String?) in
-            (false, nil, "unavailable", "Peer host 'lidge' is unknown or offline")
+        for (code, message) in Self.awayAnswers {
+            bridge.rpcStructuredResponder = { _, _ -> (ok: Bool, resultJSON: String?, errorCode: String?, error: String?) in (false, nil, code, message) }
+            bridge.outboxEntries = [row("approval-r1-c", kind: .offlineApproval)]
+            await client.drainPendingOutbox(environmentID: Self.env)
+            XCTAssertEqual(bridge.outboxEntries.map(\.entryID), ["approval-r1-c"], message)
         }
-        bridge.outboxEntries = [row("approval-r1-c", kind: .offlineApproval)]
-        await client.drainPendingOutbox(environmentID: Self.env)
-        XCTAssertEqual(bridge.outboxEntries.map(\.entryID), ["approval-r1-c"])
         XCTAssertFalse(RefusedOfflineApprovalStore.shared.pending.contains { $0.environmentID == Self.env })
     }
 
-    func testAnApprovalWithAnUnknownResultIsNotCalledRefused() {
-        let lost = RefusedOfflineApproval(
-            row("a", kind: .offlineApproval, status: "failed_permanent", error: "socket reconnected before delivery ack"), reason: "x"
-        )
-        XCTAssertTrue(lost.mayHaveArrived)
-        XCTAssertNil(lost.reason)
-        XCTAssertEqual(lost.title(korean: false), "Your answer may not have arrived")
+    /// The core gives up after five attempts, about 15 seconds. The machine can be away for longer.
+    func testAnApprovalThatRanOutOfAttemptsWhileItsMachineWasAwayIsSentAgain() async throws {
+        let (client, bridge) = try await makeClient()
+        let lost = ("", "socket reconnected before delivery ack")
+        for (code, message) in Self.awayAnswers + [lost] {
+            let before = bridge.recordedRPCs.filter { $0.method == "resolve_request" }.count
+            bridge.rpcStructuredResponder = { _, _ -> (ok: Bool, resultJSON: String?, errorCode: String?, error: String?) in (true, "{}", nil, nil) }
+            bridge.outboxEntries = [
+                row("approval-r1-c", kind: .offlineApproval, status: "failed", error: code.isEmpty ? message : "\(code): \(message)"),
+                row("approval-r2-c", scope: "thr-2", kind: .offlineApproval, status: "failed", error: message),
+            ]
+            await client.drainPendingOutbox(environmentID: Self.env)
+            XCTAssertEqual(bridge.recordedRPCs.filter { $0.method == "resolve_request" }.count, before + 2, message)
+            XCTAssertEqual(bridge.outboxEntries.map(\.entryID), [], message)
+        }
+        XCTAssertFalse(RefusedOfflineApprovalStore.shared.pending.contains { $0.environmentID == Self.env })
     }
+
+    #if canImport(GoatClientCore)
+    func testTheRustCoreQueuesAHeldApprovalAgainWithItsRequestKey() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("b24-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let native = try UniFFINativeClientBridge(
+            conversationsDBPath: folder.appendingPathComponent("conversations.sqlite").path,
+            shellStorePath: folder.appendingPathComponent("shell.sqlite").path
+        )
+        let client = LiveGoatCoreClient(
+            bridge: native, identity: .preview, machineStore: NativePairedMachineStore(backend: InMemoryKeychainForRealHub()),
+            enableNetworkMonitor: false
+        )
+        for (id, error) in [("away", "peer_unreachable: Could not reach peer 'lidge' over Pen 2"), ("refused", "This request was already answered.")] {
+            _ = try native.enqueueOutbox(
+                entryID: id, clientRequestID: "cid-\(id)", environmentID: Self.env, scopeID: "thr-\(id)", kind: .offlineApproval,
+                payloadJSON: #"{"threadId":"thr-1","requestId":"r1","outcome":"accept"}"#, attachmentPaths: []
+            )
+            let batch = try XCTUnwrap(native.takeReadyOutboxEntries(environmentID: Self.env, maxEntries: 8))
+            // Recorded as permanent, the row is in the state in which the core leaves it after its last attempt.
+            try native.recordOutboxFailure(
+                entryID: id, clientRequestID: "cid-\(id)", environmentID: Self.env, socketGeneration: batch.generation, error: error, permanent: true
+            )
+        }
+        let rows = try client.requeueHeldApprovals(environmentID: Self.env)
+        XCTAssertEqual(rows.first { $0.entryID == "away" }?.status, "queued")
+        XCTAssertEqual(rows.first { $0.entryID == "away" }?.clientRequestID, "cid-away")
+        XCTAssertEqual(rows.first { $0.entryID == "refused" }?.status, "failed")
+    }
+    #endif
 
     func testRefusedApprovalsAreKeptUntilSeen() throws {
         let suite = "b24-\(UUID().uuidString)"
@@ -643,6 +716,7 @@ final class Build24TerminalSurfaceReplyTests: XCTestCase {
         view.writeOutput(Self.liveQuery, reset: false)
         let deadline = ContinuousClock.now + .seconds(10)
         while replies.value.filter({ $0 == Self.liveAnswer }).count < count, ContinuousClock.now < deadline {
+            // discipline-allow: test-fixed-sleep polls for the answer with a deadline; it never reads a result after a fixed wait
             try? await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertEqual(replies.value, Array(repeating: Self.liveAnswer, count: count))

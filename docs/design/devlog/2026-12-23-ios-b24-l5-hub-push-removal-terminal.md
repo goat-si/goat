@@ -37,8 +37,12 @@ Baseline `40fefe7343` (2026-12-22). Findings from reading that commit, each with
   Found by a simulator test. The app now asks for a private mode that no terminal has (DECRQM 30023) and drops everything up to
   that answer.
 - **Answers are not typing**: they never wait for a reconnect, and closing the surface drops those on their way.
-- **Refused approvals** are recorded, removed from the outbox and shown in an alert that can open the thread. An approval whose
-  delivery is unknown is described as possibly not arrived. A machine that is only away keeps its approvals.
+- **Refused approvals** are recorded, removed from the outbox and shown in an alert that can open the thread.
+- **Approvals of a machine that is only away** stay. The Rust outbox gives up after five attempts, about 15 s. When the last error
+  says that the hub did not reach the machine, or cannot tell whether the answer arrived, the app queues the approval again with
+  the same request key at the start of each drain, and starts a drain every minute while one waits. The first independent review
+  found that the first version deleted these.
+- **Adding a machine through the cloud account** discards old rows like QR pairing does. The review found this path.
 - **A refused message still blocks its thread**, because the person can retry, edit or discard it.
 
 ## Active Branches/SHAs
@@ -51,20 +55,26 @@ Baseline `40fefe7343` (2026-12-22). Findings from reading that commit, each with
 
 Observed on 2026-12-23 on the source of this branch:
 
-- Tests first: 11 tests written against the baseline, 9 failed there and 2 guards passed.
+- Tests first: 11 tests written against the baseline, 9 failed there and 2 guards passed. The cloud account test also failed
+  before its fix.
 - `swift build --build-tests -Xswiftc -warnings-as-errors` in `apps/mobile-ios`: passed.
-- `swift test` without the Rust core: 4,914 tests, 84 skipped, 0 failures. An earlier run had two failures in
-  `LiveBuild7ForensicQAFixesTests` that did not come back. Three older tests that asserted raw ids in error text and titles were
-  changed to the new text.
-- `Build24HubPushRemovalTests` in it: 30 of 30.
-- iOS Simulator (`xcodebuild test-without-building`): `Build24HubPushRemovalTests` 30 of 30 and `Build24TerminalSurfaceReplyTests`
+- `swift test` without the Rust core, 84 of the tests skipped. The first version passed twice (4,914 tests). The version after the
+  review ran twice (4,915 tests) while other builds loaded the machine, with one failing test in each run:
+  `testViewModelQueuedEditLifecycleAndSessionActions`, which cancels a message while the app is already sending it, and
+  `testP0_3_LiveClientAndMemoryHandlerDeallocateCleanlyAfterSoakBursts`, which gives an object 40 yields to go away and also failed
+  once before. They passed alone, 8 of 8 and 12 of 12. The first goes through the outbox drain, where this branch changes the
+  handling of approvals only. The second checks an object that this branch does not touch. Neither was run on the baseline.
+- Three older tests that asserted raw ids in error text and titles were changed to the new text.
+- iOS Simulator (`xcodebuild test-without-building`): `Build24HubPushRemovalTests` 31 of 31 and `Build24TerminalSurfaceReplyTests`
   3 of 3, the latter against the real Ghostty surface. With the fence switched off, all three of the latter fail with the old
   answers.
+- `Build24HubPushRemovalTests` with the Rust core linked on macOS: 35 of 35.
 - `xcodebuild build` of `GOAT2Native`, Debug, for the simulator: passed.
-- `scripts/check-native-mobile-ratchets.ts --ios`: `ios-swift-file-lines-over-800` 0 / 0. `scripts/check-discipline.ts`: 0 findings.
-- With the Rust core linked on macOS, before the replay fence was added: `Build24HubPushRemovalTests` 31 of 31. The wider run of
-  867 tests had 9 failures in existing suites (notes, terminal JSON strictness, outbox wake, QR redaction, history cursor). They
-  look unrelated from the code they cover. A comparison run on the baseline did not succeed, so this is inferred.
+- `scripts/check-native-mobile-ratchets.ts --ios`: `ios-swift-file-lines-over-800` 0 / 0. `scripts/check-discipline.ts` over the commits
+  of this branch: 0 findings. (An earlier 0 was wrong: the work was not committed yet, so the check did not see it.)
+- A wider run of 867 tests with the Rust core linked, on an earlier state of this branch, had 9 failures in existing suites (notes,
+  terminal JSON strictness, outbox wake, QR redaction, history cursor). They look unrelated from the code they cover. A comparison
+  run on the baseline did not succeed, so this is inferred.
 
 NOT RUN: the app paired to a live host (removal, hub outage, push taps and refused approvals were tested against fakes and the Rust
 core only).
@@ -83,3 +93,5 @@ NOT RUN: Light and Dark screenshots of the refused approval alert. The pull requ
    `LiveGoatCoreClientFrames+TerminalAndStreams.swift` passes the error code to `failSubscription`, and
    `GoatBotFullViewModel+Home.swift` uses `GoatThreadTitle.display`. Until the first lands, a hub outage is recognized by the host's
    fixed sentence, for relayed terminals only. Until the second lands, Bot Home can still show a raw thread id.
+3. **An approval for a machine that never comes back** is tried once a minute while the app is connected to its hub, and the messages
+   behind it wait. Removing the hub discards it. The app has no way to discard a single approval.
