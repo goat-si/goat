@@ -55,4 +55,9 @@
     <string name="w11f_board_stop">Стоп</string>
     <string name="w11f_board_force_stop">Принудительно остановить</string>
     <string name="w11f_board_dismiss">Скрыть</string>
+    <string name="w11f_board_show_more_members">Показать ещё %1$d (осталось %2$d)</string>
+    <string name="w11f_board_show_all_members">Показать все</string>
+    <string name="w11f_board_show_fewer_members">Свернуть</string>
+    <string name="w11f_board_load_earlier">Загрузить предыдущие (%1$d)</string>
+    <string name="w11f_board_load_more_recipients">Загрузить ещё (+%1$d)</string>
 </resources>

@@ -55,4 +55,9 @@
     <string name="w11f_board_stop">停止</string>
     <string name="w11f_board_force_stop">強制停止</string>
     <string name="w11f_board_dismiss">閉じる</string>
+    <string name="w11f_board_show_more_members">さらに %1$d人を表示（残り %2$d人）</string>
+    <string name="w11f_board_show_all_members">すべて表示</string>
+    <string name="w11f_board_show_fewer_members">一部のみ表示</string>
+    <string name="w11f_board_load_earlier">以前のアクティビティを読み込む (%1$d)</string>
+    <string name="w11f_board_load_more_recipients">さらに読み込む (+%1$d)</string>
 </resources>

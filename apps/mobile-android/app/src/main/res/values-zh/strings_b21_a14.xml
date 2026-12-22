@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b21_a14_close_tab">关闭标签页</string>
+    <string name="b21_a14_close_tab_failed">无法关闭浏览器标签页</string>
+    <string name="b21_a14_external_content">外部内容</string>
+</resources>

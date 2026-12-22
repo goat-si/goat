@@ -196,4 +196,21 @@
     <string name="settings_suite_danger">Zone de danger</string>
     <string name="settings_suite_remove_checkout">Supprimer le checkout</string>
     <string name="settings_suite_remove_project">Retirer le projet</string>
+    <string name="settings_suite_checklist_progress">%1$d sur %2$d terminés</string>
+    <string name="settings_suite_checklist_step_pair_title">Appairer un ordinateur</string>
+    <string name="settings_suite_checklist_step_pair_desc">Scannez un QR code ou collez un lien depuis GOAT sur votre ordinateur.</string>
+    <string name="settings_suite_checklist_step_verify_title">Vérifier la connexion en direct</string>
+    <string name="settings_suite_checklist_step_verify_desc">Confirmez que votre ordinateur appairé est en ligne et joignable.</string>
+    <string name="settings_suite_checklist_step_notifications_title">Activer les notifications</string>
+    <string name="settings_suite_checklist_step_notifications_desc">Recevez une alerte lorsqu\'un agent termine ou attend votre réponse.</string>
+    <string name="settings_suite_checklist_status_pending">Non configuré</string>
+    <string name="settings_suite_checklist_status_attention">Attention requise</string>
+    <string name="settings_suite_checklist_status_skipped">Ignoré</string>
+    <string name="settings_suite_reading_crash_log">Lecture du journal de plantage…</string>
+    <string name="settings_suite_crash_log_unavailable_title">Journal de plantage indisponible</string>
+    <string name="settings_suite_crash_log_unavailable_detail">Impossible de lire le journal de plantage de l\'app.</string>
+    <string name="settings_suite_no_crashes_detail_recent">Rien n’a fermé l’app au cours des 7 derniers jours.</string>
+    <string name="settings_suite_no_crashes_detail_unreadable">Impossible de lire l’historique des plantages du système.</string>
+    <string name="settings_suite_thread_streams_empty">Ouvrez un fil pour voir comment ses mises à jour en direct arrivent.</string>
+    <string name="settings_suite_diagnostics_footer">Collez le rapport dans un ticket GitHub. Il contient la version de l’app et la description que le système a enregistrée pour chaque plantage. Une description peut citer des valeurs de l’app, relisez-la donc avant de la partager. Le rapport de flux ne contient que des ID, des nombres, des longueurs de réponse et des heures, jamais le texte des messages, et reste sur cet appareil tant que vous ne l’avez pas collé.</string>
 </resources>

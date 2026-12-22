@@ -55,4 +55,9 @@
     <string name="w11f_board_stop">停止</string>
     <string name="w11f_board_force_stop">强制停止</string>
     <string name="w11f_board_dismiss">忽略</string>
+    <string name="w11f_board_show_more_members">再显示 %1$d 人（剩余 %2$d 人）</string>
+    <string name="w11f_board_show_all_members">全部显示</string>
+    <string name="w11f_board_show_fewer_members">收起</string>
+    <string name="w11f_board_load_earlier">加载更早的活动 (%1$d)</string>
+    <string name="w11f_board_load_more_recipients">加载更多 (+%1$d)</string>
 </resources>

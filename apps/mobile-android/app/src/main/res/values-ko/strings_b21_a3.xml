@@ -87,7 +87,7 @@
     <string name="b21_channels_tools_saved">에이전트 도구를 저장했어요.</string>
     <string name="b21_channels_add">추가</string>
     <string name="b21_channels_byob">맞춤 봇</string>
-    <string name="b21_channels_byob_telegram">@BotFather로 봇을 만들고 토큰을 붙여 넣으세요.</string>
+    <string name="b21_channels_byob_telegram">\@BotFather로 봇을 만들고 토큰을 붙여 넣으세요.</string>
     <string name="b21_channels_byob_new">새 봇</string>
     <string name="b21_channels_byob_app_token">앱 토큰</string>
     <string name="b21_channels_byob_bot_token">봇 토큰</string>

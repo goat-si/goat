@@ -196,4 +196,21 @@
     <string name="settings_suite_danger">危険な操作</string>
     <string name="settings_suite_remove_checkout">チェックアウトを削除</string>
     <string name="settings_suite_remove_project">プロジェクトを削除</string>
+    <string name="settings_suite_checklist_progress">%2$d件中%1$d件完了</string>
+    <string name="settings_suite_checklist_step_pair_title">コンピューターをペアリング</string>
+    <string name="settings_suite_checklist_step_pair_desc">コンピューターのGOATからQRコードをスキャンするかリンクを貼り付けてください。</string>
+    <string name="settings_suite_checklist_step_verify_title">ライブ接続を確認</string>
+    <string name="settings_suite_checklist_step_verify_desc">ペアリング済みコンピューターがオンラインで到達可能か確認してください。</string>
+    <string name="settings_suite_checklist_step_notifications_title">通知を有効にする</string>
+    <string name="settings_suite_checklist_step_notifications_desc">エージェントが完了または確認待ちのときに通知を受け取ります。</string>
+    <string name="settings_suite_checklist_status_pending">未設定</string>
+    <string name="settings_suite_checklist_status_attention">注意が必要</string>
+    <string name="settings_suite_checklist_status_skipped">スキップ済み</string>
+    <string name="settings_suite_reading_crash_log">クラッシュログを読み込み中…</string>
+    <string name="settings_suite_crash_log_unavailable_title">クラッシュログを利用できません</string>
+    <string name="settings_suite_crash_log_unavailable_detail">アプリのクラッシュログを読み取れませんでした。</string>
+    <string name="settings_suite_no_crashes_detail_recent">過去7日間、アプリが何らかの原因で終了したことはありません。</string>
+    <string name="settings_suite_no_crashes_detail_unreadable">システムのクラッシュ履歴を読み取れませんでした。</string>
+    <string name="settings_suite_thread_streams_empty">スレッドを開くと、リアルタイム更新の受信状況を確認できます。</string>
+    <string name="settings_suite_diagnostics_footer">レポートを GitHub の Issue に貼り付けてください。アプリバージョンと、システムがクラッシュごとに記録した説明が含まれます。説明にはアプリ内の値が引用される場合があるため、共有前にご確認ください。ストリームレポートには ID、件数、返信の長さ、時刻のみが含まれ、メッセージ本文は一切含まれません。貼り付けるまではこのデバイス内にのみ保存されます。</string>
 </resources>

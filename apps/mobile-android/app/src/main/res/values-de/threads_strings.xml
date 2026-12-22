@@ -100,4 +100,67 @@
     <string name="thread_remote_report_failed">Fehlgeschlagen</string>
     <string name="thread_remote_report_fallback">Bericht</string>
     <string name="thread_remote_report_observed_by_goat">Von GOAT beobachtet</string>
+    <string name="threads_section_priority">Priorität</string>
+    <string name="threads_section_priority_count">Priorität (%1$d)</string>
+    <string name="threads_section_threads">Threads</string>
+    <string name="threads_section_working">Arbeitet</string>
+    <string name="threads_section_snoozed">Zurückgestellt</string>
+    <string name="threads_section_settled">Erledigt</string>
+    <string name="threads_bots_running">Bots · %1$d laufen</string>
+    <string name="threads_bots_running_a11y">Bots, %1$d laufen</string>
+    <string name="threads_priority_actions">Prioritätsaktionen</string>
+    <string name="threads_priority_mark_all_read">Alle als gelesen markieren</string>
+    <string name="threads_priority_clear_read">Gelesene Threads entfernen</string>
+    <string name="threads_untitled">Thread ohne Titel</string>
+    <string name="thread_delivery_open_thread">Thread öffnen</string>
+    <string name="thread_board_wake_title">Board-Update</string>
+    <string name="thread_board_wake_open_board">Board öffnen</string>
+    <string name="thread_pr_watch_pr_ref">PR #%1$d</string>
+    <string name="thread_pr_watch_open_pr_a11y">Pull-Request #%1$d öffnen</string>
+    <string name="thread_pr_watch_open_link_a11y">Link öffnen</string>
+    <string name="thread_pr_watch_earlier">Früher</string>
+    <string name="thread_pr_watch_status_merged">Gemergt</string>
+    <string name="thread_pr_watch_status_closed">Geschlossen</string>
+    <string name="thread_pr_watch_status_stopped">GOAT beobachtet nicht mehr</string>
+    <string name="thread_pr_watch_status_checks_failed">Checks fehlgeschlagen</string>
+    <string name="thread_pr_watch_status_conflict">Konflikt</string>
+    <string name="thread_pr_watch_status_queue_removed">Merge-Queue verlassen</string>
+    <string name="thread_pr_watch_status_rebase">Rebase nötig</string>
+    <string name="thread_pr_watch_status_approval">Wartet auf Freigabe</string>
+    <string name="thread_pr_watch_status_comment">Neue Kommentare</string>
+    <string name="thread_pr_watch_status_checks_passed">Checks bestanden</string>
+    <string name="thread_pr_watch_status_no_checks">Keine Checks</string>
+    <string name="thread_pr_watch_status_other">PR-Update</string>
+    <string name="thread_pr_watch_conflicts_with">Konflikte mit %1$s</string>
+    <string name="thread_pr_watch_rebase_onto">Rebase auf %1$s nötig</string>
+    <string name="thread_pr_watch_queue_removed_detail">Aus der Merge-Queue entfernt</string>
+    <string name="thread_pr_watch_no_checks_detail">Keine Checks gemeldet</string>
+    <plurals name="thread_pr_watch_updates_count">
+        <item quantity="one">%1$d PR-Update</item>
+        <item quantity="other">%1$d PR-Updates</item>
+    </plurals>
+    <plurals name="thread_pr_watch_checks_passed">
+        <item quantity="one">%1$d Check bestanden</item>
+        <item quantity="other">Alle %1$d Checks bestanden</item>
+    </plurals>
+    <plurals name="thread_pr_watch_required_checks_passed">
+        <item quantity="one">%1$d erforderlicher Check bestanden</item>
+        <item quantity="other">Alle %1$d erforderlichen Checks bestanden</item>
+    </plurals>
+    <plurals name="thread_pr_watch_checks_failed">
+        <item quantity="one">%1$d Check fehlgeschlagen</item>
+        <item quantity="other">%1$d Checks fehlgeschlagen</item>
+    </plurals>
+    <plurals name="thread_pr_watch_new_comments">
+        <item quantity="one">%1$d neuer Kommentar</item>
+        <item quantity="other">%1$d neue Kommentare</item>
+    </plurals>
+    <plurals name="thread_pr_watch_approvals">
+        <item quantity="one">%1$d Workflow-Lauf wartet auf Freigabe</item>
+        <item quantity="other">%1$d Workflow-Läufe warten auf Freigabe</item>
+    </plurals>
+    <plurals name="thread_pr_watch_no_checks_after">
+        <item quantity="one">Nach %1$d Minute keine Checks gemeldet</item>
+        <item quantity="other">Nach %1$d Minuten keine Checks gemeldet</item>
+    </plurals>
 </resources>

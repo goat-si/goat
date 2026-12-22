@@ -100,4 +100,60 @@
     <string name="thread_remote_report_failed">失败</string>
     <string name="thread_remote_report_fallback">报告</string>
     <string name="thread_remote_report_observed_by_goat">由 GOAT 观测</string>
+    <string name="threads_section_priority">优先</string>
+    <string name="threads_section_priority_count">优先 (%1$d)</string>
+    <string name="threads_section_threads">线程</string>
+    <string name="threads_section_working">正在处理</string>
+    <string name="threads_section_snoozed">已稍后提醒</string>
+    <string name="threads_section_settled">已处理</string>
+    <string name="threads_bots_running">机器人 · %1$d 个运行中</string>
+    <string name="threads_bots_running_a11y">机器人，%1$d 个运行中</string>
+    <string name="threads_priority_actions">优先事项操作</string>
+    <string name="threads_priority_mark_all_read">全部标为已读</string>
+    <string name="threads_priority_clear_read">清除已读线程</string>
+    <string name="threads_untitled">无标题线程</string>
+    <string name="thread_delivery_open_thread">打开对话</string>
+    <string name="thread_board_wake_title">看板更新</string>
+    <string name="thread_board_wake_open_board">打开看板</string>
+    <string name="thread_pr_watch_pr_ref">PR #%1$d</string>
+    <string name="thread_pr_watch_open_pr_a11y">打开拉取请求 #%1$d</string>
+    <string name="thread_pr_watch_open_link_a11y">打开链接</string>
+    <string name="thread_pr_watch_earlier">此前</string>
+    <string name="thread_pr_watch_status_merged">已合并</string>
+    <string name="thread_pr_watch_status_closed">已关闭</string>
+    <string name="thread_pr_watch_status_stopped">GOAT 已停止关注</string>
+    <string name="thread_pr_watch_status_checks_failed">检查失败</string>
+    <string name="thread_pr_watch_status_conflict">冲突</string>
+    <string name="thread_pr_watch_status_queue_removed">已移出合并队列</string>
+    <string name="thread_pr_watch_status_rebase">需要变基</string>
+    <string name="thread_pr_watch_status_approval">等待批准</string>
+    <string name="thread_pr_watch_status_comment">新评论</string>
+    <string name="thread_pr_watch_status_checks_passed">检查已通过</string>
+    <string name="thread_pr_watch_status_no_checks">无检查</string>
+    <string name="thread_pr_watch_status_other">PR 更新</string>
+    <string name="thread_pr_watch_conflicts_with">与 %1$s 冲突</string>
+    <string name="thread_pr_watch_rebase_onto">需要变基到 %1$s</string>
+    <string name="thread_pr_watch_queue_removed_detail">已从合并队列移除</string>
+    <string name="thread_pr_watch_no_checks_detail">没有检查报告结果</string>
+    <plurals name="thread_pr_watch_updates_count">
+        <item quantity="other">%1$d 条 PR 更新</item>
+    </plurals>
+    <plurals name="thread_pr_watch_checks_passed">
+        <item quantity="other">%1$d 项检查全部通过</item>
+    </plurals>
+    <plurals name="thread_pr_watch_required_checks_passed">
+        <item quantity="other">%1$d 项必需检查全部通过</item>
+    </plurals>
+    <plurals name="thread_pr_watch_checks_failed">
+        <item quantity="other">%1$d 项检查失败</item>
+    </plurals>
+    <plurals name="thread_pr_watch_new_comments">
+        <item quantity="other">%1$d 条新评论</item>
+    </plurals>
+    <plurals name="thread_pr_watch_approvals">
+        <item quantity="other">%1$d 个工作流运行等待批准</item>
+    </plurals>
+    <plurals name="thread_pr_watch_no_checks_after">
+        <item quantity="other">%1$d 分钟后仍没有检查报告结果</item>
+    </plurals>
 </resources>
