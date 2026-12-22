@@ -31,6 +31,7 @@ use crate::process::Launch;
 mod build;
 pub(crate) mod parse;
 mod task_list;
+mod thinking;
 mod tool_env;
 #[allow(unused_imports, reason = "the parent re-exports what build defines")]
 pub use build::*;
@@ -41,6 +42,7 @@ pub use parse::*;
     reason = "the parent re-exports what task_list defines"
 )]
 pub use task_list::*;
+pub(crate) use thinking::launch_limits_thinking;
 pub use tool_env::route_tool_commands;
 
 /// Claude Code permission modes (`sdk.d.ts` `PermissionMode`).
@@ -110,6 +112,9 @@ pub struct CompiledModel {
     pub prompt_effort: Option<String>,
     /// Claude settings from the options (`alwaysThinkingEnabled`, `fastMode`, `ultracode`).
     pub settings: Vec<(String, bool)>,
+    /// The model cannot run with thinking off ([thinking]): Claude 5.6, any other catalog model
+    /// without a thinking switch, or a model Claude Code reports with `supportsThinkingOff: false`.
+    pub mandatory_thinking: bool,
 }
 
 impl CompiledModel {
@@ -120,14 +125,8 @@ impl CompiledModel {
             effort: compiled.effort,
             prompt_effort: compiled.prompt_effort,
             settings: compiled.settings,
+            mandatory_thinking: compiled.mandatory_thinking,
         }
-    }
-
-    fn thinking_enabled(&self) -> bool {
-        !self
-            .settings
-            .iter()
-            .any(|(key, value)| key == "alwaysThinkingEnabled" && !value)
     }
 }
 

@@ -83,6 +83,26 @@ macro_rules! client_frame_host_settings {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 keep_awake_display: Option<bool>,
+                /// Sets [crate::HostSettings::hub_standby_replication]. Absent leaves it; null is invalid.
+                /// A person's setting: this frame is the only way to change it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                hub_standby_replication: Option<bool>,
+                /// Replaces [crate::HostSettings::hub_standby_machines]; an empty list lets GOAT choose.
+                /// Absent leaves it; null is invalid. A person's setting.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::settings::hub_standby_machines::deserialize_present"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "Vec<String>", length(max = 64), inner(length(min = 1, max = 256)))]
+                hub_standby_machines: Option<Vec<String>>,
                 /// Sets [crate::HostSettings::lan_connections] (docs/design/pen-lan-off.md). Absent leaves it; null is
                 /// invalid. A person's setting: this frame is the only way to change it.
                 #[serde(

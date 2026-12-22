@@ -33,7 +33,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,12 +52,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
@@ -68,6 +77,19 @@ import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.richcontent.ProvideRichContent
+import si.goat.mobile.features.richcontent.RichContentScope
+import si.goat.mobile.features.richcontent.media.MarkdownImageRef
+import si.goat.mobile.features.richcontent.media.RichMarkdownImage
+
+/** Where a note's images load from. A reconnect loads the ones that failed again. */
+internal data class NoteImages(
+    val host: NoteImageHost,
+    val environmentId: String,
+    val notePath: String,
+    val machineLabel: String,
+    val connected: Boolean,
+)
 
 /** Native Compose markdown reader matching RN `NoteMarkdown` (`NoteRouteScreen.tsx:669-705`). */
 @Composable
@@ -77,9 +99,15 @@ internal fun NoteMarkdownReader(
     onToggleCheckbox: (NoteCheckboxSlot) -> Unit,
     onOpenLink: (String) -> Unit,
     modifier: Modifier = Modifier,
+    images: NoteImages? = null,
 ) {
     val colors = GoatTheme.colors
     val blocks = remember(body) { parseNoteMarkdownBlocks(body) }
+    val gallery = remember(blocks, images?.notePath) {
+        blocks.filterIsInstance<NoteMarkdownBlock.Image>()
+            .filter { images != null && isNoteImageSource(images.notePath, it.href) }
+            .map { MarkdownImageRef(it.href, it.alt, title = null) }
+    }
 
     Surface(
         shape = RoundedCornerShape(GoatTokens.CardRadius),
@@ -206,14 +234,15 @@ internal fun NoteMarkdownReader(
                             }
                         }
                         is NoteMarkdownBlock.MediaLink -> {
-                            Text(
-                                text = block.label,
-                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                                color = colors.link,
-                                modifier = Modifier
-                                    .clickable(role = Role.Button) { onOpenLink(block.href) }
-                                    .padding(vertical = 4.dp),
-                            )
+                            NoteFileLink(block.label) { onOpenLink(block.href) }
+                        }
+                        is NoteMarkdownBlock.Image -> {
+                            val image = MarkdownImageRef(block.href, block.alt, title = null)
+                            if (images != null && image in gallery) {
+                                NoteInlineImage(image, gallery, images)
+                            } else {
+                                NoteFileLink(noteImageLabel(image).ifEmpty { block.href }) { onOpenLink(block.href) }
+                            }
                         }
                         is NoteMarkdownBlock.Table -> {
                             Surface(
@@ -260,13 +289,45 @@ internal fun NoteMarkdownReader(
     }
 }
 
-/** Multiline markdown editor matching RN `NoteRouteScreen.tsx:601-614`. */
+@Composable
+private fun NoteFileLink(label: String, onClick: () -> Unit) {
+    Text(
+        text = label,
+        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+        color = GoatTheme.colors.link,
+        modifier = Modifier
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 4.dp),
+    )
+}
+
+@Composable
+private fun NoteInlineImage(image: MarkdownImageRef, gallery: List<MarkdownImageRef>, images: NoteImages) {
+    val scope = remember(images.host, images.environmentId, images.machineLabel) {
+        RichContentScope(images.host, images.environmentId, threadId = null, machineLabel = images.machineLabel)
+    }
+    var wasConnected by remember { mutableStateOf(images.connected) }
+    var reconnects by remember { mutableIntStateOf(0) }
+    LaunchedEffect(images.connected) {
+        if (images.connected && !wasConnected) reconnects += 1
+        wasConnected = images.connected
+    }
+    ProvideRichContent(scope) {
+        key(reconnects) { RichMarkdownImage(image = image, gallery = gallery) }
+    }
+}
+
+/** Multiline markdown editor matching RN `NoteRouteScreen.tsx:601-614`; [NoteLiveEditor] formats the same field. */
 @Composable
 internal fun NoteMarkdownEditor(
     value: TextFieldValue,
     onValueChange: (TextFieldValue) -> Unit,
     enabled: Boolean,
     modifier: Modifier = Modifier,
+    textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    onTextLayout: (TextLayoutResult) -> Unit = {},
+    textModifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
     val editorA11y = stringResource(R.string.a8_notes_markdown_a11y)
@@ -275,10 +336,12 @@ internal fun NoteMarkdownEditor(
         value = value,
         onValueChange = onValueChange,
         enabled = enabled,
-        textStyle = MaterialTheme.typography.bodyLarge.copy(
+        textStyle = textStyle.copy(
             color = colors.foreground,
             fontFamily = FontFamily.SansSerif,
         ),
+        visualTransformation = visualTransformation,
+        onTextLayout = onTextLayout,
         cursorBrush = SolidColor(colors.focus),
         modifier = modifier
             .fillMaxWidth()
@@ -301,7 +364,7 @@ internal fun NoteMarkdownEditor(
                         color = colors.foregroundTertiary,
                     )
                 }
-                inner()
+                Box(textModifier) { inner() }
             }
         },
     )
@@ -313,6 +376,7 @@ internal fun NoteMarkdownEditor(
 @Composable
 internal fun NoteEditorToolbar(
     showSource: Boolean,
+    canToggleSource: Boolean,
     disabled: Boolean,
     canUndo: Boolean,
     canRedo: Boolean,
@@ -360,7 +424,7 @@ internal fun NoteEditorToolbar(
                 ToolbarIconButton(
                     icon = Icons.Filled.Code,
                     contentDescription = stringResource(R.string.a8_notes_toolbar_show_markdown),
-                    enabled = true,
+                    enabled = canToggleSource,
                     selected = showSource,
                     onClick = onToggleSource,
                 )
@@ -559,7 +623,7 @@ private fun NoteMarkdownTableRow(
 }
 
 private val INLINE_TOKEN_REGEX =
-    Regex("(`[^`]+`|\\*\\*[^*]+\\*\\*|~~[^~]+~~|\\*[^*]+\\*|\\[([^\\]]+)]\\(([^)]+)\\)|(https?://[^\\s<>()]+))")
+    Regex("(`[^`]+`|\\*\\*[^*]+\\*\\*|~~[^~]+~~|\\*[^*]+\\*|!?\\[([^\\]]*)]\\(([^)]+)\\)|(https?://[^\\s<>()]+))")
 
 private fun renderInlineMarkdown(
     text: String,
@@ -595,9 +659,10 @@ private fun renderInlineMarkdown(
                 append(token.substring(1, token.length - 1))
                 pop()
             }
-            token.startsWith("[") -> {
-                val label = match.groupValues[2]
+            token.startsWith("[") || token.startsWith("![") -> {
                 val href = match.groupValues[3]
+                // Headings, tasks and table cells show an image as a link; paragraphs, bullets and quotes draw it.
+                val label = match.groupValues[2].ifEmpty { href.substringAfterLast('/') }
                 withLink(
                     LinkAnnotation.Clickable(
                         tag = "note_link",

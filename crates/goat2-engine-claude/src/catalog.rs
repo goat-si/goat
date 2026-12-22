@@ -280,6 +280,8 @@ pub struct Compiled {
     pub prompt_effort: Option<String>,
     /// `alwaysThinkingEnabled`, `fastMode`, `ultracode`.
     pub settings: Vec<(String, bool)>,
+    /// A catalog model without a thinking switch, under any of its names.
+    pub mandatory_thinking: bool,
 }
 
 /// v1 `compileClaudeModelSelection` (claudeModelOptions.ts) against the bundled catalog. Not
@@ -332,6 +334,8 @@ pub fn compile(selection: &ModelSelection) -> Compiled {
         lower
             .strip_suffix("[1m]")
             .and_then(|base| resolve(&model[..base.len()]))
+            // Its Bedrock, Vertex or dated name.
+            .or_else(|| resolve(&crate::model_infer::canonical_first_party_slug(&lower)))
     });
     let offers_thinking =
         thinking_model.is_none_or(|m| m.descriptors.iter().any(|d| is_boolean(d, "thinking")));
@@ -395,6 +399,7 @@ pub fn compile(selection: &ModelSelection) -> Compiled {
         effort,
         prompt_effort,
         settings,
+        mandatory_thinking: !offers_thinking,
     }
 }
 

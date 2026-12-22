@@ -1,10 +1,13 @@
 package si.goat.mobile.features.threads.newtask
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.launch
+import si.goat.mobile.core.auth.NEW_TASK_UPLOAD_FAILED
 import si.goat.mobile.core.auth.NewTaskContextRecordsBridge
 import si.goat.mobile.core.auth.NewTaskContextWireCodec
 import si.goat.mobile.core.auth.NewTaskContextWireRecord
@@ -34,27 +37,50 @@ const val NEW_TASK_MAX_ATTACHMENTS = 100
 /** How a send ended: the new thread, a refusal to show, or nothing to do (blocked or empty). */
 sealed interface NewTaskStartOutcome {
     data class Started(val thread: GoatThreadRef) : NewTaskStartOutcome
-    data class Refused(val title: String, val message: String) : NewTaskStartOutcome
+    /** [retry] when the machine was unreachable or an upload failed: the same start may work later. */
+    data class Refused(val title: String, val message: String, val retry: Boolean = false, val uploadFailed: Boolean = false) : NewTaskStartOutcome
+
+    /** The machine is offline: the message waits in the outbox. */
+    data object Queued : NewTaskStartOutcome
     data object Ignored : NewTaskStartOutcome
 }
+
+/** Shown when a start was sent, its answer never came and the machine may no longer recognise a repeat. */
+internal const val MAYBE_STARTED = "This task may already have started. Check Threads before you send it again."
+
+/** Whether the start is on its way to the machine and can no longer be stopped. */
+internal val NewTaskDraftState.isBeingSent: Boolean get() = submitting && sent != null
+
+private fun NewTaskDraftState.withoutPendingStart() = copy(sent = null, startKey = UUID.randomUUID().toString())
 
 /** The draft's host work (RN new-task-flow-provider.tsx): models, branches, checkout and the start. */
 class NewTaskDraftController(
     private val coreClient: GoatCoreClient,
     private val store: NewTaskFlowStore,
     private val scope: CoroutineScope,
+    private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
-    private val contextRecordsByRequest = ConcurrentHashMap<String, List<NewTaskContextWireRecord>>()
-
     fun addContextRecord(requestId: String, record: NewTaskContextWireRecord) {
-        contextRecordsByRequest.compute(requestId) { _, existing ->
-            val current = existing.orEmpty().filterNot { it.mentionId == record.mentionId }
-            (current + record).takeLast(NewTaskContextWireCodec.MAX_COMPOSER_CONTEXT_RECORDS)
+        store.update(requestId) { draft ->
+            val others = draft.contextRecords.filterNot { it.mentionId == record.mentionId }
+            draft.copy(contextRecords = (others + record).takeLast(NewTaskContextWireCodec.MAX_COMPOSER_CONTEXT_RECORDS))
+        }
+    }
+
+    /**
+     * A change by the person: a queued message goes back to being a draft until it is sent again. A start whose answer
+     * is still missing keeps its key and its warning, so the host can say that the earlier version did start.
+     */
+    private fun edit(requestId: String, transform: (NewTaskDraftState) -> NewTaskDraftState) {
+        store.update(requestId) { before ->
+            val after = transform(before)
+            if (after == before) before
+            else after.copy(queued = null, sent = after.sent?.copy(params = null), deliveryError = after.deliveryError.takeIf { after.sent != null })
         }
     }
 
     fun setInteractionMode(requestId: String, mode: NewTaskInteractionMode) {
-        store.update(requestId) { it.copy(interactionMode = mode) }
+        edit(requestId) { it.copy(interactionMode = mode) }
     }
     /**
      * Loads the models and branches of [project] (RN loadBranches on project change). A load already running or
@@ -69,9 +95,9 @@ class NewTaskDraftController(
     }
 
     private fun isSettled(loadedFor: NewTaskProjectRef?, load: NewTaskLoad<*>, project: NewTaskProject, key: String): Boolean =
-        loadedFor == project.ref && (load is NewTaskLoad.Loaded || (load is NewTaskLoad.Loading && store.isRunning(key)))
+        loadedFor == project.ref && ((load is NewTaskLoad.Loaded && load.value != emptyList<Any>()) || (load is NewTaskLoad.Loading && store.isRunning(key)))
 
-    fun loadModels(requestId: String, ref: NewTaskProjectRef) {
+    fun loadModels(requestId: String, ref: NewTaskProjectRef): Job {
         store.update(requestId) {
             if (it.modelsFor != ref) {
                 it.copy(
@@ -85,10 +111,10 @@ class NewTaskDraftController(
                 it.copy(models = NewTaskLoad.Loading, modelsFor = ref)
             }
         }
-        store.track(modelsKey(requestId), scope.launch {
+        val job = scope.launch {
             val result = coreClient.loadNewTaskModels(ref.environmentId, ref.projectId)
-            store.update(requestId) { state ->
-                if (state.modelsFor != ref) return@update state
+            store.updateExisting(requestId) { state ->
+                if (state.modelsFor != ref) return@updateExisting state
                 when (result) {
                     is CoreValueResult.Failure -> {
                         val notice = state.pendingNotice
@@ -110,7 +136,8 @@ class NewTaskDraftController(
                             defaultSelection = default,
                             unavailableModelIds = result.value.unavailableModelIds,
                             turnedOffModelIds = result.value.turnedOffModelIds,
-                            selection = linked?.selection ?: fallback,
+                            // An offline machine may list no models yet; the draft keeps its own.
+                            selection = linked?.selection ?: fallback ?: state.selection.takeIf { models.isEmpty() },
                             pendingNotice = if (linked == null) {
                                 notice
                             } else {
@@ -120,15 +147,17 @@ class NewTaskDraftController(
                     }
                 }
             }
-        })
+        }
+        store.track(modelsKey(requestId), job)
+        return job
     }
 
     fun loadBranches(requestId: String, ref: NewTaskProjectRef) {
         store.update(requestId) { it.copy(branches = NewTaskLoad.Loading, branchesFor = ref) }
         store.track(branchesKey(requestId), scope.launch {
             val result = coreClient.loadNewTaskBranches(ref.environmentId, ref.projectId, query = "")
-            store.update(requestId) { state ->
-                if (state.branchesFor != ref) return@update state
+            store.updateExisting(requestId) { state ->
+                if (state.branchesFor != ref) return@updateExisting state
                 when (result) {
                     is CoreValueResult.Failure -> state.copy(branches = NewTaskLoad.Failed(result.message))
                     is CoreValueResult.Success -> state.copy(branches = NewTaskLoad.Loaded(result.value.branches))
@@ -178,7 +207,7 @@ class NewTaskDraftController(
 
     /** RN setWorkspaceMode (new-task-flow-provider.tsx): Local follows the current checkout; a worktree keeps the branch. */
     fun setWorkspaceMode(requestId: String, mode: NewTaskWorkspaceMode) {
-        store.update(requestId) {
+        edit(requestId) {
             if (mode == NewTaskWorkspaceMode.LOCAL) {
                 it.copy(workspaceMode = mode, selectedBranch = null, worktreePath = null, pullRequestReference = null)
             } else {
@@ -188,31 +217,31 @@ class NewTaskDraftController(
     }
 
     fun setStartFromOrigin(requestId: String, value: Boolean) {
-        store.update(requestId) { it.copy(startFromOrigin = value) }
+        edit(requestId) { it.copy(startFromOrigin = value) }
     }
 
     fun setText(requestId: String, text: String) {
-        store.update(requestId) { it.copy(text = text) }
+        edit(requestId) { it.copy(text = text) }
     }
 
     fun setSelection(requestId: String, selection: ComposerSelection) {
-        store.update(requestId) { it.copy(selection = selection) }
+        edit(requestId) { it.copy(selection = selection) }
     }
 
     /** RN flow.setRuntimeMode (NewTaskThreadSettings' Runtime menu). */
     fun setRuntimeMode(requestId: String, mode: NewTaskRuntimeMode) {
-        store.update(requestId) { it.copy(runtimeMode = mode) }
+        edit(requestId) { it.copy(runtimeMode = mode) }
     }
 
     /** Appends validated attachments up to [NEW_TASK_MAX_ATTACHMENTS]; returns the rejected overflow count. */
     fun addAttachments(requestId: String, added: List<ComposerAttachment>): Int {
         if (added.isEmpty()) return 0
         var rejected = 0
-        store.update(requestId) { state ->
+        edit(requestId) { state ->
             val remaining = (NEW_TASK_MAX_ATTACHMENTS - state.attachments.size).coerceAtLeast(0)
             val accepted = added.take(remaining)
             rejected = (added.size - accepted.size).coerceAtLeast(0)
-            if (accepted.isEmpty()) return@update state
+            if (accepted.isEmpty()) return@edit state
             val existingIds = state.attachments.mapTo(HashSet()) { it.id }
             var seq = state.nextAttachmentSeq
             val normalized = accepted.map { item ->
@@ -234,7 +263,7 @@ class NewTaskDraftController(
     fun removeAttachment(requestId: String, attachmentId: String) {
         val previous = store.get(requestId)
         val removed = previous.attachments.firstOrNull { it.id == attachmentId }
-        store.update(requestId) { state -> state.copy(attachments = state.attachments.filterNot { it.id == attachmentId }) }
+        edit(requestId) { state -> state.copy(attachments = state.attachments.filterNot { it.id == attachmentId }) }
         if (removed != null) {
             val envId = previous.project?.environmentId
             scope.launch {
@@ -243,13 +272,17 @@ class NewTaskDraftController(
         }
     }
 
-    /** PR `#6872` (`#6592`): deletes uploaded draft attachments before removing the discarded draft. */
+    /**
+     * PR `#6872` (`#6592`): deletes uploaded draft attachments before removing the discarded draft. A start that is on
+     * its way to the machine can no longer be stopped, so its draft stays until the answer.
+     */
     fun discardDraft(requestId: String) {
         val draft = store.get(requestId)
+        if (draft.isBeingSent) return
+        store.cancelTracked(sendKey(requestId))
         val envId = draft.project?.environmentId
         val attachments = draft.attachments
-        contextRecordsByRequest.remove(requestId)
-        NewTaskContextRecordsBridge.remove(requestId)
+        NewTaskContextRecordsBridge.remove(draft.startKey)
         NewTaskContextRecordsBridge.remove(draft.commandId)
         store.remove(requestId)
         if (attachments.isNotEmpty()) {
@@ -271,7 +304,9 @@ class NewTaskDraftController(
         val draft = store.get(requestId)
         val targetThreadId = threadId?.trim()?.takeIf { it.isNotEmpty() }
             ?: (draft.startResult as? NewTaskStartOutcome.Started)?.thread?.threadId
-        store.update(requestId) { it.copy(submitting = false) }
+        store.update(requestId) {
+            it.copy(submitting = false, queued = null, deliveryError = if (it.sent != null) MAYBE_STARTED else it.deliveryError)
+        }
         val envId = draft.project?.environmentId
         if (!targetThreadId.isNullOrBlank()) {
             scope.launch { cancelWorktreeSetupRpc(coreClient, envId, targetThreadId) }
@@ -279,7 +314,7 @@ class NewTaskDraftController(
     }
 
     fun consumeNotice(requestId: String) {
-        store.update(requestId) { it.copy(pendingNotice = null) }
+        store.updateExisting(requestId) { it.copy(pendingNotice = null) }
     }
 
     /**
@@ -296,7 +331,7 @@ class NewTaskDraftController(
         } else {
             branch
         }
-        store.update(requestId) {
+        edit(requestId) {
             it.copy(
                 selectedBranch = chosen.name,
                 pullRequestReference = null,
@@ -403,15 +438,66 @@ class NewTaskDraftController(
         }
     }
 
+    /** One attempt to start a queued draft on its connected machine ([NewTaskOutbox]); discarding the draft cancels it. */
+    internal suspend fun deliverQueued(requestId: String): QueuedDelivery {
+        var result = QueuedDelivery.RETRY
+        val job = scope.launch(start = CoroutineStart.LAZY) { result = deliver(requestId) }
+        if (store.tryTrack(sendKey(requestId), job)) job.join() else job.cancel()
+        return result
+    }
+
+    private suspend fun deliver(requestId: String): QueuedDelivery {
+        val draft = store.all.value[requestId]
+        val queued = draft?.queued ?: return QueuedDelivery.FINISHED
+        if (draft.startResult is NewTaskStartOutcome.Started) {
+            finishStart(requestId)
+            return QueuedDelivery.FINISHED
+        }
+        val project = draft.project?.let { resolveDraftProject(coreClient.newTaskCatalog.value, it) } ?: return QueuedDelivery.RETRY
+        if (draft.sent?.isRepeatable(clockMs()) == false) return giveBack(requestId, MAYBE_STARTED)
+        if (draft.sent?.params == null) {
+            loadModels(requestId, project.ref).join()
+            val models = store.get(requestId).availableModels
+            if (models.isEmpty()) return QueuedDelivery.RETRY
+            if (models.none { it.id == queued.modelId }) {
+                return giveBack(requestId, "The chosen model is no longer available. Choose another one and send again.")
+            }
+        }
+        // The person may have opened or edited the draft while the models loaded.
+        val current = store.all.value[requestId]?.queued ?: return QueuedDelivery.FINISHED
+        if (current != queued || store.isOpen(requestId)) return QueuedDelivery.RETRY
+        return when (val outcome = start(requestId, project, automatic = true)) {
+            is NewTaskStartOutcome.Started -> {
+                // The open draft screen shows the thread itself; otherwise the draft is done.
+                if (!store.isOpen(requestId)) finishStart(requestId)
+                QueuedDelivery.FINISHED
+            }
+            NewTaskStartOutcome.Queued -> QueuedDelivery.RETRY
+            NewTaskStartOutcome.Ignored ->
+                if (store.get(requestId).submitting) QueuedDelivery.RETRY
+                else giveBack(requestId, "This task needs another look. Open it and send again.")
+            is NewTaskStartOutcome.Refused -> {
+                val failedUploads = queued.failedUploads + if (outcome.uploadFailed) 1 else 0
+                if (!outcome.retry || failedUploads >= MAX_QUEUED_UPLOAD_ATTEMPTS) return giveBack(requestId, outcome.message)
+                store.updateExisting(requestId) { it.copy(queued = it.queued?.copy(failedUploads = failedUploads)) }
+                QueuedDelivery.RETRY
+            }
+        }
+    }
+
+    private fun giveBack(requestId: String, reason: String): QueuedDelivery {
+        store.updateExisting(requestId) { it.copy(queued = null, startResult = null, deliveryError = reason) }
+        return QueuedDelivery.FINISHED
+    }
+
     /** The thread is open: the draft is done (RN clearComposerDraftContent after the send). */
     fun finishStart(requestId: String) {
-        contextRecordsByRequest.remove(requestId)
-        NewTaskContextRecordsBridge.remove(requestId)
+        NewTaskContextRecordsBridge.remove(store.get(requestId).startKey)
         store.remove(requestId)
     }
 
     fun consumeStartResult(requestId: String) {
-        store.update(requestId) { it.copy(startResult = null) }
+        store.updateExisting(requestId) { it.copy(startResult = null) }
     }
 
     private fun checkoutKey(requestId: String) = "checkout:$requestId"
@@ -421,9 +507,14 @@ class NewTaskDraftController(
     /**
      * RN handleStart (NewTaskDraftScreen.tsx:780-960): checks what RN checks, in its order, then sends the first
      * message, which creates the thread. A refusal RN shows comes back as [NewTaskStartOutcome.Refused]; a silent
-     * one as [NewTaskStartOutcome.Ignored]. Either way no request is made.
+     * one as [NewTaskStartOutcome.Ignored]. Either way no request is made. [automatic] is the outbox: its result is not
+     * shown on the draft screen.
      */
-    suspend fun start(requestId: String, project: NewTaskProject): NewTaskStartOutcome {
+    suspend fun start(requestId: String, project: NewTaskProject, automatic: Boolean = false): NewTaskStartOutcome {
+        // Sending again after the host forgot the earlier start is the person's decision, and a new request.
+        if (!automatic && store.get(requestId).sent?.isRepeatable(clockMs()) == false) {
+            store.updateExisting(requestId) { it.withoutPendingStart() }
+        }
         val state = store.get(requestId)
         val catalog = coreClient.newTaskCatalog.value
         val environment = catalog.environment(project.environmentId)
@@ -432,8 +523,14 @@ class NewTaskDraftController(
         val connected = connection?.phase == NewTaskConnectionPhase.CONNECTED
         // RN: a connected machine this device may not operate sends nothing.
         if (connected && connection?.canOperate == false) return NewTaskStartOutcome.Ignored
+        // A start whose answer was lost is repeated as it was sent; nothing about it is checked or chosen again.
+        if (state.sent?.params != null && connected && environment?.fleet == null) {
+            if (state.startResult is NewTaskStartOutcome.Started || !store.claimSubmit(requestId)) return NewTaskStartOutcome.Ignored
+            return startOnPairedMachine(requestId, project, state, state.selection ?: ComposerSelection(), state.effectiveBranch, automatic)
+        }
         // RN resolveSelectableModelSelection: resolve only against the current project's loaded models.
-        val selection = state.resolveEffectiveSelection(project.ref) ?: return NewTaskStartOutcome.Ignored
+        val deferred = connection != null && isNewTaskDeliveryDeferred(environment?.fleet != null, connected)
+        val selection = state.resolveSendSelection(project.ref, deferred) ?: return NewTaskStartOutcome.Ignored
         val text = state.text.trim()
         val branch = state.effectiveBranch.takeIf { project.isGitRepo }
         if (state.submitting || state.startResult is NewTaskStartOutcome.Started || (text.isEmpty() && state.attachments.isEmpty())) {
@@ -452,6 +549,20 @@ class NewTaskDraftController(
         if (state.attachments.size > NEW_TASK_MAX_ATTACHMENTS) {
             return NewTaskStartOutcome.Refused("Too many attachments", "Remove attachments until there are at most $NEW_TASK_MAX_ATTACHMENTS.")
         }
+        if (deferred) {
+            if (automatic) return NewTaskStartOutcome.Queued
+            store.update(requestId) {
+                it.copy(
+                    selection = selection,
+                    // The branch list is gone after a restart, so a worktree keeps the base it was queued with.
+                    selectedBranch = if (it.workspaceMode == NewTaskWorkspaceMode.WORKTREE) branch else it.selectedBranch,
+                    queued = NewTaskQueuedStart(clockMs(), selection.modelId),
+                    deliveryError = null,
+                    startResult = NewTaskStartOutcome.Queued,
+                )
+            }
+            return NewTaskStartOutcome.Queued
+        }
         if (!store.claimSubmit(requestId)) return NewTaskStartOutcome.Ignored
         return try {
             val fleet = environment?.fleet
@@ -467,47 +578,86 @@ class NewTaskDraftController(
                 }
                 startOnFleetMachine(requestId, project, environment.label, fleet, selection, text, branch)
             } else {
-                val stagedRecords = contextRecordsByRequest[requestId].orEmpty()
-                if (stagedRecords.isNotEmpty()) {
-                    NewTaskContextRecordsBridge.stage(requestId, stagedRecords)
-                }
-                val result = coreClient.startNewTask(
-                    NewTaskStartRequest(
-                        requestId = requestId,
-                        environmentId = project.environmentId,
-                        projectId = project.id,
-                        workspaceRoot = project.workspaceRoot,
-                        workspaceMode = state.workspaceMode,
-                        branch = branch,
-                        worktreePath = state.worktreePath,
-                        startFromOrigin = state.startFromOrigin,
-                        pullRequestReference = state.pullRequestReference.takeIf { state.workspaceMode == NewTaskWorkspaceMode.WORKTREE },
-                        selection = selection,
-                        text = text,
-                        attachments = state.attachments,
-                        runtimeMode = state.runtimeMode,
-                        interactionMode = resolveNewTaskInteractionMode(state.interactionMode),
-                    ),
-                )
-                when (result) {
-                    is CoreValueResult.Failure -> {
-                        val refused = NewTaskStartOutcome.Refused(
-                            "Could not queue task",
-                            result.message.ifBlank { "The task could not be saved to the outbox." },
-                        )
-                        store.update(requestId) { it.copy(submitting = false, startResult = refused) }
-                        refused
-                    }
-                    is CoreValueResult.Success -> {
-                        val started = NewTaskStartOutcome.Started(GoatThreadRef(result.value.environmentId, result.value.threadId))
-                        store.update(requestId) { it.copy(submitting = false, startResult = started) }
-                        started
-                    }
-                }
+                startOnPairedMachine(requestId, project, state, selection, branch, automatic)
             }
         } finally {
-            store.update(requestId) { if (it.submitting) it.copy(submitting = false) else it }
+            store.updateExisting(requestId) { it.copy(submitting = false) }
         }
+    }
+
+    /** Sends the start to a paired machine; the caller holds the draft's submit claim, which ends here. */
+    private suspend fun startOnPairedMachine(
+        requestId: String,
+        project: NewTaskProject,
+        state: NewTaskDraftState,
+        selection: ComposerSelection,
+        branch: String?,
+        automatic: Boolean,
+    ): NewTaskStartOutcome = try {
+        if (state.contextRecords.isNotEmpty() && state.sent?.params == null) {
+            NewTaskContextRecordsBridge.stage(state.startKey, state.contextRecords)
+        }
+        var wasSent = false
+        val journal = NewTaskStartJournal(state.sent?.params) { params ->
+            store.updateExisting(requestId) { it.copy(sent = NewTaskSentStart(state.sent?.atMs ?: clockMs(), params)) }
+            withContext(Dispatchers.IO) { store.flush() }
+            wasSent = true
+        }
+        val result = withContext(journal) {
+            coreClient.startNewTask(
+                NewTaskStartRequest(
+                    requestId = state.startKey,
+                    environmentId = project.environmentId,
+                    projectId = project.id,
+                    workspaceRoot = project.workspaceRoot,
+                    workspaceMode = state.workspaceMode,
+                    branch = branch,
+                    worktreePath = state.worktreePath,
+                    startFromOrigin = state.startFromOrigin,
+                    pullRequestReference = state.pullRequestReference.takeIf { state.workspaceMode == NewTaskWorkspaceMode.WORKTREE },
+                    selection = selection,
+                    text = state.text.trim(),
+                    attachments = state.attachments,
+                    runtimeMode = state.runtimeMode,
+                    interactionMode = resolveNewTaskInteractionMode(state.interactionMode),
+                ),
+            )
+        }
+        when (result) {
+            is CoreValueResult.Failure -> {
+                // Only the host's code arrives here, not its reason. An edited request under the key of one that was sent
+                // before conflicts because the host knows the earlier one, started or refused; an exact repeat never does.
+                val alreadyStarted = result.errorCode == "conflict" && state.sent != null && state.sent.params == null
+                val unknown = result.errorCode == "unknown_outcome" && (wasSent || state.sent != null)
+                val refused = NewTaskStartOutcome.Refused(
+                    if (alreadyStarted) "Task may have started" else "Could not queue task",
+                    when {
+                        unknown -> MAYBE_STARTED
+                        alreadyStarted -> "An earlier version of this task may already have started. Check Threads before sending again."
+                        else -> result.message.ifBlank { "The task could not be saved to the outbox." }
+                    },
+                    retry = !alreadyStarted && (result.isUnavailable || result.errorCode == NEW_TASK_UPLOAD_FAILED),
+                    uploadFailed = result.errorCode == NEW_TASK_UPLOAD_FAILED,
+                )
+                store.updateExisting(requestId) {
+                    // A definite answer ends this request; the next send is a new one.
+                    val next = if (alreadyStarted || (wasSent && !refused.retry && !unknown)) it.withoutPendingStart() else it
+                    // After a final answer to the person's own send, the outbox must not send the task later.
+                    val queued = next.queued.takeIf { automatic || refused.retry }
+                    next.copy(submitting = false, queued = queued, startResult = refused.takeUnless { automatic })
+                }
+                refused
+            }
+            is CoreValueResult.Success -> {
+                val started = NewTaskStartOutcome.Started(GoatThreadRef(result.value.environmentId, result.value.threadId))
+                store.updateExisting(requestId) {
+                    it.withoutPendingStart().copy(submitting = false, startResult = started, queued = null, deliveryError = null)
+                }
+                started
+            }
+        }
+    } finally {
+        store.updateExisting(requestId) { it.copy(submitting = false) }
     }
 
     /**
@@ -542,10 +692,7 @@ class NewTaskDraftController(
             return failure("Not all attachments could be uploaded. Check your attachments and try again.")
         }
         val localWorktreePath = state.worktreePath.takeIf { state.workspaceMode == NewTaskWorkspaceMode.LOCAL }
-        val stagedRecords = contextRecordsByRequest[requestId].orEmpty()
-        if (stagedRecords.isNotEmpty()) {
-            NewTaskContextRecordsBridge.stage(state.commandId, stagedRecords)
-        }
+        if (state.contextRecords.isNotEmpty()) NewTaskContextRecordsBridge.stage(state.commandId, state.contextRecords)
         val result = coreClient.startFleetThread(
             NewTaskFleetStartRequest(
                 transportEnvironmentId = fleet.transportEnvironmentId,

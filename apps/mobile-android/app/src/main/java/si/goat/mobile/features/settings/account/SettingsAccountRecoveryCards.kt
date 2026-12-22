@@ -320,7 +320,7 @@ internal fun AccountPendingDeletionRecoveryCard(
                         )
                         Text(
                             text = AccountRecoveryLogic.pendingBadge(inFlight, locale),
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.danger,
                         )
                     }

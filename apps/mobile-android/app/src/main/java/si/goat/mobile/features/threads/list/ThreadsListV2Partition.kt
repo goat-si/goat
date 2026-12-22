@@ -21,6 +21,7 @@ data class ThreadListV2Input(
     val pendingDrafts: List<PendingThreadDraft> = emptyList(),
     val selectedMachineId: String? = null,
     val selectedProjectKey: String? = null,
+    val projectGrouping: ThreadProjectGrouping = ThreadProjectGrouping.Default,
     val hostLabelsById: Map<String, String> = emptyMap(),
     val hostCount: Int = hostLabelsById.size,
     val searchQuery: String = "",
@@ -75,6 +76,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             selectedMachineId = input.selectedMachineId,
             selectedProjectKey = input.selectedProjectKey,
             hostLabelsById = input.hostLabelsById,
+            grouping = input.projectGrouping,
         )
     }
     val excludedIds = if (runningBotCoding.isEmpty()) {
@@ -95,7 +97,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
                 (!isSubagentExcludedFromThreadsList(meta) || meta?.isCodingBotWork == true || meta?.botWorkKind == "coding") &&
                 isListable(thread, meta, searching) &&
                 threadMatchesMachine(thread, input.selectedMachineId, input.hostLabelsById) &&
-                threadMatchesProject(thread, input.selectedProjectKey)
+                threadMatchesProject(thread, input.selectedProjectKey, input.projectGrouping, meta)
         }
     }
 
@@ -388,11 +390,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
     val pagedSettled = orderedSettled.take(input.settledLimit.coerceAtLeast(0))
     val hiddenSettledCount = (orderedSettled.size - pagedSettled.size).coerceAtLeast(0)
     val settledTotal = orderedSettled.size
-    val scopedDrafts = input.pendingDrafts.filter { draft ->
-        (input.selectedMachineId == null || draft.environmentId == input.selectedMachineId) &&
-            (input.selectedProjectKey == null ||
-                normalizeProjectKey(draft.projectKey ?: draft.projectName) == normalizeProjectKey(input.selectedProjectKey))
-    }
+    val scopedDrafts = input.pendingDrafts.filter { draft -> pendingDraftInScope(draft, input) }
 
     val markAllPlan = buildMarkAllReadPlan(orderedPriority, childrenByParentId, metaMap)
     val clearReadPlan = buildClearReadPlan(orderedPriority, childrenByParentId, liftByThreadId, metaMap)
@@ -689,11 +687,7 @@ private fun buildSearchPartition(
         )
     }
 
-    val scopedDraftCount = input.pendingDrafts.count { draft ->
-        (input.selectedMachineId == null || draft.environmentId == input.selectedMachineId) &&
-            (input.selectedProjectKey == null ||
-                normalizeProjectKey(draft.projectKey ?: draft.projectName) == normalizeProjectKey(input.selectedProjectKey))
-    }
+    val scopedDraftCount = input.pendingDrafts.count { draft -> pendingDraftInScope(draft, input) }
     val searchCanMore = input.isSearchFailed || input.isSearchPending || input.searchHasMore
     return ThreadListV2PartitionResult(
         entries = applyTrailingDividers(entries),

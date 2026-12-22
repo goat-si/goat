@@ -91,8 +91,154 @@ fun hasWave2AndWave3UniFfiExports(file: File?): Boolean {
     return hasSettings && hasMediaStudio && hasDiskCache &&
         hasDeviceStream && hasLiveVoiceV2 && hasRoutedRpc && hasRemoteCatalog && hasRouteHostFrame
 }
+
+// Every Wave 20-R UniFFI export (63), named by its generated scaffolding symbol
+// (`uniffi_goat2_client_ffi_fn_<marker>`): unique even for methods such as `snapshot` or `reset`.
+// Bindings that lack any of them compile `src/uniffiStub` and fail `verifyGoatNativeFfiArtifacts`.
+val wave20RequiredUniFfiExports = listOf(
+    // thread_control_ffi (R-20A/B, 20)
+    "constructor_modelswitchguardhandle_new",
+    "constructor_modelswitchguardhandle_with_timeouts",
+    "method_modelswitchguardhandle_begin_switch",
+    "method_modelswitchguardhandle_confirm_switch",
+    "method_modelswitchguardhandle_fail_switch",
+    "method_modelswitchguardhandle_reconcile_snapshot",
+    "method_modelswitchguardhandle_pending_switch",
+    "method_modelswitchguardhandle_effective_selection_json",
+    "method_modelswitchguardhandle_clear_thread",
+    "method_modelswitchguardhandle_clear_all",
+    "constructor_threadcontrolfoldprojectorhandle_new",
+    "method_threadcontrolfoldprojectorhandle_apply_checkpoint_fold_json",
+    "method_threadcontrolfoldprojectorhandle_apply_card_overlay_json",
+    "method_threadcontrolfoldprojectorhandle_apply_event_json",
+    "method_threadcontrolfoldprojectorhandle_apply_events_json",
+    "method_threadcontrolfoldprojectorhandle_snapshot",
+    "method_threadcontrolfoldprojectorhandle_reset",
+    "func_model_switch_plan",
+    "func_sanitize_model_options",
+    "func_project_thread_control_fold",
+    // composer_subagent_ffi (R-20C/D, 24)
+    "func_classify_thread_child",
+    "func_fold_nested_thread_tree",
+    "func_summarize_mixed_fold",
+    "func_summarize_mixed_fold_with_host_counts",
+    "func_collect_turn_thread_targets",
+    "func_kept_turn_thread_result_place",
+    "func_lookup_turn_thread_card_place",
+    "func_composer_detect_canonical_trigger",
+    "func_composer_is_cursor_in_markdown_code",
+    "func_composer_is_currency_amount",
+    "func_composer_parse_mention_query",
+    "func_composer_should_fetch_computer_use_targets",
+    "func_composer_bare_at_categories",
+    "func_composer_replace_canonical_trigger",
+    "func_composer_serialize_file_link",
+    "func_composer_score_trigger_text",
+    "func_composer_build_slash_menu",
+    "func_composer_route_slash_command",
+    "func_composer_canonical_capability_uri",
+    "func_composer_expand_capability_chips",
+    "func_composer_prepare_message_for_send",
+    "func_composer_extract_goat_context_for_display",
+    "func_composer_collapse_goat_context_for_draft",
+    "func_composer_strip_goat_context_envelope",
+    // usage_omitted_ffi (R-20E/F, 19)
+    "func_usage_collapse_limit_peers",
+    "func_usage_parse_omitted_machines_json",
+    "func_usage_format_omitted_machines_notice",
+    "func_usage_parse_scoped_fleet_payload",
+    "func_usage_parse_peer_scoped_payload",
+    "func_usage_aggregate_fleet_with_collapse",
+    "func_deferred_parse_folded_turn_ranges_json",
+    "func_deferred_resolve_turn_range",
+    "func_deferred_plan_read_page",
+    "func_deferred_plan_next_read_page",
+    "func_deferred_merge_paginated_turn_lines_json",
+    "func_omitted_is_summarized_input_json",
+    "func_omitted_parse_turn_item_summary_json",
+    "func_omitted_parse_get_turn_item_response_json",
+    "func_turn_diff_parse_stat_json",
+    "func_turn_diff_collect_stats_from_page_json",
+    "func_file_change_inline_diff_line_count",
+    "func_file_change_extract_file_patch",
+    "func_file_change_parse_inline_diff_json",
+)
+// Every export Wave 21-R (#7025) added. The app calls only sanitize_assistant_reply so far, but its adapters use types that
+// changed with them, so older bindings do not compile and an older library does not match.
+val wave21RequiredUniFfiExports = listOf(
+    "constructor_artifactstorehandle_open_with_shell_cache",
+    "constructor_botsessionstorehandle_open_with_shell_cache",
+    "func_apply_pull_request_filter_change",
+    "func_approval_mesh_join_approve_v1_transcript",
+    "func_approval_phone_bind_pair_v1_transcript",
+    "func_approval_phone_bind_session_v1_transcript",
+    "func_approval_temp_web_grant_v1_transcript",
+    "func_classify_approval_qr_payload",
+    "func_composer_rank_trigger_candidates",
+    "func_composer_score_trigger_fields",
+    "func_composer_serialize_app_link",
+    "func_composer_serialize_thread_link",
+    "func_git_action_gates",
+    "func_git_action_needs_default_branch_confirmation",
+    "func_note_canonical_path",
+    "func_note_classify_write_reply",
+    "func_note_file_path",
+    "func_parse_issue_link",
+    "func_parse_pull_request_link",
+    "func_parse_pull_request_query",
+    "func_parse_pull_request_search_text",
+    "func_pull_request_action_gates",
+    "func_pull_request_menu_filters",
+    "func_resolve_pull_request_author",
+    "func_resolve_pull_request_merge_method",
+    "func_rollup_pull_request_checks",
+    "func_sanitize_assistant_reply",
+    "func_should_offer_allow_replay_gap",
+    "func_strip_leading_no_reply_echo",
+    "func_summarize_mixed_fold_with_unfolded",
+    "func_usage_format_widget_timestamp",
+    "func_usage_parse_direct_machine_payload",
+    "func_usage_project_widget_summary_in_zone_json",
+    "func_wire_project_usage_limit_recovery",
+    "func_wire_resolve_thread_card_status_json",
+    "method_artifactstorehandle_attach_shell_cache",
+    "method_artifactstorehandle_cache_status",
+    "method_artifactstorehandle_read_detail_through",
+    "method_artifactstorehandle_read_list_through",
+    "method_artifactstorehandle_read_text_through",
+    "method_artifactstorehandle_reopen_environment",
+    "method_artifactstorehandle_retire_environment",
+    "method_botsessionstorehandle_apply_bot_outbox_event_json",
+    "method_botsessionstorehandle_clear_bot_outbox",
+    "method_botsessionstorehandle_project_bot_outbox",
+    "method_botsessionstorehandle_reopen_bot_outbox",
+    "method_diffreadstorehandle_load_unified_diff_truncated",
+    "method_modelswitchguardhandle_effective_config",
+    "method_modelswitchguardhandle_expire_switch",
+    "method_notesstorehandle_build_hub_note_request",
+    "method_notesstorehandle_clear_host_catalog",
+    "method_notesstorehandle_clear_host_in_flight",
+    "method_notesstorehandle_clear_host_outbox",
+    "method_notesstorehandle_clear_in_flight",
+    "method_usageandqueueopshandle_widget_summary_in_zone_json",
+)
+val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports
+val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
+fun missingWave20UniFfiExports(file: File?): List<String> {
+    if (file == null || !file.isFile) return requiredUniFfiExports
+    val missing = requiredUniFfiExports.toMutableSet()
+    file.useLines { lines ->
+        for (line in lines) {
+            if (missing.isEmpty()) return@useLines
+            wave20UniFfiSymbolRegex.findAll(line).forEach { missing.remove(it.groupValues[1]) }
+        }
+    }
+    return missing.toList()
+}
+val missingWave20StandaloneExports = missingWave20UniFfiExports(standaloneBindingsFile)
 val hasWave2StandaloneUniFfiBindings = hasStandaloneUniFfiBindings &&
-    hasWave2AndWave3UniFfiExports(standaloneBindingsFile)
+    hasWave2AndWave3UniFfiExports(standaloneBindingsFile) &&
+    missingWave20StandaloneExports.isEmpty()
 
 // Emulator + physical device ABI matrix: `x86_64` is required for the `goat-dev` Android
 // emulator alongside `arm64-v8a` for physical devices.
@@ -171,7 +317,8 @@ android {
     } else {
         null
     }
-    val hasWave2SharedUniFfiBindings = hasWave2AndWave3UniFfiExports(sharedPenCoreBindingsFile)
+    val hasWave2SharedUniFfiBindings = hasWave2AndWave3UniFfiExports(sharedPenCoreBindingsFile) &&
+        missingWave20UniFfiExports(sharedPenCoreBindingsFile).isEmpty()
     val useDirectUniFfiBindings = if (hasSharedPenCoreModule) {
         hasWave2SharedUniFfiBindings
     } else {
@@ -386,6 +533,8 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.security.crypto)
     implementation(libs.androidx.biometric)
+    // MainActivity is a FragmentActivity. Biometric alone brings fragment 1.2.5, which crashes on every permission request.
+    implementation(libs.androidx.fragment)
     // Fold and hinge posture for the adaptive workspace (ui/adaptive/WindowFoldObserver.kt only).
     implementation(libs.androidx.window)
     implementation(libs.kotlinx.coroutines.android)
@@ -441,8 +590,11 @@ val verifyGoatNativeFfiArtifacts = tasks.register("verifyGoatNativeFfiArtifacts"
         val missing = mutableListOf<String>()
         if (!hasStandaloneUniFfiBindings) {
             missing += "Kotlin UniFFI bindings (expo/modules/goatpenrs/core/goat_client_core.kt)"
-        } else if (!hasWave2StandaloneUniFfiBindings) {
+        } else if (!hasWave2AndWave3UniFfiExports(standaloneBindingsFile)) {
             missing += "Wave-2/3/19-R UniFFI exports in goat_client_core.kt (SettingsSuiteStoreHandle / MediaStudioStoreHandle / PenMediaDiskCache / DeviceStreamSessionHandle / LiveVoiceV2TransportHandle / wireBuildRoutedRpcEnvelope / remoteCatalogLookupCardMetadata / routeHostFrameJson missing)"
+        }
+        if (hasStandaloneUniFfiBindings && missingWave20StandaloneExports.isNotEmpty()) {
+            missing += "Wave 20-R / 21-R UniFFI exports in goat_client_core.kt (${missingWave20StandaloneExports.joinToString(" / ")} missing)"
         }
         val jniDir = configuredJniLibsDir
         for (abi in requiredNativeAbis) {
@@ -538,6 +690,15 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.Beta19SubagentVsSubthreadTest",
     "si.goat.mobile.Beta20DeadRpcsRecoveryGroupsTest",
     "si.goat.mobile.Beta20SubagentRnParityTest",
+    "si.goat.mobile.Beta21BotsFullParityTest",
+    "si.goat.mobile.Beta21BotsWiringTest",
+    "si.goat.mobile.Beta21ComposerBannersSlashBgWorkTest",
+    "si.goat.mobile.Beta21IntegratorWiringTest",
+    "si.goat.mobile.Beta21LiveVoiceParityTest",
+    "si.goat.mobile.Beta21NewTaskScreensTest",
+    "si.goat.mobile.Beta21DarkChromeTest",
+    "si.goat.mobile.Beta21PullRequestsParityTest",
+    "si.goat.mobile.Beta21ThreadDetailWiringTest",
     "si.goat.mobile.features.devtools.diff.Beta18DiffLiveSubsWidgetVisTest",
     "si.goat.mobile.features.liveview.Beta18DevicePreviewTest",
     "si.goat.mobile.features.voiceinput.Beta18LiveVoiceV2Test",
@@ -661,7 +822,7 @@ tasks.register("verifyPreviewReleaseExcludesDemoLaunch") {
 // in one run, and all Kotlin compile tasks share one Kotlin daemon: with three large compilations at once that
 // daemon ran out of its 4 GB heap (runs 50444216277 and 50450296545). On CI the Kotlin compile tasks therefore take
 // one shared slot at a time and their daemon gets 6 GB: Gradle 4 GB + Kotlin 6 GB stays well inside the 16 GB
-// runner and leaves room for the test JVMs. Shared build hosts keep the 4 GB defaults in gradle.properties.
+// runner and leaves room for the test JVMs. Shared build hosts use the same sizes from gradle.properties, without the slot.
 abstract class KotlinCompileSlot : org.gradle.api.services.BuildService<org.gradle.api.services.BuildServiceParameters.None>
 if (System.getenv("CI") == "true") {
     val kotlinCompileSlot = gradle.sharedServices.registerIfAbsent("kotlinCompileSlot", KotlinCompileSlot::class.java) {

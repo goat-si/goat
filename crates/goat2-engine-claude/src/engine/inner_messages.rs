@@ -61,13 +61,9 @@ impl Inner {
                     }
                 }
                 Some("thinking") => {
-                    let text = block
-                        .get("thinking")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    if text.trim().is_empty() {
+                    let Some(text) = items::thinking_text(block) else {
                         continue;
-                    }
+                    };
                     let item = self.item(
                         state,
                         &turn_id,
@@ -75,7 +71,7 @@ impl Inner {
                         Some(&id),
                         TurnItemStatus::Completed,
                         TurnItemBody::Reasoning {
-                            text: text.to_string(),
+                            text,
                             streaming: false,
                         },
                     );
@@ -418,6 +414,13 @@ impl Inner {
             self.complete(state, &turn_id, item, Some(tool_id));
             return;
         }
+        let outside_loop =
+            !is_error && items::is_wakeup_outside_loop(&call.name, &call.input, structured);
+        if outside_loop {
+            state
+                .scheduled_tasks
+                .wakeup_outside_loop(tool_id, &call.input, structured);
+        }
         let mut body = items::tool_body(&call.name, &call.input, structured, is_error);
         let mut images = Vec::new();
         // The tool's final output stays on the item (owner 2026-12-01, docs/lanes/PART1.md data
@@ -475,16 +478,15 @@ impl Inner {
                 } else if tool_summary.is_none()
                     && let Some(reason) = items::read_not_text_reason(structured)
                 {
-                    let stripped = items::strip_vt(&reason);
-                    let cleaned: String = stripped
-                        .chars()
-                        .map(|c| if c.is_control() { ' ' } else { c })
-                        .collect();
-                    let scrubbed = self.tool_redaction.scrub_text(cleaned.trim());
-                    let bounded = items::truncate(scrubbed.trim(), 200);
-                    if !bounded.is_empty() {
-                        *tool_summary = Some(format!("Not text: {bounded}"));
-                    }
+                    *tool_summary = self
+                        .bounded_summary(&reason)
+                        .map(|reason| format!("Not text: {reason}"));
+                } else if tool_summary.is_none()
+                    && let Some(reason) = items::search_stopped_reason(&call.name, structured)
+                {
+                    *tool_summary = self.bounded_summary(&reason);
+                } else if tool_summary.is_none() && outside_loop {
+                    *tool_summary = Some(items::OUTSIDE_LOOP_SUMMARY.to_owned());
                 }
             }
             _ => {}
@@ -499,6 +501,13 @@ impl Inner {
             item.started_at = Some(started_at);
         }
         self.complete(state, &turn_id, item, Some(tool_id));
+    }
+
+    /// Provider text as a tool row's summary: one line, scrubbed, at most 200 characters.
+    fn bounded_summary(&self, raw: &str) -> Option<String> {
+        let scrubbed = self.tool_redaction.scrub_text(&items::one_line(raw));
+        let bounded = items::truncate(scrubbed.trim(), 200);
+        (!bounded.is_empty()).then_some(bounded)
     }
 
     /// The compact metadata of a finished tool's output (v1 WireProjection: compactDynamicToolOutput

@@ -2,6 +2,7 @@ package si.goat.mobile.features.prs.detail
 
 import si.goat.mobile.features.prs.data.PullRequestChangedEvent
 import si.goat.mobile.features.prs.data.PullRequestLiveSubscriptionStore
+import si.goat.mobile.features.prs.data.PullRequestPermissionSignals
 import si.goat.mobile.features.prs.data.PullRequestRefreshSignals
 import si.goat.mobile.features.prs.data.applyLivePrChangeToDetail
 import si.goat.mobile.features.prs.data.findMatchingLivePrChange
@@ -19,6 +20,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.NewTaskProjectRef
 import si.goat.mobile.features.prs.data.ChangeRequestTerminology
 import si.goat.mobile.features.prs.data.PullRequestAction
 import si.goat.mobile.features.prs.data.PullRequestActionInput
@@ -34,6 +36,7 @@ import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
 
 /**
  * State holder for the PullRequest detail route (RN `PullRequestRouteScreen.tsx:1-790`,
@@ -47,6 +50,9 @@ class PullRequestDetailViewModel(
     draftStore: ThreadDraftStore,
     private val scope: CoroutineScope,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    /** False on the single-file screen, whose toolbar needs the pull request and its threads but no activity or stack. */
+    private val loadsOverview: Boolean = true,
+    private val newTaskDrafts: () -> NewTaskFlowStore? = PullRequestNewTaskDrafts::current,
 ) {
     private val _state = MutableStateFlow(PullRequestDetailUiState(target = target))
     val state: StateFlow<PullRequestDetailUiState> = _state.asStateFlow()
@@ -71,6 +77,12 @@ class PullRequestDetailViewModel(
             PullRequestRefreshSignals.changesFor { listOf(target, activeTarget) }.collect {
                 fetchAll(isRefresh = true)
                 _state.update { it.copy(refreshGeneration = it.refreshGeneration + 1) }
+            }
+        }
+        scope.launch(dispatcher) {
+            PullRequestPermissionSignals.changes.collect {
+                val environments = (coreClient.loadPullRequestEnvironments() as? CoreValueResult.Success)?.value.orEmpty()
+                _state.update { cur -> cur.copy(environment = environments.firstOrNull { it.id == cur.target.environmentId } ?: cur.environment) }
             }
         }
         startLiveSubscriptions()
@@ -402,8 +414,9 @@ class PullRequestDetailViewModel(
 
     /**
      * Executes an agent task (SLICE-detail.md + RN `usePullRequestAgentActions.ts` + `usePullRequestThreads.ts`).
+     * [filePath] is the diff file on screen, when there is one.
      */
-    fun runAgentTask(task: PullRequestAgentTask, threadId: String? = null): GoatThreadTarget? {
+    fun runAgentTask(task: PullRequestAgentTask, threadId: String? = null, filePath: String? = null): GoatThreadTarget? {
         val s = _state.value
         val pr = s.detail ?: return null
         val actionSpec = PullRequestAgentLogic.actions(pr, s.canWatch).firstOrNull { it.task == task } ?: return null
@@ -418,13 +431,16 @@ class PullRequestDetailViewModel(
         val terminology = s.terminology
         val targetThread = thread?.takeIf { it.archivedAt == null }
         if (targetThread != null) {
-            val previous = previousPrompts[targetThread.id]
-            val promptText = PullRequestAgentLogic.prompt(task, terminology)
-            draftStore.mutate(targetThread.id) { entry ->
-                val nextText = PullRequestAgentLogic.appendPrompt(entry.draftText, task, terminology, previous)
-                entry.copy(draftText = nextText, draftRevision = entry.draftRevision + 1L)
+            // The thread screen reads its draft under the client's key, which names the machine as well as the thread.
+            val draftKey = coreClient.threadKey(curTarget.environmentId, targetThread.id)
+            val previous = previousPrompts[draftKey]
+            draftStore.mutate(draftKey) { entry ->
+                entry.copy(
+                    draftText = PullRequestHelperPrompts.replaceIn(entry.draftText, pr, task, terminology, previous, filePath),
+                    draftRevision = entry.draftRevision + 1L,
+                )
             }
-            previousPrompts[targetThread.id] = promptText
+            previousPrompts[draftKey] = PullRequestAgentLogic.prompt(task, terminology)
             return GoatThreadTarget.Existing(GoatThreadRef(curTarget.environmentId, targetThread.id))
         }
 
@@ -447,22 +463,20 @@ class PullRequestDetailViewModel(
             put("title", "Ask about #${pr.number}")
             if (promptText.isNotEmpty()) put("prompt", promptText)
         }
-        return GoatThreadTarget.Draft(
-            GoatThreadDraft(
-                environmentId = curTarget.environmentId,
-                projectId = curTarget.projectId,
-                extras = extras,
-            ),
-        )
+        val draft = GoatThreadDraft(environmentId = curTarget.environmentId, projectId = curTarget.projectId, extras = extras)
+        // RN writes the draft before it opens it (usePullRequestThreads.ts:97-147): a worktree on the head, then the prompt.
+        val project = NewTaskProjectRef(curTarget.environmentId, curTarget.projectId)
+        newTaskDrafts()?.let { PullRequestHelperPrompts.writeNewTask(it, draft.requestId, project, pr, task, terminology, filePath) }
+        return GoatThreadTarget.Draft(draft)
     }
 
     /** Dispatches an anchored menu event id (`"<task>"` or `"<task>:<threadId|new>"`). */
-    fun selectAgentEvent(eventId: String): GoatThreadTarget? {
+    fun selectAgentEvent(eventId: String, filePath: String? = null): GoatThreadTarget? {
         val task = PullRequestAgentTask.entries.firstOrNull {
             eventId == it.wire || eventId.startsWith("${it.wire}:")
         } ?: return null
         val suffix = if (eventId == task.wire) null else eventId.removePrefix("${task.wire}:")
-        return runAgentTask(task, suffix)
+        return runAgentTask(task, suffix, filePath)
     }
 
     private fun loadAll(isRefresh: Boolean) {
@@ -529,10 +543,10 @@ class PullRequestDetailViewModel(
                             ),
                         )
                     }
-                    reloadActivityOnly()
+                    if (loadsOverview) reloadActivityOnly()
                     if (env?.linksThreads == true) {
                         loadLinkedThreads()
-                        if (detail.capabilities.stacks) loadStack()
+                        if (loadsOverview && detail.capabilities.stacks) loadStack()
                     }
                 }
             }

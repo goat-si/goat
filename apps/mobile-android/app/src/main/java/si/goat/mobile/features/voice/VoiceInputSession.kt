@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.features.liveview.overlay.Wave11FText
+import si.goat.mobile.features.voice.live.LiveVoiceCallStore
 
 internal interface VoiceSessionHandle {
     val currentPhase: VoicePhase
@@ -65,6 +66,8 @@ internal class HostedVoiceInputSession(
         val phase = _state.value.phase
         if (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR) return
         if (registry.isAnotherSessionActive(this)) return
+        // A live call owns the microphone (RN `VoiceInputProvider.tsx:78,86`).
+        if (LiveVoiceCallStore.Default.call.value != null) return
         clearPendingSend()
 
         val initiating = registry.resolveDraft(target.ownerKey)?.capture()

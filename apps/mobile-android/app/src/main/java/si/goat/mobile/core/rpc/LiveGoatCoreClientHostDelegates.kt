@@ -115,6 +115,23 @@ internal class LiveOptimisticAttachmentCache(
 }
 
 /**
+ * Carries the status and JSON body of a refused `/api/account/` request through [CoreValueResult.Failure], whose
+ * message keeps only the HTTP status. The body can name the account, so callers must not log a failure's error code.
+ */
+internal object HostHttpErrorBody {
+    private const val PREFIX = "http_body:"
+
+    fun encode(path: String, status: Int, body: String): String? =
+        if (path.startsWith("/api/account/") && body.trimStart().startsWith("{")) "$PREFIX$status:$body" else null
+
+    fun decode(failure: CoreValueResult.Failure): Pair<Int, String>? {
+        val rest = failure.errorCode?.takeIf { it.startsWith(PREFIX) }?.removePrefix(PREFIX) ?: return null
+        val status = rest.substringBefore(':').toIntOrNull() ?: return null
+        return status to rest.substringAfter(':')
+    }
+}
+
+/**
  * Pure Kotlin [LiveViewHostRpc] implementation for [LiveGoatCoreClient] with deduplicated Pen HTTP
  * status mapping for device preview GET/POST requests.
  */
@@ -157,6 +174,7 @@ internal class LiveGoatCoreClientLiveViewRpc(
 
     private suspend inline fun performDeviceHttp(
         environmentId: String?,
+        path: String,
         call: (envId: String) -> Pair<Int, String>,
     ): CoreValueResult<String> {
         val envId = runtime.resolveAttachedSocket(environmentId)?.environmentId
@@ -168,8 +186,12 @@ internal class LiveGoatCoreClientLiveViewRpc(
                 404, 405, 501 -> CoreValueResult.Failure(
                     "This paired host does not expose device previews over the phone tunnel yet (HTTP $status).",
                     isUnavailable = true,
+                    errorCode = HostHttpErrorBody.encode(path, status, body),
                 )
-                else -> CoreValueResult.Failure("Device request failed (HTTP $status).")
+                else -> CoreValueResult.Failure(
+                    "Device request failed (HTTP $status).",
+                    errorCode = HostHttpErrorBody.encode(path, status, body),
+                )
             }
         } catch (t: Throwable) {
             CoreValueResult.Failure(t.message ?: "Device request failed.", isUnavailable = true)
@@ -177,10 +199,10 @@ internal class LiveGoatCoreClientLiveViewRpc(
     }
 
     override suspend fun performDeviceHttpGet(environmentId: String?, path: String): CoreValueResult<String> =
-        performDeviceHttp(environmentId) { envId -> penHttp.get(envId, path) }
+        performDeviceHttp(environmentId, path) { envId -> penHttp.get(envId, path) }
 
     override suspend fun performDeviceHttpPost(environmentId: String?, path: String, bodyJson: String): CoreValueResult<String> =
-        performDeviceHttp(environmentId) { envId -> penHttp.post(envId, path, "application/json", bodyJson.toByteArray(Charsets.UTF_8)) }
+        performDeviceHttp(environmentId, path) { envId -> penHttp.post(envId, path, "application/json", bodyJson.toByteArray(Charsets.UTF_8)) }
 
     override suspend fun fetchDeviceHttpBytes(environmentId: String?, path: String): CoreValueResult<Pair<ByteArray, String>> {
         val envId = runtime.resolveAttachedSocket(environmentId)?.environmentId

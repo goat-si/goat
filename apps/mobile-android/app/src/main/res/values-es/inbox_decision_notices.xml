@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="decisions_target_notice">Desde tu notificación</string>
+    <string name="decisions_target_missing">Esta solicitud ya no está pendiente o su ordenador no está disponible.</string>
+    <string name="decisions_target_open_task">Abrir la tarea</string>
+    <string name="decisions_notice_update_machine">Actualiza GOAT 2 en %1$s</string>
+    <string name="decisions_notice_machine_settings">Ajustes del equipo</string>
+    <string name="decisions_notice_check_again">Comprobar de nuevo</string>
+    <string name="decisions_notice_unreadable">%1$s no pudo leer las solicitudes de este hilo.</string>
+    <string name="decisions_notice_show_request">Mostrar solicitud</string>
+    <string name="decisions_notice_retry">Reintentar</string>
+    <string name="inbox_search_placeholder">Buscar solicitudes</string>
+    <string name="inbox_search_clear">Borrar búsqueda</string>
+    <string name="inbox_search_no_match_detail">Borra la búsqueda o los filtros para ver todas las solicitudes pendientes.</string>
+    <plurals name="decisions_notice_unreadable_more">
+        <item quantity="one">No se pudo leer %1$d hilo más.</item>
+        <item quantity="many">No se pudieron leer %1$d hilos más.</item>
+        <item quantity="other">No se pudieron leer %1$d hilos más.</item>
+    </plurals>
+    <plurals name="decisions_notice_older_approvals">
+        <item quantity="one">%1$d aprobación anterior no aparece aquí. Está en su hilo, que la lista de hilos muestra en espera de tu respuesta.</item>
+        <item quantity="many">%1$d aprobaciones anteriores no aparecen aquí. Cada una está en su hilo, que la lista de hilos muestra en espera de tu respuesta.</item>
+        <item quantity="other">%1$d aprobaciones anteriores no aparecen aquí. Cada una está en su hilo, que la lista de hilos muestra en espera de tu respuesta.</item>
+    </plurals>
+</resources>

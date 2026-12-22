@@ -136,6 +136,7 @@ internal object DirectWave19RoutingAndDeliveryUniFfi {
     fun parseGateScriptOutput(text: String): RustGateScriptOutputFrame? = null
     fun sanitizeAssistantText(text: String, assumeProtocolContext: Boolean): String? = null
     fun isSuppressedAssistantMessage(text: String, streaming: Boolean): Boolean? = null
+    fun sanitizeAssistantReply(text: String, streaming: Boolean): String? = null
     fun isHiddenInBotChat(input: RustInternalDeliveryInput): Boolean? = null
     fun evaluateBotChatCleanView(input: RustBotChatCleanViewInput): RustBotChatCleanViewDecision? = null
 }

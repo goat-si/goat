@@ -1,10 +1,14 @@
 package si.goat.mobile.features.threads.newtask
 
+import si.goat.mobile.features.prs.data.PullRequestListInput
+import si.goat.mobile.features.prs.data.PullRequestListState
+import si.goat.mobile.features.threads.agents.ProviderSlashCommand
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
@@ -58,6 +62,13 @@ object NewTaskTriggerSupport {
         val threadId: String,
         val title: String,
         val machineName: String? = null,
+    )
+
+    data class PullRequestOption(
+        val number: Int,
+        val title: String,
+        val repository: String,
+        val status: String,
     )
 
     private data class CachedSkills(
@@ -288,6 +299,38 @@ object NewTaskTriggerSupport {
         return (remoteHits + localCandidates).distinctBy { it.environmentId to it.threadId }.take(20)
     }
 
+    /** Open pull requests of the draft's own project; the host searches by number, title or branch. */
+    suspend fun searchPullRequests(
+        coreClient: GoatCoreClient,
+        environmentId: String,
+        draftCwd: String?,
+        query: String,
+    ): List<PullRequestOption> {
+        val cwd = draftCwd?.trim()?.takeIf { it.isNotEmpty() && it != "." } ?: return emptyList()
+        val input = PullRequestListInput(
+            state = PullRequestListState.OPEN,
+            projectId = cwd,
+            limit = 20,
+            query = query.trim().ifEmpty { null },
+        )
+        val result = try {
+            coreClient.listPullRequests(environmentId, input)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        if (result !is CoreValueResult.Success) return emptyList()
+        return result.value.entries.map { entry ->
+            PullRequestOption(
+                number = entry.number,
+                title = entry.title,
+                repository = entry.repository,
+                status = if (entry.isDraft) "Draft" else entry.state.name.lowercase(Locale.ROOT),
+            )
+        }.distinctBy { it.repository to it.number }
+    }
+
     fun buildPopoverState(
         trigger: ComposerTrigger?,
         skills: List<SkillCandidate>,
@@ -297,6 +340,9 @@ object NewTaskTriggerSupport {
         computerUseUnavailableReason: String?,
         offersPlanMode: Boolean,
         loading: Boolean = false,
+        pullRequests: List<PullRequestOption> = emptyList(),
+        providerCommands: List<ProviderSlashCommand> = emptyList(),
+        providerDriver: String? = null,
     ): ComposerPopoverState? {
         if (trigger == null) return null
         val activeQuery = ActiveTriggerQuery(
@@ -311,7 +357,7 @@ object NewTaskTriggerSupport {
         )
         return when (trigger.kind) {
             ComposerTriggerKind.SKILL -> buildSkillPopover(activeQuery, trigger.query, skills, loading)
-            ComposerTriggerKind.SLASH_COMMAND -> buildSlashPopover(activeQuery, trigger, skills, offersPlanMode)
+            ComposerTriggerKind.SLASH_COMMAND -> buildSlashPopover(activeQuery, trigger, skills, offersPlanMode, providerCommands, providerDriver)
             ComposerTriggerKind.PATH -> buildMentionPopover(
                 activeQuery = activeQuery,
                 rawQuery = trigger.query,
@@ -322,7 +368,7 @@ object NewTaskTriggerSupport {
                 computerUseUnavailableReason = computerUseUnavailableReason,
                 loading = loading,
             )
-            ComposerTriggerKind.PULL_REQUEST -> null
+            ComposerTriggerKind.PULL_REQUEST -> buildPullRequestPopover(activeQuery, trigger.query, pullRequests, loading)
         }
     }
 
@@ -356,6 +402,28 @@ object NewTaskTriggerSupport {
         else -> null
     }
 
+    private fun buildPullRequestPopover(
+        activeQuery: ActiveTriggerQuery,
+        query: String,
+        pullRequests: List<PullRequestOption>,
+        loading: Boolean,
+    ): ComposerPopoverState {
+        val rows = pullRequests.map { pr ->
+            ComposerPopoverRow(
+                id = "pr:${pr.repository}:${pr.number}",
+                title = "#${pr.number} ${pr.title}",
+                description = "${pr.status} · ${pr.repository}",
+                insertText = "#${pr.number}",
+                icon = ComposerPopoverIcon.THREAD,
+            )
+        }
+        return ComposerPopoverState(
+            trigger = activeQuery,
+            sections = if (rows.isEmpty()) emptyList() else listOf(ComposerPopoverSection("Pull requests", rows)),
+            emptyMessage = if (rows.isEmpty()) ComposerTriggerMenuLogic.emptyMessage(ComposerTriggerKind.PULL_REQUEST, query, loading) else null,
+        )
+    }
+
     private fun buildSkillPopover(
         activeQuery: ActiveTriggerQuery,
         query: String,
@@ -387,6 +455,8 @@ object NewTaskTriggerSupport {
         trigger: ComposerTrigger,
         skills: List<SkillCandidate>,
         offersPlanMode: Boolean,
+        providerCommands: List<ProviderSlashCommand>,
+        providerDriver: String?,
     ): ComposerPopoverState {
         val context = SlashCommandContext(
             atMessageStart = trigger.rangeStart == 0,
@@ -395,8 +465,15 @@ object NewTaskTriggerSupport {
             offersFork = false,
             offersClear = false,
             offersSideChat = false,
+            providerCommands = providerCommands,
         )
-        val commandRows = ComposerTriggerMenuLogic.slashCommands(trigger.query, context)
+        val commandRows = ComposerTriggerMenuLogic.slashCommands(
+            trigger.query,
+            context,
+            hasCompactableConversation = false,
+            hasThread = false,
+            providerDriver = providerDriver,
+        )
             .flatMap { it.rows }
             .filterNot { it.action == ComposerTriggerAction.OPEN_STATUS }
             .map { row ->
@@ -404,7 +481,7 @@ object NewTaskTriggerSupport {
                     id = row.id,
                     title = row.title,
                     description = row.description.orEmpty(),
-                    insertText = row.insertText.ifEmpty { row.title },
+                    insertText = row.insertText.trimEnd().ifEmpty { row.title },
                     icon = ComposerPopoverIcon.TERMINAL,
                     action = row.action,
                 )

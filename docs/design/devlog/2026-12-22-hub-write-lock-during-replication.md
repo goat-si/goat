@@ -58,6 +58,21 @@ Read in the code at the baseline (`crates/goat2-host-bot/src/bot/auto_hub/`):
 - Three voters of which only two are Hub members: no second receiver set exists, so a write during a copy is refused
   at once (as the background copy already did).
 
+## Merge with the opt-in setting (#7033 to #7037)
+
+While this was in progress, goat2 made standby copies opt-in and off by default. The owner confirmed that both are wanted.
+Merged at \`d5373ad510\`:
+
+- Off: unchanged from #7033. No copy starts, except for a move or an adoption.
+- On, with an empty \`hubStandbyMachines\`: the quorum count above. A joining machine's adoption goes first.
+- On, with a list: a write is copied to every listed machine that answers. An idle Hub starts another copy only when
+  fewer listed machines hold it than the quorum needs, so one listed machine that keeps failing cannot cause a loop.
+- Only the owner knows the list. An owner that does not lead names the listed machines itself after the leader reserved,
+  and another leader starts a copy only when no holder is left online.
+- A move that keeps failing is still called off after 60 s. The retry delay now survives between passes, so that check
+  also runs while a retry waits.
+- The move target list is \`hub_ops::switch_targets\` from #7033. This branch's own version was dropped.
+
 ## Review Findings
 
 Plan audit and diff review: one independent reviewer (\`claude-sonnet-5-6\`, high), two rounds.

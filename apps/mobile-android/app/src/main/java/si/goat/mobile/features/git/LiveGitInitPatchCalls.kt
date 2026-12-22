@@ -22,8 +22,10 @@ import java.net.URLDecoder
 import java.util.Locale
 import java.util.UUID
 import org.json.JSONObject
+import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.core.rpc.hostCallNotAttached
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.devtools.CoreValueResult
 
@@ -59,6 +61,46 @@ data class GitApplyPatchResult(
     val action: GitApplyPatchAction,
     val files: List<String>,
 )
+
+/** Host calls behind the Git Init banner and the diff viewer's hunk actions. */
+interface GitInitPatchHostCalls {
+    suspend fun gitInit(
+        environmentId: String,
+        threadId: String? = null,
+        explicitCwd: String? = null,
+        cwdOnlyIntent: GitCwdOnlyIntent? = null,
+    ): CoreValueResult<GitInitResult>
+
+    suspend fun gitApplyPatch(
+        environmentId: String,
+        threadId: String? = null,
+        patch: String,
+        action: GitApplyPatchAction,
+        explicitCwd: String? = null,
+        cwdOnlyIntent: GitCwdOnlyIntent? = null,
+    ): CoreValueResult<GitApplyPatchResult>
+}
+
+/** The Git write calls [client] can make, or null when it reaches no real host (previews, unbound clients). */
+internal fun gitInitPatchCallsFor(client: GoatCoreClient): GitInitPatchHostCalls? {
+    if (client is GitInitPatchHostCalls) return client
+    if (!LiveHostRuntimeRegistry.reachesLiveHosts(client)) return null
+    return object : GitInitPatchHostCalls {
+        private fun live() = LiveHostRuntimeRegistry.resolve(client)?.let(::LiveGitInitPatchCalls)
+
+        override suspend fun gitInit(environmentId: String, threadId: String?, explicitCwd: String?, cwdOnlyIntent: GitCwdOnlyIntent?) =
+            live()?.gitInit(environmentId, threadId, explicitCwd, cwdOnlyIntent) ?: hostCallNotAttached()
+
+        override suspend fun gitApplyPatch(
+            environmentId: String,
+            threadId: String?,
+            patch: String,
+            action: GitApplyPatchAction,
+            explicitCwd: String?,
+            cwdOnlyIntent: GitCwdOnlyIntent?,
+        ) = live()?.gitApplyPatch(environmentId, threadId, patch, action, explicitCwd, cwdOnlyIntent) ?: hostCallNotAttached()
+    }
+}
 
 /** EN/KO strings for Git Init & Hunk Patch UI actions. */
 object GitInitPatchStrings {
@@ -100,7 +142,7 @@ object GitInitPatchStrings {
  */
 internal class LiveGitInitPatchCalls(
     private val runtime: LiveGoatCoreClientRuntime,
-) {
+) : GitInitPatchHostCalls {
     private data class Route(
         val targetEnvId: String,
         val remoteNodeId: String?,
@@ -156,6 +198,8 @@ internal class LiveGitInitPatchCalls(
             }
             summary?.threadCwd?.trim()?.takeIf(::isAbsolutePath)?.let { return it }
             summary?.workspaceRoot?.trim()?.takeIf(::isAbsolutePath)?.let { return it }
+            // These calls write: never guess another project's folder for a thread whose own is unknown.
+            return null
         }
         val envProjects = runtime.frames.projectsForEnvironment(route.targetEnvId).ifEmpty {
             if (route.remoteNodeId == null) runtime.frames.projectsForEnvironment(route.transportEnvId) else emptyList()
@@ -164,11 +208,11 @@ internal class LiveGitInitPatchCalls(
     }
 
     /** Initialize a Git repository in the workspace folder (`git_init`). */
-    suspend fun gitInit(
+    override suspend fun gitInit(
         environmentId: String,
-        threadId: String? = null,
-        explicitCwd: String? = null,
-        cwdOnlyIntent: GitCwdOnlyIntent? = null,
+        threadId: String?,
+        explicitCwd: String?,
+        cwdOnlyIntent: GitCwdOnlyIntent?,
     ): CoreValueResult<GitInitResult> {
         val route = resolveRoute(environmentId, threadId)
         val cwd = resolveCwd(environmentId, threadId, explicitCwd, route)
@@ -197,13 +241,13 @@ internal class LiveGitInitPatchCalls(
     }
 
     /** Stage, unstage, revert, or reapply a unified diff patch (`git_apply_patch`). */
-    suspend fun gitApplyPatch(
+    override suspend fun gitApplyPatch(
         environmentId: String,
-        threadId: String? = null,
+        threadId: String?,
         patch: String,
         action: GitApplyPatchAction,
-        explicitCwd: String? = null,
-        cwdOnlyIntent: GitCwdOnlyIntent? = null,
+        explicitCwd: String?,
+        cwdOnlyIntent: GitCwdOnlyIntent?,
     ): CoreValueResult<GitApplyPatchResult> {
         val byteLen = patch.toByteArray(Charsets.UTF_8).size
         if (patch.isEmpty() || byteLen > MAX_PATCH_BYTES) {

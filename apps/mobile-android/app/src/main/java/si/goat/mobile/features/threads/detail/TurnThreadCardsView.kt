@@ -15,7 +15,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.NorthEast
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -126,7 +126,7 @@ private fun TurnThreadCardItem(
     onOpenThread: ((String) -> Unit)?,
 ) {
     val leadingIcon = if (presentation.target.via == TurnThreadCardVia.SEND) {
-        Icons.AutoMirrored.Rounded.Send
+        Icons.Rounded.ChatBubbleOutline
     } else {
         Icons.Rounded.NorthEast
     }

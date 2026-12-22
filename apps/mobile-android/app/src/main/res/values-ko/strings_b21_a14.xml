@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b21_a14_close_tab">탭 닫기</string>
+    <string name="b21_a14_close_tab_failed">브라우저 탭을 닫지 못했어요</string>
+    <string name="b21_a14_external_content">외부 콘텐츠</string>
+</resources>

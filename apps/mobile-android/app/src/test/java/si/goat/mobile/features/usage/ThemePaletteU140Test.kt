@@ -189,7 +189,7 @@ class ThemePaletteU140Test {
 
     @Test
     fun mainActivityRoutesCuratedPalettesAndMaterialYouWithoutModifyingUiTheme() {
-        val mainActivity = readAndroidMainSource("app/app/MainActivity.kt")
+        val mainActivity = readAndroidMainSource("app/MainActivity.kt")
         assertTrue(
             "MainActivity must gate Material You per appearance via isMaterialYouActive(darkTheme, Build.VERSION.SDK_INT)",
             mainActivity.contains("preferences.isMaterialYouActive(darkTheme, Build.VERSION.SDK_INT)"),

@@ -23,9 +23,12 @@ import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ToolCallStatus
+import si.goat.mobile.features.threads.detail.COMMAND_OUTPUT_STREAM_KIND
 import si.goat.mobile.features.threads.detail.ThreadControlCoordinator
 import si.goat.mobile.features.threads.detail.ThreadHeldInputsParser
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
+import si.goat.mobile.features.threads.detail.keepLiveCommandOutput
+import si.goat.mobile.features.threads.detail.withLiveCommandOutput
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
@@ -109,6 +112,8 @@ internal class LiveGoatCoreClientThreadFrames(
     private val liveReadAtMsByThread = ConcurrentHashMap<String, ConcurrentHashMap<String, Long>>()
     private val nonAssistantStreamItems = ConcurrentHashMap.newKeySet<String>()
     private val rawTextAppendDrivenItems = ConcurrentHashMap.newKeySet<String>()
+    /** UTF-16 end offset of each running command's output already shown, so a repeated append is not shown twice. */
+    private val commandOutputEndByItem = ConcurrentHashMap<String, Long>()
     private val rawTextAppendBufferByScopedId = ConcurrentHashMap<String, String>()
     private val streamScopeByTransportThread = ConcurrentHashMap<String, String>()
 
@@ -260,6 +265,7 @@ internal class LiveGoatCoreClientThreadFrames(
         liveReadAtMsByThread.remove(scopedId)
         browserTabOwnerEpochByThread.remove(scopedId)
         nonAssistantStreamItems.removeAll { it.startsWith("$scopedId::") }
+        commandOutputEndByItem.keys.removeAll { it.startsWith("$scopedId::") }
         agentCursorWatermarkByKey.keys.removeAll { it.startsWith("$scopedId::") }
         _threadUsageByScopedId.update { it - scopedId }
         _threadFindMatchesByScopedId.update { it - scopedId }
@@ -462,7 +468,8 @@ internal class LiveGoatCoreClientThreadFrames(
         val flow = threadFlows.getOrPut(scopedId) { MutableStateFlow(defaultThreadSnapshot(scopedId)) }
         flow.update { current ->
             val base = current ?: defaultThreadSnapshot(scopedId)
-            val merged = LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(base.items, listOf(runningItem), false)
+            val started = keepLiveCommandOutput(base.items, runningItem)
+            val merged = LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(base.items, listOf(started), false)
             base.copy(items = merged, isStreaming = true, isOffline = !isConnected(transportEnvId), hasLoadedHistory = true, loadError = null)
         }
         SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
@@ -485,6 +492,7 @@ internal class LiveGoatCoreClientThreadFrames(
                 rawTextAppendDrivenItems.add("$scopedId::$itemId")
                 rawTextAppendDrivenItems.add("$transportEnvId::$rawThreadId::$itemId")
             }
+            if (streamKind == COMMAND_OUTPUT_STREAM_KIND && itemId.isNotEmpty()) appendCommandOutput(scopedId, itemId, root)
             val authoritative = rawTextAppendBufferByScopedId[scopedId].orEmpty()
             streamingDeltaFlows[scopedId]?.let { if (it.value != authoritative) it.value = authoritative }
             SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
@@ -512,6 +520,19 @@ internal class LiveGoatCoreClientThreadFrames(
             environmentId = scopedEnv, threadId = scopedId, eventKind = if (replace) "delta_replace" else "delta",
             deltaChars = text.length, isStreaming = true, nowMs = clockMs(),
         )
+    }
+
+    /** Offsets follow the `text_append` contract (`host_frame_cards_threads.rs:646-671`): units already held are skipped. */
+    private fun appendCommandOutput(scopedId: String, itemId: String, root: JSONObject) {
+        val text = root.optNonNullString("text")
+        val replace = root.optBoolean("replace", false)
+        val key = "$scopedId::$itemId"
+        val held = commandOutputEndByItem[key]
+        val offset = if (root.has("offset")) root.optLong("offset", 0L) else held ?: 0L
+        val fresh = if (replace || held == null) text else text.drop((held - offset).coerceIn(0L, text.length.toLong()).toInt())
+        commandOutputEndByItem[key] = if (replace) offset + text.length else maxOf(held ?: 0L, offset + text.length)
+        if (fresh.isEmpty() && !replace) return
+        threadFlows[scopedId]?.update { current -> current?.withLiveCommandOutput(itemId, fresh, replace) }
     }
 
     fun applyThreadLines(

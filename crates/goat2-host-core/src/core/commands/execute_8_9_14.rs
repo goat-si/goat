@@ -302,6 +302,8 @@ pub(super) async fn execute_9(
             sidebar_auto_settle_keep_pull_requests,
             keep_awake_while_agents_work,
             keep_awake_display,
+            hub_standby_replication,
+            hub_standby_machines,
             lan_connections,
             direct_mode,
             pen_impl,
@@ -490,6 +492,8 @@ pub(super) async fn execute_9(
                         sidebar_auto_settle_keep_pull_requests,
                         keep_awake_while_agents_work,
                         keep_awake_display,
+                        hub_standby_replication,
+                        hub_standby_machines,
                         // Labs (Phase 4a-1): a person's setting, read by the host at its next start.
                         pen_impl,
                         automatic_runtime_updates,

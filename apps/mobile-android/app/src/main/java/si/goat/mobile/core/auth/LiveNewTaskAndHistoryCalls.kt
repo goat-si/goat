@@ -1,5 +1,10 @@
 package si.goat.mobile.core.auth
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import si.goat.mobile.core.models.ALL_TIME_USAGE_WINDOW
+import si.goat.mobile.core.models.usageTotalsKey
+import si.goat.mobile.features.threads.newtask.NewTaskStartJournal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -42,6 +47,7 @@ import si.goat.mobile.core.rpc.optNonNullString
 import si.goat.mobile.core.rpc.stateInWhileSubscribedOnDemand
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces
+import si.goat.mobile.features.git.GitPreparePullRequestThreadMode
 import si.goat.mobile.features.git.LiveGitHostCalls
 import si.goat.mobile.features.notes.LiveNotesHostCalls
 import si.goat.mobile.features.threads.ComposerAttachment
@@ -249,7 +255,7 @@ internal class LiveNewTaskAndHistoryCalls(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    return CoreValueResult.Failure("Attachment upload failed. Try again.", isUnavailable = false)
+                    return CoreValueResult.Failure("Attachment upload failed. Try again.", errorCode = NEW_TASK_UPLOAD_FAILED)
                 }
                 wireObjects.add(uploaded)
             } else {
@@ -262,8 +268,41 @@ internal class LiveNewTaskAndHistoryCalls(
         return CoreValueResult.Success(wireObjects)
     }
 
-    suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> {
-        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(request.environmentId)
+    /**
+     * RN deliverCreation (threadOutboxDelivery.ts:569-600): a worktree draft from a pull request starts in that pull
+     * request's own worktree, prepared by the host first. A draft that already names a worktree keeps it.
+     */
+    private suspend fun preparePullRequestWorkspace(
+        request: NewTaskStartRequest, transportEnv: String?, machineRef: JSONObject?,
+    ): CoreValueResult<NewTaskStartRequest> {
+        val reference = request.pullRequestReference?.trim()?.takeIf(String::isNotEmpty)
+        if (reference == null || request.workspaceMode != NewTaskWorkspaceMode.WORKTREE || !request.worktreePath.isNullOrBlank()) {
+            return CoreValueResult.Success(request)
+        }
+        val cwd = request.workspaceRoot.trim().takeIf { it.isNotEmpty() && it != "." }
+            ?: resolveAbsoluteProjectCwd(request.environmentId, request.projectId)
+            ?: return CoreValueResult.Failure("Project workspace path is not loaded yet.")
+        val params = JSONObject().put("cwd", cwd).put("reference", reference).put("mode", GitPreparePullRequestThreadMode.WORKTREE.wireValue)
+            .apply { machineRef?.let { put("machine", it) } }
+        return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGitHostCalls.METHOD_GIT_PREPARE_PULL_REQUEST_THREAD, params, freshCid(), PULL_REQUEST_CHECKOUT_TIMEOUT_MS)) {
+            is CoreValueResult.Failure -> res
+            is CoreValueResult.Success -> {
+                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                val checkout = root.optJSONObject("gitPreparePullRequestThread") ?: root
+                val worktree = checkout.optNonNullString("worktreePath").trim()
+                val branch = checkout.optNonNullString("branch").trim()
+                if (worktree.isEmpty() || branch.isEmpty() || !checkout.optBoolean("isOnPullRequestHead", false)) {
+                    CoreValueResult.Failure("The PR worktree could not advance to the latest commit. Your message is back in the draft.")
+                } else {
+                    CoreValueResult.Success(
+                        request.copy(workspaceMode = NewTaskWorkspaceMode.LOCAL, branch = branch, worktreePath = worktree, startFromOrigin = false),
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun prepareStartParams(request: NewTaskStartRequest, transportEnv: String?, machineRef: JSONObject?): CoreValueResult<JSONObject> {
         val (effectiveText, contextRecords) = NewTaskContextWireCodec.prepareStartThreadTextAndContext(
             request.requestId, request.text, request.pullRequestReference, request.workspaceMode == NewTaskWorkspaceMode.WORKTREE,
         )
@@ -271,19 +310,39 @@ internal class LiveNewTaskAndHistoryCalls(
             is CoreValueResult.Failure -> return uploaded
             is CoreValueResult.Success -> uploaded.value
         }
+        val workspace = when (val prepared = preparePullRequestWorkspace(request, transportEnv, machineRef)) {
+            is CoreValueResult.Failure -> return prepared
+            is CoreValueResult.Success -> prepared.value
+        }
         val params = buildStartThreadParams(
-            request.environmentId, transportEnv, machineRef, request.projectId, request.worktreePath, request.workspaceRoot,
+            request.environmentId, transportEnv, machineRef, request.projectId, workspace.worktreePath, request.workspaceRoot,
             effectiveText, if (encoded.isNotEmpty()) JSONArray(encoded) else null, request.runtimeMode.wire,
-            resolveNewTaskInteractionMode(request.interactionMode).wire, request.workspaceMode, request.branch,
-            request.startFromOrigin, request.selection, contextRecords,
+            resolveNewTaskInteractionMode(request.interactionMode).wire, workspace.workspaceMode, workspace.branch,
+            workspace.startFromOrigin, request.selection, contextRecords,
         )
+        return CoreValueResult.Success(params)
+    }
+
+    suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> {
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(request.environmentId)
+        val journal = currentCoroutineContext()[NewTaskStartJournal]
+        val params = journal?.saved?.let(::JSONObject) ?: when (val prepared = prepareStartParams(request, transportEnv, machineRef)) {
+            is CoreValueResult.Failure -> return prepared
+            is CoreValueResult.Success -> prepared.value
+        }
+        if (journal != null) {
+            if (runtime.resolveAttachedSocket(transportEnv) == null) return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
+            currentCoroutineContext().ensureActive()
+            journal.onSend(params.toString())
+        }
         return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_START_THREAD, params, request.requestId)) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
                 val tid = runCatching { JSONObject(res.value).optNonNullString("threadId") }.getOrDefault("")
                 if (tid.isBlank()) CoreValueResult.Failure("Host returned no thread ID.")
                 else {
-                    encoded.forEach { att -> att.optNonNullString("id").trim().takeIf(String::isNotEmpty)?.let { runtime.frames.recordAttachmentThread(request.environmentId, tid, it) } }
+                    val attachments = params.optJSONArray("attachments")
+                    (0 until (attachments?.length() ?: 0)).mapNotNull { attachments?.optJSONObject(it) }.forEach { att -> att.optNonNullString("id").trim().takeIf(String::isNotEmpty)?.let { runtime.frames.recordAttachmentThread(request.environmentId, tid, it) } }
                     CoreValueResult.Success(NewTaskStarted(request.environmentId, tid))
                 }
             }
@@ -509,7 +568,11 @@ internal class LiveNewTaskAndHistoryCalls(
         return CoreValueResult.Success(matches)
     }
 
-    suspend fun loadScopedUsageLedger(target: UsageScopedTarget, refresh: Boolean): CoreValueResult<ScopedUsageLedgerData> {
+    /** [window] is the range the person picked; without one the ledger covers all time. */
+    suspend fun loadScopedUsageLedger(
+        target: UsageScopedTarget, refresh: Boolean, window: UsageWindowRequest? = null,
+    ): CoreValueResult<ScopedUsageLedgerData> {
+        val requested = window ?: ALL_TIME_USAGE_WINDOW
         val directEnvId = (target as? UsageScopedTarget.Machine)?.nodeId?.takeIf(runtime::isConnected)
         val params = JSONObject().apply {
             if (refresh) put("refresh", true)
@@ -537,13 +600,13 @@ internal class LiveNewTaskAndHistoryCalls(
                     runtime.frames.usageAndCatalog.parseLedgerToEnvironmentSummary(
                         targetEnvId, targetLabel, targetEnvId,
                         directEnvId != null || runtime.workspaceFlow.value.hosts.any { h -> h.isOnline },
-                        it, UsageWindowRequest("1970-01-01", "2099-12-31", "UTC"),
+                        it, requested,
                     )
                 }
                 CoreValueResult.Success(
                     ScopedUsageLedgerData(
                         status = ScopedLedgerResultStatus.READY, viaHostLabel = viaHostLabel, summary = summary,
-                        machines = parseScopedMachineReports(reportObj?.optJSONArray("machines")),
+                        machines = parseScopedMachineReports(reportObj?.optJSONArray("machines"), usageTotalsKey(requested)),
                         omittedMachines = reportObj?.optInt("omittedMachines", 0)?.coerceAtLeast(0) ?: 0,
                     ),
                 )
@@ -551,7 +614,7 @@ internal class LiveNewTaskAndHistoryCalls(
         }
     }
 
-    private fun parseScopedMachineReports(arr: JSONArray?): List<UsageMachineLedgerReport> = buildList(arr?.length() ?: 0) {
+    private fun parseScopedMachineReports(arr: JSONArray?, totalsKey: String = "all"): List<UsageMachineLedgerReport> = buildList(arr?.length() ?: 0) {
         for (i in 0 until (arr?.length() ?: 0)) {
             val obj = arr?.optJSONObject(i) ?: continue
             val machineObj = obj.optJSONObject("machine")
@@ -561,14 +624,14 @@ internal class LiveNewTaskAndHistoryCalls(
                 "unsupported" -> UsageMachineLedgerStatus.UNSUPPORTED
                 else -> UsageMachineLedgerStatus.UNREACHABLE
             }
-            val totalsAll = obj.optJSONObject("totals")?.optJSONObject("all")
+            val totals = obj.optJSONObject("totals")?.optJSONObject(totalsKey)
             add(
                 UsageMachineLedgerReport(
                     nodeId = nodeId,
                     name = machineObj?.optString("name", nodeId)?.trim().orEmpty().ifEmpty { nodeId },
                     status = status,
-                    totalTokens = totalsAll?.takeIf { it.has("totalTokens") && !it.isNull("totalTokens") }?.optLong("totalTokens"),
-                    costUsd = totalsAll?.takeIf { it.has("effectiveCostUsd") && !it.isNull("effectiveCostUsd") }?.optDouble("effectiveCostUsd")?.takeIf { !it.isNaN() },
+                    totalTokens = totals?.takeIf { it.has("totalTokens") && !it.isNull("totalTokens") }?.optLong("totalTokens"),
+                    costUsd = totals?.takeIf { it.has("effectiveCostUsd") && !it.isNull("effectiveCostUsd") }?.optDouble("effectiveCostUsd")?.takeIf { !it.isNaN() },
                 ),
             )
         }
@@ -710,3 +773,9 @@ internal class LiveNewTaskAndHistoryCalls(
         }
     }
 }
+
+/** [CoreValueResult.Failure.errorCode] of an attachment that did not upload; sending again may work. */
+internal const val NEW_TASK_UPLOAD_FAILED = "attachment_upload_failed"
+
+/** A pull request checkout may fetch from the forge first. */
+private const val PULL_REQUEST_CHECKOUT_TIMEOUT_MS = 120_000L

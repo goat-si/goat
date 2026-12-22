@@ -35,7 +35,6 @@ import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryKind
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import java.time.DayOfWeek
 import java.time.Instant
-import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -239,16 +238,7 @@ internal object LiveGoatBotFullSupport {
             when (item.kind) {
                 ThreadMessageKind.USER -> {
                     if (ThreadRemoteReportsParser.parse(item.body) != null) continue
-                    val userAtts = item.attachments.map { att ->
-                        GoatBotUserAttachment(
-                            id = att.id,
-                            name = att.name,
-                            mimeType = att.mimeType ?: if (att.kind == AttachmentKind.IMAGE) "image/png" else "application/octet-stream",
-                            sizeLabel = att.sizeLabel,
-                            isImage = att.kind == AttachmentKind.IMAGE ||
-                                att.mimeType?.startsWith("image/", ignoreCase = true) == true,
-                        )
-                    }
+                    val userAtts = item.attachments.map(LiveGoatBotParityCalls::userAttachment)
                     if (item.body.isNotBlank() || userAtts.isNotEmpty()) {
                         val readAtMs = item.readAtEpochMs?.takeIf { it > 0L }
                         projected.add(
@@ -345,6 +335,7 @@ internal object LiveGoatBotFullSupport {
                     }
                 }
                 ThreadMessageKind.TOOL -> {
+                    LiveGoatBotParityCalls.htmlRenderEntry(item, ts)?.let(projected::add)
                     val tool = item.toolCall
                     if (tool != null) {
                         if (tool.isSevereError) {

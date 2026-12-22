@@ -129,12 +129,6 @@ impl Inner {
     ) {
         let is_command =
             |value: &Value| value.get("task_type").and_then(Value::as_str) == Some("local_bash");
-        let is_scheduled = |value: &Value| {
-            matches!(
-                value.get("task_type").and_then(Value::as_str),
-                Some("cron" | "scheduled" | "scheduled_task" | "loop")
-            )
-        };
         // Subagent liveness: local_agent tasks from task_started until a terminal update.
         let task_id = protocol::str_field(message, "task_id");
         if let Some(task_id) = &task_id {
@@ -153,8 +147,8 @@ impl Inner {
                 {
                     state.live_subagent_tasks.insert(task_id.clone());
                 }
-                "task_started" if is_scheduled(message) => {
-                    state.scheduled_tasks.insert(task_id.clone());
+                "task_started" if ScheduledTasks::is_scheduled(message) => {
+                    state.scheduled_tasks.insert(task_id.clone(), message);
                 }
                 "task_notification" => {
                     state.live_subagent_tasks.remove(task_id);
@@ -210,12 +204,7 @@ impl Inner {
                     .filter_map(|task| protocol::str_field(task, "task_id"))
                     .filter(|id| !id.is_empty())
                     .collect();
-                state.scheduled_tasks = tasks
-                    .iter()
-                    .filter(|task| is_scheduled(task))
-                    .filter_map(|task| protocol::str_field(task, "task_id"))
-                    .filter(|id| !id.is_empty())
-                    .collect();
+                state.scheduled_tasks.replace(tasks.iter());
             }
             _ => {}
         }
@@ -577,7 +566,7 @@ impl Inner {
                     Some("text_delta") => (ContentStreamKind::AssistantText, "text"),
                     // v1 reasoningDeltas (ClaudeAdapterV2.ts:6809-6820): thinking streams live on
                     // the reasoning item's id; the snapshot completes it under the same id.
-                    Some("thinking_delta") => (ContentStreamKind::ReasoningText, "thinking"),
+                    Some("thinking_delta") => return self.on_thinking(turn, event, delta),
                     _ => return,
                 };
                 let (Some(message_id), Some(index), Some(text)) = (
@@ -595,25 +584,38 @@ impl Inner {
                 if block.and_then(|b| b.get("type")).and_then(Value::as_str) != Some("thinking") {
                     return;
                 }
-                let (Some(message_id), Some(index), Some(text)) = (
-                    turn.stream_message.clone(),
-                    event.get("index").and_then(Value::as_u64),
-                    block
-                        .and_then(|b| b.get("thinking"))
-                        .and_then(Value::as_str),
-                ) else {
-                    return;
-                };
-                self.emit_delta(
-                    turn,
-                    &message_id,
-                    index,
-                    ContentStreamKind::ReasoningText,
-                    text,
-                );
+                self.on_thinking(turn, event, block);
             }
             _ => {}
         }
+    }
+
+    /// Live thinking from a block start or delta. A title goes out once per block, ahead of the text
+    /// and set apart from it as in the completed item ([items::thinking_text]).
+    fn on_thinking(&self, turn: &mut Turn, event: &Value, part: Option<&Value>) {
+        let (Some(message_id), Some(index), Some(part)) = (
+            turn.stream_message.clone(),
+            event.get("index").and_then(Value::as_u64),
+            part,
+        ) else {
+            return;
+        };
+        let mut text = String::new();
+        if let Some(title) = items::thinking_title(part) {
+            let shown = (format!("{message_id}:{index}"), title.to_owned());
+            if turn.thinking_title.as_ref() != Some(&shown) {
+                text = format!("{title}\n\n");
+                turn.thinking_title = Some(shown);
+            }
+        }
+        text.push_str(part.get("thinking").and_then(Value::as_str).unwrap_or(""));
+        self.emit_delta(
+            turn,
+            &message_id,
+            index,
+            ContentStreamKind::ReasoningText,
+            &text,
+        );
     }
 
     /// A live delta on the block's item id (`<message id>:<block index>`, the id its completed

@@ -43,7 +43,6 @@ import si.goat.mobile.designsystem.components.GoatInboxPill
 import si.goat.mobile.designsystem.components.GoatInboxEmpty
 import si.goat.mobile.designsystem.components.GoatInboxGroup
 import si.goat.mobile.designsystem.components.GoatInboxLoadingSkeleton
-import si.goat.mobile.designsystem.components.GoatInboxNoMatches
 import si.goat.mobile.designsystem.components.GoatInboxRow
 import si.goat.mobile.designsystem.components.GoatInboxUnreachable
 import si.goat.mobile.designsystem.components.GoatInboxUndo
@@ -142,12 +141,13 @@ fun InboxScreen(
     }) else null
     val machines = workspace.fleetMachines()
     val state = InboxQueueState(queue.items, queue.isLoading, selectedMachineId = fleetState.selectedMachineId,
-        selectedKind = kind, expandedId = expanded, mode = mode)
+        selectedKind = kind, expandedId = expanded, mode = mode, searchQuery = presentation.searchQuery)
     val colors = GoatTheme.colors
     fun threadAction(item: InboxQueueItem): (() -> Unit)? =
         if (navigator.canOpen(GoatRouteName.Thread) && !item.environmentId.isNullOrBlank() && item.threadId.isNotBlank()) ({
             navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(item.environmentId, item.threadId))))
         }) else null
+    val openSideChat = navigator.inboxSideChatOpener()
 
     val empty = queue.items.isEmpty() && queue.checkingItem == null && !queue.isLoading && queue.unreachable.isEmpty()
     if (empty) {
@@ -193,6 +193,9 @@ fun InboxScreen(
                 }
             }
         }
+        if (presentation.searchQuery.isNotEmpty() || inboxShowsFilters(queue.items.size, machines.size)) {
+            InboxSearchField(presentation.searchQuery) { query -> actions?.updatePresentation { it.copy(searchQuery = query) } }
+        }
         if (queue.isLoading) {
             Text(stringResource(if (queue.items.isEmpty()) R.string.inbox_queue_loading else R.string.inbox_queue_checking),
                 style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
@@ -209,10 +212,11 @@ fun InboxScreen(
                 queue.unreachable.map { it.message }) { unreachableOpen = !unreachableOpen }
         }
         val checkingMatches = queue.checkingItem?.takeUnless { it.id in skipped }?.let {
-            (fleetState.selectedMachineId == null || it.machineId == fleetState.selectedMachineId) && (kind == null || it.kind == kind)
+            (fleetState.selectedMachineId == null || it.machineId == fleetState.selectedMachineId) && (kind == null || it.kind == kind) &&
+                inboxMatchesSearch(it, presentation.searchQuery)
         } == true
         if (state.filteredItems.isEmpty() && queue.items.isNotEmpty() && (mode != InboxDisplayMode.FOCUS || !checkingMatches)) {
-            GoatInboxNoMatches()
+            InboxNoMatches(searching = presentation.searchQuery.isNotBlank())
         } else if (mode == InboxDisplayMode.FOCUS && actions != null) {
             val ordered = state.focusOrder(skipped)
             val item = queue.checkingItem?.takeIf { checkingMatches }?.copy(paused = true)
@@ -226,7 +230,7 @@ fun InboxScreen(
                 InboxRoutingLines(item)
                 GoatInboxActionCard {
                     InboxRequestBody(item, true, actions, actionState,
-                        onApprove = { decision -> actions.approve(item, decision, grouped = false) }, onOpenThread = null)
+                        onApprove = { decision -> actions.approve(item, decision, grouped = false) }, onOpenThread = null, onOpenSideChat = openSideChat)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (ordered.size > 1 || position == 0 && ordered.isNotEmpty()) GoatInboxPill(stringResource(R.string.inbox_queue_next), false,
@@ -274,7 +278,7 @@ fun InboxScreen(
                                     nextByPending = nextByPending + (item.id to next)
                                     expanded = next
                                 }
-                            }, onOpenThread = threadAction(item))
+                            }, onOpenThread = threadAction(item), onOpenSideChat = openSideChat)
                         }
                     }
                 }

@@ -1,7 +1,19 @@
 package si.goat.mobile.features.voice
 
+import android.os.SystemClock
+import java.util.WeakHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.transformWhile
+import kotlinx.coroutines.launch
 
 /**
  * Lightweight composer-scoped view over the hoisted [GlobalVoiceInputRegistry] session, aligned
@@ -20,6 +32,8 @@ class VoiceComposerController(
     private val onSend: (() -> Unit)? = null,
     private val label: String? = null,
     private val registry: GlobalVoiceInputRegistry = GlobalVoiceInputRegistry.Default,
+    /** Counts the recording time. Without one the caller reports it through [onElapsed]. */
+    private val clock: VoiceRecordingClock? = null,
 ) {
     val state: StateFlow<VoiceInputState> = MappedStateFlow(registry.snapshot) { snapshot ->
         if (snapshot.ownerKey == ownerKey) snapshot.state else VoiceInputState()
@@ -73,6 +87,7 @@ class VoiceComposerController(
             location = location,
             label = label,
         )
+        clock?.follow(registry)
     }
 
     fun stopAndCommit() {
@@ -94,6 +109,51 @@ class VoiceComposerController(
 
     fun onMeter(db: Double?) {
         registry.onMeterForOwner(ownerKey, db)
+    }
+}
+
+/**
+ * Reports whole recorded seconds to a [GlobalVoiceInputRegistry] while its session records.
+ *
+ * It belongs to the registry's session and not to a composer, so the time keeps counting in
+ * [EdgeDictationPill] after the thread is left and restarts when the pill retries. The coroutine
+ * ends when the session returns to idle, and one registry never has more than one.
+ */
+class VoiceRecordingClock(private val scope: CoroutineScope) {
+    private val jobs = WeakHashMap<GlobalVoiceInputRegistry, Job>()
+
+    fun follow(registry: GlobalVoiceInputRegistry) {
+        if (jobs[registry]?.isActive == true) return
+        jobs[registry] = scope.launch {
+            registry.snapshot
+                .map { it.ownerKey to it.state.phase }
+                .distinctUntilChanged()
+                // Idle still goes through, because only a newer value stops a count that is running.
+                .transformWhile { current ->
+                    emit(current)
+                    current.second != VoicePhase.IDLE
+                }
+                .collectLatest { (ownerKey, phase) ->
+                    if (phase == VoicePhase.RECORDING && ownerKey != null) {
+                        countRecordingSeconds { registry.onElapsedForOwner(ownerKey, it) }
+                    }
+                }
+        }
+    }
+
+    companion object {
+        val Default = VoiceRecordingClock(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+    }
+}
+
+/** Calls [onSecond] once per recorded second, up to the length at which capture stops by itself. */
+internal suspend fun countRecordingSeconds(onSecond: (Double) -> Unit) {
+    val startedAt = SystemClock.elapsedRealtime()
+    var shown = 0L
+    while (shown < VOICE_RECORDING_LIMIT_SECONDS) {
+        delay(startedAt + (shown + 1) * 1_000L - SystemClock.elapsedRealtime())
+        shown = ((SystemClock.elapsedRealtime() - startedAt) / 1_000L).coerceAtMost(VOICE_RECORDING_LIMIT_SECONDS.toLong())
+        onSecond(shown.toDouble())
     }
 }
 

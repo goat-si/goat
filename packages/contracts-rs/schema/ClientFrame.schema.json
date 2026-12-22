@@ -11920,6 +11920,20 @@
             }
           ]
         },
+        "hubStandbyMachines": {
+          "description": "Replaces [crate::HostSettings::hub_standby_machines]; an empty list lets GOAT choose.\nAbsent leaves it; null is invalid. A person's setting.",
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "hubStandbyReplication": {
+          "description": "Sets [crate::HostSettings::hub_standby_replication]. Absent leaves it; null is invalid.\nA person's setting: this frame is the only way to change it.",
+          "type": "boolean"
+        },
         "keepAwakeDisplay": {
           "description": "Sets [crate::HostSettings::keep_awake_display]. Absent leaves it; null is invalid.\nA person's setting: this frame is the only way to change it.",
           "type": "boolean"

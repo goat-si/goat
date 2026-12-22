@@ -36,10 +36,10 @@ import si.goat.mobile.features.voice.VoiceTranscriber
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Live [Wave11FServices] backed by [GoatCoreClient] so `LiveGoatCoreClient` and
- * `CutoverGatedGoatCoreClient` expose `ThreadBrowserPreview`, `ThreadDevicePreview`,
- * `HistorySearchClient`, and `ComputerUseStopClient` instead of falling back to
- * [Wave11FServices.None].
+ * Live [Wave11FServices] backed by [GoatCoreClient] so `LiveGoatCoreClient` and every wrapper around it
+ * expose `ThreadBrowserPreview`, `ThreadDevicePreview`, `HistorySearchClient`, and
+ * `ComputerUseStopClient` instead of falling back to [Wave11FServices.None]. Pass the outermost client:
+ * it forwards calls and registers frame listeners even while startup still gates the live client.
  */
 internal fun liveWave11FServices(coreClient: GoatCoreClient): Wave11FServices {
     val threadServices = LiveWave11FThreadServices(coreClient)
@@ -360,6 +360,7 @@ internal class LiveWave11FThreadServices(
             }
             val collected = ArrayList<HistorySearchHit>()
             var anySuccess = false
+            var failure: String? = null
             var localOnly = false
             val titles = coreClient.workspace.value.threads.associate {
                 HostScopedThreadId.parse(it.id, it.environmentId).threadId to it.title
@@ -374,6 +375,7 @@ internal class LiveWave11FThreadServices(
                     }
                 }
                 val res = rpc.performLiveViewRpc(envId, "search_threads", params, "crq-${UUID.randomUUID()}")
+                if (res is CoreValueResult.Failure) failure = failure ?: res.message
                 if (res !is CoreValueResult.Success) continue
                 anySuccess = true
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: continue
@@ -408,6 +410,8 @@ internal class LiveWave11FThreadServices(
                     )
                 }
             }
+            // "No matches" would be wrong while a machine could not be searched. The call below hides such failures.
+            if (collected.isEmpty()) failure?.let { throw HistorySearchFailedException(it) }
             if (anySuccess) {
                 return@HistorySearchClient HistorySearchResult(hits = collected, localOnly = localOnly)
             }
@@ -417,7 +421,8 @@ internal class LiveWave11FThreadServices(
         val envs = hosts.map { it.id }
         val res = coreClient.searchThreadMessages(envs, request.query)
         when (res) {
-            is CoreValueResult.Failure -> HistorySearchResult(hits = emptyList(), localOnly = true)
+            // The sheet shows a failed search with Retry; an empty result would read as "no matches".
+            is CoreValueResult.Failure -> throw HistorySearchFailedException(res.message)
             is CoreValueResult.Success -> {
                 val rawTarget = target.rawThreadId
                 val titles = coreClient.workspace.value.threads.associate {
@@ -511,6 +516,9 @@ internal class LiveWave11FThreadServices(
     // S2-03 / P1-18: Wire host PCM16 WAV voice transcriber (`/api/voice/prewarm`, `/api/voice/transcribe`).
     override val voiceTranscriber: VoiceTranscriber = HostVoiceWavTranscriber(coreClient)
 }
+
+/** A history search the host could not run. */
+private class HistorySearchFailedException(message: String) : Exception(message)
 
 @OptIn(kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi::class)
 private class DerivedAutomationFeedStateFlow(

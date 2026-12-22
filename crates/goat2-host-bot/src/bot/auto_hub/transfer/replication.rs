@@ -130,11 +130,11 @@ pub(super) fn sole_owner(v: &View) -> bool {
 
 /// How many computers besides the owner hold a Hub copy. With the owner they are a majority of
 /// the voters, so any majority left without the owner still includes a holder.
-fn standby_count(v: &View) -> usize {
+pub(super) fn standby_count(v: &View) -> usize {
     (v.voters.len() / 2).max(1)
 }
 
-/// Candidates for the Hub copy, best first: online before offline, voters before learners, then a
+/// Candidates for the Hub copy, best first: a joining machine's adoption, then online before offline, voters before learners, then a
 /// computer that already holds or awaits the copy, so it does not move without a reason. Only the
 /// leader knows who is online; elsewhere this starts with the leader and the other voters.
 fn ranked<'a>(v: &View, from: &'a BTreeSet<String>) -> Vec<&'a String> {
@@ -146,13 +146,23 @@ fn ranked<'a>(v: &View, from: &'a BTreeSet<String>) -> Vec<&'a String> {
     let mut ranked: Vec<_> = from.iter().filter(|m| **m != v.hub.owner).collect();
     let online = |m: &String| v.online.contains(m) || *m == v.leader;
     // Stable: equals keep the set's name order.
-    ranked.sort_by_key(|m| (!online(m), !v.voters.contains(*m), !holds(m)));
+    let joins = |m: &String| v.hub.grant.as_ref().is_some_and(|g| &g.machine == m);
+    ranked.sort_by_key(|m| (!joins(m), !online(m), !v.voters.contains(*m), !holds(m)));
     ranked
 }
 
-/// The computers that should hold the Hub copy, chosen from these.
-pub(super) fn standbys(v: &View, from: &BTreeSet<String>) -> BTreeSet<String> {
-    let chosen = ranked(v, from).into_iter().take(standby_count(v));
+/// The computers that should hold the Hub copy, chosen from these. A person's own list
+/// (hubStandbyMachines) is taken whole. Without one, GOAT chooses as many as the quorum needs. Only
+/// the owner knows that list.
+pub(super) fn standbys(host: &Host, v: &View, from: &BTreeSet<String>) -> BTreeSet<String> {
+    let owner = v.me == v.hub.owner;
+    let allowed = |m: &&String| !owner || standby::receives(host, v, m);
+    let count = if owner && standby::chosen(host, v).is_some() {
+        usize::MAX
+    } else {
+        standby_count(v)
+    };
+    let chosen = ranked(v, from).into_iter().filter(allowed).take(count);
     chosen.cloned().collect()
 }
 
@@ -165,16 +175,17 @@ pub(super) async fn reachable(
     // Only the owner has the live roster journals. A remote leader can
     // select provisional candidates; the owner also checks the actual offer.
     let budget = std::time::Duration::from_millis(v.node.raft().config().election_timeout_max);
-    let peers = futures_util::future::join_all(v.online.iter().filter(|m| **m != v.hub.owner).map(
-        |m| async move {
+    let allowed =
+        |m: &&String| **m != v.hub.owner && (v.me != v.hub.owner || standby::receives(host, v, m));
+    let peers =
+        futures_util::future::join_all(v.online.iter().filter(allowed).map(|m| async move {
             let features = tokio::time::timeout(budget, probe(host, v, m))
                 .await
                 .ok()?
                 .ok()?;
             Some((m, features))
-        },
-    ))
-    .await;
+        }))
+        .await;
     let boards = match sealed_boards {
         Some(required) => required,
         // Only the owner reads the roster journals. Elsewhere a peer without board/1 stays a
@@ -204,7 +215,7 @@ pub(super) fn local_owner(v: &View) -> bool {
 /// These are receipt requirements, not evidence that the peers are online.
 /// The quorum invalidates Clean before the first effect. Probe at seal time
 /// so a slow or older application peer cannot hold up every input and permit.
-pub(super) fn local_reservation(v: &View, sealed: bool) -> Outcome<HubDirty> {
+pub(super) fn local_reservation(host: &Host, v: &View, sealed: bool) -> Outcome<HubDirty> {
     let fence = v.fence.ok_or("Hub needs a live lease")?;
     if !sealed
         && let Some(d) = &v.hub.dirty
@@ -214,7 +225,12 @@ pub(super) fn local_reservation(v: &View, sealed: bool) -> Outcome<HubDirty> {
     {
         return Ok(d.clone());
     }
-    let mut replicas = standbys(v, &v.members);
+    let mut replicas = standbys(host, v, &v.members);
+    if replicas.is_empty() {
+        // Nobody the person chose is a member. The write still needs receivers to name.
+        let named = ranked(v, &v.members).into_iter().take(standby_count(v));
+        replicas = named.cloned().collect();
+    }
     if sealed && v.hub.dirty.as_ref().is_some_and(|d| d.replicas == replicas) {
         // OUT is immutable. A different nonempty set forces a new revision
         // under the existing CAS, fencing even a delayed complete receipt.
@@ -237,12 +253,18 @@ pub(super) fn local_reservation(v: &View, sealed: bool) -> Outcome<HubDirty> {
 // A Raft leader can still serve the lease while its application endpoint
 // is unavailable. Prefer the existing RPC for interoperability with older
 // leaders. A sealed stream always needs a different committed revision.
-pub(super) async fn reserve_follower(host: &Host, v: &View, sealed: bool) -> Outcome<Reply> {
+pub(super) async fn reserve_follower(
+    host: &Host,
+    v: &View,
+    sealed: bool,
+    paused: bool,
+) -> Outcome<Reply> {
     let refreshed;
     let v = if sealed {
         v
     } else {
-        if let Ok(reply) = leader_rpc(host, v, Request::Reserve {}, 1).await {
+        // The leader probes standby machines first. Without copies no write waits for them.
+        if !paused && let Ok(reply) = leader_rpc(host, v, Request::Reserve {}, 1).await {
             return Ok(reply);
         }
         // Reserve can commit before its reply is lost. Do not invent a
@@ -250,22 +272,23 @@ pub(super) async fn reserve_follower(host: &Host, v: &View, sealed: bool) -> Out
         refreshed = confirmed_owner(host, v).await?.0;
         &refreshed
     };
-    let dirty = local_reservation(v, sealed)?;
+    let dirty = local_reservation(host, v, sealed)?;
+    let index = forward_dirty(v, &dirty).await?;
+    Ok(Reply::Reserved { dirty, index })
+}
+
+async fn forward_dirty(v: &View, dirty: &HubDirty) -> Outcome<u64> {
+    let dirty = dirty.clone();
     let (index, response) = v
         .node
-        .propose_or_forward(
-            HubCommand::Dirty {
-                dirty: dirty.clone(),
-            }
-            .into(),
-        )
+        .propose_or_forward(HubCommand::Dirty { dirty }.into())
         .await
         .map_err(|e| e.to_string())?;
     require(
         matches!(response, Response::HubApplied { .. }),
         "Hub reservation refused",
     )?;
-    Ok(Reply::Reserved { dirty, index })
+    Ok(index)
 }
 
 /// Ask the leader, waiting at most this many election timeouts.
@@ -302,7 +325,7 @@ pub(super) async fn reserve(host: &Host, v: &View, target: Option<&str>) -> Outc
         }
         BTreeSet::from([m.to_owned()])
     } else {
-        standbys(v, &reachable(host, v, None).await?)
+        standbys(host, v, &reachable(host, v, None).await?)
     };
     if replicas.is_empty() {
         if solo(v) {
@@ -578,7 +601,7 @@ pub(super) async fn seal_once(
             return call(host, v, &v.leader, Request::Reserve {}).await;
         }
         v.require_leader()?;
-        let replicas = standbys(v, &reachable(host, v, None).await?);
+        let replicas = standbys(host, v, &reachable(host, v, None).await?);
         if replicas.is_empty() {
             require(sole_owner(v), "no independent Hub replica available")?;
             return Ok(Reply::Ok {});
@@ -589,8 +612,10 @@ pub(super) async fn seal_once(
     // OUT is immutable. New writes must commit a different revision, and
     // current() and the Clean CAS both reject receipts for this one then.
     drop(writes);
+    let receivers = dirty.replicas.iter();
+    let receivers = receivers.filter(|to| standby::receives(host, v, to));
     let (sent, bytes) = (&manifest, &body);
-    let copies = dirty.replicas.iter().map(|to| async move {
+    let copies = receivers.map(|to| async move {
         let copy = send_copy(host, v, to, sent, bytes, boards);
         let result = tokio::time::timeout(COPY_LIMIT, copy).await;
         (
@@ -733,10 +758,18 @@ async fn replicate_once(
         {
             return confirm_pending(host, v).await.map(|()| Reply::Ok {});
         }
-        // A revision that fenced a saved copy names a spare receiver. Let the leader
-        // select the standbys again. An older leader can answer with the same set.
         let dirty = v.hub.dirty.as_ref().ok_or("no pending Hub write")?;
-        if dirty.replicas.len() > standby_count(v) {
+        if standby::chosen(host, v).is_some() {
+            // The leader reserved without knowing the person's list. Name those who answer.
+            let replicas = standby::answering(host, v).await;
+            if !replicas.is_empty() && replicas != dirty.replicas {
+                let dirty = replacement(dirty, v.hub.revision, replicas)?;
+                let index = forward_dirty(v, &dirty).await?;
+                return Ok(Reply::Reserved { dirty, index });
+            }
+        } else if dirty.replicas.len() > standby_count(v) {
+            // A revision that fenced a saved copy names a spare receiver. Let the leader
+            // select the standbys again. An older leader can answer with the same set.
             let reply = leader_rpc(host, v, Request::Reserve {}, RESERVE_ROUNDS).await?;
             if matches!(&reply, Reply::Reserved { dirty: next, .. } if next != dirty) {
                 return Ok(reply);
@@ -745,7 +778,7 @@ async fn replicate_once(
         seal_once(host, v, writes).await
     } else if local_owner(v) {
         let dirty = v.hub.dirty.as_ref().ok_or("no pending Hub write")?;
-        let replicas = standbys(v, &reachable(host, v, None).await?);
+        let replicas = standbys(host, v, &reachable(host, v, None).await?);
         v.require_leader()?;
         if replicas.is_empty() {
             // Leave the committed revision dirty and the sender unsealed.
@@ -964,14 +997,20 @@ pub(super) async fn complete(
         // candidates but cannot certify the new manifest.
         // Keep who confirmed and fill up with computers that did not just fail.
         let mut candidates: BTreeSet<_> = receipts.into_iter().map(|r| r.replica).collect();
-        if candidates.len() < standby_count(v) {
+        // Another leader cannot tell whom the person allows, so it settles for any receipt.
+        let enough = if v.me == v.hub.owner {
+            standby_count(v)
+        } else {
+            1
+        };
+        if candidates.len() < enough {
             let online = reachable(host, v, sealed_boards).await?;
             candidates.extend(online.difference(&d.replicas).cloned());
             if candidates.is_empty() {
                 candidates = online;
             }
         }
-        let replicas = standbys(v, &candidates);
+        let replicas = standbys(host, v, &candidates);
         if replicas == d.replicas || (replicas.is_empty() && !sole_owner(v)) {
             return Err(error);
         }

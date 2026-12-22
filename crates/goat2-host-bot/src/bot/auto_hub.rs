@@ -24,6 +24,8 @@ mod connectors;
 mod formation;
 mod rank;
 #[cfg(test)]
+pub(crate) mod standby_tests;
+#[cfg(test)]
 pub(crate) mod tests;
 mod transfer;
 pub(crate) mod voters;
@@ -48,6 +50,7 @@ pub(crate) struct Coordinator {
     /// Keeps the transfer locks and their retry delays between passes ([transfer] shares them by
     /// data folder and holds only a weak reference).
     gates: std::sync::OnceLock<Arc<dyn std::any::Any + Send + Sync>>,
+    standby: transfer::Standby,
     #[cfg(test)]
     test_mesh: std::sync::OnceLock<tests::TestMesh>,
     #[cfg(test)]
@@ -714,7 +717,12 @@ pub(crate) fn start(host: &Host) {
         let mut previous = None;
         let mut history = PruneHistory::new();
         let mut failures = 0_u32;
+        let mut settings = h.watch_settings();
+        let standby = |s: &goat2_contracts::HostSettings| {
+            (s.hub_standby_replication, s.hub_standby_machines.clone())
+        };
         loop {
+            let copies = standby(&settings.borrow_and_update());
             if h.is_shutting_down() {
                 return;
             }
@@ -764,6 +772,7 @@ pub(crate) fn start(host: &Host) {
             tokio::select! {
                 _=tokio::time::sleep(delay)=>{},
                 _=coordinator.wake.notified()=>{},
+                Ok(_)=settings.wait_for(|s| standby(s) != copies)=>{},
                 _=membership.changed()=>{},
                 _=async {
                     if let Some(rx)=&mut bindings {let _=rx.changed().await;}

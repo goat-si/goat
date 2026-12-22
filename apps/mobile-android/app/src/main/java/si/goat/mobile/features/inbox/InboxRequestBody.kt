@@ -42,6 +42,7 @@ fun InboxRequestBody(
     onApprove: (String) -> Unit,
     onOpenThread: (() -> Unit)?,
     decisionsRoute: Boolean = false,
+    onOpenSideChat: ((threadId: String) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val busy = item.responding || item.id in state.busy
@@ -99,9 +100,9 @@ fun InboxRequestBody(
                     if (question.allowCustomAnswer) GoatInboxCustomAnswer(draft.custom.orEmpty(), question.text,
                         stringResource(R.string.inbox_queue_custom_answer), canAnswer, multiline = question.initialAnswer != null) { actions.custom(item, question, it) }
                 }
+                val canSubmit = canAnswer && (actions.answers(item) != null || onOpenSideChat != null && actions.opensSideChat(item))
                 GoatInboxActionPill(stringResource(if (busy) R.string.inbox_queue_waiting_update else R.string.inbox_queue_submit_answers),
-                    primary = canAnswer && actions.answers(item) != null, enabled = canAnswer && actions.answers(item) != null,
-                    modifier = Modifier.fillMaxWidth()) { actions.submit(item) }
+                    primary = canSubmit, enabled = canSubmit, modifier = Modifier.fillMaxWidth()) { actions.submit(item, onOpenSideChat) }
                 if (!item.canOperate && !item.paused) Text(stringResource(R.string.inbox_queue_cannot_answer),
                     style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             }

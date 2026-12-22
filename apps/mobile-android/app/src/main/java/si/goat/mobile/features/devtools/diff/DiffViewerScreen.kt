@@ -1,5 +1,13 @@
 package si.goat.mobile.features.devtools.diff
 
+import si.goat.mobile.designsystem.theme.GoatLayout
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.draw.clip
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.clickable
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
@@ -44,12 +52,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
@@ -58,9 +64,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -75,7 +78,13 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.DiffScope
+import si.goat.mobile.features.git.GitHunkActionRow
+import si.goat.mobile.features.git.GitHunkFeedback
+import si.goat.mobile.features.git.GitHunkRequest
+import si.goat.mobile.features.git.GitHunkUiState
 import si.goat.mobile.features.git.GitThreadStatusSnapshot
+import si.goat.mobile.features.git.hunkActionsFor
+import si.goat.mobile.features.git.rememberGitHunkActions
 
 private const val DIFF_GUTTER_AND_PADDING_DP = 108f
 
@@ -105,12 +114,11 @@ fun DiffViewerScreen(
     modifier: Modifier = Modifier,
     environmentId: String? = null,
     onOpenGitOverview: (() -> Unit)? = null,
-    onSubmitReviewComment: ((DiffLineCommentTarget, String) -> Unit)? = null,
+    /** The unsent messages of the threads: a review comment is added here and only sent from the composer. */
+    draftStore: ThreadDraftStore? = null,
 ) {
     val colors = GoatTheme.colors
-    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    val pasteScope = rememberCoroutineScope()
     val storeHolder: DiffViewerDestinationStoreHolder = viewModel()
     val destinationKey = "diff:${coreClient::class.java.name}:${environmentId.orEmpty()}:${threadId.orEmpty()}:${initialScope.name}"
     val viewModel = remember(storeHolder, destinationKey) {
@@ -122,10 +130,12 @@ fun DiffViewerScreen(
                 initialScope = initialScope,
                 coreClient = coreClient,
                 environmentId = environmentId,
+                draftStore = draftStore,
             ),
         )[DiffViewerViewModel::class.java]
     }
     viewModel.attachClient(coreClient)
+    viewModel.attachDraftStore(draftStore)
 
     val dismissDestination: () -> Unit = {
         storeHolder.clear(destinationKey)
@@ -141,19 +151,46 @@ fun DiffViewerScreen(
         ?: workspace.hosts.firstOrNull { it.isActive }?.id
         ?: workspace.hosts.firstOrNull()?.id
 
+    val hunkActions = rememberGitHunkActions(coreClient, resolvedEnvironmentId, threadId, onApplied = viewModel::refresh)
+    val hunkActionState = hunkActions?.uiState?.collectAsStateWithLifecycle()?.value ?: GitHunkUiState()
+
     var gitStatus by remember(resolvedEnvironmentId, threadId) { mutableStateOf<GitThreadStatusSnapshot?>(null) }
     var searchVisible by remember { mutableStateOf(false) }
     var showCommentSheet by remember { mutableStateOf(false) }
     var commentTarget by remember { mutableStateOf<DiffLineCommentTarget?>(null) }
     var commentDraft by remember { mutableStateOf("") }
-    var commentAttachments by remember { mutableStateOf<List<ReviewCommentImageAttachment>>(emptyList()) }
-    var commentAttachmentError by remember { mutableStateOf<String?>(null) }
+    var commentError by remember { mutableStateOf<String?>(null) }
+    val commentImages = rememberReviewCommentImages()
+    val openCommentSheet: (DiffLineCommentTarget?) -> Unit = { target ->
+        commentTarget = target
+        commentDraft = ""
+        commentError = null
+        commentImages.clear()
+        ReviewCommentSelectionStore.set(
+            ActiveReviewCommentSelection(
+                target = target,
+                filePath = target?.filePath ?: state.selectedFilePath,
+                scopeTitle = reviewScopeTitle(state.selectedScope),
+                scopeId = reviewWireScopeId(state.selectedScope),
+            ),
+        )
+        showCommentSheet = true
+    }
+    val closeCommentSheet: () -> Unit = {
+        showCommentSheet = false
+        commentTarget = null
+        commentDraft = ""
+        commentError = null
+        commentImages.clear()
+        ReviewCommentSelectionStore.clear()
+        viewModel.clearCommentRange()
+    }
 
     LaunchedEffect(viewModel) {
         if (state.snapshotState is DiffViewerLoadState.Idle) {
             viewModel.load()
         }
-        viewModel.collectInlinePrOutcomes()
+        viewModel.followFileFilter()
     }
 
     LaunchedEffect(coreClient, resolvedEnvironmentId, threadId) {
@@ -169,8 +206,9 @@ fun DiffViewerScreen(
 
     val snap = state.snapshot
     val headerTitle = reviewScopeTitle(state.selectedScope)
-    val additions = snap?.totalAdditions ?: 0
-    val deletions = snap?.totalDeletions ?: 0
+    val countsAllFiles = state.hiddenTestFileCount == 0
+    val additions = if (countsAllFiles) snap?.totalAdditions ?: 0 else state.shownFiles.sumOf { it.additions }
+    val deletions = if (countsAllFiles) snap?.totalDeletions ?: 0 else state.shownFiles.sumOf { it.deletions }
     val pendingComments = state.reviewComments.size
     val headerSubtitle = buildString {
         append("+$additions · -$deletions")
@@ -189,7 +227,7 @@ fun DiffViewerScreen(
     val refreshLabel = stringResource(R.string.library_rn_eaa6c91a05d95ce7)
     val sectionMenuItems = remember(
         state.selectedScope, state.selectedRunId, state.selectedCommitSha, state.commits,
-        state.reviewFilter, searchVisible, state.wordWrap, snap?.turns, state.selectedFilePath,
+        state.reviewFilter, searchVisible, state.wordWrap, state.hideTestFiles, snap?.turns, state.selectedFilePath,
         filesGroupTitle, searchFilesLabel, addCommentLabel, refreshLabel,
     ) {
         buildReviewSectionMenuItems(
@@ -201,6 +239,7 @@ fun DiffViewerScreen(
             reviewFilter = state.reviewFilter,
             searchVisible = searchVisible,
             wordWrap = state.wordWrap,
+            hideTestFiles = state.hideTestFiles,
             filesGroupTitle = filesGroupTitle,
             searchFilesLabel = searchFilesLabel,
             addCommentLabel = addCommentLabel,
@@ -214,21 +253,8 @@ fun DiffViewerScreen(
                 searchVisible = !searchVisible
             },
             onToggleWordWrap = viewModel::toggleWordWrap,
-            onAddComment = {
-                commentTarget = null
-                commentDraft = ""
-                commentAttachments = emptyList()
-                commentAttachmentError = null
-                ReviewCommentSelectionStore.set(
-                    ActiveReviewCommentSelection(
-                        target = null,
-                        filePath = state.selectedFilePath,
-                        scopeTitle = headerTitle,
-                        scopeId = reviewWireScopeId(state.selectedScope),
-                    ),
-                )
-                showCommentSheet = true
-            },
+            onToggleHideTestFiles = viewModel::toggleHideTestFiles,
+            onAddComment = { openCommentSheet(null) },
             onRefresh = viewModel::refresh,
         )
     }
@@ -280,6 +306,10 @@ fun DiffViewerScreen(
                 onDismiss = viewModel::dismissActionBanner,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
+        }
+
+        if (hunkActions != null) {
+            GitHunkFeedback(hunkActions, hunkActionState, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
         }
 
         when (val snapState = state.snapshotState) {
@@ -339,6 +369,10 @@ fun DiffViewerScreen(
                                 }
                             }
 
+                            val commentLineIndex = remember(loadedDetail) {
+                                state.commentLines.withIndex().associate { (index, line) -> line to index }
+                            }
+
                             val hunkScrollStates = remember(loadedDetail?.summary?.path, loadedDetail?.hunks) {
                                 loadedDetail?.hunks?.associate { it.id to ScrollState(0) }.orEmpty()
                             }
@@ -365,7 +399,8 @@ fun DiffViewerScreen(
                             }
 
                             LazyColumn(
-                                contentPadding = PaddingValues(16.dp),
+                                // The range bar floats over the end of the list: 48dp high with 18dp around it.
+                                contentPadding = PaddingValues(16.dp, 16.dp, 16.dp, if (state.rangeSelection == null) 16.dp else 84.dp),
                                 modifier = Modifier.fillMaxSize(),
                             ) {
                                 item(key = "diff-files-header") {
@@ -377,15 +412,15 @@ fun DiffViewerScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         Text(
-                                            text = "Changed files (${loadedSnap.reviewedFiles}/${loadedSnap.totalFiles} reviewed)",
+                                            text = reviewedFilesLabel(state),
                                             style = MaterialTheme.typography.titleMedium.copy(
                                                 fontFeatureSettings = GoatTokens.TabularFontFeature,
                                             ),
                                             color = colors.foregroundMuted,
                                         )
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Text("+${loadedSnap.totalAdditions}", style = GoatTokens.TabularNumericStyle, color = colors.diffAddForeground)
-                                            Text("-${loadedSnap.totalDeletions}", style = GoatTokens.TabularNumericStyle, color = colors.diffRemoveForeground)
+                                            Text("+$additions", style = GoatTokens.TabularNumericStyle, color = colors.diffAddForeground)
+                                            Text("-$deletions", style = GoatTokens.TabularNumericStyle, color = colors.diffRemoveForeground)
                                         }
                                     }
                                 }
@@ -550,16 +585,24 @@ fun DiffViewerScreen(
                                                 },
                                             ) { item ->
                                                 when (item) {
-                                                    is DiffVirtualItem.HunkHeader -> DiffHunkHeaderRow(
-                                                        hunk = item.hunk,
-                                                        collapsed = item.collapsed,
-                                                        hasBody = item.hasBody,
-                                                        onToggleCollapse = { viewModel.toggleHunkExpanded(item.hunk.id) },
-                                                        onCopyHunk = {
-                                                            val copied = viewModel.copyHunk(item.hunk)
-                                                            clipboard.setText(AnnotatedString(copied))
-                                                        },
-                                                    )
+                                                    is DiffVirtualItem.HunkHeader -> Column {
+                                                        DiffHunkHeaderRow(
+                                                            hunk = item.hunk,
+                                                            collapsed = item.collapsed,
+                                                            hasBody = item.hasBody,
+                                                            onToggleCollapse = { viewModel.toggleHunkExpanded(item.hunk.id) },
+                                                            onCopyHunk = {
+                                                                val copied = viewModel.copyHunk(item.hunk)
+                                                                clipboard.setText(AnnotatedString(copied))
+                                                            },
+                                                        )
+                                                        val actions = hunkActionsFor(loadedSnap.scope, detail)
+                                                        if (hunkActions != null && item.hasBody && actions.isNotEmpty()) {
+                                                            GitHunkActionRow(actions, isBusy = hunkActionState.isBusy || state.isRefreshing) { action ->
+                                                                hunkActions.request(GitHunkRequest(action, loadedSnap.scope, detail.summary.path, item.hunk))
+                                                            }
+                                                        }
+                                                    }
                                                     is DiffVirtualItem.CodeLine -> DiffCodeLineRow(
                                                         line = item.line,
                                                         renderedText = item.renderedText,
@@ -568,25 +611,13 @@ fun DiffViewerScreen(
                                                         horizontalScrollState = hunkScrollStates[item.hunkId] ?: remember(item.hunkId) { ScrollState(0) },
                                                         isLastInHunk = item.isLastInHunk,
                                                         wordWrap = state.wordWrap,
+                                                        selected = state.rangeSelection?.indices?.let { range ->
+                                                            commentLineIndex[DiffCommentLine(item.hunkId, item.line)]?.let { it in range }
+                                                        } == true,
                                                         onClick = {
-                                                            val target = DiffLineCommentTarget(
-                                                                filePath = detail.summary.path,
-                                                                line = item.line,
-                                                            )
-                                                            commentTarget = target
-                                                            commentDraft = ""
-                                                            commentAttachments = emptyList()
-                                                            commentAttachmentError = null
-                                                            ReviewCommentSelectionStore.set(
-                                                                ActiveReviewCommentSelection(
-                                                                    target = target,
-                                                                    filePath = detail.summary.path,
-                                                                    scopeTitle = headerTitle,
-                                                                    scopeId = reviewWireScopeId(state.selectedScope),
-                                                                ),
-                                                            )
-                                                            showCommentSheet = true
+                                                            viewModel.tapCommentLine(item.hunkId, item.line)?.let(openCommentSheet)
                                                         },
+                                                        onLongClick = { viewModel.startCommentRange(item.hunkId, item.line) },
                                                     )
                                                     is DiffVirtualItem.ReviewComment -> DiffHunkCommentRow(
                                                         comment = item.comment,
@@ -598,6 +629,15 @@ fun DiffViewerScreen(
                                         }
                                     }
                                 }
+                            }
+
+                            if (state.rangeSelection != null) {
+                                DiffRangeActionBar(
+                                    range = state.rangeTarget,
+                                    onComment = openCommentSheet,
+                                    onClear = viewModel::clearCommentRange,
+                                    modifier = Modifier.align(Alignment.BottomCenter),
+                                )
                             }
                         }
                     }
@@ -614,54 +654,77 @@ fun DiffViewerScreen(
             filePathFallback = state.selectedFilePath,
             scopeTitleFallback = headerTitle,
             allowGeneralComment = true,
-            attachments = commentAttachments,
-            attachmentError = commentAttachmentError,
-            onPasteImageFromClipboard = {
-                val snapshot = commentAttachments
-                pasteScope.launch {
-                    val pasted = withContext(Dispatchers.IO) {
-                        val payloads = ReviewCommentPasteLogic.readClipboardImagePayloads(context)
-                        ReviewCommentPasteLogic.pasteImages(snapshot, payloads) { name, bytes ->
-                            ReviewCommentPasteLogic.persistTempImage(context, name, bytes)
-                        }
-                    }
-                    if (showCommentSheet) {
-                        commentAttachments = pasted.attachments
-                        commentAttachmentError = pasted.errorMessage
-                    }
-                }
-            },
-            onRemoveAttachment = { id ->
-                commentAttachments = commentAttachments.filterNot { it.id == id }
-                commentAttachmentError = null
-            },
-            onDismiss = {
-                showCommentSheet = false
-                commentTarget = null
-                commentDraft = ""
-                commentAttachments = emptyList()
-                commentAttachmentError = null
-                ReviewCommentSelectionStore.clear()
-            },
+            attachments = commentImages.attachments,
+            attachmentError = commentImages.errorMessage ?: commentError,
+            isAddingImage = commentImages.isAdding,
+            onPasteImageFromClipboard = commentImages::paste,
+            onAddImage = commentImages::pick,
+            onRemoveAttachment = commentImages::remove,
+            onDismiss = closeCommentSheet,
             onSubmit = {
-                val activeTarget = commentTarget
-                val trimmed = commentDraft.trim()
-                val activeAttachments = commentAttachments
-                if (trimmed.isNotEmpty() || activeAttachments.isNotEmpty()) {
-                    viewModel.submitReviewComment(
-                        target = activeTarget,
-                        commentBody = trimmed,
-                        postToLinkedPr = onSubmitReviewComment == null,
-                        onAcceptedInlineComment = onSubmitReviewComment,
-                        attachments = activeAttachments,
-                    )
+                if (viewModel.addReviewCommentToDraft(commentTarget, commentDraft, commentImages.attachments)) {
+                    closeCommentSheet()
+                } else {
+                    // The sheet stays open with what was typed.
+                    commentError = viewModel.uiState.value.actionBannerMessage
                 }
-                showCommentSheet = false
-                commentTarget = null
-                commentDraft = ""
-                commentAttachments = emptyList()
-                commentAttachmentError = null
             },
         )
     }
+}
+
+/**
+ * RN `ReviewSelectionActionBar` (ReviewSheet.tsx:213-265): says what a started range still needs, or opens the comment.
+ */
+@Composable
+private fun DiffRangeActionBar(
+    range: DiffLineCommentTarget?,
+    onComment: (DiffLineCommentTarget) -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    Row(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = GoatLayout.MinTouchTarget)
+                .clip(CircleShape)
+                .background(colors.primary)
+                .then(if (range != null) Modifier.clickable(role = Role.Button) { onComment(range) } else Modifier)
+                .padding(horizontal = 20.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = if (range != null) "Comment on ${range.rangeLabel}" else "Select range end",
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.onPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(GoatLayout.MinTouchTarget)
+                .clip(CircleShape)
+                .background(colors.primary)
+                .clickable(role = Role.Button, onClick = onClear),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.Close, contentDescription = "Clear selection", tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+private fun reviewedFilesLabel(state: DiffViewerUiState): String {
+    val files = state.shownFiles
+    val hidden = when (val count = state.hiddenTestFileCount) {
+        0 -> ""
+        1 -> " · 1 test hidden"
+        else -> " · $count tests hidden"
+    }
+    return "Changed files (${files.count { it.reviewed }}/${files.size} reviewed)$hidden"
 }

@@ -100,10 +100,13 @@ pub async fn verify_restored_worktree(
                 .await
                 .map_err(|_| "verification".to_string())?;
         let env = vec![isolated.env_pair()];
+        // `write-tree` and `add` write the copy, so they must not split it.
+        let no_split = crate::worktree::isolated_index::NO_SPLIT_INDEX;
+        let write_tree = [no_split.as_slice(), &["write-tree"]].concat();
         let actual_index_tree_bytes = git_raw(
             git,
             &cwd,
-            &["write-tree"],
+            &write_tree,
             env.clone(),
             None,
             RESTORE_GIT_TIMEOUT,
@@ -127,14 +130,14 @@ pub async fn verify_restored_worktree(
         if actual_index_tree != expected_index_tree {
             return Err("index-tree".into());
         }
-        let mut add_args = vec!["add", "-A"];
+        let mut add_args = [no_split.as_slice(), &["add", "-A"]].concat();
         if sparse {
             add_args.push("--sparse");
         }
         add_args.push("--");
         git_raw(git, &cwd, &add_args, env.clone(), None, RESTORE_GIT_TIMEOUT).await?;
         let actual_tree_bytes =
-            git_raw(git, &cwd, &["write-tree"], env, None, RESTORE_GIT_TIMEOUT).await?;
+            git_raw(git, &cwd, &write_tree, env, None, RESTORE_GIT_TIMEOUT).await?;
         let actual_tree = String::from_utf8_lossy(&actual_tree_bytes)
             .trim()
             .to_string();

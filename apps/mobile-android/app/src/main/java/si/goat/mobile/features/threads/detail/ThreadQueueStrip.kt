@@ -20,19 +20,19 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -54,6 +55,8 @@ import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.ThreadFeedRunStatus
+import si.goat.mobile.features.threads.ThreadsListClient
+import si.goat.mobile.features.threads.resolveThreadQueueOperationsClient
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -73,6 +76,7 @@ import si.goat.mobile.features.threads.OutboxStatus
  * - Inline **Edit** (`edit_queued`)
  * - **Reorder Up / Down** (`reorder_queued`)
  * - **Promote to Steer** (`promote_to_steer`)
+ * - **Hold** and release the whole queue (`hold_queue`)
  * - **Resume queue** (`resume_queue`) & **Stop held turn** (`stop_held_turn`)
  * - **Remove** (`cancel_queued`)
  */
@@ -91,6 +95,10 @@ fun ThreadQueueStrip(
     onCancel: (inputId: String) -> Unit,
     onResumeQueue: (() -> Unit)? = null,
     onStopHeldTurn: ((nativeTurnId: String) -> Unit)? = null,
+    isRunning: Boolean = false,
+    isHeld: Boolean = false,
+    holdBusy: Boolean = false,
+    onSetHeld: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (queuedItems.isEmpty() && heldTurnId.isNullOrBlank()) return
@@ -132,12 +140,25 @@ fun ThreadQueueStrip(
                     color = colors.foreground,
                     modifier = Modifier.weight(1f),
                 )
-                if (queuedItems.isNotEmpty() && onResumeQueue != null) {
+                val canRelease = isHeld && onSetHeld != null
+                if (queuedItems.isNotEmpty() && isHeld) {
+                    Text(text = ThreadQueueHoldCopy.held(), style = PendingBodyStyle, color = colors.foregroundMuted)
+                }
+                // While a run is active the queue already continues by itself, so Resume would do nothing.
+                if (queuedItems.isNotEmpty() && (canRelease || (onResumeQueue != null && !isRunning))) {
                     GoatPillButton(
                         text = ComposerCopy.resumeLabel(),
                         icon = Icons.Rounded.PlayArrow,
-                        enabled = canOperateThread,
-                        onClick = onResumeQueue,
+                        enabled = canOperateThread && !holdBusy,
+                        onClick = { if (canRelease) onSetHeld?.invoke(false) else onResumeQueue?.invoke() },
+                    )
+                }
+                if (queuedItems.isNotEmpty() && !isHeld && onSetHeld != null) {
+                    GoatPillButton(
+                        text = ThreadQueueHoldCopy.hold(),
+                        icon = Icons.Rounded.Pause,
+                        enabled = canOperateThread && !holdBusy,
+                        onClick = { onSetHeld(true) },
                     )
                 }
                 if (!heldTurnId.isNullOrBlank() && onStopHeldTurn != null) {
@@ -288,59 +309,6 @@ private fun QueueStripIconAction(
     }
 }
 
-/** Confirmation dialog for wired `revert_checkpoint` RPC (`B18-DTL-04` / `S2-10`). */
-@Composable
-fun ThreadCheckpointRevertDialog(
-    targetTurn: Int,
-    onRevertWithFiles: () -> Unit,
-    onRevertConversationOnly: () -> Unit,
-    onUndoLastRevert: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = GoatTheme.colors
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Revert checkpoint") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Rewind this thread to turn checkpoint #$targetTurn, or undo the previous revert.",
-                    style = PendingBodyStyle,
-                    color = colors.foregroundMuted,
-                )
-                GoatPrimaryButton(
-                    text = "Restore files & rewind",
-                    fullWidth = true,
-                    onClick = {
-                        onDismiss()
-                        onRevertWithFiles()
-                    },
-                )
-                GoatPillButton(
-                    text = "Rewind conversation only",
-                    fullWidth = true,
-                    onClick = {
-                        onDismiss()
-                        onRevertConversationOnly()
-                    },
-                )
-                GoatPillButton(
-                    text = "Undo last revert",
-                    fullWidth = true,
-                    onClick = {
-                        onDismiss()
-                        onUndoLastRevert()
-                    },
-                )
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        },
-    )
-}
-
 /**
  * Renders the thread's [WorktreeSetupCard] / [WorktreePreparingHeader] and modal
  * [WorktreeSetupDetailsSheet] above the feed when worktree setup is active or failed.
@@ -393,6 +361,9 @@ internal fun ThreadQueueStripSlot(
     canOperateThread: Boolean,
     controlCoordinator: ThreadControlCoordinator,
     onCancelOutbox: (String) -> Unit,
+    coreClient: GoatCoreClient,
+    isRunning: Boolean,
+    onFeedback: (String) -> Unit,
 ) {
     val liveServerState by remember(controlCoordinator.resolvedThreadKey) {
         si.goat.mobile.features.threads.ServerQueueAndHoldStore.observe(controlCoordinator.resolvedThreadKey)
@@ -402,7 +373,27 @@ internal fun ThreadQueueStripSlot(
         si.goat.mobile.features.threads.ServerQueueAndHoldStore.mergeOutbox(liveServerState.queuedInputs, fromOutbox)
     }
     val effectiveHeldTurnId = liveServerState.startHold?.nativeTurnId ?: heldTurnId
-    val queueRevision = liveServerState.queueRevision
+    val holdScope = rememberCoroutineScope()
+    val holdController = remember(coreClient, controlCoordinator.resolvedThreadKey) {
+        ThreadQueueHoldController(
+            threadKey = controlCoordinator.resolvedThreadKey,
+            resolveClient = { resolveThreadQueueOperationsClient(coreClient) },
+            scope = holdScope,
+            onFeedback = onFeedback,
+        )
+    }
+    val hold by holdController.state.collectAsStateWithLifecycle()
+    // The card republishes its hold flag here (ThreadCard.queueHeld), also when another device changed it.
+    val cardHeldFlow = remember(coreClient, controlCoordinator.resolvedThreadKey) {
+        (coreClient as? ThreadsListClient)?.threadsListMetadata
+            ?.map { it[controlCoordinator.resolvedThreadKey]?.hasQueuedMessages }
+            ?.distinctUntilChanged() ?: flowOf(null)
+    }
+    val cardHeld by cardHeldFlow.collectAsStateWithLifecycle(initialValue = null)
+    LaunchedEffect(holdController, serverQueued.isNotEmpty(), liveServerState.queueRevision, cardHeld) {
+        if (serverQueued.isNotEmpty()) holdController.refresh()
+    }
+    val queueRevision = holdController.newestRevision(liveServerState.queueRevision)
     if ((serverQueued.isEmpty() && effectiveHeldTurnId.isNullOrBlank()) || !controlCoordinator.isAvailable) return
     val serverIds = remember(serverQueued) { serverQueued.map { it.id } }
     ThreadQueueStrip(
@@ -417,6 +408,10 @@ internal fun ThreadQueueStripSlot(
         onCancel = onCancelOutbox,
         onResumeQueue = { controlCoordinator.resumeQueue(queueRevision) },
         onStopHeldTurn = { nativeId -> controlCoordinator.stopHeldTurn(nativeId) },
+        isRunning = isRunning,
+        isHeld = hold.held == true,
+        holdBusy = hold.busy,
+        onSetHeld = if (holdController.isAvailable) holdController::setHeld else null,
     )
 }
 

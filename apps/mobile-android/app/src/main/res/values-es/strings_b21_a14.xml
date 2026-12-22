@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b21_a14_close_tab">Cerrar pestaña</string>
+    <string name="b21_a14_close_tab_failed">No se pudo cerrar la pestaña del navegador</string>
+    <string name="b21_a14_external_content">Contenido externo</string>
+</resources>

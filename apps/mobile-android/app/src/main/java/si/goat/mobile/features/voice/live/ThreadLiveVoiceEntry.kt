@@ -3,7 +3,6 @@ package si.goat.mobile.features.voice.live
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
@@ -11,20 +10,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
@@ -266,59 +261,31 @@ internal fun shouldShowThreadLiveVoiceTrigger(
     !dictationActive
 
 /**
- * Creates a remembered production [LiveVoiceSessionController] bound to Thread Detail's
- * `(environmentId, rawThreadId)` target (`thread:<id>`), observing Android lifecycle `ON_STOP`
- * audio teardown and disposing cleanly on leave (`P1-C10`).
+ * Thread Detail's entry to the app's live call, bound to `(environmentId, thread:<rawThreadId>)` (`P1-C10`). Null
+ * without a machine or a thread.
  */
 @Composable
-internal fun rememberThreadLiveVoiceController(
+internal fun rememberThreadLiveVoiceEntry(
     coreClient: GoatCoreClient,
     environmentId: String?,
     threadId: String?,
-): LiveVoiceSessionController? {
+    title: String,
+): LiveVoiceCallEntry? {
     val env = environmentId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val rawTid = threadId?.trim()?.takeIf { it.isNotEmpty() }?.let {
         HostScopedThreadId.parse(it, env).threadId.trim()
     }?.takeIf { it.isNotEmpty() } ?: return null
-    val appContext = LocalContext.current.applicationContext
-    val scope: CoroutineScope = rememberCoroutineScope()
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val targetRef = remember(rawTid) {
-        buildLiveV2TargetRef(threadId = rawTid, botId = null) ?: "thread:$rawTid"
-    }
-    val controller = remember(coreClient, env, targetRef, appContext, scope) {
-        val byokStore = runCatching { LiveVoiceV2ByokStore.open(appContext) }
-            .getOrElse { LiveVoiceV2ByokStore(InMemoryLiveVoiceSecretStore()) }
-        val wireClient = LiveVoiceV2WireClient(
-            http = HostLiveVoiceHttpTransport(coreClient as? LiveViewHostRpc, env, coreClient),
-            webSocket = HostVoiceWsTransport(coreClient = coreClient, environmentId = env),
-        )
-        val audioEngine = AndroidLiveVoiceAudioEngine(appContext)
-        val holder = LiveVoiceV2StateHolder(
-            wireClient = wireClient,
-            byokStore = byokStore,
-            audioBridge = audioEngine,
-            scope = scope,
-        )
-        HostBackedLiveVoiceSessionController(targetRef, wireClient, byokStore, scope, holder)
-    }
-    DisposableEffect(controller, lifecycleOwner) {
-        lifecycleOwner.lifecycle.addObserver(controller.stateHolder)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(controller.stateHolder)
-            controller.dispose()
-        }
-    }
-    return controller
+    val targetRef = buildLiveV2TargetRef(threadId = rawTid, botId = null) ?: "thread:$rawTid"
+    return rememberLiveVoiceCallEntry(coreClient, env, targetRef, title)
 }
 
 /**
- * Empty-draft Thread Detail Live Voice trigger button (`P1-C10`), matching RN
- * `LivePrimaryAction.tsx` and `GoatBotLiveVoiceTriggerButton` with Recessed Precision
+ * Empty-draft Live Voice button of the thread and bot composers (`P1-C10`, `P0-C9`), matching RN
+ * `LivePrimaryAction.tsx` with Recessed Precision
  * tactile monochrome (`PHIL-03`) 48dp touch-target geometry.
  */
 @Composable
-internal fun ThreadLiveVoiceTriggerButton(
+internal fun LiveVoiceTriggerButton(
     enabled: Boolean,
     isActive: Boolean = false,
     onClick: () -> Unit,
@@ -359,36 +326,5 @@ internal fun ThreadLiveVoiceTriggerButton(
                 modifier = Modifier.size(18.dp),
             )
         }
-    }
-}
-
-/**
- * Thread Detail Live Voice v2 overlay card anchored above the thread composer (`P1-C10`),
- * aligned with RN `GlobalVoiceInputControl.tsx:42` and Bot Chat's `GoatBotLiveVoiceOverlayCard`.
- */
-@Composable
-internal fun ThreadLiveVoiceOverlayCard(
-    controller: LiveVoiceSessionController,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val snap by controller.snapshot.collectAsStateWithLifecycle()
-    val closeAndDismiss: () -> Unit = {
-        controller.stop()
-        onDismiss()
-    }
-    Box(modifier = modifier.padding(horizontal = GoatLayout.ComposerScreenInset, vertical = 6.dp)) {
-        LiveVoiceV2Overlay(
-            snapshot = snap,
-            onStart = controller::start,
-            onStop = closeAndDismiss,
-            onToggleMute = controller::toggleMute,
-            onBargeIn = controller::bargeIn,
-            onRetry = controller::retry,
-            onSelectByokProvider = controller::selectByokProvider,
-            onSaveByokKey = controller::saveByokKey,
-            onRemoveByokKey = controller::removeByokKey,
-            onDismiss = closeAndDismiss,
-        )
     }
 }

@@ -461,7 +461,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 59] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 61] = [
     SettingSchemaSpec {
         key: "defaultExecutionMachine",
         value_type: "string",
@@ -708,6 +708,24 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 59] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some("Machine sleep policy is person-only via CLI or settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "hubStandbyReplication",
+        value_type: "boolean",
+        description: "Whether this machine copies its bots to a standby machine in the background while it is the bots' home.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("A person decides whether bot data leaves its home machine."),
+    },
+    SettingSchemaSpec {
+        key: "hubStandbyMachines",
+        value_type: "string[]",
+        description: "Node ids that may hold the standby copy; empty lets GOAT choose.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("A person decides whether bot data leaves its home machine."),
     },
     SettingSchemaSpec {
         key: "lanConnections",

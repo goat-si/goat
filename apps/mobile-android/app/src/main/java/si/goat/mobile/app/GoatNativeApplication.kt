@@ -212,8 +212,11 @@ class GoatNativeApplication : Application() {
             runCatching { crashCaptureManager.collectHistoricalProcessExits() }
             PhoneAlertPoster.ensureNotificationChannels(this@GoatNativeApplication)
             UnifiedMediaCache.initCacheDir(this@GoatNativeApplication.cacheDir)
-            FleetSelectionStore.preload(this@GoatNativeApplication)
-            ThreadsFilterStore.preload(this@GoatNativeApplication)
+            // Warm-ups only: each screen reads its store itself when one of these could not run.
+            runCatching { FleetSelectionStore.preload(this@GoatNativeApplication) }
+                .onFailure { GoatCoreLog.w("FleetSelectionStore preload skipped: ${it.javaClass.simpleName}") }
+            runCatching { ThreadsFilterStore.preload(this@GoatNativeApplication) }
+                .onFailure { GoatCoreLog.w("ThreadsFilterStore preload skipped: ${it.javaClass.simpleName}") }
         }
         registerNetworkRetryCallback()
         scheduleLegacySecureStoreMigration()

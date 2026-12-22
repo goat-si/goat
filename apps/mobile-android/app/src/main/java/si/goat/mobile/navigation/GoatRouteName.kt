@@ -28,6 +28,11 @@ enum class GoatRouteName {
     PullRequestInlineComment,
     PullRequestReview,
     PullRequestEdit,
+
+    // Forge Issues (WEB forge/V1IssuesScreen.tsx); the RN app has no such routes.
+    Issues,
+    IssueDetail,
+    IssueCreate,
     GoatBot,
     Thread,
     NewTaskProject,

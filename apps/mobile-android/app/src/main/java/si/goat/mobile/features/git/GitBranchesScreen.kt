@@ -8,24 +8,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowCircleDown
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ViewColumn
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -285,7 +278,7 @@ class GitBranchesController(
             if (result is CoreValueResult.Success) {
                 val updated = result.value.updatedStatus ?: actionStore.latestStatusFor(ref)
                 if (updated != null) {
-                    _uiState.update { it.copy(status = updated) }
+                    _uiState.update { it.copy(status = updated.keepingFolderOf(it.status)) }
                 }
                 if (isStillFocused()) {
                     _uiState.update { it.copy(newBranchName = "") }
@@ -312,7 +305,7 @@ class GitBranchesController(
             if (result is CoreValueResult.Success) {
                 val updated = result.value.updatedStatus ?: actionStore.latestStatusFor(ref)
                 if (updated != null) {
-                    _uiState.update { it.copy(status = updated) }
+                    _uiState.update { it.copy(status = updated.keepingFolderOf(it.status)) }
                 }
                 if (isStillFocused()) {
                     _uiState.update { it.copy(worktreeBranchName = "") }
@@ -335,7 +328,7 @@ class GitBranchesController(
             if (result is CoreValueResult.Success) {
                 val updated = result.value.updatedStatus ?: actionStore.latestStatusFor(ref)
                 if (updated != null) {
-                    _uiState.update { it.copy(status = updated) }
+                    _uiState.update { it.copy(status = updated.keepingFolderOf(it.status)) }
                 }
                 if (isStillFocused()) onSuccess()
             }
@@ -360,7 +353,7 @@ class GitBranchesController(
                 val updated = result.value.updatedStatus ?: actionStore.latestStatusFor(ref)
                 _uiState.update { state ->
                     state.copy(
-                        status = updated ?: state.status,
+                        status = updated?.keepingFolderOf(state.status) ?: state.status,
                         branches = state.branches.filterNot { !it.isRemote && it.name == branch.name },
                     )
                 }
@@ -415,8 +408,6 @@ fun GitBranchesDestination(
     val busy = actionSnapshot.operationLabels[route.ref] != null
     val notification = actionSnapshot.notifications[route.ref]
     val newBranchHeading = stringResource(R.string.a8_git_new_branch)
-    var pendingDeleteBranch by remember { mutableStateOf<GitBranchRef?>(null) }
-    var forceDeleteBranch by remember { mutableStateOf(false) }
 
     fun isStillFocused(): Boolean =
         active && (navigator.topRoute == null || navigator.topRoute == route)
@@ -531,9 +522,7 @@ fun GitBranchesDestination(
                         uiState.localBranches.forEach { branch ->
                             val occupiedElsewhere = uiState.isBranchOccupiedElsewhere(branch)
                             val rowEnabled = uiState.canManageBranchRefs && !busy && !occupiedElsewhere
-                            val canDelete = uiState.canDeleteBranch(branch) && !busy
                             val subtitle = uiState.branchSubtitle(branch).resolve()
-                            val deleteLabel = stringResource(R.string.action_delete)
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
                                 color = if (branch.current) colors.navSelectedIndicator else colors.card,
@@ -574,23 +563,6 @@ fun GitBranchesDestination(
                                             color = colors.foregroundMuted,
                                         )
                                     }
-                                    if (uiState.canDeleteBranch(branch)) {
-                                        IconButton(
-                                            onClick = {
-                                                forceDeleteBranch = false
-                                                pendingDeleteBranch = branch
-                                            },
-                                            enabled = canDelete,
-                                            modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.DeleteOutline,
-                                                contentDescription = "$deleteLabel ${branch.name}",
-                                                tint = if (canDelete) colors.foregroundMuted else colors.foregroundTertiary,
-                                                modifier = Modifier.size(20.dp),
-                                            )
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -610,61 +582,5 @@ fun GitBranchesDestination(
             }
             }
         }
-    }
-
-    pendingDeleteBranch?.let { target ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteBranch = null },
-            containerColor = colors.card,
-            title = {
-                Text(
-                    text = "${stringResource(R.string.action_delete)} ${target.name}",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.foreground,
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = target.name,
-                        style = GoatTokens.MonoStyle,
-                        color = colors.foregroundMuted,
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(role = Role.Checkbox) { forceDeleteBranch = !forceDeleteBranch },
-                    ) {
-                        Checkbox(
-                            checked = forceDeleteBranch,
-                            onCheckedChange = { forceDeleteBranch = it },
-                        )
-                        Text(
-                            text = "Force delete (-D)",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.foreground,
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val force = forceDeleteBranch
-                        pendingDeleteBranch = null
-                        controller.deleteBranch(target, force = force)
-                    },
-                ) {
-                    Text(stringResource(R.string.action_delete), color = colors.danger)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteBranch = null }) {
-                    Text(stringResource(R.string.action_cancel), color = colors.foregroundMuted)
-                }
-            },
-        )
     }
 }

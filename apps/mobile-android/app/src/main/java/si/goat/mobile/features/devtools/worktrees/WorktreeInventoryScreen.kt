@@ -24,12 +24,14 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOff
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -49,9 +52,10 @@ import si.goat.mobile.designsystem.components.GoatHairline
 import si.goat.mobile.designsystem.components.GoatLoadingSkeleton
 import si.goat.mobile.designsystem.components.GoatStateCard
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 /**
- * GOAT 2 Recessed Precision Worktree Inventory screen (`list_worktrees` + `get_thread_workspace_status`).
+ * GOAT 2 Recessed Precision Worktree Inventory screen (`list_worktrees`, `get_thread_workspace_status`, `remove_worktree`).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -71,6 +75,15 @@ fun WorktreeInventoryScreen(
         if (state.inventory == null && !state.isLoading && state.errorMessage == null) {
             viewModel.load()
         }
+    }
+
+    state.removalPrompt?.let { prompt ->
+        WorktreeRemovalDialog(
+            prompt = prompt,
+            locale = locale,
+            onConfirm = viewModel::confirmRemoval,
+            onDismiss = viewModel::dismissRemoval,
+        )
     }
 
     Column(
@@ -172,7 +185,14 @@ fun WorktreeInventoryScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     items(state.visibleWorktrees, key = { it.path }) { row ->
-                        WorktreeRowCard(row = row, locale = locale)
+                        WorktreeRowCard(
+                            row = row,
+                            locale = locale,
+                            removing = state.removingPath == row.path,
+                            canRemove = state.removingPath == null,
+                            error = state.removalErrors[row.path],
+                            onRemove = { viewModel.requestRemoval(row) },
+                        )
                     }
                     if (snapshots.isNotEmpty()) {
                         item(key = "snapshots-header") {
@@ -212,7 +232,41 @@ fun WorktreeInventoryScreen(
 }
 
 @Composable
-private fun WorktreeRowCard(row: WorktreeInventoryRow, locale: Locale) {
+private fun WorktreeRemovalDialog(
+    prompt: WorktreeRemovalPrompt,
+    locale: Locale,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.card,
+        tonalElevation = 0.dp,
+        titleContentColor = colors.foreground,
+        textContentColor = colors.foregroundMuted,
+        title = { Text(WorktreeInventoryStrings.removalTitle(prompt.force, locale)) },
+        text = { Text(WorktreeInventoryStrings.removalDescription(prompt.row, prompt.force, locale)) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(WorktreeInventoryStrings.removalAction(prompt.force, locale), color = colors.danger)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(WorktreeInventoryStrings.cancel(locale), color = colors.foreground) }
+        },
+    )
+}
+
+@Composable
+private fun WorktreeRowCard(
+    row: WorktreeInventoryRow,
+    locale: Locale,
+    removing: Boolean,
+    canRemove: Boolean,
+    error: String?,
+    onRemove: () -> Unit,
+) {
     val colors = GoatTheme.colors
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -233,14 +287,14 @@ private fun WorktreeRowCard(row: WorktreeInventoryRow, locale: Locale) {
                 row.sizeBytes?.let { bytes ->
                     Text(
                         text = WorktreeInventoryStrings.formatBytes(bytes),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = colors.foregroundMuted,
                     )
                 }
             }
             Text(
                 text = row.path,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelMedium,
                 color = colors.foregroundMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -258,15 +312,35 @@ private fun WorktreeRowCard(row: WorktreeInventoryRow, locale: Locale) {
                 if ((row.dirtyCount ?: 0) > 0) {
                     Text(
                         text = WorktreeInventoryStrings.dirtySummary(row.dirtyCount ?: 0, locale),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = colors.warning,
                     )
                 }
                 if ((row.aheadCount ?: 0) > 0) {
                     Text(
                         text = WorktreeInventoryStrings.aheadSummary(row.aheadCount ?: 0, locale),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = colors.foregroundMuted,
+                    )
+                }
+            }
+            error?.let { Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.danger) }
+            if (row.removable) {
+                val removeLabel = WorktreeInventoryStrings.removeAccessibility(
+                    row.branch ?: row.path.substringAfterLast('/'),
+                    locale,
+                )
+                TextButton(
+                    onClick = onRemove,
+                    enabled = canRemove,
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .heightIn(min = GoatTokens.MinTouchTarget)
+                        .semantics { contentDescription = removeLabel },
+                ) {
+                    Text(
+                        text = if (removing) WorktreeInventoryStrings.removing(locale) else WorktreeInventoryStrings.remove(locale),
+                        color = if (canRemove) colors.danger else colors.foregroundMuted,
                     )
                 }
             }
@@ -284,7 +358,7 @@ private fun WorktreeMetaPill(text: String, isWarning: Boolean) {
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelMedium,
             color = if (isWarning) colors.warning else colors.foregroundMuted,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
         )
@@ -327,7 +401,7 @@ fun ThreadWorkspaceStatusCard(
             status.worktreePath?.let { path ->
                 Text(
                     text = path,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelMedium,
                     color = colors.foregroundMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -336,7 +410,7 @@ fun ThreadWorkspaceStatusCard(
             if (status.recreatable == true) {
                 Text(
                     text = WorktreeInventoryStrings.recreatableHint(resolvedLocale),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelMedium,
                     color = colors.foregroundMuted,
                 )
             }

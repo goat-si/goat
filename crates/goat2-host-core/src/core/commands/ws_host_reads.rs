@@ -176,51 +176,7 @@ impl Host {
                 if self.fleet_hub_enabled()
                     && let Some(node) = cp.node()
                 {
-                    let metrics = node.metrics_view();
-                    let targets = node.try_read(|state| {
-                        let owner = state.hub.as_ref()?;
-                        if !owner.ready()
-                            || owner.grant.is_some()
-                            || owner.dirty.is_some()
-                            || metrics.leader.is_none()
-                            || (metrics.leading && !metrics.quorum_fresh)
-                        {
-                            return None;
-                        }
-                        use crate::control_plane::hub_ops;
-                        let online_member = |id: &str| hub_ops::is_machine_online(&snapshot, id);
-                        let allowed =
-                            |id: &str| hub_ops::check_machine_eligibility(&snapshot, id).is_ok();
-                        let online = online_member(&owner.owner);
-                        let receipts = &owner.clean.as_ref()?.receipts;
-                        let mut ids = Vec::new();
-                        for (id, node) in &owner.reservations {
-                            let voter = metrics.voters.contains(id);
-                            let holder = receipts.iter().any(|receipt| {
-                                &receipt.replica == id
-                                    && receipt.generation == owner.generation
-                                    && receipt.revision == owner.revision
-                                    && receipt.roster_revision == owner.roster_revision
-                            });
-                            // A planned move seals a new copy to its target. A takeover needs one.
-                            let eligible = if online {
-                                (voter || metrics.learners.contains(id))
-                                    && (holder || online_member(id))
-                                    && state.entry_format_of(*node) >= 4
-                                    && !state.pool_is_worker(id)
-                            } else {
-                                holder && voter && metrics.voters.len() >= 3
-                            };
-                            if id != &owner.owner && eligible && allowed(id) {
-                                ids.push(id.clone());
-                            }
-                        }
-                        Some(ids)
-                    });
-                    ready = targets.flatten().unwrap_or_default();
-                    ready.sort();
-                    ready.dedup();
-                    ready.truncate(64);
+                    ready = crate::control_plane::hub_ops::switch_targets(&node, &snapshot);
                 }
                 if let Some(control) = &mut snapshot.control_plane {
                     control.switchable_node_ids = Some(ready);

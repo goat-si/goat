@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.Computer
@@ -52,6 +53,8 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.bots.rememberBotText
+import si.goat.mobile.features.bots.work.BotHomeWorkSection
 import java.util.Locale
 
 /**
@@ -67,6 +70,7 @@ internal fun GoatBotHomeSettingsAndComputers(
     onOpenLibrary: () -> Unit,
     onPairComputer: (() -> Unit)?,
     onManageComputers: (() -> Unit)?,
+    onOpenChannels: (() -> Unit)? = null,
 ) {
     if (snapshot == null) return
     val colors = GoatTheme.colors
@@ -75,7 +79,7 @@ internal fun GoatBotHomeSettingsAndComputers(
     val purpose = snapshot.botPurpose?.trim()?.takeIf { it.isNotEmpty() }
     val notesCount = snapshot.memoryNotes.size
     val filesCount = snapshot.libraryFiles.size
-    val hasProfileInfo = modelLabel != null || purpose != null || onOpenSettings != null || notesCount > 0 || filesCount > 0
+    val hasProfileInfo = onOpenChannels != null || modelLabel != null || purpose != null || onOpenSettings != null || notesCount > 0 || filesCount > 0
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (hasProfileInfo) {
@@ -126,6 +130,15 @@ internal fun GoatBotHomeSettingsAndComputers(
                             },
                             onClick = onOpenLibrary,
                         )
+                        if (onOpenChannels != null) {
+                            HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+                            BotHomeInfoRow(
+                                icon = Icons.AutoMirrored.Outlined.Chat,
+                                title = rememberBotText().of("Channels", "채널"),
+                                value = rememberGoatBotChannelsStatus(snapshot),
+                                onClick = onOpenChannels,
+                            )
+                        }
                         if (onOpenSettings != null) {
                             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
                             BotHomeInfoRow(
@@ -142,6 +155,8 @@ internal fun GoatBotHomeSettingsAndComputers(
                 }
             }
         }
+
+        BotHomeWorkSection()
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
@@ -335,7 +350,7 @@ internal fun GoatBotRoutineRecentRunsStrip(
         ) {
             Text(
                 text = stringResource(R.string.bot_routine_recent_runs),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelMedium,
                 color = colors.foregroundMuted,
             )
             FlowRow(

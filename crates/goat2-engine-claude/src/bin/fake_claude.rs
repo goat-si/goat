@@ -600,7 +600,7 @@ fn main() {
             // Intentionally emit nothing on stdout or stderr.
         } else {
             let version =
-                std::env::var("GOAT2_FAKE_CLAUDE_VERSION").unwrap_or_else(|_| "2.1.332".into());
+                std::env::var("GOAT2_FAKE_CLAUDE_VERSION").unwrap_or_else(|_| "2.1.355".into());
             println!("{version} (Claude Code)");
         }
         exit(0);
@@ -610,7 +610,7 @@ fn main() {
     let Some(script) = std::env::var_os("GOAT2_FAKE_CLAUDE_SCRIPT") else {
         // `--version` and `auth status` for probe tests.
         if args.first().map(String::as_str) == Some("--version") {
-            println!("2.1.332 (Claude Code)");
+            println!("2.1.355 (Claude Code)");
             exit(0);
         }
         if args.first().map(String::as_str) == Some("auth") {

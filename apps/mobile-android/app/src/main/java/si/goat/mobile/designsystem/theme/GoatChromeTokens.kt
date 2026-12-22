@@ -239,7 +239,27 @@ data class GoatTypeScale(
     val segment: TextStyle,
     val input: TextStyle,
     val avatar: TextStyle,
-)
+) {
+    internal inline fun map(transform: (TextStyle) -> TextStyle): GoatTypeScale = GoatTypeScale(
+        headerTitle = transform(headerTitle),
+        sectionTitle = transform(sectionTitle),
+        rowTitle = transform(rowTitle),
+        body = transform(body),
+        caption = transform(caption),
+        badge = transform(badge),
+        pill = transform(pill),
+        mono = transform(mono),
+        chip = transform(chip),
+        dockLabel = transform(dockLabel),
+        dockComposer = transform(dockComposer),
+        segment = transform(segment),
+        input = transform(input),
+        avatar = transform(avatar),
+    )
+
+    internal fun resizedFor(appearance: GoatTextAppearance): GoatTypeScale =
+        map(appearance::text).copy(mono = appearance.code(mono))
+}
 
 /**
  * Type scale (iOS `GoatTokens.Typography`, GoatTokens.swift:232-239) on the platform font.
@@ -247,89 +267,80 @@ data class GoatTypeScale(
  * [forLocale] / [scaleForLocale] (or `GoatTheme.type`) for Korean `>= 600` emphasis lift (`INV-07`).
  */
 object GoatType {
+    /** Sizes before the reader's text settings; the members below apply them. */
+    val DefaultScale: GoatTypeScale = GoatTypeScale(
+        headerTitle = style(18, FontWeight.SemiBold, 26),
+        sectionTitle = style(15, FontWeight.SemiBold, 22),
+        rowTitle = style(16, FontWeight.Medium, 22),
+        body = style(15, FontWeight.Normal, 22),
+        caption = style(13, FontWeight.Normal, 18),
+        badge = style(12, FontWeight.SemiBold, 18).copy(fontFeatureSettings = "tnum"),
+        pill = style(13, FontWeight.Medium, 18),
+        mono = style(13, FontWeight.Normal, 18, FontFamily.Monospace),
+        chip = style(14, FontWeight.Medium, 20),
+        dockLabel = style(12, FontWeight.Normal, 18),
+        dockComposer = style(15, FontWeight.Normal, 22),
+        segment = style(14, FontWeight.Medium, 20),
+        input = style(16, FontWeight.Normal, 22),
+        avatar = style(16, FontWeight.SemiBold, 22),
+    )
+
+    private val active: GoatTypeScale get() = GoatTextAppearanceStore.current.typeScale
+
     private fun style(size: Int, weight: FontWeight, lineHeight: Int, family: FontFamily = FontFamily.SansSerif) =
         TextStyle(fontFamily = family, fontWeight = weight, fontSize = size.sp, lineHeight = lineHeight.sp)
 
     /** GoatTokens.swift:232 */
-    val HeaderTitle: TextStyle = style(18, FontWeight.SemiBold, 26)
+    val HeaderTitle: TextStyle get() = active.headerTitle
 
     /** GoatTokens.swift:233 */
-    val SectionTitle: TextStyle = style(15, FontWeight.SemiBold, 22)
+    val SectionTitle: TextStyle get() = active.sectionTitle
 
     /** GoatTokens.swift:234 */
-    val RowTitle: TextStyle = style(16, FontWeight.Medium, 22)
+    val RowTitle: TextStyle get() = active.rowTitle
 
     /** GoatTokens.swift:235 */
-    val Body: TextStyle = style(15, FontWeight.Normal, 22)
+    val Body: TextStyle get() = active.body
 
     /** GoatTokens.swift:236 */
-    val Caption: TextStyle = style(13, FontWeight.Normal, 18)
+    val Caption: TextStyle get() = active.caption
 
     /** GoatTokens.swift:237 */
-    val Badge: TextStyle = style(12, FontWeight.SemiBold, 18).copy(fontFeatureSettings = "tnum")
+    val Badge: TextStyle get() = active.badge
 
     /** GoatTokens.swift:238 */
-    val Pill: TextStyle = style(13, FontWeight.Medium, 18)
+    val Pill: TextStyle get() = active.pill
 
     /** GoatTokens.swift:239 */
-    val Mono: TextStyle = style(13, FontWeight.Normal, 18, FontFamily.Monospace)
+    val Mono: TextStyle get() = active.mono
 
     /** Chip label, WorkspaceCardPrimitives.swift:88. */
-    val Chip: TextStyle = style(14, FontWeight.Medium, 20)
+    val Chip: TextStyle get() = active.chip
 
     /** Dock tab label (medium when selected), WorkspaceRetainedSlots.swift:80. */
-    val DockLabel: TextStyle = style(12, FontWeight.Normal, 18)
+    val DockLabel: TextStyle get() = active.dockLabel
 
     /** Dock composer placeholder, WorkspaceMuseDock.swift:28. */
-    val DockComposer: TextStyle = style(15, FontWeight.Normal, 22)
+    val DockComposer: TextStyle get() = active.dockComposer
 
     /** Segment label (semibold when active), LibraryTabView.swift:117. */
-    val Segment: TextStyle = style(14, FontWeight.Medium, 20)
+    val Segment: TextStyle get() = active.segment
 
     /** Search and composer input, WorkspaceTabHeader.swift:166 and ThreadComposerComponents.swift:510. */
-    val Input: TextStyle = style(16, FontWeight.Normal, 22)
+    val Input: TextStyle get() = active.input
 
     /** Header account initials, WorkspaceTabHeader.swift:37. */
-    val Avatar: TextStyle = style(16, FontWeight.SemiBold, 22)
+    val Avatar: TextStyle get() = active.avatar
 
     fun forLocale(style: TextStyle, locale: Locale = Locale.getDefault()): TextStyle =
         GoatTokens.applyKoreanTypography(style, locale)
 
-    val DefaultScale: GoatTypeScale = GoatTypeScale(
-        headerTitle = HeaderTitle,
-        sectionTitle = SectionTitle,
-        rowTitle = RowTitle,
-        body = Body,
-        caption = Caption,
-        badge = Badge,
-        pill = Pill,
-        mono = Mono,
-        chip = Chip,
-        dockLabel = DockLabel,
-        dockComposer = DockComposer,
-        segment = Segment,
-        input = Input,
-        avatar = Avatar,
-    )
-
-    fun scaleForLocale(locale: Locale = Locale.getDefault()): GoatTypeScale {
-        if (!GoatTokens.isKoreanLocale(locale)) return DefaultScale
-        return GoatTypeScale(
-            headerTitle = forLocale(HeaderTitle, locale),
-            sectionTitle = forLocale(SectionTitle, locale),
-            rowTitle = forLocale(RowTitle, locale),
-            body = forLocale(Body, locale),
-            caption = forLocale(Caption, locale),
-            badge = forLocale(Badge, locale),
-            pill = forLocale(Pill, locale),
-            mono = forLocale(Mono, locale),
-            chip = forLocale(Chip, locale),
-            dockLabel = forLocale(DockLabel, locale),
-            dockComposer = forLocale(DockComposer, locale),
-            segment = forLocale(Segment, locale),
-            input = forLocale(Input, locale),
-            avatar = forLocale(Avatar, locale),
-        )
+    fun scaleForLocale(
+        locale: Locale = Locale.getDefault(),
+        appearance: GoatTextAppearance = GoatTextAppearance(),
+    ): GoatTypeScale {
+        val sized = if (appearance == GoatTextAppearance()) DefaultScale else appearance.typeScale
+        return if (GoatTokens.isKoreanLocale(locale)) sized.map { forLocale(it, locale) } else sized
     }
 }
 

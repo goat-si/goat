@@ -22,6 +22,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
@@ -155,15 +156,17 @@ class M3IntAndroidRound5Session2FixesTest {
             runCurrent()
 
             val attemptLines = logs.filter { it.startsWith("Auto-reconnecting Pen socket env=env-demo") }
-            assertEquals(
-                "Expected attempts 1 (1000ms), 2 (2000ms), 3 (4000ms) with no skipped even attempts: $attemptLines",
-                listOf(
-                    "Auto-reconnecting Pen socket env=env-demo attempt=1 delayMs=1000",
-                    "Auto-reconnecting Pen socket env=env-demo attempt=2 delayMs=2000",
-                    "Auto-reconnecting Pen socket env=env-demo attempt=3 delayMs=4000",
-                ),
-                attemptLines.take(3),
-            )
+            val attempts = attemptLines.map { line ->
+                val match = checkNotNull(Regex("attempt=(\\d+) delayMs=(\\d+)").find(line)) { line }
+                match.groupValues[1].toInt() to match.groupValues[2].toLong()
+            }
+            assertTrue("Expected at least 3 attempts: $attemptLines", attempts.size >= 3)
+            assertEquals("Each failure counts once: $attemptLines", (1..attempts.size).toList(), attempts.map { it.first })
+            // Full jitter: each delay is anywhere up to a ceiling that doubles per attempt (SupervisorFallbackEngine.ceilingMs).
+            attempts.forEach { (attempt, delayMs) ->
+                val ceiling = LiveGoatCoreClientReconnect.SUPERVISOR_BASE_DELAY_MS shl (attempt - 1)
+                assertTrue("Attempt $attempt waited $delayMs ms, over its $ceiling ms ceiling", delayMs in 0..ceiling)
+            }
         } finally {
             // Always stop backoff timer before exiting runTest so advanceUntilIdle teardown never loops.
             client.disconnectHost("env-demo")

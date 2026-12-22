@@ -6,8 +6,8 @@ import java.util.UUID
 import org.json.JSONObject
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
-import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.core.rpc.unwrapLiveCoreClient
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevParsers.parseTerminalSession
 import si.goat.mobile.features.devtools.TerminalSessionItem
@@ -107,7 +107,7 @@ internal suspend fun openTerminalTuiOnRuntime(
     }
 }
 
-/** Dispatches `terminal_open_tui` when backed by [LiveGoatCoreClient]; fails closed otherwise. */
+/** Dispatches `terminal_open_tui` when [client] is live or wraps the live client; fails closed otherwise. */
 internal suspend fun openTerminalTuiForClient(
     client: GoatCoreClient,
     threadId: String,
@@ -115,7 +115,7 @@ internal suspend fun openTerminalTuiForClient(
     cols: Int = DEFAULT_TUI_COLS,
     rows: Int = DEFAULT_TUI_ROWS,
 ): CoreValueResult<TerminalSessionItem> {
-    val live = client as? LiveGoatCoreClient
+    val live = client.unwrapLiveCoreClient()
         ?: return CoreValueResult.Failure(TerminalTuiStrings.unavailableError(), isUnavailable = true)
     return openTerminalTuiOnRuntime(live.runtime, threadId, environmentId, cols, rows)
 }

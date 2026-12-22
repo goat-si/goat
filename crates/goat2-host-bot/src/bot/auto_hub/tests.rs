@@ -111,7 +111,21 @@ impl TestMesh {
     }
 }
 
+/// The person's opt-in to background standby copies. Production starts with it off.
+pub(crate) fn replicate(host: &Host, on: bool) {
+    host.settings_store()
+        .update(|s| s.hub_standby_replication = on)
+        .unwrap();
+}
+
 pub(crate) async fn link(a: &Host, b: &Host) -> Arc<BTreeMap<String, Host>> {
+    replicate(a, true);
+    replicate(b, true);
+    link_default(a, b).await
+}
+
+/// [link] with the settings a new installation has.
+pub(crate) async fn link_default(a: &Host, b: &Host) -> Arc<BTreeMap<String, Host>> {
     let peers = Arc::new(BTreeMap::from([
         ("first".to_string(), a.clone()),
         ("second".to_string(), b.clone()),
@@ -200,6 +214,15 @@ pub(crate) async fn move_home(a: &Host, b: &Host) {
 }
 
 pub(crate) async fn join_learners(
+    hosts: &BTreeMap<String, Host>,
+) -> (Vec<tokio::sync::MutexGuard<'_, ()>>, BTreeSet<u64>) {
+    for host in hosts.values() {
+        replicate(host, true);
+    }
+    join_learners_default(hosts).await
+}
+
+pub(crate) async fn join_learners_default(
     hosts: &BTreeMap<String, Host>,
 ) -> (Vec<tokio::sync::MutexGuard<'_, ()>>, BTreeSet<u64>) {
     use crate::control_plane::PeerEndpoint;
@@ -419,7 +442,19 @@ pub(crate) async fn full_mesh_voters(
     Vec<tokio::sync::MutexGuard<'_, ()>>,
     Arc<BTreeMap<String, Host>>,
 ) {
-    let (locks, _) = join_learners(hosts).await;
+    for host in hosts.values() {
+        replicate(host, true);
+    }
+    full_mesh_voters_default(hosts).await
+}
+
+pub(crate) async fn full_mesh_voters_default(
+    hosts: &BTreeMap<String, Host>,
+) -> (
+    Vec<tokio::sync::MutexGuard<'_, ()>>,
+    Arc<BTreeMap<String, Host>>,
+) {
+    let (locks, _) = join_learners_default(hosts).await;
     let voters = ["first", "second", "third"]
         .map(|name| node(&hosts[name]).unwrap().id())
         .into();
@@ -470,7 +505,7 @@ pub(crate) async fn full_mesh_voters(
 }
 
 /// Raft leadership moves to the second voter, which confirms its quorum and hears the third.
-async fn lead_from_second(hosts: &BTreeMap<String, Host>) {
+pub(super) async fn lead_from_second(hosts: &BTreeMap<String, Host>) {
     let n = node(&hosts["first"]).unwrap();
     let second = node(&hosts["second"]).unwrap();
     n.raft()
@@ -814,7 +849,7 @@ pub(crate) async fn stalled_receiver(hosts: &BTreeMap<String, Host>) {
 }
 
 /// The owner reaches every host except those named, and has noticed.
-async fn reach_all_but(hosts: &BTreeMap<String, Host>, away: &[&str]) {
+pub(super) async fn reach_all_but(hosts: &BTreeMap<String, Host>, away: &[&str]) {
     let owner = &hosts["first"];
     let here = hosts.keys().filter(|h| !away.contains(&h.as_str()));
     let expected: BTreeSet<String> = here.cloned().collect();
@@ -837,7 +872,7 @@ async fn reach_all_but(hosts: &BTreeMap<String, Host>, away: &[&str]) {
     .expect("owner sees who is online");
 }
 
-async fn holders(owner: &Host) -> Vec<String> {
+pub(super) async fn holders(owner: &Host) -> Vec<String> {
     let clean = state(owner).await.unwrap().clean.expect("a clean copy");
     clean.receipts.into_iter().map(|r| r.replica).collect()
 }

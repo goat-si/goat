@@ -287,6 +287,22 @@ object NewTaskContextWireCodec {
         return array
     }
 
+    /** Reads back the app and thread records a saved draft keeps; other kinds are never staged by the composer. */
+    fun decodeContextRecordsJson(array: JSONArray?): List<NewTaskContextWireRecord> = buildList {
+        for (i in 0 until (array?.length() ?: 0)) {
+            val row = array?.optJSONObject(i) ?: continue
+            fun field(key: String) = row.optString(key).takeIf { it.isNotBlank() && !row.isNull(key) }
+            val mentionId = field("mentionId") ?: continue
+            when (row.optString("kind")) {
+                "app" -> field("appBundleId")?.let { add(NewTaskContextWireRecord.App(mentionId, it, field("name"))) }
+                "thread" -> field("threadId")?.let {
+                    val machine = row.optJSONObject("machine")
+                    add(NewTaskContextWireRecord.Thread(mentionId, it, field("title"), machine?.optString("nodeId"), machine?.optString("name")))
+                }
+            }
+        }
+    }
+
     private fun encodeSingleRecord(record: NewTaskContextWireRecord, mentionId: String): JSONObject? = when (record) {
         is NewTaskContextWireRecord.App -> {
             val bundleId = cleanRequiredField(record.appBundleId) ?: return null

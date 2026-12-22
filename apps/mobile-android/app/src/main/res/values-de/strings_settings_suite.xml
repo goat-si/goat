@@ -196,4 +196,21 @@
     <string name="settings_suite_danger">Gefahrenbereich</string>
     <string name="settings_suite_remove_checkout">Checkout entfernen</string>
     <string name="settings_suite_remove_project">Projekt entfernen</string>
+    <string name="settings_suite_checklist_progress">%1$d von %2$d abgeschlossen</string>
+    <string name="settings_suite_checklist_step_pair_title">Computer koppeln</string>
+    <string name="settings_suite_checklist_step_pair_desc">Scanne einen QR-Code oder füge einen Link von GOAT auf deinem Computer ein.</string>
+    <string name="settings_suite_checklist_step_verify_title">Live-Verbindung prüfen</string>
+    <string name="settings_suite_checklist_step_verify_desc">Stelle sicher, dass dein gekoppelter Computer online und erreichbar ist.</string>
+    <string name="settings_suite_checklist_step_notifications_title">Benachrichtigungen aktivieren</string>
+    <string name="settings_suite_checklist_step_notifications_desc">Erhalte Benachrichtigungen, wenn ein Agent fertig ist oder dich braucht.</string>
+    <string name="settings_suite_checklist_status_pending">Offen</string>
+    <string name="settings_suite_checklist_status_attention">Aufmerksamkeit erforderlich</string>
+    <string name="settings_suite_checklist_status_skipped">Übersprungen</string>
+    <string name="settings_suite_reading_crash_log">Absturzprotokoll wird gelesen…</string>
+    <string name="settings_suite_crash_log_unavailable_title">Absturzprotokoll nicht verfügbar</string>
+    <string name="settings_suite_crash_log_unavailable_detail">Das Absturzprotokoll der App konnte nicht gelesen werden.</string>
+    <string name="settings_suite_no_crashes_detail_recent">In den letzten 7 Tagen hat nichts die App beendet.</string>
+    <string name="settings_suite_no_crashes_detail_unreadable">Der Absturzverlauf des Systems konnte nicht gelesen werden.</string>
+    <string name="settings_suite_thread_streams_empty">Öffne einen Thread, um zu sehen, wie seine Live-Updates eintreffen.</string>
+    <string name="settings_suite_diagnostics_footer">Füge den Bericht in ein GitHub-Issue ein. Er enthält die App-Version und die Beschreibung, die das System zu jedem Absturz erfasst hat. Eine Beschreibung kann Werte aus der App enthalten, prüfe ihn also vor dem Teilen. Der Stream-Bericht enthält nur IDs, Anzahlen, Antwortlängen und Zeiten, niemals Nachrichtentext, und bleibt auf diesem Gerät, bis du ihn einfügst.</string>
 </resources>

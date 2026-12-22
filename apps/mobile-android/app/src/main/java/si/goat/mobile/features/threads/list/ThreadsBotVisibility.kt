@@ -198,6 +198,7 @@ internal object ThreadsBotVisibility {
         selectedMachineId: String?,
         selectedProjectKey: String?,
         hostLabelsById: Map<String, String>,
+        grouping: ThreadProjectGrouping = ThreadProjectGrouping.Default,
     ): List<ThreadSummary> {
         if (threads.isEmpty()) return emptyList()
         return threads.filter { thread ->
@@ -213,7 +214,7 @@ internal object ThreadsBotVisibility {
             isCoding &&
                 isActivelyRunning &&
                 threadMatchesMachine(thread, selectedMachineId, hostLabelsById) &&
-                threadMatchesProject(thread, selectedProjectKey)
+                threadMatchesProject(thread, selectedProjectKey, grouping, meta)
         }.sortedWith(
             compareByDescending<ThreadSummary> { it.activeRunStartedAtMs ?: it.updatedEpochMs }
                 .thenBy { threadScopeKey(it) },

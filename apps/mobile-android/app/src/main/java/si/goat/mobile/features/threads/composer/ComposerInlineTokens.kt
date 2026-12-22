@@ -41,30 +41,36 @@ data class ComposerInlineToken(
 object ComposerInlineTokens {
     private const val MAX_FILE_LINK_LABEL_LENGTH = 512
 
+    /**
+     * Unicode White_Space for a character class. Android's ICU engine refuses the JVM's Unicode inline flag, and the
+     * JVM's own whitespace class is ASCII only without it, so the set is written out to match the same text in both.
+     */
+    private const val WS = """\t\n\u000B\f\r\u0085\p{Z}"""
+
     private const val SKILL_MENTION_SOURCE =
-        """(?U)(^|\s)\p{Sc}(?![0-9][0-9_]*(?:[kKmMbBtT]|[eE][0-9]+)?(?:\s|$))(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9:_-]*)"""
+        """(^|[$WS])\p{Sc}(?![0-9][0-9_]*(?:[kKmMbBtT]|[eE][0-9]+)?(?:[$WS]|$))(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9:_-]*)"""
 
     /** Matches `$skill` followed by Unicode whitespace (confirmed composer pill boundary). */
-    private val SKILL_TOKEN_REGEX = Regex("""$SKILL_MENTION_SOURCE(?=\s)""")
+    private val SKILL_TOKEN_REGEX = Regex("""$SKILL_MENTION_SOURCE(?=[$WS])""")
 
     /** Matches `$skill` followed by Unicode whitespace or end of string (`SKILL_MENTION_PATTERN` in TS). */
-    val SKILL_MENTION_PATTERN: Regex = Regex("""$SKILL_MENTION_SOURCE(?=\s|$)""")
+    val SKILL_MENTION_PATTERN: Regex = Regex("""$SKILL_MENTION_SOURCE(?=[$WS]|$)""")
 
     /** Matches `@mention` or `@"quoted path"` followed by Unicode whitespace (`MENTION_TOKEN_REGEX` in TS). */
-    val MENTION_TOKEN_REGEX: Regex = Regex("""(?U)(^|\s)@(?:"((?:\\.|[^"\\])*)"|([^\s@"]+))(?=\s)""")
+    val MENTION_TOKEN_REGEX: Regex = Regex("""(^|[$WS])@(?:"((?:\\.|[^"\\])*)"|([^$WS@"]+))(?=[$WS])""")
 
     /** Matches `@mention` or `@"quoted path"` followed by Unicode whitespace or end of string. */
-    private val MENTION_HIGHLIGHT_REGEX = Regex("""(?U)(^|\s)@(?:"((?:\\.|[^"\\])*)"|([^\s@"]+))(?=\s|$)""")
+    private val MENTION_HIGHLIGHT_REGEX = Regex("""(^|[$WS])@(?:"((?:\\.|[^"\\])*)"|([^$WS@"]+))(?=[$WS]|$)""")
 
     private val FILE_LINK_TOKEN_REGEX = Regex(
-        """(?U)(^|\s)\[((?:\\.|&#9[13];|&(?!#9[13];)|[^\[\]\\&]){0,$MAX_FILE_LINK_LABEL_LENGTH})\]\(([^)\s]+)\)(?=\s)""",
+        """(^|[$WS])\[((?:\\.|&#9[13];|&(?!#9[13];)|[^\[\]\\&]){0,$MAX_FILE_LINK_LABEL_LENGTH})\]\(([^)$WS]+)\)(?=[$WS])""",
     )
     private val FILE_LINK_HIGHLIGHT_REGEX = Regex(
-        """(?U)(^|\s)\[((?:\\.|&#9[13];|&(?!#9[13];)|[^\[\]\\&]){0,$MAX_FILE_LINK_LABEL_LENGTH})\]\(([^)\s]+)\)(?=\s|$)""",
+        """(^|[$WS])\[((?:\\.|&#9[13];|&(?!#9[13];)|[^\[\]\\&]){0,$MAX_FILE_LINK_LABEL_LENGTH})\]\(([^)$WS]+)\)(?=[$WS]|$)""",
     )
 
     /** Leading `/command` strictly at prompt start (never matches line 2+ paths like `/tmp` or `/usr/bin`). */
-    val SLASH_COMMAND_REGEX: Regex = Regex("""(?U)^(/[a-zA-Z][a-zA-Z0-9:_-]*)(?=\s|$)""")
+    val SLASH_COMMAND_REGEX: Regex = Regex("""^(/[a-zA-Z][a-zA-Z0-9:_-]*)(?=[$WS]|$)""")
 
     private val URI_SCHEME_REGEX = Regex("""^[A-Za-z][A-Za-z0-9+.-]*:""")
     private val WINDOWS_DRIVE_PATH_REGEX = Regex("""^[A-Za-z]:[\\/]""")

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="decisions_target_notice">From your notification</string>
+    <string name="decisions_target_missing">This request is no longer pending or its computer is unavailable.</string>
+    <string name="decisions_target_open_task">Open the task</string>
+    <string name="decisions_notice_update_machine">Update GOAT 2 on %1$s</string>
+    <string name="decisions_notice_machine_settings">Machine settings</string>
+    <string name="decisions_notice_check_again">Check again</string>
+    <string name="decisions_notice_unreadable">%1$s could not read the requests of this thread.</string>
+    <string name="decisions_notice_show_request">Show request</string>
+    <string name="decisions_notice_retry">Retry</string>
+    <string name="inbox_search_placeholder">Search requests</string>
+    <string name="inbox_search_clear">Clear search</string>
+    <string name="inbox_search_no_match_detail">Clear the search or the filters to see all pending requests.</string>
+    <plurals name="decisions_notice_unreadable_more">
+        <item quantity="one">%1$d more thread could not be read.</item>
+        <item quantity="other">%1$d more threads could not be read.</item>
+    </plurals>
+    <plurals name="decisions_notice_older_approvals">
+        <item quantity="one">%1$d older approval is not listed here. It is docked in its thread, which the thread list shows as waiting for you.</item>
+        <item quantity="other">%1$d older approvals are not listed here. Each is docked in its thread, which the thread list shows as waiting for you.</item>
+    </plurals>
+</resources>

@@ -46,7 +46,7 @@ pub fn build_launch(
     let mut passthrough: Vec<String> = Vec::new();
     let mut add_dirs: Vec<String> = Vec::new();
     let mut settings = Map::new();
-    let mut thinking_display: Option<String> = None;
+    let mut thinking = thinking::ThinkingArgs::default();
     let mut launch_append: Option<String> = None;
     // `--settings` files, so a project-owned one never approves project MCP servers.
     let mut settings_files: Vec<PathBuf> = Vec::new();
@@ -109,7 +109,8 @@ pub fn build_launch(
                 }
             }
             "add-dir" => add_dirs.extend(value),
-            "thinking-display" => thinking_display = value,
+            "thinking" => thinking.set_mode(value),
+            "thinking-display" => thinking.set_display(value),
             _ => passthrough.extend(words),
         }
     }
@@ -153,9 +154,7 @@ pub fn build_launch(
     }
     folds.settings = settings.clone();
     let model = request.model;
-    for (key, value) in &model.settings {
-        settings.insert(key.clone(), json!(value));
-    }
+    model.apply_settings(&mut settings);
     // v1 puts the cap in the flag-tier settings env as well as the process env
     // (ClaudeAdapterV2.ts:8994, 9042), so a user settings env cannot lift it.
     if let SubagentPolicy::Cap(limit) = request.subagents {
@@ -202,8 +201,6 @@ pub fn build_launch(
         permissions.insert("deny".into(), Value::Array(deny));
         settings.insert("permissions".into(), Value::Object(permissions));
     }
-    // v1: thinking summaries unless thinking is off or the launch args omit them.
-    let summaries = model.thinking_enabled() && thinking_display.as_deref() != Some("omitted");
     // PERF-P0-09: a session folder's `.mcp.json` servers start only when the person approved
     // them (crate::project_mcp). With `managed-mcp.json` Claude takes only the managed servers.
     if !crate::text_generation::has_managed_mcp_config() {
@@ -226,14 +223,8 @@ pub fn build_launch(
     ]
     .map(String::from)
     .to_vec();
-    if summaries {
-        args.extend(
-            ["--thinking", "adaptive", "--thinking-display", "summarized"].map(String::from),
-        );
-        settings.insert("showThinkingSummaries".into(), json!(true));
-    } else if let Some(display) = &thinking_display {
-        args.extend(["--thinking-display".to_string(), display.clone()]);
-    }
+    // v1: thinking summaries unless thinking is off or the launch args omit them.
+    thinking.apply(model, &mut args, &mut settings);
     if let Some(effort) = &model.effort {
         args.extend(["--effort".to_string(), effort.clone()]);
     }
@@ -403,9 +394,7 @@ pub fn build_strict_mcp_launch(
     }
 
     let mut settings = Map::new();
-    for (key, value) in &request.model.settings {
-        settings.insert(key.clone(), json!(value));
-    }
+    request.model.apply_settings(&mut settings);
     apply_mcp_lockdown_settings(&mut settings, &STRICT_MCP_DENY_RULES);
 
     let mut args: Vec<String> = [
@@ -493,9 +482,7 @@ pub fn build_bot_api_confined_launch(
         );
     }
     let mut settings = Map::new();
-    for (key, value) in &request.model.settings {
-        settings.insert(key.clone(), json!(value));
-    }
+    request.model.apply_settings(&mut settings);
     apply_mcp_lockdown_settings(&mut settings, &["mcp__*"]);
 
     let mut args: Vec<String> = [

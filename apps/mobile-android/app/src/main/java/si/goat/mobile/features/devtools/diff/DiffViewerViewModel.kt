@@ -3,7 +3,6 @@ package si.goat.mobile.features.devtools.diff
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,7 +10,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.transport.FleetHubClient
@@ -20,6 +18,7 @@ import si.goat.mobile.features.devtools.DiffCommitItem
 import si.goat.mobile.features.devtools.DiffFileDetail
 import si.goat.mobile.features.devtools.DiffFileSummaryItem
 import si.goat.mobile.features.devtools.DiffHunkItem
+import si.goat.mobile.features.devtools.DiffLineItem
 import si.goat.mobile.features.devtools.DiffScope
 import si.goat.mobile.features.devtools.DiffSnapshot
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevParsers
@@ -29,9 +28,8 @@ import si.goat.mobile.features.library.GoatRemoteMachinesSource
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.prs.data.PullRequestFileViewedChange
 import si.goat.mobile.features.prs.data.PullRequestRef
-import si.goat.mobile.features.threads.AttachmentKind
-import si.goat.mobile.features.threads.ComposerAttachment
-import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.prs.files.PullRequestFileFilterPreferences
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
 
 class DiffViewerViewModel(
     private val threadId: String? = null,
@@ -42,6 +40,8 @@ class DiffViewerViewModel(
     private val environmentId: String? = null,
     initialRunId: String? = null,
     initialCommitSha: String? = null,
+    private var draftStore: ThreadDraftStore? = null,
+    private val fileFilter: PullRequestFileFilterPreferences = PullRequestFileFilterPreferences.Shared,
 ) : ViewModel() {
 
     private data class IssuedDiffRange(val from: String, val to: String, val filesByPath: Map<String, DiffFileSummaryItem>)
@@ -56,6 +56,7 @@ class DiffViewerViewModel(
             selectedRunId = initialRunId,
             selectedCommitSha = initialCommitSha,
             selectedFilePath = initialFilePath,
+            hideTestFiles = fileFilter.hideTestFiles.value,
         ),
     )
     val uiState: StateFlow<DiffViewerUiState> = _uiState.asStateFlow()
@@ -65,24 +66,34 @@ class DiffViewerViewModel(
     private var fileGeneration = 0L
     private val issuedRangeByScopeKey = mutableMapOf<String, IssuedDiffRange>()
     private val localReviewedByScopeAndPath = mutableMapOf<String, Boolean>()
-    private val localCommentsByFile = mutableMapOf<String, MutableList<PrReviewCommentItem>>()
     private var cachedLinkedPrRef: PullRequestRef? = null
     private var linkedPrResolved = false
 
-    suspend fun collectInlinePrOutcomes() {
-        DiffReviewCommentDispatcher.outcomes.collect { event ->
-            val expectedKey = scopedThreadKey() ?: return@collect
-            if (event.threadKey != expectedKey) return@collect
-            when (val outcome = event.outcome) {
-                is DiffInlinePrCommentOutcome.Posted -> _uiState.update {
-                    it.copy(actionBannerMessage = "Posted review comment & PR #${outcome.ref.number} inline comment.")
-                }
-                is DiffInlinePrCommentOutcome.Failed -> _uiState.update {
-                    it.copy(actionBannerMessage = "Posted to thread; PR inline comment failed: ${outcome.message}")
-                }
-                is DiffInlinePrCommentOutcome.NoLinkedPr, is DiffInlinePrCommentOutcome.Skipped -> Unit
-            }
-        }
+    /** Applies the "Hide test files" choice shared with pull requests (RN useHideTestFilesPreference). Runs until cancelled. */
+    suspend fun followFileFilter(): Nothing = fileFilter.hideTestFiles.collect(::applyHideTestFiles)
+
+    fun toggleHideTestFiles() {
+        fileFilter.toggleHideTestFiles()
+        applyHideTestFiles(fileFilter.hideTestFiles.value)
+    }
+
+    private fun applyHideTestFiles(hide: Boolean) {
+        if (_uiState.value.hideTestFiles == hide) return
+        _uiState.update { it.copy(hideTestFiles = hide) }
+        val s = _uiState.value
+        val files = s.shownFiles
+        if (s.snapshot == null || files.any { it.path == s.selectedFilePath }) return
+        val next = files.firstOrNull()?.path
+        if (next != null) loadFile(next) else clearSelectedFile()
+    }
+
+    private fun clearSelectedFile() {
+        ++fileGeneration
+        _uiState.update { it.copy(selectedFilePath = null, fileState = DiffFileLoadState.Idle, reviewComments = emptyList(), rangeSelection = null) }
+    }
+
+    internal fun attachDraftStore(store: ThreadDraftStore?) {
+        if (store != null) draftStore = store
     }
 
     internal fun attachClient(client: GoatCoreClient) {
@@ -297,8 +308,12 @@ class DiffViewerViewModel(
         val merged = LinkedHashMap<String, PrReviewCommentItem>()
         remoteFromCore.forEach { merged[it.commentId] = it }
         remoteFromPr.forEach { merged.putIfAbsent(it.commentId, it) }
-        localCommentsByFile[path].orEmpty().forEach { merged[it.commentId] = it }
-        return merged.values.toList()
+        return merged.values + commentsInDraft(path)
+    }
+
+    private fun commentsInDraft(path: String): List<PrReviewCommentItem> {
+        val draft = scopedThreadKey()?.let { draftStore?.get(it) } ?: return emptyList()
+        return DiffReviewCommentDispatcher.commentsInDraft(draft.draftText, path)
     }
 
     fun load(isRefresh: Boolean = false) {
@@ -337,13 +352,9 @@ class DiffViewerViewModel(
                         val existing = _uiState.value.selectedFilePath
                         val targetPath = when {
                             existing != null && snap.files.any { it.path == existing } -> existing
-                            snap.files.isNotEmpty() -> snap.files.first().path
-                            else -> null
+                            else -> _uiState.value.shownFiles.firstOrNull()?.path
                         }
-                        if (targetPath != null) loadFile(targetPath) else {
-                            ++fileGeneration
-                            _uiState.update { it.copy(selectedFilePath = null, fileState = DiffFileLoadState.Idle, reviewComments = emptyList()) }
-                        }
+                        if (targetPath != null) loadFile(targetPath) else clearSelectedFile()
                     }
                 }
             } finally {
@@ -389,7 +400,7 @@ class DiffViewerViewModel(
     fun loadFile(path: String) {
         val gen = ++fileGeneration
         val s = _uiState.value
-        _uiState.update { it.copy(selectedFilePath = path, collapsedHunkIds = emptySet(), fileState = DiffFileLoadState.Loading) }
+        _uiState.update { it.copy(selectedFilePath = path, collapsedHunkIds = emptySet(), fileState = DiffFileLoadState.Loading, rangeSelection = null) }
         activeScope.launch {
             val fileResult = fetchDiffFile(s.selectedScope, path, s.selectedRunId, s.selectedCommitSha)
             val comments = fetchCommentsForFile(path)
@@ -463,99 +474,70 @@ class DiffViewerViewModel(
         }
     }
 
-    fun submitReviewComment(
+    /**
+     * Adds the comment to the thread's unsent message and nothing else: no message is sent and no pull request review is
+     * posted (RN ReviewCommentComposerSheet.tsx:210-225). False when there is no draft to add it to, with the reason shown.
+     */
+    fun addReviewCommentToDraft(
         target: DiffLineCommentTarget?,
         commentBody: String,
-        postToLinkedPr: Boolean = true,
-        onAcceptedInlineComment: ((DiffLineCommentTarget, String) -> Unit)? = null,
         attachments: List<ReviewCommentImageAttachment> = emptyList(),
-    ) {
+    ): Boolean {
         val trimmed = commentBody.trim()
-        if (trimmed.isEmpty() && attachments.isEmpty()) return
+        if (trimmed.isEmpty() && attachments.isEmpty()) return false
         val threadKey = scopedThreadKey()
-        if (threadKey.isNullOrBlank()) {
-            _uiState.update { it.copy(actionBannerMessage = "Cannot submit review comment without an active thread.") }
-            return
+        val store = draftStore
+        if (threadKey.isNullOrBlank() || store == null) {
+            _uiState.update { it.copy(actionBannerMessage = "Open this review from a thread to add a comment.") }
+            return false
         }
         val s = _uiState.value
-        val resolvedPath = target?.filePath?.takeIf { it.isNotBlank() } ?: s.selectedFilePath
-        val effectiveBody = trimmed.ifEmpty { "Attached ${attachments.size} image(s)." }
-        val formatted = ReviewCommentFormatter.format(wireScope(s.selectedScope), s.selectedScope.label, resolvedPath, target, effectiveBody)
-        _uiState.update { it.copy(isSubmittingComment = true, actionBannerMessage = null) }
-        activeScope.launch {
-            val result = try {
-                if (attachments.isEmpty()) {
-                    activeClient.sendMessage(threadKey, formatted)
-                } else {
-                    val composerAttachments = attachments.map { att ->
-                        ComposerAttachment(
-                            id = att.id,
-                            name = att.filename,
-                            kind = AttachmentKind.IMAGE,
-                            sizeLabel = att.sizeLabel,
-                            uriString = att.uriString,
-                            mimeType = att.mimeType,
-                            sizeBytes = att.bytes.size.toLong(),
-                        )
-                    }
-                    activeClient.sendMessageWithOptions(threadKey, formatted, ComposerSelection(), composerAttachments)
-                }
-            } catch (ex: Exception) {
-                CoreActionResult.Unavailable(ex.message ?: "Failed to submit review comment.")
-            }
-            when (result) {
-                is CoreActionResult.Accepted, is CoreActionResult.QueuedOffline -> {
-                    val postedPath = resolvedPath.orEmpty()
-                    val created = PrReviewCommentItem("local-${UUID.randomUUID()}", "You", effectiveBody, postedPath, target?.unifiedLineNumber, false)
-                    if (postedPath.isNotEmpty()) localCommentsByFile.getOrPut(postedPath) { mutableListOf() }.add(created)
-                    ReviewCommentSelectionStore.clear()
-                    val delegated = target != null && onAcceptedInlineComment != null
-                    val prOutcome = if (!delegated && postToLinkedPr && target != null) {
-                        val envId = resolvedEnvironmentId().orEmpty()
-                        val rawTid = rawThreadId().orEmpty()
-                        if (envId.isNotEmpty() && rawTid.isNotEmpty()) {
-                            DiffReviewCommentDispatcher.submitInlinePrReviewComment(
-                                coreClient = activeClient,
-                                environmentId = envId,
-                                threadId = rawTid,
-                                target = target,
-                                commentBody = effectiveBody,
-                                cachedPrRef = resolveLinkedPrRef(),
-                            )
-                        } else {
-                            DiffInlinePrCommentOutcome.NoLinkedPr
-                        }
-                    } else {
-                        DiffInlinePrCommentOutcome.NoLinkedPr
-                    }
-                    val banner = when (prOutcome) {
-                        is DiffInlinePrCommentOutcome.Posted -> "Posted review comment & PR #${prOutcome.ref.number} inline comment."
-                        is DiffInlinePrCommentOutcome.Failed -> "Posted to thread; PR inline comment failed: ${prOutcome.message}"
-                        is DiffInlinePrCommentOutcome.NoLinkedPr, is DiffInlinePrCommentOutcome.Skipped ->
-                            if (result is CoreActionResult.QueuedOffline) "Queued review comment for delivery." else "Posted review comment."
-                    }
-                    _uiState.update { cur ->
-                        cur.copy(
-                            isSubmittingComment = false,
-                            reviewComments = if (postedPath.isNotEmpty() && cur.selectedFilePath == postedPath) cur.reviewComments + created else cur.reviewComments,
-                            actionBannerMessage = banner,
-                        )
-                    }
-                    // Dispatch delegated callback strictly AFTER sendMessage succeeds and banner is written
-                    // so rejected thread sends never post to PR and PR outcomes are never overwritten.
-                    if (delegated) {
-                        onAcceptedInlineComment?.invoke(target!!, effectiveBody)
-                    }
-                }
-                is CoreActionResult.Rejected -> _uiState.update { it.copy(isSubmittingComment = false, actionBannerMessage = result.message.ifBlank { result.reason ?: "Failed to submit review comment." }) }
-                is CoreActionResult.Unavailable -> _uiState.update { it.copy(isSubmittingComment = false, actionBannerMessage = result.reason) }
-            }
+        val formatted = ReviewCommentFormatter.format(
+            scopeId = wireScope(s.selectedScope),
+            scopeTitle = s.selectedScope.label,
+            filePath = target?.filePath?.takeIf { it.isNotBlank() } ?: s.selectedFilePath,
+            target = target,
+            commentBody = trimmed.ifEmpty { "Attached ${attachments.size} image(s)." },
+        )
+        val appended = DiffReviewCommentDispatcher.appendToDraft(store, threadKey, formatted, attachments)
+        ReviewCommentSelectionStore.clear()
+        _uiState.update { cur ->
+            val posted = cur.reviewComments.filterNot(DiffReviewCommentDispatcher::isInDraft)
+            cur.copy(
+                reviewComments = posted + cur.selectedFilePath?.let(::commentsInDraft).orEmpty(),
+                rangeSelection = null,
+                actionBannerMessage = appended.notice,
+            )
         }
+        return true
     }
+
+    /** A long press marks one end of a range (RN useReviewCommentSelectionController.ts:92-102). */
+    fun startCommentRange(hunkId: String, line: DiffLineItem) {
+        val index = _uiState.value.commentLines.indexOf(DiffCommentLine(hunkId, line))
+        if (index >= 0) _uiState.update { it.copy(rangeSelection = DiffRangeSelection(index)) }
+    }
+
+    /** A tap sets the other end of a started range and returns null, or returns the tapped line to comment on. */
+    fun tapCommentLine(hunkId: String, line: DiffLineItem): DiffLineCommentTarget? {
+        val s = _uiState.value
+        val path = s.selectedFileDetail?.summary?.path ?: return null
+        val index = s.commentLines.indexOf(DiffCommentLine(hunkId, line))
+        if (index < 0) return null
+        val range = s.rangeSelection ?: return DiffLineCommentTarget(path, line, startIndex = index)
+        _uiState.update { it.copy(rangeSelection = range.copy(end = index)) }
+        return null
+    }
+
+    fun clearCommentRange() { _uiState.update { it.copy(rangeSelection = null) } }
 
     fun updateSearchQuery(query: String) { _uiState.update { it.copy(searchQuery = query) } }
     fun selectReviewFilter(filter: DiffReviewFilter) { _uiState.update { it.copy(reviewFilter = filter) } }
-    fun resetFilters() { _uiState.update { it.copy(searchQuery = "", reviewFilter = DiffReviewFilter.ALL) } }
+    fun resetFilters() {
+        fileFilter.showAllFiles()
+        _uiState.update { it.copy(searchQuery = "", reviewFilter = DiffReviewFilter.ALL) }
+        applyHideTestFiles(false)
+    }
     fun dismissActionBanner() { _uiState.update { it.copy(actionBannerMessage = null) } }
 
     fun toggleHunkExpanded(hunkId: String) {
@@ -594,11 +576,12 @@ class DiffViewerViewModel(
             environmentId: String? = null,
             initialRunId: String? = null,
             initialCommitSha: String? = null,
+            draftStore: ThreadDraftStore? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 require(modelClass.isAssignableFrom(DiffViewerViewModel::class.java)) { "Unsupported ViewModel class: ${modelClass.name}" }
-                return DiffViewerViewModel(threadId, initialScope, null, coreClient, null, environmentId, initialRunId, initialCommitSha) as T
+                return DiffViewerViewModel(threadId, initialScope, null, coreClient, null, environmentId, initialRunId, initialCommitSha, draftStore) as T
             }
         }
     }

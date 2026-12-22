@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="decisions_target_notice">来自通知的请求</string>
+    <string name="decisions_target_missing">此请求已不再等待处理，或其电脑不可用。</string>
+    <string name="decisions_target_open_task">打开任务</string>
+    <string name="decisions_notice_update_machine">请更新 %1$s 上的 GOAT 2</string>
+    <string name="decisions_notice_machine_settings">机器设置</string>
+    <string name="decisions_notice_check_again">重新检查</string>
+    <string name="decisions_notice_unreadable">%1$s 无法读取此对话的请求。</string>
+    <string name="decisions_notice_show_request">显示请求</string>
+    <string name="decisions_notice_retry">重试</string>
+    <string name="inbox_search_placeholder">搜索请求</string>
+    <string name="inbox_search_clear">清除搜索</string>
+    <string name="inbox_search_no_match_detail">清除搜索或筛选条件以查看所有待处理请求。</string>
+    <plurals name="decisions_notice_unreadable_more">
+        <item quantity="other">另有 %1$d 个对话无法读取。</item>
+    </plurals>
+    <plurals name="decisions_notice_older_approvals">
+        <item quantity="other">有 %1$d 个较早的批准请求未在此列出。它们位于各自的对话中，对话列表会显示其正在等待你处理。</item>
+    </plurals>
+</resources>

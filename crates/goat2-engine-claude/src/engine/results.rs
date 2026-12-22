@@ -4,6 +4,8 @@ use super::*;
 
 const BILLING_GUIDANCE: &str = "Claude API billing blocked this request. Check your configured provider's balance and billing settings, then try again. If you connect directly to Anthropic, check your API credits in the Anthropic Console under Plans & Billing.";
 
+const SCHEMA_ENFORCEMENT_FAILED: &str = "schema_enforcement_failed";
+
 fn is_credit_balance_error(text: &str) -> bool {
     text.starts_with("Your credit balance is too low to access the Anthropic API.")
         || matches!(
@@ -64,7 +66,10 @@ pub(super) fn result_outcome(
         .cloned();
     if subtype != "success" {
         let joined = errors.join("\n").to_lowercase();
-        if joined.contains("interrupt") || joined.contains("cancel") {
+        // A schema failure ends the turn as failed whatever words its error text quotes.
+        if terminal != Some(SCHEMA_ENFORCEMENT_FAILED)
+            && (joined.contains("interrupt") || joined.contains("cancel"))
+        {
             return TurnOutcome::Interrupted;
         }
         return TurnOutcome::Failed {
@@ -121,6 +126,9 @@ pub(super) fn terminal_error(reason: Option<&str>) -> Option<String> {
             "budget_exhausted" => "Claude stopped: the turn's token budget was exhausted.",
             "structured_output_retry_exhausted" => {
                 "Claude could not produce the requested structured output."
+            }
+            SCHEMA_ENFORCEMENT_FAILED => {
+                "Claude stopped: the response could not satisfy the required output schema."
             }
             "tool_deferred_unavailable" => {
                 "Claude could not resume a deferred tool call: the tool is no longer available."
