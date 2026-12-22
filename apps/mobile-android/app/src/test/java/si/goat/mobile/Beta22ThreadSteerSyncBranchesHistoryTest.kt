@@ -20,6 +20,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.RustHistoryBackfillApplyResult
 import si.goat.mobile.core.ffi.RustHistoryBackfillCommand
@@ -38,6 +39,7 @@ import si.goat.mobile.features.threads.ToolCallStatus
 import si.goat.mobile.features.threads.detail.ThreadChromeDestinations
 import si.goat.mobile.features.threads.detail.ThreadFeedController
 import si.goat.mobile.features.threads.detail.ThreadFeedRow
+import si.goat.mobile.features.threads.detail.ThreadFeedSourceResolver
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 import si.goat.mobile.features.threads.detail.ThreadRefresher
 import si.goat.mobile.features.threads.detail.ThreadReplayGap
@@ -256,6 +258,25 @@ class Beta22ThreadSteerSyncBranchesHistoryTest : Beta22ThreadSteerSyncHarness() 
         assertNotNull("The steer was read", now().items.first { it.id == "nudge" }.readAtEpochMs)
         assertTrue(now().isStreaming)
         assertEquals(listOf("r9"), now().runBoundaries.filter { it.finishedAtEpochMs == null }.map { it.runId })
+    }
+
+    @Test
+    fun steerOrder_steerNowOnASecondQueuedMessageLeavesThePreviousAnswerInPlace() {
+        val page = LiveGoatCoreClientFeedParser.parseThreadPage("""{"threadId":"$rawThread","hasMore":false,"lines":[
+            {"seq":1,"type":"input.accepted","inputId":"first","text":"First","mode":"followup","from":{"kind":"user"},"at":"2026-12-20T09:00:00Z"},
+            {"seq":2,"type":"run.started","runId":"r0","inputIds":["first"],"at":"2026-12-20T09:00:00Z"},
+            {"seq":3,"type":"input.accepted","inputId":"b1","text":"B1","mode":"followup","from":{"kind":"user"},"at":"2026-12-20T09:00:01Z"},
+            {"seq":4,"type":"input.accepted","inputId":"b2","text":"B2","mode":"followup","from":{"kind":"user"},"at":"2026-12-20T09:00:02Z"},
+            {"seq":5,"type":"item.completed","runId":"r0","item":{"id":"answer","type":"assistant_message","status":"completed","text":"Done"}},
+            {"seq":6,"type":"run.finished","runId":"r0","at":"2026-12-20T09:01:00Z"},
+            {"seq":7,"type":"run.started","runId":"r1","inputIds":["b1"],"at":"2026-12-20T09:01:01Z"},
+            {"seq":8,"type":"item.completed","runId":"r1","item":{"id":"work","type":"command_execution","status":"completed","command":"ls"}},
+            {"seq":9,"type":"input.steering","inputId":"b2","runId":"r1","at":"2026-12-20T09:01:10Z"}]}""")
+        val shown = ThreadLogFactsStore.arrangeSteers(rawThread, page.items, "r1")
+        assertEquals(listOf("first", "b1", "answer", "work", "b2"), shown.asReversed().map { it.id })
+        val latest = ThreadFeedSourceResolver.resolve(null, shown, isStreaming = true, boundaries = page.runBoundaries).latestRun
+        assertEquals("The turn that runs is still the latest one", "r1", latest?.runId)
+        assertTrue(latest?.isUnsettled == true)
     }
 
     @Test

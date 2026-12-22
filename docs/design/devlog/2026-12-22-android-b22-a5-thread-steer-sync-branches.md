@@ -50,6 +50,9 @@ Round 3 (one P1, one P2, two P3) found that this merge treated the missed lines 
 than what showed before the phone went away, so a command stayed "Running", an approval answered on the desktop stayed open, and
 a cancelled message showed as sent. The merge now finishes, answers and removes such rows, and takes the time a steer was read.
 
+Round 4 (one P2) found that the new steer order pulled rows of the running turn up past the previous turn's answer, which made that
+older turn look like the latest one. The steer now moves down instead. The reference still pulls rows up.
+
 ## Live QA questions from the iOS lane
 
 - **Steer order.** Android had the fault. See the decision above.
@@ -71,7 +74,7 @@ a cancelled message showed as sent. The merge now finishes, answers and removes 
 
 ## Verification
 
-- `Beta22ThreadSteerSyncBranchesTest` (22) and `Beta22ThreadSteerSyncBranchesHistoryTest` (11) pass. With 14 behaviours put back to
+- `Beta22ThreadSteerSyncBranchesTest` (22) and `Beta22ThreadSteerSyncBranchesHistoryTest` (12) pass. With 14 behaviours put back to
   their old form 14 tests fail, and with the review fixes, the steer order or the link fix taken out the tests for them fail.
 - `check-native-mobile-ratchets.ts` 0/0/0 and `check-discipline.ts` 0 findings.
 - Existing tests changed because the contract changed: the 500-message cap (`ThreadPerfE120HzTest`), "Resume at reset"

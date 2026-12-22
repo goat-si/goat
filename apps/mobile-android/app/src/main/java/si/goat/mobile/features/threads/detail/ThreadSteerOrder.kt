@@ -11,7 +11,8 @@ internal data class ThreadItemStart(val startedAtMs: Long? = null, val shownAfte
 /**
  * Where a steer sits among the rows of its turn (port of `packages/contracts-rs/src/steerOrder.ts`). The log writes an item
  * when it finishes, so an answer or a command that was already on screen when the steer was sent is logged after it. Within
- * the steer's turn, everything that began before it stays above it and everything that began after it goes below.
+ * the steer's turn, everything that began before it stays above it and everything that began after it goes below. The steer
+ * itself moves down past the rows that began before it, so nothing crosses a row of another turn on its way up.
  *
  * The host's own times decide when both are known, so an order does not change when the thread is opened again. What the
  * phone saw first decides for an item without a start time.
@@ -58,24 +59,23 @@ internal object ThreadSteerOrder {
             val at = rows.indexOfFirst { it === steer }
             val runId = steer.runId ?: activeRunId ?: continue
             val place = places.getValue(steer.id)
-            val above = ArrayList<ThreadFeedItem>()
-            val below = ArrayList<ThreadFeedItem>()
-            val rest = ArrayList<ThreadFeedItem>(rows.size)
-            rows.forEachIndexed { index, row ->
-                val before = when {
+            val before = rows.mapIndexed { index, row ->
+                when {
                     index == at || row.runId != runId -> null
                     row.intent.isSteer -> places[row.id]?.let { it.seq < place.seq }
                     else -> showedBefore(row, starts[row.id], place)
                 }
-                when {
-                    index > at && before == true -> above.add(row)
-                    index < at && before == false -> below.add(row)
-                    else -> rest.add(row)
-                }
             }
-            if (above.isEmpty() && below.isEmpty()) continue
-            val steerAt = rest.indexOfFirst { it === steer }
-            rows = rest.subList(0, steerAt) + above + steer + below + rest.subList(steerAt + 1, rest.size)
+            val end = maxOf(at, before.lastIndexOf(true))
+            val above = ArrayList<ThreadFeedItem>(rows.size)
+            val below = ArrayList<ThreadFeedItem>()
+            for (index in 0..end) {
+                val row = rows[index]
+                val goesBelow = row.runId == runId && if (index < at) before[index] == false else before[index] != true
+                if (index != at) (if (goesBelow) below else above).add(row)
+            }
+            if (end == at && below.isEmpty()) continue
+            rows = above + steer + below + rows.subList(end + 1, rows.size)
         }
         return if (rows === items) items else rows.asReversed()
     }

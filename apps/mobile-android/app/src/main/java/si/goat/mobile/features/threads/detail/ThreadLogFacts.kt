@@ -167,7 +167,7 @@ internal object ThreadLogFactsStore {
         val withdrawn = HashSet<String>()
         val sentAsMessage = HashSet<String>()
         val readAt = HashMap<String, Long>()
-        val itemStarts = HashMap<String, ThreadItemStart>()
+        val itemStarts = ConcurrentHashMap<String, ThreadItemStart>()
         var steerPlaces: Map<String, ThreadSteerPlace> = emptyMap()
 
         fun noteOutcome(line: JSONObject) {
@@ -187,15 +187,15 @@ internal object ThreadLogFactsStore {
                 "run.started" -> line.optJSONArray("inputIds")?.let { ids -> read((0 until ids.length()).map { ids.optString(it).trim() }) }
                 "item.completed" -> line.optJSONObject("item")?.let { item ->
                     if (id(item, "type") == "user_message") sentAsMessage += listOf(id(item, "messageId"), id(item, "id"))
-                    noteStart(item, shownAfterSeq = null)
+                    noteStart(id(item, "id"), id(item, "startedAt"), shownAfterSeq = null)
                 }
             }
         }
 
         /** The first word on an item stays, only what it left open is filled in. */
-        fun noteStart(item: JSONObject, shownAfterSeq: Long?) {
-            val itemId = item.optString("id").trim().ifEmpty { return }
-            val startedAt = LiveGoatCoreClientProjections.parseRfc3339Ms(item.optString("startedAt").trim())
+        fun noteStart(itemId: String, startedAtText: String, shownAfterSeq: Long?) {
+            if (itemId.isEmpty()) return
+            val startedAt = LiveGoatCoreClientProjections.parseRfc3339Ms(startedAtText)
             val known = itemStarts[itemId]
             if (known == null && startedAt == null && shownAfterSeq == null) return
             itemStarts[itemId] = ThreadItemStart(known?.startedAtMs ?: startedAt, known?.shownAfterSeq ?: shownAfterSeq)
@@ -247,10 +247,14 @@ internal object ThreadLogFactsStore {
         }
     } ?: ThreadKnownOutcomes()
 
-    /** An item of the running turn showed while the phone held the log up to [afterSeq]. Only its first time counts. */
-    fun noteShown(rawThreadId: String, item: JSONObject, afterSeq: Long) {
+    /**
+     * An item of the running turn showed while the phone held the log up to [afterSeq]. Only its first time counts, so
+     * streamed text, which asks once per piece, stops at the first look.
+     */
+    fun noteShown(rawThreadId: String, itemId: String, startedAt: String?, afterSeq: Long) {
+        if (startedAt.isNullOrBlank() && entries[rawThreadId]?.itemStarts?.get(itemId)?.shownAfterSeq != null) return
         val entry = entries.computeIfAbsent(rawThreadId) { Entry() }
-        synchronized(entry) { entry.noteStart(item, afterSeq) }
+        synchronized(entry) { entry.noteStart(itemId, startedAt.orEmpty(), afterSeq) }
     }
 
     /** [items], newest first, with each steer where it was sent. */
