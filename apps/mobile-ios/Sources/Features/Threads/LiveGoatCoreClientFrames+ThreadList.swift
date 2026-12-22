@@ -483,7 +483,7 @@ extension LiveGoatCoreClientFrames {
                 guard let inst = threadList.lifecycleRecord(forScopedID: scopedID)?.providerInstanceID,
                       let driver = threadList.mappedDriver(forInstanceID: inst, environmentID: entry.summary.machineID, transportEnvironmentID: environmentID),
                       driver != entry.summary.providerID else { continue }
-                envCards[scopedID] = CardEntry(summary: entry.summary.copying(providerID: driver), updatedMs: entry.updatedMs, metadata: entry.metadata)
+                envCards[scopedID] = entry.replacing(summary: entry.summary.copying(providerID: driver))
                 changed = true
             }
             if changed { cardsByEnv[environmentID] = envCards }
@@ -496,7 +496,7 @@ extension LiveGoatCoreClientFrames {
         lock.withLock {
             for (envID, var envCards) in cardsByEnv where envCards[scopedID] != nil {
                 let e = envCards[scopedID]!
-                envCards[scopedID] = CardEntry(summary: e.summary.copying(unreadCount: asks), updatedMs: e.updatedMs, metadata: e.metadata)
+                envCards[scopedID] = e.replacing(summary: e.summary.copying(unreadCount: asks))
                 cardsByEnv[envID] = envCards
                 break
             }

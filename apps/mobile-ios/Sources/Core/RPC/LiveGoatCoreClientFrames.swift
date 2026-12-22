@@ -47,6 +47,14 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             self.summary = summary; self.updatedMs = updatedMs; self.appliedSeq = appliedSeq; self.activeRunID = activeRunID
             self.metadata = metadata; self.isDirect = isDirect; self.transportEnvironmentID = transportEnvironmentID; self.pinOrderKey = pinOrderKey
         }
+
+        /// The same card with another summary. Everything else the host said about it stays.
+        func replacing(summary: ThreadSummary) -> CardEntry {
+            CardEntry(
+                summary: summary, updatedMs: updatedMs, appliedSeq: appliedSeq, activeRunID: activeRunID, metadata: metadata,
+                isDirect: isDirect, transportEnvironmentID: transportEnvironmentID, pinOrderKey: pinOrderKey
+            )
+        }
     }
 
     struct TransportLifecycleEntry {

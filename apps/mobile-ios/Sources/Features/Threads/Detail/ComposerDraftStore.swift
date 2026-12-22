@@ -242,6 +242,19 @@ public final class ComposerDraftStore: @unchecked Sendable {
         if backgroundIO { ioQueue.sync { retryFailedHydration() } }
         return lock.withLock { Array(drafts.keys) }
     }
+    /// Deletes the files of a removed machine's drafts. A draft of an earlier build kept them in the folder of its old key.
+    fileprivate func removeAttachmentFolders(environmentID: String) {
+        let remove: @Sendable () -> Void = { [weak self] in
+            guard let self else { return }
+            let folder = self.fileURL.deletingLastPathComponent().appendingPathComponent("attachments", isDirectory: true)
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] {
+                guard let key = name.removingPercentEncoding, Self.draftKey(key, belongsTo: environmentID) else { continue }
+                let keep = self.lock.withLock { Set((self.drafts[key]?.attachments ?? []).map(\.id)).union((self.pinnedAttachmentIDs[key] ?? [:]).keys) }
+                self.pruneDirectory(key: key, keepingEncoded: Set(keep.map(self.safeComponent)))
+            }
+        }
+        if backgroundIO { ioQueue.async(execute: remove) } else { remove() }
+    }
 
     public func setDraft(_ text: String, attachments: [ComposerAttachmentItem], for key: String, now: Date = Date(), pruneUnlisted: Bool = true) {
         let (shouldSchedule, pendingCopies, shouldPrune) = lock.withLock { () -> (Bool, [ComposerAttachmentItem], Bool) in
@@ -639,6 +652,7 @@ extension ComposerDraftStore {
     /// draft can come back from it.
     public func removeDrafts(environmentID: String) {
         let keys = draftKeysAfterReading().filter { Self.draftKey($0, belongsTo: environmentID) }
+        defer { removeAttachmentFolders(environmentID: environmentID) }
         guard !keys.isEmpty else { return }
         for key in keys {
             setDraft("", attachments: [], for: key)

@@ -310,6 +310,7 @@ public struct ThreadsTabView: View {
                             isExpanded: $viewModel.isBotsFoldExpanded,
                             onSelectThread: { open($0) }
                         )
+                        .environment(\.botFacesComeFromComputers, !(workspace.client is PreviewGoatCoreClient))
                         .listRowInsets(EdgeInsets())
                         .listRowSeparator(.hidden)
                         .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)

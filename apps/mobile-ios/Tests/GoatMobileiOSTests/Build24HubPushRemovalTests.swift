@@ -245,12 +245,15 @@ final class Build24HubPushRemovalTests: XCTestCase {
         // The background store saves on its own queue.
         let deadline = ContinuousClock.now + .seconds(5)
         var last = ComposerDraftStore(fileURL: file, scheduler: { _, _ in })
-        while last.draft(for: "m::thr-1") != nil, ContinuousClock.now < deadline {
+        // Written under the keys of earlier builds, they are read back under the one key a thread has now.
+        let old = ComposerDraftStore.key(environmentID: "m", threadID: "thr-1"), keep = ComposerDraftStore.key(environmentID: "n", threadID: "thr-1")
+        while last.draft(for: old) != nil, ContinuousClock.now < deadline {
             last = ComposerDraftStore(fileURL: file, scheduler: { _, _ in })
         }
         withExtendedLifetime(running) {}
+        XCTAssertNil(last.draft(for: old))
         XCTAssertNil(last.draft(for: "m::thr-1"))
-        XCTAssertEqual(last.draft(for: "n::thr-1")?.text, "keep")
+        XCTAssertEqual(last.draft(for: keep)?.text, "keep")
     }
 
     private static func penLink() -> String {

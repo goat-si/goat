@@ -464,6 +464,8 @@ extension LiveGoatCoreClient {
     /// `drainPendingOutbox` calls again when that send has ended.
     func discardOutbox(environmentID envID: String) {
         LiveOutboxRetryTimers.shared.cancel(client: self, environmentID: envID)
+        let journal = UploadingSendJournal.shared
+        journal.discard(environmentID: envID)
         let records: [NativeOutboxEntryRecord]
         do { records = try bridge.listOutbox(environmentID: envID, scopeID: "") }
         catch { GoatCoreLog.warning("Outbox of a removed machine could not be read env=\(envID): \(error)"); return }
@@ -471,6 +473,7 @@ extension LiveGoatCoreClient {
             do {
                 _ = try bridge.cancelOutbox(entryID: record.entryID)
                 Self.removeLocalOutboxAttachmentPaths(for: record.entryID)
+                journal.finish(record.entryID)
             } catch {
                 GoatCoreLog.info("Queued message of a removed machine is still being sent entry=\(record.entryID)")
             }

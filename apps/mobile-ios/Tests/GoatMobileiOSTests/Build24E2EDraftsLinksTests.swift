@@ -14,7 +14,8 @@ final class Build24E2EDraftsLinksTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        UploadingSendJournal.current.withLock { $0 = originalJournal }
+        let journal = originalJournal
+        UploadingSendJournal.current.withLock { $0 = journal }
         try? FileManager.default.removeItem(at: directory)
     }
 

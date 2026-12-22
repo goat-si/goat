@@ -82,6 +82,20 @@ final class UploadingSendJournal: @unchecked Sendable {
         try? FileManager.default.removeItem(at: folderURL(entryID))
     }
 
+    /// Forgets every message for a machine that was removed, so that none is sent once it is paired again. A send still in
+    /// progress reads the picked files, never these copies.
+    func discard(environmentID: String) {
+        lock.withLock {
+            let saved = (try? FileManager.default.contentsOfDirectory(at: entriesURL, includingPropertiesForKeys: nil)) ?? []
+            for url in saved where url.pathExtension == "json" {
+                guard let data = try? Data(contentsOf: url), let entry = try? JSONDecoder().decode(Entry.self, from: data),
+                      entry.environmentID == environmentID else { continue }
+                finish(entry.entryID)
+            }
+            leftBehind.removeAll { !FileManager.default.fileExists(atPath: $0.path) }
+        }
+    }
+
     /// Hands every entry of an earlier run to `takeOver`. One it takes keeps its files, which the outbox entry reads from
     /// then on. Any other is offered again the next time.
     func recover(_ takeOver: (Entry) -> Bool) {
