@@ -39,6 +39,8 @@ internal data class LiveBotProfile(
     val runtimeMode: String? = null,
     val finalConfirm: Boolean? = null,
     val defaultWorkMachineId: String? = null,
+    /** The fast reply settings as sent; null when the bot has none, or when a relaying computer left them out. */
+    val fastRouting: JSONObject? = null,
 )
 
 internal fun parseBotModelSelectionJson(raw: String?): ParsedBotModelSelection? =
@@ -93,6 +95,7 @@ internal fun parseLiveBotProfile(row: JSONObject): LiveBotProfile? {
         runtimeMode = row.string("runtimeMode"),
         finalConfirm = row.optBoolean("finalConfirm", false),
         defaultWorkMachineId = row.string("defaultWorkMachineId"),
+        fastRouting = row.optJSONObject("fastRouting"),
     )
 }
 
