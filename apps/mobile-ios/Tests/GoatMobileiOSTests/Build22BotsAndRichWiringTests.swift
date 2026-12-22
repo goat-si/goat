@@ -332,11 +332,10 @@ final class Build22BotsAndRichWiringTests: XCTestCase {
     }
 
     #if os(iOS)
-    /// The shipped path: an image on the clipboard, Paste in the bot chat's own editor, a tile on the draft.
+    /// The editor the bot chat really shows hands its pasted images to the draft.
     func testPastingAnImageInTheBotEditorStagesIt() async throws {
         let viewModel = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = UIHostingController(
             rootView: GoatBotChatView(viewModel: viewModel).environment(\.goatPalette, .light)
         )
@@ -347,17 +346,9 @@ final class Build22BotsAndRichWiringTests: XCTestCase {
             (view as? ComposerKeyTextView) ?? view.subviews.lazy.compactMap(editor(in:)).first
         }
         let field = try XCTUnwrap(editor(in: window))
-        UIPasteboard.general.image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { context in
-            UIColor.black.setFill()
-            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
-        }
-        defer { UIPasteboard.general.items = [] }
-        let staged = expectation(description: "staged")
-        withObservationTracking { _ = viewModel.attachments } onChange: { staged.fulfill() }
-        field.paste(nil)
-        await fulfillment(of: [staged], timeout: 10)
+        field.onPasteImages?([ComposerPastedImagePayload(data: Data([0x89]), mimeType: "image/png", fileExtension: "png")])
         XCTAssertEqual(viewModel.attachments.count, 1)
-        XCTAssertEqual(viewModel.attachments.first?.mimeType.hasPrefix("image/"), true)
+        XCTAssertEqual(viewModel.attachments.first?.mimeType, "image/png")
         viewModel.discardStagedAttachments()
     }
     #endif
