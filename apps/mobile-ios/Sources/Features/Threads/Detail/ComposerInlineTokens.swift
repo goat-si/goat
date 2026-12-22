@@ -109,9 +109,7 @@ public enum ComposerInlineTokens {
             let isQuoted = quotedRange.location != NSNotFound
             let rawValue: String
             if isQuoted {
-                rawValue = nsText.substring(with: quotedRange)
-                    .replacingOccurrences(of: #"\""#, with: "\"")
-                    .replacingOccurrences(of: #"\\"#, with: "\\")
+                rawValue = unescapeQuotedMention(nsText.substring(with: quotedRange))
             } else if bareRange.location != NSNotFound {
                 rawValue = nsText.substring(with: bareRange)
             } else {
@@ -205,6 +203,47 @@ public enum ComposerInlineTokens {
             results.append(ComposerInlineToken(kind: .mention, value: decoded, source: source, start: start, end: end))
         }
         return results
+    }
+
+    /// Single-pass unescape matching JS `.replace(/\\(["\\])/g, "$1")` so `\\\"` resolves to `\"`, not `"`.
+    private static func unescapeQuotedMention(_ raw: String) -> String {
+        var out = ""
+        out.reserveCapacity(raw.count)
+        var idx = raw.startIndex
+        while idx < raw.endIndex {
+            if raw[idx] == "\\" {
+                let next = raw.index(after: idx)
+                if next < raw.endIndex && (raw[next] == "\"" || raw[next] == "\\") {
+                    out.append(raw[next])
+                    idx = raw.index(after: next)
+                    continue
+                }
+            }
+            out.append(raw[idx])
+            idx = raw.index(after: idx)
+        }
+        return out
+    }
+
+    /// True when static/headless user prose contains inline tokens and no markdown formatting syntax
+    /// (allowing `[file](path)` file-link mention tokens while falling back to `ThreadInlineProseView` for links/code/emphasis).
+    public static func canUsePlainStaticHighlight(for text: String) -> Bool {
+        guard !text.contains("`"),
+              !text.contains("*"),
+              !text.contains("_"),
+              !text.contains("~"),
+              !text.contains("://")
+        else {
+            return false
+        }
+        let tokens = collect(in: text)
+        guard !tokens.isEmpty else { return false }
+        if text.contains("[") {
+            let fileLinkCount = tokens.filter { $0.kind == .mention && $0.source.hasPrefix("[") }.count
+            let bracketCount = text.filter { $0 == "[" }.count
+            if fileLinkCount != bracketCount { return false }
+        }
+        return true
     }
 
     private static func unescapeFileLinkLabel(_ raw: String) -> String {
@@ -332,6 +371,95 @@ public enum ComposerInlineTokens {
     }
 
     // MARK: - Attributed String & Platform Highlighting
+
+    private struct HighlightedProseCacheKey: Hashable {
+        let proseCacheKey: ThreadMarkdownProseCacheKey
+        let isDark: Bool
+    }
+
+    @MainActor
+    private final class HighlightedProseCache {
+        static let shared = HighlightedProseCache(capacity: 256)
+        private let capacity: Int
+        private var entries: [HighlightedProseCacheKey: NSAttributedString] = [:]
+        private var order: [HighlightedProseCacheKey] = []
+        private var observerTokens: [CacheNotificationToken] = []
+
+        init(capacity: Int) {
+            self.capacity = max(1, capacity)
+            #if canImport(UIKit)
+            let memToken = NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.clear() }
+            }
+            observerTokens.append(CacheNotificationToken(memToken))
+            #endif
+            let trimToken = NotificationCenter.default.addObserver(
+                forName: .goatVolatileCachesShouldTrim,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.clear() }
+            }
+            observerTokens.append(CacheNotificationToken(trimToken))
+        }
+
+        func get(_ key: HighlightedProseCacheKey) -> NSAttributedString? {
+            guard let hit = entries[key] else { return nil }
+            if let idx = order.firstIndex(of: key), idx != order.count - 1 {
+                order.remove(at: idx)
+                order.append(key)
+            }
+            return hit
+        }
+
+        func set(_ key: HighlightedProseCacheKey, value: NSAttributedString) {
+            if entries[key] != nil {
+                entries[key] = value
+                if let idx = order.firstIndex(of: key), idx != order.count - 1 {
+                    order.remove(at: idx)
+                    order.append(key)
+                }
+                return
+            }
+            if order.count >= capacity, let evicted = order.first {
+                order.removeFirst()
+                entries.removeValue(forKey: evicted)
+            }
+            entries[key] = value
+            order.append(key)
+        }
+
+        func clear() {
+            entries.removeAll()
+            order.removeAll()
+        }
+    }
+
+    /// Bounded `@MainActor` LRU-cached variant of `applyingHighlights(to:isDark:)` for SwiftUI prose rendering.
+    @MainActor
+    static func applyingHighlightsCached(
+        to source: NSAttributedString,
+        cacheKey: ThreadMarkdownProseCacheKey,
+        isDark: Bool
+    ) -> NSAttributedString {
+        guard source.length > 0 else { return source }
+        let key = HighlightedProseCacheKey(proseCacheKey: cacheKey, isDark: isDark)
+        if let cached = HighlightedProseCache.shared.get(key) {
+            return cached
+        }
+        let built = applyingHighlights(to: source, isDark: isDark)
+        HighlightedProseCache.shared.set(key, value: built)
+        return built
+    }
+
+    @MainActor
+    static func clearHighlightedProseCacheForTesting() {
+        HighlightedProseCache.shared.clear()
+    }
 
     /// Applies inline `$skill` / `@mention` / `/command` styling onto an existing prose `NSAttributedString`
     /// (sent user message bubbles), skipping ranges that already carry `.link` or `.backgroundColor` (inline code).

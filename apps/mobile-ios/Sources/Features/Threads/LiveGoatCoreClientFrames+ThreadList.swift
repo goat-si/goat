@@ -278,11 +278,12 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             let reason = nonEmpty(hold["reason"])?.lowercased() ?? ""
             return (reason.isEmpty || reason == "unowned_turn") ? nonEmpty(hold["nativeTurnId"]) : nil
         }
-        let isHeldOrProviderWaiting = (obj["startHold"] as? [String: Any]) != nil
-            || (obj["providerWait"] as? [String: Any]) != nil
-            || (obj["latestRunStartHeld"] as? Bool) == true
-        let isWorking = !fenced && !isHeldOrProviderWaiting
-            && (status == .working || nonEmpty(obj["activeRunId"]) != nil)
+        let isWorking = !fenced && (
+            status == .working
+                || (status != .waiting && status != .failed && status != .limited && status != .ready
+                    && nonEmpty(obj["activeRunId"]) != nil
+                    && !LiveGoatCoreClientFrames.isWaitingRunControl(from: obj))
+        )
         return LiveThreadCardLifecycleRecord(
             transportEnvironmentID: transportEnvironmentID, rawThreadID: rawThreadID,
             appliedSeq: (obj["appliedSeq"] as? UInt64) ?? (obj["appliedSeq"] as? NSNumber)?.uint64Value ?? 0,
@@ -327,6 +328,32 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
 
 extension LiveGoatCoreClientFrames {
     private static let workingRawStatuses: Set<String> = ["running", "working", "preparing", "starting"]
+    private static let runtimeWorkingStatuses: Set<String> = ["preparing", "queued", "starting", "running", "working", "waiting"]
+
+    /// True when the card's active run is waiting on provider retry (not `exhausted`), start-hold
+    /// while starting (`isRunStartHeld`), or `blockedOnThreadWait` while running.
+    static func isWaitingRunControl(from obj: [String: Any]) -> Bool {
+        if let pw = obj["providerWait"] as? [String: Any] {
+            let state = ((pw["state"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if state != "exhausted" { return true }
+        }
+        if (obj["startHold"] as? [String: Any]) != nil { return true }
+        let raw = ((obj["status"] as? String) ?? "idle").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let runtimeStatus = (((obj["runtime"] as? [String: Any])?["status"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let activityStatus = ((obj["activityRunStatus"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let latestRunStatus = (((obj["latestRun"] as? [String: Any])?["status"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isStarting = raw == "starting" || runtimeStatus == "starting" || activityStatus == "starting" || latestRunStatus == "starting"
+        if isStarting && (obj["latestRunStartHeld"] as? Bool) == true { return true }
+        let hasActiveRun = !((obj["activeRunId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+        if (obj["blockedOnThreadWait"] as? Bool) == true
+            && (raw == "running" || runtimeStatus == "running" || activityStatus == "running" || hasActiveRun) {
+            return true
+        }
+        return false
+    }
 
     /// Matches `packages/shared/src/orchestrationV2PendingBackgroundWork.ts:89-105` (`backgroundWorkHoldsCompletion`)
     /// plus `crates/goat2-contracts/src/card.rs:25` (`activeBackgroundProcesses` with `mode == "completion"`).
@@ -369,34 +396,26 @@ extension LiveGoatCoreClientFrames {
         if ((obj["pendingGuestMessageCount"] as? Int) ?? 0) > 0 {
             return .request
         }
+        if isWaitingRunControl(from: obj) {
+            return .waiting
+        }
         let runtimeObj = obj["runtime"] as? [String: Any]
         let runtimeStatus = ((runtimeObj?["status"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let activityStatus = ((obj["activityRunStatus"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let latestRunStatus = (((obj["latestRun"] as? [String: Any])?["status"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let hasActiveRun = !((obj["activeRunId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
-        if (obj["providerWait"] as? [String: Any]) != nil
-            || (obj["startHold"] as? [String: Any]) != nil
-            || (obj["latestRunStartHeld"] as? Bool) == true {
-            return .waiting
-        }
-        if (obj["blockedOnThreadWait"] as? Bool) == true
-            && (raw == "running" || runtimeStatus == "running" || activityStatus == "running" || hasActiveRun) {
-            return .waiting
-        }
         if hasActiveRun
             || workingRawStatuses.contains(raw)
-            || workingRawStatuses.contains(activityStatus)
-            || workingRawStatuses.contains(runtimeStatus)
+            || runtimeWorkingStatuses.contains(activityStatus)
+            || runtimeWorkingStatuses.contains(runtimeStatus)
             || workingRawStatuses.contains(latestRunStatus) {
             return .working
         }
         if raw != "failed" && raw != "error" && runtimeStatus != "failed" && backgroundWorkHoldsCompletion(from: obj) {
             return .working
         }
-        if raw == "queued" || raw == "waiting"
-            || activityStatus == "queued" || activityStatus == "waiting"
-            || runtimeStatus == "queued" || runtimeStatus == "waiting" || runtimeStatus == "idle" {
+        if raw == "queued" || raw == "waiting" || runtimeStatus == "idle" {
             return .waiting
         }
         if raw == "limited" || raw == "usage_limit" { return .limited }

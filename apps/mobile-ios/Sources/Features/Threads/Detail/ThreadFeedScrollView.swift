@@ -20,9 +20,6 @@ public struct ThreadFeedScrollView: View {
     @State private var disclosureSettling = false
     /// Ambiguous cross-machine `goat-thread://v1/<id>` alert (RN `THREAD_LINK_AMBIGUOUS`, fail-closed).
     @State private var ambiguousThreadLinkAlert = false
-    /// Mirrors only `scrollTracker.endFollow.isSettling` into `@State` so steady 120Hz scroll-frame
-    /// geometry updates never invalidate `ThreadFeedScrollView.body`.
-    @State private var isLandingSettling = false
     /// Coarse top-edge fade step (0 = at top, 1 = partial 0..<14pt, 2 = full >= 14pt).
     /// Constant past 14pt so steady 120Hz scrolling triggers zero SwiftUI view body re-evaluations.
     @State private var topFadeBucket: UInt8 = 0
@@ -150,11 +147,9 @@ public struct ThreadFeedScrollView: View {
                 if new.topFadeBucket != topFadeBucket {
                     topFadeBucket = new.topFadeBucket
                 }
-                // A feed that fits is at its end. Updates non-observable `scrollTracker.endFollow` without
-                // invalidating `ThreadFeedScrollView.body` unless `isLandingSettling` actually changed.
-                if scrollTracker.handleGeometryChange(new) {
-                    syncLandingSettling()
-                }
+                // A feed that fits is at its end. Updates non-observable `scrollTracker.endFollow`
+                // without invalidating `ThreadFeedScrollView.body`.
+                scrollTracker.handleGeometryChange(new)
                 syncFeedEnd()
                 // Scroll-up pagination: when the reader scrolls near the top edge, automatically fetch earlier pages
                 // while holding the currently topmost row anchored in place (`IMG_3499`), gated by single-flight + cooldown.
@@ -188,7 +183,6 @@ public struct ThreadFeedScrollView: View {
                 scrollTracker.userScrolling = phase == .interacting || phase == .decelerating
                 if phase == .interacting {
                     scrollTracker.endFollow.userScrollBegan()
-                    syncLandingSettling()
                     scrollTracker.cancelLandingTasks()
                     scrollTracker.cancelPendingBottomFollow()
                 }
@@ -197,7 +191,6 @@ public struct ThreadFeedScrollView: View {
             // empty or filled, `ThreadFeed.tsx:381`).
             .onChange(of: ThreadFeedEndFollow.landingKey(threadID: viewModel.threadID, hasRows: !rows.isEmpty), initial: true) { _, key in
                 guard scrollTracker.endFollow.begin(key: key) else { return }
-                syncLandingSettling()
                 scrollTracker.landingStartedAt = Date()
                 scrollTracker.cancelLandingTasks()
                 viewModel.markJumpedToBottom()
@@ -218,7 +211,6 @@ public struct ThreadFeedScrollView: View {
                     scrollTracker.handledFindReveals = reveals
                     scrollTracker.cancelPendingBottomFollow()
                     scrollTracker.endFollow.revealed()
-                    syncLandingSettling()
                     syncFeedEnd()
                     proxy.scrollTo(rowID, anchor: .bottom)
                     return
@@ -226,7 +218,6 @@ public struct ThreadFeedScrollView: View {
                 let toEnd = scrollTracker.endFollow.screenMoved(
                     to: rowID, jumped: jumped, tailRowIDs: rows.suffix(3).map(\.id), contentFits: scrollTracker.lastState?.contentFits ?? false
                 )
-                syncLandingSettling()
                 syncFeedEnd()
                 if toEnd {
                     scheduleCoalescedScrollToBottom(proxy: proxy, explicitJump: true)
@@ -243,7 +234,6 @@ public struct ThreadFeedScrollView: View {
                     guard jumps != scrollTracker.handledJumps else { return }
                     scrollTracker.handledJumps = jumps
                     scrollTracker.endFollow.jumpedToEnd()
-                    syncLandingSettling()
                     syncFeedEnd()
                     if feedState.rows(for: resolved).last != nil {
                         scheduleCoalescedScrollToBottom(proxy: proxy, explicitJump: true)
@@ -258,7 +248,6 @@ public struct ThreadFeedScrollView: View {
                     guard scrollTracker.consumeFindReveal(reveals) else { return }
                     scrollTracker.cancelPendingBottomFollow()
                     scrollTracker.endFollow.revealed()
-                    syncLandingSettling()
                     syncFeedEnd()
                     if let targetID = scrolledRowID {
                         proxy.scrollTo(targetID, anchor: .bottom)
@@ -307,7 +296,6 @@ public struct ThreadFeedScrollView: View {
         scrollTracker.settleTask?.cancel()
         scrollTracker.cancelPendingBottomFollow()
         scrollTracker.endFollow.disclosed()
-        syncLandingSettling()
         syncFeedEnd()
         Task { @MainActor in
             defer { scrollTracker.finishOlderHistoryLoad(now: Date()) }
@@ -341,7 +329,6 @@ public struct ThreadFeedScrollView: View {
         scrollTracker.settleTask?.cancel()
         scrollTracker.cancelPendingBottomFollow()
         scrollTracker.endFollow.disclosed()
-        syncLandingSettling()
         syncFeedEnd()
         Task { @MainActor in
             defer { scrollTracker.finishOlderHistoryLoad(now: Date()) }
@@ -374,7 +361,6 @@ public struct ThreadFeedScrollView: View {
         disclosureSettling = true
         scrollTracker.cancelPendingBottomFollow()
         scrollTracker.endFollow.disclosed()
-        syncLandingSettling()
         syncFeedEnd()
         change()
         scrollTracker.settleTask?.cancel()
@@ -382,13 +368,6 @@ public struct ThreadFeedScrollView: View {
             try? await Task.sleep(for: .milliseconds(360))
             guard !Task.isCancelled else { return }
             disclosureSettling = false
-        }
-    }
-
-    private func syncLandingSettling() {
-        let next = scrollTracker.endFollow.isSettling
-        if isLandingSettling != next {
-            isLandingSettling = next
         }
     }
 
@@ -440,7 +419,6 @@ public struct ThreadFeedScrollView: View {
         let elapsed = scrollTracker.landingStartedAt.map { Date().timeIntervalSince($0) } ?? 0
         if scrollTracker.endFollow.settleIfExpired(elapsed: elapsed) {
             scrollTracker.cancelLandingTasks()
-            syncLandingSettling()
             return
         }
         scrollTracker.landingTask?.cancel()
@@ -452,7 +430,6 @@ public struct ThreadFeedScrollView: View {
             guard !Task.isCancelled else { return }
             scrollTracker.endFollow.settled()
             scrollTracker.cancelLandingTasks()
-            syncLandingSettling()
         }
     }
 
@@ -464,7 +441,6 @@ public struct ThreadFeedScrollView: View {
             guard !Task.isCancelled else { return }
             scrollTracker.endFollow.settled()
             scrollTracker.cancelLandingTasks()
-            syncLandingSettling()
         }
     }
 }

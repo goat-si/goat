@@ -265,7 +265,7 @@ extension ThreadsViewModel {
         var listed: [ThreadSummary] = []
         listed.reserveCapacity(pagerThreads.count)
         for row in pagerThreads where seenCanonical.insert(canonicalDedupKey(row)).inserted {
-            listed.append(Self.reconcileLiveStatus(row, lifecycle: lifecycle))
+            listed.append(row)
         }
         let fetchedChildren = Self.flattenFetchedLaunchChildren(fetchedLaunchChildrenByParentID)
         guard let liveThreads = workspaceThreads else {
@@ -376,7 +376,6 @@ extension ThreadsViewModel {
             listed.append(row)
         }
         guard let liveThreads = workspaceThreads, let liveIndex else {
-            listed = listed.map { Self.reconcileLiveStatus($0, lifecycle: lifecycle) }
             if isBrowsing && !fetchedLaunchChildren.isEmpty {
                 let attached = ThreadListPartition.collectFoldableDescendants(
                     of: listed,
@@ -388,7 +387,7 @@ extension ThreadsViewModel {
                         && child.sideChatOfThreadID == nil
                         && (!child.isHiddenLineageChild || ThreadListPartition.isActiveLocalSubagent(child, lifecycle: lifecycle))
                         && seenCanonical.insert(canonicalDedupKey(child)).inserted {
-                    listed.append(Self.reconcileLiveStatus(child, lifecycle: lifecycle))
+                    listed.append(child)
                 }
             }
             return (listed, [:])
@@ -402,49 +401,51 @@ extension ThreadsViewModel {
                 if life.needsInput { needsInputIDs.insert(id) }
             }
         }
-        if !listed.isEmpty && (!liveIndex.indexByID.isEmpty || !lifecycle.lifecycles.isEmpty) {
+        if !listed.isEmpty && !liveIndex.indexByID.isEmpty {
             let preserveSearchSnippet = !isBrowsing
             listed = listed.compactMap { row -> ThreadSummary? in
+                // Trust fresher live workspace card directly (matched by exact id OR canonical machine+rawID)
+                // so live working <-> ready transitions beat stale paged rows without stale async lifecycle
+                // re-promoting freshly finished threads or hijacking Working-shelf rows into Priority.
                 guard let fresher = liveIndex.thread(matching: row) else {
-                    return Self.reconcileLiveStatus(row, lifecycle: lifecycle)
+                    return Self.reconcileUnindexedPagerRow(row, lifecycle: lifecycle)
                 }
                 if fresher.isArchived { return nil }
-                let reconciled = Self.reconcileLiveStatus(fresher, lifecycle: lifecycle)
-                if preserveSearchSnippet && !row.previewText.isEmpty && reconciled.previewText != row.previewText {
+                if preserveSearchSnippet && !row.previewText.isEmpty && fresher.previewText != row.previewText {
                     return ThreadSummary(
-                        id: reconciled.id,
-                        title: reconciled.title,
-                        projectName: reconciled.projectName,
-                        machineName: reconciled.machineName,
+                        id: fresher.id,
+                        title: fresher.title,
+                        projectName: fresher.projectName,
+                        machineName: fresher.machineName,
                         previewText: row.previewText,
-                        runState: reconciled.runState,
-                        unreadCount: reconciled.unreadCount,
-                        isPinned: reconciled.isPinned,
-                        isArchived: reconciled.isArchived,
-                        isOwnedAgent: reconciled.isOwnedAgent,
-                        machineID: reconciled.machineID,
-                        status: reconciled.status,
-                        projectID: reconciled.projectID,
-                        projectTitle: reconciled.projectTitle,
-                        projectWorkspaceRoot: reconciled.projectWorkspaceRoot,
-                        updatedAt: reconciled.updatedAt,
-                        lastPromptAt: reconciled.lastPromptAt,
-                        providerID: reconciled.providerID,
-                        botSession: reconciled.botSession,
-                        botWorkKind: reconciled.botWorkKind,
-                        launchedBy: reconciled.launchedBy,
-                        launchedByVia: reconciled.launchedByVia,
-                        launchedByEnvironmentID: reconciled.launchedByEnvironmentID,
-                        lineageParentThreadID: reconciled.lineageParentThreadID,
-                        lineageRelationship: reconciled.lineageRelationship,
-                        sideChatOfThreadID: reconciled.sideChatOfThreadID,
-                        parentThreadID: reconciled.parentThreadID,
-                        launchOrigin: reconciled.launchOrigin,
-                        organizedParent: reconciled.organizedParent,
-                        childCounts: reconciled.childCounts
+                        runState: fresher.runState,
+                        unreadCount: fresher.unreadCount,
+                        isPinned: fresher.isPinned,
+                        isArchived: fresher.isArchived,
+                        isOwnedAgent: fresher.isOwnedAgent,
+                        machineID: fresher.machineID,
+                        status: fresher.status,
+                        projectID: fresher.projectID,
+                        projectTitle: fresher.projectTitle,
+                        projectWorkspaceRoot: fresher.projectWorkspaceRoot,
+                        updatedAt: fresher.updatedAt,
+                        lastPromptAt: fresher.lastPromptAt,
+                        providerID: fresher.providerID,
+                        botSession: fresher.botSession,
+                        botWorkKind: fresher.botWorkKind,
+                        launchedBy: fresher.launchedBy,
+                        launchedByVia: fresher.launchedByVia,
+                        launchedByEnvironmentID: fresher.launchedByEnvironmentID,
+                        lineageParentThreadID: fresher.lineageParentThreadID,
+                        lineageRelationship: fresher.lineageRelationship,
+                        sideChatOfThreadID: fresher.sideChatOfThreadID,
+                        parentThreadID: fresher.parentThreadID,
+                        launchOrigin: fresher.launchOrigin,
+                        organizedParent: fresher.organizedParent,
+                        childCounts: fresher.childCounts
                     )
                 }
-                return reconciled
+                return fresher
             }
         }
         if isBrowsing {
@@ -457,7 +458,7 @@ extension ThreadsViewModel {
                       thread.isVisibleBrowseRoot(inMachineID: machineFilter),
                       seen.insert(thread.id).inserted,
                       seenCanonical.insert(canonicalDedupKey(thread)).inserted else { return }
-                listed.append(Self.reconcileLiveStatus(thread, lifecycle: lifecycle))
+                listed.append(thread)
             }
             func orderedLookup(_ ids: some Sequence<String>) -> [ThreadSummary] {
                 ids.compactMap { id -> (Int, ThreadSummary)? in
@@ -611,9 +612,10 @@ extension ThreadsViewModel {
         return (listed, launcherRollups)
     }
 
-    /// Promotes a stale `.ready` `ThreadSummary` when live `ThreadListLifecycle` reports active work
-    /// or pending input, checking both exact `id` and canonical `(machineID, rawThreadID)`.
-    nonisolated static func reconcileLiveStatus(
+    /// Fallback for stale pager rows absent from `liveIndex` (e.g. cold page-2/pinned rows before live
+    /// card delivery): promotes `.input` (always Priority rank 0) without re-promoting finished live cards
+    /// or hijacking Working-shelf rows (`status == .ready && lifecycle.isWorking`) out of the Working shelf.
+    nonisolated static func reconcileUnindexedPagerRow(
         _ thread: ThreadSummary,
         lifecycle: ThreadListLifecycleSnapshot
     ) -> ThreadSummary {
@@ -629,33 +631,20 @@ extension ThreadsViewModel {
             guard let matched = lifecycle.lifecycles[scoped] else { return thread }
             life = matched
         }
-        let nextStatus: ThreadListStatus
-        let nextRunState: ThreadRunState
-        if life.needsInput {
-            nextStatus = .input
-            nextRunState = .needsApproval
-        } else if life.isWorking {
-            nextStatus = .working
-            nextRunState = .running
-        } else if life.isWaiting {
-            nextStatus = .waiting
-            nextRunState = .running
-        } else {
-            return thread
-        }
+        guard life.needsInput else { return thread }
         return ThreadSummary(
             id: thread.id,
             title: thread.title,
             projectName: thread.projectName,
             machineName: thread.machineName,
             previewText: thread.previewText,
-            runState: nextRunState,
+            runState: .needsApproval,
             unreadCount: thread.unreadCount,
             isPinned: thread.isPinned,
             isArchived: thread.isArchived,
             isOwnedAgent: thread.isOwnedAgent,
             machineID: thread.machineID,
-            status: nextStatus,
+            status: .input,
             projectID: thread.projectID,
             projectTitle: thread.projectTitle,
             projectWorkspaceRoot: thread.projectWorkspaceRoot,

@@ -257,6 +257,43 @@ final class Build21FeedBlankWorkingTokensTests: XCTestCase {
             updatedAtMs: 1_000
         )
         XCTAssertTrue(prepLife.isWorking, "preparing card must set lifecycle.isWorking = true")
+
+        // 9. C-Gate R1 P1-5 & P2-10 regressions:
+        // - latestRunStartHeld only gates "starting", never "running" or "idle"
+        XCTAssertEqual(
+            LiveGoatCoreClientFrames.resolveThreadListStatus(from: ["status": "running", "latestRunStartHeld": true]),
+            .working
+        )
+        XCTAssertEqual(
+            LiveGoatCoreClientFrames.resolveThreadListStatus(from: ["status": "idle", "latestRunStartHeld": true]),
+            .ready
+        )
+        // - providerWait with state == "exhausted" on a failed card resolves to .failed (not .waiting)
+        XCTAssertEqual(
+            LiveGoatCoreClientFrames.resolveThreadListStatus(from: [
+                "status": "failed",
+                "providerWait": ["state": "exhausted"],
+            ]),
+            .failed
+        )
+        // - blockedOnThreadWait sets lifecycle.isWorking = false while status == .waiting
+        let blockedObj: [String: Any] = ["id": "thr-blocked", "status": "running", "activeRunId": "run-1", "blockedOnThreadWait": true]
+        let blockedStatus = LiveGoatCoreClientFrames.resolveThreadListStatus(from: blockedObj)
+        XCTAssertEqual(blockedStatus, .waiting)
+        let blockedLife = LiveThreadListCatalogStore.parseLifecycleRecord(
+            from: blockedObj, transportEnvironmentID: "env-a", rawThreadID: "thr-blocked",
+            status: blockedStatus, branch: nil, providerInstanceID: nil, updatedAtMs: 1_000
+        )
+        XCTAssertFalse(blockedLife.isWorking, "blockedOnThreadWait card must not set lifecycle.isWorking = true")
+        // - runtime.status "queued"/"waiting" resolves to .working per threadListPriority.ts:51-53
+        XCTAssertEqual(
+            LiveGoatCoreClientFrames.resolveThreadListStatus(from: ["status": "idle", "runtime": ["status": "queued"]]),
+            .working
+        )
+        XCTAssertEqual(
+            LiveGoatCoreClientFrames.resolveThreadListStatus(from: ["status": "idle", "runtime": ["status": "waiting"]]),
+            .working
+        )
     }
 
     func testStalePagedRowsYieldToLiveWorkingThreadsAndLifecycleStatus() {
@@ -304,14 +341,42 @@ final class Build21FeedBlankWorkingTokensTests: XCTestCase {
         )
         XCTAssertEqual(byRaw["thr_ocx"]?.status, .working, "Live workspace thread matched by canonical (machineID, rawID) must override stale paged row")
         XCTAssertEqual(byRaw["thr_ocx"]?.runState, .running)
-        XCTAssertEqual(byRaw["thr_g2g"]?.status, .working, "Live lifecycle.isWorking must promote stale paged .ready row to .working")
-        XCTAssertEqual(byRaw["thr_g2g"]?.runState, .running)
+        // Working-shelf row absent from liveIndex stays .ready in ThreadSummary so ThreadListPartition
+        // does not hijack Working-shelf rows out of the Working shelf, while ThreadRowTrailing still
+        // renders Working consistently across visual + VoiceOver!
+        XCTAssertEqual(byRaw["thr_g2g"]?.status, .ready)
+
+        // Freshly finished live card (.ready) MUST NOT be re-promoted back to .working by lagging async lifecycle!
+        let finishedLive = ThreadSummary(
+            id: "env-a::thr_done", title: "Finished Thread", projectName: "goat",
+            machineName: "Studio", previewText: "", runState: .idle, unreadCount: 0,
+            isPinned: false, machineID: "env-a", status: .ready, updatedAt: now
+        )
+        let stalePagerFinished = ThreadSummary(
+            id: "env-a::thr_done", title: "Finished Thread", projectName: "goat",
+            machineName: "Studio", previewText: "", runState: .running, unreadCount: 0,
+            isPinned: false, machineID: "env-a", status: .working, updatedAt: now.addingTimeInterval(-10)
+        )
+        let doneProjected = ThreadsViewModel.computeListedThreadsWithRollups(
+            pagerThreads: [stalePagerFinished],
+            workspaceThreads: [finishedLive],
+            liveIndex: ThreadsViewModel.LiveThreadsLookupIndex(threads: [finishedLive]),
+            pageIsStale: false,
+            pagerFailed: false,
+            pagerPending: false,
+            isBrowsing: true,
+            machineFilter: nil,
+            selectedThreadID: nil,
+            priorityHolds: [:],
+            lifecycle: ThreadListLifecycleSnapshot(lifecycles: ["env-a::thr_done": ThreadListLifecycle(isWorking: true)])
+        )
+        XCTAssertEqual(doneProjected.threads.first?.status, .ready, "Finished live card must not be re-promoted by lagging lifecycle")
 
         // Even directly on a row model with stale thread.status == .ready + live lifecycle.isWorking == true,
-        // ThreadRowTrailing must display Working (not `14m` or blank pin).
+        // ThreadRowTrailing must display Working (not `14m` or blank pin) and keep VoiceOver, unread, and Woke in sync.
         let rowStalePinnedUnread = ThreadListRowModel(
             thread: staleGoat2Goat,
-            lifecycle: ThreadListLifecycle(isWorking: true),
+            lifecycle: ThreadListLifecycle(isWorking: true, isWoke: true),
             variant: .card,
             snoozed: false,
             pinned: true,
@@ -323,6 +388,29 @@ final class Build21FeedBlankWorkingTokensTests: XCTestCase {
             .status(ThreadRowStatusPresentation.presentation(for: .working)!),
             "Pinned unread row with lifecycle.isWorking == true must render Working, never blank pin"
         )
+        XCTAssertFalse(ThreadRowTrailing.isUnread(rowStalePinnedUnread))
+        XCTAssertFalse(ThreadRowTrailing.showsWoke(rowStalePinnedUnread))
+        XCTAssertTrue(
+            ThreadRowTrailing.accessibilityLabel(rowStalePinnedUnread, timeLabel: "14m").contains("Working"),
+            "VoiceOver label must match visual Working status"
+        )
+
+        // Seen failed row (status == .failed, unreadCount == 0) must NOT be mis-promoted to .working by lagging lifecycle.
+        let seenFailed = ThreadSummary(
+            id: "env-a::thr_fail", title: "Seen Failed", projectName: "goat",
+            machineName: "Studio", previewText: "", runState: .failed, unreadCount: 0,
+            isPinned: false, machineID: "env-a", status: .failed, updatedAt: now
+        )
+        let seenFailedRow = ThreadListRowModel(
+            thread: seenFailed,
+            lifecycle: ThreadListLifecycle(isWorking: true),
+            variant: .card,
+            snoozed: false,
+            pinned: false,
+            canMoveUp: false,
+            canMoveDown: false
+        )
+        XCTAssertEqual(ThreadRowTrailing.effectiveStatus(seenFailedRow), .ready, "Seen failed row must never mis-promote to .working")
     }
 
     func testHomeThreadRowViewDoesNotRenderThreadChildKindBadge() throws {
@@ -402,6 +490,18 @@ final class Build21FeedBlankWorkingTokensTests: XCTestCase {
         let ekNS = emojiKorean as NSString
         XCTAssertEqual(ekNS.substring(with: ekTokens[0].nsRange), "$cxc-loop")
         XCTAssertEqual(ekNS.substring(with: ekTokens[1].nsRange), "@file:App.swift")
+
+        // 6. C-Gate R1 P2-9: single-pass quoted mention unescape (`\\\"` -> `\"`, not `"`)
+        let escapedMention = #"Check @"foo\\\"bar" now"#
+        let escapedTokens = ComposerInlineTokens.collect(in: escapedMention)
+        XCTAssertEqual(escapedTokens.count, 1)
+        XCTAssertEqual(escapedTokens[0].value, #"foo\"bar"#)
+
+        // 7. C-Gate R1 P2-8: static plain highlight allows file-link mentions, rejects markdown emphasis/URLs
+        XCTAssertTrue(ComposerInlineTokens.canUsePlainStaticHighlight(for: "Check [App.swift](Sources/App.swift) with $cxc-loop"))
+        XCTAssertFalse(ComposerInlineTokens.canUsePlainStaticHighlight(for: "Check _italic_ $cxc-loop"))
+        XCTAssertFalse(ComposerInlineTokens.canUsePlainStaticHighlight(for: "Check ~~strike~~ $cxc-loop"))
+        XCTAssertFalse(ComposerInlineTokens.canUsePlainStaticHighlight(for: "See https://goat.si $cxc-loop"))
     }
 
     func testComposerInlineTokenHighlightsMeetWCAGAAAndSentUserMessagesPreserveLinksAndIMEGuard() throws {
@@ -458,6 +558,14 @@ final class Build21FeedBlankWorkingTokensTests: XCTestCase {
         let originalCodeColor = built.attributedString.attribute(.foregroundColor, at: codeLoc, effectiveRange: nil) as? NSObject
         let finalCodeColor = highlighted.attribute(.foregroundColor, at: codeLoc, effectiveRange: nil) as? NSObject
         XCTAssertEqual(originalCodeColor, finalCodeColor, "Inline code spans must keep their original styling")
+
+        // 2b. C-Gate R1 P1-3: applyingHighlightsCached returns identical cached instance & isolates Light vs Dark
+        ComposerInlineTokens.clearHighlightedProseCacheForTesting()
+        let cached1 = ComposerInlineTokens.applyingHighlightsCached(to: built.attributedString, cacheKey: built.cacheKey, isDark: false)
+        let cached2 = ComposerInlineTokens.applyingHighlightsCached(to: built.attributedString, cacheKey: built.cacheKey, isDark: false)
+        let cachedDark = ComposerInlineTokens.applyingHighlightsCached(to: built.attributedString, cacheKey: built.cacheKey, isDark: true)
+        XCTAssertTrue(cached1 === cached2, "LRU highlight cache must return identical NSAttributedString instance on cache hit")
+        XCTAssertFalse(cached1 === cachedDark, "Light and Dark highlighted prose must not collide in cache")
 
         // 3. IME guard strictly blocks live highlight mutation while Hangul markedTextRange != nil
         XCTAssertFalse(

@@ -515,7 +515,7 @@ public final class ThreadsViewModel {
                 let delay = max(0.05, Self.liveLifecycleThrottleSeconds - elapsed)
                 liveLifecycleThrottleTask = Task { @MainActor [weak self] in
                     try? await Task.sleep(for: .seconds(delay))
-                    guard let self else { return }
+                    guard let self, !Task.isCancelled else { return }
                     self.liveLifecycleThrottleTask = nil
                     guard self.isTabActive else {
                         self.pendingLifecycleRefreshOnActivate = true

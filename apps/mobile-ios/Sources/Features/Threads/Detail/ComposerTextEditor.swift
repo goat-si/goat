@@ -366,9 +366,11 @@ struct ComposerTextEditor: UIViewRepresentable {
             break
         case .setText(let nextText):
             view.text = nextText
+            coordinator.lastHighlightedText = nil
         case .unmarkAndSetText(let nextText):
             view.unmarkText()
             view.text = nextText
+            coordinator.lastHighlightedText = nil
         }
         if let request = cursorRequest {
             if view.markedTextRange == nil, coordinator.lastAppliedCursorRequest != request {
@@ -415,6 +417,7 @@ struct ComposerTextEditor: UIViewRepresentable {
         if !Self.colorsMatch(coordinator.lastAppliedTextColor, textColor, traits: view.traitCollection) {
             view.textColor = textColor
             coordinator.lastAppliedTextColor = textColor
+            coordinator.lastHighlightedText = nil
         }
         if !Self.colorsMatch(coordinator.lastAppliedTintColor, tintColor, traits: view.traitCollection) {
             view.tintColor = tintColor
@@ -441,23 +444,7 @@ struct ComposerTextEditor: UIViewRepresentable {
             view.accessibilityLabel = placeholder
             coordinator.lastAppliedAccessibilityLabel = placeholder
         }
-        let isDark = ComposerInlineTokens.isDarkInterface(for: textColor, traitCollection: view.traitCollection)
-        let currentViewText = view.text ?? ""
-        if ComposerInlineTokens.shouldApplyLiveHighlight(
-            hasMarkedText: view.markedTextRange != nil,
-            currentText: currentViewText,
-            lastHighlightedText: coordinator.lastHighlightedText,
-            currentIsDark: isDark,
-            lastHighlightedIsDark: coordinator.lastHighlightedIsDark
-        ), ComposerInlineTokens.applyLiveComposerHighlights(
-            to: view,
-            baseFont: Self.font,
-            baseTextColor: textColor,
-            isDark: isDark
-        ) {
-            coordinator.lastHighlightedText = currentViewText
-            coordinator.lastHighlightedIsDark = isDark
-        }
+        coordinator.refreshInlineTokenHighlightsIfSafe(in: view)
         view.onPasteImages = onPasteImages
         view.onReturn = { [weak coordinator] modifiers in
             let decision = ComposerReturnKeyDecision.decide(enterBehavior: enterBehavior, modifiers: modifiers)
@@ -524,9 +511,11 @@ struct ComposerTextEditor: UIViewRepresentable {
         var lastAppliedAccessibilityLabel: String?
         var lastHighlightedText: String?
         var lastHighlightedIsDark: Bool?
+        private var isApplyingHighlights = false
         init(_ parent: ComposerTextEditor) { self.parent = parent }
 
-        private func refreshInlineTokenHighlightsIfSafe(in textView: UITextView) {
+        func refreshInlineTokenHighlightsIfSafe(in textView: UITextView) {
+            guard !isApplyingHighlights else { return }
             let currentText = textView.text ?? ""
             let isDark = ComposerInlineTokens.isDarkInterface(
                 for: parent.textColor,
@@ -541,6 +530,8 @@ struct ComposerTextEditor: UIViewRepresentable {
             ) else {
                 return
             }
+            isApplyingHighlights = true
+            defer { isApplyingHighlights = false }
             if ComposerInlineTokens.applyLiveComposerHighlights(
                 to: textView,
                 baseFont: ComposerTextEditor.font,

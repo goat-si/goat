@@ -10,6 +10,10 @@ import UIKit
 /// and user message bubbles (`shrinkWrapsWidth: true`) to hug short messages without clipping.
 enum SelectableMarkdownSizing {
     static let maxMeasureWidth: CGFloat = 4_096
+    /// Dedicated size cache for user-message prose rendered with inline token highlights (`.medium` weight
+    /// token glyphs can wrap differently from unhighlighted prose; keeps `SelectableMarkdownSizeCache.shared`
+    /// collision-free without modifying `SelectableMarkdownSizeCacheKey`).
+    @MainActor static let highlightedSizeCache = SelectableMarkdownSizeCache(capacity: 512)
 
     static func resolveSize(
         proposal: ProposedViewSize,
