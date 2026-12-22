@@ -293,3 +293,40 @@ fn timestamps_do_not_switch_the_order_of_the_rules() {
         "1766430000000 report[REDACTED]final"
     );
 }
+
+/// The static rules cut a long number out of a value only where its neighbors allow it, and rewriting a URL
+/// spells a raw query value anew: the known value is matched as written before either happens.
+#[test]
+fn known_values_are_matched_before_a_rule_can_change_them() {
+    let digits = "hG8-6065208982410637991:CW6kRWS3UBJm8Z";
+    let base64 = "ab/cdEFgh+ijKLmn12==";
+    let secrets = DynamicSecrets::of_cookies(&[("sid", digits), ("auth", base64)]);
+    let redactor = DynamicSecretRedactor::new(&secrets);
+    assert_eq!(
+        cleaned(&format!("id {digits} end"), &secrets),
+        "id [REDACTED] end"
+    );
+    let url = format!("https://a.example/p?q={base64}&page=2");
+    let expected = "https://a.example/p?q=%5BREDACTED%5D&page=2";
+    assert_eq!(redact_url_with(&url, redactor.as_ref()), expected);
+    assert_eq!(
+        cleaned(&format!("open {url} now"), &secrets),
+        format!("open {expected} now")
+    );
+    // The host stays readable, and so does a URL without known values.
+    let named = DynamicSecrets::of_values(&["example"]);
+    assert_eq!(
+        redact_url_with(
+            "https://a.example/example?b=1",
+            DynamicSecretRedactor::new(&named).as_ref()
+        ),
+        "https://a.[REDACTED]/[REDACTED]?b=1"
+    );
+    // A known value inside a longer token takes the rest of the token with it.
+    let inner = DynamicSecrets::of_values(&["hunter22"]);
+    let text = "4242424242424242 sk-proj-hunter22-AbCdEfGhIjKlMnOpQrStUvWx0123 on 2026-01-02";
+    assert_eq!(
+        cleaned(text, &inner),
+        "[REDACTED] sk-proj-[REDACTED] on 2026-01-02"
+    );
+}

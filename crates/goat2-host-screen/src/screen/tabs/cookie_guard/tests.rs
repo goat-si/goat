@@ -655,6 +655,8 @@ fn host_object_analysis_does_not_rescan_nested_groups() {
         ("const top=(", ")"),
         ("(top=>{", "})"),
         ("__proto__:a?", ""),
+        ("of+", ""),
+        ("for(w of a)+", ""),
         ("Object.entries(", ")"),
     ] {
         let work = |n: usize| {

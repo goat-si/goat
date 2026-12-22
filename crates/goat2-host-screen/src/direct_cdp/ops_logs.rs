@@ -439,7 +439,7 @@ fn finalize(
 
 /// The static secret rules, then the tab's known values.
 fn redact_tokens(text: &str, redactor: Option<&DynamicSecretRedactor>) -> String {
-    super::redact::redact_layers(text, redactor, |text| {
+    super::redact::redact_layers(text, redactor, &|text| {
         crate::secrets::redact::redact_text(&strip_data_urls(text))
     })
 }

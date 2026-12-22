@@ -212,7 +212,7 @@ fn low(s: &str) -> bool {
 }
 /// Whether a value looks like a credential whatever its cookie is called: a run of 12 or more token
 /// characters with both letters and digits, or a value the static secret rules mask.
-fn opaque(value: &str) -> bool {
+pub(crate) fn opaque(value: &str) -> bool {
     value
         .split(|c: char| !(c.is_ascii_alphanumeric() || "+/=_-".contains(c)))
         .any(|run| {
@@ -292,6 +292,8 @@ pub(crate) struct DynamicSecretRedactor {
     needles: HashMap<u8, Vec<(String, bool)>>,
     raw_secrets: Vec<(String, bool)>,
     numbers: HashSet<u64>,
+    /// The forms of values with 13 or more digits, which a card rule could cut before they match.
+    digit_forms: Vec<String>,
 }
 impl DynamicSecretRedactor {
     pub(crate) fn new(snapshot: &DynamicSecrets) -> Option<Self> {
@@ -354,7 +356,13 @@ impl DynamicSecretRedactor {
         for bucket in by_first.values_mut() {
             bucket.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
         }
+        let digit_forms = raw_secrets
+            .iter()
+            .filter(|(s, _)| s.bytes().filter(u8::is_ascii_digit).count() >= 13)
+            .flat_map(|(s, _)| forms(s))
+            .collect();
         Some(Self {
+            digit_forms,
             needles: by_first,
             raw_secrets,
             numbers,
@@ -369,6 +377,10 @@ impl DynamicSecretRedactor {
                 matches_at(text, pos, s) && (!*w || word_boundaries(text, pos, pos + s.len()))
             })
             .map(|(s, _)| s.len())
+    }
+    /// Whether text holds a known value that a card rule could cut digits out of.
+    pub(crate) fn holds_long_digits(&self, text: &str) -> bool {
+        self.digit_forms.iter().any(|form| text.contains(form))
     }
     /// The secret values this redactor hides, as the page holds them.
     pub(crate) fn secret_values(&self) -> Vec<String> {

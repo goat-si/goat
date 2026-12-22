@@ -372,7 +372,7 @@ impl HostValues {
             for i in 1..tokens.len() {
                 let source = match &tokens[i] {
                     EvalTok::Eq => true,
-                    EvalTok::Ident(word) => word == "of",
+                    EvalTok::Ident(word) => word == "of" && in_for_head(tokens, i),
                     _ => false,
                 };
                 if !source {
@@ -494,6 +494,19 @@ impl HostValues {
         }
         false
     }
+}
+
+/// Whether the `of` at `at` follows a name at the start of a `for (` head.
+fn in_for_head(tokens: &Toks, at: usize) -> bool {
+    let word = |back: usize| at.checked_sub(back).and_then(|p| ident_at(tokens, p));
+    let open = if matches!(word(2), Some("const" | "let" | "var")) {
+        3
+    } else {
+        2
+    };
+    word(1).is_some()
+        && at.checked_sub(open).and_then(|p| tokens.get(p)) == Some(&EvalTok::LParen)
+        && matches!(word(open + 1), Some("for" | "await"))
 }
 
 /// Whether the value in `[start, end)` is used itself: not a member name, key or arrow parameter, not under
