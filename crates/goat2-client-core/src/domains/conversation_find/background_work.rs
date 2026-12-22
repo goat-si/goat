@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::awareness::{
-    AgentPillSegment, AgentRunInput, AgentSheetRow, AgentSnapshotInput, AgentTurnRoster,
-    derive_agent_turn_roster, resolve_agent_pill_segment, resolve_agent_sheet_row,
+    AgentChildKind, AgentPillSegment, AgentRunInput, AgentSheetRow, AgentSnapshotInput,
+    AgentTurnRoster, derive_agent_turn_roster, resolve_agent_pill_segment, resolve_agent_sheet_row,
 };
 
 const PULL_REQUEST_WATCH_PREFIX: &str = "pull-request-watch:";
@@ -64,6 +64,28 @@ pub struct BackgroundWorkItemInput {
     pub child_thread_id: Option<String>,
     #[serde(default)]
     pub waiting: bool,
+    #[serde(default)]
+    pub child_kind: Option<AgentChildKind>,
+}
+
+impl BackgroundWorkItemInput {
+    /// Only `Subagent` work runs in a child thread; commands and monitors are `None`.
+    fn resolved_child_kind(&self) -> AgentChildKind {
+        match (self.kind, self.child_kind) {
+            (BackgroundWorkKind::Subagent, Some(AgentChildKind::Subthread)) => {
+                AgentChildKind::Subthread
+            }
+            (BackgroundWorkKind::Subagent, _) => AgentChildKind::Subagent,
+            _ => AgentChildKind::None,
+        }
+    }
+
+    fn singular_noun(&self) -> &'static str {
+        match self.resolved_child_kind() {
+            AgentChildKind::Subthread => "subthread",
+            _ => self.kind.singular_noun(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +116,7 @@ pub struct BackgroundWorkRow {
     pub label: String,
     pub child_thread_id: Option<String>,
     pub waiting: bool,
+    pub child_kind: AgentChildKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +177,7 @@ pub fn project_background_work_rollup(
                 description: None,
                 child_thread_id: None,
                 waiting: pr.checks_pending || pr.review_required,
+                child_kind: None,
             });
         }
     }
@@ -194,7 +218,7 @@ pub fn project_background_work_rollup(
     let capsule_label = match primary {
         Some(item) => {
             let compact_label = compact_pr_watch_label(&item.label);
-            let unnamed = compact_label.eq_ignore_ascii_case(item.kind.singular_noun())
+            let unnamed = compact_label.eq_ignore_ascii_case(item.singular_noun())
                 || (item.kind == BackgroundWorkKind::BackgroundTask
                     && compact_label.eq_ignore_ascii_case("background_task"));
             if unnamed {
@@ -216,6 +240,11 @@ pub fn project_background_work_rollup(
         .into_iter()
         .map(|item| {
             let symbol = background_item_symbol(&item).to_owned();
+            let child_kind = item.resolved_child_kind();
+            let kind_label = match child_kind {
+                AgentChildKind::Subthread => "Subthread",
+                _ => item.kind.kind_label(),
+            };
             // RN keeps a child thread link only on subagent rows (`threadExecution.ts:814`).
             let child_thread_id = if item.kind == BackgroundWorkKind::Subagent {
                 item.child_thread_id
@@ -225,11 +254,12 @@ pub fn project_background_work_rollup(
             BackgroundWorkRow {
                 task_id: item.task_id,
                 kind: item.kind,
-                kind_label: item.kind.kind_label().to_owned(),
+                kind_label: kind_label.to_owned(),
                 symbol,
                 label: item.label,
                 child_thread_id,
                 waiting: item.waiting,
+                child_kind,
             }
         })
         .collect();
@@ -273,24 +303,24 @@ fn background_title(items: &[BackgroundWorkItemInput], waiting: bool) -> String 
     if items.len() == 1
         && let Some(item) = items.first()
     {
-        let noun = item.kind.singular_noun();
+        let noun = item.singular_noun();
         if item.label == noun {
             return format!("{prefix} {}a {noun}", if waiting { "on " } else { "" });
         }
         return format!("{prefix} · {}", item.label);
     }
     let mut groups = Vec::new();
-    for kind in [
-        BackgroundWorkKind::Subagent,
-        BackgroundWorkKind::Command,
-        BackgroundWorkKind::Monitor,
-        BackgroundWorkKind::BackgroundTask,
+    for noun in [
+        "subagent",
+        "subthread",
+        "command",
+        "monitor",
+        "background task",
     ] {
-        let count = items.iter().filter(|i| i.kind == kind).count();
+        let count = items.iter().filter(|i| i.singular_noun() == noun).count();
         if count == 0 {
             continue;
         }
-        let noun = kind.singular_noun();
         let plural = if count == 1 { "" } else { "s" };
         groups.push(format!("{count} {noun}{plural}"));
     }

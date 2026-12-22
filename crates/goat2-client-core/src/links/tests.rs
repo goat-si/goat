@@ -1,6 +1,7 @@
 use super::{
-    AppLinkScheme, BlockedLinkReason, ColdStartLinkBuffer, DeepLinkError, DeepLinkTarget,
-    DispatchOutcome, MAX_DEEP_LINK_URL_BYTES, PendingNavigationSource, parse_deep_link,
+    AppLinkScheme, BlockedLinkReason, ColdStartLinkBuffer, DeepLinkError, DeepLinkPrompt,
+    DeepLinkTarget, DispatchOutcome, MAX_DEEP_LINK_URL_BYTES, MAX_THREAD_PROMPT_LINK_URL_BYTES,
+    PendingNavigationSource, RefusedPromptReason, parse_deep_link,
 };
 
 #[test]
@@ -359,4 +360,357 @@ fn cold_start_buffer_holds_links_and_push_taps_until_mark_ready() {
             }
     ));
     assert_eq!(buffer.pending_count(), 0);
+}
+
+#[test]
+fn dev_and_preview_schemes_route_and_keep_the_approval_block() {
+    let thread = DeepLinkTarget::Thread {
+        environment_id: "env-1".into(),
+        thread_id: "thr-9".into(),
+        message_id: None,
+    };
+    for url in [
+        "goat2-dev://threads/env-1/thr-9",
+        "goat2-preview://threads/env-1/thr-9",
+        "GOAT2-DEV://threads/env-1/thr-9",
+    ] {
+        assert_eq!(parse_deep_link(url).expect(url).target, thread, "{url}");
+    }
+    for url in [
+        "goat2-dev://approve?c=abc",
+        "goat2-preview://approve/web",
+        "goat2-dev://mesh-join/v1",
+        "goat2-preview://web-login?s=abc",
+        "goat2-dev://expo-host/--/approve",
+    ] {
+        assert!(
+            matches!(
+                parse_deep_link(url),
+                Err(DeepLinkError::Blocked {
+                    reason: BlockedLinkReason::ExternalApprovalForbidden,
+                    ..
+                })
+            ),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn nightly_and_www_universal_hosts_are_allowlisted_exactly() {
+    for host in [
+        "nightly.app.trygoat.ai",
+        "www.goat.si",
+        "NIGHTLY.app.trygoat.ai",
+    ] {
+        let url = format!("https://{host}/threads/env-1/thr-9");
+        assert!(parse_deep_link(&url).is_ok(), "{url}");
+    }
+    for host in [
+        "evil.app.trygoat.ai",
+        "wwwgoat.si",
+        "www.goat.si.evil.example",
+        "nightly.goat.si",
+    ] {
+        let url = format!("https://{host}/threads/env-1/thr-9");
+        assert!(
+            matches!(
+                parse_deep_link(&url),
+                Err(DeepLinkError::Blocked {
+                    reason: BlockedLinkReason::UntrustedHost,
+                    ..
+                })
+            ),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn https_pen_links_open_pairing_on_goat_hosts_only() {
+    let pairing = DeepLinkTarget::Pairing {
+        invite_code: Some("AbC_d-123".into()),
+        relay_hint: None,
+    };
+    for url in [
+        "https://goat.si/pair?pen=AbC_d-123",
+        "https://goat.si/mobile/pair?pen=AbC_d-123",
+        "https://app.goat.si/pair/?pen=AbC_d-123",
+        "https://goat2.app/pair?pen=AbC_d-123",
+        "https://pair.goat.si/pair?pen=AbC_d-123",
+        "https://pair.goat.si/?pen=AbC_d-123",
+        "https://pair.goat.si?pen=AbC_d-123",
+    ] {
+        assert_eq!(parse_deep_link(url).expect(url).target, pairing, "{url}");
+    }
+
+    for (url, expected) in [
+        // Pairing-only hosts open nothing but a Pen link.
+        (
+            "https://pair.goat.si/threads/env-1/thr-9",
+            BlockedLinkReason::UntrustedHost,
+        ),
+        (
+            "https://goat2.app/settings",
+            BlockedLinkReason::UntrustedHost,
+        ),
+        (
+            "https://goat2.app/?pen=AbC_d-123",
+            BlockedLinkReason::UntrustedHost,
+        ),
+        (
+            "https://pair.goat.si/approve?pen=AbC_d-123",
+            BlockedLinkReason::UntrustedHost,
+        ),
+        (
+            "https://evilpair.goat.si/pair?pen=AbC_d-123",
+            BlockedLinkReason::UntrustedHost,
+        ),
+        (
+            "https://pair.goat.si.evil.example/pair?pen=AbC_d-123",
+            BlockedLinkReason::UntrustedHost,
+        ),
+        (
+            "https://pair.goat.si:8443/pair?pen=AbC_d-123",
+            BlockedLinkReason::UntrustedHost,
+        ),
+        (
+            "http://pair.goat.si/pair?pen=AbC_d-123",
+            BlockedLinkReason::UnsupportedScheme,
+        ),
+        (
+            "https://goat.si/pair?pen=not%20base64url",
+            BlockedLinkReason::MalformedTarget,
+        ),
+        (
+            "https://goat.si/pair?pen=AbC&pen=dEf",
+            BlockedLinkReason::MalformedTarget,
+        ),
+        (
+            "https://pair.goat.si/pair",
+            BlockedLinkReason::MalformedTarget,
+        ),
+        (
+            "https://pair.goat.si/pair?pen=",
+            BlockedLinkReason::MalformedTarget,
+        ),
+    ] {
+        match parse_deep_link(url) {
+            Err(DeepLinkError::Blocked { reason, detail }) => {
+                assert_eq!(reason, expected, "{url}");
+                assert!(!detail.contains("AbC"), "error leaked the invite for {url}");
+            }
+            other => panic!("expected {expected:?} for {url}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn thread_link_with_a_multiline_or_long_prompt_still_opens_the_thread() {
+    let long_prompt = "%ED%95%9C".repeat(8_000);
+    for query in [
+        "prompt=line%201%0Aline%202",
+        "prompt=C%3A%5Ctmp%0D%0Anext",
+        &format!("prompt={long_prompt}"),
+    ] {
+        let parsed = parse_deep_link(&format!("goat2://threads/env-1/thr-9?message=m-1&{query}"))
+            .unwrap_or_else(|e| panic!("{e:?} for a {} byte query", query.len()));
+        assert_eq!(
+            parsed.target,
+            DeepLinkTarget::Thread {
+                environment_id: "env-1".into(),
+                thread_id: "thr-9".into(),
+                message_id: Some("m-1".into()),
+            }
+        );
+    }
+}
+
+fn thread_prompt(query: &str) -> Option<DeepLinkPrompt> {
+    let url = format!("goat2://threads/env-1/thr-9?{query}");
+    let parsed = parse_deep_link(&url).unwrap_or_else(|e| panic!("{url}: {e:?}"));
+    assert!(matches!(parsed.target, DeepLinkTarget::Thread { .. }));
+    parsed.prompt
+}
+
+fn prompt_text(text: &str, hidden_characters: u32) -> Option<DeepLinkPrompt> {
+    Some(DeepLinkPrompt::Text {
+        text: text.into(),
+        hidden_characters,
+    })
+}
+
+#[test]
+fn thread_prompt_is_decoded_like_url_search_params() {
+    for (query, expected) in [
+        (
+            "prompt=Fix+the%20build%2B1",
+            prompt_text("Fix the build+1", 0),
+        ),
+        (
+            "message=m-1&prompt=a%0D%0Ab%0Dc%5Cd",
+            prompt_text("a\nb\nc\\d", 0),
+        ),
+        ("%70rompt=encoded+key", prompt_text("encoded key", 0)),
+        ("prompt=first&prompt=second", prompt_text("first", 0)),
+        (
+            "prompt=100%25+%2F..%2F+%252e",
+            prompt_text("100% /../ %2e", 0),
+        ),
+        ("prompt=%ED%95%9C%EA%B8%80#frag", prompt_text("한글", 0)),
+        ("Prompt=case", None),
+        ("prompt=", None),
+        ("prompt=%20%0A%20", None),
+        ("prompt", None),
+        ("message=m-1", None),
+    ] {
+        assert_eq!(thread_prompt(query), expected, "{query}");
+    }
+
+    let web = parse_deep_link("https://nightly.app.trygoat.ai/threads/env-1/thr-9?prompt=hi")
+        .expect("universal link");
+    assert_eq!(web.scheme, AppLinkScheme::HttpsUniversal);
+    assert_eq!(web.prompt, prompt_text("hi", 0));
+}
+
+#[test]
+fn thread_prompt_drops_hidden_characters_and_reports_refusals() {
+    let encode = |text: &str| {
+        let encoded: String = text.bytes().map(|b| format!("%{b:02X}")).collect();
+        format!("prompt={encoded}")
+    };
+    assert_eq!(
+        thread_prompt(&encode(
+            "a\u{200B}b\u{202E}c\u{FEFF}rate me\u{E0041}\u{E0042}"
+        )),
+        prompt_text("abcrate me", 5)
+    );
+    assert_eq!(
+        thread_prompt(&encode("a\u{2028}b\u{2029}c\u{0}\u{85}")),
+        prompt_text("a\nb\nc", 2)
+    );
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} \u{2764}\u{FE0F}";
+    assert_eq!(thread_prompt(&encode(family)), prompt_text(family, 0));
+    assert_eq!(thread_prompt(&encode("a\u{200D}b")), prompt_text("ab", 1));
+    assert_eq!(
+        thread_prompt(&encode("\u{1F468}\u{200D}")),
+        prompt_text("\u{1F468}", 1)
+    );
+    assert_eq!(
+        thread_prompt("prompt=%E2%80%8B"),
+        Some(DeepLinkPrompt::Refused {
+            reason: RefusedPromptReason::OnlyHiddenCharacters
+        })
+    );
+
+    // The limit counts UTF-16 units: an emoji is two.
+    assert_eq!(
+        thread_prompt(&encode(&"\u{1F468}".repeat(4_000))),
+        prompt_text(&"\u{1F468}".repeat(4_000), 0)
+    );
+    assert_eq!(
+        thread_prompt(&format!("prompt={}", "x".repeat(8_001))),
+        Some(DeepLinkPrompt::Refused {
+            reason: RefusedPromptReason::TooLong
+        })
+    );
+}
+
+#[test]
+fn a_prompt_never_loosens_the_checks_on_the_rest_of_the_link() {
+    let blocked = |url: &str, expected: BlockedLinkReason| match parse_deep_link(url) {
+        Err(DeepLinkError::Blocked { reason, .. }) => assert_eq!(reason, expected, "{url}"),
+        other => panic!("expected {expected:?} for {url}, got {other:?}"),
+    };
+    blocked(
+        "goat2://threads/env-1/thr-9?message=%0A&prompt=hi",
+        BlockedLinkReason::UnsafeCharacters,
+    );
+    blocked(
+        "goat2://threads/env-1/..?prompt=hi",
+        BlockedLinkReason::PathTraversal,
+    );
+    blocked(
+        "goat2://threads/env-1/thr-9?prompt=raw\nnewline",
+        BlockedLinkReason::UnsafeCharacters,
+    );
+    blocked(
+        "goat2://approve/x?prompt=hi",
+        BlockedLinkReason::ExternalApprovalForbidden,
+    );
+    blocked(
+        "https://evil.example/threads/env-1/thr-9?prompt=hi",
+        BlockedLinkReason::UntrustedHost,
+    );
+    // Only a thread link carries a prompt; elsewhere it gets no exception and no field.
+    blocked(
+        "goat2://inbox?prompt=a%0Ab",
+        BlockedLinkReason::UnsafeCharacters,
+    );
+    blocked(
+        "goat2://threads/env-1/thr-9/approvals/req-1?prompt=a%0Ab",
+        BlockedLinkReason::UnsafeCharacters,
+    );
+    assert_eq!(
+        parse_deep_link("goat2://inbox?prompt=hi")
+            .expect("inbox")
+            .prompt,
+        None
+    );
+
+    let filler = "a".repeat(MAX_DEEP_LINK_URL_BYTES);
+    for url in [
+        format!("goat2://threads/env-1/thr-9?x={filler}&prompt=hi"),
+        format!("goat2://inbox?prompt={filler}"),
+        format!(
+            "goat2://threads/env-1/thr-9?prompt={}",
+            "a".repeat(MAX_THREAD_PROMPT_LINK_URL_BYTES)
+        ),
+    ] {
+        assert!(
+            matches!(parse_deep_link(&url), Err(DeepLinkError::Malformed { .. })),
+            "{} bytes",
+            url.len()
+        );
+    }
+}
+
+#[test]
+fn dev_and_preview_schemes_are_reported_and_serialized() {
+    for (url, scheme, name) in [
+        ("goat2-dev://inbox", AppLinkScheme::Goat2Dev, "goat2_dev"),
+        (
+            "goat2-preview://inbox",
+            AppLinkScheme::Goat2Preview,
+            "goat2_preview",
+        ),
+    ] {
+        let parsed = parse_deep_link(url).expect(url);
+        assert_eq!(parsed.scheme, scheme);
+        let json = serde_json::to_value(&parsed).expect("json");
+        assert_eq!(json["scheme"], name);
+        assert!(json.get("prompt").is_none(), "absent prompt is not written");
+        assert_eq!(
+            serde_json::from_value::<super::ParsedDeepLink>(json).expect("round trip"),
+            parsed
+        );
+    }
+}
+
+#[test]
+fn cold_start_buffer_keeps_each_prompt() {
+    let mut buffer = ColdStartLinkBuffer::new();
+    let link = |prompt: &str| format!("goat2-dev://threads/env-1/thr-1?prompt={prompt}");
+    for (url, expected) in [
+        (link("one"), DispatchOutcome::Buffered { pending_count: 1 }),
+        (
+            link("one"),
+            DispatchOutcome::Deduplicated { pending_count: 1 },
+        ),
+        (link("two"), DispatchOutcome::Buffered { pending_count: 2 }),
+    ] {
+        assert_eq!(buffer.submit_url(&url, 1).expect(&url), expected);
+    }
+    let prompts: Vec<_> = buffer.mark_ready().into_iter().map(|n| n.prompt).collect();
+    assert_eq!(prompts, [prompt_text("one", 0), prompt_text("two", 0)]);
 }

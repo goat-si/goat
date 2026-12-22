@@ -286,11 +286,12 @@ pub(crate) fn parse_questions(val: Option<&Value>) -> Vec<ProjectedQuestion> {
                 .get("multiSelect")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            // Absent means allowed, as in Web (`allowCustomAnswer !== false`).
             // Canonical contract field is `allowCustomAnswer` (NEVER typo `allowsCustomAnswer`).
             let allow_custom_answer = obj
                 .get("allowCustomAnswer")
                 .and_then(Value::as_bool)
-                .unwrap_or(false);
+                .unwrap_or(true);
             let required = obj.get("required").and_then(Value::as_bool).unwrap_or(true);
             let initial_answer = obj
                 .get("initialAnswer")
@@ -700,7 +701,13 @@ pub fn project_inbox_item(item_json: &str) -> Result<ProjectedInboxItem, FeedPro
     let allow_custom_answer = obj
         .get("allowCustomAnswer")
         .and_then(Value::as_bool)
-        .unwrap_or_else(|| questions.iter().any(|q| q.allow_custom_answer));
+        .unwrap_or_else(|| {
+            if questions.is_empty() {
+                kind == ProjectedRequestKind::Question
+            } else {
+                questions.iter().any(|q| q.allow_custom_answer)
+            }
+        });
 
     let handoff_target_kind = parse_handoff(
         pending

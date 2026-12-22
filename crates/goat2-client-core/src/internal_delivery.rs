@@ -7,14 +7,19 @@
 //! - `crates/goat2-host-scheduler/src/gate_script.rs:102`
 //! - `apps/web/src/bot-home/BotChatCleanView.test.tsx` (Bot Chat D3 clean-view suppression)
 
+pub mod assistant_reply;
 pub mod assistant_sanitize;
 pub mod remote_reports;
+pub(crate) mod turn_echo;
 pub mod types;
 pub mod wakes;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_reply;
 
+pub use assistant_reply::sanitize_assistant_reply;
 pub use assistant_sanitize::{
     is_suppressed_assistant_message, no_reply_fenced_block_len, sanitize_assistant_text,
 };
@@ -22,6 +27,7 @@ pub use remote_reports::{
     RemoteReport, RemoteReportStatus, RemoteReportsMessage, parse_remote_reports,
     remote_report_preview, short_thread_id_label,
 };
+pub use turn_echo::{no_reply_echo_answer_start, strip_leading_no_reply_echo};
 pub use types::{
     BotChatCleanViewDecision, BotChatCleanViewInput, BotChatItemKind, BotChatSuppressionReason,
     InternalDeliveryClassification, InternalDeliveryInput, InternalDeliveryKind,
@@ -750,7 +756,7 @@ pub fn evaluate_bot_chat_clean_view(input: &BotChatCleanViewInput) -> BotChatCle
                     classification: None,
                 };
             }
-            let sanitized = sanitize_assistant_text(&input.text, false);
+            let sanitized = sanitize_assistant_reply(&input.text, input.streaming);
             if !input.streaming && sanitized.trim().is_empty() && !input.has_attachments {
                 return BotChatCleanViewDecision {
                     hidden: true,

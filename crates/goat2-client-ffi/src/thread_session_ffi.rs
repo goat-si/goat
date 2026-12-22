@@ -34,3 +34,10 @@ pub use types::{
     FfiActivityItemKind, FfiActivitySummary, FfiActivityTab, FfiActivityTabBadges,
     FfiActivityWakeSignal, FfiNeedsYouReason, FfiSnoozeRecord,
 };
+
+/// True when subscribe_thread should send "allowReplayGap": true. Only a resume from a cursor
+/// offers it, a fresh open leaves it out.
+#[uniffi::export]
+pub fn should_offer_allow_replay_gap(has_after_cursor: bool) -> bool {
+    goat2_client_core::feed_projection::replay_gap::should_offer_allow_replay_gap(has_after_cursor)
+}

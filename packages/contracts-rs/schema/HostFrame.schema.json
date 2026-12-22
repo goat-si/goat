@@ -26816,6 +26816,10 @@
         "viewerReviewRequested": {
           "description": "True when the authenticated viewer is requested as a reviewer (v1 `PullRequestListEntry.viewerReviewRequested`,\n`packages/contracts/src/pullRequest.ts:379` @ `064e2b2814d`). Absent when unknown; null is invalid.",
           "type": "boolean"
+        },
+        "watching": {
+          "description": "Whether an explicit pull request watch is active for the thread that was asked about. Only\n`thread_pull_request` fills it. Absent when unknown; null is invalid.",
+          "type": "boolean"
         }
       },
       "required": [

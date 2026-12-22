@@ -350,13 +350,16 @@ fn health_command(port: u16) -> Result<String, String> {
 /// Joins an installed, healthy host: the verified goat2-pen joins the node goat2-host supervises
 /// (<data dir>\pen), as install-goat2-server.ps1 does after a fresh install. Only the probe's stderr counts (the
 /// error records 2>&1 gives in Windows PowerShell 5.1 and 7): usage printed on stdout is not the Pen 2 node's.
+/// A node outside ~\.goat2 (links followed) gets its own ssh folder, as in build_pen_join_command.
 fn pen_join_command(join_code: &str, data_dir: &str) -> Result<String, String> {
     powershell_command(&format!(
         "{FIND_PEN}if(-not $pen){{[Console]::Error.WriteLine('verified Pen 2 (goat2-pen) is not installed on remote host');exit 1}}
 $a=@(& $pen identity --json goat2-installer-probe 2>&1);$r=$LASTEXITCODE
 $o=(($a|Where-Object{{$_ -is [Management.Automation.ErrorRecord]}}|ForEach-Object{{\"$_\"}}) -join \"`n\").Trim()
 if($r -ne 2 -or $o -cne 'usage: goat2-pen identity [--json]'){{[Console]::Error.WriteLine('goat2-pen binary could not be verified');exit 1}}
-$env:GOAT2_PEN_HOME=Join-Path {} 'pen'
+$d={};$env:GOAT2_PEN_HOME=Join-Path $d 'pen'
+function Resolve-GoatFolder($p){{for($n=0;$n -lt 16;$n++){{$i=Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue;if(-not $i -or -not $i.Target){{break}};$t=@($i.Target)[0];if(-not [IO.Path]::IsPathRooted($t)){{$t=Join-Path (Split-Path -Parent $p) $t}};$p=$t}};[IO.Path]::GetFullPath($p).TrimEnd('\\')}}
+if((Resolve-GoatFolder $d) -ine (Resolve-GoatFolder (Join-Path $HOME '.goat2'))){{$env:GOAT2_PEN_SSH_DIR=Join-Path $env:GOAT2_PEN_HOME 'ssh'}}
 & $pen join {}
 exit $LASTEXITCODE",
         ps_path(data_dir),

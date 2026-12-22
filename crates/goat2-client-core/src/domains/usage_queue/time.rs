@@ -10,6 +10,8 @@ const MS_PER_SECOND: i64 = 1_000;
 const MS_PER_MINUTE: i64 = 60 * MS_PER_SECOND;
 const MS_PER_HOUR: i64 = 60 * MS_PER_MINUTE;
 const MS_PER_DAY: i64 = 24 * MS_PER_HOUR;
+/// Widest offset java.time and Foundation accept.
+const MAX_UTC_OFFSET_SECONDS: u32 = 18 * 3_600;
 
 /// Computed quota reset countdown matching iOS `UsageFormatting.swift` & `UsageModels.swift`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,14 +317,76 @@ pub fn format_quota_reset_suffix(delay_ms: i64) -> String {
     }
 }
 
+/// A stretch of time with one UTC offset, as a time zone database lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UtcOffsetSpan {
+    /// First instant with this offset. The earliest span also covers everything before it.
+    pub from_epoch_ms: i64,
+    pub offset_seconds: i32,
+}
+
+/// UTC offsets of one time zone, so each date is formatted with the offset in force on that date.
+///
+/// The client core has no time zone database. The app passes the offset in force at the earliest
+/// date it formats and every change up to the latest one. Dates can be in the past, such as the last
+/// check or an expired reset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZoneOffsets {
+    spans: Vec<UtcOffsetSpan>,
+}
+
+impl ZoneOffsets {
+    /// Accepts the spans in any order. Refuses an empty list, two spans with one start, and an
+    /// offset beyond 18 hours.
+    pub fn new(mut spans: Vec<UtcOffsetSpan>) -> Result<Self, UsageQueueError> {
+        let invalid = |reason: &str| UsageQueueError::invalid_input("utcOffsets", reason);
+        if spans.is_empty() {
+            return Err(invalid("must list at least one offset"));
+        }
+        if spans
+            .iter()
+            .any(|s| s.offset_seconds.unsigned_abs() > MAX_UTC_OFFSET_SECONDS)
+        {
+            return Err(invalid("offsets must be within 18 hours of UTC"));
+        }
+        spans.sort_by_key(|s| s.from_epoch_ms);
+        if spans
+            .windows(2)
+            .any(|pair| pair[0].from_epoch_ms == pair[1].from_epoch_ms)
+        {
+            return Err(invalid("two offsets start at the same instant"));
+        }
+        Ok(Self { spans })
+    }
+
+    fn offset_seconds_at(&self, epoch_ms: i64) -> i32 {
+        let started = self
+            .spans
+            .partition_point(|span| span.from_epoch_ms <= epoch_ms);
+        self.spans
+            .get(started.saturating_sub(1))
+            .map_or(0, |span| span.offset_seconds)
+    }
+
+    /// Formats `epoch_ms` as `"MMM d, h:mm a"` on this zone's clock.
+    pub fn format_widget_timestamp(&self, epoch_ms: i64) -> String {
+        let offset_ms = i64::from(self.offset_seconds_at(epoch_ms)) * MS_PER_SECOND;
+        format_widget_civil_time(epoch_ms.saturating_add(offset_ms))
+    }
+}
+
 /// Formats a UTC epoch-ms timestamp shifted by `tz_offset_minutes` (clamped to ±14h) as
 /// `"MMM d, h:mm a"` (matching Android `WIDGET_TIME_FORMATTER`).
 pub fn format_widget_timestamp_with_offset(epoch_ms: i64, tz_offset_minutes: i32) -> String {
+    let clamped_offset_ms = i64::from(tz_offset_minutes.clamp(-840, 840)) * MS_PER_MINUTE;
+    format_widget_civil_time(epoch_ms.saturating_add(clamped_offset_ms))
+}
+
+fn format_widget_civil_time(shifted_ms: i64) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let clamped_offset_ms = i64::from(tz_offset_minutes.clamp(-840, 840)) * MS_PER_MINUTE;
-    let shifted_ms = epoch_ms.saturating_add(clamped_offset_ms);
     let dt = epoch_ms_to_utc_components(shifted_ms);
     let month_str = MONTHS
         .get(usize::from(dt.month.saturating_sub(1)))

@@ -154,6 +154,52 @@ pub fn is_other_channels_default(ch: ChannelTag, d: &Path, home: Option<&Path>) 
     home.is_some_and(|h| same_path(d, &default_dir_in(other, h)))
 }
 
+/// `SSHFilesFor`: whether the node at `d` keeps its ssh files in the user's `~/.ssh`: this channel's default node,
+/// however its folder is spelled or reached, or a node inside a scratch home (the user's home itself in a temporary
+/// folder). Any other node keeps them in `<d>/ssh` ([own_ssh_dir]): a test's node on a temporary `GOAT2_PEN_HOME`
+/// once replaced the owner's files there and broke live SSH (P0 2026-12-22,
+/// docs/design/devlog/2026-12-22-pen-ssh-config-isolation.md).
+pub fn uses_user_ssh_dir(ch: ChannelTag, d: &Path, home: Option<&Path>) -> bool {
+    home.is_some_and(|h| {
+        same_path(d, &default_dir_in(ch, h)) || (is_temporary(h) && inside(d, h, FOLDS_CASE))
+    })
+}
+
+/// Where a node that is not the user's own keeps its ssh config and `known_hosts`.
+pub fn own_ssh_dir(d: &Path) -> PathBuf {
+    d.join("ssh")
+}
+
+/// `IsTemporary`: inside a folder for temporary files, this process's or, on unix, one of the usual ones (whatever made
+/// `d` can have had another TMPDIR).
+pub fn is_temporary(d: &Path) -> bool {
+    let mut roots = vec![std::env::temp_dir()];
+    if cfg!(not(windows)) {
+        roots.extend(["/tmp", "/var/tmp", "/var/folders"].map(PathBuf::from));
+    }
+    // A TMPDIR of / says nothing about d.
+    roots
+        .iter()
+        .any(|r| resolved(r).parent().is_some() && inside(d, r, FOLDS_CASE))
+}
+
+/// The default file systems ignore case there.
+const FOLDS_CASE: bool = cfg!(any(target_os = "macos", windows));
+
+/// Whether `p` is strictly inside `root`, symlinks resolved on both sides.
+fn inside(p: &Path, root: &Path, fold: bool) -> bool {
+    let form = |p: &Path| {
+        let r = resolved(p);
+        if fold {
+            PathBuf::from(r.to_string_lossy().to_lowercase())
+        } else {
+            r
+        }
+    };
+    let (p, root) = (form(p), form(root));
+    p != root && p.starts_with(&root)
+}
+
 /// One opened data home (Go's `state.Store`).
 #[derive(Debug, Clone)]
 pub struct Home {

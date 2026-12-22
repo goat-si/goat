@@ -2,6 +2,11 @@
 //!
 //! Pure deterministic projector reusable across Web/WASM, iOS, and Android.
 
+mod gates;
+#[cfg(test)]
+mod grammar_tests;
+mod links;
+mod query;
 mod rollup;
 mod store;
 #[cfg(test)]
@@ -11,7 +16,21 @@ use crate::domains::DomainError;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub use rollup::compute_check_rollup;
+pub use gates::{
+    GitActionBlock, GitActionContext, GitActionGates, GitQuickAction, PrActionContext,
+    PrActionGates, PrMergeBlock, allowed_merge_methods, allowed_update_methods,
+    can_perform_pull_request_action, git_action_gates, pull_request_action_gates,
+    pull_request_merge_block, requires_default_branch_confirmation, resolve_merge_method,
+};
+pub use links::{
+    ForgeUrlError, ParsedIssueUrl, ParsedPullRequestUrl, parse_issue_url, parse_pull_request_url,
+};
+pub use query::{
+    ParsedPrQuery, ParsedPrSearchText, PrChecksFilter, PrDraftFilter, PrFilterChange,
+    PrListFilters, PrReviewFilter, apply_pull_request_filter_change, parse_pull_request_query,
+    parse_pull_request_search_text, pull_request_menu_filters, resolve_pull_request_author,
+};
+pub use rollup::{PullRequestChecksRollup, compute_check_rollup, rollup_pull_request_checks};
 pub use store::PrStore;
 
 /// Overhead bytes charged per queued PR change event during pull-drain batching.

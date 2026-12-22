@@ -59,8 +59,11 @@ pub(crate) fn push_target(data_dir: &Path) -> Option<goat2_contracts::PhonePushT
 pub const RAFT_SERVICE: &str = crate::control_plane::RAFT_SERVICE;
 
 /// Builds a [`crate::pen_supervisor::SupervisorConfig`] for `data_dir` when a channel-matching
-/// `goat2-pen` binary is available on this machine.
+/// `goat2-pen` binary is available on this machine and GOAT2_MANAGED_PEN does not turn it off.
 pub fn supervisor_config(data_dir: &Path) -> Option<crate::pen_supervisor::SupervisorConfig> {
+    if goat2_mesh::pen::managed_pen_off() {
+        return None;
+    }
     let channel = pen_channel(data_dir);
     let binary = crate::pen_links::pen_binary(channel)?;
     Some(crate::pen_supervisor::SupervisorConfig::for_data_dir(
@@ -180,6 +183,9 @@ fn spawn_managed_until(
             seen,
         );
         let _service = AbortOnDrop(service);
+        if goat2_mesh::pen::managed_pen_off() {
+            tracing::info!("GOAT2_MANAGED_PEN is off: this host starts no goat2-pen");
+        }
         let node = pen_node(&data_dir);
         // A fresh install (no Pen node yet) has nothing to migrate: its setting is stored off before any Pen starts
         // (docs/design/pen-lan-off.md, slice 2b review r2).

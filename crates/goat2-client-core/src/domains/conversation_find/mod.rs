@@ -64,14 +64,37 @@ pub enum ConversationFindError {
     InvalidJson { reason: String },
     #[error("host response missing expected payload: {reason}")]
     MissingResponsePayload { reason: String },
+    /// The host answered with its own error envelope instead of a result.
+    #[error("host rejected the request ({code}): {reason}")]
+    HostRejected { code: String, reason: String },
+}
+
+impl ConversationFindError {
+    /// Host error code, when the host sent one.
+    pub fn host_code(&self) -> Option<&str> {
+        match self {
+            Self::HostRejected { code, .. } => Some(code),
+            _ => None,
+        }
+    }
+
+    /// Text for the failed-search row: the host's own words when it sent them.
+    pub fn user_message(&self) -> String {
+        match self {
+            Self::HostRejected { reason, .. } | Self::MissingResponsePayload { reason } => {
+                reason.clone()
+            }
+            _ => self.to_string(),
+        }
+    }
 }
 
 pub use awareness::{
-    AgentOpenTarget, AgentOrigin, AgentPillSegment, AgentRowModel, AgentRowTone, AgentRunInput,
-    AgentRunStatus, AgentSheetRow, AgentSnapshotInput, AgentStatus, AgentStopConfirmation,
-    AgentStopTarget, AgentTurnRoster, derive_agent_turn_roster, format_agent_duration,
-    format_subagent_display_title, resolve_agent_pill_segment, resolve_agent_row,
-    resolve_agent_sheet_row, resolve_agent_stop_target,
+    AgentChildKind, AgentOpenTarget, AgentOrigin, AgentPillSegment, AgentRowModel, AgentRowTone,
+    AgentRunInput, AgentRunStatus, AgentSheetRow, AgentSnapshotInput, AgentStatus,
+    AgentStopConfirmation, AgentStopTarget, AgentTurnRoster, derive_agent_turn_roster,
+    format_agent_duration, format_subagent_display_title, resolve_agent_pill_segment,
+    resolve_agent_row, resolve_agent_sheet_row, resolve_agent_stop_target,
 };
 pub use background_work::{
     AgentAwarenessRollup, BackgroundWorkItemInput, BackgroundWorkKind, BackgroundWorkPrWatchInput,
@@ -93,11 +116,11 @@ pub use find_text::{
 pub use new_task::{
     ModelCapabilitiesInput, ModelCatalogEntryInput, NewTaskDraftNormalizeInput,
     NewTaskDraftNormalized, NewTaskOptionDescriptor, NewTaskOptionValue, NewTaskPendingSubmission,
-    NewTaskProjectModelContext, NewTaskProviderInput, NewTaskSendGate, NewTaskSendGateInput,
-    NewTaskUnavailableModelReason, NewTaskWorkspaceMode, NormalizedModelOption,
-    NormalizedModelSelection, ProviderOptionSelection, build_normalized_model_options,
-    normalize_new_task_draft, provider_display_label, resolve_new_task_selection,
-    resolve_new_task_send_gate, strip_persistence_option,
+    NewTaskProjectModelContext, NewTaskProviderInput, NewTaskSendBlockCode, NewTaskSendGate,
+    NewTaskSendGateInput, NewTaskUnavailableModelReason, NewTaskWorkspaceMode,
+    NormalizedModelOption, NormalizedModelSelection, ProviderOptionSelection,
+    build_normalized_model_options, normalize_new_task_draft, provider_display_label,
+    resolve_new_task_selection, resolve_new_task_send_gate, strip_persistence_option,
 };
 pub use timestamp::{format_iso8601_utc_ms, parse_iso8601_timestamp_ms};
 pub use wire::{
@@ -105,9 +128,9 @@ pub use wire::{
     HISTORY_HITS_PER_THREAD, HISTORY_PAGE_SIZE, HISTORY_QUERY_MAX_UTF16, HISTORY_QUERY_MIN_UTF16,
     HistorySearchHit, HistorySearchHitSource, HistorySearchProjectedResult,
     HistorySearchProjectionFilter, HistorySearchRequestInput, HistorySearchScope,
-    HistorySearchThreadStatus, ThreadFindMatchCoord, ThreadFindResult, WireMachineRefInput,
-    build_find_in_thread_frame, build_find_in_thread_params, build_history_search_frame,
-    build_history_search_params, decode_remote_thread_id, encode_remote_thread_id,
-    normalize_find_in_thread_query, normalize_history_query, parse_find_in_thread_response,
-    parse_history_search_response, strip_host_scoped_prefix,
+    HistorySearchThreadStatus, ThreadFindMatchCoord, ThreadFindResult, UnavailableSearchHost,
+    WireMachineRefInput, build_find_in_thread_frame, build_find_in_thread_params,
+    build_history_search_frame, build_history_search_params, decode_remote_thread_id,
+    encode_remote_thread_id, normalize_find_in_thread_query, normalize_history_query,
+    parse_find_in_thread_response, parse_history_search_response, strip_host_scoped_prefix,
 };

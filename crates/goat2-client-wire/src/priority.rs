@@ -53,6 +53,40 @@ pub enum SettledOverride {
     Active,
 }
 
+/// Kind of the open request a card carries (`needsYou.kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadRequestKind {
+    Approval,
+    Question,
+    Decision,
+    Resend,
+    Handoff,
+    Secret,
+    Signin,
+    UsageLimit,
+}
+
+/// What a row is to the thread that started it. A side chat is neither kind of child.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadChildKind {
+    #[default]
+    #[serde(alias = "root", alias = "side_chat")]
+    None,
+    Subagent,
+    #[serde(alias = "launched_subthread")]
+    Subthread,
+}
+
+/// One entry of `pendingBackgroundTasks`. `kind` stays open: an unknown kind never holds a row.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PendingBackgroundTask {
+    pub kind: String,
+    pub awaited: bool,
+}
+
 /// Row status shared by web sidebar and mobile thread list (`resolveThreadListStatus`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -97,7 +131,7 @@ pub struct PriorityHoldState {
 
 /// Input snapshot for one candidate thread row.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct PriorityThreadCandidate {
     pub environment_id: String,
     pub thread_id: String,
@@ -108,7 +142,6 @@ pub struct PriorityThreadCandidate {
     /// `Some(None)` = server explicitly reports no user-authored message (`null`);
     /// `Some(Some(ms))` = server authored timestamp.
     #[serde(
-        default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_double_option"
     )]
@@ -125,7 +158,6 @@ pub struct PriorityThreadCandidate {
     pub latest_run_interrupted_or_cancelled: bool,
     /// `None` = server omits field; `Some(opt)` = explicit notification timestamp (or `null`).
     #[serde(
-        default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_double_option"
     )]
@@ -133,7 +165,6 @@ pub struct PriorityThreadCandidate {
     pub marked_unread_completion_at_ms: Option<i64>,
     /// `None` = older server omits field (use local watermark); `Some(opt)` = authoritative server value (or `null`).
     #[serde(
-        default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_double_option"
     )]
@@ -147,6 +178,42 @@ pub struct PriorityThreadCandidate {
     pub is_remote_delegated_child: bool,
     pub has_child_attention: bool,
     pub launch_lift: Option<LaunchLift>,
+    pub request_kind: Option<ThreadRequestKind>,
+    /// Status of the run in progress. It wins over `runtime_status`, as in RN `shellRuntime`.
+    pub activity_run_status: Option<ThreadRuntimeStatus>,
+    pub has_active_run: bool,
+    /// The active run waits on its model (`providerWait`, unless `exhausted`).
+    pub provider_waiting: bool,
+    /// The host holds this run's start behind another native turn (`startHold`).
+    pub start_hold: bool,
+    pub pending_background_tasks: Vec<PendingBackgroundTask>,
+    /// The host stopped writing this thread: nothing on it is live or answerable.
+    pub fenced: bool,
+    pub archived: bool,
+    pub snoozed_at_ms: Option<i64>,
+    pub needs_you_at_ms: Option<i64>,
+    /// More than one ask is open. `needs_you_at_ms` is the oldest, so the newest one's time is unknown.
+    pub has_other_open_requests: bool,
+    pub child_kind: ThreadChildKind,
+}
+
+/// Everything a thread row shows about its state, from one projection for iOS and Android.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadCardStatus {
+    pub status: ThreadListStatus,
+    /// Run status after `activityRunStatus`, the active run and background work are applied.
+    pub runtime_status: Option<ThreadRuntimeStatus>,
+    /// The person has to act, on this thread or on one of its children.
+    pub needs_attention: bool,
+    /// Background work the agent waits on keeps the thread open after its own run ended.
+    pub waiting_on_background: bool,
+    pub unread: bool,
+    pub woke: bool,
+    pub snoozed: bool,
+    pub settled: bool,
+    pub archived: bool,
+    pub child_kind: ThreadChildKind,
 }
 
 impl PriorityThreadCandidate {
@@ -175,6 +242,8 @@ pub struct RankedPriorityThread {
     pub rank: ThreadPriorityRank,
     pub last_prompt_at_ms: i64,
     pub pinned: bool,
+    #[serde(default)]
+    pub child_kind: ThreadChildKind,
 }
 
 /// Urgency sub-counts for Priority header badges.
@@ -195,42 +264,106 @@ pub struct PriorityBucketResult {
     pub active: Vec<String>,
     pub snoozed: Vec<String>,
     pub settled: Vec<String>,
+    /// Archived rows belong to no list section and are never counted.
+    #[serde(default)]
+    pub archived: Vec<String>,
     pub counts: PriorityBucketCounts,
 }
 
-/// Exact port of RN `resolveThreadListStatus` (`threadListPriority.ts:36-62`).
+/// A run is preparing, queued, starting or executing (a `Waiting` run already ended its turn).
+fn is_executing(status: Option<ThreadRuntimeStatus>) -> bool {
+    use ThreadRuntimeStatus::{Preparing, Queued, Running, Starting};
+    matches!(status, Some(Preparing | Queued | Starting | Running))
+}
+
+/// Port of `backgroundWorkHoldsCompletion` (`orchestrationV2PendingBackgroundWork.ts`): commands and
+/// monitors are often a dev server, so they hold a thread only when the agent awaits them.
+pub fn background_work_holds_completion(tasks: &[PendingBackgroundTask]) -> bool {
+    tasks
+        .iter()
+        .any(|task| task.awaited || matches!(task.kind.as_str(), "subagent" | "background_task"))
+}
+
+/// Port of RN `shellRuntime` (`models.ts`): the run in progress wins, then an active run the status
+/// has not caught up with, then background work, which parks a finished run at `Idle`.
+fn effective_runtime_status(candidate: &PriorityThreadCandidate) -> Option<ThreadRuntimeStatus> {
+    if candidate.fenced {
+        return None;
+    }
+    let reported = candidate.activity_run_status.or(candidate.runtime_status);
+    if is_executing(reported) {
+        return reported;
+    }
+    if candidate.has_active_run && reported != Some(ThreadRuntimeStatus::Waiting) {
+        return Some(ThreadRuntimeStatus::Running);
+    }
+    if reported != Some(ThreadRuntimeStatus::Failed)
+        && background_work_holds_completion(&candidate.pending_background_tasks)
+    {
+        return Some(ThreadRuntimeStatus::Idle);
+    }
+    reported
+}
+
+/// Row status only; [`resolve_thread_card_status`] is the full projection.
 pub fn resolve_thread_list_status(candidate: &PriorityThreadCandidate) -> ThreadListStatus {
+    list_status(candidate, effective_runtime_status(candidate))
+}
+
+/// RN `resolveThreadListStatus` (`threadListPriority.ts:36-62`) plus the card's own request kinds.
+fn list_status(
+    candidate: &PriorityThreadCandidate,
+    runtime: Option<ThreadRuntimeStatus>,
+) -> ThreadListStatus {
+    use ThreadRequestKind::{
+        Approval, Decision, Handoff, Question, Resend, Secret, Signin, UsageLimit,
+    };
+    if candidate.fenced {
+        return ThreadListStatus::Ready;
+    }
+    let request = candidate.request_kind;
     if candidate.has_pending_approvals
+        || request == Some(Approval)
         || candidate.pending_subagent_request == Some(PendingSubagentRequest::Approval)
     {
         return ThreadListStatus::Approval;
     }
     if candidate.has_pending_user_input
+        || matches!(request, Some(Question | Decision | Resend))
         || candidate.pending_subagent_request == Some(PendingSubagentRequest::UserInput)
     {
         return ThreadListStatus::Input;
     }
-    if candidate.pending_guest_message_count > 0 {
+    if matches!(request, Some(Handoff | Secret | Signin))
+        || candidate.pending_guest_message_count > 0
+    {
         return ThreadListStatus::Request;
     }
-    if candidate.runtime_status == Some(ThreadRuntimeStatus::Running)
-        && candidate.blocked_on_thread_wait
-    {
-        return ThreadListStatus::Waiting;
+    if request == Some(UsageLimit) {
+        return ThreadListStatus::Limited;
     }
-    if candidate.runtime_status == Some(ThreadRuntimeStatus::Starting)
-        && candidate.latest_run_start_held
-    {
-        return ThreadListStatus::Waiting;
-    }
-    match candidate.runtime_status {
+    // The host starts the run before its turn, so a held start reads `Running`; the hold is cleared
+    // when the turn begins.
+    let held = candidate.start_hold
+        || match runtime {
+            Some(ThreadRuntimeStatus::Running) => candidate.blocked_on_thread_wait,
+            Some(ThreadRuntimeStatus::Starting) => candidate.latest_run_start_held,
+            _ => false,
+        };
+    match runtime {
         Some(
             ThreadRuntimeStatus::Preparing
             | ThreadRuntimeStatus::Queued
             | ThreadRuntimeStatus::Starting
             | ThreadRuntimeStatus::Running
             | ThreadRuntimeStatus::Waiting,
-        ) => ThreadListStatus::Working,
+        ) => {
+            if held || candidate.provider_waiting {
+                ThreadListStatus::Waiting
+            } else {
+                ThreadListStatus::Working
+            }
+        }
         Some(ThreadRuntimeStatus::Idle) => ThreadListStatus::Waiting,
         Some(ThreadRuntimeStatus::Failed) => {
             if candidate.runtime_is_usage_limit {
@@ -240,6 +373,102 @@ pub fn resolve_thread_list_status(candidate: &PriorityThreadCandidate) -> Thread
             }
         }
         _ => ThreadListStatus::Ready,
+    }
+}
+
+/// The one card-to-status projection behind every mobile thread row, and the only input
+/// [`priority_rank_for_card_status`] ranks from.
+pub fn resolve_thread_card_status(
+    candidate: &PriorityThreadCandidate,
+    now_ms: i64,
+) -> ThreadCardStatus {
+    let runtime_status = effective_runtime_status(candidate);
+    let status = list_status(candidate, runtime_status);
+    let own_request = match status {
+        ThreadListStatus::Approval | ThreadListStatus::Input => true,
+        // A guest message alone shows as a request but does not outrank running work.
+        ThreadListStatus::Request => matches!(
+            candidate.request_kind,
+            Some(
+                ThreadRequestKind::Handoff | ThreadRequestKind::Secret | ThreadRequestKind::Signin
+            )
+        ),
+        _ => false,
+    };
+    let raised_hand = raised_hand_while_snoozed(candidate, status);
+    // Port of RN `threadWokeAt`: an early wake keeps its own time after the snooze expires, so a row
+    // the person already read does not resurface.
+    let woke_at = match candidate.snoozed_until_ms {
+        None => candidate.woke_at_ms,
+        Some(_) if raised_hand => match status {
+            ThreadListStatus::Failed | ThreadListStatus::Limited => {
+                candidate.latest_run_completed_at_ms
+            }
+            _ => candidate.needs_you_at_ms,
+        }
+        .or(candidate.snoozed_at_ms),
+        Some(until) => (until <= now_ms).then_some(until),
+    };
+    // Matches RN `resolveThreadListV2WokeAt`: older servers omitting `lastVisitedAt`
+    // (`server_last_visited_at_ms == None`) cannot persist wake acknowledgements.
+    let effective_woke = woke_at.filter(|_| {
+        candidate.server_last_visited_at_ms.is_some()
+            && candidate.settled_override != SettledOverride::Settled
+    });
+    ThreadCardStatus {
+        status,
+        runtime_status,
+        needs_attention: own_request || (candidate.has_child_attention && !candidate.fenced),
+        waiting_on_background: runtime_status == Some(ThreadRuntimeStatus::Idle)
+            && background_work_holds_completion(&candidate.pending_background_tasks),
+        unread: has_unseen_completion(candidate),
+        woke: is_thread_woke(effective_woke, resolve_last_visited_at_ms(candidate)),
+        snoozed: candidate
+            .snoozed_until_ms
+            .is_some_and(|until| until > now_ms)
+            && !raised_hand,
+        settled: is_thread_settled(candidate),
+        archived: candidate.archived,
+        child_kind: candidate.child_kind,
+    }
+}
+
+/// The host's `is_snoozed` rule (`goat2-host-ports` `thread_rules.rs`, RN
+/// `threadRaisedHandWhileSnoozed`): a request or a fresh failure ends a snooze early.
+fn raised_hand_while_snoozed(
+    candidate: &PriorityThreadCandidate,
+    status: ThreadListStatus,
+) -> bool {
+    match status {
+        ThreadListStatus::Approval | ThreadListStatus::Request => true,
+        // Snoozing an open question means "ask me later". Every other request wakes the row, and so
+        // does a question whose time is unknown.
+        ThreadListStatus::Input => {
+            let only_a_question = matches!(
+                candidate.request_kind,
+                None | Some(ThreadRequestKind::Question)
+            ) && candidate.pending_subagent_request.is_none()
+                && candidate.pending_guest_message_count == 0
+                && !candidate.has_other_open_requests;
+            match (candidate.snoozed_at_ms, candidate.needs_you_at_ms) {
+                (Some(snoozed_at), Some(asked_at)) if only_a_question => asked_at > snoozed_at,
+                _ => true,
+            }
+        }
+        ThreadListStatus::Limited
+            if candidate.request_kind == Some(ThreadRequestKind::UsageLimit) =>
+        {
+            false
+        }
+        // A failure with an unknown finish time does not wake.
+        ThreadListStatus::Failed | ThreadListStatus::Limited => {
+            candidate.snoozed_at_ms.is_none_or(|snoozed_at| {
+                candidate
+                    .latest_run_completed_at_ms
+                    .is_some_and(|failed_at| failed_at > snoozed_at)
+            })
+        }
+        _ => false,
     }
 }
 
@@ -290,11 +519,9 @@ pub fn is_thread_woke(woke_at_ms: Option<i64>, last_visited_at_ms: Option<i64>) 
     }
 }
 
-/// Returns `true` when the thread is currently snoozed beyond `now_ms`.
+/// Returns `true` while the thread is snoozed beyond `now_ms` and has not raised its hand.
 pub fn is_thread_snoozed(candidate: &PriorityThreadCandidate, now_ms: i64) -> bool {
-    candidate
-        .snoozed_until_ms
-        .is_some_and(|until| until > now_ms)
+    resolve_thread_card_status(candidate, now_ms).snoozed
 }
 
 /// Returns `true` when the thread is effectively settled (queued messages keep it active).
@@ -302,46 +529,49 @@ pub fn is_thread_settled(candidate: &PriorityThreadCandidate) -> bool {
     candidate.settled_override == SettledOverride::Settled && !candidate.has_queued_messages
 }
 
-/// Exact port of RN `threadListV2PriorityRank` + `resolveThreadPriorityRank` + `liftedPriorityRank`.
+/// Port of RN `threadListV2PriorityRank` + `resolveThreadPriorityRank` + `liftedPriorityRank`.
 pub fn resolve_priority_rank(
     candidate: &PriorityThreadCandidate,
     now_ms: i64,
 ) -> Option<ThreadPriorityRank> {
-    if is_thread_snoozed(candidate, now_ms) {
+    priority_rank_for_card_status(candidate, &resolve_thread_card_status(candidate, now_ms))
+}
+
+/// Ranks a row from its already resolved [`ThreadCardStatus`], so rank and row never disagree.
+pub fn priority_rank_for_card_status(
+    candidate: &PriorityThreadCandidate,
+    card: &ThreadCardStatus,
+) -> Option<ThreadPriorityRank> {
+    if card.archived || card.snoozed {
         return None;
     }
-    let status = resolve_thread_list_status(candidate);
-    let own_rank = if matches!(status, ThreadListStatus::Approval | ThreadListStatus::Input)
-        || candidate.has_child_attention
-    {
+    let own_rank = if card.needs_attention {
         Some(ThreadPriorityRank::NeedsYou)
     } else if candidate.is_remote_delegated_child {
         // Remote delegated children take a Priority place only when asking the user.
         None
     } else if matches!(
-        status,
+        card.status,
         ThreadListStatus::Working | ThreadListStatus::Waiting
     ) {
         Some(ThreadPriorityRank::Working)
+    } else if card.unread || card.woke {
+        Some(ThreadPriorityRank::Unread)
     } else {
-        let last_visited = resolve_last_visited_at_ms(candidate);
-        // Matches RN `resolveThreadListV2WokeAt`: older servers omitting `lastVisitedAt`
-        // (`server_last_visited_at_ms == None`) cannot persist wake acknowledgements.
-        let effective_woke = if candidate.server_last_visited_at_ms.is_none()
-            || candidate.settled_override == SettledOverride::Settled
-        {
-            None
-        } else {
-            candidate.woke_at_ms
-        };
-        if has_unseen_completion(candidate) || is_thread_woke(effective_woke, last_visited) {
-            Some(ThreadPriorityRank::Unread)
-        } else {
-            None
-        }
+        None
     };
-
     apply_launch_lift(own_rank, candidate.launch_lift)
+}
+
+/// Section of one row, or `None` when it is archived.
+pub fn section_for_card_status(
+    candidate: &PriorityThreadCandidate,
+    card: &ThreadCardStatus,
+    rank: Option<ThreadPriorityRank>,
+) -> Option<ThreadListSection> {
+    (!card.archived).then(|| {
+        resolve_thread_list_section(card.snoozed, card.settled, candidate.pinned, rank.is_some())
+    })
 }
 
 /// Exact port of RN `holdThreadPriorityRank` (`threadListPriority.ts:187-198`).
@@ -419,10 +649,9 @@ pub fn sort_and_bucket_priority_threads(
 
     for candidate in candidates {
         let key = candidate.scoped_key();
-        let snoozed = is_thread_snoozed(candidate, now_ms);
-        let settled = is_thread_settled(candidate);
-        let base_rank = resolve_priority_rank(candidate, now_ms);
-        let rank = if snoozed {
+        let card = resolve_thread_card_status(candidate, now_ms);
+        let base_rank = priority_rank_for_card_status(candidate, &card);
+        let rank = if card.snoozed || card.archived {
             None
         } else {
             hold_priority_rank(
@@ -432,8 +661,10 @@ pub fn sort_and_bucket_priority_threads(
             )
         };
 
-        let section =
-            resolve_thread_list_section(snoozed, settled, candidate.pinned, rank.is_some());
+        let Some(section) = section_for_card_status(candidate, &card, rank) else {
+            result.archived.push(key);
+            continue;
+        };
         match section {
             ThreadListSection::Priority => {
                 let final_rank = rank.unwrap_or(ThreadPriorityRank::Unread);
@@ -449,6 +680,7 @@ pub fn sort_and_bucket_priority_threads(
                     rank: final_rank,
                     last_prompt_at_ms: thread_last_prompt_at_ms(candidate),
                     pinned: candidate.pinned,
+                    child_kind: card.child_kind,
                 });
             }
             ThreadListSection::Pinned => result.pinned.push(key),
@@ -674,5 +906,65 @@ mod tests {
         assert!(null_json.contains("\"serverLastVisitedAtMs\":null"));
         let round_tripped_null: PriorityThreadCandidate = serde_json::from_str(&null_json).unwrap();
         assert_eq!(round_tripped_null.server_last_visited_at_ms, Some(None));
+    }
+
+    /// Row fields | status | whether background work holds the row.
+    const CARD_STATUS: &str = r#"
+{} | ready | false
+{"activityRunStatus":"preparing"} | working | false
+{"runtimeStatus":"starting"} | working | false
+{"runtimeStatus":"failed","activityRunStatus":"running"} | working | false
+{"hasActiveRun":true} | working | false
+{"runtimeStatus":"queued","startHold":true} | waiting | false
+{"runtimeStatus":"running","startHold":true} | waiting | false
+{"runtimeStatus":"completed","startHold":true} | ready | false
+{"runtimeStatus":"running","providerWaiting":true} | waiting | false
+{"providerWaiting":true} | ready | false
+{"runtimeStatus":"failed"} | failed | false
+{"runtimeStatus":"completed"} | ready | false
+{"requestKind":"usage_limit"} | limited | false
+{"requestKind":"signin"} | request | false
+{"requestKind":"resend"} | input | false
+{"runtimeStatus":"running","requestKind":"approval"} | approval | false
+{"fenced":true,"hasActiveRun":true,"hasPendingApprovals":true} | ready | false
+{"pendingBackgroundTasks":[{"kind":"subagent"}]} | waiting | true
+{"pendingBackgroundTasks":[{"kind":"command"}]} | ready | false
+{"runtimeStatus":"completed","pendingBackgroundTasks":[{"kind":"command","awaited":true}]} | waiting | true
+{"runtimeStatus":"running","pendingBackgroundTasks":[{"kind":"subagent"}]} | working | false
+{"runtimeStatus":"failed","pendingBackgroundTasks":[{"kind":"subagent"}]} | failed | false
+"#;
+
+    #[test]
+    fn card_status_covers_run_background_and_request_precedence() {
+        for line in CARD_STATUS.trim().lines() {
+            let cells: Vec<&str> = line.split(" | ").collect();
+            let row: PriorityThreadCandidate = serde_json::from_str(cells[0]).unwrap();
+            let card = serde_json::to_value(resolve_thread_card_status(&row, 10_000)).unwrap();
+            assert_eq!(card["status"], cells[1], "{line}");
+            assert_eq!(card["waitingOnBackground"].to_string(), cells[2], "{line}");
+        }
+    }
+
+    #[test]
+    fn card_status_wakes_snoozed_rows_only_for_new_requests_or_failures() {
+        let mut c = base("snoozed");
+        c.snoozed_at_ms = Some(3_000);
+        c.snoozed_until_ms = Some(20_000);
+        c.request_kind = Some(ThreadRequestKind::Question);
+        c.needs_you_at_ms = Some(2_000);
+        assert!(resolve_thread_card_status(&c, 10_000).snoozed);
+        assert!(!resolve_thread_card_status(&c, 20_000).snoozed);
+        c.needs_you_at_ms = Some(4_000);
+        assert!(!resolve_thread_card_status(&c, 10_000).snoozed);
+
+        c.request_kind = None;
+        c.runtime_status = Some(ThreadRuntimeStatus::Failed);
+        c.latest_run_completed_at_ms = Some(2_000);
+        assert!(resolve_thread_card_status(&c, 10_000).snoozed);
+        c.latest_run_completed_at_ms = Some(4_000);
+        assert!(!resolve_thread_card_status(&c, 10_000).snoozed);
+
+        c.archived = true;
+        assert_eq!(resolve_priority_rank(&c, 10_000), None);
     }
 }

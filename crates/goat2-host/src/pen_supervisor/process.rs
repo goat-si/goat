@@ -48,6 +48,13 @@ impl ProcessSpawner for RealProcessSpawner {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
+        // Last, over anything inherited: only the user's own node writes ~/.ssh/goat2-pen (P0 2026-12-22).
+        let home = goat2_engine_api::home::host_home();
+        if let Some(dir) =
+            goat2_mesh::pen::isolated_ssh_dir(config.channel, &config.pen_home, home.as_deref())
+        {
+            cmd.env(config.channel.ssh_dir_env(), dir);
+        }
         let mut child = goat2_engine_api::spawn_guard::OwnedChild::spawn(&mut cmd)
             .map_err(|err| format!("failed to spawn {}: {err}", config.binary.display()))?;
         let stderr_buf = Arc::new(std::sync::Mutex::new(VecDeque::with_capacity(

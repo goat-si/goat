@@ -427,3 +427,74 @@ fn cgate_r1_security_and_options_regressions() {
     );
     assert_eq!(v6_parsed["routeKind"], "direct_lan");
 }
+
+#[test]
+fn https_pen_links_on_goat_hosts_decode_the_pen_qr() {
+    let opts = || Some(json!({ "compiledRelays": [TEST_RELAY], "nowUnixSeconds": NOW_SEC }));
+    let pen = |expires_at: i64| {
+        URL_SAFE_NO_PAD.encode(build_qr_bytes(
+            2,
+            expires_at as u32,
+            &[TEST_RELAY],
+            &[(4, &[100, 64, 1, 9], 47021)],
+        ))
+    };
+    let live = pen(NOW_SEC + 300);
+    let expected = parse_ok(&format!("goat2://pair?pen={live}"), opts());
+
+    for url in [
+        "https://goat.si/pair",
+        "https://pair.goat.si/pair",
+        "https://pair.goat.si/",
+        "https://goat2.app/mobile/pair",
+        "https://nightly.app.trygoat.ai/pair",
+    ] {
+        let parsed = parse_ok(&format!("{url}?pen={live}"), opts());
+        assert_eq!(parsed["kind"], "pen_qr", "{url}");
+        assert_eq!(parsed["scheme"], "https", "{url}");
+        assert_eq!(parsed["penQr"], expected["penQr"], "{url}");
+        assert_eq!(parsed["routeKind"], "tailscale_direct", "{url}");
+        assert!(parsed["targetUrl"].is_null() && parsed["token"].is_null());
+    }
+
+    // The same link behind a custom-scheme `url=` redirect; the outer token does not attach to a Pen QR.
+    let nested = parse_ok(
+        &format!("goat2-dev://pair?token=outer&url=https%3A%2F%2Fgoat.si%2Fpair%3Fpen%3D{live}"),
+        opts(),
+    );
+    assert_eq!(nested["kind"], "pen_qr");
+    assert_eq!(nested["unwrappedFromScheme"], "goat2-dev");
+    assert!(nested["token"].is_null());
+
+    let expired = pen(NOW_SEC - 61);
+    let short = "A".repeat(114);
+    for (query, code) in [
+        (format!("pen={expired}"), "ERR_PAIRING_QR_EXPIRED"),
+        (format!("pen={short}"), "ERR_PAIRING_QR_INVALID"),
+        ("pen=dev_token_1".to_owned(), "ERR_PAIRING_QR_INVALID"),
+        ("pen=".to_owned(), "ERR_PAIRING_MISSING_PARAMS"),
+        ("pen=bad%20pen".to_owned(), "ERR_PAIRING_MALFORMED_PEN"),
+        (
+            format!("pen={live}&pen={live}"),
+            "ERR_PAIRING_MALFORMED_PEN",
+        ),
+    ] {
+        let err = parse_pairing_link_json(
+            format!("https://goat.si/pair?{query}"),
+            opts().map(|v| v.to_string()),
+        )
+        .expect_err(code);
+        assert_eq!(err.code(), code);
+    }
+
+    // Any other host, and any other GOAT path, stays a direct host URL.
+    for url in [
+        "https://hub.example.com/pair",
+        "https://evilpair.goat.si/pair",
+        "https://goat2.app/other",
+    ] {
+        let parsed = parse_ok(&format!("{url}?pen={live}&token=tok-1"), opts());
+        assert_eq!(parsed["kind"], "direct_host_url", "{url}");
+        assert_eq!(parsed["token"], "tok-1", "{url}");
+    }
+}

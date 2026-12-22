@@ -17,7 +17,7 @@ fn base_class_input(id: &str) -> ThreadChildClassificationInput {
     }
 }
 
-fn base_fold_node(id: &str, machine: &str, updated_at_ms: i64) -> ThreadFoldNodeInput {
+pub(super) fn base_fold_node(id: &str, machine: &str, updated_at_ms: i64) -> ThreadFoldNodeInput {
     ThreadFoldNodeInput {
         scoped_id: format!("{machine}:{id}"),
         raw_thread_id: id.to_owned(),
@@ -283,6 +283,7 @@ fn turn_thread_cards_deduplicates_merges_and_resolves_machines() {
             output_omitted: false,
             target_thread_id: Some("thr-a".to_owned()),
             title: Some("Worker A".to_owned()),
+            ..Default::default()
         },
         TurnThreadItemInput {
             run_id: Some("run-1".to_owned()),
@@ -298,6 +299,7 @@ fn turn_thread_cards_deduplicates_merges_and_resolves_machines() {
             output_omitted: false,
             target_thread_id: None,
             title: None,
+            ..Default::default()
         },
         TurnThreadItemInput {
             run_id: Some("run-1".to_owned()),
@@ -312,6 +314,7 @@ fn turn_thread_cards_deduplicates_merges_and_resolves_machines() {
             output_omitted: false,
             target_thread_id: None,
             title: None,
+            ..Default::default()
         },
     ];
 
@@ -704,6 +707,7 @@ fn cgate_r1_regressions_p0_p1_p2_all_covered() {
             output_omitted: false,
             target_thread_id: None,
             title: None,
+            ..Default::default()
         },
         TurnThreadItemInput {
             run_id: Some("r-mcp".to_owned()),
@@ -716,6 +720,7 @@ fn cgate_r1_regressions_p0_p1_p2_all_covered() {
             output_omitted: false,
             target_thread_id: None,
             title: None,
+            ..Default::default()
         },
         TurnThreadItemInput {
             run_id: Some("r-mcp".to_owned()),
@@ -730,6 +735,7 @@ fn cgate_r1_regressions_p0_p1_p2_all_covered() {
             output_omitted: false,
             target_thread_id: None,
             title: None,
+            ..Default::default()
         },
     ]);
     assert_eq!(targets.len(), 4);
@@ -902,6 +908,7 @@ fn cgate_r1_regressions_p0_p1_p2_all_covered() {
         output_omitted: false,
         target_thread_id: None,
         title: None,
+        ..Default::default()
     }]);
     assert_eq!(underscored.len(), 1);
     assert_eq!(underscored[0].thread_id, "t-oc2");

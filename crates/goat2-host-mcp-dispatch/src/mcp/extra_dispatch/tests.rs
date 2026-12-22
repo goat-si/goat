@@ -4527,8 +4527,10 @@ async fn html_preview_file_access_follows_thread_runtime_mode() {
         RuntimeMode::ApprovalRequired,
     )
     .await;
-    let scratch =
-        tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target")).unwrap();
+    // The checkout has no target/ of its own when Cargo builds into another folder.
+    let scratch_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    std::fs::create_dir_all(&scratch_root).unwrap();
+    let scratch = tempfile::tempdir_in(scratch_root).unwrap();
     let image = scratch.path().join("private.png");
     std::fs::write(&image, b"\x89PNG\r\n\x1a\ncontents").unwrap();
     let image = image.to_str().unwrap();

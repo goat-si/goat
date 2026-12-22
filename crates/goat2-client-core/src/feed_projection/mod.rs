@@ -11,11 +11,16 @@ pub mod pagination;
 pub mod replay_gap;
 pub mod requests;
 pub mod turn_items;
+pub mod usage_limit;
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_replay_gap;
+#[cfg(test)]
+mod tests_typed_items;
+#[cfg(test)]
+mod tests_usage_limit;
 
 use crate::indexes::js_trim;
 use thiserror::Error;
@@ -71,6 +76,10 @@ pub use requests::{
     ProjectedRequestSecret, project_inbox_item, project_request_opened, project_request_resolved,
 };
 pub use turn_items::{
-    InheritedInputRole, ProjectedMessageRole, ProjectedToolOutputMeta, ProjectedTurnItem,
-    is_human_input_source_kind, is_placeholder_reply,
+    InheritedInputRole, ProjectedCommandAction, ProjectedFileChangeDetail,
+    ProjectedFileSearchResult, ProjectedMessageRole, ProjectedToolOutputMeta, ProjectedTurnItem,
+    ProjectedWebSearchResult, is_human_input_source_kind, is_placeholder_reply,
+};
+pub use usage_limit::{
+    ProjectedUsageLimitRecovery, USAGE_LIMIT_UNKNOWN_RESET_CONTEXT, project_usage_limit_recovery,
 };

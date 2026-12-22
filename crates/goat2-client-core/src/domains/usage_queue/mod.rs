@@ -31,9 +31,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use time::{
-    ResetCountdown, calculate_reset_countdown, format_duration_ms, format_quota_reset_suffix,
-    format_widget_timestamp_utc, format_widget_timestamp_with_offset, parse_rfc3339_epoch_ms,
-    parse_ymd_to_epoch_days,
+    ResetCountdown, UtcOffsetSpan, ZoneOffsets, calculate_reset_countdown, format_duration_ms,
+    format_quota_reset_suffix, format_widget_timestamp_utc, format_widget_timestamp_with_offset,
+    parse_rfc3339_epoch_ms, parse_ymd_to_epoch_days,
 };
 pub use usage_fleet::aggregate_fleet_usage;
 pub use usage_ledger::{USAGE_ALL_TIME_SINCE_DAY, project_usage_environment_ledger};
@@ -45,8 +45,9 @@ pub use usage_types::{
     WidgetAccount, WidgetProviderState, WidgetSnapshot, WidgetWindow,
 };
 pub use usage_widget::{
-    DEFAULT_MAX_WINDOWS_PER_PROVIDER, LOW_REMAINING_THRESHOLD, SNAPSHOT_MAX_AGE_MS,
-    project_widget_summary, project_widget_summary_with_offset, sanitize_widget_deep_link,
+    DEFAULT_MAX_WINDOWS_PER_PROVIDER, LOW_REMAINING_THRESHOLD, SNAPSHOT_MAX_AGE_MS, WidgetClock,
+    project_widget_summary, project_widget_summary_with_clock, project_widget_summary_with_offset,
+    sanitize_widget_deep_link,
 };
 pub use wire_common::{WireFrameOutput, WireMachineRef};
 pub use wire_subscriptions::{SUPPORTED_SUBSCRIPTION_FRAME_TYPES, build_subscription_frame};
@@ -196,6 +197,24 @@ impl UsageAndQueueOps {
             max_windows_per_provider,
             include_account_breakdown,
             tz_offset_minutes,
+        )
+    }
+
+    pub fn project_widget_summary_in_zone(
+        &self,
+        now_epoch_ms: i64,
+        deep_link_url: &str,
+        max_windows_per_provider: i32,
+        include_account_breakdown: bool,
+        zone: &ZoneOffsets,
+    ) -> WidgetSnapshot {
+        project_widget_summary_with_clock(
+            &self.environments(),
+            now_epoch_ms,
+            deep_link_url,
+            max_windows_per_provider,
+            include_account_breakdown,
+            WidgetClock::Zone(zone),
         )
     }
 }

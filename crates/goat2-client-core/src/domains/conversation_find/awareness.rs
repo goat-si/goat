@@ -71,6 +71,30 @@ pub enum AgentOrigin {
     ProviderNative,
 }
 
+/// What an awareness row or a new draft is to the thread that starts it. Same wire values as
+/// `goat2_client_wire::priority::ThreadChildKind` (Layer 0 crates cannot share the type).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentChildKind {
+    #[default]
+    #[serde(alias = "root", alias = "side_chat")]
+    None,
+    Subagent,
+    #[serde(alias = "launched_subthread")]
+    Subthread,
+}
+
+impl AgentChildKind {
+    /// Noun for sentences about the thread itself.
+    pub fn noun(self) -> &'static str {
+        match self {
+            Self::None => "thread",
+            Self::Subagent => "subagent",
+            Self::Subthread => "subthread",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentRunInput {
@@ -119,6 +143,16 @@ pub struct AgentSnapshotInput {
     #[serde(default)]
     pub completed_at_ms: Option<i64>,
     pub updated_at_ms: i64,
+    /// Omitted by clients that only list subagents.
+    #[serde(default)]
+    pub child_kind: Option<AgentChildKind>,
+}
+
+impl AgentSnapshotInput {
+    /// Rows come from the agent roster, so an unlabelled row is a subagent.
+    pub fn resolved_child_kind(&self) -> AgentChildKind {
+        self.child_kind.unwrap_or(AgentChildKind::Subagent)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,6 +232,7 @@ pub struct AgentOpenTarget {
 #[serde(rename_all = "camelCase")]
 pub struct AgentSheetRow {
     pub id: String,
+    pub child_kind: AgentChildKind,
     pub model: AgentRowModel,
     pub open_target: Option<AgentOpenTarget>,
     pub open_hint: String,
@@ -475,7 +510,10 @@ fn row_title(agent: &AgentSnapshotInput) -> String {
     }
     let prompt = agent.prompt.trim();
     if prompt.is_empty() {
-        "Subagent".into()
+        match agent.resolved_child_kind() {
+            AgentChildKind::Subthread => "Subthread".into(),
+            AgentChildKind::Subagent | AgentChildKind::None => "Subagent".into(),
+        }
     } else {
         agent_prompt_title(prompt)
     }
@@ -518,7 +556,8 @@ pub fn format_agent_duration(milliseconds: i64) -> String {
 
 /// Resolves whether an active agent/workflow can be stopped and which stop RPC target applies.
 pub fn resolve_agent_stop_target(agent: &AgentSnapshotInput) -> Option<AgentStopTarget> {
-    if !agent.status.is_active() {
+    // The stop RPC addresses subagents: a launched subthread is stopped from its own thread.
+    if !agent.status.is_active() || agent.child_kind == Some(AgentChildKind::Subthread) {
         return None;
     }
     if agent.is_workflow {
@@ -618,7 +657,10 @@ pub fn resolve_agent_sheet_row(
             })
     };
 
-    let open_hint = if open_target.is_some() {
+    let child_kind = agent.resolved_child_kind();
+    let open_hint = if open_target.is_some() && child_kind == AgentChildKind::Subthread {
+        "Opens this subthread".into()
+    } else if open_target.is_some() {
         "Opens this agent's thread".into()
     } else if let Some(host) = agent.remote_host.as_deref() {
         format!("Runs on {host}. Connect to it to open this agent's thread.")
@@ -667,6 +709,7 @@ pub fn resolve_agent_sheet_row(
 
     AgentSheetRow {
         id: agent.id.clone(),
+        child_kind,
         model: resolve_agent_row(agent),
         open_target,
         open_hint,

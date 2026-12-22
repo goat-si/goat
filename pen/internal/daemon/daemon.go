@@ -39,7 +39,8 @@ type Options struct {
 	Logf          func(format string, args ...any)
 	// HostKeyGlob finds the local sshd public keys; "none" disables host key records.
 	HostKeyGlob string
-	// KnownHosts is the known_hosts file written from the view; "none" disables it.
+	// KnownHosts is the known_hosts file written from the view; "" is state.SSHFilesFor the store's folder, "none"
+	// disables it.
 	KnownHosts string
 	// SyncEvery is an optional periodic push interval (0 disables periodic sync; pushes run on demand
 	// and on mesh/uplink events). When > 0, each interval is jittered by +/- 25%.
@@ -521,11 +522,7 @@ func New(opt Options) (*Daemon, error) {
 		opt.Awake = awakeClock()
 	}
 	if opt.KnownHosts == "" {
-		p, err := DefaultKnownHosts()
-		if err != nil {
-			return nil, err
-		}
-		opt.KnownHosts = p
+		opt.KnownHosts = state.SSHFilesFor(opt.Store.Dir).KnownHosts
 	}
 	st := opt.Store
 	id, err := st.LoadIdentity()

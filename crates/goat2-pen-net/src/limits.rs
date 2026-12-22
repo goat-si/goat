@@ -283,13 +283,13 @@ pub const TABLE: &[Limit] = &[
     d(
         "daemon.DefaultReplacedBackoff",
         REPLACED_BACKOFF,
-        "pen/internal/daemon/daemon.go:958",
+        "pen/internal/daemon/daemon.go:955",
         "DefaultReplacedBackoff    = 10 * time.Second",
     ),
     d(
         "daemon.DefaultReplacedMaxBackoff",
         REPLACED_MAX_BACKOFF,
-        "pen/internal/daemon/daemon.go:959",
+        "pen/internal/daemon/daemon.go:956",
         "DefaultReplacedMaxBackoff = 60 * time.Second",
     ),
     d(

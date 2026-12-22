@@ -3,9 +3,12 @@
 # proves them. Output stays in this module (git-ignored) and in the worktree's target/goat-pen-rs.
 #
 #   build-goat-pen-rs.sh ios              # ios/Vendor/GoatClientCoreFFI.xcframework (device + arm64 simulator)
+#   build-goat-pen-rs.sh ios --with-macos # the same with an Apple silicon macOS slice, for swift test on a Mac
+#   build-goat-pen-rs.sh macos            # target/goat-pen-rs/macos/Vendor: only the macOS slice and its Swift bindings
+#   build-goat-pen-rs.sh check-macos      # macos, then swift test of a package that links it
 #   build-goat-pen-rs.sh android          # android/src/main/jniLibs/<abi>/libgoat2_client_ffi.so, 16 KB pages
 #   build-goat-pen-rs.sh check-host       # the iOS prelink on this Mac's own target, linked next to expo-sqlite
-#   build-goat-pen-rs.sh preflight ios|android   # exit 0 when this machine can build it, 3 (and why) when not
+#   build-goat-pen-rs.sh preflight ios|macos|android   # exit 0 when this machine can build it, 3 (and why) when not
 #
 # Exit 3 means a toolchain piece is missing (Rust target, Xcode, NDK): release scripts leave goat-pen-rs out in auto
 # mode and fail in strict mode (GOAT_MOBILE_REQUIRE_PEN_RS=1). Every other failure exits 1.
@@ -13,6 +16,10 @@
 # iOS: one prelinked object per slice. "ld -r" with an exported-symbols list keeps only the UniFFI functions the
 # generated header declares global; the bundled SQLite (libsqlite3-sys), std and compiler-builtins become local, so
 # they can neither clash with expo-sqlite's SQLite (three data symbols it leaves unprefixed) nor bind to it.
+# macos needs neither the iOS SDK nor the iOS Rust targets and leaves ios/Vendor and its stamp alone. Its output has the
+# layout of ios/Vendor, so apps/mobile-ios/scripts/sync-goat-client-core.sh --source target/goat-pen-rs/macos/Vendor
+# puts it where apps/mobile-ios/Package.swift looks. That replaces an xcframework with iOS slices there: use
+# ios --with-macos when one checkout needs both. Package.swift must also link the core on macOS to use the slice.
 # Android: the NDK clang links each .so with -z max-page-size=16384 (Play's 16 KB requirement on 64-bit ABIs).
 set -euo pipefail
 
@@ -27,6 +34,9 @@ ios_min="18.0"
 android_api="24"
 android_abis_default="armeabi-v7a,arm64-v8a,x86,x86_64"
 ios_targets=(aarch64-apple-ios aarch64-apple-ios-sim)
+# The macOS platform of apps/mobile-ios/Package.swift.
+macos_min="15.0"
+macos_target=aarch64-apple-darwin
 
 die() { echo "build-goat-pen-rs: $*" >&2; exit 1; }
 unavailable() { echo "build-goat-pen-rs: $*" >&2; exit 3; }
@@ -133,6 +143,13 @@ preflight_ios() {
   require_targets "${ios_targets[@]}"
 }
 
+preflight_macos() {
+  [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || unavailable "the macOS slice needs an Apple silicon Mac"
+  xcrun --sdk macosx --show-sdk-path >/dev/null 2>&1 || unavailable "no macOS SDK: install Xcode and select it (xcode-select -s)"
+  xcrun -f xcodebuild >/dev/null 2>&1 || unavailable "xcodebuild not found"
+  require_targets "$macos_target"
+}
+
 preflight_android() {
   local ndk bin abi version
   version="$(pinned_ndk_version)"
@@ -203,8 +220,10 @@ verify_prelinked() {
   echo "verified: $(wc -l <"$exports" | tr -d ' ') global UniFFI functions, SQLite local, no bitcode ($(basename "$(dirname "$object")"))"
 }
 
+# framework <out dir> <platform name> [framework root] [minimum OS key] [minimum OS]
 framework() {
   local out="$1" platform_name="$2" fw="${3:-$1}/GoatClientCoreFFI.framework"
+  local min_key="${4:-MinimumOSVersion}" min_os="${5:-$ios_min}"
   rm -rf "$fw"
   mkdir -p "$fw/Headers" "$fw/Modules"
   libtool -static -o "$fw/GoatClientCoreFFI" "$out/goat2_client_ffi.o"
@@ -234,23 +253,112 @@ MODULEMAP
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>CFBundleSupportedPlatforms</key><array><string>$platform_name</string></array>
-  <key>MinimumOSVersion</key><string>$ios_min</string>
+  <key>$min_key</key><string>$min_os</string>
 </dict>
 </plist>
 PLIST
 }
 
+# release-mobile uses one codegen unit, so the last crate compiles on a single core. The owner asked (2026-12-20) for
+# iOS builds to split it into 3 units by default; GOAT_PEN_RS_IOS_CODEGEN_UNITS overrides it. The macOS slice follows it.
+# Cargo's job count is left at its default (all logical CPUs).
+read_codegen_units() {
+  codegen_units="${GOAT_PEN_RS_IOS_CODEGEN_UNITS:-3}"
+  case "$codegen_units" in ''|*[!0-9]*|0) die "GOAT_PEN_RS_IOS_CODEGEN_UNITS: expected a positive integer, got '$codegen_units'" ;; esac
+}
+
+# The macOS slice in $work/macos/slice, from the bindings already generated: the same prelink as the iOS slices.
+build_macos_slice() {
+  local slice="$work/macos/slice" fw name
+  read_codegen_units
+  cargo_args=(--target "$macos_target")
+  mobile_cargo "MACOSX_DEPLOYMENT_TARGET=$macos_min" "CARGO_PROFILE_RELEASE_MOBILE_CODEGEN_UNITS=$codegen_units"
+  rm -rf "$slice"
+  mkdir -p "$slice"
+  write_roots "$slice"
+  prelink "$slice" "$repo_root/target/$macos_target/release-mobile/libgoat2_client_ffi.a" \
+    "arm64-apple-macos$macos_min" macos "$macos_min" macosx
+  framework "$slice" MacOSX "$slice" LSMinimumSystemVersion "$macos_min"
+  fw="$slice/GoatClientCoreFFI.framework"
+  # The app links the two system frameworks itself; a Swift package has no such setting, so the module asks for them.
+  # Any link line turns off Clang's automatic one for the framework itself, so that is named too.
+  awk '{ print } /^    export \*$/ { print "    link framework \"GoatClientCoreFFI\""; print "    link framework \"Security\""; print "    link framework \"CoreFoundation\"" }' \
+    "$fw/Modules/module.modulemap" >"$slice/module.modulemap"
+  grep -q 'link framework "Security"' "$slice/module.modulemap" || die "$fw: the module map does not link Security"
+  mv "$slice/module.modulemap" "$fw/Modules/module.modulemap"
+  # macOS frameworks are versioned bundles; Xcode rejects the flat iOS layout there.
+  mkdir -p "$fw/Versions/A/Resources"
+  mv "$fw/Info.plist" "$fw/Versions/A/Resources/"
+  mv "$fw/GoatClientCoreFFI" "$fw/Headers" "$fw/Modules" "$fw/Versions/A/"
+  ln -s A "$fw/Versions/Current"
+  for name in GoatClientCoreFFI Headers Modules Resources; do ln -s "Versions/Current/$name" "$fw/$name"; done
+}
+
+build_macos() {
+  preflight_macos
+  bash "$scripts/check-apple-deps.sh"
+  start_build
+  bindings
+  rm -rf "$work/macos"
+  build_macos_slice
+  local vendor="$work/macos/Vendor"
+  mkdir -p "$vendor"
+  xcodebuild -create-xcframework -framework "$work/macos/slice/GoatClientCoreFFI.framework" \
+    -output "$vendor/GoatClientCoreFFI.xcframework" >/dev/null
+  cp "$generated/GoatClientCore.swift" "$vendor/GoatClientCore.swift"
+  [ "$(node "$scripts/link-state.cjs" fingerprint)" = "$build_fingerprint" ] || {
+    rm -rf "$vendor"
+    die "the Rust sources changed during the build; build again"
+  }
+  echo "macos: $vendor/GoatClientCoreFFI.xcframework"
+}
+
+# The macOS slice in a Swift package shaped like apps/mobile-ios/Package.swift, filled by the app's own sync script.
+check_macos() {
+  build_macos
+  local probe="$work/macos/probe"
+  mkdir -p "$probe/Tests/ProbeTests"
+  bash "$repo_root/apps/mobile-ios/scripts/sync-goat-client-core.sh" --source "$work/macos/Vendor" --dest "$probe/Vendor"
+  cat >"$probe/Package.swift" <<'PACKAGE'
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "GoatClientCoreProbe",
+    platforms: [.macOS(.v15)],
+    targets: [
+        .binaryTarget(name: "GoatClientCoreFFI", path: "Vendor/GoatClientCoreFFI.xcframework"),
+        .target(
+            name: "GoatClientCore", dependencies: ["GoatClientCoreFFI"], path: "Vendor/GoatClientCore",
+            swiftSettings: [.swiftLanguageMode(.v5)]),
+        .testTarget(name: "ProbeTests", dependencies: ["GoatClientCore"]),
+    ]
+)
+PACKAGE
+  cat >"$probe/Tests/ProbeTests/ProbeTests.swift" <<'TESTS'
+import GoatClientCore
+import XCTest
+
+final class ProbeTests: XCTestCase {
+    func testRustEngineRunsOnMacOS() throws {
+        // The first call also runs UniFFI's checksum check of every function against the library.
+        _ = try ClientCoreEngine(config: defaultEngineConfig())
+    }
+}
+TESTS
+  swift test --package-path "$probe"
+  echo "check-macos: swift test links the macOS slice and runs the Rust engine"
+}
+
 build_ios() {
+  local with_macos="$1"
   preflight_ios
+  if [ "$with_macos" -eq 1 ]; then preflight_macos; fi
   bash "$scripts/check-apple-deps.sh"
   start_build
   bindings
   local target out
-  # release-mobile uses one codegen unit, so the last crate compiles on a single core. The owner asked (2026-12-20)
-  # for iOS builds to split it into 3 units by default; GOAT_PEN_RS_IOS_CODEGEN_UNITS overrides it. Cargo's job count
-  # is left at its default (all logical CPUs).
-  local codegen_units="${GOAT_PEN_RS_IOS_CODEGEN_UNITS:-3}"
-  case "$codegen_units" in ''|*[!0-9]*|0) die "GOAT_PEN_RS_IOS_CODEGEN_UNITS: expected a positive integer, got '$codegen_units'" ;; esac
+  read_codegen_units
   for target in "${ios_targets[@]}"; do
     cargo_args=(--target "$target")
     mobile_cargo "IPHONEOS_DEPLOYMENT_TARGET=$ios_min" "CARGO_PROFILE_RELEASE_MOBILE_CODEGEN_UNITS=$codegen_units"
@@ -265,13 +373,18 @@ build_ios() {
     "arm64-apple-ios$ios_min-simulator" ios-simulator "$ios_min" iphonesimulator
   framework "$work/ios/device" iPhoneOS
   framework "$work/ios/simulator" iPhoneSimulator
+  local slices=(
+    -framework "$work/ios/device/GoatClientCoreFFI.framework"
+    -framework "$work/ios/simulator/GoatClientCoreFFI.framework"
+  )
+  if [ "$with_macos" -eq 1 ]; then
+    build_macos_slice
+    slices+=(-framework "$work/macos/slice/GoatClientCoreFFI.framework")
+  fi
   out="$module_dir/ios/Vendor/GoatClientCoreFFI.xcframework"
   rm -rf "$out" "$module_dir/ios/Vendor/GoatClientCoreFFI.stamp.json" "$module_dir/ios/Vendor/GoatClientCore.swift"
   mkdir -p "$module_dir/ios/Vendor"
-  xcodebuild -create-xcframework \
-    -framework "$work/ios/device/GoatClientCoreFFI.framework" \
-    -framework "$work/ios/simulator/GoatClientCoreFFI.framework" \
-    -output "$out" >/dev/null
+  xcodebuild -create-xcframework "${slices[@]}" -output "$out" >/dev/null
   # The pod compiles this copy, so a later generate-bindings.sh cannot pair new bindings with this library.
   cp "$generated/GoatClientCore.swift" "$module_dir/ios/Vendor/GoatClientCore.swift"
   finish_build ios
@@ -417,17 +530,26 @@ CALLER
 }
 
 case "${1:-}" in
-  ios) build_ios ;;
+  ios)
+    case "${2:-}" in
+      "") build_ios 0 ;;
+      --with-macos) build_ios 1 ;;
+      *) die "usage: build-goat-pen-rs.sh ios [--with-macos]" ;;
+    esac
+    ;;
+  macos) build_macos ;;
+  check-macos) check_macos ;;
   android) build_android ;;
   check-host) check_host ;;
   preflight)
     case "${2:-}" in
       ios) preflight_ios ;;
+      macos) preflight_macos ;;
       android) preflight_android ;;
-      *) die "usage: build-goat-pen-rs.sh preflight ios|android" ;;
+      *) die "usage: build-goat-pen-rs.sh preflight ios|macos|android" ;;
     esac
     echo "preflight $2: ok"
     ;;
-  -h|--help) sed -n '2,17p' "$0" ;;
-  *) echo "usage: build-goat-pen-rs.sh ios|android|check-host|preflight ios|android" >&2; exit 64 ;;
+  -h|--help) sed -n '2,23p' "$0" ;;
+  *) echo "usage: build-goat-pen-rs.sh ios [--with-macos]|macos|check-macos|android|check-host|preflight ios|macos|android" >&2; exit 64 ;;
 esac
