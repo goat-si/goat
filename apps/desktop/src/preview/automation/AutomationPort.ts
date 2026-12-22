@@ -100,6 +100,7 @@ export type AutomationRefusalReason =
   | "capture_timeout" | "capture_surface_unavailable" | "transient_frame_navigation"
   | "image_too_large"
   | "unavailable"
+  | "occluded" | "scrolled_occluded" | "scrolled_not_in_viewport"
   /** Compare-and-write: a person changed the target field since the agent last knew its value. */
   | "user_edited_field"
   | "disconnected"
@@ -398,11 +399,11 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
   /** Read-only pre-click hit test: whether a click at point (target frame viewport) or the node's center lands on it. */
   probeClickTarget?(ref: AgentTabRef, target: { readonly backendNodeId: number; readonly frameId?: string }, options?: { readonly point?: { readonly x: number; readonly y: number }; readonly timeoutMs?: number; readonly deadlineAt?: number }): Promise<{ readonly state: "visible" | "not_in_viewport" | "occluded" | "unknown" } | AutomationRefusal>;
   /** The value is a call argument only: never persisted, logged, emitted or returned. */
-  fillSecret(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly kind?: "secret" | "one_time_code"; readonly deadlineAt?: number }, value: string): Promise<AutomationReceipt>;
+  fillSecret(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly frameId?: string; readonly kind?: "secret" | "one_time_code"; readonly deadlineAt?: number }, value: string): Promise<AutomationReceipt>;
   /** Host-only login form fill; returns only value-free delivery metadata. */
-  fillLogin?(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly deadlineAt?: number }, credentials: { readonly username?: string; readonly password?: string }): Promise<FillDeliveryResult>;
+  fillLogin?(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly frameId?: string; readonly deadlineAt?: number }, credentials: { readonly username?: string; readonly password?: string }): Promise<FillDeliveryResult>;
   /** Host-only payment card form fill; returns only value-free delivery metadata. */
-  fillCard?(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly deadlineAt?: number }, card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string }): Promise<FillDeliveryResult>;
+  fillCard?(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly frameId?: string; readonly deadlineAt?: number }, card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string }): Promise<FillDeliveryResult>;
   /** Read-only editable target classification (specialized vs rich_editor vs native_textarea vs native_input). */
   classifyEditableInput?(ref: AgentTabRef, backendNodeId?: number, options?: { readonly frameId?: string }): Promise<{ readonly kind: "specialized" | "rich_editor" | "native_textarea" | "native_input" } | AutomationRefusal>;
   /** Sets specialized non-text <input> values (date/time/color/range); returns not_specialized + inputKind for text/rich editors. */

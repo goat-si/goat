@@ -30,7 +30,7 @@ public enum HostFrameDomain: String, Sendable, Equatable, CaseIterable {
     case computerUse = "computer_use", clientPreferences = "client_preferences", liveView = "live_view", board
 }
 
-/// Exhaustive 85-variant `HostFrame` route discriminant (`crates/goat2-client-core/src/ingest/types.rs`).
+/// Exhaustive 86-variant `HostFrame` route discriminant (`crates/goat2-client-core/src/ingest/types.rs`).
 public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
     case projects = "projects", threadGroups = "thread_groups", providers = "providers", inbox = "inbox"
     case attention = "attention", settings = "settings", cardsReset = "cards_reset", cardChanged = "card_changed"
@@ -52,7 +52,7 @@ public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
     case vcsCommits = "vcs_commits", vcsDiff = "vcs_diff", vcsPatch = "vcs_patch"
     case vcsDiffFileContents = "vcs_diff_file_contents", checkpointRestore = "checkpoint_restore"
     case checkpointRedo = "checkpoint_redo", gitActionProgress = "git_action_progress"
-    case error = "error", ping = "ping", commandResult = "command_result"
+    case error = "error", ping = "ping", clientPong = "client_pong", commandResult = "command_result"
     case botChanged = "bot_changed", botRemoved = "bot_removed", botWorkChanged = "bot_work_changed"
     case proactiveChanged = "proactive_changed", terminalOutput = "terminal_output"
     case terminalExited = "terminal_exited", terminalResized = "terminal_resized"
@@ -84,7 +84,7 @@ public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
         case .phones, .phonePairing, .phonePairingEnded, .phoneInviteEnded: .phones
         case .notificationDismissed, .temporaryWebSessionAlert, .phoneAlert: .notifications
         case .vcsCommits, .vcsDiff, .vcsPatch, .vcsDiffFileContents, .gitActionProgress, .vcsStatusChanged, .vcsBranchChanged: .vcs
-        case .checkpointRestore, .checkpointRedo: .checkpoints; case .error, .ping, .commandResult: .protocolFrame
+        case .checkpointRestore, .checkpointRedo: .checkpoints; case .error, .ping, .clientPong, .commandResult: .protocolFrame
         case .botChanged, .botRemoved, .botWorkChanged: .bots; case .proactiveChanged: .proactive
         case .terminalOutput, .terminalExited, .terminalResized, .terminalStatus, .terminalResume: .terminal
         case .workspaceWatching, .workspaceChanged: .workspace
@@ -363,7 +363,7 @@ public enum HostFrameRouter {
         case .vcsCommits: .vcsCommits; case .vcsDiff: .vcsDiff; case .vcsPatch: .vcsPatch
         case .vcsDiffFileContents: .vcsDiffFileContents; case .checkpointRestore: .checkpointRestore
         case .checkpointRedo: .checkpointRedo; case .gitActionProgress: .gitActionProgress
-        case .error: .error; case .ping: .ping; case .commandResult: .commandResult
+        case .error: .error; case .ping: .ping; case .clientPong: .clientPong; case .commandResult: .commandResult
         case .botChanged: .botChanged; case .botRemoved: .botRemoved; case .botWorkChanged: .botWorkChanged
         case .proactiveChanged: .proactiveChanged; case .terminalOutput: .terminalOutput
         case .terminalExited: .terminalExited; case .terminalResized: .terminalResized

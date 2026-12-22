@@ -239,10 +239,21 @@ async fn screenshots_mask_password_fields_in_rust() {
     // Inside the password box: the mask color; far from anything: the white page.
     assert_eq!(image.get_pixel(150, 40).0, [128, 128, 128, 255]);
     assert_eq!(image.get_pixel(1000, 600).0, [255, 255, 255, 255]);
-    assert_eq!(
-        refusal(send(&port, json!({"op": "screenshot", "tabRef": tab, "region": {"x": 0, "y": 0, "width": 10, "height": 10}})).await),
-        "unsupported_op"
+    // A region starting inside the masked field holds only the mask.
+    let region = json!({"x": 145, "y": 35, "width": 10, "height": 10});
+    let (_, cut) = ok_parts(
+        send(
+            &port,
+            json!({"op": "screenshot", "tabRef": tab, "region": region}),
+        )
+        .await,
     );
+    let cut = base64::engine::general_purpose::STANDARD
+        .decode(cut.unwrap()["base64"].as_str().unwrap())
+        .unwrap();
+    let cut = image::load_from_memory(&cut).unwrap().to_rgba8();
+    assert_eq!(cut.dimensions(), (10, 10));
+    assert!(cut.pixels().all(|p| p.0 == [128, 128, 128, 255]));
     port.shutdown().await;
 }
 

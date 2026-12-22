@@ -371,7 +371,7 @@ struct ComposerSkillMenu: View {
     @State private var dismissedStart: Int?
 
     private var trigger: ComposerTrigger? {
-        ComposerSkillMenuLogic.skillTrigger(text: viewModel.draftText, cursorUTF16: cursorUTF16)
+        ComposerSkillMenuLogic.skillTrigger(text: viewModel.composerTriggerText, cursorUTF16: cursorUTF16)
     }
 
     var body: some View {
@@ -393,7 +393,7 @@ struct ComposerSkillMenu: View {
                     ),
                     errorMessage: rows.isEmpty ? nil : catalog.errorMessage,
                     onSelect: { row in
-                        let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.draftText)
+                        let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.composerText)
                         onApply(applied.text, applied.cursorUTF16)
                     },
                     onDismiss: { dismissedStart = trigger.rangeStart },

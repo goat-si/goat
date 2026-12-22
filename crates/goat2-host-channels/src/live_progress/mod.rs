@@ -5,7 +5,11 @@
 //! sends them. One task per conversation owns every write. Everything here is best effort: the durable outbox alone
 //! delivers answers, and nothing here delays it. Only [hop] knows how a connection reaches its platform.
 
+pub(crate) mod discord;
+#[cfg(test)]
+pub(crate) mod discord_fake;
 pub(crate) mod hop;
+pub(crate) mod hop_discord;
 mod ledger;
 mod machine;
 mod projector;
@@ -281,7 +285,19 @@ impl LiveProgress {
 
     /// Reopens the registry after [Self::shutdown], for a supervisor that starts again.
     pub(crate) fn reopen(&self) {
-        self.lock().closed = false;
+        let mut registry = self.lock();
+        registry.closed = false;
+        registry.swept.clear();
+    }
+
+    /// An answer is about to take over this message: no clean-up may delete it. False when that could not be recorded.
+    pub(crate) fn disown(&self, row: &Posted) -> bool {
+        self.ledger.remove(row)
+    }
+
+    /// The answer was refused: the message is progress again.
+    pub(crate) fn remember(&self, row: &Posted) {
+        self.ledger.add(row, crate::unified_manager::now_ms());
     }
 
     /// Deletes messages of a connection that no task answers for, once per connect. `target` builds the transport of a
@@ -312,6 +328,10 @@ impl LiveProgress {
                 }
                 let mut again = Vec::new();
                 for row in left {
+                    // An answer took it over since.
+                    if live.upgrade().is_none_or(|live| !live.ledger.has(&row)) {
+                        continue;
+                    }
                     let handle = LiveHandle(row.message.clone());
                     let gone = target(&row.channel)
                         .edit_or_delete(&handle, LiveChange::Delete)
@@ -411,6 +431,10 @@ impl LiveProgress {
                     let row = follow.row(handle);
                     self.lock().owned.insert(row.clone());
                     self.ledger.add(&row, crate::unified_manager::now_ms());
+                    // Checked after the record: an answer that comes later removes it itself.
+                    if !follow.transport.shows_progress(handle) {
+                        self.ledger.remove(&row);
+                    }
                 }
                 posted.map(Some)
             }
@@ -572,7 +596,8 @@ impl Run {
                 .set_reply(source.reply_state(thread, self.follow.since_ms));
         }
         self.machine.set_busy(busy, Instant::now());
-        let active = !self.machine.ending();
+        // A message on its way out keeps what it was: a retried delete is still the same delete.
+        let active = !self.machine.ending() && (self.active || self.machine.following());
         if active != std::mem::replace(&mut self.active, active) {
             self.follow.transport.set_active(active);
         }

@@ -91,8 +91,10 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
 
     /// Marks the start of a disclosure expand/collapse inside the feed, suppressing mid-transition
     /// anchor jumps that trigger iOS 18/26 `LazyVStack` blank-white viewport culling.
+    /// With `keepsPlace` the reader opened something to read it from here, so the chat stops following its end.
     @discardableResult
-    mutating func beginDisclosureToggle() -> UInt64 {
+    mutating func beginDisclosureToggle(keepsPlace: Bool = false) -> UInt64 {
+        if keepsPlace { isFollowingBottom = false }
         isDisclosureSettling = true
         isProgrammaticJumpSettling = false
         consecutiveUnsettledAnchors = 0
@@ -129,6 +131,16 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
     /// unread pill) so `handleGeometryChange` does not immediately pull the user back to the bottom (`R2 P1-1`).
     mutating func releaseBottomFollowForJump() {
         isFollowingBottom = false
+        consecutiveUnsettledAnchors = 0
+    }
+
+    /// Goes back to following the end, whatever held the chat elsewhere.
+    mutating func followEnd() {
+        isFollowingBottom = true
+        isAnimatedScroll = false
+        isDisclosureSettling = false
+        isProgrammaticJumpSettling = false
+        disclosureSettleGeneration &+= 1
         consecutiveUnsettledAnchors = 0
     }
 

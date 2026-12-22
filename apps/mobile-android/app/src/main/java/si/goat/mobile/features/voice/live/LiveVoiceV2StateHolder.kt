@@ -22,24 +22,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
-/**
- * Platform audio capture/playback seam for full-duplex Live Voice v2.
- * All capture & playback resources MUST be released on [releaseAll].
- */
-interface LiveVoiceAudioBridge {
-    suspend fun requestCapturePermission(): Boolean = true
-    fun startCapture(sampleRateHz: Int, onPcmChunk: (ByteArray, Float) -> Unit): Boolean
-    suspend fun startCaptureSuspended(sampleRateHz: Int, onPcmChunk: (ByteArray, Float) -> Unit): Boolean =
-        startCapture(sampleRateHz, onPcmChunk)
-    fun setCaptureMuted(muted: Boolean)
-    fun stopCapture()
-    fun configurePlayback(sampleRateHz: Int) = Unit
-    suspend fun configurePlaybackSuspended(sampleRateHz: Int) = configurePlayback(sampleRateHz)
-    fun playAudioChunk(pcm16Bytes: ByteArray)
-    fun cutPlayback()
-    fun releaseAll()
-}
-
 private data class StartParams(
     val targetRef: String,
     val offer: LiveV2Offer,
@@ -67,6 +49,18 @@ class LiveVoiceV2StateHolder(
     private val stateLock = Any()
     private val _state = MutableStateFlow(LiveVoiceV2UiSnapshot(byok = byokStore.state.value, actions = this))
     val state: StateFlow<LiveVoiceV2UiSnapshot> = _state.asStateFlow()
+
+    init {
+        audioBridge.setRouteListener(object : LiveVoiceAudioRouteListener {
+            override fun onRouteChanged(route: LiveVoiceAudioRoute) = _state.update { it.copy(audioRoute = route) }
+
+            override fun onHeadsetLost(playsAloud: Boolean) {
+                setMuted(true)
+                if (playsAloud && !_state.value.isSpeakerMuted) toggleSpeaker()
+                _state.update { it.copy(headsetLost = true) }
+            }
+        })
+    }
 
     private val byokObserverJob: Job = scope.launch {
         byokStore.state.collect { byokUi ->
@@ -140,6 +134,7 @@ class LiveVoiceV2StateHolder(
         _state.update {
             it.copy(
                 isMuted = muted,
+                headsetLost = false,
                 inputLevel = if (muted) 0f else it.inputLevel,
             )
         }
@@ -151,6 +146,15 @@ class LiveVoiceV2StateHolder(
             _state.update { it.copy(isSpeakerMuted = silent) }
             if (silent) audioBridge.cutPlayback()
         }
+    }
+
+    override fun setSpeakerOn(on: Boolean) = audioBridge.setSpeakerOn(on)
+
+    override fun typeReply(text: String, onSent: (Boolean) -> Unit) {
+        val socket = activeSocket
+        val binding = activeBinding
+        if (socket == null || binding == null) return onSent(false)
+        scope.launch { onSent(wireClient.sendControl(socket, binding, LiveV2ClientControl.TypedInput(text)).isSuccess) }
     }
 
     /** Answers one open approval. A request is answered once, unless the socket refused to send the answer. */
@@ -391,6 +395,7 @@ class LiveVoiceV2StateHolder(
                 it.copy(
                     sessionState = LiveVoiceV2SessionState.LISTENING,
                     sessionId = started.sessionId,
+                    canType = started.acceptedFeatures.canType,
                     reconnectAttempt = 0,
                     error = null,
                 )
@@ -689,6 +694,9 @@ class LiveVoiceV2StateHolder(
                     reconnectAttempt = 0,
                     error = error,
                     workCards = workCards.cards,
+                    canType = false,
+                    audioRoute = null,
+                    headsetLost = false,
                 )
             }
             Triple(socket, binding, unanswered)

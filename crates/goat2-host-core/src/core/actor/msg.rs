@@ -441,6 +441,8 @@ pub enum Msg {
     },
     SwitchBranch {
         target_run_id: RunId,
+        /// The remote caller's live access, read again before the session ends and before the write.
+        authority: Option<goat2_host_mesh::caller_authority::CallerAuthority>,
         reply: oneshot::Sender<Result<goat2_contracts::BranchSwitchedResult, Refusal>>,
     },
     /// P0-01.8: the withdrawal of session `pgen` failed or timed out: stop that session.

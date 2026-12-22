@@ -107,6 +107,8 @@ pub(super) fn read_command(workdir: &Path) -> std::process::Command {
         .env("GIT_TERMINAL_PROMPT", "0")
         .args(["--no-pager", "--no-optional-locks"])
         .args(["-c", "core.fsmonitor=false", "-c", hooks])
+        // Never a repository laid out in the folder itself, which a sandboxed program can make.
+        .args(["-c", "safe.bareRepository=explicit"])
         .args(["-c", "core.sshCommand=", "-c", "protocol.ext.allow=never"])
         .args(["-c", "core.pager=cat", "-c", "diff.external="]);
     command
@@ -840,4 +842,56 @@ pub(crate) fn git_check_ignore(workdir: &Path, paths: &[String]) -> Option<Vec<b
         }
     }
     Some(paths.iter().map(|p| ignored.contains(p)).collect())
+}
+
+#[cfg(all(test, unix))]
+mod planted_repository_tests {
+    use super::*;
+    /// A folder a sandboxed program turned into a repository without `.git`: its config runs a command that
+    /// leaves `ran` behind.
+    #[cfg(unix)]
+    fn planted_repository() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        git(&["init", "-q", "--bare", "."]);
+        for (key, value) in [
+            ("core.bare", "false"),
+            ("core.worktree", "."),
+            ("core.fsmonitor", "touch ran; false"),
+            (
+                "remote.origin.url",
+                "https://gitlab.example.test/team/repo.git",
+            ),
+        ] {
+            git(&["--git-dir=.", "config", key, value]);
+        }
+        std::fs::write(dir.path().join("tracked"), "x").unwrap();
+        git(&[
+            "--git-dir=.",
+            "-c",
+            "core.fsmonitor=false",
+            "add",
+            "tracked",
+        ]);
+        assert!(!dir.path().join("ran").exists());
+        dir
+    }
+
+    #[test]
+    fn reads_refuse_a_planted_repository() {
+        let dir = planted_repository();
+        assert!(
+            run_git(dir.path(), &["rev-parse", "--git-dir"], None)
+                .is_none_or(|(code, _)| code != 0)
+        );
+        assert!(!dir.path().join("ran").exists());
+    }
 }

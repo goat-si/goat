@@ -40,6 +40,7 @@ pub mod recall;
 pub mod receipts;
 pub mod search_embed;
 pub mod service;
+pub mod sidecar_gc;
 pub mod watcher;
 
 pub use access::{

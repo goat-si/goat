@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.list
 
+import si.goat.mobile.R
 import si.goat.mobile.features.threads.ThreadListActionCall
 
 /**
@@ -7,7 +8,7 @@ import si.goat.mobile.features.threads.ThreadListActionCall
  * (`features/threads/threadListV2.ts:130-154`, `thread-list-v2-items.tsx:643-968,1371-1488`,
  * `thread-list-v2-menu-actions.ts:3-46`, `threadForkChoices.ts:82-99`).
  */
-object ThreadRowActionResolver {
+internal object ThreadRowActionResolver {
 
     /** RN `TRIAGE_MENU_ACTION_IDS` (`thread-list-v2-items.tsx:118`). */
     private fun isTriageAction(action: ThreadRowAction?): Boolean = when (action) {
@@ -100,6 +101,7 @@ object ThreadRowActionResolver {
             return buildList {
                 add(copyThread)
                 addAll(buildRemoteMenuEntries(ctx))
+                addAll(buildGroupEntries(ctx))
                 add(copyId)
             }
         }
@@ -120,7 +122,7 @@ object ThreadRowActionResolver {
         val delete = if (ThreadListActionCall.DELETE in ctx.availableCalls) {
             listOf(ThreadRowMenuEntry("delete", "Delete", ThreadRowAction.Delete, ThreadRowActionIcon.DELETE, destructive = true))
         } else emptyList()
-        val titles = buildTitleEntries(ctx) + buildParentEntries(ctx)
+        val titles = buildTitleEntries(ctx) + buildParentEntries(ctx) + buildGroupEntries(ctx)
         val autoSettle = buildAutoSettleEntries(ctx)
 
         return when {
@@ -213,7 +215,49 @@ object ThreadRowActionResolver {
                     },
                 )
             }
+            if (ctx.canArrange && ctx.entry.thread.isPinned) {
+                add(
+                    ThreadRowMenuEntry(
+                        "arrange-pinned", "", ThreadRowAction.ArrangePinned, ThreadRowActionIcon.ARRANGE, titleRes = R.string.b22_list_arrange_title,
+                    ),
+                )
+            }
         }
+
+    /** Web `threadSectionMenuItem` (`sectionMenu.ts:29-43`): the groups to move to, a new one, and the ones to leave. */
+    private fun buildGroupEntries(ctx: ThreadRowActionContext): List<ThreadRowMenuEntry> = buildList {
+        val (memberOf, others) = ctx.groups.options.partition { it.isMember }
+        val targets = others.map { group ->
+            ThreadRowMenuEntry(
+                id = "group-add:${group.groupId}",
+                title = group.title.orEmpty(),
+                action = ThreadRowAction.MoveToGroup(group.environmentId, group.groupId),
+                titleRes = R.string.b22_list_untitled_group.takeIf { group.title.isNullOrBlank() },
+            )
+        }
+        val create = ctx.groups.creationEnvironmentId?.let {
+            ThreadRowMenuEntry("group-new", "", ThreadRowAction.NewGroupWithThread(it), titleRes = R.string.b22_list_new_group_with_thread)
+        }
+        if (targets.isNotEmpty() || create != null) {
+            add(
+                ThreadRowMenuEntry(
+                    "move-to-group", "", null, ThreadRowActionIcon.GROUP,
+                    children = targets + listOfNotNull(create), titleRes = R.string.b22_list_move_to_group,
+                ),
+            )
+        }
+        memberOf.forEach { group ->
+            add(
+                ThreadRowMenuEntry(
+                    id = "group-remove:${group.groupId}",
+                    title = group.title.orEmpty(),
+                    action = ThreadRowAction.RemoveFromGroup(group.environmentId, group.groupId),
+                    icon = ThreadRowActionIcon.REMOVE_FROM_GROUP,
+                    titleRes = if (group.title.isNullOrBlank()) R.string.b22_list_remove_from_untitled_group else R.string.b22_list_remove_from_group,
+                ),
+            )
+        }
+    }
 
     private fun buildTitleEntries(ctx: ThreadRowActionContext): List<ThreadRowMenuEntry> = buildList {
         val meta = ctx.metadata

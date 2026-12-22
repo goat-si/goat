@@ -34,6 +34,8 @@ pub(super) fn recover_with(
     keys: &dyn PeerKeys,
     now_ms: u64,
 ) -> Result<RecoveryReport, TransferError> {
+    let operations = super::transfer_operations(data_dir);
+    let _one_at_a_time = operations.lock().unwrap_or_else(|p| p.into_inner());
     let mut report = RecoveryReport::default();
     for journal in TransferJournal::list(data_dir)? {
         let id = journal.transfer_id.clone();
@@ -92,9 +94,9 @@ fn recover_export(
             super::retire_export(data_dir, gateway, journal)?;
             return Ok(ExportOutcome::Retired);
         }
-        // No bundle left the machine: releasing the fence locally is safe without asking the relay.
+        // No bundle left the machine, so no target can bind: only a hold that was asked for has to be released.
         S::Fenced => {
-            super::abort_export(data_dir, gateway, journal)?;
+            super::abort_export(data_dir, gateway, relay, journal)?;
             return Ok(ExportOutcome::Aborted);
         }
         S::Exported => {}
@@ -154,6 +156,12 @@ fn recover_one(
             data_dir, gateway, journal, relay, signer, keys, now_ms, false,
         )?;
         return Ok(RecoveryOutcome::Activated);
+    }
+    // Held for this move: the source or the owner decides whether it goes on. Rolling back here would end a live one.
+    if binding.hub_epoch == journal.old_hub_epoch
+        && binding.state == goat2_contracts::public_webhook::PublicWebhookBindingState::Migrating
+    {
+        return Ok(RecoveryOutcome::Deferred);
     }
     // Only the old epoch proves this transfer never activated remotely. A newer epoch, or the next epoch on another
     // node, is ambiguous for this journal: keep the quarantine (fenced, invisible, accepting nothing) and report it.

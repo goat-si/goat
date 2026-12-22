@@ -1,0 +1,220 @@
+diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
+index 6eb741a..b5185f0 100644
+--- a/src/terminal/Screen.zig
++++ b/src/terminal/Screen.zig
+@@ -1404,6 +1404,28 @@ pub fn cursorResetWrap(self: *Screen) void {
+     }
+ }
+ 
++/// Separate the row at the given pin from the row above it: neither row
++/// is part of the same soft-wrapped line anymore. Used when an erase clears
++/// the start of a row, so selection and reflow never join the cleared row
++/// with text it no longer continues. The row above may be in scrollback.
++pub fn resetWrapAbove(self: *Screen, pin: Pin) void {
++    pin.rowAndCell().row.wrap_continuation = false;
++
++    const above = pin.up(1) orelse return;
++    const row = above.rowAndCell().row;
++    if (!row.wrap) return;
++    row.wrap = false;
++
++    // A spacer head only stands in for a wide character that wrapped.
++    const cells = above.cells(.all);
++    const last = above.node.data.size.cols - 1;
++    if (cells[last].wide == .spacer_head) self.clearCells(
++        &above.node.data,
++        row,
++        cells[last..][0..1],
++    );
++}
++
+ /// Options for scrolling the viewport of the terminal grid. The reason
+ /// we have this in addition to PageList.Scroll is because we have additional
+ /// scroll behaviors that are not part of the PageList.Scroll enum.
+diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
+index 74d6b8f..3abc353 100644
+--- a/src/terminal/Terminal.zig
++++ b/src/terminal/Terminal.zig
+@@ -2961,6 +2961,11 @@ pub fn eraseLine(
+     mode: csi.EraseLine,
+     protected_req: bool,
+ ) void {
++    // We respect protected attributes if explicitly requested (probably
++    // a DECSEL sequence) or if our last protected mode was ISO even if its
++    // not currently set.
++    const protected = self.screens.active.protected_mode == .iso or protected_req;
++
+     // Get our start/end positions depending on mode.
+     const start, const end = switch (mode) {
+         .right => right: {
+@@ -2989,9 +2994,11 @@ pub fn eraseLine(
+             break :left .{ 0, x + 1 };
+         },
+ 
+-        // Note that it seems like complete should reset the soft-wrap
+-        // state of the line but in xterm it does not.
+-        .complete => .{ 0, self.cols },
++        // A cleared line continues nothing and nothing continues it.
++        .complete => complete: {
++            if (!protected) self.screens.active.cursorResetWrap();
++            break :complete .{ 0, self.cols };
++        },
+ 
+         else => {
+             log.err("unimplemented erase line mode: {}", .{mode});
+@@ -2999,6 +3006,12 @@ pub fn eraseLine(
+         },
+     };
+ 
++    // Clearing from the first column to the end separates the row from the
++    // soft-wrapped row above it. Protected cells keep their line.
++    if (!protected and start == 0 and end == self.cols) {
++        self.screens.active.resetWrapAbove(self.screens.active.cursor.page_pin.*);
++    }
++
+     // All modes will clear the pending wrap state and we know we have
+     // a valid mode at this point.
+     self.screens.active.cursor.pending_wrap = false;
+@@ -3012,11 +3025,6 @@ pub fn eraseLine(
+         break :cells cells - self.screens.active.cursor.x;
+     };
+ 
+-    // We respect protected attributes if explicitly requested (probably
+-    // a DECSEL sequence) or if our last protected mode was ISO even if its
+-    // not currently set.
+-    const protected = self.screens.active.protected_mode == .iso or protected_req;
+-
+     // If we're not respecting protected attributes, we can use a fast-path
+     // to fill the entire line.
+     if (!protected) {
+@@ -3111,6 +3119,11 @@ pub fn eraseDisplay(
+                 protected,
+             );
+ 
++            // Scrollback no longer continues into the active area.
++            if (!protected) self.screens.active.resetWrapAbove(
++                self.screens.active.pages.getTopLeft(.active),
++            );
++
+             // Unsets pending wrap state
+             self.screens.active.cursor.pending_wrap = false;
+ 
+@@ -3148,6 +3161,15 @@ pub fn eraseDisplay(
+             // Erase to the left (including the cursor)
+             self.eraseLine(.left, protected_req);
+ 
++            // Separate the first row that survives from the erased rows, and
++            // the first erased row from scrollback.
++            if (!protected) {
++                self.screens.active.resetWrapAbove(self.screens.active.cursor.page_pin.*);
++                self.screens.active.resetWrapAbove(
++                    self.screens.active.pages.getTopLeft(.active),
++                );
++            }
++
+             // All lines above
+             if (self.screens.active.cursor.y > 0) {
+                 self.screens.active.clearRows(
+@@ -11766,6 +11788,102 @@ test "Terminal: eraseLine resets wrap" {
+     }
+ }
+ 
++/// The wrap flags of an active row, for the erase tests below.
++fn testWrapFlags(t: *Terminal, y: size.CellCountInt) [2]bool {
++    const cell = t.screens.active.pages.getCell(.{ .active = .{ .x = 0, .y = y } }).?;
++    return .{ cell.row.wrap, cell.row.wrap_continuation };
++}
++
++test "Terminal: eraseLine right from the first column separates the row above" {
++    const alloc = testing.allocator;
++    var t = try init(alloc, .{ .rows = 5, .cols = 5 });
++    defer t.deinit(alloc);
++
++    for ("ABCDE12345xyz") |c| try t.print(c);
++    try testing.expectEqual([2]bool{ true, true }, testWrapFlags(&t, 1));
++
++    // Away from the first column the row still continues the one above.
++    t.setCursorPos(2, 3);
++    t.eraseLine(.right, false);
++    try testing.expectEqual([2]bool{ true, false }, testWrapFlags(&t, 0));
++    try testing.expectEqual([2]bool{ false, true }, testWrapFlags(&t, 1));
++
++    t.setCursorPos(2, 1);
++    t.eraseLine(.right, false);
++    try testing.expectEqual([2]bool{ false, false }, testWrapFlags(&t, 0));
++    try testing.expectEqual([2]bool{ false, false }, testWrapFlags(&t, 1));
++    try testing.expectEqual([2]bool{ false, false }, testWrapFlags(&t, 2));
++}
++
++test "Terminal: eraseLine complete separates the row from both neighbours" {
++    const alloc = testing.allocator;
++    var t = try init(alloc, .{ .rows = 5, .cols = 5 });
++    defer t.deinit(alloc);
++
++    for ("ABCDE12345xyz") |c| try t.print(c);
++    t.setCursorPos(2, 3);
++    t.eraseLine(.complete, false);
++    for (0..3) |y| try testing.expectEqual(
++        [2]bool{ false, false },
++        testWrapFlags(&t, @intCast(y)),
++    );
++    {
++        const str = try t.plainString(testing.allocator);
++        defer testing.allocator.free(str);
++        try testing.expectEqualStrings("ABCDE\n\nxyz", str);
++    }
++
++    // Reflow must not join what the erase separated.
++    try t.resize(alloc, 10, 5);
++    {
++        const str = try t.plainString(testing.allocator);
++        defer testing.allocator.free(str);
++        try testing.expectEqualStrings("ABCDE\n\nxyz", str);
++    }
++}
++
++test "Terminal: eraseLine complete keeps the wrap of a protected row" {
++    const alloc = testing.allocator;
++    var t = try init(alloc, .{ .rows = 5, .cols = 5 });
++    defer t.deinit(alloc);
++
++    t.setProtectedMode(.iso);
++    for ("ABCDE123") |c| try t.print(c);
++    t.setCursorPos(2, 1);
++    t.eraseLine(.complete, false);
++    try testing.expectEqual([2]bool{ true, false }, testWrapFlags(&t, 0));
++    try testing.expectEqual([2]bool{ false, true }, testWrapFlags(&t, 1));
++}
++
++test "Terminal: eraseDisplay above separates the first surviving row and scrollback" {
++    const alloc = testing.allocator;
++    var t = try init(alloc, .{ .rows = 3, .cols = 5, .max_scrollback = 10_000 });
++    defer t.deinit(alloc);
++
++    // Four wrapped rows: the first is in scrollback.
++    for ("ABCDE12345abcdeXYZ") |c| try t.print(c);
++    t.setCursorPos(3, 1);
++    t.eraseDisplay(.above, false);
++    for (0..3) |y| try testing.expectEqual(
++        [2]bool{ false, false },
++        testWrapFlags(&t, @intCast(y)),
++    );
++    const history = t.screens.active.pages.getCell(.{ .screen = .{} }).?;
++    try testing.expect(!history.row.wrap);
++}
++
++test "Terminal: eraseDisplay complete separates scrollback" {
++    const alloc = testing.allocator;
++    var t = try init(alloc, .{ .rows = 3, .cols = 5, .max_scrollback = 10_000 });
++    defer t.deinit(alloc);
++
++    for ("ABCDE12345abcdeXYZ") |c| try t.print(c);
++    t.eraseDisplay(.complete, false);
++    const history = t.screens.active.pages.getCell(.{ .screen = .{} }).?;
++    try testing.expect(!history.row.wrap);
++    try testing.expectEqual([2]bool{ false, false }, testWrapFlags(&t, 0));
++}
++
+ test "Terminal: eraseLine right preserves background sgr" {
+     const alloc = testing.allocator;
+     var t = try init(alloc, .{ .rows = 5, .cols = 5 });

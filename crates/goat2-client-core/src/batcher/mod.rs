@@ -97,6 +97,7 @@ fn barrier(kind: &str) -> bool {
             "phone_hello"
                 | "ping"
                 | "pong"
+                | "client_pong"
                 | "command_result"
                 | "error"
                 | "phone_alert"

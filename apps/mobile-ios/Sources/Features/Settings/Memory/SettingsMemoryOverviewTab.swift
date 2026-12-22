@@ -262,6 +262,15 @@ struct SettingsMemoryOverviewTab: View {
                 }
                 .listRowBackground(palette.groupedCard.color)
 
+                if model.canEdit(file) {
+                    Button {
+                        model.beginEditing(file)
+                    } label: {
+                        Label(SettingsL10n.pair(en: "Edit", ko: "편집", locale: effectiveLocale), systemImage: "pencil")
+                    }
+                    .listRowBackground(palette.groupedCard.color)
+                }
+
                 if model.confirmRemovePath == file.path {
                     Text("Remove this file from memory?")
                         .font(.footnote)

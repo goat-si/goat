@@ -581,7 +581,13 @@ internal fun assembleThreadUiState(
     val isStreaming = liveSnapshot?.isStreaming ?: false
     val isOffline = liveSnapshot?.isOffline ?: (effectiveSnapshot != null)
     val outbox = effectiveSnapshot?.outbox.orEmpty()
-    val canSteer = !isOffline
+    val canSteer = ThreadTurnControl.canSteer(
+        isOffline = isOffline,
+        stopPhase = if (isStreaming) runStopPhase else ThreadRunStopPhase.NONE,
+        activeRunId = runBoundaries.lastOrNull { it.finishedAtEpochMs == null }?.runId,
+        itemsNewestFirst = items,
+        modelOverrideRunIds = ThreadLogFactsStore.modelOverrideRunsFor(HostScopedThreadId.parse(threadId).threadId),
+    )
     val effectiveSelection = effectiveSnapshot?.composerSelection ?: ComposerSelection()
     val effectiveModels = effectiveSnapshot?.availableModels.orEmpty()
     val localCommand = resolveComposerSendIntercept(
@@ -597,7 +603,7 @@ internal fun assembleThreadUiState(
         localCommand = localCommand,
         canSteer = canSteer,
         followUpBehavior = followUpBehavior,
-        deliveryDeferred = isOffline || outbox.isNotEmpty(),
+        deliveryDeferred = isOffline || outbox.any { !it.isInternalDelivery },
     )
     val base = ThreadUiState(
         threadId = threadId,

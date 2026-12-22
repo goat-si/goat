@@ -1,10 +1,11 @@
 //! Disk persistence of turn memory receipts: lazy per-thread load, atomic save and load
 //! normalization.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use goat2_contracts::{ThreadId, TurnMemoryReceipt};
 use goat2_memory::MemoryError;
@@ -13,6 +14,7 @@ use goat2_memory::paths::{resolve_no_symlinks, sanitize_slug};
 
 use super::entries::{normalize_turn_id, push_entry_to_receipt};
 use super::{MAX_RECEIPT_TURNS_PER_THREAD, RECEIPTS_DIR, TurnMemoryReceiptStore};
+use crate::memory::sidecar_gc::{SidecarRetention, SidecarSweep, sweep_folder};
 
 impl TurnMemoryReceiptStore {
     /// Spawns non-blocking atomic disk persistence of `thread_id`'s receipts under `memory_root`.
@@ -139,8 +141,34 @@ impl TurnMemoryReceiptStore {
             }
         };
         let rel = receipt_rel_path(thread_id);
-        let bytes = serde_json::to_vec_pretty(&receipts)?;
+        let bytes = serde_json::to_vec(&receipts)?;
         atomic_write(memory_root, &rel, &bytes)
+    }
+
+    /// Removes the receipt files of idle threads (see [crate::memory::sidecar_gc]). Holds
+    /// `disk_io_lock`, so no save, lazy load or forget scrub runs meanwhile, and keeps the file of
+    /// every thread that is in memory now.
+    pub fn sweep_persisted(
+        &self,
+        keep: SidecarRetention,
+        now: SystemTime,
+    ) -> std::io::Result<SidecarSweep> {
+        let Some(root) = self.persistence_root.get() else {
+            return Ok(SidecarSweep::default());
+        };
+        let _io = self
+            .disk_io_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let in_memory: HashSet<String> = self
+            .lock_state()
+            .threads
+            .keys()
+            .map(|id| sanitize_slug(id.as_str()))
+            .collect();
+        sweep_folder(root, RECEIPTS_DIR, keep, now, |name, _| {
+            !in_memory.contains(name)
+        })
     }
 
     /// Loads persisted receipts for `thread_id` from

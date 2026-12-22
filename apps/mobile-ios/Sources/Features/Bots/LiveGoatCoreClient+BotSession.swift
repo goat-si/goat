@@ -568,6 +568,17 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         attachments: [ComposerAttachmentItem],
         clientKey: String
     ) async throws {
+        try await goatBotSend(botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey, mode: nil)
+    }
+
+    public func goatBotSend(
+        botID: String,
+        chatID: String,
+        text: String,
+        attachments: [ComposerAttachmentItem],
+        clientKey: String,
+        mode: String?
+    ) async throws {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Message text cannot be empty.")
@@ -631,6 +642,8 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             expectedPoolOwner: confirmed.expectedPoolOwner,
             uploadedAttachments: uploadedWire,
             botTarget: botTarget,
+            // Another bot starts its own turn, so there is nothing to steer.
+            mode: botTarget == nil ? mode ?? "followup" : "followup",
             remoteMachineForThread: { rawThreadID in
                 for (_, card) in self.frames.threadList.allLifecycleRecords() where card.rawThreadID == rawThreadID {
                     let transportLabel = self.frames.hostLabel(for: card.transportEnvironmentID)
@@ -671,6 +684,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         expectedPoolOwner: [String: Any]?,
         uploadedAttachments: [[String: Any]],
         botTarget: GoatBotComposerTarget?,
+        mode: String = "followup",
         remoteMachineForThread: (String) -> ComposerContextWireMachine? = { _ in nil }
     ) -> [String: Any] {
         let prepared = ComposerContextWireSerializer.prepareForSend(
@@ -681,7 +695,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         var payload: [String: Any] = [
             "threadId": chatID,
             "text": prepared.text.trimmingCharacters(in: .whitespacesAndNewlines),
-            "mode": "followup",
+            "mode": mode,
         ]
         if let remoteMachine {
             payload["machine"] = remoteMachine
@@ -759,19 +773,13 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         decision: GoatBotApprovalDecision
     ) async throws {
         let target = try confirmedBotTarget(botID, thread: chatID)
-        let outcome: String = switch decision {
-        case .accept: "accept"
-        case .acceptForSession: "acceptForSession"
-        case .decline: "decline"
-        case .cancel: "cancel"
-        }
         let clientReqID = UUID().uuidString
         let paramsJSON = try frames.botSettings.sessionStore.buildRespondApprovalParamsJSON(
             reqID: clientReqID,
             clientRequestID: clientReqID,
             threadID: chatID,
             requestID: requestID,
-            decision: outcome,
+            decision: decision.rawValue,
             machine: target.remoteMachine?.wireObject
         )
         _ = try await performCanonicalRPC(

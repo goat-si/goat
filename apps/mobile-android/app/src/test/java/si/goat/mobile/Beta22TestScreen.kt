@@ -1,0 +1,172 @@
+package si.goat.mobile
+
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import org.junit.Assert.assertNotNull
+import org.robolectric.Robolectric
+import org.robolectric.shadows.ShadowLooper
+
+internal class OutputScroll(val value: Float, val max: Float, val heightDp: Float)
+
+/** One Compose screen for a test. Owns its frame clock: Compose's shared one goes stale when many Robolectric classes run in one JVM. */
+@OptIn(ExperimentalComposeUiApi::class)
+internal class Beta22TestScreen(content: @Composable () -> Unit) {
+    private val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    private val activity = controller.get()
+    private val frameClock = BroadcastFrameClock()
+    private val job = Job()
+    private val scope = CoroutineScope(job + Dispatchers.Unconfined + frameClock)
+    private val recomposer = Recomposer(scope.coroutineContext)
+    private var frameNanos = 0L
+
+    init {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        activity.setContentView(
+            ComposeView(activity).apply {
+                setParentCompositionContext(recomposer)
+                setContent(content)
+            },
+        )
+    }
+
+    fun settle() = repeat(8) {
+        Snapshot.sendApplyNotifications()
+        frameNanos += 16_000_000L
+        frameClock.sendFrame(frameNanos)
+        ShadowLooper.idleMainLooper()
+        nodes()
+    }
+
+    /** Bounded: work on a background dispatcher finishes between frames. */
+    fun settleUntil(done: () -> Boolean) {
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (!done() && System.nanoTime() < deadline) {
+            settle()
+            Thread.yield()
+        }
+        settle()
+    }
+
+    fun close() {
+        recomposer.cancel()
+        job.cancel()
+        controller.pause().stop().destroy()
+    }
+
+    private fun nodes(): List<SemanticsNode> {
+        val owners = mutableListOf<ViewRootForTest>()
+        fun walk(view: View) {
+            if (view is ViewRootForTest) owners += view
+            if (view is ViewGroup) for (i in 0 until view.childCount) walk(view.getChildAt(i))
+        }
+        walk(activity.window.decorView)
+        return owners.flatMap { owner ->
+            owner.measureAndLayoutForTest()
+            owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
+        }
+    }
+
+    private fun SemanticsNode.shows(label: String) =
+        config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } ||
+            config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == label }
+
+    private fun find(label: String) = nodes().firstOrNull { it.shows(label) }
+
+    fun has(label: String) = find(label) != null
+
+    fun count(label: String) = nodes().count { it.shows(label) }
+
+    fun aspectOf(label: String): Float = find(label)!!.boundsInRoot.let { it.width / it.height }
+
+    fun texts(): List<String> = nodes().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }
+
+    fun fontSize(label: String): Float = textLayout(label).layoutInput.style.fontSize.value
+
+    fun textLayout(label: String): TextLayoutResult {
+        val node = nodes().firstOrNull { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        assertNotNull("No text $label in ${texts()}", node)
+        val results = mutableListOf<TextLayoutResult>()
+        node!!.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(results)
+        return results.single()
+    }
+
+    fun heightOf(tex: String): Float = nodes().single { node ->
+        node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { tex in it }
+    }.boundsInRoot.height
+
+    /** Drags the command output by [dy] dp with a finger; [held] runs while the finger is down. */
+    fun dragOutput(dy: Float, held: () -> Unit) {
+        val (view, area) = outputArea()
+        val density = activity.resources.displayMetrics.density
+        val center = area.boundsInRoot.center
+        fun touch(action: Int, step: Int) {
+            val event = MotionEvent.obtain(0L, step * 16L, action, center.x, center.y + dy * density * step / 4f, 0)
+            view.dispatchTouchEvent(event)
+            event.recycle()
+            settle()
+        }
+        touch(MotionEvent.ACTION_DOWN, 0)
+        for (step in 1..4) touch(MotionEvent.ACTION_MOVE, step)
+        held()
+        // Resting before the finger lifts leaves no fling.
+        for (step in 0..3) view.dispatchTouchEvent(MotionEvent.obtain(0L, 500L + step * 100L, MotionEvent.ACTION_MOVE, center.x, center.y + dy * density, 0))
+        view.dispatchTouchEvent(MotionEvent.obtain(0L, 900L, MotionEvent.ACTION_UP, center.x, center.y + dy * density, 0))
+        settle()
+    }
+
+    /** One quick swipe of [dy] dp; every touch arrives before the next frame. */
+    fun flickOutput(dy: Float) {
+        val (view, area) = outputArea()
+        val center = area.boundsInRoot.center
+        val distance = dy * activity.resources.displayMetrics.density
+        fun touch(action: Int, step: Int) {
+            view.dispatchTouchEvent(MotionEvent.obtain(0L, step * 5L, action, center.x, center.y + distance * step / 4f, 0))
+        }
+        touch(MotionEvent.ACTION_DOWN, 0)
+        for (step in 1..4) touch(MotionEvent.ACTION_MOVE, step)
+        touch(MotionEvent.ACTION_UP, 4)
+        repeat(10) { settle() }
+    }
+
+    /** The scroll area around the command output, not the feed's own list. */
+    fun outputScroll(): OutputScroll {
+        val area = outputArea().second
+        val range = area.config[SemanticsProperties.VerticalScrollAxisRange]
+        return OutputScroll(range.value(), range.maxValue(), area.boundsInRoot.height / activity.resources.displayMetrics.density)
+    }
+
+    private fun outputArea(): Pair<View, SemanticsNode> {
+        val node = nodes().first { it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { text -> "line 199" in text.text } }
+        val area = generateSequence(node) { it.parent }.first { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null }
+        return (area.root as ViewRootForTest).view to area
+    }
+
+    fun click(label: String) {
+        val node = find(label)
+        assertNotNull("No node labelled $label in ${texts()}", node)
+        val target = generateSequence(node) { it.parent }.firstOrNull { it.config.getOrNull(SemanticsActions.OnClick) != null }
+        assertNotNull("$label is not clickable", target)
+        target!!.config[SemanticsActions.OnClick].action?.invoke()
+        settle()
+    }
+}

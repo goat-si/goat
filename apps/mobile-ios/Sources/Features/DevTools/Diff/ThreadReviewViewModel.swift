@@ -17,11 +17,11 @@ public final class ThreadReviewViewModel {
     let contextModel: ThreadReviewContextModel
 
     public private(set) var storedSectionID: String?
-    public private(set) var sections: [ThreadReviewSectionPayload] = []
+    public internal(set) var sections: [ThreadReviewSectionPayload] = []
     public private(set) var gitStatus: ThreadGitStatusSnapshot?
     public private(set) var mergeBackAvailable: Bool = false
     public private(set) var mergeBackTarget: ThreadMergeBackTarget?
-    public private(set) var pendingReviewCommentCount: Int = 0
+    public internal(set) var pendingReviewCommentCount: Int = 0
     public private(set) var isEnvironmentConnected: Bool = true
     public private(set) var environmentLabel: String = "Environment"
     public private(set) var isLoading: Bool = false
@@ -31,6 +31,19 @@ public final class ThreadReviewViewModel {
     public private(set) var errorMessage: String?
     /// Why the staged changes are missing from the section menu, when reading them failed.
     public private(set) var stagedErrorMessage: String?
+    /// Why the branch changes are missing from the section menu, when reading them failed.
+    public internal(set) var branchErrorMessage: String?
+    public internal(set) var loadingSectionIDs: Set<String> = []
+    public internal(set) var sectionErrors: [String: String] = [:]
+    /// Files whose patch is being read, and why the last try failed, by section and path.
+    var loadingFilePaths: [String: Set<String>] = [:]
+    var fileErrors: [String: [String: String]] = [:]
+    public internal(set) var savedComments: [ReviewInlineComment] = []
+    var pendingTurns: [ThreadReviewTurnRef] = []
+    /// Grows whenever a section's content is replaced. An answer for older content is dropped.
+    @ObservationIgnored var sectionGenerations: [String: Int] = [:]
+    @ObservationIgnored var hasReadBranch = false
+    @ObservationIgnored private var parsedSection: (section: ThreadReviewSectionPayload, parsed: ReviewParsedDiff)?
     @ObservationIgnored private var startedReads = 0
     @ObservationIgnored private var shownRead = 0
     @ObservationIgnored private var runningReads = 0
@@ -66,7 +79,7 @@ public final class ThreadReviewViewModel {
     // MARK: - Derived State
 
     public var selectedSectionID: String? {
-        ThreadReviewSelectionStore.resolveSectionID(storedSectionID: storedSectionID, sections: sections)
+        ThreadReviewSelectionStore.resolveSectionID(storedSectionID: namedSectionID, sections: sections)
     }
 
     public var selectedSection: ThreadReviewSectionPayload? {
@@ -91,7 +104,11 @@ public final class ThreadReviewViewModel {
     }
 
     public var parsedDiff: ReviewParsedDiff {
-        ReviewDiffParser.parse(diff: selectedSection?.diff, section: selectedSection)
+        guard let section = selectedSection else { return .empty }
+        if let parsedSection, parsedSection.section == section { return parsedSection.parsed }
+        let parsed = ReviewDiffParser.parse(diff: section.diff, section: section)
+        parsedSection = (section, parsed)
+        return parsed
     }
 
     public var visibleParsedDiff: ReviewParsedDiff {
@@ -173,7 +190,7 @@ public final class ThreadReviewViewModel {
             sheetID: sheetID,
             thread: thread,
             sectionID: section.id,
-            contentKey: section.diffHash ?? section.diff
+            contentKey: section.diffHash ?? contentKey(of: section)
         )
     }
 
@@ -382,21 +399,35 @@ public final class ThreadReviewViewModel {
             let snapshot = try await client.loadThreadReview(thread: thread)
             guard !Task.isCancelled, read >= shownRead else { return }
             shownRead = read
-            // Staged changes are a second read, so the rest shows first and the last staged diff stays meanwhile.
-            showSections(snapshot.sections + (stagedSection.map { [$0] } ?? []))
+            pendingTurns = snapshot.pendingTurns
+            // The other scopes are further reads, so the rest shows first and their last diffs stay meanwhile.
+            showSections(compose(snapshot, branch: branchWhileReading(snapshot), staged: stagedSection))
             gitStatus = snapshot.gitStatus
-            pendingReviewCommentCount = snapshot.pendingReviewCommentCount
+            reloadSavedComments()
+            pendingReviewCommentCount = max(snapshot.pendingReviewCommentCount, savedComments.count)
             isEnvironmentConnected = snapshot.isEnvironmentConnected
             environmentLabel = snapshot.environmentLabel
             hasLoadedOnce = true
             errorMessage = nil
+            // The section on screen is read first.
+            await loadSelectedTurn(again: true)
+            guard !Task.isCancelled, read >= shownRead else { return }
+            let readsBranchFirst = selectedSectionID == ThreadReviewSectionPayload.changesID
+            if readsBranchFirst {
+                guard await showBranch(snapshot, isCurrent: { read >= self.shownRead }) else { return }
+            }
             let (staged, stagedError) = await fetchStagedSection()
             guard !Task.isCancelled, read >= shownRead else { return }
             stagedErrorMessage = stagedError
-            showSections(snapshot.sections + (staged.map { [$0] } ?? []))
+            showSections(compose(snapshot, branch: shownBranch, staged: staged))
             if let stagedErrorMessage, storedSectionID == LiveGoatCoreClient.stagedReviewSectionID {
                 errorMessage = stagedErrorMessage
             }
+            if !readsBranchFirst {
+                guard await showBranch(snapshot, isCurrent: { read >= self.shownRead }) else { return }
+            }
+            await loadSelectedTurn()
+            guard !Task.isCancelled, read >= shownRead else { return }
             if let chrome = try? await client.loadThreadChrome(threadID: scopedThreadID) {
                 guard !Task.isCancelled, read >= shownRead else { return }
                 if resolvedProjectId == nil,
@@ -427,12 +458,14 @@ public final class ThreadReviewViewModel {
         if overlapsAnotherRead { await fetchSnapshot() }
     }
 
-    private func showSections(_ next: [ThreadReviewSectionPayload]) {
+    func showSections(_ next: [ThreadReviewSectionPayload]) {
         guard next != sections else { return }
         contextModel.reset()
+        let old = Dictionary(sections.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         sections = next
         for section in next {
-            selectionStore.syncDiff(section.diff, thread: thread, sectionID: section.id)
+            if old[section.id] != section { contentChanged(section.id) }
+            syncDiff(section)
         }
     }
 
@@ -490,6 +523,7 @@ public final class ThreadReviewViewModel {
         selectionStore.selectSection(thread: thread, sectionId: id)
         selectedFileID = nil
         commentStore.clear()
+        Task { await loadSelectedTurn() }
     }
 
     public func toggleHideTestFiles() {
@@ -623,6 +657,10 @@ public final class ThreadReviewViewModel {
     }
 
     // MARK: - Git Quick Action
+
+    func reportSectionError(_ message: String?) {
+        errorMessage = message
+    }
 
     /// Reports an OS `openURL` refusal or unopenable PR URL using RN's exact alert copy
     /// (`GitOverviewSheet.tsx:179-181`, `P17B-09`).

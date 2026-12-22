@@ -29,7 +29,7 @@ use goat2_client_core::rpc::{
     ClientFrameMachineSupport, RemoteCommandGateFlags, RemoteGateCheckError,
     build_routed_rpc_envelope, build_routed_rpc_envelope_with_gates,
     check_remote_command_gate_json, classify_client_frame_machine_support,
-    method_supports_remote_machine,
+    method_supports_remote_machine, method_supports_remote_machine_with_gates,
 };
 use serde_json::Value;
 
@@ -822,6 +822,16 @@ pub fn wire_parse_remote_gate_flags_json(
 #[uniffi::export]
 pub fn wire_method_supports_remote_machine(method: String) -> bool {
     method_supports_remote_machine(&method)
+}
+
+/// [wire_method_supports_remote_machine] for a host with these flags: rewind, branch switch and checkpoint
+/// restore also count once the host advertises `remoteConversationBranching`.
+#[uniffi::export]
+pub fn wire_method_supports_remote_machine_with_gates(
+    method: String,
+    flags: FfiRemoteCommandGateFlags,
+) -> bool {
+    method_supports_remote_machine_with_gates(&method, &flags.into())
 }
 
 /// Classify a `ClientFrame` method's remote machine support (`"optional_machine_ref"`,

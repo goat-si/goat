@@ -619,8 +619,9 @@ pub fn strip_nonlocal_scheduled_task_fields(value: &mut goat2_contracts::Command
     fn strip_task(task: &mut goat2_contracts::ScheduledTaskView) {
         task.gate_script = None;
         task.gate_timeout_ms = None;
-        // The ingress path carries the routine's URL token: the local owner UI only.
+        // The ingress path and the public address carry the routine's URL token: the local owner UI only.
         task.webhook_path = None;
+        task.webhook_url = None;
         if task.prompt.trim_start().starts_with("goat-team-routine/v1") {
             task.prompt = TEAM_ROUTINE_REDACTED_PROMPT.to_owned();
         }

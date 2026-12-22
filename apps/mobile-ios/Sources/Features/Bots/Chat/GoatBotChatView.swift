@@ -130,17 +130,11 @@ public struct GoatBotChatView: View {
                 .environment(\.goatPalette, palette)
         }
         .modifier(GoatBotLiveVoicePresentationModifier(
-            presentation: liveVoiceBinding,
+            presentation: viewModel.liveVoicePresentation,
+            chatID: viewModel.chatID,
             client: viewModel.liveVoiceClient,
             onDismiss: { viewModel.dismissLiveVoice() }
         ))
-    }
-
-    private var liveVoiceBinding: Binding<GoatBotLiveVoicePresentation?> {
-        Binding(
-            get: { viewModel.liveVoicePresentation },
-            set: { if $0 == nil { viewModel.dismissLiveVoice() } }
-        )
     }
 
     private static var trailingToolbarPlacement: ToolbarItemPlacement {
@@ -238,6 +232,8 @@ public struct GoatBotChatView: View {
                 .layoutPriority(1)
             }
             if viewModel.showsChatChrome {
+                GoatBotStopNotice(viewModel: viewModel)
+                GoatBotQueuedTray(viewModel: viewModel)
                 GoatBotPausedQueueStrip(viewModel: viewModel)
                 GoatBotComposerBar(viewModel: viewModel, staticLayout: false, chatApproval: chatApproval)
                     .layoutPriority(2)
@@ -260,6 +256,8 @@ public struct GoatBotChatView: View {
             GoatBotChildApprovalsStack(viewModel: viewModel, staticLayout: true)
             if !viewModel.questions.isEmpty { GoatBotQuestionCardsStack(viewModel: viewModel, staticLayout: true) }
             if !viewModel.standaloneProposals.isEmpty { GoatBotProposalCardsStack(viewModel: viewModel) }
+            GoatBotStopNotice(viewModel: viewModel)
+            GoatBotQueuedTray(viewModel: viewModel)
             GoatBotPausedQueueStrip(viewModel: viewModel)
             if viewModel.showsChatChrome { GoatBotComposerBar(viewModel: viewModel, staticLayout: true).layoutPriority(1) }
         }
@@ -398,7 +396,8 @@ public struct GoatBotChatView: View {
                                     contentFits: scrollTracker.contentFits
                                 )
                             },
-                            onDisclosureToggle: { handleDisclosureToggle(proxy: proxy) }
+                            onDisclosureToggle: { handleDisclosureToggle(proxy: proxy) },
+                            onReplyToggle: { handleDisclosureToggle(proxy: proxy, opensReply: $0) }
                         )
                         if let trailingMark = viewModel.visibleTrailingActivityMark {
                             let key: String = {
@@ -548,10 +547,7 @@ public struct GoatBotChatView: View {
                     anchorToBottom(proxy: proxy)
                 }
             }
-            .onChange(of: viewModel.rows.last?.id) { _, lastID in
-                guard lastID != nil, scrollTracker.anchor.isFollowingBottom, !scrollTracker.anchor.userScrolling else { return }
-                anchorToBottom(proxy: proxy)
-            }
+            .onChange(of: viewModel.rows.last?.id) { _, _ in followNewestRow(proxy: proxy) }
             .onChange(of: viewModel.unreadDividerRowID) { _, dividerID in
                 if dividerID == nil { scrollTracker.lastDividerFrame = nil }
                 viewModel.updateUnreadDividerViewport(

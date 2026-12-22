@@ -19,6 +19,7 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
 mod adoption;
 mod migration;
+mod proactive;
 mod replication;
 mod retry;
 mod standby;

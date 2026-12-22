@@ -1,5 +1,8 @@
 // B6: Deterministic Page.fileChooserOpened interception for non-input file upload triggers,
 // editable target classification, and owner-realm specialized <input> value setting.
+import { deadlineClock } from "./AutomationPort.ts";
+import { probeClickTargetAcrossFrames, readTopFrameId, type FrameSendLookup } from "./ClickTargetProbe.ts";
+import { OWNER_REALM_VALUE_SOURCE } from "./OwnerRealmValue.ts";
 
 export interface FileChooserSession {
   readonly isDestroyed: () => boolean;
@@ -14,7 +17,20 @@ export interface FileChooserSession {
 
 export type EditableInputKind = "specialized" | "rich_editor" | "native_textarea" | "native_input";
 
+/** occluded: nothing was sent. scrolled_*: the trigger was scrolled into view and could not be clicked there. */
+export type FileUploadStatus =
+  | "ok"
+  | "field_mismatch"
+  | "params_not_allowed"
+  | "unavailable"
+  | "unknown_after_effect"
+  | "occluded"
+  | "scrolled_occluded"
+  | "scrolled_not_in_viewport"
+  | "expired";
+
 const FILE_CHOOSER_TIMEOUT_MS = 3_000;
+const TRIGGER_PROBE_TIMEOUT_MS = 1_000;
 const chooserLockByTab = new Map<string, Promise<void>>();
 
 const SPECIALIZED_INPUT_TYPES: ReadonlySet<string> = new Set([
@@ -64,10 +80,59 @@ async function withTabChooserLock<T>(tabKey: string, run: () => Promise<T>): Pro
   }
 }
 
+const COVERING_INPUT_WORLD_NAME = "goat2-covering-file-input";
+
+/**
+ * The enabled <input type="file"> drawn over the center of the trigger as part of the same control, or null: both sit in
+ * one small wrapper that holds no other file input, with no dialog between them. Any other file input covers the trigger.
+ */
+async function coveringFileInput(send: FileChooserSession["send"], frameId: string | undefined, triggerNodeId: number): Promise<number | null> {
+  const ownFrameId = frameId ?? (await readTopFrameId((method, params) => send(method, params)));
+  if (ownFrameId === null) return null;
+  const world = (await send("Page.createIsolatedWorld", { frameId: ownFrameId, worldName: COVERING_INPUT_WORLD_NAME })) as { readonly executionContextId?: unknown } | null;
+  if (typeof world?.executionContextId !== "number") return null;
+  const resolved = (await send("DOM.resolveNode", { backendNodeId: triggerNodeId, executionContextId: world.executionContextId })) as { readonly object?: { readonly objectId?: string } } | null;
+  const objectId = resolved?.object?.objectId;
+  if (!objectId) return null;
+  const found = (await send("Runtime.callFunctionOn", {
+    objectId,
+    functionDeclaration: `function() {
+      const box = this.getBoundingClientRect();
+      const x = box.left + box.width / 2, y = box.top + box.height / 2;
+      let hit = document.elementFromPoint(x, y);
+      for (let depth = 0; hit && hit.shadowRoot && depth < 32; depth += 1) {
+        const inner = hit.shadowRoot.elementFromPoint(x, y);
+        if (!inner || inner === hit) break;
+        hit = inner;
+      }
+      if (!hit || hit.tagName !== "INPUT" || hit.type !== "file" || hit.matches(":disabled")) return null;
+      const isDialog = (el) => el.matches('dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"],[popover]');
+      let wrapper = this;
+      for (let hops = 0; !wrapper.contains(hit); hops += 1) {
+        if (isDialog(wrapper) || hops >= 3) return null;
+        wrapper = wrapper.parentElement;
+        if (!wrapper || wrapper.matches("body,html")) return null;
+      }
+      for (let el = hit, hops = 0; el !== wrapper; el = el.parentElement, hops += 1) if (isDialog(el) || hops >= 3) return null;
+      return wrapper.querySelectorAll('input[type="file"]').length === 1 ? hit : null;
+    }`,
+    returnByValue: false,
+  }).finally(() => send("Runtime.releaseObject", { objectId }).catch(() => undefined))) as { readonly exceptionDetails?: unknown; readonly result?: { readonly objectId?: string } } | null;
+  // A page can break the check (a form field named "contains"): then nothing stands in for the trigger.
+  const inputId = found?.exceptionDetails === undefined ? found?.result?.objectId : undefined;
+  if (!inputId) return null;
+  const described = (await send("DOM.describeNode", { objectId: inputId }).finally(() => send("Runtime.releaseObject", { objectId: inputId }).catch(() => undefined))) as {
+    readonly node?: { readonly backendNodeId?: unknown };
+  } | null;
+  const nodeId = described?.node?.backendNodeId;
+  return typeof nodeId === "number" ? nodeId : null;
+}
+
 /**
  * Deterministically triggers a non-`<input type="file">` upload control (button, label, dropzone)
- * by arming `Page.setInterceptFileChooserDialog({ enabled: true })` on the top-level target,
- * clicking the trigger's viewport center (wrapped in agent-input suppression), verifying the
+ * by arming `Page.setInterceptFileChooserDialog({ enabled: true })` on the top-level target and, for a
+ * trigger in a child frame, on that frame's target too, clicking the trigger's viewport center
+ * (wrapped in agent-input suppression) once a hit test shows nothing covers it, verifying the
  * `Page.fileChooserOpened` event belongs to the trigger's frame, validating `mode`, and delivering
  * `files` via `DOM.setFileInputFiles`. Always disarms interception in `finally` and serializes
  * concurrent calls per tab.
@@ -83,8 +148,12 @@ export async function uploadViaFileChooserIntercept(
     readonly tabId?: string;
     readonly triggerFrameId?: string;
     readonly deadlineAt?: number;
+    /** files is one directory: the opened input must be a webkitdirectory one, and only then. */
+    readonly directory?: boolean;
+    /** Reaches the frames between the top document and the trigger for the hit test. */
+    readonly sendForFrame?: FrameSendLookup;
   },
-): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "unavailable" | "unknown_after_effect"> {
+): Promise<FileUploadStatus> {
   if (!session.onMessage || !session.offMessage) return "field_mismatch";
   const tabKey = options?.tabId ?? "__default__";
   const triggerFrameId = options?.triggerFrameId;
@@ -92,9 +161,9 @@ export async function uploadViaFileChooserIntercept(
   const mainSend = session.sendMain ?? session.send;
 
   return await withTabChooserLock(tabKey, async () => {
-    const remaining = deadlineAt !== undefined ? Math.max(0, deadlineAt - Date.now()) : FILE_CHOOSER_TIMEOUT_MS;
-    const waitMs = Math.min(FILE_CHOOSER_TIMEOUT_MS, remaining);
-    if (waitMs <= 0) return "unavailable";
+    /** Time left for one step: the caller's deadline is on the monotonic deadlineClock. */
+    const timeLeft = (limit: number): number => (deadlineAt === undefined ? limit : Math.max(0, Math.min(limit, deadlineAt - deadlineClock())));
+    if (timeLeft(FILE_CHOOSER_TIMEOUT_MS) <= 0) return "expired";
 
     // When targeting the main frame, read its live frameId up front so we reject cross-frame chooser redirection.
     let expectedMainFrameId: string | undefined;
@@ -106,21 +175,47 @@ export async function uploadViaFileChooserIntercept(
       if (typeof fid === "string" && fid.length > 0) expectedMainFrameId = fid;
     }
 
-    await session.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: triggerBackendNodeId }).catch(() => undefined);
-    let center: { readonly x: number; readonly y: number } | null = null;
-    const quadsRes = (await session.send("DOM.getContentQuads", { backendNodeId: triggerBackendNodeId }).catch(() => null)) as {
-      readonly quads?: ReadonlyArray<unknown>;
-    } | null;
-    if (Array.isArray(quadsRes?.quads) && quadsRes.quads.length > 0) {
-      center = quadCenter(quadsRes.quads[0]);
-    }
-    if (!center) {
+    const sendFor: FrameSendLookup =
+      options?.sendForFrame ?? (async (frameId) => (frameId !== undefined && frameId === triggerFrameId ? session.send : mainSend));
+    const inFrame = triggerFrameId !== undefined ? { frameId: triggerFrameId } : {};
+    const probe = async (point: { readonly x: number; readonly y: number }): Promise<string> => {
+      const state = await probeClickTargetAcrossFrames(sendFor, { backendNodeId: triggerBackendNodeId, ...inFrame }, point);
+      if (state !== "occluded") return state;
+      // Styled upload buttons often sit under a transparent file input. A click there opens the same chooser, so the
+      // input is tested in the button's place: a dialog over both still counts as covering.
+      const input = await coveringFileInput(session.send, triggerFrameId, triggerBackendNodeId);
+      return input === null ? state : probeClickTargetAcrossFrames(sendFor, { backendNodeId: input, ...inFrame }, point);
+    };
+    /** Where a click at the point would land; "unknown" when the page does not answer in time. */
+    const hitTest = async (point: { readonly x: number; readonly y: number }): Promise<string> => {
+      let probeTimer: ReturnType<typeof setTimeout> | undefined;
+      return Promise.race([
+        probe(point).catch(() => "unknown"),
+        new Promise<string>((resolve) => {
+          probeTimer = setTimeout(() => resolve("unknown"), timeLeft(TRIGGER_PROBE_TIMEOUT_MS));
+        }),
+      ]).finally(() => clearTimeout(probeTimer));
+    };
+    const readCenter = async (): Promise<{ readonly x: number; readonly y: number } | null> => {
+      const quadsRes = (await session.send("DOM.getContentQuads", { backendNodeId: triggerBackendNodeId }).catch(() => null)) as {
+        readonly quads?: ReadonlyArray<unknown>;
+      } | null;
+      const fromQuads = Array.isArray(quadsRes?.quads) && quadsRes.quads.length > 0 ? quadCenter(quadsRes.quads[0]) : null;
+      if (fromQuads) return fromQuads;
       const boxRes = (await session.send("DOM.getBoxModel", { backendNodeId: triggerBackendNodeId }).catch(() => null)) as {
         readonly model?: { readonly content?: unknown };
       } | null;
-      center = quadCenter(boxRes?.model?.content);
-    }
+      return quadCenter(boxRes?.model?.content);
+    };
+    // Covered where it is now: refused before anything reaches the page, not even the scroll.
+    const initial = await readCenter();
+    if (initial && (await hitTest(initial)) === "occluded") return "occluded";
+    await session.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: triggerBackendNodeId }).catch(() => undefined);
+    const center = await readCenter();
     if (!center) return "field_mismatch";
+    const landing = await hitTest(center);
+    if (landing === "occluded") return "scrolled_occluded";
+    if (landing === "not_in_viewport") return "scrolled_not_in_viewport";
 
     interface ChooserEvent {
       readonly frameId?: string;
@@ -160,13 +255,22 @@ export async function uploadViaFileChooserIntercept(
 
     session.onMessage?.(onMessage);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let armed = false;
+    // A failed or timed-out arm may still have taken effect, so every target is noted before it is armed.
+    const armed: Array<FileChooserSession["send"]> = [];
     let effectSent = false;
+    let expired = false;
     try {
-      await mainSend("Page.setInterceptFileChooserDialog", { enabled: true });
-      armed = true;
+      // A frame's own target reports Page.fileChooserOpened only once its Page domain is on.
+      if (triggerFrameId !== undefined) await session.send("Page.enable", {});
+      for (const send of triggerFrameId !== undefined ? [mainSend, session.send] : [mainSend]) {
+        armed.push(send);
+        await send("Page.setInterceptFileChooserDialog", { enabled: true });
+      }
       const clickCenter = center;
       const doClick = async (): Promise<void> => {
+        // The hit tests, the arming and the input wake all take time: checked right before the click.
+        expired = timeLeft(FILE_CHOOSER_TIMEOUT_MS) <= 0;
+        if (expired) return;
         effectSent = true;
         await mainSend("Input.dispatchMouseEvent", { type: "mouseMoved", x: clickCenter.x, y: clickCenter.y });
         await mainSend("Input.dispatchMouseEvent", {
@@ -190,10 +294,11 @@ export async function uploadViaFileChooserIntercept(
         await doClick();
       }
 
+      if (expired) return "expired";
       const opened = await Promise.race([
         chooserPromise,
         new Promise<null>((resolve) => {
-          timer = setTimeout(() => resolve(null), waitMs);
+          timer = setTimeout(() => resolve(null), timeLeft(FILE_CHOOSER_TIMEOUT_MS));
         }),
       ]);
       // Any post-click failure must report unknown_after_effect so callers never claim nothingSent: true.
@@ -202,6 +307,10 @@ export async function uploadViaFileChooserIntercept(
 
       // Deliver on mainSend for main-frame triggers (works before observe()) or frame-bound session.send for OOPIFs.
       const deliver = triggerFrameId ? session.send : mainSend;
+      const input = (await deliver("DOM.describeNode", { backendNodeId: opened.backendNodeId })) as {
+        readonly node?: { readonly attributes?: ReadonlyArray<string> };
+      } | null;
+      if ((getAttr(input?.node?.attributes, "webkitdirectory") !== null) !== (options?.directory === true)) return "unknown_after_effect";
       await deliver("DOM.setFileInputFiles", {
         backendNodeId: opened.backendNodeId,
         files: [...files],
@@ -213,17 +322,22 @@ export async function uploadViaFileChooserIntercept(
       if (timer !== undefined) clearTimeout(timer);
       resolveChooser = null;
       session.offMessage?.(onMessage);
-      if (armed && !session.isDestroyed() && !session.isDevToolsOpened()) {
-        await mainSend("Page.setInterceptFileChooserDialog", { enabled: false }).catch(() => undefined);
+      for (const send of armed) {
+        if (session.isDestroyed() || session.isDevToolsOpened()) break;
+        await send("Page.setInterceptFileChooserDialog", { enabled: false }).catch(() => undefined);
       }
     }
   });
 }
 
+/** Editors that take real Enter and Tab keys. Some keep a hidden <textarea> or draw their own text surface. */
+const RICH_EDITOR_SELECTOR =
+  ".ProseMirror,.monaco-editor,.cm-editor,.ace_editor,[data-lexical-editor],[data-slate-editor],.DraftEditor-root,.ql-editor";
+
 /**
  * Read-only editable target classification (zero mutation, zero ledger reservation).
  * Distinguishes specialized HTML inputs (`date`/`time`/`color`/`range`/etc.), rich editors
- * (`contenteditable`, ProseMirror, Monaco, CodeMirror), native `<textarea>`, and native `<input>`.
+ * (`contenteditable` and the editors in RICH_EDITOR_SELECTOR), native `<textarea>`, and native `<input>`.
  */
 export async function classifyEditableInputViaCdp(
   session: FileChooserSession,
@@ -261,7 +375,10 @@ export async function classifyEditableInputViaCdp(
       objectId = resolved?.object?.objectId ?? null;
     } else {
       const evalRes = (await session
-        .send("Runtime.evaluate", { expression: "document.activeElement", returnByValue: false })
+        .send("Runtime.evaluate", {
+          expression: "(() => { let el = document.activeElement; while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement; return el; })()",
+          returnByValue: false,
+        })
         .catch(() => null)) as { readonly result?: { readonly objectId?: string } } | null;
       objectId = evalRes?.result?.objectId ?? null;
     }
@@ -270,15 +387,17 @@ export async function classifyEditableInputViaCdp(
       const el = this;
       if (!el || el.nodeType !== 1) return "native_input";
       const tag = (el.tagName || "").toUpperCase();
-      if (el.isContentEditable) return "rich_editor";
-      if (typeof el.closest === "function" && el.closest(".ProseMirror,.monaco-editor,.cm-editor")) return "rich_editor";
-      if (tag === "TEXTAREA") return "native_textarea";
+      // An <input> inside an editor is one of its own controls (a search box), never the text surface.
       if (tag === "INPUT") {
         const t = (el.type || "text").toLowerCase();
         if (t === "date" || t === "time" || t === "datetime-local" || t === "month" || t === "week" || t === "color" || t === "range") {
           return (el.disabled || el.readOnly) ? "field_mismatch" : "specialized";
         }
+        return "native_input";
       }
+      if (el.isContentEditable) return "rich_editor";
+      if (typeof el.closest === "function" && el.closest(${JSON.stringify(RICH_EDITOR_SELECTOR)})) return "rich_editor";
+      if (tag === "TEXTAREA") return "native_textarea";
       return "native_input";
     }`;
     const res = (await session.send("Runtime.callFunctionOn", {
@@ -338,19 +457,10 @@ export async function setSpecializedInputViaCdp(
     };
     objectId = resolved.object?.objectId ?? null;
     if (!objectId) return "unavailable";
-    const fn = `function(nextVal) {
+    const fn = `function(nextVal) {${OWNER_REALM_VALUE_SOURCE}
       if (!this || this.tagName !== "INPUT") return "not_specialized";
       if (this.disabled || this.readOnly) return "field_mismatch";
-      const win = this.ownerDocument && this.ownerDocument.defaultView;
-      const ctor = (win && win.HTMLInputElement) || HTMLInputElement;
-      const desc = Object.getOwnPropertyDescriptor(ctor.prototype, "value");
-      if (!desc || typeof desc.set !== "function") return "unavailable";
-      const prev = this.value;
-      desc.set.call(this, nextVal);
-      const tracker = this._valueTracker;
-      if (tracker && typeof tracker.setValue === "function") tracker.setValue(prev);
-      this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-      this.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+      goatCommitValue(this, nextVal);
       return "ok";
     }`;
     effectSent = true;

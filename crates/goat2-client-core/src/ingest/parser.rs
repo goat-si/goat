@@ -1,4 +1,4 @@
-//! Exhaustive compile-time router over ALL 85 `goat2_contracts::subscribe::HostFrame` variants.
+//! Exhaustive compile-time router over ALL 86 `goat2_contracts::subscribe::HostFrame` variants.
 //!
 //! Structural invariant: `route_host_frame` matches every variant of
 //! [`goat2_contracts::subscribe::HostFrame`] with **zero** wildcard catch-alls (`_ =>`). Adding a
@@ -15,7 +15,7 @@ fn sat_u32(len: usize) -> u32 {
 }
 
 /// Decode a raw UTF-8 JSON frame into [`goat2_contracts::subscribe::HostFrame`] and route it
-/// through the exhaustive 85-variant matcher.
+/// through the exhaustive 86-variant matcher.
 pub fn parse_and_route_host_frame(
     raw_json: &str,
 ) -> Result<NormalizedHostFrame, HostFrameParseError> {
@@ -628,6 +628,9 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
             out
         }
         HostFrame::Ping { at: _ } => NormalizedHostFrame::base(HostFrameRouteKind::Ping, raw_json),
+        HostFrame::ClientPong { .. } => {
+            NormalizedHostFrame::base(HostFrameRouteKind::ClientPong, raw_json)
+        }
         HostFrame::CommandResult {
             req_id, ok, error, ..
         } => {

@@ -34,7 +34,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+// The real application points the shared media cache at its own folder in the background, in the middle of a test.
+@Config(sdk = [34], application = android.app.Application::class)
 class AndroidPerfIntegrationGlueTest {
 
     private val tempDir = Files.createTempDirectory("goat-perf-glue-test").toFile()

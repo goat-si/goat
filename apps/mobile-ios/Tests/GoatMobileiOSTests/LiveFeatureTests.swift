@@ -15,6 +15,8 @@ final class LiveFeatureTests: XCTestCase {
         let live = LiveGoatCoreClient(bridge: bridge, machineStore: store, enableNetworkMonitor: false,
             goatBotSelection: { .init(botEnvironmentID: nil, pickedEnvironmentID: "B") })
         _ = try await live.loadWorkspaceSnapshot()
+        // Only the home machine dials on load (two-socket governor); connecting another one is an explicit user action.
+        _ = try await live.reconnectMachine(id: "B")
         live.drainQueue.sync {}
         for socket in bridge.openedSockets {
             bridge.emitInboundFrame(environmentID: socket.nodeID, socketID: socket.socketID,

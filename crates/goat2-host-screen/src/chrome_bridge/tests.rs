@@ -1179,13 +1179,15 @@ async fn review_r1_regression_cancel_safe_concurrent_chunked_traffic() {
             }
             handled += 1;
         }
+        // The pipe stays open until every reply was read: closing a Windows named pipe drops the rest.
+        (ext_read, ext_write)
     });
 
     for task in rpc_tasks {
         let res = task.await.expect("join rpc").expect("rpc ok");
         assert_eq!(res["echoLen"], 900_000);
     }
-    ext_task.await.expect("ext task");
+    drop(ext_task.await.expect("ext task"));
     broker.shutdown().await;
 }
 

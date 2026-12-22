@@ -218,16 +218,31 @@ fn ref_of(observed: &Value, label: &str) -> Value {
 
 /// Observes until an element with this label shows up (frames load on their own time).
 async fn observe_until(port: &DirectCdpTabPort, tab: &Value, label: &str) -> Value {
+    observe_when(port, tab, label, |seen| find(seen, label).is_some()).await
+}
+
+fn omitted_frames(observed: &Value) -> usize {
+    let frames = observed["frames"].as_array().unwrap();
+    let omitted = frames.iter().filter(|f| f["omitted"] == "cross_origin");
+    omitted.count()
+}
+
+async fn observe_when(
+    port: &DirectCdpTabPort,
+    tab: &Value,
+    what: &str,
+    ready: impl Fn(&Value) -> bool,
+) -> Value {
     let last = tokio::sync::Mutex::new(Value::Null);
     let shown = eventually(|| async {
         let observed = observe(port, tab).await;
-        let found = find(&observed, label).is_some();
+        let found = ready(&observed);
         *last.lock().await = observed;
         found
     })
     .await;
     let last = last.into_inner();
-    assert!(shown, "{label} never appeared: {last}");
+    assert!(shown, "{what} never appeared: {last}");
     last
 }
 
@@ -241,8 +256,14 @@ async fn frames_are_observed_and_driven_and_sensitive_ones_stay_closed() {
     let Some(port) = port_or_skip() else { return };
     let server = frames_page().await;
     let tab = open(&port, &server.url(&format!("/?cross={}", server.port))).await;
-    observe_until(&port, &tab, "Nested go").await;
-    let seen = observe_until(&port, &tab, "Widget go").await;
+    // Every frame has loaded: the readable ones show their button, the two fenced ones are omitted.
+    let seen = observe_when(&port, &tab, "the whole page", |seen| {
+        ["Inner go", "Nested go", "Widget go", "Next step", "Edge"]
+            .iter()
+            .all(|label| find(seen, label).is_some())
+            && omitted_frames(seen) == 2
+    })
+    .await;
 
     // Boxes are in the tab's viewport: frame position + border + padding + the element's own.
     for (label, x, y) in [
@@ -262,13 +283,6 @@ async fn frames_are_observed_and_driven_and_sensitive_ones_stay_closed() {
     // The fenced frame shows only as an omission, its content nowhere; the widget's password neither.
     let whole = seen.to_string();
     assert!(!whole.contains("Fenced button") && !whole.contains("w1dget-pass"));
-    let omitted: Vec<&Value> = seen["frames"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|f| f["omitted"] == "cross_origin")
-        .collect();
-    assert_eq!(omitted.len(), 2, "{}", seen["frames"]);
     assert!(
         !whole.contains("Pay now"),
         "the widget's own checkout: {whole}"
@@ -303,7 +317,7 @@ async fn frames_are_observed_and_driven_and_sensitive_ones_stay_closed() {
     }
 
     // Typing: into a same-origin frame's textarea (a line break stays one), and into the widget.
-    let seen = observe(&port, &tab).await;
+    let seen = observe_until(&port, &tab, "Widget name").await;
     for (label, text) in [("Inner note", "one\ntwo"), ("Widget name", "Ada")] {
         ok_parts(
             act(
@@ -314,7 +328,7 @@ async fn frames_are_observed_and_driven_and_sensitive_ones_stay_closed() {
             .await,
         );
     }
-    let seen = observe(&port, &tab).await;
+    let seen = observe_until(&port, &tab, "Widget name").await;
     for label in ["Inner note", "Widget name"] {
         assert_eq!(
             find(&seen, label).unwrap()["field"]["filled"],
@@ -335,7 +349,7 @@ async fn frames_are_observed_and_driven_and_sensitive_ones_stay_closed() {
         )
         .await,
     );
-    let seen = observe(&port, &tab).await;
+    let seen = observe_until(&port, &tab, "Widget name").await;
     assert_eq!(
         find(&seen, "Widget name").unwrap()["field"]["filled"],
         false
@@ -384,7 +398,7 @@ async fn frames_are_observed_and_driven_and_sensitive_ones_stay_closed() {
     assert!(find(&observe(&port, &tab).await, "step taken").is_none());
 
     // The widget moves on to a sign-in page: its elements disappear and old refs are refused.
-    let seen = observe(&port, &tab).await;
+    let seen = observe_until(&port, &tab, "widget clicked").await;
     let old = ref_of(&seen, "widget clicked");
     ok_parts(
         act(

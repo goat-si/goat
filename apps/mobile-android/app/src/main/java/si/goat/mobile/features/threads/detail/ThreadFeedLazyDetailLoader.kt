@@ -207,31 +207,6 @@ internal class ThreadFeedLazyDetailLoader(
     }
 }
 
-/**
- * Maximum newest history items/entries retained in the rendered feed window so long coordinator
- * threads and repeated pagination stay bounded for 120Hz scrolling and memory safety.
- */
-internal const val MAX_THREAD_HISTORY_ITEMS: Int = 500
-
-internal fun isSnapshotAtHistoryCap(snapshot: ThreadDetailSnapshot): Boolean =
-    snapshot.items.size >= MAX_THREAD_HISTORY_ITEMS ||
-        (snapshot.feed?.entries?.size ?: 0) >= MAX_THREAD_HISTORY_ITEMS
-
-internal fun capSnapshotHistory(snapshot: ThreadDetailSnapshot): ThreadDetailSnapshot {
-    val feed = snapshot.feed
-    var droppedFeedMessageIds: Set<String> = emptySet()
-    val cappedFeed = if (feed != null && feed.entries.size > MAX_THREAD_HISTORY_ITEMS) {
-        val dropCount = feed.entries.size - MAX_THREAD_HISTORY_ITEMS
-        droppedFeedMessageIds = (0 until dropCount).mapNotNullTo(HashSet()) { idx ->
-            (feed.entries[idx] as? si.goat.mobile.features.threads.ThreadFeedSourceEntry.Message)?.message?.item?.id
-        }
-        feed.copy(entries = feed.entries.takeLast(MAX_THREAD_HISTORY_ITEMS))
-    } else feed
-    val filteredItems = if (droppedFeedMessageIds.isNotEmpty()) snapshot.items.filterNot { it.id in droppedFeedMessageIds } else snapshot.items
-    val cappedItems = if (filteredItems.size > MAX_THREAD_HISTORY_ITEMS) filteredItems.take(MAX_THREAD_HISTORY_ITEMS) else filteredItems
-    return if (cappedItems === snapshot.items && cappedFeed === feed) snapshot else snapshot.copy(items = cappedItems, feed = cappedFeed)
-}
-
 /** The host refusal reason for a request already settled elsewhere (RN `threadRequests.ts:43-60`). */
 internal const val REQUEST_NOT_FOUND_REASON = "request_not_found"
 

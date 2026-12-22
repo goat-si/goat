@@ -71,7 +71,11 @@ struct ThreadQueueStripView: View {
                 if isExpanded {
                     VStack(spacing: 6) {
                         ForEach(Array(hostQueued.enumerated()), id: \.element.id) { index, input in
-                            hostQueuedRow(input: input, index: index, count: hostQueued.count)
+                            if input.isFromPerson {
+                                hostQueuedRow(input: input, index: index, count: hostQueued.count)
+                            } else {
+                                ThreadQueuedDeliveryRowView(input: input)
+                            }
                         }
                         ForEach(localOutbox) { entry in
                             localOutboxRow(entry: entry)
@@ -117,14 +121,22 @@ struct ThreadQueueStripView: View {
             busy: viewModel.isQueueMutating || viewModel.inFlightOutboxIDs.contains(input.inputID),
             isEditing: isEditing,
             canReorder: viewModel.canUseThreadOpsControl && count > 1 && !viewModel.isMachineOffline,
-            canPromoteToSteer: viewModel.canUseThreadOpsControl && !viewModel.isMachineOffline
+            canPromoteToSteer: viewModel.canSteerQueued(input)
         )
         return HStack(alignment: .center, spacing: 8) {
-            Text(input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Queued message" : input.text)
-                .font(.system(size: 14))
-                .foregroundStyle(palette.foreground.color)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Queued message" : ThreadUserMessageText.plain(input.text))
+                    .font(.system(size: 14))
+                    .foregroundStyle(palette.foreground.color)
+                    .lineLimit(2)
+                if let refusal = viewModel.turnControl.steerRefusals[input.inputID] {
+                    Text(refusal)
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.danger.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 2) {
                 if controls.canPromoteToSteer {
@@ -167,7 +179,7 @@ struct ThreadQueueStripView: View {
         }()
         return HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Queued attachment" : entry.text)
+                Text(entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Queued attachment" : ThreadUserMessageText.plain(entry.text))
                     .font(.system(size: 14))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(2)

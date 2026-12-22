@@ -228,6 +228,13 @@ public enum RustRichMarkdownBridge {
         var trailingFenceOpen = false
 
         for (blockIdx, block) in document.blocks.enumerated() where !block.nodes.isEmpty {
+            if case .paragraph(let text) = block.nodes[0].kind,
+               let pieces = splitMixedImageParagraph(
+                   text, blockID: block.id, preserveSoftBreaks: preserveSoftBreaks, inlineSpansByBlockID: &inlineSpansByBlockID
+               ) {
+                blocks.append(contentsOf: pieces)
+                continue
+            }
             if let projected = projectSubtree(
                 nodes: block.nodes,
                 rootIndex: 0,
@@ -362,6 +369,13 @@ public enum RustRichMarkdownBridge {
             for idx in (rootIndex + 1)..<nodes.count where nodes[idx].parent == rootIndex {
                 let childID = nextSyntheticID
                 nextSyntheticID += 1
+                if case .paragraph(let text) = nodes[idx].kind,
+                   let pieces = splitMixedImageParagraph(
+                       text, blockID: childID, preserveSoftBreaks: preserveSoftBreaks, inlineSpansByBlockID: &inlineSpansByBlockID
+                   ) {
+                    childBlocks.append(contentsOf: pieces)
+                    continue
+                }
                 if let child = projectSubtree(
                     nodes: nodes, rootIndex: idx, blockID: childID, sourceMarkdown: sourceMarkdown,
                     preserveSoftBreaks: preserveSoftBreaks, nextSyntheticID: &nextSyntheticID,
@@ -478,24 +492,94 @@ public enum RustRichMarkdownBridge {
         return .text(text)
     }
 
+    /// Splits a paragraph that mixes text and images into text and image paragraphs, in order. The feed draws the images
+    /// of a paragraph only when it holds nothing else. Nil when there is no image it can draw or no text beside it.
+    private static func splitMixedImageParagraph(
+        _ richText: RustRichMarkdownTextDTO,
+        blockID: Int,
+        preserveSoftBreaks: Bool,
+        inlineSpansByBlockID: inout [Int: [MarkdownInlineSpan]]
+    ) -> [MarkdownBlock]? {
+        guard richText.runs.contains(where: { $0.kind == .image }), !richText.text.contains("::artifact-template") else { return nil }
+        enum Piece { case text([MarkdownInlineSpan]), images([String]) }
+        var pieces: [Piece] = []
+        var pendingRuns: [RustRichMarkdownInlineRunDTO] = []
+        func flushText() {
+            let part = RustRichMarkdownTextDTO(
+                text: richText.text, runs: pendingRuns, links: richText.links, mathRanges: richText.mathRanges
+            )
+            let spans = pendingRuns.isEmpty ? [] : trimmingOuterWhitespace(convertInlineText(part, preserveSoftBreaks: preserveSoftBreaks))
+            if !spans.isEmpty { pieces.append(.text(spans)) }
+            pendingRuns = []
+        }
+        for run in richText.runs {
+            guard run.kind == .image, let image = imageMarkdown(for: run, in: richText),
+                  ThreadMarkdownImage.imagesOnly(in: image) != nil else {
+                pendingRuns.append(run)
+                continue
+            }
+            flushText()
+            if case .images(let earlier)? = pieces.last {
+                pieces[pieces.count - 1] = .images(earlier + [image])
+            } else {
+                pieces.append(.images([image]))
+            }
+        }
+        flushText()
+        guard pieces.count > 1 else { return nil }
+        return pieces.enumerated().map { index, piece in
+            // The first piece keeps the block's ID. The others get negative IDs made from it, so they stay the same while
+            // a reply streams and never equal the ID of another block.
+            let id = index == 0 ? blockID : -(blockID * 100_000 + index)
+            switch piece {
+            case .text(let spans):
+                inlineSpansByBlockID[id] = spans
+                return .paragraph(id: id, text: flattenedText(from: spans, fallback: ""))
+            case .images(let images):
+                return .paragraph(id: id, text: images.joined(separator: "\n"))
+            }
+        }
+    }
+
+    private static func trimmingOuterWhitespace(_ spans: [MarkdownInlineSpan]) -> [MarkdownInlineSpan] {
+        var spans = spans
+        while case .text(let text)? = spans.first {
+            let trimmed = String(text.drop(while: \.isWhitespace))
+            if !trimmed.isEmpty { spans[0] = .text(trimmed); break }
+            spans.removeFirst()
+        }
+        while case .text(let text)? = spans.last {
+            var trimmed = text
+            while trimmed.last?.isWhitespace == true { trimmed.removeLast() }
+            if !trimmed.isEmpty { spans[spans.count - 1] = .text(trimmed); break }
+            spans.removeLast()
+        }
+        return spans
+    }
+
+    /// `![alt](source)` for an image run whose source is safe to load.
+    private static func imageMarkdown(for run: RustRichMarkdownInlineRunDTO, in richText: RustRichMarkdownTextDTO) -> String? {
+        guard let idx = run.imageIndex, richText.links.indices.contains(idx) else { return nil }
+        let link = richText.links[idx]
+        let safeHref: String
+        switch link.target {
+        case .web(let url): safeHref = url
+        case .blocked(let isDangerous):
+            guard !isDangerous, case .file = ThreadFeedLink.classify(link.href) else { return nil }
+            safeHref = link.href
+        case .file, .relative: safeHref = link.href
+        default: return nil
+        }
+        return "![\(sliceUTF8(richText.text, byteStart: run.byteStart, byteEnd: run.byteEnd))](\(safeHref))"
+    }
+
     private static func reconstructedImagesOnlyMarkdown(from richText: RustRichMarkdownTextDTO) -> String? {
         var parts: [String] = []
         for run in richText.runs {
             switch run.kind {
             case .image:
-                guard let idx = run.imageIndex, richText.links.indices.contains(idx) else { return nil }
-                let link = richText.links[idx]
-                let safeHref: String
-                switch link.target {
-                case .web(let url): safeHref = url
-                case .blocked(let isDangerous):
-                    guard !isDangerous else { return nil }
-                    if case .file = ThreadFeedLink.classify(link.href) { safeHref = link.href } else { return nil }
-                case .file, .relative: safeHref = link.href
-                default: return nil
-                }
-                let alt = sliceUTF8(richText.text, byteStart: run.byteStart, byteEnd: run.byteEnd)
-                parts.append("![\(alt)](\(safeHref))")
+                guard let image = imageMarkdown(for: run, in: richText) else { return nil }
+                parts.append(image)
             case .softBreak, .hardBreak: continue
             case .text:
                 let slice = sliceUTF8(richText.text, byteStart: run.byteStart, byteEnd: run.byteEnd)

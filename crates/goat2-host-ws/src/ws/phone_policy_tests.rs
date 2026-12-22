@@ -391,7 +391,7 @@ fn nonlocal_scheduled_task_responses_strip_gate_script_and_timeout() {
         last_run_error: None,
         run_count: 0,
         last_run_at: None,
-        webhook_url: None,
+        webhook_url: Some("https://hooks.example.com/v1/hooks/PUBLIC_ADDRESS_CANARY_9917".into()),
         webhook_url_unavailable_reason: None,
         webhook_signature: None,
         webhook_signature_secret_ref: None,
@@ -427,6 +427,11 @@ fn nonlocal_scheduled_task_responses_strip_gate_script_and_timeout() {
     }
     let single = value.scheduled_task.as_deref().unwrap();
     assert_eq!(single.gate_script, None);
+    assert!(
+        !serde_json::to_string(&value)
+            .unwrap()
+            .contains("PUBLIC_ADDRESS_CANARY_9917")
+    );
     assert_eq!(single.gate_timeout_ms, None);
     let run_task = &value.scheduled_task_run.as_deref().unwrap().task;
     assert_eq!(run_task.gate_script, None);
@@ -624,7 +629,7 @@ fn phone_routine_writes_never_carry_team_routines_and_rotation_replies_are_redac
         last_run_error: None,
         run_count: 0,
         last_run_at: None,
-        webhook_url: None,
+        webhook_url: Some("https://hooks.example.com/v1/hooks/PUBLIC_ADDRESS_CANARY_9917".into()),
         webhook_url_unavailable_reason: None,
         webhook_signature: Some("set".into()),
         webhook_signature_secret_ref: None,
@@ -793,6 +798,122 @@ fn phone_routine_writes_keep_mcp_and_thread_event_triggers_local_ui_only() {
                 !phone_frame_allowed_for_grant(&frame, Owner, &both),
                 "{schedule}"
             );
+        }
+    }
+}
+
+/// Rewind, branch switch and the restore preview from a phone, for a thread here and on another machine.
+#[test]
+fn branching_needs_an_owner_phone_and_files_need_the_filesystem_scopes() {
+    use goat2_contracts::PhoneTrustLevel::{Owner, TemporaryWeb};
+    let frame = |kind: &str, remote: bool, extra: serde_json::Value| -> ClientFrame {
+        let mut frame = serde_json::json!({"type": kind, "reqId": "r", "threadId": "t"});
+        let fields = frame.as_object_mut().unwrap();
+        fields.extend(extra.as_object().unwrap().clone());
+        if kind.ends_with("_branch") {
+            fields.insert("clientRequestId".into(), "c".into());
+            fields.insert("targetRunId".into(), "run".into());
+        }
+        if remote {
+            fields.insert(
+                "machine".into(),
+                serde_json::json!({"nodeId": "hub", "name": "Hub"}),
+            );
+        }
+        serde_json::from_value(frame).unwrap()
+    };
+    let hash = "a".repeat(64);
+    let files = serde_json::json!({"restoreCheckpointTurn": 0, "expectedPlanHash": hash});
+    let plan = |dry: bool| serde_json::json!({"checkpointId": "turn:0", "dryRun": dry, "expectedPlanHash": hash});
+    let operate = "orchestration:operate";
+    let none = serde_json::json!({});
+
+    for (what, frame, owner_only, required) in [
+        (
+            "rewind here",
+            frame("rewind_branch", false, none.clone()),
+            false,
+            vec![operate],
+        ),
+        (
+            "switch here",
+            frame("switch_branch", false, none.clone()),
+            false,
+            vec![operate],
+        ),
+        (
+            "rewind there",
+            frame("rewind_branch", true, none.clone()),
+            true,
+            vec![operate],
+        ),
+        (
+            "switch there",
+            frame("switch_branch", true, none),
+            true,
+            vec![operate],
+        ),
+        (
+            "files here",
+            frame("rewind_branch", false, files.clone()),
+            true,
+            vec![operate, "filesystem:write"],
+        ),
+        (
+            "files there",
+            frame("rewind_branch", true, files),
+            true,
+            vec![operate, "filesystem:write"],
+        ),
+        (
+            "plan here",
+            frame("checkpoint_restore", false, plan(true)),
+            true,
+            vec![operate, "filesystem:read"],
+        ),
+        (
+            "plan there",
+            frame("checkpoint_restore", true, plan(true)),
+            true,
+            vec![operate, "filesystem:read"],
+        ),
+    ] {
+        assert!(
+            phone_frame_allowed_for_grant(&frame, Owner, &required),
+            "{what}"
+        );
+        assert!(phone_frame_allowed(&frame), "{what}: a standard pairing");
+        assert!(
+            !temporary_web_frame_allowed(&frame),
+            "{what}: temporary web"
+        );
+        assert_eq!(
+            phone_frame_allowed_for_grant(&frame, TemporaryWeb, &required),
+            !owner_only,
+            "{what}: only the owner's own phone"
+        );
+        for missing in &required {
+            let rest: Vec<&str> = goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES
+                .iter()
+                .copied()
+                .filter(|scope| scope != missing)
+                .collect();
+            assert!(
+                !phone_frame_allowed_for_grant(&frame, Owner, &rest),
+                "{what} without {missing}"
+            );
+        }
+    }
+    for remote in [false, true] {
+        for denied in [
+            frame("checkpoint_restore", remote, plan(false)),
+            frame(
+                "checkpoint_redo",
+                remote,
+                serde_json::json!({"redoId": "b".repeat(40)}),
+            ),
+        ] {
+            assert_eq!(phone_frame_policy(&denied), PhoneFramePolicy::LocalUiOnly);
         }
     }
 }

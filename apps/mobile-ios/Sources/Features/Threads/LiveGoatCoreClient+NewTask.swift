@@ -369,6 +369,28 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         return nil
     }
 
+    /// A new thread's message is queued the way the host gets it, so an edited one is prepared again. Keeps the records the
+    /// text still refers to; its links to threads give theirs again.
+    func editedStartThreadPayload(_ payload: [String: Any], text: String, environmentID: String) -> [String: Any] {
+        var edited = payload
+        edited["contextRecords"] = nil
+        let node = (payload["machine"] as? [String: Any])?["nodeId"] as? String ?? environmentID
+        Self.applyStartThreadContextWire(
+            to: &edited, text: text,
+            remoteMachineForThread: { self.remoteMachineForMentionedThread(rawThreadID: $0, targetEnvironmentID: node) }
+        )
+        let wireText = edited["text"] as? String ?? ""
+        let kept = (payload["contextRecords"] as? [[String: Any]] ?? []).filter { record in
+            guard record["threadId"] == nil else { return false }
+            guard record["appBundleId"] != nil, let mention = record["mentionId"] as? String else { return true }
+            return wireText.contains("; ref=\(mention)]")
+        }
+        let keptMentions = Set(kept.compactMap { $0["mentionId"] as? String })
+        let added = (edited["contextRecords"] as? [[String: Any]] ?? []).filter { !keptMentions.contains($0["mentionId"] as? String ?? "") }
+        edited["contextRecords"] = kept.isEmpty && added.isEmpty ? nil : kept + added
+        return edited
+    }
+
     private func buildStartThreadParams(
         environmentID: String, transportEnvironmentID: String, remoteMachine: RemoteMachineWireTarget?, projectId: String, cwd: String?,
         workspace: NewTaskWorkspaceSelection, configuration: ComposerConfiguration, text: String, uploadedAttachments: [NewTaskUploadedAttachment]

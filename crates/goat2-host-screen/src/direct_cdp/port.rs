@@ -404,7 +404,7 @@ impl DirectCdpTabPort {
             Ok(found) => found,
             Err(refusal) => return refusal,
         };
-        let Ok(_guard) = tokio::time::timeout_at(deadline, op_lock.lock()).await else {
+        let Ok(guard) = tokio::time::timeout_at(deadline, op_lock.lock()).await else {
             return refused("expired");
         };
         let (
@@ -503,7 +503,10 @@ impl DirectCdpTabPort {
             return refused("user_in_control");
         }
         let effecting = outcome::is_effecting(op);
-        if (op == "close" || (effecting && op != "keep"))
+        // Clearing routes only gives the page back its own answers: it is never held up, so routes cannot
+        // outlive the cell that made them.
+        let clears_routes = op == "unroute";
+        if (op == "close" || (effecting && op != "keep" && !clears_routes))
             && let Err(conflict) = self.inner.presence_leases.check_interactive(
                 thread,
                 tab_id,
@@ -539,7 +542,7 @@ impl DirectCdpTabPort {
                 Err(err) => refused(err.wire_code()),
             };
         }
-        if effecting && op != "claim" && op != "keep" {
+        if effecting && op != "claim" && op != "keep" && !clears_routes {
             if controller == Controller::Human {
                 return refused("user_in_control");
             }
@@ -555,7 +558,7 @@ impl DirectCdpTabPort {
             return refused(conflict.wire_code());
         }
         // The agent holds the tab while its op runs and for the default lease time after it.
-        let agent_lease = if effecting && op != "keep" {
+        let agent_lease = if effecting && op != "keep" && !clears_routes {
             let ttl = deadline
                 .saturating_duration_since(Instant::now())
                 .max(DEFAULT_PRESENCE_LEASE_TTL);
@@ -566,6 +569,16 @@ impl DirectCdpTabPort {
         } else {
             None
         };
+        // What the agent does next may start requests and downloads: networkIdle and download waits look
+        // from here on.
+        if effecting && !matches!(op, "claim" | "keep" | "route" | "unroute" | "emulate") {
+            browser.with_tab(tab_id, |t| {
+                t.network.touch(Instant::now());
+                t.downloads.note_action(Instant::now());
+            });
+        }
+        // A download wait may last minutes: it runs beside the tab's other calls.
+        let _guard = (op != "wait_for_download").then_some(guard);
         let (_fence, _fence_guard) = browser.call_fences.start(request_id);
         let handle = TabHandle {
             browser: browser.clone(),
@@ -576,6 +589,9 @@ impl DirectCdpTabPort {
             deadline,
             frame: None,
         };
+        if effecting && !matches!(op, "claim" | "keep") {
+            super::ops_routes::prepare_attached(&handle, op).await;
+        }
         let result = super::ops::dispatch(&handle, op, request, upload_roots).await;
         super::ops_live::settle_presence(leases, thread, tab_id, op, &result);
         if let Some(lease_id) = agent_lease {

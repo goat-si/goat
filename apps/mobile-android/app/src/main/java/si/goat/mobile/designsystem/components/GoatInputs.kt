@@ -1,5 +1,8 @@
 package si.goat.mobile.designsystem.components
 
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -90,6 +93,121 @@ fun GoatTextField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     contentDescription: String = placeholder,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+) {
+    GoatTextFieldWell(
+        isEmpty = value.isEmpty(),
+        editor = { parts ->
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                enabled = enabled,
+                singleLine = singleLine,
+                minLines = minLines,
+                maxLines = maxLines,
+                textStyle = parts.textStyle,
+                cursorBrush = parts.cursorBrush,
+                visualTransformation = parts.visualTransformation,
+                keyboardOptions = parts.keyboardOptions,
+                keyboardActions = keyboardActions,
+                interactionSource = parts.interactionSource,
+                modifier = parts.modifier,
+                decorationBox = parts.decorationBox,
+            )
+        },
+        placeholder = placeholder,
+        modifier = modifier,
+        enabled = enabled,
+        singleLine = singleLine,
+        maxLines = maxLines,
+        monospace = monospace,
+        secure = secure,
+        errorMessage = errorMessage,
+        keyboardOptions = keyboardOptions,
+        contentDescription = contentDescription,
+        visualTransformation = visualTransformation,
+    )
+}
+
+/** The same field for text whose caret and selection the caller needs, such as a draft with mentions. */
+@Composable
+fun GoatTextField(
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+    monospace: Boolean = false,
+    secure: Boolean = false,
+    errorMessage: String? = null,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    contentDescription: String = placeholder,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+) {
+    GoatTextFieldWell(
+        isEmpty = value.text.isEmpty(),
+        editor = { parts ->
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                enabled = enabled,
+                singleLine = singleLine,
+                minLines = minLines,
+                maxLines = maxLines,
+                textStyle = parts.textStyle,
+                cursorBrush = parts.cursorBrush,
+                visualTransformation = parts.visualTransformation,
+                keyboardOptions = parts.keyboardOptions,
+                keyboardActions = keyboardActions,
+                interactionSource = parts.interactionSource,
+                modifier = parts.modifier,
+                decorationBox = parts.decorationBox,
+            )
+        },
+        placeholder = placeholder,
+        modifier = modifier,
+        enabled = enabled,
+        singleLine = singleLine,
+        maxLines = maxLines,
+        monospace = monospace,
+        secure = secure,
+        errorMessage = errorMessage,
+        keyboardOptions = keyboardOptions,
+        contentDescription = contentDescription,
+        visualTransformation = visualTransformation,
+    )
+}
+
+/** What both kinds of [GoatTextField] hand to their editor. */
+private class GoatEditorParts(
+    val textStyle: TextStyle,
+    val cursorBrush: Brush,
+    val visualTransformation: VisualTransformation,
+    val keyboardOptions: KeyboardOptions,
+    val interactionSource: MutableInteractionSource,
+    val modifier: Modifier,
+    val decorationBox: @Composable (innerTextField: @Composable () -> Unit) -> Unit,
+)
+
+@Composable
+private fun GoatTextFieldWell(
+    isEmpty: Boolean,
+    editor: @Composable (GoatEditorParts) -> Unit,
+    placeholder: String,
+    modifier: Modifier,
+    enabled: Boolean,
+    singleLine: Boolean,
+    maxLines: Int,
+    monospace: Boolean,
+    secure: Boolean,
+    errorMessage: String?,
+    keyboardOptions: KeyboardOptions,
+    contentDescription: String,
+    visualTransformation: VisualTransformation,
 ) {
     val colors = GoatTheme.colors
     val shape = RoundedCornerShape(InputRadius)
@@ -103,18 +221,11 @@ fun GoatTextField(
     }
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-    BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
-        enabled = enabled,
-        singleLine = singleLine,
-        minLines = minLines,
-        maxLines = maxLines,
+    editor(GoatEditorParts(
         textStyle = baseStyle.copy(color = if (enabled) colors.foreground else colors.iconMuted),
         cursorBrush = SolidColor(colors.focus),
-        visualTransformation = if (secure) PasswordVisualTransformation() else VisualTransformation.None,
+        visualTransformation = if (secure) PasswordVisualTransformation() else visualTransformation,
         keyboardOptions = goatTextFieldKeyboardOptions(keyboardOptions, secure),
-        keyboardActions = keyboardActions,
         interactionSource = interactionSource,
         modifier = Modifier
             .fillMaxWidth()
@@ -134,7 +245,7 @@ fun GoatTextField(
                     .padding(InputPadding),
                 contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
             ) {
-                if (value.isEmpty()) {
+                if (isEmpty) {
                     Text(
                         text = placeholder,
                         style = baseStyle,
@@ -146,7 +257,7 @@ fun GoatTextField(
                 innerTextField()
             }
         },
-    )
+    ))
     if (errorMessage != null) {
         // Visible as well as announced, so the error never rests on the red border alone.
         Text(

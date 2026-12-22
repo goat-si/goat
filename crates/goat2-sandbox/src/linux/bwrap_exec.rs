@@ -52,6 +52,8 @@ pub fn exec_bwrap_sandbox(
     } else {
         BwrapBindMode::PathFallback
     };
+    // Placeholders exist before planning, so bubblewrap never makes a mount point on the host itself.
+    crate::linux::protect_ns::create_placeholders(policy)?;
     let mut plan =
         build_bwrap_plan_for_homes_with_options(policy, arch, homes, true, status_fd, bind_mode)?;
 

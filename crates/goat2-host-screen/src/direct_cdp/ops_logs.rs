@@ -73,6 +73,14 @@ pub(crate) struct LogBuffer {
 }
 
 impl LogBuffer {
+    /// Console errors and uncaught exceptions among the entries kept.
+    pub(crate) fn error_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| matches!(e.kind, "console.error" | "exception"))
+            .count()
+    }
+
     fn push(
         &mut self,
         child: Option<&str>,

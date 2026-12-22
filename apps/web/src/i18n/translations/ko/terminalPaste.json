@@ -1,0 +1,14 @@
+{
+  "terminalPaste.cancel": "취소",
+  "terminalPaste.clean": "제어 문자 제거 후 붙여넣기",
+  "terminalPaste.hazard.bracketed_paste_escape": "붙여넣기를 중간에 끝내는 코드가 있어서, 나머지가 명령으로 입력될 수 있어요.",
+  "terminalPaste.hazard.dangerous_control": "터미널이 동작으로 받아들일 수 있는 제어 문자가 있어요.",
+  "terminalPaste.hazard.large_payload": "내용이 커요.",
+  "terminalPaste.hazard.multiline_unbracketed": "이 프로그램은 줄마다 Enter를 누른 것으로 받아들여서 명령이 바로 실행될 수 있어요.",
+  "terminalPaste.hazard.nul_byte": "NUL 바이트가 있어요.",
+  "terminalPaste.paste": "그대로 붙여넣기",
+  "terminalPaste.preview": "붙여넣을 내용",
+  "terminalPaste.previewCut": "앞부분만 표시했어요.",
+  "terminalPaste.summary": "줄: {lines} · 크기: {size}",
+  "terminalPaste.title": "터미널에 붙여넣기 전에 확인하세요"
+}

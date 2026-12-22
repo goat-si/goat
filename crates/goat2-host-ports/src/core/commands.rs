@@ -383,6 +383,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::WorkspaceSearchContents { .. }
         | Command::SubscribeWorkspace { .. }
         | Command::Pong { .. }
+        | Command::ClientPing { .. }
         | Command::MergeBack { .. }
         | Command::HandoffTakeOver { .. }
         | Command::DesktopScreenAttach { .. }

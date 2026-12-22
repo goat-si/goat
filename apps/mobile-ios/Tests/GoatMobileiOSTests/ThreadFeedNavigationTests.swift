@@ -43,8 +43,11 @@ final class ThreadFeedNavigationTests: XCTestCase {
         open(ThreadFeedCheckpoint(runID: "r7", fileCount: 2, additions: 4, deletions: 1, turnCount: 7))
         XCTAssertEqual(ThreadReviewSelection.shared.selectedSectionID(for: thread), "turn:7")
         XCTAssertEqual(nav.path.last, .threadReview(thread))
-        // A checkpoint without its turn count cannot name a section; the review opens at its default, not at turn 7.
+        // A checkpoint without its turn count opens its run's section, not turn 7.
         open(ThreadFeedCheckpoint(runID: "r8", fileCount: 1, additions: 1, deletions: 0))
+        XCTAssertEqual(ThreadReviewSelection.shared.selectedSectionID(for: thread), "run:r8")
+        // With no run either, the review opens at its default.
+        open(ThreadFeedCheckpoint(runID: "", fileCount: 1, additions: 1, deletions: 0))
         XCTAssertNil(ThreadReviewSelection.shared.selectedSectionID(for: thread))
     }
 

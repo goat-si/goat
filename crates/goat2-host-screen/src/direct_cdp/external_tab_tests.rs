@@ -26,6 +26,8 @@ struct ScriptedTransport {
     probe: Mutex<Value>,
     /// A session whose frame never answers.
     hung: Mutex<Option<String>>,
+    /// What reading a frame's sensitive fields answers.
+    fields: Mutex<Option<Value>>,
 }
 
 impl ScriptedTransport {
@@ -52,7 +54,10 @@ impl CdpTransport for ScriptedTransport {
         if hung.is_some() && target.session_id == hung {
             std::future::pending::<()>().await;
         }
+        let fields = self.fields.lock().expect("fields").clone();
         Ok(match method {
+            "Page.createIsolatedWorld" if fields.is_some() => json!({"executionContextId": 5}),
+            "Runtime.callFunctionOn" if fields.is_some() => json!({"result": {"value": fields}}),
             "Page.getFrameTree" => {
                 json!({"frameTree": {"frame": {"id": "REAL-MAIN", "url": "https://shop.test/"}}})
             }
@@ -114,6 +119,7 @@ async fn external_tab() -> (Arc<ScriptedTransport>, Arc<Browser>, DirectCdpTabPo
         calls: Mutex::default(),
         probe: Mutex::new(background_probe()),
         hung: Mutex::default(),
+        fields: Mutex::default(),
     });
     let (_events, rx) = mpsc::unbounded_channel();
     let browser = Browser::from_external_transport(
@@ -658,6 +664,11 @@ async fn an_agent_op_is_refused_while_another_thread_drives_the_tab() {
         PRESENCE_LEASE_CONFLICT_CODE
     );
     assert_eq!(transport.sent("Input.dispatchMouseEvent"), 0);
+    // Giving the page its own answers back is never held up.
+    assert_ne!(
+        run(&port, "unroute", json!({})).await["reason"],
+        PRESENCE_LEASE_CONFLICT_CODE
+    );
 }
 
 #[tokio::test]
@@ -743,4 +754,63 @@ async fn a_child_line_has_its_own_session_read_at_once_whatever_other_frames_do(
     settle().await;
     assert_eq!((reads("S-hung"), reads("S")), (1, 3));
     assert_eq!(transport.sent("Page.getFrameTree"), asked);
+}
+
+/// A field too long to read makes the list incomplete; the values that were read still count.
+#[tokio::test]
+async fn values_of_an_incomplete_read_still_mask_later_lines() {
+    let (transport, browser, _) = external_tab().await;
+    browser.with_tab(TAB, |t| t.main_frame_id = "REAL-MAIN".into());
+    attach_child(&browser, "S", "F", "https://widget.test/embed");
+    context(&browser, "S", 1, "F", "https://widget.test");
+    *transport.fields.lock().expect("fields") =
+        Some(json!({"values": ["w1dget-pass"], "complete": false}));
+    handle_transport_event(
+        &browser,
+        child_event(
+            "S",
+            "Runtime.consoleAPICalled",
+            json!({"type": "log", "executionContextId": 1, "args": []}),
+        ),
+    );
+    let known = super::test_support::eventually(|| async {
+        browser.with_tab(TAB, |t| t.seen_secrets.contains(&"w1dget-pass".to_owned())) == Some(true)
+    })
+    .await;
+    assert!(known);
+}
+
+/// The network record follows the tab's own session, and a gap in the events ends its open requests.
+#[tokio::test]
+async fn network_idle_waits_for_no_child_frame_and_no_lost_request() {
+    let (_, browser, _) = external_tab().await;
+    browser.with_tab(TAB, |t| t.main_frame_id = "REAL-MAIN".into());
+    attach_child(&browser, "S", "F", "https://widget.test/embed");
+    let request = |session: &str, frame: &str, id: &str| {
+        handle_transport_event(
+            &browser,
+            child_event(
+                session,
+                "Network.requestWillBeSent",
+                json!({
+                    "requestId": id, "loaderId": "L", "frameId": frame, "type": "Fetch",
+                    "documentURL": "https://shop.test/",
+                    "request": {"method": "GET", "url": "https://shop.test/data"}
+                }),
+            ),
+        );
+    };
+    let quiet = || {
+        browser
+            .with_tab(TAB, |t| {
+                t.network.is_quiet(Instant::now() + Duration::from_secs(60))
+            })
+            .expect("tab")
+    };
+    request("S", "F", "1");
+    assert!(quiet());
+    request("ext:7", "REAL-MAIN", "2");
+    assert!(!quiet());
+    handle_transport_event(&browser, TransportEvent::EventsLost { missed: 1 });
+    assert!(quiet());
 }

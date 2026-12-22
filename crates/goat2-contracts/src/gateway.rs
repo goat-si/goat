@@ -159,6 +159,10 @@ pub struct WebhookIngressConfig {
     pub max_payload_bytes: u32,
     pub rate_limit_per_minute: u32,
     pub held: bool,
+    /// Senders must also put a secret in the address (/v1/hooks/{id}/{secret}). The secret itself is never here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub url_secret_required: bool,
 }
 
 /// Decision returned by the webhook ingress verifier for one inbound delivery attempt.

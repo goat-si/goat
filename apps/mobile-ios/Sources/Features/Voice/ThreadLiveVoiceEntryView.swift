@@ -193,6 +193,10 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
                 guard next == .background, ownsLifecycle else { return }
                 Task { await store.handleBackgroundTransition() }
             }
+            .onChange(of: store.controller?.phase) { previous, next in
+                // A new call begins idle too, in the place of one that had dropped.
+                if next == .idle, previous?.isActiveSession == true { store.callDidGoIdle() }
+            }
             .onChange(of: boundThreadID) { previous, next in
                 guard previous != nil, next != nil else { return }
                 Task { await store.endAndDismiss(reason: "thread_switched") }
@@ -215,7 +219,21 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
 
     @ViewBuilder
     private var overlayContent: some View {
-        if let controller = store.controller,
+        if let target = store.activeTarget, store.awaitsStart {
+            LiveVoiceNoticeView(
+                target: target, computerName: store.computerName,
+                onStart: { store.startAfterNotice() },
+                onCancel: { Task { await store.endAndDismiss() } }
+            )
+            .environment(\.goatPalette, palette)
+        } else if let target = store.activeTarget, let ended = store.endedCall {
+            LiveVoiceEndedCallView(
+                call: ended, target: target, computerName: store.computerName,
+                onCallAgain: { store.callAgain() },
+                onClose: { Task { await store.endAndDismiss() } }
+            )
+            .environment(\.goatPalette, palette)
+        } else if let controller = store.controller,
            let byokViewModel = store.byokViewModel,
            let target = store.activeTarget {
             LiveVoiceV2OverlayView(
@@ -228,6 +246,7 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
                 onDismiss: {
                     Task { await store.endAndDismiss(reason: "user_end") }
                 },
+                onEnd: { Task { await store.endCall() } },
                 onOpenThread: onOpenThread.map { navigate in
                     { threadID in store.openThread(threadID, navigate: navigate) }
                 }

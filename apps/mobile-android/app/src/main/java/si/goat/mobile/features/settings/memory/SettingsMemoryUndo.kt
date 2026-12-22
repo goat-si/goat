@@ -1,7 +1,9 @@
 package si.goat.mobile.features.settings.memory
 
 import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.settings.MEMORY_FORGOTTEN_PREFIX
 import si.goat.mobile.features.settings.M4CServiceError
+import si.goat.mobile.features.settings.SettingsConfirmation
 import si.goat.mobile.features.settings.SettingsMemoryItem
 import si.goat.mobile.features.settings.SettingsSuiteLoadState
 import si.goat.mobile.features.settings.SettingsSuiteService
@@ -134,6 +136,22 @@ object SettingsMemoryPresentation {
     fun interruptedMessage(notice: MemoryInterruptedUndoNotice): String =
         "GOAT closed before the restore of ${notice.name} was confirmed. Check ${notice.machine} and remove it again if needed."
 }
+
+/** A forgotten file leaves no editor, search hit or undo behind, or "Undo" would write the forgotten text back. */
+internal fun SettingsSuiteUiState.afterPermanentForget(
+    forgotten: SettingsConfirmation.ForgetMemory,
+    snapshot: SettingsSuiteSnapshot,
+): SettingsSuiteUiState = copy(
+    loadState = SettingsSuiteLoadState.Loaded(snapshot),
+    memoryV2Editor = memoryV2Editor?.takeUnless { it.environmentId == forgotten.environmentId && it.path == forgotten.memoryId },
+    memoryV2SearchHits = if (memoryV2SearchHits.none { it.path == forgotten.memoryId }) memoryV2SearchHits else SettingsMemoryV2SearchResults(
+        memoryV2SearchHits.filterNot { it.path == forgotten.memoryId },
+        (memoryV2SearchHits as? SettingsMemoryV2SearchResults)?.incomplete == true,
+    ),
+    memoryUndo = memoryUndo?.takeUnless { it.environmentId == forgotten.environmentId && it.path == forgotten.memoryId },
+    statusBannerMessage = "$MEMORY_FORGOTTEN_PREFIX${forgotten.memoryId}.",
+    actionErrorMessage = null,
+)
 
 internal enum class MemoryReconnectAction { NONE, RUN_RESTORE, CANCEL_DEVICE_MISMATCH }
 

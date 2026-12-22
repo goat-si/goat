@@ -100,7 +100,9 @@ extension LiveGoatCoreClientProjections {
             guard let text = (q["question"] as? String)?.helperTrimmedNonEmpty ?? (q["prompt"] as? String)?.helperTrimmedNonEmpty else { return nil }
             let opts: [ThreadUserInputOption] = ((q["options"] as? [[String: Any]]) ?? []).compactMap { o in
                 guard let lbl = (o["label"] as? String)?.helperTrimmedNonEmpty ?? (o["value"] as? String)?.helperTrimmedNonEmpty else { return nil }
-                return ThreadUserInputOption(label: lbl, value: (o["value"] as? String)?.helperTrimmedNonEmpty, description: (o["description"] as? String)?.helperTrimmedNonEmpty)
+                // The preview is markdown: kept as sent, so indented code stays indented.
+                let preview = (o["preview"] as? String).flatMap { $0.helperTrimmedNonEmpty == nil ? nil : $0 }
+                return ThreadUserInputOption(label: lbl, value: (o["value"] as? String)?.helperTrimmedNonEmpty, description: (o["description"] as? String)?.helperTrimmedNonEmpty, preview: preview)
             }
             return ThreadUserInputQuestion(
                 id: (q["id"] as? String)?.helperTrimmedNonEmpty ?? "q-\(idx)",
@@ -247,6 +249,57 @@ extension LiveGoatCoreClientProjections {
         return ""
     }
 
+    /// What a request line says about answering it, read from the line and its nested `item` / `approval`.
+    struct ApprovalRequestFacts {
+        let options: [ThreadApprovalOption]
+        /// RN `responseCapability !== "live"` means the provider process can take no answer.
+        let canRespond: Bool
+        let supportsFeedback: Bool
+        let singleCallOnly: Bool
+    }
+
+    static func approvalFacts(_ entry: [String: Any]) -> ApprovalRequestFacts {
+        let sources = [entry["item"] as? [String: Any], entry["approval"] as? [String: Any], entry].compactMap { $0 }
+        let options = sources.lazy.map { parseApprovalOptions($0["options"]) }.first { !$0.isEmpty } ?? []
+        let capability = responseCapability(in: sources)
+        let canRespond = !sources.contains { ($0["canRespond"] as? Bool) == false }
+            && (capability == nil || capability?.type == "live")
+        // A GOAT 2 pending request takes `resolve_request.text` (RN `threadProjection.ts:1942`) unless it says otherwise.
+        let supportsFeedback = sources.lazy.compactMap { $0["supportsFeedback"] as? Bool }.first
+            ?? capability?.supportsFeedback ?? true
+        return ApprovalRequestFacts(
+            options: options, canRespond: canRespond, supportsFeedback: canRespond && supportsFeedback,
+            singleCallOnly: sources.contains { $0["codeCellApproval"] is [String: Any] }
+        )
+    }
+
+    /// A question stays answerable unless its provider process is gone (RN `responseCapability === "not_resumable"`).
+    static func questionCanRespond(_ entry: [String: Any]) -> Bool {
+        let sources = [entry["item"] as? [String: Any], entry["pending"] as? [String: Any], entry].compactMap { $0 }
+        return !sources.contains { ($0["canRespond"] as? Bool) == false }
+            && responseCapability(in: sources)?.type != "not_resumable"
+    }
+
+    /// `responseCapability` as a plain string or as RN's `{ type, supportsFeedback }` object.
+    private static func responseCapability(in sources: [[String: Any]]) -> (type: String, supportsFeedback: Bool?)? {
+        for source in sources {
+            if let type = source["responseCapability"] as? String { return (type, nil) }
+            if let object = source["responseCapability"] as? [String: Any], let type = object["type"] as? String {
+                return (type, (object["supportsFeedback"] as? Bool) ?? false)
+            }
+        }
+        return nil
+    }
+
+    /// RN `ProviderApprovalOption` (`turn_item/types.rs` `ApprovalOption`); a decision this build does not know is left out.
+    private static func parseApprovalOptions(_ raw: Any?) -> [ThreadApprovalOption] {
+        ((raw as? [[String: Any]]) ?? []).compactMap { option in
+            guard let decision = (option["decision"] as? String).flatMap(ThreadApprovalDecision.init(rawValue:)),
+                  let label = (option["label"] as? String)?.helperTrimmedNonEmpty else { return nil }
+            return ThreadApprovalOption(decision: decision, label: label, warning: (option["warning"] as? String)?.helperTrimmedNonEmpty)
+        }
+    }
+
     static func parseInlineApproval(_ entry: [String: Any], typeTag: String) -> ThreadInlineApprovalCard? {
         let reqKind = ((entry["kind"] as? String) ?? "").lowercased()
         let isReq = (typeTag == "request.opened" || typeTag == "request_opened") && (reqKind == "approval" || reqKind == "signin")
@@ -258,8 +311,13 @@ extension LiveGoatCoreClientProjections {
         let norm = kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if norm == "codex-hooks" || norm == "codex_hooks" { return nil }
         let title = approvalTitle(for: kind, fallback: (entry["summary"] as? String) ?? (entry["title"] as? String) ?? (item?["title"] as? String))
-        let summary = (item?["prompt"] as? String) ?? (appr?["prompt"] as? String) ?? (entry["context"] as? String) ?? (entry["summary"] as? String) ?? extractLineBody(entry)
-        return ThreadInlineApprovalCard(decisionID: reqID, title: title, summary: summary.isEmpty ? title : summary, requiresBiometricApproval: false, resolutionLabel: entry["resolution"] as? String)
+        let summary = (item?["prompt"] as? String) ?? (appr?["prompt"] as? String) ?? (entry["prompt"] as? String) ?? (entry["context"] as? String) ?? (entry["summary"] as? String) ?? extractLineBody(entry)
+        let facts = approvalFacts(entry)
+        return ThreadInlineApprovalCard(
+            decisionID: reqID, title: title, summary: summary.isEmpty ? title : summary, requiresBiometricApproval: false,
+            resolutionLabel: entry["resolution"] as? String, options: facts.options, canRespond: facts.canRespond,
+            supportsFeedback: facts.supportsFeedback, singleCallOnly: facts.singleCallOnly
+        )
     }
 
     static func parseAskRequest(_ entry: [String: Any], typeTag: String) -> ThreadAskRequestCard? {
@@ -268,6 +326,7 @@ extension LiveGoatCoreClientProjections {
         guard typeTag.contains("question") || typeTag.contains("user_input") || typeTag.contains("decision") || isReq else { return nil }
         let reqID = (entry["requestId"] as? String) ?? (entry["hostRequestId"] as? String) ?? (entry["id"] as? String) ?? ""
         guard !reqID.isEmpty else { return nil }
+        let canRespond = questionCanRespond(entry)
         if reqKind == "decision" {
             let opts: [ThreadUserInputOption] = ((entry["options"] as? [[String: Any]]) ?? []).compactMap { o in
                 let oid = (o["id"] as? String)?.helperTrimmedNonEmpty
@@ -278,17 +337,24 @@ extension LiveGoatCoreClientProjections {
             return ThreadAskRequestCard(
                 decisionID: reqID,
                 questions: [ThreadUserInputQuestion(id: "goat2:decision", header: (sum != nil && ctx != nil && sum != ctx) ? (sum ?? "") : "", question: ctx ?? sum ?? extractLineBody(entry).helperTrimmedNonEmpty ?? "Decision required", options: opts, multiSelect: false, allowCustomAnswer: (entry["allowCustomAnswer"] as? Bool) ?? true, required: true)],
-                dismissible: (entry["dismissible"] as? Bool) ?? true, canRespond: (entry["canRespond"] as? Bool) ?? true, answeredText: entry["answeredText"] as? String
+                dismissible: (entry["dismissible"] as? Bool) ?? true, canRespond: canRespond, answeredText: entry["answeredText"] as? String
             )
         }
         let rawQs = ((entry["item"] as? [String: Any])?["questions"] as? [[String: Any]]) ?? (entry["restartQuestions"] as? [[String: Any]]) ?? ((entry["pending"] as? [String: Any])?["questions"] as? [[String: Any]]) ?? (entry["questions"] as? [[String: Any]])
         let structured = parseUserInputQuestions(rawQs)
         if !structured.isEmpty {
-            return ThreadAskRequestCard(decisionID: reqID, questions: structured, dismissible: (entry["dismissible"] as? Bool) ?? true, canRespond: (entry["canRespond"] as? Bool) ?? true, answeredText: entry["answeredText"] as? String)
+            return ThreadAskRequestCard(decisionID: reqID, questions: structured, dismissible: (entry["dismissible"] as? Bool) ?? true, canRespond: canRespond, answeredText: entry["answeredText"] as? String)
         }
         let q = (entry["question"] as? String) ?? extractLineBody(entry)
         let opts: [String] = (entry["options"] as? [String]) ?? ((entry["options"] as? [[String: Any]]) ?? []).compactMap { ($0["label"] as? String)?.helperTrimmedNonEmpty ?? ($0["id"] as? String)?.helperTrimmedNonEmpty }
-        return ThreadAskRequestCard(decisionID: reqID, question: q.isEmpty ? "Host requested input" : q, options: opts, allowCustomAnswer: (entry["allowCustomAnswer"] as? Bool) ?? true, answeredText: entry["answeredText"] as? String)
+        return ThreadAskRequestCard(
+            decisionID: reqID,
+            questions: [ThreadUserInputQuestion(
+                id: reqID, header: "", question: q.isEmpty ? "Host requested input" : q,
+                options: opts.map { ThreadUserInputOption(label: $0) }, allowCustomAnswer: (entry["allowCustomAnswer"] as? Bool) ?? true
+            )],
+            canRespond: canRespond, answeredText: entry["answeredText"] as? String
+        )
     }
 
     static func isRicherAskCard(incoming: ThreadAskRequestCard, existing: ThreadAskRequestCard?) -> Bool {

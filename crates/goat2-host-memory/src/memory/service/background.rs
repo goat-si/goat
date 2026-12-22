@@ -203,6 +203,27 @@ impl MemoryService {
         handle
     }
 
+    /// One pass over `.sessions` and `.receipts` ([super::super::sidecar_gc]). Blocking.
+    pub(super) fn sweep_sidecars(&self) {
+        use crate::memory::sidecar_gc::{SidecarRetention, sweep_sessions};
+        let (keep, now) = (SidecarRetention::default(), std::time::SystemTime::now());
+        for (folder, swept) in [
+            (".sessions", sweep_sessions(self.memory_root(), keep, now)),
+            (".receipts", self.receipts.sweep_persisted(keep, now)),
+        ] {
+            match swept {
+                Ok(s) if s.removed > 0 => tracing::info!(
+                    folder,
+                    removed = s.removed,
+                    removed_bytes = s.removed_bytes,
+                    "memory sidecars of idle threads removed"
+                ),
+                Ok(_) => {}
+                Err(err) => tracing::warn!(folder, %err, "memory sidecar sweep failed"),
+            }
+        }
+    }
+
     /// Cleanly shuts down background memory workers (watcher, dream scheduler, extractor, model).
     pub fn shutdown(&self) {
         if let Some(w) = self
@@ -374,6 +395,21 @@ impl MemoryService {
                 last_run = tokio::time::Instant::now();
                 wait = next_gc_delay(PERIODIC_GC_INTERVAL, wait, compacted_or_err, cap);
                 sleep_until = last_run + wait;
+            }
+        });
+
+        // Disk retention of the per-thread sidecars. Its own slow timer: the task above can run
+        // every minute, and this one lists two folders.
+        let weak_sidecars = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut wait = SIDECAR_SWEEP_DELAY;
+            loop {
+                tokio::time::sleep(wait).await;
+                wait = SIDECAR_SWEEP_INTERVAL;
+                let Some(svc) = weak_sidecars.upgrade() else {
+                    return;
+                };
+                let _ = tokio::task::spawn_blocking(move || svc.sweep_sidecars()).await;
             }
         });
 

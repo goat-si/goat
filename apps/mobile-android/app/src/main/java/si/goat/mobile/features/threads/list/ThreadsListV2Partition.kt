@@ -367,12 +367,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             }
             .thenBy { (_, thread) -> threadScopeKey(thread) },
     ).map { it.second }
-    val orderedPinned = pinned.sortedWith(
-        compareBy<ThreadSummary> { metaMap[it.id]?.pinOrderKey ?: "\uFFFF" }
-            .thenByDescending { resolvePinnedCreatedTimestampMs(it, metaMap[it.id]) }
-            .thenBy { it.id }
-            .thenBy { it.environmentId },
-    )
+    val orderedPinned = pinned.sortedWith(pinnedThreadOrder(metaMap))
     val orderedActive = active.sortedWith(
         compareBy<ThreadSummary> { metaMap[it.id]?.activeOrderKey ?: "\uFFFF" }
             .thenByDescending { resolveActiveAnchorTimestampMs(it, metaMap[it.id]) }

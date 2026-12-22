@@ -230,6 +230,7 @@ pub(super) async fn activate(host: &Host, v: &View, operation: &str, digest: &st
         now.hub == v.hub && now.leader == v.leader && now.node.lineage() == v.node.lineage(),
         "Hub publication changed",
     )?;
+    proactive::install(host).await?;
     archive::activate(host, &key).await
 }
 

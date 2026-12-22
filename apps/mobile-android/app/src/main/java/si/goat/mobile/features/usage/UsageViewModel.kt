@@ -10,6 +10,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,9 +21,9 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.loadScopedUsageLedger
+import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 
 sealed interface UsageScope {
@@ -268,6 +269,10 @@ class UsageViewModel(
     private var explicitTabChoice: UsageTab? = null
     private val requestGeneration = AtomicLong(0L)
     private val scopedGeneration = AtomicLong(0L)
+
+    /** What the last load answered, so a live thread change rebuilds the Fleet rows without asking again. */
+    @Volatile
+    private var fleetSource: Pair<UsageSnapshotData, UsageFleetOverview?>? = null
     private var activeLoadJob: Job? = null
     private var activeScopedJob: Job? = null
 
@@ -363,6 +368,7 @@ class UsageViewModel(
                             null
                         }
                         if (gen != requestGeneration.get()) return@launch
+                        fleetSource = rawSnap to fleetResult
                         val snap = UsageFleetHydrator.hydrateUsageSnapshot(
                             base = rawSnap,
                             fleetResult = fleetResult,
@@ -403,6 +409,24 @@ class UsageViewModel(
                     _uiState.update { it.copy(isLoading = it.waitsForScopedLedger(), isSummaryRefreshing = false) }
                 }
             }
+        }
+    }
+
+    /** Keeps the Fleet rows current while the tab is on screen. The caller's scope ends it when the tab is left. */
+    suspend fun followFleetThreads() {
+        coreClient.workspace.collect { workspace ->
+            val (base, fleet) = fleetSource ?: return@collect
+            val live = UsageFleetHydrator.hydrateUsageSnapshot(
+                base = UsageFleetHydrator.withLiveWorkspace(base, workspace),
+                fleetResult = UsageFleetHydrator.withLiveWorkspace(fleet, workspace),
+                workspace = workspace,
+                catalog = coreClient.newTaskCatalog.value,
+            )
+            _uiState.update { current ->
+                val shown = current.snapshot ?: return@update current
+                if (shown.fleetOverview == live.fleetOverview) current else current.copy(snapshot = shown.copy(fleetOverview = live.fleetOverview))
+            }
+            delay(FLEET_FOLLOW_INTERVAL_MS)
         }
     }
 
@@ -681,5 +705,6 @@ class UsageViewModel(
 
     companion object {
         private const val MAX_CONCURRENT_HOST_RPCS = 4
+        private const val FLEET_FOLLOW_INTERVAL_MS = 500L
     }
 }

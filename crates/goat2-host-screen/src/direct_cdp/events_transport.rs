@@ -197,20 +197,36 @@ pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEve
                 .filter(|t| t.external_tab_id.is_some())
             {
                 tab.invalidate_external_document();
+                // The ends of open requests may be among them; networkIdle must not wait for those.
+                tab.network.document_changed(None, Instant::now());
                 tab.needs_fresh_observe = true;
                 tab.must_look_again = true;
                 tab.changed.notify_waiters();
             }
         }
         TransportEvent::DownloadObserved {
-            filename, state, ..
+            external_tab_id,
+            download_id,
+            filename,
+            state: download_state,
+            mime,
+            total_bytes,
         } => {
-            let sanitized = super::super::download_filename::sanitize_download_filename(&filename);
-            tracing::debug!(
-                sanitized_filename = %sanitized,
-                download_state = %state,
-                "direct CDP: observed download"
-            );
+            let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(tab) = state
+                .tabs
+                .values_mut()
+                .find(|t| external_tab_id.is_some() && t.external_tab_id == external_tab_id)
+            {
+                super::super::ops_download::observe_external(
+                    tab,
+                    &download_id,
+                    &filename,
+                    &download_state,
+                    mime.as_deref(),
+                    total_bytes,
+                );
+            }
         }
     }
 }

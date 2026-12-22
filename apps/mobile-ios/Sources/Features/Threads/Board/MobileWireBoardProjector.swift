@@ -53,9 +53,12 @@ enum MobileWireBoardProjector {
                 return id
             }
         )
-        let posts = ((root["events"] as? [[String: Any]]) ?? []).compactMap {
-            decodeEvent($0, membersByID: membersByID, resolvedEventIDs: resolvedIDs, untrustedEventIDs: untrustedIDs)
-        }
+        let posts = ThreadBoardAttention.linked(
+            ((root["events"] as? [[String: Any]]) ?? []).compactMap {
+                decodeEvent($0, membersByID: membersByID, resolvedEventIDs: resolvedIDs, untrustedEventIDs: untrustedIDs)
+            },
+            members: members
+        )
         let hw = max(
             initialHighWater,
             LiveGoatCoreClientProjections.uint64Value(root["highWater"]).map(Int.init) ?? 0,
@@ -211,7 +214,7 @@ enum MobileWireBoardProjector {
                 authorID = memberID
                 if let member = membersByID[memberID] {
                     authorName = member.displayName
-                    isAuthorDepartedOrDone = !member.isActive || member.status == .done || member.status == .departed
+                    isAuthorDepartedOrDone = !member.isActive || member.status == .departed
                 } else {
                     authorName = memberID
                 }
@@ -221,7 +224,7 @@ enum MobileWireBoardProjector {
             authorID = (ev["authorMemberId"] as? String) ?? (ev["from"] as? String) ?? (rawKind == "system" ? "system" : "agent")
             if let member = membersByID[authorID] {
                 authorName = member.displayName
-                isAuthorDepartedOrDone = !member.isActive || member.status == .done || member.status == .departed
+                isAuthorDepartedOrDone = !member.isActive || member.status == .departed
             } else {
                 authorName = (ev["authorAlias"] as? String) ?? (rawKind == "system" ? "System" : authorID)
             }
@@ -240,7 +243,11 @@ enum MobileWireBoardProjector {
             isUrgent: (ev["urgent"] as? Bool) ?? (kind == .urgent),
             isResolved: isResolved,
             isAuthorDepartedOrDone: isAuthorDepartedOrDone,
-            isExternalUntrusted: isExternalUntrusted
+            isExternalUntrusted: isExternalUntrusted,
+            createdAt: (ev["createdAt"] as? String).flatMap(LiveThreadRuntimeStore.parseRFC3339),
+            replyToEventID: (ev["replyTo"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            rootEventID: (ev["rootEventId"] as? String).flatMap { $0.isEmpty || $0 == id ? nil : $0 },
+            isEmergency: rawKind == "emergency" || rawKind == "urgent"
         )
     }
 

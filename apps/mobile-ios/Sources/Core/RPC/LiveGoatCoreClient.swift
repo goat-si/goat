@@ -55,6 +55,11 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
     var pairedMachines: [String: PersistedPairedMachineRecord] = [:], machineOrder: [String] = []
     var activeMachineID: String?, socketIDByEnv: [String: String] = [:]
+    private let localCatalogMetadataProvider: (any LocalCatalogMetadataProvider)?
+    private let cutoverState: CutoverMigrationState
+    /// Serializes hydration retries. Never taken while `lock` is held.
+    private let machineHydrationRetryLock = NSLock()
+    private var machineHydrationPending = false
     var focusedThreadSurface: NativeClientSurface?
     let surfaceLock = NSLock()
     var socketGenerationByEnv: [String: UInt64] = [:], connectionStatusByEnv: [String: MachineConnectionStatus] = [:]
@@ -150,10 +155,13 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         self.reconnectMaxDelaySeconds = max(self.reconnectBaseDelaySeconds, reconnectMaxDelaySeconds)
         self.botSettingsHostStatusWaitTimeoutNanoseconds = botSettingsHostStatusWaitTimeoutNanoseconds
         self.goatBotSelection = goatBotSelection
+        self.localCatalogMetadataProvider = localCatalogMetadataProvider
+        self.cutoverState = cutoverState
 
         let hydrated = CutoverMachineHydrator.hydrateIfNeeded(
             cutoverState: cutoverState, store: self.machineStore, localCatalogMetadataProvider: localCatalogMetadataProvider
         )
+        machineHydrationPending = hydrated.needsRetry
         for rec in hydrated.machines {
             pairedMachines[rec.environmentID] = rec; machineOrder.append(rec.environmentID)
             connectionStatusByEnv[rec.environmentID] = .offline
@@ -162,7 +170,10 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         activeMachineID = hydrated.activeMachineID.flatMap { pairedMachines[$0] != nil ? $0 : nil } ?? machineOrder.first
         if let homeID = activeMachineID { _ = socketGovernor.setHomeEnvironmentID(homeID); bridge.syncSupervisorHomeHost(homeID) }
         socketGovernor.setTimerEvictionHandler { [weak self] evicted in self?.applyGovernorEvictions([evicted]) }
-        suspensionParticipant.setBackgroundStateChangedHandler { [weak self] bg in self?.socketGovernor.setBackgrounded(bg) }
+        suspensionParticipant.setBackgroundStateChangedHandler { [weak self] bg in
+            self?.socketGovernor.setBackgrounded(bg)
+            if !bg { self?.retryMachineHydrationOnForeground() }
+        }
         self.wakeToken = try? bridge.subscribeWake { [weak self] in self?.scheduleDrain() }
         wireFrameCallbacks()
         let accessGroup = self.identity.keychainAccessGroup, keychainBackend = self.machineStore.keychainBackend
@@ -231,7 +242,65 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
     public func ffiMetricsSnapshot() -> FfiBoundaryMetricsSnapshot { bridge.metricsSnapshot() }
 
+    // MARK: - Saved computers after a failed Keychain read (RN `catalog-store.ts:469-545`)
+
+    /// The Keychain has not answered yet, so the saved computers are unknown. The list being empty does not mean none are saved.
+    public var hasPendingHydrationRetry: Bool { lock.withLock { machineHydrationPending } }
+
+    /// False until the saved computers were read once. Writing the list before that would replace them.
+    public var canPersistMachineCatalog: Bool { !hasPendingHydrationRetry }
+
+    /// Reads the saved computers again when an earlier read failed. Computers paired in the meantime are kept and saved
+    /// together with them. Returns true when this call restored the list.
+    @discardableResult
+    func retryMachineHydrationIfNeeded() -> Bool {
+        guard hasPendingHydrationRetry else { return false }
+        let pairedMeanwhile: Bool? = machineHydrationRetryLock.withLock {
+            guard hasPendingHydrationRetry else { return nil }
+            let hydrated = CutoverMachineHydrator.hydrateIfNeeded(
+                cutoverState: cutoverState, store: machineStore, localCatalogMetadataProvider: localCatalogMetadataProvider
+            )
+            return hydrated.needsRetry ? nil : adoptHydratedMachines(hydrated)
+        }
+        guard let pairedMeanwhile else { return false }
+        if pairedMeanwhile { persistMachinesSnapshot() }
+        notifyWorkspaceChangedCoalesced(urgent: true)
+        return true
+    }
+
+    /// Returns true when computers were paired before the saved ones could be read.
+    private func adoptHydratedMachines(_ hydrated: CutoverHydrationResult) -> Bool {
+        let (added, pairedMeanwhile) = lock.withLock { () -> ([String], Bool) in
+            let newer = machineOrder
+            let newerNodeIDs = Set(newer.compactMap { pairedMachines[$0]?.nodeID })
+            let saved = hydrated.machines.filter { pairedMachines[$0.environmentID] == nil && !newerNodeIDs.contains($0.nodeID) }
+            for rec in saved {
+                pairedMachines[rec.environmentID] = rec
+                connectionStatusByEnv[rec.environmentID] = .offline
+            }
+            machineOrder = saved.map(\.environmentID) + newer
+            if activeMachineID == nil {
+                activeMachineID = hydrated.activeMachineID.flatMap { pairedMachines[$0] != nil ? $0 : nil } ?? machineOrder.first
+            }
+            machineHydrationPending = false
+            invalidateOfflineShellSummaryLocked()
+            workspaceStateGeneration &+= 1
+            return (saved.map(\.environmentID), !newer.isEmpty)
+        }
+        for id in added { frames.catalog.recordLocalNodeID(id, forTransport: id) }
+        return pairedMeanwhile
+    }
+
+    private func retryMachineHydrationOnForeground() {
+        guard hasPendingHydrationRetry else { return }
+        reconnectQueue.async { [weak self] in
+            guard let self, self.retryMachineHydrationIfNeeded() else { return }
+            self.connectMachinesWithStagger(self.governedHomeMachineForAutoConnect(), immediateWaveSize: 1)
+        }
+    }
+
     public func loadWorkspaceSnapshot() async throws -> WorkspaceSnapshot {
+        retryMachineHydrationIfNeeded()
         surfaceLock.withLock {
             let surface = focusedThreadSurface ?? .workspace
             bridge.setActiveSurface(surface)

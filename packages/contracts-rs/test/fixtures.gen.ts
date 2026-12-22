@@ -2085,6 +2085,12 @@ export const client_frame__clear_session = {
   "type": "clear_session"
 } satisfies ClientFrame;
 
+export const client_frame__client_ping = {
+  "clientTsMs": 1798000000000,
+  "id": 7,
+  "type": "client_ping"
+} satisfies ClientFrame;
+
 export const client_frame__client_settings_get = {
   "clientRequestId": "c",
   "reqId": "r",
@@ -7624,6 +7630,13 @@ export const host_frame__checkpoint_restore = {
   "type": "checkpoint_restore"
 } satisfies HostFrame;
 
+export const host_frame__client_pong = {
+  "clientTsMs": 1798000000000,
+  "hostTsMs": 1798000000012,
+  "id": 7,
+  "type": "client_pong"
+} satisfies HostFrame;
+
 export const host_frame__close_permission_guide = {
   "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
   "type": "close_permission_guide"
@@ -10260,6 +10273,15 @@ export const host_frame__terminal_exited = {
   "type": "terminal_exited"
 } satisfies HostFrame;
 
+export const host_frame__terminal_exited_final_seq = {
+  "exitCode": 0,
+  "finalSeq": 42,
+  "reason": "exited",
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_exited"
+} satisfies HostFrame;
+
 export const host_frame__terminal_exited_newer_reason = {
   "reason": "some_newer_reason",
   "signal": 9,
@@ -10287,6 +10309,18 @@ export const host_frame__terminal_output_reset = {
   "data": "PAINT t7\n",
   "gap": true,
   "reset": true,
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_output"
+} satisfies HostFrame;
+
+export const host_frame__terminal_output_seq = {
+  "cursor": {
+    "epoch": 1795914998315000,
+    "position": 4113
+  },
+  "data": "echo:git status\r\n",
+  "seq": 41,
   "subId": "example",
   "terminalId": "t7",
   "type": "terminal_output"

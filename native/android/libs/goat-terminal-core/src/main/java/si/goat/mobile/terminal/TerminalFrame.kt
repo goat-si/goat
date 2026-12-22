@@ -27,6 +27,40 @@ internal data class TerminalFrame(
   /** One cell's text, for the rare paths that need a String (capture). */
   fun cellText(index: Int): String = String(cellChars, cellTextStart[index], cellTextLength[index])
 
+  /** The React Native app's capture: printed cells only. */
+  fun capturedText(): String = (0 until rows).joinToString("\n") { row ->
+    (0 until cols).joinToString("") { col -> cellText(row * cols + col) }.trimEnd()
+  }
+
+  /**
+   * The text of one row, and where each column starts in it. A cell nothing was printed to is a space, unless it is
+   * the second half of a wide glyph.
+   */
+  fun rowText(row: Int): RowText {
+    val out = StringBuilder(cols)
+    val columnStarts = IntArray(cols)
+    var afterWide = false
+    for (col in 0 until cols) {
+      val index = row * cols + col
+      val length = cellTextLength[index]
+      if (length == 0) {
+        columnStarts[col] = if (afterWide) (out.length - 1).coerceAtLeast(0) else out.length
+        if (!afterWide) out.append(' ')
+        afterWide = false
+      } else {
+        columnStarts[col] = out.length
+        out.append(cellChars, cellTextStart[index], length)
+        afterWide = TerminalCharWidth.of(Character.codePointAt(cellChars, cellTextStart[index])) == 2
+      }
+    }
+    return RowText(out.toString(), columnStarts)
+  }
+
+  /** Everything on screen, without the blanks at the ends of lines. */
+  fun screenText(): String = (0 until rows).joinToString("\n") { rowText(it).text.trimEnd() }
+
+  class RowText(val text: String, val columnStarts: IntArray)
+
   companion object {
     private const val MAGIC = 0x54563354
     private const val VERSION = 1

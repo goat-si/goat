@@ -28,8 +28,10 @@ mod external_tab_tests;
 pub(crate) mod fetch_fence;
 pub(crate) mod guard;
 pub mod lifecycle;
+pub(crate) mod network_record;
 pub(crate) mod oopif;
 pub(crate) mod ops;
+pub(crate) mod ops_download;
 pub(crate) mod ops_emulate;
 pub(crate) mod ops_evaluate;
 pub(crate) mod ops_extra;
@@ -49,8 +51,10 @@ pub(crate) mod ops_logs;
 #[cfg(test)]
 mod ops_logs_tests;
 pub(crate) mod ops_nav;
+pub(crate) mod ops_network;
 #[cfg(test)]
 mod ops_popup_tests;
+pub(crate) mod ops_routes;
 pub(crate) mod ops_upload;
 #[cfg(test)]
 mod ops_upload_tests;

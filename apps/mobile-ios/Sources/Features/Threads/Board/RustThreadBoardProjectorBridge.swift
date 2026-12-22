@@ -125,7 +125,7 @@ public final class RustThreadBoardProjectorBridge: @unchecked Sendable {
                 $0, membersByID: membersByID, resolvedEventIDs: resolvedIDs, untrustedEventIDs: untrustedIDs
             )
         }
-        let posts = Self.deduplicateLatest(decodedPosts)
+        let posts = ThreadBoardAttention.linked(Self.deduplicateLatest(decodedPosts), members: members)
         let planObj = ((root["plan"] as? [String: Any])?["plan"] as? [String: Any])
             ?? (root["plan"] as? [String: Any])
         let parsedPlan = planObj.map(MobileWireBoardProjector.decodePlan) ?? (goal: nil, outcomes: [])
@@ -200,6 +200,9 @@ public final class RustThreadBoardProjectorBridge: @unchecked Sendable {
                 var posts = state.snapshot.posts
                 state.postIndexByID[post.id] = posts.count
                 posts.append(post)
+                if post.replyToEventID != nil || ThreadBoardAttention.affectsOthers(post) {
+                    posts = ThreadBoardAttention.linked(posts, members: state.snapshot.members)
+                }
                 state.snapshot = state.snapshot.with(posts: posts, highWaterSeq: max(state.snapshot.highWaterSeq, post.seq))
             case "member":
                 guard let memObj = root["membership"] as? [String: Any],
@@ -407,9 +410,12 @@ public final class RustThreadBoardProjectorBridge: @unchecked Sendable {
         let sortedEvents = materialized.eventsByID.values.sorted {
             $0.seq != $1.seq ? $0.seq < $1.seq : $0.eventId < $1.eventId
         }
-        let posts = sortedEvents.map {
-            Self.mapEvent($0, membersByID: materialized.membersByID, resolvedIDs: materialized.resolvedEventIDs)
-        }
+        let posts = ThreadBoardAttention.linked(
+            sortedEvents.map {
+                Self.mapEvent($0, membersByID: materialized.membersByID, resolvedIDs: materialized.resolvedEventIDs)
+            },
+            members: members
+        )
         let outcomes = materialized.outcomeOrder.compactMap { materialized.outcomesByID[$0] }
         let goal = patch.summary.goal.map { ThreadBoardGoal(title: $0.title, summary: $0.line) }
         let snapshot = ThreadBoardSnapshot(
@@ -492,7 +498,7 @@ public final class RustThreadBoardProjectorBridge: @unchecked Sendable {
             authorID = memberId
             if let m = membersByID[memberId] {
                 authorName = m.displayName
-                isDeparted = !m.isActive || m.status == .done || m.status == .departed
+                isDeparted = !m.isActive || m.status == .departed
             } else {
                 authorName = memberId
             }
@@ -503,7 +509,11 @@ public final class RustThreadBoardProjectorBridge: @unchecked Sendable {
             isUrgent: ev.urgent || kind == .urgent,
             isResolved: resolvedIDs.contains(ev.eventId),
             isAuthorDepartedOrDone: isDeparted,
-            isExternalUntrusted: ev.untrustedSource != nil
+            isExternalUntrusted: ev.untrustedSource != nil,
+            createdAt: LiveThreadRuntimeStore.parseRFC3339(ev.createdAt),
+            replyToEventID: ev.replyTo,
+            rootEventID: ev.rootEventId.isEmpty || ev.rootEventId == ev.eventId ? nil : ev.rootEventId,
+            isEmergency: ev.kind == .emergency
         )
     }
     #endif

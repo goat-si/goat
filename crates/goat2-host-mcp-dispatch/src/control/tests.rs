@@ -2082,7 +2082,7 @@ async fn draining_local_transitions_to_drained_on_zero_runs_and_unknown_remote_s
 }
 
 #[test]
-fn agent_settings_boundary_rejects_all_nine_person_only_keys_without_echoing_secrets() {
+fn agent_settings_boundary_rejects_person_only_keys_without_echoing_secrets() {
     use super::settings;
 
     let secret_payload = "super-secret-agent-boundary-value-424242";
@@ -2108,6 +2108,7 @@ fn agent_settings_boundary_rejects_all_nine_person_only_keys_without_echoing_sec
         "directMode",
         "penImpl",
         "proactiveBot",
+        "publicWebhookBaseUrl",
     ];
 
     for key in person_only_keys {
@@ -2163,7 +2164,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + penImpl (Pen Rust Phase 4a-1 Labs, person only).
     // + keepAwakeDisplay (display sleep inhibition toggle, person only).
     // + hubStandbyReplication and hubStandbyMachines (standby copies of bots, person only).
-    assert_eq!(descriptors.len(), 61);
+    // + publicWebhookBaseUrl (#6402, person only).
+    assert_eq!(descriptors.len(), 62);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2193,6 +2195,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         worktree_cleanup: Some(WorktreeCleanup::Off),
         cli_proxy_endpoint: Some("http://127.0.0.1:8317".to_owned()),
         lan_connections: Some(false),
+        public_webhook_base_url: Some("https://hooks.example.com".to_owned()),
         direct_mode: Some(goat2_contracts::DirectMode::Tailnet),
         // Left out of the JSON while go (its default).
         pen_impl: goat2_contracts::PenImplChoice::Rust,
@@ -2254,7 +2257,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // enableComputerScreenCapture (Part 90 G-01) made 34 and defaultExecutionMachine (#6216) made 35.
     // modelFavorites (#6330) made 36, penImpl (Phase 4a-1) 37, and keepAwakeDisplay 38.
     // hubStandbyReplication and hubStandbyMachines made 40.
-    assert_eq!(person_count, 40);
+    // publicWebhookBaseUrl (#6402) made 41.
+    assert_eq!(person_count, 41);
 }
 
 #[test]
@@ -2336,6 +2340,10 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     patch.insert("memorySemanticEnabled".to_owned(), json!(false));
     patch.insert("automaticGitFetchInterval".to_owned(), json!(60_000));
     patch.insert("lanConnections".to_owned(), json!(true));
+    patch.insert(
+        "publicWebhookBaseUrl".to_owned(),
+        json!("https://hooks.example.com"),
+    );
     patch.insert("directMode".to_owned(), json!("tailnet"));
     patch.insert("penImpl".to_owned(), json!("rust"));
     patch.insert("providerOrder".to_owned(), json!(["omo", "pi", "codex"]));
@@ -2365,6 +2373,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             hub_standby_replication,
             hub_standby_machines,
             lan_connections,
+            public_webhook_base_url,
             direct_mode,
             pen_impl,
             automatic_runtime_updates,
@@ -2438,6 +2447,10 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(hub_standby_replication, Some(true));
             assert_eq!(hub_standby_machines, Some(vec!["m2".to_owned()]));
             assert_eq!(lan_connections, Some(true));
+            assert_eq!(
+                public_webhook_base_url.as_deref(),
+                Some("https://hooks.example.com")
+            );
             assert_eq!(direct_mode, Some(goat2_contracts::DirectMode::Tailnet));
             assert_eq!(pen_impl, Some(goat2_contracts::PenImplChoice::Rust));
             assert_eq!(default_execution_machine.as_deref(), Some("hub"));
@@ -3961,4 +3974,36 @@ async fn fleet_home_http_routes_enforce_gate_and_wake_fleet_watch() {
 
     cp.shutdown().await;
     server.abort();
+}
+
+#[test]
+fn a_person_clears_the_public_webhook_address_and_a_bad_one_is_refused_unechoed() {
+    use super::settings;
+
+    let frame_value = |value: Value| {
+        let mut patch = Map::new();
+        patch.insert("publicWebhookBaseUrl".to_owned(), value);
+        settings::validate_human_patch(&patch)?;
+        match settings::build_human_update_frame("r".to_owned(), "c".to_owned(), &patch)? {
+            goat2_contracts::ClientFrame::UpdateSettings {
+                public_webhook_base_url,
+                ..
+            } => Ok(public_webhook_base_url),
+            _ => unreachable!("an update_settings frame"),
+        }
+    };
+    for cleared in [Value::Null, json!("")] {
+        let value: Result<_, Box<crate::api::SurfaceError>> = frame_value(cleared);
+        assert_eq!(value.unwrap().as_deref(), Some(""));
+    }
+    for refused in [
+        json!("http://hooks.example.com"),
+        json!("https://owner:hunter2@hooks.example.com"),
+        json!("https://hooks.example.com/"),
+        json!(7),
+    ] {
+        let err = frame_value(refused).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidRequest);
+        assert!(!err.message.contains("hunter2"));
+    }
 }

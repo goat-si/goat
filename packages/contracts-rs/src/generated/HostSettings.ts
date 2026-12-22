@@ -357,4 +357,9 @@ proactiveBot?: ProactiveBotSettings,
  * Allowlist of model provider instance IDs, driver kinds, or ACP agent IDs permitted on this
  * host (empty = all configured providers allowed). Person-only (`SETTINGS_ACCESS` / `PERSON_ONLY_KEYS`).
  */
-allowedModelProviders?: Array<string>, };
+allowedModelProviders?: Array<string>,
+/**
+ * The https address senders on the internet use to reach this host's webhooks, shown in webhook addresses
+ * ([crate::public_webhook_base_url]). None: not set. A person's setting; the host never connects to it.
+ */
+publicWebhookBaseUrl?: string, };

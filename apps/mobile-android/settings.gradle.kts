@@ -23,7 +23,14 @@ dependencyResolutionManagement {
 rootProject.name = "goat2-mobile-android"
 include(":app")
 
-// M2-A shared Expo-free Android library modules live under ../../native/android/libs/*
+// The terminal screen draws with libghostty-vt in every build. goat-platform-core is only on that library's test classpath.
+val terminalModules = listOf("goat-platform-core", "goat-terminal-core")
+terminalModules.forEach { moduleName ->
+    include(":$moduleName")
+    project(":$moduleName").projectDir = file("../../native/android/libs/$moduleName")
+}
+
+// Other M2-A shared Expo-free Android library modules live under ../../native/android/libs/*
 // once extracted. Opt-in via -PgoatIncludeSharedNativeLibs=true when linking M2-A + M1-INT.
 val includeSharedNativeLibs = providers
     .gradleProperty("goatIncludeSharedNativeLibs")
@@ -60,7 +67,7 @@ if (includeSharedNativeLibs) {
             add("goat-thread-feed-core")
         }
     }
-    expectedModules.forEach { moduleName ->
+    (expectedModules - terminalModules).forEach { moduleName ->
         val moduleDir = File(sharedLibsRoot, moduleName)
         if (moduleDir.isDirectory) {
             include(":$moduleName")

@@ -404,14 +404,16 @@ async fn locate(parent: &Observed, frame_id: &str) -> Option<(usize, Placement)>
 /// when the browser is external. None when the list may be incomplete.
 async fn frame_secrets(on: &TabHandle) -> Option<Vec<String>> {
     let swept = on.call_world(SENSITIVE_VALUES_FN, &[]).await.ok()?;
-    if swept["complete"] != true {
-        return None;
-    }
     let mut values: Vec<String> = swept["values"]
         .as_array()?
         .iter()
         .filter_map(|v| v.as_str().map(str::to_owned))
         .collect();
+    if swept["complete"] != true {
+        // Not enough to call the session read, but what is known still masks later lines.
+        on.with_tab(|t| super::ops::remember_secrets(t, &values));
+        return None;
+    }
     // A headless tab's cookies are read for its whole browser context (ops.rs cookie_values).
     if on.external_tab_id.is_some() {
         let cookies = on.cdp("Network.getCookies", json!({})).await.ok()?;

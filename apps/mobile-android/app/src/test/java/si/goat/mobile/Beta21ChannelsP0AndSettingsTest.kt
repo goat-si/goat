@@ -9,6 +9,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
 import java.time.Duration
 import kotlinx.coroutines.*
@@ -518,6 +519,57 @@ class Beta21ChannelsP0AndSettingsTest {
     }
 
     @Test
+    fun proactiveSaveKeepsTheDeliveryModeTheComputerSent() = runTest {
+        for (mode in listOf("card_only", "chat_and_card", "a_later_mode", null)) {
+            val saves = mutableListOf<JSONObject>()
+            val controller = ProactiveBotController(
+                ENV, this,
+                read = { proactiveSettings().apply { mode?.let { put("deliveryMode", it) } } },
+                save = { saves += it; M4CResult.Success(Unit) },
+                action = { M4CResult.Success(JSONObject()) },
+            )
+            controller.load()
+            testScheduler.advanceUntilIdle()
+            controller.update { put("enabled", true) }
+            testScheduler.advanceUntilIdle()
+            controller.updateSources { put("slackEnabled", true) }
+            testScheduler.advanceUntilIdle()
+            assertEquals(2, saves.size)
+            for (sent in saves) {
+                assertEquals(mode != null, sent.has("deliveryMode"))
+                if (mode != null) assertEquals(mode, sent.getString("deliveryMode"))
+            }
+        }
+    }
+
+    @Test
+    fun proactiveSwitchesWaitForTheComputerThenFollowTheHostDefaults() = runTest {
+        var host: JSONObject? = null
+        val saves = mutableListOf<JSONObject>()
+        val controller = ProactiveBotController(
+            ENV, this, read = { host }, save = { saves += it; M4CResult.Success(Unit) }, action = { M4CResult.Success(JSONObject()) },
+        )
+        val ui = render { ProactiveBotSettingsSection(controller, "Mac Studio", canWrite = true) }
+        controller.load()
+        testScheduler.advanceUntilIdle()
+        ui.settle()
+        assertFalse("Nothing is shown as on before the computer's settings are read", ui.has("Enable Proactive Bot"))
+        controller.update { put("enabled", true) }
+        testScheduler.advanceUntilIdle()
+        assertTrue("Nothing is saved before the computer's settings are read", saves.isEmpty())
+
+        host = JSONObject().put("paused", false)
+        controller.load()
+        testScheduler.advanceUntilIdle()
+        ui.settle()
+        assertTrue(ui.isOn("Enable Proactive Bot"))
+        assertTrue(ui.isOn("Threads"))
+        assertTrue(ui.isOn("GitHub"))
+        assertFalse(ui.isOn("Slack"))
+        assertFalse(ui.isOn("Discord"))
+    }
+
+    @Test
     fun savedTextNeverComesBackAsAnEditAndUnsavedTextSurvivesARestore() {
         var saved by mutableStateOf("C1")
         var registry = SaveableStateRegistry(null) { true }
@@ -682,6 +734,10 @@ class Beta21ChannelsP0AndSettingsTest {
 
         fun texts(): List<String> = nodes().flatMap(::textsOf)
         fun has(text: String): Boolean = texts().any { it.contains(text) }
+
+        fun isOn(label: String): Boolean = nodes()
+            .filter { node -> textsOf(node).any { it == label } }
+            .firstNotNullOf { it.config.getOrNull(SemanticsProperties.ToggleableState) } == ToggleableState.On
 
         private fun clickable(label: String) = nodes().filter { node ->
             textsOf(node).any { it == label } && node.config.getOrNull(SemanticsActions.OnClick) != null

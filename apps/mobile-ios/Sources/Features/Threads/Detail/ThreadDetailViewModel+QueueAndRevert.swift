@@ -135,7 +135,7 @@ extension ThreadDetailViewModel {
             silentRefreshGeneration &+= 1
             queueRevision = snap.queueRevision
             if !snap.queuedInputs.isEmpty {
-                hostQueuedInputs = snap.queuedInputs
+                adoptQueuedInputs(snap.queuedInputs)
             } else {
                 hostQueuedInputs = ThreadQueueControlLogic.applyingOrder(inputIDs, to: hostQueuedInputs)
             }
@@ -161,6 +161,7 @@ extension ThreadDetailViewModel {
         }
         isQueueMutating = true
         inFlightOutboxIDs.insert(id)
+        turnControl.steerRefusals[id] = nil
         defer {
             isQueueMutating = false
             inFlightOutboxIDs.remove(id)
@@ -170,17 +171,20 @@ extension ThreadDetailViewModel {
             silentRefreshGeneration &+= 1
             if let snap = result.queueState {
                 queueRevision = snap.queueRevision
-                hostQueuedInputs = snap.queuedInputs
+                adoptQueuedInputs(snap.queuedInputs)
             } else if result.accepted {
                 hostQueuedInputs.removeAll { $0.inputID == id }
             }
             await refreshSilently()
+            if !result.accepted {
+                turnControl.steerRefusals[id] = GoatL10n.isKoreanLocale()
+                    ? "지금은 방향을 바꿀 수 없어 대기열에 남아 있습니다."
+                    : "The agent can't take it right now, so it stays in the queue."
+            }
             return result.accepted
         } catch {
-            sessionActionAlert = ComposerAlert(
-                title: "Could not steer queued message",
-                message: error.localizedDescription
-            )
+            // The reason stays on the row it is about.
+            if !Self.isCancellation(error) { turnControl.steerRefusals[id] = error.localizedDescription }
             return false
         }
     }
@@ -353,8 +357,26 @@ extension ThreadDetailViewModel {
               entry.status != .sending else {
             return false
         }
+        // An uploaded file is only named in the message and may be gone from the phone. The text is edited in place.
+        if entry.attachments.contains(where: { $0.localURI.trimmingCharacters(in: .whitespaces).isEmpty }) {
+            beginEditingQueuedMessage(entry)
+            return true
+        }
+        inFlightOutboxIDs.insert(id)
+        defer { inFlightOutboxIDs.remove(id) }
+        sendErrorMessage = nil
+        let live = Self.readyLiveClient(client)
+        var attempts = 0
+        do {
+            let scopedID = Self.scopedThreadIDForSessionAction(threadID: threadID, machineID: machineID)
+            attempts = try await live?.confirmEditable(threadID: scopedID, entryID: id, environmentID: nil) ?? 0
+        } catch {
+            sendErrorMessage = GoatCoreError.userFacingMessage(for: error)
+            return false
+        }
+        guard editingQueuedEntry == nil, outboxEntries.contains(where: { $0.id == id }) else { return false }
         let isKo = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
-        let mergedText = Self.mergedPendingEditDraftText(currentDraft: draftText, pendingText: entry.text)
+        let mergedText = Self.mergedPendingEditDraftText(currentDraft: draftText, pendingText: ThreadUserMessageText.draft(entry.text))
         let uniqueIncoming = entry.attachments.filter { incoming in
             !stagedAttachments.contains(where: { $0.id == incoming.id })
         }
@@ -373,13 +395,8 @@ extension ThreadDetailViewModel {
 
         let previousDraft = draftText
         let previousAttachments = stagedAttachments
-        inFlightOutboxIDs.insert(id)
-        sendErrorMessage = nil
         pinDraftAttachments(entry.attachments)
-        defer {
-            inFlightOutboxIDs.remove(id)
-            unpinDraftAttachments(entry.attachments)
-        }
+        defer { unpinDraftAttachments(entry.attachments) }
 
         isRestoringDraft = true
         draftText = mergedText
@@ -388,10 +405,15 @@ extension ThreadDetailViewModel {
         persistDraft()
 
         do {
-            try await client.cancelOutboxMessage(entryID: id)
+            if let live {
+                try await live.takeBackForEdit(entryID: id, environmentID: nil, attempts: attempts)
+            } else {
+                try await client.cancelOutboxMessage(entryID: id)
+            }
             silentRefreshGeneration &+= 1
             locallyQueuedOutboxEntries.removeAll { $0.entry.id == id }
             outboxEntries.removeAll { $0.id == id }
+            reopenPlan(answeredBy: id)
             requestComposerFocus()
             return true
         } catch {

@@ -260,3 +260,35 @@ async fn tunnel_frames_and_session_tallies_count_delivered_payload_bytes() {
     let live = tally.take_live();
     assert_eq!((live.to, live.from), (0, 5));
 }
+
+#[tokio::test]
+async fn a_webhook_frame_beside_a_full_window_neither_aborts_nor_crowds_out_sessions() {
+    let ws = Stalled::default();
+    let abort = Abort::new();
+    let (pool, b) = budget(BudgetConfig::default());
+    let q = OutQueue::start(
+        Box::new(ws.clone()),
+        Arc::clone(&abort),
+        Duration::from_secs(3600),
+        Some(b),
+        None,
+    );
+    let limit = SOCKET_WINDOW + RELAY_HEADROOM + QUEUE_SLACK;
+    let message = vec![0; 64 << 10];
+    // As much as other traffic may queue, short of one message.
+    for _ in 0..limit / (message.len() + ITEM_OVERHEAD) - 1 {
+        q.binary(&message);
+    }
+    assert!(q.offer_webhook(vec![0; 1 << 20].into()));
+    q.binary(&message);
+    assert!(
+        !abort.is_aborted(),
+        "the frame does not count toward the cap"
+    );
+    ws.release();
+    while pool.queued() != 0 {
+        tokio::task::yield_now().await;
+    }
+    let st = q.lock();
+    assert_eq!((st.webhook, st.writing_webhook, st.bytes), (0, 0, 0));
+}

@@ -41,6 +41,7 @@ export interface ThreadActionMenuResult {
 
 const NO_SUBSCRIBE = () => () => {};
 const READ_NULL = (): ThreadCard | null => null;
+const READ_NULL_FLAG = (): boolean | null => null;
 const READ_FALSE = (): boolean => false;
 const NOT_CONNECTED_DETAIL = "Not connected to GOAT host.";
 
@@ -166,6 +167,11 @@ export function useThreadActionMenu(input: {
     READ_FALSE,
   );
 
+  // The palette reads the menu while rendering, so these follow the host status itself (client.subscribe need not fire for one).
+  const subscribeStatus = client ? (onChange: () => void) => client.watchHostStatus(() => onChange()) : NO_SUBSCRIBE;
+  const remoteThreadCommands = useSyncExternalStore(subscribeStatus, client ? () => client.remoteThreadCommands() : READ_NULL_FLAG, READ_NULL_FLAG);
+  const remoteSideChatFork = useSyncExternalStore(subscribeStatus, client ? () => client.remoteSideChatFork() : READ_NULL_FLAG, READ_NULL_FLAG);
+
   const readMenu = (): ThreadActionMenuResult | null => {
     if (threadId === null) return null;
     const card = hostCard ?? port?.cards()[threadId] ?? null;
@@ -178,8 +184,8 @@ export function useThreadActionMenu(input: {
       presets: snoozeSettings.snoozePresets,
       timestampFormat,
       // As the host said them: null until its host status arrives (threadMenu.ts picks the wait sentence then).
-      remoteThreadCommands: client ? client.remoteThreadCommands() : null,
-      remoteSideChatFork: client ? client.remoteSideChatFork() : null,
+      remoteThreadCommands,
+      remoteSideChatFork,
     };
     // The machine-scoped key for a remote card: HostClient sends forwarded commands to that machine.
     const cmdThreadId = card.machine ? threadKey(card.id, card.machine) : card.id;

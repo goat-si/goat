@@ -351,6 +351,7 @@ internal class LiveBotRoster(
      * identifies a remote Pool Owner (`P0-4`), keeping `isBotsSyncing = true` until resolution.
      */
     internal fun onHostStatusUpdated(envId: String, status: HostStatusRecord) {
+        LiveGoatBotOutbox.drain(runtime, envId)
         val owner = status.poolOwner ?: return
         if (!owner.isReady) return
         if (runtime.frames.isLocalEnvironmentNode(envId, owner.nodeId)) return

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Beta .22 lane A6: running tool rows and generated media cards (texts from RN and web translations). -->
+<resources>
+    <string name="b22_tools_view_live">Live ansehen</string>
+    <string name="b22_tools_open_live_view">Live-Ansicht öffnen</string>
+    <string name="b22_tools_step_running">Wird ausgeführt</string>
+    <string name="b22_tools_step_generic">Browserschritt ausführen</string>
+    <string name="b22_tools_step_label">%1$s · %2$s</string>
+    <string name="b22_tools_step_claiming_control">Übernimmt Steuerung</string>
+    <string name="b22_tools_step_clicking">Klickt</string>
+    <string name="b22_tools_step_filling">Füllt Formular aus</string>
+    <string name="b22_tools_step_focusing">Fokussiert</string>
+    <string name="b22_tools_step_navigating">Navigiert</string>
+    <string name="b22_tools_step_observing">Beobachtet</string>
+    <string name="b22_tools_step_opening_app">Öffnet App</string>
+    <string name="b22_tools_step_pressing_key">Drückt Taste</string>
+    <string name="b22_tools_step_reading">Liest</string>
+    <string name="b22_tools_step_reloading">Lädt neu</string>
+    <string name="b22_tools_step_scrolling">Scrollt</string>
+    <string name="b22_tools_step_swiping">Wischt</string>
+    <string name="b22_tools_step_tapping">Tippt an</string>
+    <string name="b22_tools_step_typing">Tippt</string>
+    <string name="b22_tools_step_waiting">Wartet</string>
+    <string name="b22_tools_media_failed">Erstellung fehlgeschlagen</string>
+    <string name="b22_tools_media_interrupted">Erstellung unterbrochen</string>
+    <string name="b22_tools_media_generating_video">Video wird erstellt…</string>
+    <string name="b22_tools_media_editing_image">Bild wird bearbeitet…</string>
+    <string name="b22_tools_media_generating_image">Bild wird erstellt…</string>
+    <string name="b22_tools_media_generated_video">Erstelltes Video</string>
+    <string name="b22_tools_media_edited_image">Bearbeitetes Bild</string>
+    <string name="b22_tools_media_generated_image">Erstelltes Bild</string>
+    <string name="b22_tools_media_ref_one">1 Referenz</string>
+    <string name="b22_tools_media_refs">%1$d Referenzen</string>
+    <string name="b22_tools_media_keyframe_one">1 Keyframe</string>
+    <string name="b22_tools_media_keyframes">%1$d Keyframes</string>
+    <string name="b22_tools_media_audio">Audio</string>
+    <string name="b22_tools_media_alpha">Alpha</string>
+    <string name="b22_tools_media_loading">Bild wird geladen…</string>
+    <string name="b22_tools_media_unavailable">Vorschau nicht verfügbar</string>
+    <string name="b22_tools_media_retry">Erneut versuchen</string>
+</resources>
