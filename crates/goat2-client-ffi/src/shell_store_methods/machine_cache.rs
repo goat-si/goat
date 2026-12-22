@@ -104,11 +104,12 @@ impl NativeClientHandle {
     ///
     /// Afterwards ask every connected host for all its cards, not only the cleared machine: a hub's cursor also
     /// covers the machines behind it.
-    /// 1. Drop the card cursors and card lists the app keeps itself, in memory or in its own storage.
-    /// 2. Subscribe to cards without a cursor.
-    /// 3. Call `card_sync_restarted` for that host.
+    /// 1. End the card subscription, so no late change of it is taken for the new list.
+    /// 2. Drop the card cursors and card lists the app keeps itself for every host, in memory or in its own storage.
+    /// 3. Subscribe to cards without a cursor.
+    /// 4. Call `card_sync_restarted` for that host when its first `cards_caught_up` arrives.
     ///
-    /// Until step 3 no cursor is saved for the host, so a restart loads its full list.
+    /// Until step 4 no cursor is saved for the host, so a restart loads its full list.
     pub fn clear_machine_cache(
         &self,
         machine_id: String,
@@ -128,8 +129,8 @@ impl NativeClientHandle {
         self.on_caches(|caches| caches.clear(None))
     }
 
-    /// Says that a card subscription without a cursor was sent to `environment_id` after a cache clear, so its next
-    /// cursor describes every card and may be saved.
+    /// Says that `environment_id` has sent all its cards since the last cache clear (`cards_caught_up` of a subscription
+    /// without a cursor), so its cursor may be saved again.
     pub fn card_sync_restarted(&self, environment_id: String) {
         self.conversation_cache()
             .card_sync_restarted(environment_id);
@@ -440,22 +441,25 @@ impl Caches {
     ) -> Result<(), CacheShellError> {
         const MAX_ROWS: u32 = 1_000;
         let (generation, read) = (self.shell.generation(), CacheReadClass::Required);
-        let rows = self.shell.kv_prefix_scan(
+        // A page that is too large is dropped here, before the smaller groups are read.
+        let complete = match self.shell.kv_prefix_scan(
             generation,
             read,
             namespace.to_owned(),
             prefix.to_owned(),
             Some(MAX_ROWS),
             ANY_EXPIRY,
-        );
-        match rows {
+        ) {
             Ok(rows) if rows.len() < MAX_ROWS as usize => {
-                rows.iter().for_each(each);
-                return Ok(());
+                rows.iter().for_each(&mut *each);
+                true
             }
-            Ok(_) | Err(CacheShellError::InvalidInput { .. }) if prefix.len() < MAX_KEY_BYTES => {}
-            Ok(_) => return Ok(()),
+            Ok(_) => prefix.len() >= MAX_KEY_BYTES,
+            Err(CacheShellError::InvalidInput { .. }) if prefix.len() < MAX_KEY_BYTES => false,
             Err(error) => return Err(error),
+        };
+        if complete {
+            return Ok(());
         }
         if !prefix.is_empty() {
             let (namespace, key) = (namespace.to_owned(), prefix.to_owned());

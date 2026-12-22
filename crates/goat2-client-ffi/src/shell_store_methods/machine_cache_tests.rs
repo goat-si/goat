@@ -532,6 +532,46 @@ fn many_large_rows_are_measured_and_cleared() {
 }
 
 #[test]
+fn a_group_of_more_rows_than_one_read_returns_is_measured_and_cleared() {
+    let phone = Phone::new();
+    let shell = phone.handle.shell_cache();
+    // The first key is also the start of all the others.
+    let base = "artifacts:v1:mac:text:x".to_owned();
+    let keys: Vec<String> = std::iter::once(base.clone())
+        .chain((0..1_100).map(|i| format!("{base}{i:04}")))
+        .collect();
+    for chunk in keys.chunks(500) {
+        let rows = chunk
+            .iter()
+            .map(|key| FfiKvWrite {
+                namespace: ARTIFACT_CACHE_NAMESPACE.into(),
+                key: key.clone(),
+                value: "v".into(),
+                durability: FfiKvDurability::Volatile,
+                expires_at_ms: None,
+                updated_at_ms: 1,
+            })
+            .collect();
+        shell
+            .kv_set_batch(shell.generation(), WRITE, rows)
+            .expect("rows");
+    }
+    let stored: usize = keys
+        .iter()
+        .map(|key| ARTIFACT_CACHE_NAMESPACE.len() + key.len() + 1)
+        .sum();
+    assert_eq!(
+        phone.size("mac").map(|mac| mac.other_bytes),
+        Some(stored as u64)
+    );
+    phone
+        .handle
+        .clear_machine_cache("mac".into())
+        .expect("clear");
+    assert_eq!(phone.sizes().clearable_bytes, 0);
+}
+
+#[test]
 fn a_scope_belongs_to_the_longest_known_machine_and_unknown_scopes_to_none() {
     let known = ["mac", "mac:2"].map(str::to_owned).into();
     let machine = |scope: &str| scope_machine(scope, &known);

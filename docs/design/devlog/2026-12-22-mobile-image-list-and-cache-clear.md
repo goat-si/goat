@@ -33,7 +33,7 @@ Baseline `ecf48e4289` (`goat2`, 2026-12-22).
    removes. Unknown rows stay, whatever their flag says.
 4. **Export on `NativeClientHandle`.** That handle owns both databases and the write queue, so a clear runs after queued card writes and
    before the next one.
-5. **A clear drops every saved card cursor and refuses new ones** until the app reports a subscription without a cursor
+5. **A clear drops every saved card cursor and refuses new ones** until the app reports that a host sent all its cards again
    (`card_sync_restarted`). An open subscription would otherwise save a newer cursor over an empty card list. A hub's cursor also
    covers the machines behind it, so dropping only the cleared machine's cursor is not enough (review finding, P1).
 6. **Vacuum in the store's own trim** (coordinator approved the change to `crates/goat2-client-cache/src/kv/writer.rs`). A background drain already
