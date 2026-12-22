@@ -9,7 +9,7 @@ import XCTest
 final class Build25PairingNotesRemoteBranchTests: XCTestCase {
     private nonisolated static let hub = "env-b25-hub"
     private static let hubNode = "abcdefghijklmnopqrstuvwxyz"
-    private static let other = "env-b25-other"
+    private nonisolated static let other = "env-b25-other"
     private static let otherNode = "bbcdefghijklmnopqrstuvwxyz"
     private static let peer = "peer-b25"
     private static let en = Locale(identifier: "en_US")
@@ -304,6 +304,83 @@ final class Build25PairingNotesRemoteBranchTests: XCTestCase {
         let row = try XCTUnwrap(client.directPairedMachinesSnapshot().first { $0.nodeId == Self.hub }, "The row says why")
         XCTAssertTrue(row.refused)
         XCTAssertEqual(client.lock.withLock { client.connectionStatusByEnv[Self.hub] }, .authExpired)
+    }
+
+    // MARK: - PL-02 The bots saved from a removed computer
+
+    private static let machines = [hub, other].map {
+        MachineSummary(id: $0, name: $0, transportLabel: "", status: .offline, activeThreadCount: 0)
+    }
+
+    private static func bot(_ machineID: String) -> BotRosterItem {
+        BotRosterItem(
+            id: "bot-of-\(machineID)", name: "Bot", roleSummary: "", machineID: machineID, activityState: .idle, needsYou: false, unreadCount: 0,
+            activeThreadID: nil, face: BotFaceDescriptor(shape: "cat", color: "#5C9A57", isGoat: false)
+        )
+    }
+
+    /// A Bots tab that restored the saved bots of both computers, as after a launch without a connection.
+    private func restoredBotsTab() async -> BotsViewModel {
+        let cache = BotRosterDiskCache.shared, faces = BotKnownFaces.shared
+        addTeardownBlock {
+            for env in [Self.hub, Self.other] {
+                cache.removeMachine(env)
+                await faces.removeMachine(env)
+            }
+            await cache.waitForPendingIO()
+        }
+        let tab = BotsViewModel(computerID: Self.hub)
+        tab.recordLiveRoster([Self.bot(Self.hub), Self.bot(Self.other)])
+        await tab.preloadOfflineBotsIfNeeded(for: Self.machines)
+        XCTAssertEqual(tab.preloadedOfflineBots.map(\.machineID), [Self.hub, Self.other])
+        return tab
+    }
+
+    private func assertOnlyTheOthersBotsAreLeft(_ tab: BotsViewModel, line: UInt = #line) async {
+        XCTAssertEqual(tab.preloadedOfflineBots.map(\.machineID), [Self.other], "on screen", line: line)
+        XCTAssertEqual(tab.cachedOfflineBots(for: Self.machines).map(\.machineID), [Self.other], "in memory", line: line)
+        for env in [Self.hub, Self.other] {
+            let face = BotKnownFaces.shared.face(machineID: env, botID: Self.bot(env).id)
+            XCTAssertEqual(face != nil, env == Self.other, "face of \(env)", line: line)
+        }
+        await BotRosterDiskCache.shared.waitForPendingIO()
+        for scope in [Self.hub, ""] {
+            let saved = BotRosterDiskCache().loadOfflineBots(scopeKey: scope, machines: Self.machines)
+            XCTAssertEqual(saved.map(\.machineID), [Self.other], "on disk", line: line)
+        }
+    }
+
+    func testTheBotsOfAComputerThatRemovedThisPhoneDisappear() async throws {
+        let (client, bridge) = try await makeClient()
+        let tab = await restoredBotsTab()
+        await close(Self.hub, refusal: "unlisted", client, bridge)
+        await assertOnlyTheOthersBotsAreLeft(tab)
+    }
+
+    func testAnyOtherRefusalKeepsTheSavedBots() async throws {
+        let (client, bridge) = try await makeClient()
+        let tab = await restoredBotsTab()
+        await close(Self.hub, refusal: nil, client, bridge)
+        XCTAssertEqual(tab.preloadedOfflineBots.count, 2)
+        let saved = BotRosterDiskCache.shared.loadOfflineBots(scopeKey: Self.hub, machines: Self.machines)
+        XCTAssertEqual(saved.map(\.machineID), [Self.hub, Self.other])
+    }
+
+    func testTheBotsOfAComputerRemovedByHandDisappear() async throws {
+        let (client, _) = try await makeClient()
+        let tab = await restoredBotsTab()
+        _ = try await client.removeMachine(id: Self.hub)
+        await assertOnlyTheOthersBotsAreLeft(tab)
+    }
+
+    /// The tab skips a roster it saved before. After a removal that roster is no longer on disk.
+    func testTheSameBotsAreSavedAgainAfterPairingAgain() async throws {
+        let (client, _) = try await makeClient()
+        let tab = await restoredBotsTab()
+        _ = try await client.removeMachine(id: Self.hub)
+        tab.recordLiveRoster([Self.bot(Self.hub), Self.bot(Self.other)])
+        let saved = BotRosterDiskCache.shared.loadOfflineBots(scopeKey: Self.hub, machines: Self.machines)
+        XCTAssertEqual(saved.map(\.machineID), [Self.hub, Self.other])
     }
 
     /// The core refuses to delete a message that is being sent, so one can outlive the purge.

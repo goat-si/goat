@@ -286,6 +286,8 @@ public final class BotsViewModel {
     @ObservationIgnored private var cachedOfflineFallback: (scopeKey: String, machineIDs: [String], bots: [BotRosterItem])?
     @ObservationIgnored private var offlinePreloadKey: (scopeKey: String, machineIDs: [String])?
     @ObservationIgnored private var offlinePreloadGeneration: UInt64 = 0
+    /// Computers removed since the last preload began. What it reads may be from before.
+    @ObservationIgnored private var forgottenDuringPreload: Set<String> = []
     @ObservationIgnored private var lastPersistedSignature: (scopeKey: String, bots: [BotRosterItem])?
     @ObservationIgnored internal var perfProjectionComputeCount: Int = 0
 
@@ -299,6 +301,18 @@ public final class BotsViewModel {
         self.hiddenStore = hiddenStore
         self.rosterCache = rosterCache
         self.computerID = computerID
+        BotKnownFaces.shared.watch(self)
+    }
+
+    /// Lets go of the bots of a computer that was removed or that removed this phone. The saved rosters are clean already.
+    func forgetMachine(_ environmentID: String) {
+        forgottenDuringPreload.insert(environmentID)
+        // The same roster has to be saved again when the computer comes back.
+        lastPersistedSignature = nil
+        cachedOfflineFallback = nil
+        cachedProjection = nil
+        let kept = preloadedOfflineBots.filter { $0.machineID != environmentID }
+        if kept.count != preloadedOfflineBots.count { preloadedOfflineBots = kept }
     }
 
     /// Persists the last non-empty live bot roster for offline/cold-start hydration.
@@ -362,8 +376,10 @@ public final class BotsViewModel {
         }
         offlinePreloadGeneration &+= 1
         let gen = offlinePreloadGeneration
-        let loaded = await rosterCache.loadOfflineBotsAsync(scopeKey: scope, machines: machines, now: now)
+        forgottenDuringPreload = []
+        let read = await rosterCache.loadOfflineBotsAsync(scopeKey: scope, machines: machines, now: now)
         guard !Task.isCancelled, gen == offlinePreloadGeneration, computerID == scope else { return }
+        let loaded = read.filter { !forgottenDuringPreload.contains($0.machineID) }
         offlinePreloadKey = (scopeKey: scope, machineIDs: machineIDs)
         cachedOfflineFallback = (scopeKey: scope, machineIDs: machineIDs, bots: loaded)
         if preloadedOfflineBots != loaded {

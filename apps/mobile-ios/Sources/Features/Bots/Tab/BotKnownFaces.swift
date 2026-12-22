@@ -12,6 +12,8 @@ final class BotKnownFaces {
     @ObservationIgnored private let cache: BotRosterDiskCache
     @ObservationIgnored private var loading: Task<Void, Never>?
 
+    @ObservationIgnored private let rosters = NSHashTable<BotsViewModel>.weakObjects()
+
     init(cache: BotRosterDiskCache) { self.cache = cache }
 
     func face(machineID: String?, botID: String) -> BotFaceDescriptor? {
@@ -34,6 +36,18 @@ final class BotKnownFaces {
             let key = Self.key(bot.machineID, bot.id)
             if let face = bot.face, faces[key] != face { faces[key] = face }
         }
+    }
+
+    /// A roster on screen that has to let go of a removed computer's bots. It is not kept alive.
+    func watch(_ roster: BotsViewModel) { rosters.add(roster) }
+
+    /// Forgets what this run still holds of one computer's bots. Clean the saved rosters first.
+    func removeMachine(_ environmentID: String) async {
+        for roster in rosters.allObjects { roster.forgetMachine(environmentID) }
+        // Faces that are being read may be from before the saved rosters were cleaned.
+        await loading?.value
+        let kept = faces.filter { !$0.key.hasPrefix(environmentID + "\n") }
+        if kept.count != faces.count { faces = kept }
     }
 
     nonisolated static func key(_ machineID: String, _ botID: String) -> String {
