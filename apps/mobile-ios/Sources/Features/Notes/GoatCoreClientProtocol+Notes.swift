@@ -306,8 +306,6 @@ public protocol GoatCoreNotesCalling: Sendable {
         modelID: String?,
         clientRequestID: String
     ) async throws -> GoatThreadRef
-    /// Whether files attached to this hub's notes can be downloaded.
-    func canLoadNoteFiles(environmentID: String) -> Bool
     /// Downloads a file attached to a note over a URL the host signed. `path` is relative to the notes folder.
     func loadNoteFile(environmentID: String, path: String) async throws -> URL
 }
@@ -323,8 +321,6 @@ public extension GoatCoreNotesCalling {
     }
     var notesOutboxBackend: (any GoatNotesOutboxBackend)? { nil }
     var allowsEphemeralNotesOutboxFallback: Bool { true }
-    func canLoadNoteFiles(environmentID: String) -> Bool { false }
-
     func loadNoteFile(environmentID: String, path: String) async throws -> URL {
         throw GoatCoreError.coreBindingNotAttached(operation: "loadNoteFile(\(environmentID), \(path))")
     }
@@ -406,10 +402,6 @@ extension GoatCoreClientForwarding {
 
     public func loadNotesFeed(environmentID: String) async throws -> GoatNoteFeedSnapshot {
         try await forwardingTarget(operation: "loading notes").loadNotesFeed(environmentID: environmentID)
-    }
-
-    public func canLoadNoteFiles(environmentID: String) -> Bool {
-        readyForwardingTarget?.canLoadNoteFiles(environmentID: environmentID) ?? false
     }
 
     public func loadNoteFile(environmentID: String, path: String) async throws -> URL {

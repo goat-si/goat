@@ -67,6 +67,14 @@ public extension NotesL10n {
 
     // MARK: Note files
 
+    static func noteFileNeedsPairing(locale: Locale = GoatL10n.activeLocale) -> String {
+        text(
+            "Pair this phone with that computer to open files in its notes.",
+            "노트의 파일을 열려면 이 기기를 해당 컴퓨터와 페어링해 주세요.",
+            locale
+        )
+    }
+
     static func couldNotOpenFile(locale: Locale = GoatL10n.activeLocale) -> String {
         text("Could not open file", "파일을 열 수 없어요", locale)
     }

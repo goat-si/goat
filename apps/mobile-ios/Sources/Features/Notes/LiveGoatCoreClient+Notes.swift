@@ -211,11 +211,6 @@ extension LiveGoatCoreClient {
 
     // MARK: - Write / Update / Delete (`notes.write`, `notes.update`, `notes.delete`)
 
-    public func canLoadNoteFiles(environmentID: String) -> Bool {
-        guard let panel = try? resolvePanelTransport(for: environmentID), panel.remoteMachine == nil else { return false }
-        return canReadNoteFiles(transportEnvironmentID: panel.transportEnvironmentID)
-    }
-
     private func canReadNoteFiles(transportEnvironmentID: String) -> Bool {
         let snapshot = frames.botSettings.snapshot(for: transportEnvironmentID)
         guard snapshot.phoneHelloReceived else { return false }
@@ -231,7 +226,7 @@ extension LiveGoatCoreClient {
             throw GoatCoreError.rpcFailure(message: NotesL10n.noteFileUnavailable())
         }
         let panel = try resolvePanelTransport(for: environmentID)
-        guard panel.remoteMachine == nil else { throw GoatCoreError.environmentOffline(environmentID: panel.logicalEnvironmentID) }
+        guard panel.remoteMachine == nil else { throw GoatCoreError.rpcFailure(message: NotesL10n.noteFileNeedsPairing()) }
         let env = panel.transportEnvironmentID
         let (machine, socket) = try lock.withLock { () throws -> (PersistedPairedMachineRecord, String) in
             guard let machine = pairedMachines[env], let socket = socketIDByEnv[env], !revokedEnvIDs.contains(env) else {

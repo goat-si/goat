@@ -154,11 +154,12 @@ public final class NotesOutboxWorker {
         return changed.map(startFlush)
     }
 
-    /// Workspace updates arrive many times a second while a thread streams, so they share one check.
+    /// Workspace updates arrive many times a second while a thread streams, so they share one check a second. A machine
+    /// that connects and the app returning to the foreground do not wait for it.
     func scheduleConnectionCheck() {
         guard pendingCheck == nil else { return }
         pendingCheck = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(250))
+            try? await Task.sleep(for: .seconds(1))
             self?.pendingCheck = nil
             self?.connectionsDidChange()
         }

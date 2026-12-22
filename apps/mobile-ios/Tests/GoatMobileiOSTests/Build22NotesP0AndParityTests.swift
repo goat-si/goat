@@ -10,6 +10,7 @@ final class Build22NotesP0AndParityTests: XCTestCase {
     // MARK: - Fakes
 
     /// A hub with revisions: a write on an old revision conflicts, as the real one does.
+    @dynamicMemberLookup
     private final class FakeHub: GoatCoreClientForwarding, @unchecked Sendable {
         struct Write: Equatable {
             let path: String
@@ -17,36 +18,30 @@ final class Build22NotesP0AndParityTests: XCTestCase {
             let base: String?
         }
 
+        struct State {
+            var notes: [String: GoatNoteDocument] = [:]
+            var writes: [Write] = []
+            var probeCount = 0
+            var nextRevision = 1
+            var writeError: (any Error)?
+            var access: NotesHubAccessState = .editable
+            var accessAfterProbe: NotesHubAccessState?
+            /// Holds the next write, or read, until the test opens it.
+            var writeGate: Gate?
+            var nextReadGate: Gate?
+        }
+
         let base = PreviewGoatCoreClient()
         private let lock = NSLock()
-        private var notes: [String: GoatNoteDocument] = [:]
-        private var recorded: [Write] = []
-        private var probes = 0
-        private var nextRevision = 1
-        private var error: (any Error)?
-        private var access: NotesHubAccessState = .editable
-        private var accessAfterProbe: NotesHubAccessState?
-        private var gate: Gate?
-        private var readGate: Gate?
+        private var state = State()
 
-        var writes: [Write] { lock.withLock { recorded } }
-        var probeCount: Int { lock.withLock { probes } }
-        var writeError: (any Error)? {
-            get { lock.withLock { error } }
-            set { lock.withLock { error = newValue } }
-        }
-        /// Holds the next write until the test opens it.
-        var writeGate: Gate? {
-            get { lock.withLock { gate } }
-            set { lock.withLock { gate = newValue } }
-        }
-        var nextReadGate: Gate? {
-            get { lock.withLock { readGate } }
-            set { lock.withLock { readGate = newValue } }
+        subscript<Value>(dynamicMember member: WritableKeyPath<State, Value>) -> Value {
+            get { lock.withLock { state[keyPath: member] } }
+            set { lock.withLock { state[keyPath: member] = newValue } }
         }
 
-        func setAccess(_ state: NotesHubAccessState, afterProbe: NotesHubAccessState? = nil) {
-            lock.withLock { access = state; accessAfterProbe = afterProbe }
+        func setAccess(_ access: NotesHubAccessState, afterProbe: NotesHubAccessState? = nil) {
+            lock.withLock { state.access = access; state.accessAfterProbe = afterProbe }
         }
 
         @discardableResult
@@ -54,15 +49,15 @@ final class Build22NotesP0AndParityTests: XCTestCase {
             lock.withLock { store(path, body: body, status: .idea, threads: threads) }
         }
 
-        func note(_ path: String) -> GoatNoteDocument? { lock.withLock { notes[path] } }
+        func note(_ path: String) -> GoatNoteDocument? { lock.withLock { state.notes[path] } }
 
         private func store(_ path: String, body: String, status: GoatNoteStatus, threads: [GoatNoteThreadLink]) -> GoatNoteDocument {
             let saved = GoatNoteDocument(
                 environmentID: Build22NotesP0AndParityTests.env, path: path, title: path, body: body,
-                status: status, revision: "hub-\(nextRevision)", threads: threads
+                status: status, revision: "hub-\(state.nextRevision)", threads: threads
             )
-            nextRevision += 1
-            notes[path] = saved
+            state.nextRevision += 1
+            state.notes[path] = saved
             return saved
         }
 
@@ -70,12 +65,12 @@ final class Build22NotesP0AndParityTests: XCTestCase {
         var readyForwardingTarget: (any GoatCoreClientProtocol)? { base }
 
         func canEditNotes(environmentID: String) -> Bool { notesAccessState(environmentID: environmentID) == .editable }
-        func notesAccessState(environmentID: String) -> NotesHubAccessState { lock.withLock { access } }
+        func notesAccessState(environmentID: String) -> NotesHubAccessState { lock.withLock { state.access } }
 
         func loadNotesFeed(environmentID: String) async throws -> GoatNoteFeedSnapshot {
             lock.withLock {
-                probes += 1
-                if let next = accessAfterProbe { access = next }
+                state.probeCount += 1
+                if let next = state.accessAfterProbe { state.access = next }
             }
             return GoatNoteFeedSnapshot(notes: [], canEdit: true)
         }
@@ -83,8 +78,8 @@ final class Build22NotesP0AndParityTests: XCTestCase {
         func readNote(environmentID: String, path: String) async throws -> GoatNoteDocument {
             let found = note(path)
             let held = lock.withLock { () -> Gate? in
-                defer { readGate = nil }
-                return readGate
+                defer { state.nextReadGate = nil }
+                return state.nextReadGate
             }
             await held?.enterAndWait()
             guard let found else { throw GoatCoreError.rpcFailure(message: "not found") }
@@ -95,15 +90,15 @@ final class Build22NotesP0AndParityTests: XCTestCase {
             environmentID: String, path: String, body: String, status: GoatNoteStatus, baseRevision: String?
         ) async throws -> GoatNoteWriteOutcome {
             let held = lock.withLock { () -> Gate? in
-                recorded.append(Write(path: path, body: body, base: baseRevision))
-                defer { gate = nil }
-                return gate
+                state.writes.append(Write(path: path, body: body, base: baseRevision))
+                defer { state.writeGate = nil }
+                return state.writeGate
             }
             await held?.enterAndWait()
-            if let error = writeError { throw error }
-            return lock.withLock {
-                if let current = notes[path], current.revision != baseRevision { return .conflict(current: current) }
-                return .saved(store(path, body: body, status: status, threads: notes[path]?.threads ?? []))
+            return try lock.withLock {
+                if let error = state.writeError { throw error }
+                if let current = state.notes[path], current.revision != baseRevision { return .conflict(current: current) }
+                return .saved(store(path, body: body, status: status, threads: state.notes[path]?.threads ?? []))
             }
         }
     }
@@ -142,25 +137,16 @@ final class Build22NotesP0AndParityTests: XCTestCase {
             environmentID: String, path: String, title: String?, body: String, status: GoatNoteStatus?,
             tags: [String], baseRevision: String?, nowMs: UInt64
         ) throws -> GoatNoteOutboxEntry {
-            try inner.enqueueNoteOutbox(
-                environmentID: environmentID, path: path, title: title, body: body, status: status,
-                tags: tags, baseRevision: baseRevision, nowMs: nowMs
-            )
+            try inner.enqueueNoteOutbox(environmentID: environmentID, path: path, title: title, body: body, status: status, tags: tags, baseRevision: baseRevision, nowMs: nowMs)
         }
         func listNoteOutbox(environmentID: String?) throws -> [GoatNoteOutboxEntry] { try inner.listNoteOutbox(environmentID: environmentID) }
-        func markNoteOutboxInFlight(environmentID: String, path: String) throws -> GoatNoteOutboxEntry {
-            try inner.markNoteOutboxInFlight(environmentID: environmentID, path: path)
-        }
-        func ackNoteOutbox(environmentID: String, path: String, sentUpdatedAtMs: UInt64, newRevision: String) throws -> GoatNoteOutboxEntry? {
-            try inner.ackNoteOutbox(environmentID: environmentID, path: path, sentUpdatedAtMs: sentUpdatedAtMs, newRevision: newRevision)
-        }
+        func markNoteOutboxInFlight(environmentID: String, path: String) throws -> GoatNoteOutboxEntry { try inner.markNoteOutboxInFlight(environmentID: environmentID, path: path) }
+        func ackNoteOutbox(environmentID: String, path: String, sentUpdatedAtMs: UInt64, newRevision: String) throws -> GoatNoteOutboxEntry? { try inner.ackNoteOutbox(environmentID: environmentID, path: path, sentUpdatedAtMs: sentUpdatedAtMs, newRevision: newRevision) }
         func markNoteOutboxConflict(environmentID: String, path: String, remoteNoteJSON: String) throws -> GoatNoteOutboxEntry {
             guard remoteNoteJSON.utf8.count < 400 else { throw GoatCoreError.rpcFailure(message: "conflict remote json too large") }
             return try inner.markNoteOutboxConflict(environmentID: environmentID, path: path, remoteNoteJSON: remoteNoteJSON)
         }
-        func resolveNoteOutboxConflict(environmentID: String, path: String, keepMine: Bool, newBaseRevision: String?) throws -> GoatNoteOutboxEntry? {
-            try inner.resolveNoteOutboxConflict(environmentID: environmentID, path: path, keepMine: keepMine, newBaseRevision: newBaseRevision)
-        }
+        func resolveNoteOutboxConflict(environmentID: String, path: String, keepMine: Bool, newBaseRevision: String?) throws -> GoatNoteOutboxEntry? { try inner.resolveNoteOutboxConflict(environmentID: environmentID, path: path, keepMine: keepMine, newBaseRevision: newBaseRevision) }
         func removeNoteOutbox(environmentID: String, path: String) throws -> Bool { try inner.removeNoteOutbox(environmentID: environmentID, path: path) }
         func revokeEnvironment(environmentID: String, reason: GoatRevokedEnvReason, nowMs: UInt64) throws -> GoatRevokedEnvTombstone {
             try inner.revokeEnvironment(environmentID: environmentID, reason: reason, nowMs: nowMs)
@@ -191,9 +177,7 @@ final class Build22NotesP0AndParityTests: XCTestCase {
 
         @discardableResult
         func draft(_ body: String, path: String = Build22NotesP0AndParityTests.path, base: String? = nil) throws -> GoatNoteOutboxEntry {
-            try outbox.enqueue(
-                environmentID: Build22NotesP0AndParityTests.env, path: path, body: body, status: .doing, tags: ["ios"], baseRevision: base
-            )
+            try outbox.enqueue(environmentID: Build22NotesP0AndParityTests.env, path: path, body: body, status: .doing, tags: ["ios"], baseRevision: base)
         }
 
         func row(_ path: String = Build22NotesP0AndParityTests.path) -> GoatNoteOutboxEntry? {
@@ -326,6 +310,31 @@ final class Build22NotesP0AndParityTests: XCTestCase {
         XCTAssertEqual(note.body, "Hub text")
     }
 
+    func testLosingEditAccessWhileTypingStillAllowsSavingOnThePhoneAndCancel() async throws {
+        let bench = Bench()
+        let hubNote = bench.hub.seed(Self.path, body: "Hub text")
+        let note = bench.detail()
+        await note.load()
+        note.isEditing = true
+        note.body = "Typing"
+        bench.hub.setAccess(.connectionReadOnly)
+        await note.load()
+        XCTAssertFalse(note.canEdit)
+        XCTAssertTrue(note.isEditing, "The text stays in the editor")
+        XCTAssertEqual(note.body, "Typing")
+
+        let stored = await note.save()
+        XCTAssertTrue(stored)
+        XCTAssertTrue(bench.hub.writes.isEmpty, "Nothing is sent to a hub that refuses edits")
+        XCTAssertEqual(bench.row()?.body, "Typing")
+        XCTAssertEqual(bench.row()?.baseRevision, hubNote.revision)
+        XCTAssertEqual(bench.row()?.inFlight, false)
+        XCTAssertFalse(note.isEditing)
+        XCTAssertFalse(note.shouldPreventLeave)
+        let again = await note.save()
+        XCTAssertFalse(again, "Outside the editor a read-only note cannot be saved")
+    }
+
     func testDeleteRefusesWhileThisPhoneHasAnUnsyncedDraft() async throws {
         let bench = Bench()
         bench.hub.seed(Self.path, body: "Hub text")
@@ -420,9 +429,11 @@ final class Build22NotesP0AndParityTests: XCTestCase {
         await readOnly.worker.flush(environmentID: Self.env)
         XCTAssertTrue(readOnly.hub.writes.isEmpty)
         XCTAssertEqual(readOnly.row()?.body, "Phone text")
-        XCTAssertEqual(
-            readOnly.worker.failureMessage(environmentID: Self.env, path: Self.path), NotesL10n.readOnlyConnectionNotice()
-        )
+        XCTAssertEqual(readOnly.worker.failureMessage(environmentID: Self.env, path: Self.path), NotesL10n.readOnlyConnectionNotice())
+        readOnly.hub.setAccess(.editable)
+        _ = try readOnly.outbox.revokeEnv(environmentID: Self.env, reason: .roomRevoked)
+        await readOnly.worker.flush(environmentID: Self.env)
+        XCTAssertTrue(readOnly.hub.writes.isEmpty, "A revoked hub gets nothing")
     }
 
     func testOverlappingFlushesSendADraftOnce() async throws {
@@ -453,6 +464,28 @@ final class Build22NotesP0AndParityTests: XCTestCase {
         XCTAssertEqual(note.body, "Phone text")
     }
 
+    func testAFlushAskedForDuringAFlushRunsOneMorePass() async throws {
+        let bench = Bench()
+        try bench.draft("One", path: "one.md")
+        _ = try bench.outbox.enqueue(environmentID: Self.env, path: "empty.md", body: "", status: .idea)
+        let gate = Gate()
+        bench.hub.writeGate = gate
+        let first = Task { await bench.worker.flush(environmentID: Self.env) }
+        await gate.waitUntilEntered()
+        let second = Task { await bench.worker.flush(environmentID: Self.env, requestedPath: "empty.md") }
+        let third = Task { await bench.worker.flush(environmentID: Self.env) }
+        gate.open()
+        await first.value
+        await second.value
+        await third.value
+        XCTAssertEqual(bench.hub.writes.map(\.path), ["one.md", "empty.md"], "Only the second pass sends the requested empty note")
+        XCTAssertNil(bench.row("empty.md"))
+        // The worker is idle again and accepts new work.
+        try bench.draft("Two", path: "two.md")
+        await bench.worker.flush(environmentID: Self.env)
+        XCTAssertNil(bench.row("two.md"))
+    }
+
     func testAConflictTooLargeToStoreLeavesTheDraftWaiting() async throws {
         let bench = Bench(backend: SmallConflictBackend())
         bench.hub.seed(Self.path, body: String(repeating: "x", count: 1_000))
@@ -480,9 +513,11 @@ final class Build22NotesP0AndParityTests: XCTestCase {
         await gate.waitUntilEntered()
 
         note.body = "Edit B"
+        // Storing the edit updates `savedDraft`; that change is the signal, whatever order tasks run in.
         let save = Task { await note.save() }
-        // The main actor runs tasks in order, so save() has reached its wait once this one is done.
-        await Task {}.value
+        await withCheckedContinuation { (stored: CheckedContinuation<Void, Never>) in
+            withObservationTracking { _ = note.savedDraft } onChange: { stored.resume() }
+        }
         XCTAssertEqual(bench.row()?.body, "Edit B", "The edit is stored before waiting")
         XCTAssertEqual(bench.hub.writes.map(\.body), ["Edit A"], "The second write waits for the first")
 
@@ -578,14 +613,6 @@ final class Build22NotesP0AndParityTests: XCTestCase {
         XCTAssertEqual(note.body, "Typing")
     }
 
-    func testARevokedHubSendsNothing() async throws {
-        let bench = Bench()
-        try bench.draft("Phone text")
-        _ = try bench.outbox.revokeEnv(environmentID: Self.env, reason: .roomRevoked)
-        await bench.worker.flush(environmentID: Self.env)
-        XCTAssertTrue(bench.hub.writes.isEmpty)
-    }
-
     func testBothNotesScreensMountTheWorkerAndCancelUsesTheSafePath() throws {
         let notes = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/Features/Notes", isDirectory: true)
@@ -625,7 +652,6 @@ final class Build22NotesP0AndParityTests: XCTestCase {
             return (true, #"{"assetUrl":{"relativeUrl":"/api/assets/token/0123456789abcdef.png","expiresAt":1}}"#, nil)
         }
         bridge.penHttpFetchHandler = { _, _ in PenHttpBinaryResponse(status: 200, contentType: "image/png", data: bytes) }
-        XCTAssertTrue(client.canLoadNoteFiles(environmentID: Self.env))
 
         let note = NoteDetailViewModel(environmentID: Self.env, path: "work/a.md", client: client, outbox: GoatNotesOutboxStore(backend: nil))
         let url = try await note.loadNoteFile("../.attachments/0123456789abcdef.png")
@@ -646,20 +672,21 @@ final class Build22NotesP0AndParityTests: XCTestCase {
 
     func testNoteFilesNeedFileAccessAndFailClosedElsewhere() async throws {
         let (client, bridge) = try await makeLiveHub(scopes: ["orchestration:read", "orchestration:operate"])
-        XCTAssertFalse(client.canLoadNoteFiles(environmentID: Self.env))
-        await XCTAssertThrowsAsync { _ = try await client.loadNoteFile(environmentID: Self.env, path: ".attachments/0123456789abcdef.png") }
+        let file = ".attachments/0123456789abcdef.png"
+        do {
+            _ = try await client.loadNoteFile(environmentID: Self.env, path: file)
+            XCTFail("Expected a refusal")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, GoatCoreError.rpcFailure(message: NotesL10n.noteFileNotPermitted()).localizedDescription)
+        }
         XCTAssertFalse(bridge.recordedRPCs.contains { $0.method == "workspace_asset_url" })
-        XCTAssertFalse(PreviewGoatCoreClient().canLoadNoteFiles(environmentID: Self.env))
+        await XCTAssertThrowsAsync { _ = try await PreviewGoatCoreClient().loadNoteFile(environmentID: Self.env, path: file) }
     }
 
     func testTheFeedRendererAcceptsNoteAttachmentReferences() {
-        XCTAssertEqual(
-            ThreadFeedLink.classify("/.attachments/0123456789abcdef.png"), .file(path: "/.attachments/0123456789abcdef.png", line: nil)
-        )
-        XCTAssertEqual(
-            ThreadFeedLinkTarget.resolve(path: "/.attachments/0123456789abcdef.zip", line: nil, canOpenFile: true, canLoadMedia: true),
-            .file(path: "/.attachments/0123456789abcdef.zip", line: nil)
-        )
+        let png = "/.attachments/0123456789abcdef.png", zip = "/.attachments/0123456789abcdef.zip"
+        XCTAssertEqual(ThreadFeedLink.classify(png), .file(path: png, line: nil))
+        XCTAssertEqual(ThreadFeedLinkTarget.resolve(path: zip, line: nil, canOpenFile: true, canLoadMedia: true), .file(path: zip, line: nil))
         let image = ThreadMarkdownImage(alt: "Chart", source: "/.attachments/0123456789abcdef.png")
         XCTAssertEqual(ThreadMediaItem.gallery([image], canLoadWorkspace: true).first?.kind, .image)
     }
@@ -667,10 +694,7 @@ final class Build22NotesP0AndParityTests: XCTestCase {
     // MARK: - P1-38: Threads started from a note
 
     private static let threadsJSON: [[String: Any]] = [
-        [
-            "threadId": "thr-1", "host": NSNull(),
-            "lastResult": ["runStatus": "completed", "outcome": "succeeded", "summary": "Shipped the fix"],
-        ],
+        ["threadId": "thr-1", "host": NSNull(), "lastResult": ["runStatus": "completed", "outcome": "succeeded", "summary": "Shipped the fix"]],
         ["threadId": "thr-2", "host": "Build Mac", "lastResult": ["runStatus": "running", "outcome": NSNull()]],
         ["threadId": "thr-3", "host": "Gone", "lastResult": NSNull()],
         ["threadId": "thr-1", "host": NSNull(), "lastResult": NSNull()],
@@ -686,13 +710,10 @@ final class Build22NotesP0AndParityTests: XCTestCase {
         XCTAssertNil(hub.threads[1].lastResult?.outcome)
         XCTAssertNil(hub.threads[2].lastResult)
 
-        let restored = GoatNoteDocument.decodeRemoteNoteJSON(
-            hub.encodeRemoteNoteJSON(), fallbackEnvironmentID: Self.env, fallbackPath: Self.path
-        )
+        let restored = GoatNoteDocument.decodeRemoteNoteJSON(hub.encodeRemoteNoteJSON(), fallbackEnvironmentID: Self.env, fallbackPath: Self.path)
         XCTAssertEqual(restored?.threads, hub.threads)
-        let legacy = LiveGoatCoreClient.parseNoteDocument(
-            environmentID: Self.env, path: Self.path, rawJSON: LiveGoatCoreClientProjections.encodeJSON(["note": note])
-        )
+        let wrapped = LiveGoatCoreClientProjections.encodeJSON(["note": note])
+        let legacy = LiveGoatCoreClient.parseNoteDocument(environmentID: Self.env, path: Self.path, rawJSON: wrapped)
         XCTAssertEqual(legacy.threads, hub.threads)
     }
 
@@ -755,14 +776,9 @@ final class Build22NotesP0AndParityTests: XCTestCase {
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
         store.savePairedMachines([
             PersistedPairedMachineRecord(
-                environmentID: Self.env,
-                nodeID: "node-b22-hub",
-                displayName: "Build22 Hub",
-                remoteNoisePubB64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-                relays: ["wss://relay.goat.si"],
-                direct: [],
-                hostAddress: "wss://relay.goat.si",
-                routeKindRaw: ConnectionRouteKind.penRelay.rawValue
+                environmentID: Self.env, nodeID: "node-b22-hub", displayName: "Build22 Hub",
+                remoteNoisePubB64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", relays: ["wss://relay.goat.si"], direct: [],
+                hostAddress: "wss://relay.goat.si", routeKindRaw: ConnectionRouteKind.penRelay.rawValue
             ),
         ])
         let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)

@@ -89,11 +89,12 @@ public struct NoteDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         // Back and swipe-back would drop typing that is stored nowhere; Cancel asks first.
-        .navigationBarBackButtonHidden(viewModel.shouldPreventLeave)
+        .noteLeaveGuard(isBlocked: viewModel.shouldPreventLeave)
         .background(palette.sheet.color.ignoresSafeArea())
         .navigationTitle(viewModel.title)
         .toolbar {
-            if viewModel.canEdit {
+            // An open editor keeps Save and Cancel even when the hub stops accepting edits: Save then stores on the phone.
+            if viewModel.canEdit || viewModel.isEditing {
                 ToolbarItem(placement: .primaryAction) {
                     if viewModel.isEditing {
                         Button(viewModel.isSaving

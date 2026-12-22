@@ -292,7 +292,7 @@ public final class NoteDetailViewModel: NoteDeliveryObserving {
 
     @discardableResult
     public func save() async -> Bool {
-        guard canEdit, !isSaving, !isDeleting else { return false }
+        guard canEdit || isEditing, !isSaving, !isDeleting else { return false }
         mutationGeneration &+= 1
         isSaving = true
         errorMessage = nil
@@ -309,6 +309,12 @@ public final class NoteDetailViewModel: NoteDeliveryObserving {
         defer { coordinator.release(key) }
         adoptAcknowledgedDelivery()
 
+        guard canEdit else {
+            // The hub stopped accepting edits while the editor was open. Keep the text on this phone.
+            guard storeEdit() else { return false }
+            isEditing = false
+            return true
+        }
         let draftBody = body
         let draftStatus = status
         let sent: GoatNoteOutboxEntry

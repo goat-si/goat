@@ -29,8 +29,6 @@ enum NoteFilePath {
 }
 
 extension NoteDetailViewModel {
-    var canLoadNoteFiles: Bool { client.canLoadNoteFiles(environmentID: environmentID) }
-
     /// Downloads the attachment a link or image in this note names.
     func loadNoteFile(_ source: String) async throws -> URL {
         guard let file = NoteFilePath.resolve(notePath: path, source: source) else {
@@ -68,15 +66,14 @@ private struct NoteFileLinksModifier: ViewModifier {
             .onDisappear { download?.cancel() }
     }
 
-    private var imageLoader: (@MainActor @Sendable (String) async throws -> URL)? {
-        guard viewModel.canLoadNoteFiles else { return nil }
+    // Always installed: when the hub cannot serve files, the image says it is unavailable and a link says why.
+    private var imageLoader: @MainActor @Sendable (String) async throws -> URL {
         let viewModel = viewModel
         return { source in try await viewModel.loadNoteFile(source) }
     }
 
-    private var fileOpener: (@MainActor @Sendable (String, Int?) -> Void)? {
-        guard viewModel.canLoadNoteFiles else { return nil }
-        return { source, _ in open(source) }
+    private var fileOpener: @MainActor @Sendable (String, Int?) -> Void {
+        { source, _ in open(source) }
     }
 
     private func open(_ source: String) {
