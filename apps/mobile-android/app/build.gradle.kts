@@ -275,7 +275,10 @@ val wave22RequiredUniFfiExports = listOf(
     "method_composeroutboxhandle_resend_uncertain_outbox_entry",
     "method_pentransportmanager_clear_direct_addrs",
 )
-val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports
+// #7061 added this export together with a field of FfiRemoteCommandGateFlags that the adapters pass on.
+val remoteBranchingRequiredUniFfiExports = listOf("func_wire_method_supports_remote_machine_with_gates")
+val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
+    remoteBranchingRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 fun missingWave20UniFfiExports(file: File?): List<String> {
     if (file == null || !file.isFile) return requiredUniFfiExports

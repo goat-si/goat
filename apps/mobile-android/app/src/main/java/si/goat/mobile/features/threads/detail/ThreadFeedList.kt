@@ -105,7 +105,8 @@ internal fun ThreadFeedList(
     }
     var readerText by remember { mutableStateOf<String?>(null) }
     var openedAgent by remember { mutableStateOf<ThreadFeedSubagent?>(null) }
-    val actionablePlan = remember(rows) { actionablePlanId(rows) }
+    // A plan on a saved page may be answered or replaced already, like a saved approval.
+    val actionablePlan = remember(rows, presentation.confirmsRequests) { if (presentation.confirmsRequests) actionablePlanId(rows) else null }
     var activeActionTarget by remember { mutableStateOf<ThreadMessageActionTarget?>(null) }
     var copiedKey by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(copiedKey) {
