@@ -1,0 +1,60 @@
+# Iframes over CDP and Chrome tab state (PR-BU-5)
+
+Base `041eafec55` (includes #7050, `78084f57a0`). Class C4: it touches permissions, stored pairing keys and what an
+agent may read. Everything is in `crates/goat2-host-screen/src` unless a path says otherwise.
+
+## What was wrong
+
+| Area | Before | Now |
+|---|---|---|
+| Frame moved to its own process | `Page.frameDetached` with `reason: "swap"` deleted the child session that had just attached, so no cross-origin frame ever had one | `direct_cdp/events.rs` keeps the session on a swap |
+| External main frame | Registered as the placeholder id `main`, which Chrome refuses for an isolated world, so every in-page call failed | `direct_cdp/tab.rs` reads the real id once; a main-frame navigation also sets it |
+| `TabUpdated` | A navigation kept the old isolated world, generations, file chooser and screenshot scale | A new address or entering `loading` voids the document (`TabEntry::invalidate_document`, shared with `on_frame_navigated`); title changes and fragments do not |
+| Background tabs | `visibilityState: hidden` meant `unpainted_tab` for good | A loaded, laid-out, non-blank external tab passes; discarded, minimized, loading, blank and 0x0 tabs are still refused |
+| Event lag | `Lagged` was skipped | `chrome_bridge/event_bus.rs`: capacity 2048 and a ledger of the latest state per tab |
+| Pairing store | A parse error loaded as empty and the next pairing overwrote the file | The original moves to `pairs.json.corrupt` (then `.corrupt.1` ...) and a warning is logged |
+| Presence leases | Checked, never taken | Taken, renewed and released by agent ops and a person's takeover |
+| External egress proxy | One unused listener per thread | None |
+| Child-frame logs | Dropped | Kept in the tab's log ring, except from sensitive frames |
+
+## Decisions
+
+- **Lost events.** An event's position is counted under one lock with the send, so a subscriber that lagged knows which
+  positions it missed. It gets `EventsLost` first (every external tab must be observed again), then the latest missed yield,
+  detach, removal, tab update, dialog and child session, in order. A user cancel is kept apart from a later detach.
+- **Frame ids.** Elements of a cross-origin frame get ids from 2,000,000,000 up, one range per frame document, never
+  reused on a tab. An op checks the browser's current frame tree again before anything is sent to the frame.
+- **Input in a child frame** goes to the frame's own session in the frame's own coordinates (checked on Chrome 157).
+  A drag between two frames is refused.
+- **Closed frames.** A frame is read only if it and every frame above it are ordinary http(s) pages. Fenced: the existing
+  sensitive hosts and labels (now at any label), blocked hosts, and sign-in, consent, payment and CAPTCHA paths on any host.
+- **Limits.** 5 frame levels, 16 cross-origin frames and 4 s per observation, one element budget for all frames. A frame
+  that cannot be read stays a `cross_origin` omission; it never fails the observation.
+- **Child logs** are shown only when that frame's own secret values could be read, so they can be masked.
+- **Leases.** An agent lease lasts for its op and 30 s after it, or until the turn ends. A person always takes a tab from
+  an agent. A Chrome tab that one thread drives is refused to another with `presence_lease_conflict`.
+- **Corrupt pairing store.** The bridge starts with the pairs it can still read. If the original cannot be set aside it
+  does not start. A profile whose key was lost must pair again.
+
+## Proof
+
+- `cargo test -p goat2-host-screen`: see the PR for the numbers of the final head. Baseline on the base commit: 877 passed.
+- `cargo clippy -p goat2-host-screen --all-targets -- -D warnings`: exit 0.
+- `cargo check -p goat2-host -p goat2-host-ws --tests`: exit 0.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- Red check: nine fixes undone one by one in the source, one build; each made at least one new test fail.
+- `direct_cdp/oopif_tests.rs` drives a real Chromium with nested same-origin frames, a cross-site frame and a fenced one.
+- `scripts/disk-preflight.sh`: 155 GB free, but exit 1 because this machine has no kache.
+
+NOT RUN: a signed-in Chrome with the real extension. The external path is covered by a scripted transport and by the broker
+over its real local socket.
+
+## Left as it was
+
+- File upload into a cross-origin frame works for GOAT's own browser; the Chrome extension refuses it, so external tabs
+  answer `unsupported_oopif_upload`.
+- CSS selectors and in-page text waits still look at the main document only. Element refs and role selectors reach frames.
+- `packages/browser-core/scripts/sync-direct-cdp-js.mjs --check` already failed on the base. The six scripts changed here
+  are byte-identical in both places again; four others still differ.
+- An external tab whose debugger detached with `target_closed` stays `Reattaching` until it is closed; nothing outside
+  tests completes the re-attach.
