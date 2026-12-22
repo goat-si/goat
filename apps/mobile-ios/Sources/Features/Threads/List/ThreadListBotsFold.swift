@@ -76,38 +76,31 @@ public enum ThreadListBotsFold {
 
 /// Keeps a bot's coding thread in the fold for a moment after its run ends, so the fold neither blinks nor closes
 /// between two turns (RN `BOT_CODING_HOLD_MS`, `threadListBotsFoldAtom.ts:7-63`; Web `BotCodingFold.tsx:42-45`).
+/// It keeps IDs only, so a running thread's updates write nothing and what is drawn is always the current thread.
 struct ThreadBotsFoldHold: Equatable {
     static let duration: TimeInterval = 2.5
 
     private struct Entry: Equatable {
-        let thread: ThreadSummary
+        let id: String
         /// Nil while the run is on.
         let until: Date?
     }
 
     private var entries: [Entry] = []
-    private var scope = ""
 
     var isEmpty: Bool { entries.isEmpty }
+    var ids: [String] { entries.map(\.id) }
     /// When the next ended thread leaves.
     var nextExpiry: Date? { entries.compactMap(\.until).min() }
 
-    /// The threads to draw: those running, then those that ended just now. Another scope (a filter or search) holds none.
-    func rows(running: [ThreadSummary], scope: String) -> [ThreadSummary] {
-        guard self.scope == scope, !entries.isEmpty else { return running }
-        let ids = Set(running.map(\.id))
-        return running + entries.map(\.thread).filter { !ids.contains($0.id) }
-    }
-
-    mutating func note(running: [ThreadSummary], scope: String, now: Date) {
-        let ids = Set(running.map(\.id))
-        let ended = self.scope != scope ? [] : entries.compactMap { entry -> Entry? in
-            guard !ids.contains(entry.thread.id) else { return nil }
+    mutating func note(running: [String], now: Date) {
+        let ids = Set(running)
+        let ended = entries.compactMap { entry -> Entry? in
+            guard !ids.contains(entry.id) else { return nil }
             let until = entry.until ?? now.addingTimeInterval(Self.duration)
-            return until > now ? Entry(thread: entry.thread, until: until) : nil
+            return until > now ? Entry(id: entry.id, until: until) : nil
         }
-        self.scope = scope
-        entries = running.map { Entry(thread: $0, until: nil) } + ended
+        entries = running.map { Entry(id: $0, until: nil) } + ended
     }
 
     mutating func expire(now: Date) {
@@ -116,22 +109,32 @@ struct ThreadBotsFoldHold: Equatable {
 }
 
 extension ThreadsViewModel {
-    private var botsFoldScope: String {
-        "\(selectedMachineID ?? "")\u{0}\(selectedProjectName ?? "")\u{0}\(isSearchPresented && !searchQuery.isEmpty)"
+    private var isSearchingThreads: Bool {
+        isSearchPresented && !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// The bots fold's threads for a layout.
-    func botsFoldThreads(_ layout: ThreadListLayout) -> [ThreadSummary] {
-        let rows = botsFoldHold.rows(running: layout.runningBotThreads, scope: botsFoldScope)
-        guard rows.count > layout.runningBotThreads.count else { return rows }
+    /// The bots fold's threads for a layout: those running, then those that ended just now. One that is gone, archived or
+    /// no longer a bot's coding work leaves at once (`threadListBotsFoldAtom.ts:33-37`).
+    func botsFoldThreads(_ layout: ThreadListLayout, threads: [ThreadSummary]) -> [ThreadSummary] {
+        let running = layout.runningBotThreads
+        let runningIDs = Set(running.map(\.id))
+        let ended = botsFoldHold.ids.filter { !runningIDs.contains($0) }
+        guard !ended.isEmpty, !isSearchingThreads else { return running }
         // With bot threads shown in Threads, one that ended is a row there already.
         let listed = Set(layout.rows.map(\.id))
-        return rows.filter { !listed.contains($0.id) }
+        let machineID = selectedMachineID
+        return running + ended.compactMap { id in
+            guard !listed.contains(id), let thread = threads.first(where: { $0.id == id }) else { return nil }
+            guard !thread.isArchived, thread.botWorkKind == "coding", !ThreadGoatBotVisibility.isPromoted(thread) else { return nil }
+            return machineID == nil || machineID == thread.machineID ? thread : nil
+        }
     }
 
-    func noteRunningBotThreads(_ running: [ThreadSummary]) {
+    func noteRunningBotThreads(_ ids: [String]) {
         var hold = botsFoldHold
-        hold.note(running: running, scope: botsFoldScope, now: now())
+        // A search takes the fold away at once.
+        if isSearchingThreads { hold = ThreadBotsFoldHold() }
+        hold.note(running: ids, now: now())
         setBotsFoldHold(hold)
     }
 
@@ -151,11 +154,11 @@ extension ThreadsViewModel {
 /// Follows the running bot threads of the drawn layout.
 struct ThreadBotsFoldObserver: ViewModifier {
     let viewModel: ThreadsViewModel
-    let running: [ThreadSummary]
+    let running: [String]
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: running, initial: true) { _, threads in viewModel.noteRunningBotThreads(threads) }
+            .onChange(of: running, initial: true) { _, ids in viewModel.noteRunningBotThreads(ids) }
             .task(id: viewModel.botsFoldHold.nextExpiry) {
                 guard let expiry = viewModel.botsFoldHold.nextExpiry else { return }
                 try? await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSince(viewModel.now())) + 0.05))

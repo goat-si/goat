@@ -119,6 +119,21 @@ final class Build24ThreadsTopCollapseParityTests: XCTestCase {
         XCTAssertEqual(try left(row(1)), try left(row(0)) + 16)
     }
 
+    #if !canImport(AppKit)
+    /// The lines grow with the person's text size (macOS has no Dynamic Type).
+    func testTheFoldLinesFollowDynamicType() throws {
+        func height(_ view: some View, _ size: DynamicTypeSize) -> CGFloat {
+            UIHostingController(rootView: view.dynamicTypeSize(size)).sizeThatFits(in: CGSize(width: 390, height: 1_000)).height
+        }
+        let lines: [AnyView] = [
+            AnyView(ThreadLaunchGroupRowView(label: "2 threads", states: [], depth: 0, expanded: false, onToggle: {})),
+            AnyView(ThreadLaunchMoreRowView(hidden: 30, depth: 0, onShowMore: {})),
+            AnyView(ThreadLaunchGroupStatusRowView(depth: 0, state: .failed, onRetry: {})),
+        ]
+        for line in lines { XCTAssertGreaterThan(height(line, .accessibility5), height(line, .large)) }
+    }
+    #endif
+
     /// Korean copy is Web's (`ko/sidebar.json:49-61`); English is RN's and Web's.
     func testFoldCopyMatchesWeb() {
         let summary = summarizeLaunchGroup([.working, .attention, .finished], totalCount: 627, runningCount: 7, attentionCount: 2)
@@ -236,9 +251,13 @@ final class Build24ThreadsTopCollapseParityTests: XCTestCase {
         return ThreadListPartition.build(input)
     }
 
-    private func botThread(_ id: String) -> ThreadSummary {
-        ThreadSummary(id: id, title: id, projectName: "goat", machineName: "mac-studio", previewText: "", runState: .running, unreadCount: 0,
-                      isPinned: false, machineID: "mac-studio", status: .working, botWorkKind: "coding")
+    private func botThread(_ id: String, title: String? = nil, archived: Bool = false, kind: String = "coding") -> ThreadSummary {
+        ThreadSummary(id: id, title: title ?? id, projectName: "goat", machineName: "mac-studio", previewText: "", runState: .running,
+                      unreadCount: 0, isPinned: false, isArchived: archived, machineID: "mac-studio", status: .working, botWorkKind: kind)
+    }
+
+    private func fold(_ viewModel: ThreadsViewModel, running: [ThreadSummary], all: [ThreadSummary]) -> [String] {
+        viewModel.botsFoldThreads(layout(running), threads: all).map(\.title)
     }
 
     /// RN and Web keep an ended thread for 2.5 s, so a gap between two turns leaves the fold as it was. When it does go,
@@ -247,18 +266,18 @@ final class Build24ThreadsTopCollapseParityTests: XCTestCase {
         let clock = Clock()
         let viewModel = F.viewModel(now: { clock.now })
         let bot = botThread("bot")
-        viewModel.noteRunningBotThreads([bot])
+        viewModel.noteRunningBotThreads(["bot"])
         viewModel.isBotsFoldExpanded = true
-        XCTAssertEqual(viewModel.botsFoldThreads(layout([bot])).map(\.id), ["bot"])
-        XCTAssertEqual(viewModel.botsFoldThreads(layout([])).map(\.id), ["bot"], "still drawn in the frame its run ends")
+        XCTAssertEqual(fold(viewModel, running: [bot], all: [bot]), ["bot"])
+        XCTAssertEqual(fold(viewModel, running: [], all: [bot]), ["bot"], "still drawn in the frame its run ends")
 
         viewModel.noteRunningBotThreads([])
         clock.now += 2
         viewModel.expireBotsFoldHold()
-        XCTAssertEqual(viewModel.botsFoldThreads(layout([])).map(\.id), ["bot"])
+        XCTAssertEqual(fold(viewModel, running: [], all: [bot]), ["bot"])
         XCTAssertTrue(viewModel.isBotsFoldExpanded)
 
-        viewModel.noteRunningBotThreads([bot])
+        viewModel.noteRunningBotThreads(["bot"])
         clock.now += 10
         viewModel.expireBotsFoldHold()
         XCTAssertTrue(viewModel.isBotsFoldExpanded, "the next turn began within the hold")
@@ -266,18 +285,41 @@ final class Build24ThreadsTopCollapseParityTests: XCTestCase {
         viewModel.noteRunningBotThreads([])
         clock.now += 2.6
         viewModel.expireBotsFoldHold()
-        XCTAssertTrue(viewModel.botsFoldThreads(layout([])).isEmpty)
+        XCTAssertTrue(fold(viewModel, running: [], all: [bot]).isEmpty)
         XCTAssertFalse(viewModel.isBotsFoldExpanded)
+    }
+
+    /// A project filter does not touch the fold, so changing it mid-run must not cost the ended thread its hold.
+    func testAProjectChangeKeepsTheHoldAndAMachineChangeHidesTheOtherMachine() {
+        let viewModel = F.viewModel()
+        let bot = botThread("bot")
+        viewModel.noteRunningBotThreads(["bot"])
+        viewModel.selectProject("web")
+        viewModel.noteRunningBotThreads([])
+        XCTAssertEqual(fold(viewModel, running: [], all: [bot]), ["bot"])
+        viewModel.selectMachine("mbp")
+        XCTAssertTrue(fold(viewModel, running: [], all: [bot]).isEmpty)
+    }
+
+    /// RN drops the hold of a thread that is gone, archived or no longer coding work, and draws the current copy.
+    func testAHeldThreadIsTheCurrentOneOrNone() {
+        let viewModel = F.viewModel()
+        viewModel.noteRunningBotThreads(["bot"])
+        viewModel.noteRunningBotThreads([])
+        XCTAssertEqual(fold(viewModel, running: [], all: [botThread("bot", title: "Renamed")]), ["Renamed"])
+        XCTAssertTrue(fold(viewModel, running: [], all: []).isEmpty, "deleted")
+        XCTAssertTrue(fold(viewModel, running: [], all: [botThread("bot", archived: true)]).isEmpty)
+        XCTAssertTrue(fold(viewModel, running: [], all: [botThread("bot", kind: "general")]).isEmpty)
     }
 
     /// A search takes the fold away at once (`HomeScreen.tsx:797`).
     func testSearchDoesNotHoldBotThreads() {
         let viewModel = F.viewModel()
-        viewModel.noteRunningBotThreads([botThread("bot")])
+        viewModel.noteRunningBotThreads(["bot"])
         viewModel.isBotsFoldExpanded = true
         viewModel.openSearch(entryOffset: 0)
         viewModel.searchQuery = "release"
-        XCTAssertTrue(viewModel.botsFoldThreads(layout([])).isEmpty)
+        XCTAssertTrue(fold(viewModel, running: [], all: [botThread("bot")]).isEmpty)
         viewModel.noteRunningBotThreads([])
         XCTAssertFalse(viewModel.isBotsFoldExpanded)
     }
@@ -285,8 +327,7 @@ final class Build24ThreadsTopCollapseParityTests: XCTestCase {
     /// The tab's own observer follows the layout and lets the thread go when its time is up.
     func testTheObserverHoldsAndReleasesOnItsOwn() async {
         let viewModel = F.viewModel(now: { Date() })
-        let bot = botThread("bot")
-        let shown = await Groups().host(Color.clear.modifier(ThreadBotsFoldObserver(viewModel: viewModel, running: [bot]))) {
+        let shown = await Groups().host(Color.clear.modifier(ThreadBotsFoldObserver(viewModel: viewModel, running: ["bot"]))) {
             !viewModel.botsFoldHold.isEmpty
         }
         XCTAssertTrue(shown)

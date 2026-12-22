@@ -675,8 +675,7 @@ struct ThreadLaunchGroupStatusRowView: View {
     let onRetry: () -> Void
 
     var body: some View {
-        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
+        let isKo = GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
         Group {
             switch state {
             case .loading, .syncing:
@@ -703,7 +702,7 @@ struct ThreadLaunchGroupStatusRowView: View {
                 .buttonStyle(.plain)
             }
         }
-        .font(GoatL10n.font(size: 12, locale: effectiveLocale))
+        .agentText(size: 12, relativeTo: .caption)
         .foregroundStyle(palette.foregroundMuted.color)
     }
 }

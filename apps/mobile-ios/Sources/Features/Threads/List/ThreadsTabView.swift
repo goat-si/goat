@@ -161,7 +161,7 @@ public struct ThreadsTabView: View {
         .modifier(ThreadsSyncStatusObserver(model: syncStatus, workspace: workspace))
         .modifier(ThreadsDialogs(viewModel: viewModel, client: workspace.client, refresh: refreshAll))
         .modifier(ThreadsOrganizeMount(viewModel: viewModel, workspace: workspace, threads: resolvedThreads, refresh: refreshAll))
-        .modifier(ThreadBotsFoldObserver(viewModel: viewModel, running: layout.runningBotThreads))
+        .modifier(ThreadBotsFoldObserver(viewModel: viewModel, running: layout.runningBotThreads.map(\.id)))
         .modifier(ThreadsLiveObservers(
             viewModel: viewModel,
             workspace: workspace,
@@ -289,7 +289,7 @@ public struct ThreadsTabView: View {
                     items: layout.items, pending: pending, pendingError: workspace.pendingNewTaskDrafts?.pendingCreationsError
                 )
                 let dividedRows = ThreadsListDisplayItems.dividedRowIDs(displayItems)
-                let botThreads = viewModel.botsFoldThreads(layout)
+                let botThreads = viewModel.botsFoldThreads(layout, threads: resolvedThreads)
                 List {
                     // RN DecisionInboxRow heads the split-view thread sidebar (ThreadNavigationSidebar.tsx:775).
                     if Self.showsDecisionsRow(usesColumns: workspace.navigator.usesColumns) {

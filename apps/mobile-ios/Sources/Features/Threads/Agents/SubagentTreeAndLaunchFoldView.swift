@@ -414,8 +414,7 @@ public struct ThreadLaunchGroupRowView: View {
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(width: 10)
                 Text(label)
-                    .font(GoatL10n.font(size: 12, locale: effectiveLocale))
-                    .monospacedDigit()
+                    .agentText(size: 12, relativeTo: .caption, digits: true)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .lineLimit(1)
                 Spacer(minLength: 4)
@@ -464,8 +463,7 @@ public struct ThreadLaunchMoreRowView: View {
         let label = launchMoreLabel(hidden: hidden, locale: effectiveLocale)
         Button(action: onShowMore) {
             Text(label.text)
-                .font(GoatL10n.font(size: 12, locale: effectiveLocale))
-                .monospacedDigit()
+                .agentText(size: 12, relativeTo: .caption, digits: true)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .launchFoldLine(depth: depth, inset: Self.inset)
         }
