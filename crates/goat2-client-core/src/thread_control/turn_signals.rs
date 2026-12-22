@@ -140,7 +140,12 @@ impl TurnSignals {
             "item.completed" | "item_completed" => self.item(event, true),
             "provider.switched" | "provider_switched" => self.driver = None,
             // The host replays the thread and then sends every running item again.
-            "thread_reset" => self.end_run(),
+            "thread_reset" => {
+                // The replayed checkpoint may no longer hold the text of a /compact it delivered.
+                let compact_run_id = self.compact_run_id.take();
+                self.end_run();
+                self.compact_run_id = compact_run_id;
+            }
             "session.cleared" | "session_cleared" => {
                 self.end_run();
                 self.compaction = None;
@@ -243,7 +248,11 @@ impl TurnSignals {
         }
         self.turn_seen |= of_started_run && self.started_run_id.is_some();
         // A late line of an older run does not replace the newest run's compaction.
-        if kind == "compaction" && (of_started_run || self.started_run_id.is_none()) {
+        let ended = self.compaction.as_ref().is_some_and(|(owner, state)| {
+            *owner == run_id && state.phase != CompactionPhase::Compacting
+        });
+        let late = !completed && ended && self.started_run_id.is_none();
+        if kind == "compaction" && !late && (of_started_run || self.started_run_id.is_none()) {
             let status = json_str_trimmed(item, "status");
             let fallback = if completed { "completed" } else { "running" };
             let state = compaction_state(

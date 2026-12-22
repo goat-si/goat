@@ -574,6 +574,38 @@ fn frames_of_another_run_change_nothing_in_this_one() {
 }
 
 #[test]
+fn a_compact_turn_stays_one_after_a_reset() {
+    let command = queued("i1", "/compact", "");
+    let delivered = r#"{"type":"input.delivered","inputId":"i1","runId":"r1","as":"turn","outcome":"accepted"}"#;
+    let reset = r#"{"type":"thread_reset"}"#;
+    let checkpoint =
+        r#"{"type":"checkpoint","fold":{"activeRunId":"r1","activeRunReachedEngine":true}}"#;
+    let mut p = projector(&[&command, STARTED, delivered, reset, checkpoint]);
+    let turn = p.snapshot().turn;
+    assert_eq!(turn.steer_block_reason, Some(SteerBlockReason::Compacting));
+    assert!(turn.compaction.is_some());
+    // The replay can also show that another run is active by now.
+    p.apply_event_json(reset).expect("reset");
+    p.apply_event_json(&checkpoint.replace("r1", "r2"))
+        .expect("checkpoint");
+    assert!(p.snapshot().turn.compaction.is_none());
+}
+
+#[test]
+fn a_late_start_does_not_undo_a_finished_compaction() {
+    let running = r#"{"type":"item_started","item":{"id":"k1","runId":"r1","type":"compaction","status":"running"}}"#;
+    let done = r#"{"type":"item.completed","runId":"r1","item":{"id":"k1","type":"compaction","status":"completed"}}"#;
+    let finished = r#"{"type":"run.finished","runId":"r1","outcome":"completed"}"#;
+    let turn = projector(&[STARTED, running, done, finished, running])
+        .snapshot()
+        .turn;
+    assert_eq!(
+        turn.compaction.map(|state| state.phase),
+        Some(CompactionPhase::Completed)
+    );
+}
+
+#[test]
 fn a_provider_switch_forgets_the_old_driver() {
     let mut p = projector(&[&card("")]);
     p.apply_event_json(r#"{"type":"provider.switched","contextHandoffId":"h"}"#)
