@@ -39,7 +39,7 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
 /** Beta .21 lane A3: real channel operations, bot profile, default machine, computer theme, proactive bot. */
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
 @RunWith(RobolectricTestRunner::class)
-// SDK 33 gives this class its own sandbox: Compose keeps one dispatcher per sandbox, so rendering here cannot disturb other tests.
+// Compose keeps one dispatcher per Robolectric sandbox. No other class renders on SDK 33, so this one cannot disturb them.
 @Config(sdk = [33], qualifiers = "w411dp-h6000dp-mdpi")
 class Beta21ChannelsP0AndSettingsTest {
 
@@ -94,8 +94,7 @@ class Beta21ChannelsP0AndSettingsTest {
             if (op == "start_oauth") oauthStart("https://slack.com/oauth/v2/authorize?state=s") else connectionAnswer()
         }
 
-        val started = client.connect(ENV, SettingsChannelPlatform.SLACK)
-        assertEquals(BotChannelOutcome.Ok(ChannelConnectStarted.BrowserOpened), started)
+        assertEquals(BotChannelOutcome.Ok(ChannelConnectStarted.BrowserOpened), client.connect(ENV, SettingsChannelPlatform.SLACK))
         assertEquals(listOf("https://slack.com/oauth/v2/authorize?state=s"), opened)
         assertEquals(BotChannelOperationsClient.CALLBACK_URI, sent.single().second.getString("callbackOrigin"))
 
@@ -103,10 +102,8 @@ class Beta21ChannelsP0AndSettingsTest {
         assertEquals(BotChannelFailure.STATE_MISMATCH, (forged as BotChannelOutcome.Failed).reason)
         assertEquals("A forged return must not reach the computer", 1, sent.size)
 
-        val done = client.completeOAuth(BotChannelOperationsClient.CALLBACK_URI + "?handoff=h1&state=$OAUTH_STATE")
-        assertEquals("Acme", (done as BotChannelOutcome.Ok).value.title)
-        val (environment, request) = sent.last()
-        assertEquals(ENV, environment)
+        assertEquals("Acme", (client.completeOAuth(BotChannelOperationsClient.CALLBACK_URI + "?handoff=h1&state=$OAUTH_STATE") as BotChannelOutcome.Ok).value.title)
+        val request = sent.last().also { assertEquals(ENV, it.first) }.second
         assertEquals("complete_oauth", request.getString("op"))
         assertEquals("h1", request.getString("handoffCode"))
         assertEquals(OAUTH_STATE, request.getString("state"))
@@ -124,8 +121,7 @@ class Beta21ChannelsP0AndSettingsTest {
 
         val opened = mutableListOf<String>()
         val unsafe = channelClient(mutableListOf(), opened) { oauthStart("https://evil.example/start") }
-        val rejected = unsafe.connect(ENV, SettingsChannelPlatform.TELEGRAM) as BotChannelOutcome.Failed
-        assertEquals(BotChannelFailure.UNSAFE_URL, rejected.reason)
+        assertEquals(BotChannelOutcome.Failed(BotChannelFailure.UNSAFE_URL), unsafe.connect(ENV, SettingsChannelPlatform.TELEGRAM))
         assertTrue(opened.isEmpty())
     }
 
@@ -359,8 +355,12 @@ class Beta21ChannelsP0AndSettingsTest {
         var computer = BotProfileDraft("GOAT Bot", instructions = "old")
         var registry = SaveableStateRegistry(null) { true }
         var baseline: BotProfileDraft? = null
+        var time = "08:30"
         fun open() = render {
-            CompositionLocalProvider(LocalSaveableStateRegistry provides registry) { baseline = rememberProfileBaseline { computer } }
+            CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
+                baseline = rememberProfileBaseline { computer }
+                SavedField(time, R.string.b21_proactive_title, enabled = true) {}
+            }
         }
         open()
         val state = registry.performSave()
@@ -368,7 +368,8 @@ class Beta21ChannelsP0AndSettingsTest {
         openUi = null
         registry = SaveableStateRegistry(state) { true }
         computer = computer.copy(instructions = "new")
-        open()
+        time = "07:15"
+        assertFalse("An untouched field has nothing to save", open().has("Save"))
         assertEquals("Newer text on the computer must not turn the untouched draft into an edit", "old", baseline?.instructions)
     }
 

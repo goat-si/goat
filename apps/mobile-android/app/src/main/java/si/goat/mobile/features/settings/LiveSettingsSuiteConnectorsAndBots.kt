@@ -152,8 +152,8 @@ internal fun LiveSettingsSuiteService.ingestBotObjectImpl(envId: String?, botObj
 private fun LiveSettingsSuiteService.text(id: Int, fallback: String): String = contextProvider()?.getString(id) ?: fallback
 
 /** The client's own words for an unreachable computer are English only, so the translated text replaces them. */
-private fun <T> LiveSettingsSuiteService.translated(result: M4CResult<T>): M4CResult<T> =
-    if (result is M4CResult.Failure && result.error is M4CServiceError.Offline) {
+private fun <T> LiveSettingsSuiteService.translated(envId: String, result: M4CResult<T>): M4CResult<T> =
+    if (result is M4CResult.Failure && result.error is M4CServiceError.Offline && !runtime.isConnected(envId)) {
         M4CResult.Failure(M4CServiceError.Offline(text(R.string.b21_channels_error_unreachable, "Couldn't reach the computer. Try again.")))
     } else result
 
@@ -182,11 +182,11 @@ internal suspend fun LiveSettingsSuiteService.saveMainBotImpl(envId: String, pat
         if (bot != null && botHasPatch(bot, patch)) M4CResult.Success(Unit)
         else M4CResult.Failure(M4CServiceError.ValidationFailed(text(R.string.b21_bot_not_confirmed, "The computer did not confirm every change.")))
     }
-    return translated(result)
+    return translated(envId, result)
 }
 
 internal suspend fun LiveSettingsSuiteService.saveHostSettingImpl(envId: String, key: String, value: Any): M4CResult<Unit> =
-    translated(rpcOrFail(envId, "update_settings", JSONObject().put(key, value)) { M4CResult.Success(Unit) })
+    translated(envId, rpcOrFail(envId, "update_settings", JSONObject().put(key, value)) { M4CResult.Success(Unit) })
 
 /** Saves the default machine, then reads the settings back: an older computer accepts the request and ignores it. */
 internal suspend fun LiveSettingsSuiteService.saveDefaultMachineImpl(envId: String, value: String): M4CResult<Unit> {
@@ -216,7 +216,7 @@ internal suspend fun LiveSettingsSuiteService.proactiveActionImpl(envId: String,
     // A briefing may take longer than other requests (RN proactiveClient.ts runProactiveAction).
     val timeoutMs = if (action.optString("action") == "run_now") 30_000L else 15_000L
     return when (val result = runtime.performCanonicalRpc(envId, "proactive_action", JSONObject().put("action", action), freshCid(), timeoutMs)) {
-        is CoreValueResult.Failure -> translated(result.toM4c())
+        is CoreValueResult.Failure -> translated(envId, result.toM4c())
         is CoreValueResult.Success -> {
             val root = runCatching { JSONObject(result.value) }.getOrNull()
             val answer = root?.optJSONObject("proactive") ?: root?.optJSONObject("value")?.optJSONObject("proactive")

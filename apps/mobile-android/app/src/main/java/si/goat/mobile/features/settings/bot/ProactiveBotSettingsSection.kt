@@ -390,12 +390,16 @@ private fun DiscordToken(controller: ProactiveBotController, enabled: Boolean) {
 private fun Toggle(label: Int, detail: Int, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) =
     AutomationToggleRow(stringResource(label), stringResource(detail), checked, enabled, onChange)
 
-/** A text setting with its own Save. It follows the saved value until the person edits it. */
+/**
+ * A text setting with its own Save. Only typed text is kept, with the value it started from: a restored field must not
+ * offer an older saved value as an edit.
+ */
 @Composable
-private fun SavedField(saved: String, label: Int, enabled: Boolean, onSave: (String) -> Unit) {
-    var draft by rememberSaveable(saved) { mutableStateOf(saved) }
+internal fun SavedField(saved: String, label: Int, enabled: Boolean, onSave: (String) -> Unit) {
+    var edit by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
+    val draft = edit?.takeIf { it.first == saved }?.second ?: saved
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Input(draft, label, enabled) { draft = it }
+        Input(draft, label, enabled) { edit = saved to it }
         if (draft != saved) AutomationPillButton(stringResource(R.string.b21_bot_save), enabled = enabled, onClick = { onSave(draft) })
     }
 }
