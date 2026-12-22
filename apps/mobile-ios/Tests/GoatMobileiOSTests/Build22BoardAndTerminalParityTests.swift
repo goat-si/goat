@@ -620,6 +620,23 @@ final class Build22BoardAndTerminalParityTests: XCTestCase {
         XCTAssertEqual(board.snapshot?.outcomes.first?.status, .done, "real progress still arrives")
     }
 
+    /// Without a post, Working comes only from an assigned member. It ends when that member stops.
+    func testAnOutcomeStopsShowingWorkingWhenItsMemberStops() async throws {
+        let board = ThreadBoardViewModel(threadID: "a", service: PlanStore(Self.basePlan))
+        await board.load()
+        func shown(_ outcome: ThreadBoardMemberStatus, member: ThreadBoardMemberStatus) throws -> ThreadBoardSnapshot {
+            try XCTUnwrap(board.snapshot).with(
+                outcomes: [ThreadBoardOutcome(id: "o5", text: "Five", status: outcome)],
+                members: [ThreadBoardMember(id: "m1", alias: "worker", status: member)]
+            )
+        }
+        board.applyLiveUpdate(.snapshotReplaced(try shown(.working, member: .working)))
+        board.applyLiveUpdate(.snapshotReplaced(try shown(.waiting, member: .working)))
+        XCTAssertEqual(board.snapshot?.outcomes.first?.status, .working, "the member still works")
+        board.applyLiveUpdate(.snapshotReplaced(try shown(.waiting, member: .waiting)))
+        XCTAssertEqual(board.snapshot?.outcomes.first?.status, .waiting)
+    }
+
     func testTheOtherVersionOfAFieldBothSidesChangedIsShown() async {
         let store = PlanStore(Self.basePlan)
         let editor = await makeEditor(store)

@@ -384,11 +384,14 @@ public final class ThreadBoardViewModel {
     // MARK: - Plan
 
     /// A plan update from the host lists outcomes without progress. Keep what the board already showed for each.
+    /// Progress without a post comes from a working member, so it ends once no member works.
     private func keepingOutcomeProgress(_ next: ThreadBoardSnapshot) -> ThreadBoardSnapshot {
         guard let current = snapshot, current.boardID == next.boardID else { return next }
         let known = Dictionary(current.outcomes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let someoneWorks = next.members.contains { $0.isActive && $0.status == .working }
         return next.with(outcomes: next.outcomes.map { item in
-            guard item.status == .waiting, item.latestSeq == nil, let old = known[item.id] else { return item }
+            guard item.status == .waiting, item.latestSeq == nil, let old = known[item.id],
+                  old.latestSeq != nil || someoneWorks else { return item }
             return ThreadBoardOutcome(id: item.id, text: item.text, status: old.status, channel: item.channel, latestSeq: old.latestSeq)
         })
     }
