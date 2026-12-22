@@ -1,18 +1,16 @@
 // Settings › Machines › Home: standby backup of the bots (owner 2026-12-22, off by default). The Home machine holds the
 // setting and makes the copies, so this section reads and changes that machine's settings, wherever it is.
-import { useEffect, useId, useState } from "react";
-import type { FleetSnapshot, HostSettings } from "@goat2/contracts-rs";
+import { useId, useState, useSyncExternalStore } from "react";
+import type { FleetMachine, FleetSnapshot, HostSettings } from "@goat2/contracts-rs";
 import { summarizeFleetHub } from "@goat2/client";
 import { machineOnline } from "../../fleet/machineState.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { localizeHostError } from "../../i18n/hostErrors";
 import { useWebT } from "../../i18n/index.ts";
+import { homeSettingsStore } from "./homeSettingsStore.ts";
 import { FAINT, INK, MUTED, MachineSwitch, Row, mText } from "./MachineControls.tsx";
 
 type StandbySettings = Pick<HostSettings, "hubStandbyReplication" | "hubStandbyMachines">;
-type Feed = { readonly status: "loading" | "live" | "unavailable"; readonly settings: HostSettings | null };
-
-const LOADING: Feed = { status: "loading", settings: null };
 
 export type StandbyStatus =
   | { readonly kind: "reconnecting" | "no_machine" | "chosen_offline" | "copying" }
@@ -33,59 +31,49 @@ export function standbyStatus(input: {
 }
 
 export function HubStandbySection({ snapshot, live }: { readonly snapshot: FleetSnapshot | null; readonly live: boolean }) {
+  const overview = summarizeFleetHub(snapshot, live);
+  const machines = snapshot?.machines ?? [];
+  const home = machines.find((m) => m.status.machine.nodeId === overview.hubNodeId);
+  if (home === undefined || !overview.coordinated || machines.length < 2) return null;
+  // Another Home machine has its own settings, so nothing carries over.
+  return <StandbyCard key={home.status.machine.nodeId} home={home} snapshot={snapshot} live={live} />;
+}
+
+function StandbyCard({
+  home,
+  snapshot,
+  live,
+}: {
+  readonly home: FleetMachine;
+  readonly snapshot: FleetSnapshot | null;
+  readonly live: boolean;
+}) {
   const webT = useWebT();
   const client = useOptionalHostClient();
   const titleId = useId();
-  const selectId = useId();
-  const [feed, setFeed] = useState<Feed>(LOADING);
+  const keepId = useId();
+  const overview = summarizeFleetHub(snapshot, live);
+  const machines = snapshot?.machines ?? [];
+  const homeRef = home.status.machine;
+  const { nodeId: homeId, name: homeName } = homeRef;
+  // The host lists its own machine first.
+  const local = machines[0]?.status.machine.nodeId === homeId;
+  const open = () => ({ client, local, store: homeSettingsStore(client, local ? null : { nodeId: homeId, name: homeName }) });
+  const [held, setHeld] = useState(open);
+  if (held.client !== client || held.local !== local) setHeld(open());
+  const { store } = held;
+  const feed = useSyncExternalStore(store.subscribe, store.read, store.read);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [choosing, setChoosing] = useState(false);
-  // Turned on and saved, but not reported back yet.
-  const [asked, setAsked] = useState(false);
-  // It stayed off: the GOAT on the Home machine does not know the setting.
+  // Turned on and saved, but still off: the GOAT on the Home machine does not know the setting.
   const [ignored, setIgnored] = useState(false);
   const on = feed.settings?.hubStandbyReplication === true;
 
-  const overview = summarizeFleetHub(snapshot, live);
-  const machines = snapshot?.machines ?? [];
-  const home = machines.find((m) => m.status.machine.nodeId === overview.hubNodeId) ?? null;
-  const homeRef = home?.status.machine ?? null;
-  const homeId = homeRef?.nodeId ?? null;
-  const homeName = homeRef?.name ?? "";
-  // The host lists its own machine first.
-  const local = homeId !== null && machines[0]?.status.machine.nodeId === homeId;
-
-  // oxlint-disable-next-line goat/react-effect-budget -- subscribes to the Home machine's own settings feed
-  useEffect(() => {
-    setFeed(LOADING);
-    setError(null);
-    setChoosing(false);
-    setAsked(false);
-    setIgnored(false);
-    if (client === null || homeId === null) return;
-    if (local) {
-      return client.watchSettings((settings) => setFeed(settings === null ? LOADING : { status: "live", settings }));
-    }
-    return client.watchMachineSettings({ nodeId: homeId, name: homeName }, (state) => {
-      if (state.status === "live" && state.settings !== null) setFeed({ status: "live", settings: state.settings });
-      else setFeed({ status: state.status === "refused" || state.status === "disconnected" ? "unavailable" : "loading", settings: null });
-    });
-  }, [client, homeId, homeName, local]);
-
-  // oxlint-disable-next-line goat/react-effect-budget -- one timer for a saved switch the Home machine never reports
-  useEffect(() => {
-    if (!asked || on) return;
-    const timer = setTimeout(() => setIgnored(true), 5_000);
-    return () => clearTimeout(timer);
-  }, [asked, on]);
-
-  if (homeRef === null || !overview.coordinated || machines.length < 2) return null;
-
   const copies = snapshot?.controlPlane?.standbyCopyNodeIds;
-  const homeOnline = local || (home !== null && machineOnline(home.status));
+  const homeOnline = local || machineOnline(home.status);
   const blocked =
-    !live || (!homeOnline && !local)
+    !live || !homeOnline
       ? webT("settings.machines.standby.homeOffline", { home: homeName })
       : copies === undefined
         ? webT("settings.machines.standby.updateNeeded", { machine: machines[0]?.status.machine.name ?? "" })
@@ -105,7 +93,6 @@ export function HubStandbySection({ snapshot, live }: { readonly snapshot: Fleet
     if (client === null || disabled) return;
     setSaving(true);
     setError(null);
-    setAsked(false);
     setIgnored(false);
     const result = await client.updateSettings(local ? patch : { ...patch, machine: homeRef });
     setSaving(false);
@@ -113,7 +100,12 @@ export function HubStandbySection({ snapshot, live }: { readonly snapshot: Fleet
       setError(result.error?.message ?? "");
       return;
     }
-    if (patch.hubStandbyReplication === true) setAsked(true);
+    if (patch.hubStandbyReplication === true) {
+      setTimeout(() => {
+        const now = store.read();
+        setIgnored(now.status === "live" && now.settings?.hubStandbyReplication !== true);
+      }, 5_000);
+    }
   };
 
   const statusText =
@@ -160,7 +152,6 @@ export function HubStandbySection({ snapshot, live }: { readonly snapshot: Fleet
               line={webT(pick ? "settings.machines.standby.targetChooseLine" : "settings.machines.standby.targetAutoLine")}
               control={
                 <select
-                  id={selectId}
                   aria-label={webT("settings.machines.standby.targetLabel")}
                   data-hub-standby-mode=""
                   disabled={disabled}
@@ -212,7 +203,7 @@ export function HubStandbySection({ snapshot, live }: { readonly snapshot: Fleet
                         type="checkbox"
                         checked={checked}
                         disabled={disabled || last}
-                        title={last ? webT("settings.machines.standby.keepOne") : undefined}
+                        aria-describedby={last ? keepId : undefined}
                         onChange={() =>
                           void save({
                             hubStandbyMachines: checked ? chosen.filter((id) => id !== ref.nodeId) : [...chosen, ref.nodeId],
@@ -234,6 +225,11 @@ export function HubStandbySection({ snapshot, live }: { readonly snapshot: Fleet
                     </label>
                   );
                 })}
+                {chosen.length === 1 ? (
+                  <p id={keepId} style={{ margin: 0, padding: "4px 14px 6px", ...mText(12, 16, MUTED) }}>
+                    {webT("settings.machines.standby.keepOne")}
+                  </p>
+                ) : null}
               </fieldset>
             ) : null}
             <div
