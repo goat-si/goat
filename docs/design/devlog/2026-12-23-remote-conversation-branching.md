@@ -140,6 +140,8 @@ No separate architect pass was run. The brief fixes the design and names one ind
   same gap and now carries the caller's access too. The second P1 (undo record lost when access ends during a restore) was withdrawn
   in round 2: the answer keeps its `redoId` and the owner's diff list still offers Undo. A test pins this.
 - Round 2: 1 P1, a limit on remembered retry keys that was added after round 1. A dropped key could rewind twice, so the limit was
-  removed again. No third round was run (two is the limit in `AGENTS.md`).
+  removed again.
+- Round 3, a short confirmation of that fix on 03575268b8: PASS with 0 P0/P1. `AGENTS.md` allows two rounds. The third was run because the
+  task requires a passing review and round 2 had ended in FAIL.
 - Open P2: a plan that goes stale between the first check and the locked check ends the engine session and may leave an unused native
   fork. Files and log stay unchanged. The shared phone validator cannot say "owner phone only", which the host enforces.
