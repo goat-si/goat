@@ -63,7 +63,9 @@ impl RelayFactory for CoreRelayFactory {
         )?;
         let admission = Arc::new(relay.admission());
         let meter = Arc::new(relay.meter_state());
+        let webhooks = relay.webhook_listener()?;
         Ok(BuiltRelay {
+            webhooks,
             service: Arc::new(relay),
             admission,
             meter: Some(meter),
