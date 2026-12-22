@@ -208,6 +208,8 @@ impl Layout {
     fn policy(&self) -> SandboxPolicy {
         let mut policy = shell_policy();
         policy.write_paths.push(self.ws.clone());
+        // These cases are about Landlock; tests/workspace_protect.rs covers the workspace.
+        policy.scratch_paths.push(self.ws.clone());
         policy
     }
 

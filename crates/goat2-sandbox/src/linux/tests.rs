@@ -70,6 +70,7 @@ fn proxy_only_uds_seccomp_restricts_socket_to_af_unix_sock_stream_and_tcp_fails_
         network: NetworkPolicy::ProxyOnly {
             proxy_port: Some(8080),
             proxy_socket: None,
+            allow_local_ports: Vec::new(),
         },
         ..Default::default()
     };
@@ -87,6 +88,7 @@ fn proxy_only_uds_seccomp_restricts_socket_to_af_unix_sock_stream_and_tcp_fails_
         network: NetworkPolicy::ProxyOnly {
             proxy_port: None,
             proxy_socket: Some(PathBuf::from("/run/goat2/proxy.sock")),
+            allow_local_ports: Vec::new(),
         },
         ..Default::default()
     };
@@ -370,7 +372,9 @@ fn seccomp_verifies_arch_x32_io_uring_and_denied_syscalls_on_both_arches() {
 fn landlock_read_write_clone_namespaces_and_network_fail_closed() {
     // Non-deny network modes fail closed on Linux.
     for unsupported_net in [
-        NetworkPolicy::LoopbackOnly,
+        NetworkPolicy::LoopbackOnly {
+            allow_local_ports: Vec::new(),
+        },
         NetworkPolicy::Allowlist {
             hosts: vec!["api.example.com".to_string()],
             ports: vec![443],

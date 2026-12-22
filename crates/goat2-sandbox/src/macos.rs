@@ -15,6 +15,7 @@ use crate::unix_paths::{
     candidate_home_dirs_with_policy, canonicalize_unix_path, normalize_lexical_unix,
     validate_unix_write_path,
 };
+use crate::workspace_protect::{ProtectedKind, ProtectedState, resolve_workspace_protection};
 
 /// One resolved macOS Seatbelt credential-masking rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,6 +204,97 @@ fn expand_macos_subpaths(field: &'static str, path: &Path) -> Result<Vec<String>
     Ok(expanded)
 }
 
+/// A Seatbelt regex matching `path` and, for a folder, everything in it, without regard to ASCII case.
+/// macOS file systems usually ignore case, so a missing `.goat2` could otherwise be made as `.GOAT2`.
+fn sbpl_caseless_regex(path: &str, kind: ProtectedKind) -> Result<String, SandboxError> {
+    let mut out = String::from("^");
+    for ch in path.chars() {
+        if ch.is_control() {
+            return Err(SandboxError::SbplEscapeError(format!(
+                "forbidden control character U+{:04X} in SBPL regex",
+                ch as u32
+            )));
+        }
+        match ch {
+            'a'..='z' | 'A'..='Z' => {
+                let (lower, upper) = (ch.to_ascii_lowercase(), ch.to_ascii_uppercase());
+                out.push_str(&format!("[{lower}{upper}]"));
+            }
+            // A quote would end the literal, so any character matches in its place.
+            '"' => out.push('.'),
+            '0'..='9' | '/' | '-' | '_' | ' ' => out.push(ch),
+            ch if ch.is_ascii() => {
+                out.push('\\');
+                out.push(ch);
+            }
+            ch => out.push(ch),
+        }
+    }
+    out.push_str(match kind {
+        ProtectedKind::File => "$",
+        ProtectedKind::Directory => "(/|$)",
+    });
+    Ok(out)
+}
+
+/// Deny rules for repository control files and agent settings folders in writable roots, present or
+/// not. They must follow every allow rule, since the last matching rule decides.
+fn workspace_protection_rules(policy: &SandboxPolicy) -> Result<String, SandboxError> {
+    let protection = resolve_workspace_protection(policy)?;
+    // The names under which `path` is reachable: itself, below each root as given, and firmlinks.
+    let names = |path: &Path| -> Result<Vec<String>, SandboxError> {
+        let not_utf8 = || SandboxError::InvalidPath {
+            field: "write_paths",
+            path: path.to_string_lossy().into_owned(),
+            reason: "path must be valid UTF-8",
+        };
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        push_with_macos_firmlinks(&mut out, &mut seen, path.to_str().ok_or_else(not_utf8)?);
+        for root in &policy.write_paths {
+            let real = crate::workspace_protect::real_root(root)?;
+            if let Ok(rest) = path.strip_prefix(&real) {
+                let alias = root.join(rest);
+                let alias = normalize_lexical_unix(alias.to_str().ok_or_else(not_utf8)?);
+                push_with_macos_firmlinks(&mut out, &mut seen, &alias);
+            }
+        }
+        Ok(out)
+    };
+    let mut out = String::new();
+    for entry in &protection.read_only {
+        let matcher = match entry.kind {
+            ProtectedKind::File => "literal",
+            ProtectedKind::Directory => "subpath",
+        };
+        for name in names(&entry.path)? {
+            let escaped = escape_sbpl_string(&name)?;
+            for operation in ["file-write*", "file-link", "file-clone"] {
+                out.push_str(&format!("(deny {operation} ({matcher} \"{escaped}\"))\n"));
+            }
+        }
+        if matches!(
+            entry.state,
+            ProtectedState::Missing(_) | ProtectedState::DanglingTarget
+        ) && let Some(path) = entry.path.to_str()
+        {
+            let regex = sbpl_caseless_regex(path, entry.kind)?;
+            for operation in ["file-write*", "file-link", "file-clone"] {
+                out.push_str(&format!("(deny {operation} (regex #\"{regex}\"))\n"));
+            }
+        }
+    }
+    for dir in &protection.pinned_dirs {
+        for name in names(dir)? {
+            let escaped = escape_sbpl_string(&name)?;
+            out.push_str(&format!(
+                "(deny file-write-unlink (literal \"{escaped}\"))\n"
+            ));
+        }
+    }
+    Ok(out)
+}
+
 /// Compile a validated [`SandboxPolicy`] into a fail-closed macOS Seatbelt
 /// (SBPL) profile string using the current process's candidate home directories.
 ///
@@ -222,6 +314,7 @@ pub fn compile_seatbelt_profile_for_homes(
     homes: &[String],
 ) -> Result<String, SandboxError> {
     policy.validate()?;
+    crate::policy::verify_approved_paths(policy)?;
 
     let mut read_set: Vec<String> = Vec::new();
     let mut read_seen: BTreeSet<String> = BTreeSet::new();
@@ -392,6 +485,8 @@ pub fn compile_seatbelt_profile_for_homes(
         ));
     }
 
+    out.push_str(&workspace_protection_rules(policy)?);
+
     // Child process creation.
     if policy.allow_fork {
         out.push_str("(allow process-fork)\n");
@@ -404,18 +499,26 @@ pub fn compile_seatbelt_profile_for_homes(
         NetworkPolicy::Deny => {
             out.push_str("(deny network*)\n");
         }
-        NetworkPolicy::LoopbackOnly => {
+        NetworkPolicy::LoopbackOnly { allow_local_ports } if !allow_local_ports.is_empty() => {
+            out.push_str(&local_port_rules(allow_local_ports));
+        }
+        NetworkPolicy::LoopbackOnly { .. } => {
             out.push_str("(allow network-outbound (remote ip \"localhost:*\"))\n");
             out.push_str("(allow network-bind (local ip \"localhost:*\"))\n");
             out.push_str("(allow network-inbound (local ip \"localhost:*\"))\n");
         }
-        NetworkPolicy::ProxyOnly { proxy_port, .. } => {
+        NetworkPolicy::ProxyOnly {
+            proxy_port,
+            allow_local_ports,
+            ..
+        } => {
             out.push_str("(deny network*)\n");
             if let Some(port) = proxy_port {
                 out.push_str(&format!(
                     "(allow network-outbound (remote tcp \"localhost:{port}\"))\n"
                 ));
             }
+            out.push_str(&local_port_rules(allow_local_ports));
             for escaped_sock in &proxy_socket_literals {
                 out.push_str(&format!(
                     "(allow network-outbound (remote unix-socket (path-literal \"{escaped_sock}\")))\n"
@@ -426,6 +529,19 @@ pub fn compile_seatbelt_profile_for_homes(
     }
 
     Ok(out)
+}
+
+/// Loopback TCP to and on exactly `ports`.
+fn local_port_rules(ports: &[u16]) -> String {
+    let mut out = String::new();
+    for port in ports {
+        out.push_str(&format!(
+            "(allow network-outbound (remote tcp \"localhost:{port}\"))\n\
+             (allow network-bind (local tcp \"localhost:{port}\"))\n\
+             (allow network-inbound (local tcp \"localhost:{port}\"))\n"
+        ));
+    }
+    out
 }
 
 /// Apply the compiled Seatbelt profile to the current macOS process.
@@ -632,6 +748,7 @@ mod tests {
             network: NetworkPolicy::ProxyOnly {
                 proxy_port: Some(8899),
                 proxy_socket: Some(PathBuf::from("/var/run/goat2-proxy.sock")),
+                allow_local_ports: Vec::new(),
             },
             ..Default::default()
         };
@@ -652,7 +769,9 @@ mod tests {
     #[test]
     fn compile_network_modes_and_prevents_sbpl_injection() {
         let loopback = SandboxPolicy {
-            network: NetworkPolicy::LoopbackOnly,
+            network: NetworkPolicy::LoopbackOnly {
+                allow_local_ports: Vec::new(),
+            },
             ..Default::default()
         };
         let profile = compile_seatbelt_profile(&loopback).unwrap();

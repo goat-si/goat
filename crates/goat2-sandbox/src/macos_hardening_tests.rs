@@ -93,3 +93,115 @@ fn seatbelt_scopes_file_link_and_file_clone_to_write_paths_and_denies_credential
     assert!(profile.contains("(deny file-link (subpath \"/Users/alice/.goat2/audit\"))\n"));
     assert!(profile.contains("(deny file-clone (subpath \"/Users/alice/.goat2/audit\"))\n"));
 }
+#[test]
+fn seatbelt_denies_control_files_after_every_allow_even_when_they_do_not_exist() {
+    let mut policy = SandboxPolicy::default();
+    policy.write_paths.push(PathBuf::from("/tmp/ws.1"));
+    let profile = compile_seatbelt_profile_for_homes(&policy, &[]).unwrap();
+    let last_allow = profile.rfind("(allow file-").unwrap();
+    for name in [".git", ".goat2", ".claude", ".cursor"] {
+        for root in [
+            "/tmp/ws.1",
+            "/private/tmp/ws.1",
+            "/System/Volumes/Data/tmp/ws.1",
+        ] {
+            for operation in ["file-write*", "file-link", "file-clone"] {
+                let rule = format!("(deny {operation} (subpath \"{root}/{name}\"))\n");
+                let at = profile
+                    .find(&rule)
+                    .unwrap_or_else(|| panic!("missing {rule}"));
+                assert!(at > last_allow, "{rule} comes before an allow");
+            }
+        }
+    }
+    // The name in another case is the same folder on most Macs.
+    assert!(profile.contains(
+        "(deny file-write* (regex #\"^/[tT][mM][pP]/[wW][sS]\\.1/\\.[gG][iI][tT](/|$)\"))\n"
+    ));
+}
+
+#[test]
+fn seatbelt_protects_an_existing_repository_and_the_folders_above_its_control_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = std::fs::canonicalize(dir.path()).unwrap();
+    let git = ws.join(".git");
+    for name in ["objects", "refs", "hooks", "worktrees/one"] {
+        std::fs::create_dir_all(git.join(name)).unwrap();
+    }
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/trunk\n").unwrap();
+    std::fs::write(git.join("worktrees/one/commondir"), "../..\n").unwrap();
+    std::fs::write(git.join("worktrees/one/gitdir"), "/x/.git\n").unwrap();
+    let policy = SandboxPolicy {
+        write_paths: vec![ws],
+        ..Default::default()
+    };
+    let profile = compile_seatbelt_profile_for_homes(&policy, &[]).unwrap();
+    let git = git.to_str().unwrap();
+    let rule = |operation: &str, matcher: &str, name: &str| {
+        format!("(deny {operation} ({matcher} \"{git}{name}\"))\n")
+    };
+    assert!(profile.contains(&rule("file-write*", "subpath", "/hooks")));
+    for name in [
+        "/config",
+        "/config.worktree",
+        "/info/attributes",
+        "/commondir",
+        "/worktrees/one/commondir",
+        "/worktrees/one/gitdir",
+    ] {
+        assert!(
+            profile.contains(&rule("file-write*", "literal", name)),
+            "{name}"
+        );
+        assert!(
+            profile.contains(&rule("file-link", "literal", name)),
+            "{name}"
+        );
+    }
+    for name in ["", "/objects", "/refs", "/worktrees", "/worktrees/one"] {
+        assert!(
+            profile.contains(&rule("file-write-unlink", "literal", name)),
+            "{name}"
+        );
+    }
+    for name in ["", "/index", "/objects", "/refs", "/HEAD"] {
+        assert!(
+            !profile.contains(&rule("file-write*", "literal", name)),
+            "{name}"
+        );
+        assert!(
+            !profile.contains(&rule("file-write*", "subpath", name)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn seatbelt_opens_only_the_named_loopback_ports() {
+    for network in [
+        NetworkPolicy::LoopbackOnly {
+            allow_local_ports: vec![3000, 5173],
+        },
+        NetworkPolicy::ProxyOnly {
+            proxy_port: Some(8080),
+            proxy_socket: None,
+            allow_local_ports: vec![3000, 5173],
+        },
+    ] {
+        let policy = SandboxPolicy {
+            network,
+            ..Default::default()
+        };
+        let profile = compile_seatbelt_profile_for_homes(&policy, &[]).unwrap();
+        assert!(!profile.contains("localhost:*"));
+        for port in [3000, 5173] {
+            for rule in [
+                format!("(allow network-outbound (remote tcp \"localhost:{port}\"))\n"),
+                format!("(allow network-bind (local tcp \"localhost:{port}\"))\n"),
+                format!("(allow network-inbound (local tcp \"localhost:{port}\"))\n"),
+            ] {
+                assert!(profile.contains(&rule), "{rule}");
+            }
+        }
+    }
+}

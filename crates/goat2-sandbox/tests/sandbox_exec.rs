@@ -218,6 +218,7 @@ fn sandbox_allows_write_in_write_paths_and_blocks_outside() {
     allow_policy
         .write_paths
         .push(allowed_dir.path().to_path_buf());
+    allow_policy.scratch_paths = allow_policy.write_paths.clone();
     allow_policy.env.set.insert(
         "TARGET_PATH".to_string(),
         allowed_target.to_string_lossy().into_owned(),
@@ -251,6 +252,7 @@ fn sandbox_allows_write_in_write_paths_and_blocks_outside() {
     deny_write_policy
         .write_paths
         .push(allowed_dir.path().to_path_buf());
+    deny_write_policy.scratch_paths = deny_write_policy.write_paths.clone();
     deny_write_policy.env.set.insert(
         "TARGET_PATH".to_string(),
         denied_target.to_string_lossy().into_owned(),
@@ -285,6 +287,7 @@ fn sandbox_allows_write_in_write_paths_and_blocks_outside() {
     deny_read_policy
         .write_paths
         .push(allowed_dir.path().to_path_buf());
+    deny_read_policy.scratch_paths = deny_read_policy.write_paths.clone();
     deny_read_policy.env.set.insert(
         "SECRET_PATH".to_string(),
         secret_file.to_string_lossy().into_owned(),
@@ -415,7 +418,9 @@ fn network_policy_rejects_allowlist_and_enforces_loopback_boundary() {
 
         // 2a. `loopback_only` permits outbound connection to local loopback listener.
         let mut lb_policy = base_shell_policy();
-        lb_policy.network = NetworkPolicy::LoopbackOnly;
+        lb_policy.network = NetworkPolicy::LoopbackOnly {
+            allow_local_ports: Vec::new(),
+        };
         let lb_payload = serde_json::to_vec(&lb_policy).unwrap();
         let lb_ok = run_with_payload_fd(
             3,
@@ -500,7 +505,9 @@ fn network_policy_rejects_allowlist_and_enforces_loopback_boundary() {
     #[cfg(target_os = "linux")]
     {
         let mut lb_policy = base_shell_policy();
-        lb_policy.network = NetworkPolicy::LoopbackOnly;
+        lb_policy.network = NetworkPolicy::LoopbackOnly {
+            allow_local_ports: Vec::new(),
+        };
         let lb_payload = serde_json::to_vec(&lb_policy).unwrap();
         let out = run_with_payload_fd(
             3,
