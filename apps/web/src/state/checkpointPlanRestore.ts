@@ -32,11 +32,6 @@ export function checkpointPlanServed(client: HostClient, threadId: string): bool
   return card === undefined ? null : card.machine ? elsewhere : here;
 }
 
-/** Whether this thread's rollback previews and applies through checkpoint_restore. */
-export function checkpointPlanSupported(client: HostClient | null | undefined, threadId: string): boolean {
-  return client ? checkpointPlanServed(client, threadId) === true : false;
-}
-
 const NO_SUBSCRIBE = () => () => {};
 
 /** checkpointPlanServed while rendering: follows both the host's status and the thread's card. */
@@ -46,6 +41,7 @@ export function useCheckpointPlanServed(client: HostClient | null | undefined, t
   return useHostStatusFlag(client, read);
 }
 
+/** Whether this thread's rollback previews and applies through checkpoint_restore, while rendering. */
 export function useCheckpointPlanSupported(client: HostClient | null | undefined, threadId: string | null): boolean {
   return useCheckpointPlanServed(client, threadId) === true;
 }
