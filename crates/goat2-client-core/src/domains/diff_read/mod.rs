@@ -13,7 +13,7 @@ use crate::domains::DomainError;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub use parser::{parse_unified_diff, syntax_hint_for_path};
+pub use parser::{parse_unified_diff, parse_unified_diff_truncated, syntax_hint_for_path};
 pub use store::DiffReadStore;
 
 /// Default total unified diff payload budget (`4 MiB`).

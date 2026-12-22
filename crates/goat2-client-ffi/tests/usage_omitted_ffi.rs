@@ -4,16 +4,18 @@ use goat2_client_ffi::usage_omitted_ffi::{
     FfiDeferredTurnRange, FfiDeferredWorkReadPagePlanInput, FfiFileChangeInlineDiffStatus,
     FfiFleetHubUsageInput, FfiFleetLedgerStatus, FfiFleetUsageCollapseInput,
     FfiHydratedTurnItemStatus, FfiPairedNodeMapping, FfiParsedTurnItemKind,
-    FfiPeerScopedUsageStatus, FfiTurnSeqAnchor, FfiUsageOmittedError, FfiUsagePeerCollapseScope,
-    FfiUsagePeerLimitCard, deferred_merge_paginated_turn_lines_json,
-    deferred_parse_folded_turn_ranges_json, deferred_plan_next_read_page, deferred_plan_read_page,
-    deferred_resolve_turn_range, file_change_extract_file_patch,
-    file_change_inline_diff_line_count, file_change_parse_inline_diff_json,
-    omitted_is_summarized_input_json, omitted_parse_get_turn_item_response_json,
-    omitted_parse_turn_item_summary_json, turn_diff_collect_stats_from_page_json,
-    turn_diff_parse_stat_json, usage_aggregate_fleet_with_collapse, usage_collapse_limit_peers,
-    usage_format_omitted_machines_notice, usage_parse_omitted_machines_json,
-    usage_parse_peer_scoped_payload, usage_parse_scoped_fleet_payload,
+    FfiPeerScopedUsageStatus, FfiScreenCellStatus, FfiScreenCellTargetKind, FfiTurnSeqAnchor,
+    FfiUsageOmittedError, FfiUsagePeerCollapseScope, FfiUsagePeerLimitCard,
+    deferred_merge_paginated_turn_lines_json, deferred_parse_folded_turn_ranges_json,
+    deferred_plan_next_read_page, deferred_plan_read_page, deferred_resolve_turn_range,
+    file_change_extract_file_patch, file_change_inline_diff_line_count,
+    file_change_parse_inline_diff_json, omitted_is_summarized_input_json,
+    omitted_parse_get_turn_item_response_json, omitted_parse_turn_item_summary_json,
+    turn_diff_collect_stats_from_page_json, turn_diff_parse_stat_json,
+    usage_aggregate_fleet_with_collapse, usage_collapse_limit_peers,
+    usage_format_omitted_machines_notice, usage_parse_direct_machine_payload,
+    usage_parse_omitted_machines_json, usage_parse_peer_scoped_payload,
+    usage_parse_scoped_fleet_payload,
 };
 use serde_json::{Value, json};
 
@@ -258,7 +260,13 @@ fn ffi_r20f_deferred_work_omitted_hydration_turn_diff_stat_and_inline_diff() {
     assert_eq!(file_change_inline_diff_line_count(patch.to_owned()), 2);
     let extracted =
         file_change_extract_file_patch(patch.to_owned(), vec!["src/a.rs".to_owned()], None);
-    assert!(extracted.contains("+line2"));
+    assert!(extracted.matched);
+    assert!(extracted.patch.contains("+line2"));
+    let other = file_change_extract_file_patch(patch.to_owned(), vec!["src/b.rs".to_owned()], None);
+    assert!(
+        !other.matched,
+        "another file's diff must not look like a match"
+    );
 
     let diff_res = file_change_parse_inline_diff_json(
         json!({"type":"file_change","fileName":"src/a.rs","patch":patch}).to_string(),
@@ -272,4 +280,80 @@ fn ffi_r20f_deferred_work_omitted_hydration_turn_diff_stat_and_inline_diff() {
     assert_eq!(diff_res.status, FfiFileChangeInlineDiffStatus::Loaded);
     assert_eq!(diff_res.hunk_line_count, 2);
     assert!(!diff_res.truncated);
+}
+
+#[test]
+fn ffi_direct_machine_usage_is_ready_without_a_scope_and_relayed_usage_is_not() {
+    let bucket = sample_bucket(9_000, 0.5);
+    let reply = json!({
+        "usageLedger": { "today": bucket, "week7d": bucket, "month30d": bucket, "all": bucket }
+    })
+    .to_string();
+    let parse = |parser: fn(
+        String,
+        String,
+        String,
+        String,
+        String,
+        i64,
+    ) -> Result<_, FfiUsageOmittedError>| {
+        parser(
+            "node-1".to_owned(),
+            "Mini".to_owned(),
+            reply.clone(),
+            "2026-12-16".to_owned(),
+            "2026-12-22".to_owned(),
+            1_797_897_600_000,
+        )
+        .unwrap()
+    };
+    let direct = parse(usage_parse_direct_machine_payload);
+    assert_eq!(direct.status, FfiPeerScopedUsageStatus::Ready);
+    let summary: Value = serde_json::from_str(&direct.summary_json.expect("summary")).unwrap();
+    assert_eq!(summary["totals"]["totalTokens"], 9_000);
+
+    let relayed = parse(usage_parse_peer_scoped_payload);
+    assert_eq!(relayed.status, FfiPeerScopedUsageStatus::Unsupported);
+    assert!(relayed.summary_json.is_none());
+}
+
+#[test]
+fn ffi_turn_detail_carries_the_screen_cell_and_native_summary_fields() {
+    let item = json!({
+        "type": "screen_cell", "title": "Check the invoice", "status": "completed",
+        "cellStatus": "completed", "action": "open", "url": "https://goat.si/billing",
+        "durationMs": 900, "engine": "chrome",
+        "images": [{ "attachmentId": "shot-1", "mimeType": "image/png", "width": 10, "height": 20, "byteLen": 5 }],
+        "receipts": [{ "action": "click", "target": "Pay", "verdict": "confirmed" }]
+    });
+    let detail = omitted_parse_get_turn_item_response_json(
+        json!({ "turnItem": { "body": item } }).to_string(),
+        None,
+    )
+    .unwrap();
+    let cell = detail.screen_cell.expect("screen cell");
+    assert_eq!(cell.title, "Check the invoice");
+    assert_eq!(cell.status, FfiScreenCellStatus::Completed);
+    assert_eq!(cell.target_label.as_deref(), Some("goat.si"));
+    assert_eq!(cell.target_kind, Some(FfiScreenCellTargetKind::Site));
+    assert_eq!(cell.activity_label.as_deref(), Some("Navigated"));
+    assert_eq!(cell.duration_label.as_deref(), Some("900 ms"));
+    assert_eq!(cell.engine_label.as_deref(), Some("Chrome"));
+    assert_eq!(
+        (cell.images[0].width, cell.images[0].byte_len),
+        (10, Some(5))
+    );
+    assert_eq!(cell.receipts[0].status.as_deref(), Some("confirmed"));
+
+    let summary = omitted_parse_turn_item_summary_json(item.to_string()).unwrap();
+    assert_eq!(summary.screen_cell, Some(cell));
+    assert_eq!(summary.status.as_deref(), Some("completed"));
+
+    let search = omitted_parse_turn_item_summary_json(
+        r#"{"type":"web_search","patterns":["a","b"],"results":[{"title":"T","url":"https://t.dev"}]}"#
+            .to_owned(),
+    )
+    .unwrap();
+    assert_eq!(search.search_patterns, vec!["a", "b"]);
+    assert_eq!(search.full_output_text.as_deref(), Some("T\nhttps://t.dev"));
 }

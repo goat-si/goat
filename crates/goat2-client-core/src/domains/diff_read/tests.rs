@@ -2,7 +2,7 @@ use crate::contracts::DEFAULT_DRAIN_BATCH_BYTES;
 
 use super::{
     DiffChange, DiffFileStatus, DiffLineKind, DiffParseConfig, DiffReadError, DiffReadStore,
-    DiffScope, syntax_hint_for_path,
+    DiffScope, parse_unified_diff, syntax_hint_for_path,
 };
 
 const SAMPLE_MULTI_FILE_DIFF: &str = "\
@@ -35,21 +35,21 @@ fn parses_multi_file_unified_diff_with_binary_and_quoted_rename() {
         .expect("parse sample diff");
     assert_eq!(summaries.len(), 3);
 
-    // Sorted lexicographically by path.
-    assert_eq!(summaries[0].path, "assets/logo.png");
-    assert!(summaries[0].is_binary);
-    assert_eq!(summaries[0].status, DiffFileStatus::Binary);
+    // Same order as the patch.
+    assert_eq!(summaries[0].path, "src/lib.rs");
+    assert_eq!(summaries[0].status, DiffFileStatus::Modified);
+    assert_eq!(summaries[0].additions, 2);
+    assert_eq!(summaries[0].deletions, 1);
+    assert_eq!(summaries[0].syntax_hint, "rust");
 
-    assert_eq!(summaries[1].path, "docs/new name.md");
-    assert_eq!(summaries[1].old_path.as_deref(), Some("docs/old name.md"));
-    assert_eq!(summaries[1].status, DiffFileStatus::Renamed);
-    assert_eq!(summaries[1].syntax_hint, "markdown");
+    assert_eq!(summaries[1].path, "assets/logo.png");
+    assert!(summaries[1].is_binary);
+    assert_eq!(summaries[1].status, DiffFileStatus::Binary);
 
-    assert_eq!(summaries[2].path, "src/lib.rs");
-    assert_eq!(summaries[2].status, DiffFileStatus::Modified);
-    assert_eq!(summaries[2].additions, 2);
-    assert_eq!(summaries[2].deletions, 1);
-    assert_eq!(summaries[2].syntax_hint, "rust");
+    assert_eq!(summaries[2].path, "docs/new name.md");
+    assert_eq!(summaries[2].old_path.as_deref(), Some("docs/old name.md"));
+    assert_eq!(summaries[2].status, DiffFileStatus::Renamed);
+    assert_eq!(summaries[2].syntax_hint, "markdown");
 
     let lib = store
         .file_diff(DiffScope::WorkingTree, "src/lib.rs")
@@ -76,18 +76,43 @@ fn parses_multi_file_unified_diff_with_binary_and_quoted_rename() {
 
 #[test]
 fn enforces_total_payload_budget_and_per_file_truncation() {
-    let strict_total = DiffReadStore::new(DiffParseConfig {
+    let mut strict = DiffReadStore::new(DiffParseConfig {
         max_total_bytes: 32,
         ..DiffParseConfig::default()
     });
-    let mut store = strict_total;
-    let err = store
+    let err = strict
         .load_unified_diff(DiffScope::Staged, SAMPLE_MULTI_FILE_DIFF)
         .expect_err("must reject oversized payload");
     assert!(matches!(
         err,
         DiffReadError::DiffTooLarge { max_bytes: 32, .. }
     ));
+
+    // The truncating load drops hunk text past the total budget and keeps every file and count.
+    let mut store = DiffReadStore::new(DiffParseConfig {
+        max_total_bytes: 60,
+        ..DiffParseConfig::default()
+    });
+    let summaries = store
+        .load_unified_diff_truncated(DiffScope::Staged, SAMPLE_MULTI_FILE_DIFF)
+        .expect("an oversized diff is truncated on request");
+    assert_eq!(summaries.len(), 3);
+    assert!(summaries[0].is_truncated);
+    assert_eq!(summaries[0].additions, 2);
+    assert_eq!(summaries[0].deletions, 1);
+    let lib = store
+        .file_diff(DiffScope::Staged, "src/lib.rs")
+        .expect("lib.rs over the total budget");
+    assert_eq!(
+        lib.truncation_reason.as_deref(),
+        Some("diff exceeded total byte budget (60 bytes)")
+    );
+    let retained: usize = lib
+        .hunks
+        .iter()
+        .map(|h| h.header.len() + h.lines.iter().map(|l| l.content.len()).sum::<usize>())
+        .sum();
+    assert!(retained <= 60, "retained {retained} bytes");
 
     let mut trunc_store = DiffReadStore::new(DiffParseConfig {
         max_total_bytes: 64 * 1024,
@@ -196,7 +221,7 @@ fn pull_drain_batches_respect_byte_budget_and_monotonic_revisions() {
 }
 
 #[test]
-fn decodes_git_octal_utf8_paths_mixed_headers_and_rejects_duplicate_keys() {
+fn decodes_git_octal_utf8_paths_and_mixed_headers() {
     let octal_and_literal = "\
 diff --git \"a/caf\\303\\251.txt\" \"b/caf\\303\\251.txt\"
 --- \"a/caf\\303\\251.txt\"
@@ -221,31 +246,161 @@ rename to \"caf\\303\\251 renamed.txt\"
         .expect("octal UTF-8 and mixed header diff");
     assert_eq!(summaries.len(), 3);
     let paths: Vec<&str> = summaries.iter().map(|s| s.path.as_str()).collect();
-    assert_eq!(paths, vec!["303251.txt", "café renamed.txt", "café.txt"]);
+    assert_eq!(paths, vec!["café.txt", "303251.txt", "café renamed.txt"]);
     let snap = store.snapshot(DiffScope::WorkingTree);
     assert_eq!(snap.total_additions, 2);
     assert_eq!(snap.total_deletions, 2);
+}
 
-    // Duplicate normalized keys must be rejected without modifying the existing scope.
-    let dup = "\
-diff --git a/dup.rs b/dup.rs
---- a/dup.rs
-+++ b/dup.rs
+const TYPE_CHANGE_DIFF: &str = "diff --git a/z.txt b/z.txt
+--- a/z.txt
++++ b/z.txt
+@@ -1 +1 @@
+-z1
++z2
+diff --git a/link b/link
+deleted file mode 100644
+--- a/link
++++ /dev/null
+@@ -1,2 +0,0 @@
+-one
+-two
+diff --git a/link b/link
+new file mode 120000
+--- /dev/null
++++ b/link
+@@ -0,0 +1 @@
++target
+\\ No newline at end of file
+diff --git a/a.txt b/a.txt
+--- a/a.txt
++++ b/a.txt
+@@ -1 +1 @@
+-a1
++a2
+";
+
+#[test]
+fn type_change_merges_into_one_file_at_its_patch_position() {
+    let sections = parse_unified_diff(TYPE_CHANGE_DIFF, &DiffParseConfig::default())
+        .expect("a git type change names one path twice");
+    let section_rows: Vec<(&str, DiffFileStatus)> = sections
+        .iter()
+        .map(|f| (f.summary.path.as_str(), f.summary.status))
+        .collect();
+    assert_eq!(
+        section_rows,
+        vec![
+            ("z.txt", DiffFileStatus::Modified),
+            ("link", DiffFileStatus::Deleted),
+            ("link", DiffFileStatus::Added),
+            ("a.txt", DiffFileStatus::Modified),
+        ]
+    );
+
+    let mut store = DiffReadStore::default();
+    let summaries = store
+        .load_unified_diff(DiffScope::WorkingTree, TYPE_CHANGE_DIFF)
+        .expect("type change");
+    let rows: Vec<(&str, DiffFileStatus)> = summaries
+        .iter()
+        .map(|s| (s.path.as_str(), s.status))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("z.txt", DiffFileStatus::Modified),
+            ("link", DiffFileStatus::Modified),
+            ("a.txt", DiffFileStatus::Modified),
+        ]
+    );
+
+    let link = store
+        .file_diff(DiffScope::WorkingTree, "link")
+        .expect("link");
+    assert_eq!(link.hunks.len(), 2);
+    assert_eq!(link.hunks[0].lines[0].content, "one");
+    assert_eq!(link.hunks[1].lines[0].content, "target");
+
+    // Both apps look up every summary by path, so the per-file counts must add up to the totals.
+    let snap = store.snapshot(DiffScope::WorkingTree);
+    let (mut additions, mut deletions) = (0, 0);
+    for summary in &summaries {
+        let file = store
+            .file_diff(DiffScope::WorkingTree, &summary.path)
+            .expect("listed file");
+        assert_eq!(&file.summary, summary);
+        additions += file.summary.additions;
+        deletions += file.summary.deletions;
+    }
+    assert_eq!((additions, deletions), (3, 4));
+    assert_eq!((snap.total_additions, snap.total_deletions), (3, 4));
+
+    assert!(
+        store
+            .toggle_reviewed(DiffScope::WorkingTree, "link")
+            .expect("toggle")
+    );
+    store
+        .load_unified_diff(DiffScope::WorkingTree, TYPE_CHANGE_DIFF)
+        .expect("reload");
+    let snap = store.snapshot(DiffScope::WorkingTree);
+    assert_eq!((snap.total_files, snap.reviewed_files), (3, 1));
+}
+
+#[test]
+fn merged_sections_keep_binary_rename_and_truncation_facts() {
+    let raw = "\
+diff --git a/logo b/logo
+deleted file mode 100644
+Binary files a/logo and /dev/null differ
+diff --git a/logo b/logo
+new file mode 120000
+--- /dev/null
++++ b/logo
+@@ -0,0 +1,2 @@
++target
++second
+diff --git a/old.rs b/new.rs
+rename from old.rs
+rename to new.rs
+diff --git a/new.rs b/new.rs
+--- a/new.rs
++++ b/new.rs
 @@ -1 +1 @@
 -a
 +b
-diff --git \"a/dup.rs\" \"b/dup.rs\"
---- \"a/dup.rs\"
-+++ \"b/dup.rs\"
-@@ -1 +1 @@
--c
-+d
 ";
-    let err = store
-        .load_unified_diff(DiffScope::WorkingTree, dup)
-        .expect_err("duplicate paths rejected");
-    assert!(matches!(err, DiffReadError::MalformedDiff { .. }));
-    assert_eq!(store.file_tree_summary(DiffScope::WorkingTree).len(), 3);
+    let mut store = DiffReadStore::new(DiffParseConfig {
+        max_lines_per_file: 1,
+        ..DiffParseConfig::default()
+    });
+    let summaries = store
+        .load_unified_diff(DiffScope::Staged, raw)
+        .expect("merged sections");
+    assert_eq!(summaries.len(), 2);
+    assert!(!summaries[0].is_binary, "the text half must stay visible");
+    assert_eq!(summaries[0].status, DiffFileStatus::Modified);
+    assert!(summaries[0].is_truncated);
+    assert_eq!(summaries[1].old_path.as_deref(), Some("old.rs"));
+    assert_eq!(summaries[1].status, DiffFileStatus::Renamed);
+    let logo = store.file_diff(DiffScope::Staged, "logo").expect("logo");
+    assert!(logo.truncation_reason.is_some());
+}
+
+#[test]
+fn malformed_diff_leaves_the_loaded_scope_unchanged() {
+    let mut store = DiffReadStore::default();
+    store
+        .load_unified_diff(DiffScope::WorkingTree, TYPE_CHANGE_DIFF)
+        .expect("load");
+    let before = store.snapshot(DiffScope::WorkingTree);
+    let broken = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1\n-a\n+b\n";
+    assert!(matches!(
+        store.load_unified_diff(DiffScope::WorkingTree, broken),
+        Err(DiffReadError::MalformedDiff { .. })
+    ));
+    assert_eq!(store.snapshot(DiffScope::WorkingTree), before);
 }
 
 #[test]
@@ -275,17 +430,17 @@ fn plain_unified_multi_file_and_post_truncation_hunk_totals_stay_accurate() {
         .load_unified_diff(DiffScope::WorkingTree, plain)
         .expect("plain multi-file diff");
     assert_eq!(summaries.len(), 2);
-    assert_eq!(summaries[0].path, "existing.rs");
-    assert_eq!(summaries[0].status, DiffFileStatus::Modified);
-    // Both hunks counted even after line cap truncated retention on hunk 1.
+    assert_eq!(summaries[0].path, "new_file.rs");
+    assert_eq!(summaries[0].status, DiffFileStatus::Added);
     assert_eq!(summaries[0].additions, 2);
-    assert_eq!(summaries[0].deletions, 2);
-    assert!(summaries[0].is_truncated);
+    assert_eq!(summaries[0].deletions, 0);
 
-    assert_eq!(summaries[1].path, "new_file.rs");
-    assert_eq!(summaries[1].status, DiffFileStatus::Added);
+    assert_eq!(summaries[1].path, "existing.rs");
+    assert_eq!(summaries[1].status, DiffFileStatus::Modified);
+    // Both hunks counted even after line cap truncated retention on hunk 1.
     assert_eq!(summaries[1].additions, 2);
-    assert_eq!(summaries[1].deletions, 0);
+    assert_eq!(summaries[1].deletions, 2);
+    assert!(summaries[1].is_truncated);
 
     // Oversized hunk header/heading respects max_file_bytes.
     let huge_heading = format!(

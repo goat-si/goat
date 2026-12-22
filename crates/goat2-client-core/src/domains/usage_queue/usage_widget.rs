@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::time::{format_widget_timestamp_utc, format_widget_timestamp_with_offset};
+use super::time::{ZoneOffsets, format_widget_timestamp_utc, format_widget_timestamp_with_offset};
 use super::usage_types::{
     UsageEnvironmentSummary, UsageLimitAccount, UsageLimitWindow, UsageLimitWindowKind,
     UsageProviderKind, WidgetAccount, WidgetProviderState, WidgetSnapshot, WidgetWindow,
@@ -90,6 +90,29 @@ pub fn project_widget_summary(
     )
 }
 
+/// Which clock the widget's reset dates are written in.
+#[derive(Debug, Clone, Copy)]
+pub enum WidgetClock<'a> {
+    /// UTC, labelled as such.
+    Utc,
+    /// One offset for every date. Off by the shift for a reset past a daylight saving change.
+    FixedOffsetMinutes(i32),
+    /// The zone's offset on each date.
+    Zone(&'a ZoneOffsets),
+}
+
+impl WidgetClock<'_> {
+    fn format(self, epoch_ms: i64) -> String {
+        match self {
+            Self::Utc => format!("{} UTC", format_widget_timestamp_utc(epoch_ms)),
+            Self::FixedOffsetMinutes(offset) => {
+                format_widget_timestamp_with_offset(epoch_ms, offset)
+            }
+            Self::Zone(zone) => zone.format_widget_timestamp(epoch_ms),
+        }
+    }
+}
+
 /// Projects the home-screen widget snapshot with optional caller timezone offset in minutes
 /// (plus raw `resets_at_epoch_ms` & `is_upcoming_reset` for DST-exact native localization).
 pub fn project_widget_summary_with_offset(
@@ -99,6 +122,25 @@ pub fn project_widget_summary_with_offset(
     max_windows_per_provider: i32,
     include_account_breakdown: bool,
     tz_offset_minutes: Option<i32>,
+) -> WidgetSnapshot {
+    project_widget_summary_with_clock(
+        environments,
+        now_epoch_ms,
+        deep_link_url,
+        max_windows_per_provider,
+        include_account_breakdown,
+        tz_offset_minutes.map_or(WidgetClock::Utc, WidgetClock::FixedOffsetMinutes),
+    )
+}
+
+/// Projects the home-screen widget snapshot with every reset date written in `clock`.
+pub fn project_widget_summary_with_clock(
+    environments: &[UsageEnvironmentSummary],
+    now_epoch_ms: i64,
+    deep_link_url: &str,
+    max_windows_per_provider: i32,
+    include_account_breakdown: bool,
+    clock: WidgetClock<'_>,
 ) -> WidgetSnapshot {
     let sanitized_url = sanitize_widget_deep_link(deep_link_url);
     if environments.is_empty() {
@@ -204,7 +246,7 @@ pub fn project_widget_summary_with_offset(
                 now_epoch_ms,
                 limit_per_provider,
                 include_account_breakdown,
-                tz_offset_minutes,
+                clock,
             )
         })
         .collect();
@@ -230,7 +272,7 @@ fn build_widget_provider_state(
     now_epoch_ms: i64,
     max_windows: usize,
     include_account_breakdown: bool,
-    tz_offset_minutes: Option<i32>,
+    clock: WidgetClock<'_>,
 ) -> WidgetProviderState {
     let name = provider.widget_label().to_owned();
     if accounts.is_empty() {
@@ -480,10 +522,7 @@ fn build_widget_provider_state(
             let (reset_line, resets_at_epoch_ms, is_upcoming_reset) = match pooled.resets.first() {
                 None => ("Reset time unavailable".to_owned(), None, false),
                 Some(&(at, upcoming)) => {
-                    let formatted = match tz_offset_minutes {
-                        Some(offset) => format_widget_timestamp_with_offset(at, offset),
-                        None => format!("{} UTC", format_widget_timestamp_utc(at)),
-                    };
+                    let formatted = clock.format(at);
                     let prefix = if upcoming { "Next reset" } else { "Reset" };
                     (format!("{prefix} {formatted}"), Some(at), upcoming)
                 }
