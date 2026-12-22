@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.newtask
 
+import si.goat.mobile.features.threads.composer.rememberMentionLabels
+import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import android.net.Uri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
@@ -357,6 +359,8 @@ internal fun NewTaskDraftComposerBar(
                 field = {
                     GoatComposerFieldText(
                         value = text,
+                        visualTransformation = rememberMentionLabels(),
+                        reviseEdit = ComposerMentionLinks::keepWhole,
                         onValueChange = { updated ->
                             cursor = NewTaskTriggerSupport.caretAfterEdit(text, updated)
                             lastObservedText = updated

@@ -224,6 +224,14 @@ abstract class Beta22ThreadSteerSyncHarness {
             node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
 
         fun shown(): List<String> = nodes().flatMap(::texts)
+
+        /** What the text fields draw, after their visual transformation. */
+        fun fieldTexts(): List<String> = nodes().mapNotNull { node ->
+            if (node.config.getOrNull(SemanticsActions.SetText) == null) return@mapNotNull null
+            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
+            layouts.firstOrNull()?.layoutInput?.text?.text
+        }
         fun find(text: String): SemanticsNode? = nodes().firstOrNull { text in texts(it) }
         fun findContaining(text: String): SemanticsNode? = nodes().firstOrNull { node -> texts(node).any { text in it } }
 

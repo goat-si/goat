@@ -1,10 +1,6 @@
 package si.goat.mobile.navigation
 
 import androidx.compose.runtime.Composable
-import android.widget.Toast
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.platform.LocalContext
-import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.threads.list.ClearManualUnreadOnOpen
 import si.goat.mobile.features.threads.newtask.NewTaskListFilters
@@ -145,38 +141,6 @@ internal class WorkspaceComposerHooks(
     /** Tab bodies (A2): the fleet selection (FleetSelectionStore) for the account menu's Media Studio row. */
     val selectedMachineId: String? = null,
 )
-
-/**
- * The hooks as wired today: New thread is lane A9's `startNewTask` (RN handleStartNewTask), shown while its
- * destinations (Thread drafts, Choose project) are registered. The terminal launcher, the Terminals filter and
- * the fleet selection comes from lane A2's FleetSelectionStore.
- */
-@Composable
-internal fun rememberWorkspaceComposerHooks(
-    navigator: GoatNavigator,
-    coreClient: GoatCoreClient,
-    selectedMachineId: String?,
-    machineName: String?,
-    terminalsFilterOn: Boolean = false,
-): WorkspaceComposerHooks {
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    val canStart = navigator.canOpen(GoatRouteName.Thread) && (!coreClient.supportsNewTaskCatalog ||
-        (navigator.canDraw(GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft()))) &&
-            navigator.canOpen(GoatRouteName.NewTaskProject)))
-    return WorkspaceComposerHooks(
-        startNewTask = if (!canStart) null else ({
-            scope.launch {
-                startWorkspaceThread(navigator, coreClient, machineName) { message ->
-                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                }
-            }
-        }),
-        openTerminalLauncher = newTerminalLauncher(navigator, selectedMachineId),
-        terminalsFilterOn = terminalsFilterOn,
-        selectedMachineId = selectedMachineId,
-    )
-}
 
 /**
  * New terminal, from anywhere in the workspace: the terminal screen without a thread asks for a machine and a folder

@@ -17,6 +17,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'apps/mobile-android/**'
+      - 'native/android/libs/**'
       - 'scripts/check-native-mobile-ratchets.ts'
       - 'scripts/lib/ratchet-native-mobile.ts'
       - '.github/workflows/native-android.yml'
@@ -124,6 +125,15 @@ jobs:
             !~/.gradle/caches/build-cache-*
           key: native-android-gradle-${{ runner.os }}-${{ hashFiles('apps/mobile-android/**/*.gradle.kts', 'apps/mobile-android/gradle/libs.versions.toml', 'apps/mobile-android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: native-android-gradle-${{ runner.os }}-
+
+      # libgoatterminal.so (native/android/libs/goat-terminal-core) is built from source with these exact versions.
+      - name: Install the NDK and CMake
+        working-directory: .
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (yes || true) | "$sdkmanager" --licenses > /dev/null
+          "$sdkmanager" --install "ndk;27.1.12297006" "cmake;3.22.1" > /dev/null
+          test -d "$ANDROID_HOME/ndk/27.1.12297006" && test -d "$ANDROID_HOME/cmake/3.22.1"
 
       # Robolectric fetches its android-all jars into ~/.m2 on first use.
       - name: Restore Robolectric cache

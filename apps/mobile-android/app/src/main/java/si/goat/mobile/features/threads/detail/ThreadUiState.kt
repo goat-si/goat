@@ -166,6 +166,8 @@ interface ThreadDraftPersistence {
 class SharedPreferencesThreadDraftPersistence(
     private val preferences: SharedPreferences,
     private val key: String = PREFS_KEY_DRAFTS,
+    /** Leaves out files that only this process may read; their private copy is saved as soon as it exists. */
+    private val skipsTemporaryFiles: Boolean = false,
 ) : ThreadDraftPersistence {
     override fun loadAll(): Map<String, PersistedThreadDraft> {
         val raw = preferences.getString(key, null)?.trim().orEmpty()
@@ -174,11 +176,14 @@ class SharedPreferencesThreadDraftPersistence(
     }
 
     override fun saveAll(drafts: Map<String, PersistedThreadDraft>) {
-        if (drafts.isEmpty()) {
+        val kept = if (!skipsTemporaryFiles) drafts else {
+            drafts.mapValues { (_, draft) -> draft.copy(attachments = draft.attachments.filterNot { it.hasTemporaryAddress }) }
+        }
+        if (kept.values.all { it.isEmpty }) {
             preferences.edit().remove(key).apply()
             return
         }
-        preferences.edit().putString(key, encodeDraftsJson(drafts)).apply()
+        preferences.edit().putString(key, encodeDraftsJson(kept)).apply()
     }
 
     companion object {
@@ -321,6 +326,8 @@ class ThreadDraftStore(
     private val flows = LinkedHashMap<String, MutableStateFlow<ThreadDraftEntry>>(16, 0.75f, true)
     private val persistedTimestamps = HashMap<String, Long>()
     private val touchedKeys = HashSet<String>()
+    /** Drafts whose message the outbox already holds, by the revision that was sent. They are not saved again. */
+    private val handedOver = HashMap<String, Long>()
     private var activePersistence: ThreadDraftPersistence? = persistence
     @Volatile
     var lastPersistenceError: String? = null
@@ -400,6 +407,7 @@ class ThreadDraftStore(
         if (reservation.token != 0L && current.sendReservationToken != reservation.token) {
             return@synchronized
         }
+        val wasHandedOver = handedOver.remove(threadId) != null
         val shouldClear = clearDraftIfUnchanged && current.draftRevision == reservation.revision
         val next = if (shouldClear) {
             current.copy(
@@ -414,10 +422,17 @@ class ThreadDraftStore(
         }
         flow.value = next
         pruneLocked(keepThreadId = threadId)
-        if (draftContentChanged(current, next)) {
+        if (wasHandedOver || draftContentChanged(current, next)) {
             updateTimestampLocked(threadId, next)
             persistDraftsLocked()
         }
+    }
+
+    internal fun markHandedOver(threadId: String, reservation: ThreadSendReservation) = synchronized(lock) {
+        val entry = getOrCreateLocked(threadId).value
+        if (!entry.isSending || entry.sendReservationToken != reservation.token) return@synchronized
+        handedOver[threadId] = reservation.revision
+        persistDraftsLocked()
     }
 
     internal fun tryReserveAction(threadId: String, actionId: String): ThreadActionReservation? =
@@ -493,6 +508,7 @@ class ThreadDraftStore(
         flows.clear()
         persistedTimestamps.clear()
         touchedKeys.clear()
+        handedOver.clear()
         persistDraftsLocked()
     }
 
@@ -544,6 +560,7 @@ class ThreadDraftStore(
         for ((threadId, flow) in flows) {
             val entry = flow.value
             if (entry.draftText.isEmpty() && entry.attachments.isEmpty()) continue
+            if (handedOver[threadId] == entry.draftRevision) continue
             snapshot[threadId] = PersistedThreadDraft(
                 draftText = entry.draftText,
                 attachments = entry.attachments,
@@ -584,7 +601,18 @@ class ThreadDraftStore(
                     SharedPreferencesThreadDraftPersistence.PREFS_NAME,
                     Context.MODE_PRIVATE,
                 ),
+                skipsTemporaryFiles = true,
             )
+
+        private var processStore: Pair<ThreadDraftPersistence, ThreadDraftStore>? = null
+
+        /** The one store of the app's real client. Two activities each saving their own would undo each other's drafts. */
+        @Synchronized
+        fun forProcess(): ThreadDraftStore {
+            val saved = defaultPersistence ?: return ThreadDraftStore()
+            processStore?.takeIf { it.first === saved }?.let { return it.second }
+            return ThreadDraftStore(persistence = saved).also { processStore = saved to it }
+        }
 
         fun installDefaultPersistence(context: Context): ThreadDraftPersistence =
             createSharedPreferencesPersistence(context).also { defaultPersistence = it }

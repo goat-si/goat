@@ -354,8 +354,7 @@ private fun rememberLazyWorkspaceComposerHooks(
     val canStart = navigator.canOpen(GoatRouteName.Thread) && (!coreClient.supportsNewTaskCatalog ||
         (navigator.canDraw(GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft()))) &&
             navigator.canOpen(GoatRouteName.NewTaskProject)))
-    val canOpenTerminal = navigator.canOpen(GoatRouteName.ThreadTerminal)
-    return remember(navigator, coreClient, selectedMachineId, terminalsFilterOn, canStart, canOpenTerminal, scope, context) {
+    return remember(navigator, coreClient, selectedMachineId, terminalsFilterOn, canStart, scope, context) {
         WorkspaceComposerHooks(
             startNewTask = if (!canStart) null else ({
                 val machineName = coreClient.workspace.value.hosts
@@ -367,19 +366,7 @@ private fun rememberLazyWorkspaceComposerHooks(
                     }
                 }
             }),
-            openTerminalLauncher = if (!canOpenTerminal) null else ({
-                val ws = coreClient.workspace.value
-                val targetRef = navigator.stack.asReversed()
-                    .firstNotNullOfOrNull { (it.route as? GoatRoute.Thread)?.threadRef?.takeIf { r -> r.threadId.isNotBlank() } }
-                    ?: ws.threads.firstOrNull { selectedMachineId == null || it.environmentId == selectedMachineId }
-                        ?.let { threadRefFor(it.id, ws) }
-                    ?: ws.threads.firstOrNull()?.let { threadRefFor(it.id, ws) }
-                if (targetRef != null && targetRef.threadId.isNotBlank()) {
-                    navigator.navigate(GoatRoute.ThreadTerminal(targetRef))
-                } else {
-                    Toast.makeText(context, "Open or start a thread before opening a terminal.", Toast.LENGTH_SHORT).show()
-                }
-            }),
+            openTerminalLauncher = newTerminalLauncher(navigator, selectedMachineId),
             terminalsFilterOn = terminalsFilterOn,
             selectedMachineId = selectedMachineId,
         )

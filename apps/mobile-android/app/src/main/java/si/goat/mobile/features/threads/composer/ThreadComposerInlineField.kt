@@ -110,7 +110,8 @@ internal fun ThreadComposerInlineField(
 
     BasicTextField(
         value = currentValue,
-        onValueChange = change@{ next ->
+        onValueChange = change@{ typed ->
+            val next = ComposerMentionLinks.keepWhole(sync.value, typed)
             // Left out of the field, which then shows its own value again.
             if (longPaste != null && ThreadLongPaste.insertedText(sync.value.text, next.text)?.let(longPaste) == true) return@change
             val prevSelectionEnd = sync.value.selection.end

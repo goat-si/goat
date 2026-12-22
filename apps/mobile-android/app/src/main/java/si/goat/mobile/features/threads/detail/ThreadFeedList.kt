@@ -279,13 +279,7 @@ private fun ThreadFeedRowView(
             onOpenActions = if (!plainUserRow.footer.pending) {
                 {
                     onOpenMessageActions(
-                        ThreadMessageActionTarget(
-                            key = row.key,
-                            item = plainUserRow.item,
-                            isUser = true,
-                            rawMarkdown = plainUserRow.item.body,
-                            runId = runId,
-                        ),
+                        userMessageActionTarget(row.key, plainUserRow.item, runId),
                     )
                 }
             } else null,
@@ -407,13 +401,7 @@ private fun ThreadFeedRowView(
                     onOpenThreadLink = actions.onOpenThread,
                     onOpenActions = {
                         onOpenMessageActions(
-                            ThreadMessageActionTarget(
-                                key = row.key,
-                                item = item,
-                                isUser = true,
-                                rawMarkdown = item.body,
-                                runId = row.message.runId ?: item.runId,
-                            ),
+                            userMessageActionTarget(row.key, item, row.message.runId ?: item.runId),
                         )
                     },
                 )

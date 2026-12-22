@@ -1,5 +1,6 @@
 package si.goat.mobile.features.liveview.overlay
 
+import si.goat.mobile.features.threads.detail.ComposerContextDisplay
 import android.graphics.BitmapFactory
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
@@ -280,7 +281,8 @@ fun wave11fFindEntries(items: List<ThreadFeedItem>): List<ConversationFindEntry>
     for (index in items.lastIndex downTo 0) {
         val item = items[index]
         if (item.isSearchableMessage()) {
-            entries.add(ConversationFindEntry(id = item.id, text = item.body))
+            val text = if (item.kind == ThreadMessageKind.USER) ComposerContextDisplay.forCopy(item.body) else item.body
+            entries.add(ConversationFindEntry(id = item.id, text = text))
         }
     }
     return entries

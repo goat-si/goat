@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.newtask
 
+import si.goat.mobile.features.threads.composer.rememberMentionLabels
+import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -612,6 +614,8 @@ private fun NoModelDraft(
                 field = {
                     GoatComposerFieldText(
                         value = text,
+                        visualTransformation = rememberMentionLabels(),
+                        reviseEdit = ComposerMentionLinks::keepWhole,
                         onValueChange = onTextChange,
                         placeholder = "Ask anything",
                         enabled = !submitting,

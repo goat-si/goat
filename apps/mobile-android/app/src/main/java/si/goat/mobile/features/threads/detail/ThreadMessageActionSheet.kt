@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.threads.composer.ComposerMentionLinks
+import si.goat.mobile.features.threads.composer.rememberMentionLabels
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -95,6 +97,14 @@ internal data class ThreadMessageActionTarget(
     val isUser: Boolean,
     val rawMarkdown: String,
     val runId: String?,
+    /** What "Edit & resend" starts from, when that is not what the message shows. */
+    val editText: String = rawMarkdown,
+)
+
+/** A user message without the parts that are meant for the agent. */
+internal fun userMessageActionTarget(key: String, item: ThreadFeedItem, runId: String?) = ThreadMessageActionTarget(
+    key = key, item = item, isUser = true, rawMarkdown = ComposerContextDisplay.forCopy(item.body), runId = runId,
+    editText = ComposerContextDisplay.forDraft(item.body),
 )
 
 object ThreadMessageActionsResolver {
@@ -343,7 +353,7 @@ internal fun ThreadMessageActionSheetHost(
                         actions.onQuoteReply?.invoke(target.rawMarkdown)
                     ThreadMessageActionKind.EDIT_AND_RESEND -> {
                         val runId = target.runId ?: target.item.runId
-                        if (!runId.isNullOrBlank()) editTarget = runId to target.rawMarkdown
+                        if (!runId.isNullOrBlank()) editTarget = runId to target.editText
                     }
                     ThreadMessageActionKind.SWITCH_BRANCH ->
                         switchBranchOpen = true
@@ -368,7 +378,7 @@ internal fun ThreadMessageActionSheetHost(
             initialText = initialBody,
             onConfirm = { edited ->
                 editTarget = null
-                actions.onEditAndResend?.invoke(runId, edited)
+                actions.onEditAndResend?.invoke(runId, ComposerContextWireCodec.expandCapabilityMentionsForSend(edited))
             },
             onDismiss = { editTarget = null },
         )
@@ -520,7 +530,8 @@ private fun ThreadEditAndResendDialog(
         text = {
             OutlinedTextField(
                 value = draft,
-                onValueChange = { draft = it },
+                onValueChange = { draft = ComposerMentionLinks.keepWhole(draft, it) },
+                visualTransformation = rememberMentionLabels(),
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 2,
                 maxLines = 6,

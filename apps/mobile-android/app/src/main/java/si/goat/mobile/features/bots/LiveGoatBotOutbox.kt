@@ -124,7 +124,8 @@ internal object LiveGoatBotOutbox {
 
     /** Messages the host holds until the turn ends, then those this phone could not deliver yet. */
     fun waiting(scopedThreadId: String, thread: ThreadDetailSnapshot?): List<OutboxMessageItem> = ServerQueueAndHoldStore.mergeOutbox(
-        ServerQueueAndHoldStore.serverQueuedFor(scopedThreadId),
+        // A child report or a board wake also waits for the turn, but the person did not write it.
+        ServerQueueAndHoldStore.serverQueuedFor(scopedThreadId).filterNot { it.isInternalDelivery },
         thread?.outbox.orEmpty().filter { it.id.startsWith(ENTRY_PREFIX) },
     )
 

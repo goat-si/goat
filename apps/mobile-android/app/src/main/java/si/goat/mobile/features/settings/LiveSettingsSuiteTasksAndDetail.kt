@@ -147,7 +147,7 @@ private fun LiveSettingsSuiteService.directConnectionState(
         runtime.activeTransportPathByEnv[environmentId] == null -> null
         else -> DirectPath.RELAY
     }
-    val attempt = runtime.reconnect.supervisorState(environmentId)
+    val attempt = runtime.connectionStateFor(environmentId)
     if (connected) lastDirectFailureByEnv.remove(environmentId) else attempt.failureText()?.let { lastDirectFailureByEnv[environmentId] = it }
     val diagnosis = diagnoseDirect(
         DirectDiagnosisInput(

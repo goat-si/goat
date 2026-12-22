@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -51,6 +53,7 @@ import si.goat.mobile.core.storage.BiometricAuthorizationResult
 import si.goat.mobile.core.i18n.AndroidSettingsAppLocaleStore
 import si.goat.mobile.designsystem.theme.applySystemBarAppearance
 import si.goat.mobile.features.notes.NotesOutboxWorkerEffect
+import si.goat.mobile.features.settings.appearance.AgentThemeReviewHost
 import si.goat.mobile.features.settings.pages.ComputerThemedApp
 import si.goat.mobile.features.usage.widget.attachAgentActivityWidgetCoordinator
 import si.goat.mobile.features.usage.widget.attachSubscriptionUsageWidgetCoordinator
@@ -185,6 +188,8 @@ class MainActivity : FragmentActivity() {
                             biometricAuthorizer = biometricAuthorizer,
                             navigation = shell.navigation,
                         )
+                        // Asks about a look an agent just applied, on whatever screen is open.
+                        AgentThemeReviewHost(client, Modifier.align(Alignment.TopCenter))
                         // One live call for the whole app, above the navigation host, so leaving a thread keeps it.
                         LiveVoiceCallHost(onOpenThread = ::openThreadFromCall)
                     }

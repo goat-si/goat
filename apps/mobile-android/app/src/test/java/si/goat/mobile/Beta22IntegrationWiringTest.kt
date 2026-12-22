@@ -1,0 +1,160 @@
+package si.goat.mobile
+
+import android.net.Uri
+import androidx.lifecycle.ViewModelProvider
+import java.io.ByteArrayInputStream
+import java.io.File
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import si.goat.mobile.app.GoatNativeApplication
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.designsystem.theme.GoatTextAppearance
+import si.goat.mobile.features.bots.LiveGoatBotOutbox
+import si.goat.mobile.features.devtools.diff.resolveThreadReviewArgs
+import si.goat.mobile.features.settings.pages.SettingsAppearanceModel
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.ServerQueueAndHoldStore
+import si.goat.mobile.features.threads.detail.DurableAttachmentCopies
+import si.goat.mobile.features.threads.detail.ThreadDraftEntry
+import si.goat.mobile.features.threads.detail.ThreadDraftHandOver
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.WorkspaceTabViewModelsHolder
+import si.goat.mobile.preview.PreviewGoatCoreClient
+
+/** What the Beta .22 lanes only do together: drafts across a restart, and one lane's data on another lane's screen. */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi", instrumentedPackages = ["si.goat.mobile.beta22integration"])
+class Beta22IntegrationWiringTest : Beta22ThreadSteerSyncHarness() {
+    private val app get() = RuntimeEnvironment.getApplication()
+
+    /** The store the next process reads: a new one over what this one saved. */
+    private fun afterAppKill(): ThreadDraftStore {
+        ThreadDraftStore.installDefaultPersistence(app)
+        return ThreadDraftStore.forProcess()
+    }
+
+    private fun picked(address: String) = ComposerAttachment(
+        id = "att-1", name = "photo.png", kind = AttachmentKind.IMAGE, sizeLabel = "3 B", uriString = address, mimeType = "image/png", sizeBytes = 3L,
+    )
+
+    @Test
+    fun anUnsentDraftIsStillThereAfterTheAppIsKilled() {
+        assertTrue(app is GoatNativeApplication)
+        assertNotNull("The application installs it before any screen", ThreadDraftStore.defaultPersistence)
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val client = (app as GoatNativeApplication).coreClient
+            val drafts = ViewModelProvider(controller.get())[WorkspaceTabViewModelsHolder::class.java].draftStore(client)
+            drafts.mutate(key) { it.copy(draftText = "Finish the release notes", draftRevision = it.draftRevision + 1L) }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+        assertEquals("Finish the release notes", afterAppKill().get(key).draftText)
+    }
+
+    @Test
+    fun twoWindowsShareOneStoreAndTheDemoKeepsItsDraftsToItself() {
+        val client = (app as GoatNativeApplication).coreClient
+        val first = WorkspaceTabViewModelsHolder().draftStore(client)
+        assertSame("A second window must not save over the first one's drafts", first, WorkspaceTabViewModelsHolder().draftStore(client))
+        WorkspaceTabViewModelsHolder().draftStore(PreviewGoatCoreClient()).put(key, ThreadDraftEntry(draftText = "Demo text"))
+        assertEquals("", afterAppKill().get(key).draftText)
+    }
+
+    @Test
+    fun aPickedFileIsCopiedSoTheRestoredDraftCanStillSendIt() {
+        val address = "content://media/picker/1"
+        shadowOf(app.contentResolver).registerInputStream(Uri.parse(address), ByteArrayInputStream(byteArrayOf(1, 2, 3)))
+        val drafts = ThreadDraftStore.forProcess()
+        drafts.put(key, ThreadDraftEntry(draftText = "Look at this", attachments = listOf(picked(address))))
+        val beforeCopy = afterAppKill().get(key)
+        assertEquals("Look at this", beforeCopy.draftText)
+        assertTrue("A dead address would block Send", beforeCopy.attachments.isEmpty())
+
+        val again = ThreadDraftStore.forProcess().apply { put(key, ThreadDraftEntry(draftText = "Look at this", attachments = listOf(picked(address)))) }
+        DurableAttachmentCopies.keepPicked(app, key, again.get(key).attachments, again)
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (again.get(key).attachments.single().uriString == address && System.nanoTime() < deadline) Thread.yield()
+
+        val restored = afterAppKill().get(key).attachments.single()
+        assertEquals("photo.png", restored.name)
+        val file = File(requireNotNull(Uri.parse(restored.uriString).path))
+        assertEquals(3L, file.length())
+        assertTrue("It stays out of device backups", file.path.startsWith(app.noBackupFilesDir.path))
+    }
+
+    @Test
+    fun aMessageTheOutboxHoldsDoesNotComeBackAsADraft() = runTest(UnconfinedTestDispatcher()) {
+        val client = liveClient(FakeNativeClientBridge(), UnconfinedTestDispatcher(testScheduler))
+        val thread = HostScopedThreadId.format(HUB, rawThread)
+        val drafts = ThreadDraftStore.forProcess().apply { put(thread, ThreadDraftEntry(draftText = "Ship it")) }
+        val reservation = requireNotNull(drafts.tryReserveSend(thread))
+        val handOver = ThreadDraftHandOver(drafts, thread, reservation)
+        assertEquals("Until then it is the only copy", "Ship it", afterAppKill().get(thread).draftText)
+
+        // The first process again: its store still saves through the persistence it was made with.
+        withContext(handOver) { client.sendMessageWithOptions(thread, "Ship it", ComposerSelection(), emptyList()) }
+        assertTrue("The real client tells the draft once the message is saved", handOver.isAccepted)
+        assertEquals("", afterAppKill().get(thread).draftText)
+
+        drafts.finishSend(thread, reservation, clearDraftIfUnchanged = false)
+        assertEquals("A refused message stays in the composer, also after a restart", "Ship it", afterAppKill().get(thread).draftText)
+    }
+
+    @Test
+    fun aChildReportWaitingForABotIsNotThePersonsMessage() {
+        ServerQueueAndHoldStore.recordFold(key, JSONObject(
+            """{"queuedInputs":[
+            {"inputId":"inp_child","text":"All green.","mode":"followup","source":{"kind":"child","threadId":"thr_kid"}},
+            {"inputId":"inp_mine","text":"Then deploy","mode":"followup","source":{"kind":"user"},"createdBy":"user"}]}""",
+        ))
+        assertEquals(listOf("inp_mine"), LiveGoatBotOutbox.waiting(key, null).map { it.id })
+    }
+
+    @Test
+    fun aChangedFilesCardOpensItsOwnTurn() {
+        val client = PreviewGoatCoreClient()
+        val ref = GoatThreadRef(env, rawThread)
+        assertEquals("run_7", resolveThreadReviewArgs(GoatRoute.ThreadReview(ref, turnRunId = "run_7"), client).turnRunId)
+        assertNull(resolveThreadReviewArgs(GoatRoute.ThreadReview(ref), client).turnRunId)
+    }
+
+    @Test
+    fun textAndCodeSizeStartAtTwelve() {
+        assertEquals(12..22, SettingsAppearanceModel.TEXT_SIZE_RANGE)
+        assertEquals(12..18, SettingsAppearanceModel.CODE_SIZE_RANGE)
+        assertEquals(GoatTextAppearance(textSizePt = 12).textScale, GoatTextAppearance(textSizePt = 11).textScale, 0f)
+    }
+
+    @Test
+    fun theComposerShowsNoContextRing() {
+        val answered = mutableListOf<String>()
+        val client = HostClient(snapshot(), answer = { method -> answered += method; null })
+        mounted(client) {
+            assertNotNull("The composer is on screen", find("Add attachment") ?: findContaining("ttach"))
+            assertNull(findContaining("context used"))
+        }
+    }
+}

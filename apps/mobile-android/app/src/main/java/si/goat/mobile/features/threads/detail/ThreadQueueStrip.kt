@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.threads.composer.ComposerMentionLinks
+import si.goat.mobile.features.threads.composer.rememberMentionLabels
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -195,7 +197,8 @@ fun ThreadQueueStrip(
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 GoatTextField(
                                     value = editDraft,
-                                    onValueChange = { editDraft = it },
+                                    onValueChange = { editDraft = ComposerMentionLinks.keepWhole(editDraft, it) },
+                                    visualTransformation = rememberMentionLabels(),
                                     placeholder = ComposerCopy.editQueuedPlaceholder(),
                                     enabled = isMutable,
                                     singleLine = false,
@@ -228,7 +231,7 @@ fun ThreadQueueStrip(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
-                                    text = item.text.ifBlank {
+                                    text = remember(item.text) { ComposerContextDisplay.forCopy(item.text) }.ifBlank {
                                         if (item.attachments.isNotEmpty()) "Attachments" else "Queued message"
                                     },
                                     style = PendingBodyStyle,
@@ -251,7 +254,7 @@ fun ThreadQueueStrip(
                                     enabled = isMutable,
                                     onClick = {
                                         editingId = item.id
-                                        editDraft = item.text
+                                        editDraft = ComposerContextDisplay.forDraft(item.text)
                                     },
                                 )
                                 if (index > 0) {
@@ -404,7 +407,9 @@ internal fun ThreadQueueStripSlot(
         heldTurnId = effectiveHeldTurnId,
         heldTurnReason = liveServerState.startHold?.reason,
         canOperateThread = canOperateThread,
-        onEdit = { id, text -> controlCoordinator.editQueuedInput(id, text, queueRevision) },
+        onEdit = { id, text ->
+            controlCoordinator.editQueuedInput(id, ComposerContextWireCodec.expandCapabilityMentionsForSend(text), queueRevision)
+        },
         onMoveUp = { id -> controlCoordinator.moveQueuedInputUp(serverIds, id, queueRevision) },
         onMoveDown = { id -> controlCoordinator.moveQueuedInputDown(serverIds, id, queueRevision) },
         onPromoteToSteer = { id -> controlCoordinator.promoteQueuedToSteer(id) },

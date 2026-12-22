@@ -32,10 +32,13 @@ import java.util.Locale
 
 private const val DEFAULT_CODE_FONT_PT = 12
 
+private fun codeFontPtOf(steps: Map<String, Int>): Int =
+    (steps[SettingsControlIds.APPEARANCE_CODE_SIZE] ?: DEFAULT_CODE_FONT_PT).coerceIn(GoatTextAppearance.CODE_SIZE_RANGE)
+
 private fun textAppearanceOf(toggles: Map<String, Boolean>, steps: Map<String, Int>) = GoatTextAppearance(
-    textSizePt = steps[SettingsControlIds.APPEARANCE_TEXT_SIZE] ?: GoatTextAppearance.DEFAULT_TEXT_SIZE_PT,
+    textSizePt = (steps[SettingsControlIds.APPEARANCE_TEXT_SIZE] ?: GoatTextAppearance.DEFAULT_TEXT_SIZE_PT).coerceIn(GoatTextAppearance.TEXT_SIZE_RANGE),
     codeFontPt = if (toggles[SettingsControlIds.APPEARANCE_CODE_CUSTOM] == true) {
-        steps[SettingsControlIds.APPEARANCE_CODE_SIZE] ?: DEFAULT_CODE_FONT_PT
+        codeFontPtOf(steps)
     } else {
         null
     },
@@ -139,7 +142,7 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
                 ?: steps[SettingsControlIds.APPEARANCE_TERMINAL_SIZE]?.toDouble()
                 ?: 10.5,
             codeCustomFont = toggles[SettingsControlIds.APPEARANCE_CODE_CUSTOM] ?: false,
-            codeFontPt = steps[SettingsControlIds.APPEARANCE_CODE_SIZE] ?: DEFAULT_CODE_FONT_PT,
+            codeFontPt = codeFontPtOf(steps),
             codeWordBreak = textAppearance.codeWordBreak,
         ),
         locale = SettingsLocale.entries.firstOrNull { it.code.equals(rustPrefs.locale, ignoreCase = true) } ?: SettingsLocale.SYSTEM,

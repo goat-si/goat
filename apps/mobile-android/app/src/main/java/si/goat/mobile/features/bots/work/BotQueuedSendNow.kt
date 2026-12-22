@@ -57,7 +57,9 @@ internal fun BotQueuedSendNow(snapshot: GoatBotFullSnapshot?) {
     val flow = remember(scopedThread) { ServerQueueAndHoldStore.observe(scopedThread) }
     val queue by flow.collectAsStateWithLifecycle()
     val ready = snapshot.isOnline && snapshot.refusedBy == null && snapshot.availability == GoatBotAvailability.READY
-    val first = queue.queuedInputs.firstOrNull()?.takeIf { ready }
+    // Child reports and board wakes wait here too; only the person's own messages count and can go in now.
+    val own = remember(queue.queuedInputs) { queue.queuedInputs.filterNot { it.isInternalDelivery } }
+    val first = own.firstOrNull()?.takeIf { ready }
     val running = !snapshot.activeRunId.isNullOrBlank()
     // The row can leave before the host answers, so its scope lives as long as the chat does.
     val scope = rememberCoroutineScope()
@@ -88,7 +90,7 @@ internal fun BotQueuedSendNow(snapshot: GoatBotFullSnapshot?) {
         Unit
     }
     if (running) {
-        QueueRow(stringResource(R.string.b22_bot_queued_waiting, queue.queuedInputs.size), failure) {
+        QueueRow(stringResource(R.string.b22_bot_queued_waiting, own.size), failure) {
             BotPill(
                 label = stringResource(R.string.b22_bot_steer),
                 onClick = { act { controls.promoteQueuedToSteer(scopedThread, first.id) } },

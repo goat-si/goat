@@ -3,14 +3,12 @@ package si.goat.mobile.features.threads.detail
 import si.goat.mobile.features.liveview.overlay.Wave11FDictationControl
 import si.goat.mobile.features.liveview.overlay.wave11fDictationActive
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -219,18 +217,19 @@ internal fun ThreadComposerSection(
             onPasteImageUris = pasteController::paste,
             onStop = viewModel::stopRun, onOpenModelPicker = viewModel::openModelPicker, onRemoveAttachment = viewModel::removeAttachment,
             attachButton = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ComposerAttachmentMenuButton(
-                        threadId = threadId,
-                        environmentId = environmentId,
-                        coreClient = coreClient,
-                        existingAttachmentCount = state.attachments.size,
-                        disabled = !state.hasSnapshot || state.isSending,
-                        isDraft = false,
-                        onAttachmentsAdded = viewModel::addAttachments,
-                    )
-                    ThreadContextRing(coreClient, threadKey, onOpen = { viewModel.openStatusSheet() })
-                }
+                ComposerAttachmentMenuButton(
+                    threadId = threadId,
+                    environmentId = environmentId,
+                    coreClient = coreClient,
+                    existingAttachmentCount = state.attachments.size,
+                    disabled = !state.hasSnapshot || state.isSending,
+                    isDraft = false,
+                    onAttachmentsAdded = { picked ->
+                        viewModel.addAttachments(picked).also {
+                            if (draftStore != null) DurableAttachmentCopies.keepPicked(context, threadKey, picked, draftStore)
+                        }
+                    },
+                )
             },
             attachmentsStrip = {
                 ThreadDraftAttachmentStrip(

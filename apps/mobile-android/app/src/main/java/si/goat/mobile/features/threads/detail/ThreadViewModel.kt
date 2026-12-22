@@ -598,13 +598,13 @@ class ThreadViewModel(
         val resolvedDispatch = dispatchMode ?: currentState.sendPresentation.action
         val contextRecords = triggerCoordinator.collectContextRecordsForText(reservation.draftText)
         chrome.update { it.copy(feedbackMessage = null) }
-
+        val handOver = ThreadDraftHandOver(store, threadId, reservation)
         val job = scope.launch {
             var shouldClearDraft = false
             try {
                 val dispatchCtx = resolvedDispatch?.let(::ComposerDispatchModeContext) ?: EmptyCoroutineContext
                 val contextCtx = if (contextRecords.isNotEmpty()) ComposerContextWireContext(contextRecords) else EmptyCoroutineContext
-                val result = withContext(dispatchCtx + contextCtx) {
+                val result = withContext(dispatchCtx + contextCtx + handOver) {
                     coreClient.sendMessageWithOptions(
                         threadId = threadId,
                         text = reservation.draftText,
@@ -616,10 +616,10 @@ class ThreadViewModel(
                 if (shouldClearDraft) triggerCoordinator.clearTrackedContextRecords()
                 chrome.update { it.copy(feedbackMessage = actionResultFeedback(result)) }
             } catch (cancelled: CancellationException) {
+                shouldClearDraft = handOver.isAccepted
                 throw cancelled
             } catch (error: Throwable) {
-                val category = error::class.simpleName ?: "SendError"
-                chrome.update { it.copy(feedbackMessage = "Could not send message ($category). Draft preserved.") }
+                chrome.update { it.copy(feedbackMessage = "Could not send message (${error::class.simpleName ?: "SendError"}). Draft preserved.") }
             } finally {
                 store.finishSend(threadId, reservation, clearDraftIfUnchanged = shouldClearDraft)
             }
@@ -754,7 +754,7 @@ class ThreadViewModel(
             var removed = false
             var before: ThreadDraftEntry? = null
             var tooMany = false
-            val merged = store.mutate(threadId) { current -> before = current; mergePendingEditDraft(current, item, MAX_COMPOSER_ATTACHMENTS) ?: run { tooMany = true; current } }
+            val merged = store.mutate(threadId) { current -> before = current; mergePendingEditDraft(current, item.copy(text = ComposerContextDisplay.forDraft(item.text)), MAX_COMPOSER_ATTACHMENTS) ?: run { tooMany = true; current } }
             if (tooMany) { chrome.update { it.copy(feedbackMessage = "Remove attachments from the composer before editing this message.") }; return@runReservedAction null }
             try { handleActionResult(withContext(NonCancellable) { coreClient.cancelOutboxItem(threadId, outboxId).also { removed = it == CoreActionResult.Accepted } }) }
             catch (cancelled: CancellationException) { throw cancelled }

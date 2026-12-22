@@ -90,6 +90,7 @@ fun GoatTextField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     contentDescription: String = placeholder,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
 ) {
     val colors = GoatTheme.colors
     val shape = RoundedCornerShape(InputRadius)
@@ -112,7 +113,7 @@ fun GoatTextField(
         maxLines = maxLines,
         textStyle = baseStyle.copy(color = if (enabled) colors.foreground else colors.iconMuted),
         cursorBrush = SolidColor(colors.focus),
-        visualTransformation = if (secure) PasswordVisualTransformation() else VisualTransformation.None,
+        visualTransformation = if (secure) PasswordVisualTransformation() else visualTransformation,
         keyboardOptions = goatTextFieldKeyboardOptions(keyboardOptions, secure),
         keyboardActions = keyboardActions,
         interactionSource = interactionSource,

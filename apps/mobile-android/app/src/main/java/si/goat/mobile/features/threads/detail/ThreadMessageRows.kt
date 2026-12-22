@@ -118,8 +118,8 @@ internal fun ThreadUserMessageRow(
     val colors = GoatTheme.colors
     val haptic = LocalHapticFeedback.current
     val splitInstructions = remember(item.body) { StandingInstructionsParser.split(item.body) }
-    val displayBody = splitInstructions.text
-    val copyText = displayBody.ifBlank { item.body }
+    val displayBody = remember(splitInstructions) { ComposerContextDisplay.forDisplay(splitInstructions.text) }
+    val copyText = remember(displayBody, item.body) { ComposerContextDisplay.forCopy(displayBody.ifBlank { item.body }) }
     val promptLink = remember(copyText) { ThreadPromptLink.linkForMessage(copyText) }
     var showPromptLinkMenu by remember(item.id) { mutableStateOf(false) }
 

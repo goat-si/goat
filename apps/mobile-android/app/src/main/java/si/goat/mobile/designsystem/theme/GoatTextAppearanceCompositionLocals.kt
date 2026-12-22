@@ -54,8 +54,9 @@ data class GoatTextAppearance(
         const val DEFAULT_TEXT_SIZE_PT: Int = 16
         /** The hard floor for text on every surface (DESIGN.md INV-07). */
         private const val MIN_FONT_SP = 12
-        private val TEXT_SIZE_RANGE = 11..22
-        private val CODE_SIZE_RANGE = 8..18
+        /** The sizes Settings offers. An earlier version saved smaller ones; they read as the minimum. */
+        val TEXT_SIZE_RANGE: IntRange = MIN_FONT_SP..22
+        val CODE_SIZE_RANGE: IntRange = MIN_FONT_SP..18
     }
 }
 

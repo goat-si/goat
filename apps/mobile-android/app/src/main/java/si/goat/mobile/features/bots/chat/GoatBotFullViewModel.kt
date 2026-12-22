@@ -1,5 +1,7 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.features.threads.detail.ComposerContextDisplay
+import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import java.time.ZoneId
@@ -177,7 +179,7 @@ class GoatBotFullViewModel(
         val text = state.composerText
         val staged = state.attachments
         val clearing = staged.isEmpty() && GoatBotComposerRules.isClearCommand(text)
-        val outgoing = text.trim()
+        val outgoing = ComposerContextWireCodec.expandCapabilityMentionsForSend(text.trim())
         edit { it.copy(isSending = true, actionErrorMessage = null) }
         viewModelScope.launch {
             try {
@@ -540,7 +542,7 @@ class GoatBotFullViewModel(
         }
         withdraw(target) {
             discardedEntryIds.add(entryId)
-            edit { it.copy(composerText = target.text, actionErrorMessage = null) }
+            edit { it.copy(composerText = ComposerContextDisplay.forDraft(target.text), actionErrorMessage = null) }
         }
     }
 

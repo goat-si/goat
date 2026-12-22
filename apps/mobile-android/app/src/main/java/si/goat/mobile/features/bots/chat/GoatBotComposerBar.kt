@@ -1,5 +1,7 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.features.threads.composer.rememberMentionLabels
+import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -467,6 +469,8 @@ private fun GoatBotComposerBarContent(
                 BotImagePasteTarget(onImages = onPasteImages) {
                     GoatComposerFieldText(
                         value = slice.composerText,
+                        visualTransformation = rememberMentionLabels(),
+                        reviseEdit = ComposerMentionLinks::keepWhole,
                         onValueChange = triggers.onTextEdited,
                         placeholder = slice.placeholder,
                         enabled = slice.canType,
