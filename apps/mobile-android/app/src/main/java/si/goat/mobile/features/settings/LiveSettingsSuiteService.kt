@@ -3,6 +3,11 @@ package si.goat.mobile.features.settings
 import android.content.Context
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import si.goat.mobile.BuildConfig
@@ -46,7 +51,6 @@ import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.pages.SettingsVoiceEnvironmentState
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskUpsertRequest
 import si.goat.mobile.features.settings.scheduledtasks.SettingsTaskPatch
-import si.goat.mobile.features.settings.scheduledtasks.describeScheduledTaskSchedule
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -101,7 +105,7 @@ internal class LiveSettingsSuiteService(
     internal val preferencesStore: RustPreferencesStoreBinding = RustPreferencesStoreAdapter.open(),
     internal val settingsStore: RustSettingsSuiteStoreBinding = RustWave2SettingsAdapter.openSettingsStore(),
     internal val ioDispatcher: CoroutineDispatcher = runtime.ioDispatcher,
-) : SettingsSuiteService, SettingsBeta16Service, SettingsBeta17Service {
+) : SettingsSuiteService, SettingsBeta16Service, SettingsBeta17Service, SettingsPartialSource {
 
     internal data class CachedServerMeta(val serverVersion: String? = null, val platform: String? = null, val availableVersion: String? = null)
     internal data class PlannedHostRpc(val method: String, val params: JSONObject, val onSuccess: ((String) -> Unit)? = null)
@@ -126,9 +130,7 @@ internal class LiveSettingsSuiteService(
     internal val cachedServerMetaByEnv = ConcurrentHashMap<String, CachedServerMeta>()
     internal val cachedVoiceByEnv = ConcurrentHashMap<String, SettingsVoiceEnvironmentState>()
     internal val knownDecisionsById = ConcurrentHashMap<String, SettingsDecisionItem>()
-    internal val cachedDecisionHistoryByEnv = ConcurrentHashMap<String, List<SettingsDecisionItem>>()
-    internal val hydratedDecisionHistoryEnvs = ConcurrentHashMap.newKeySet<String>()
-    internal val decisionListUnsupportedSocketByEnv = ConcurrentHashMap<String, String>()
+    internal val cachedTasksByEnv = ConcurrentHashMap<String, List<SettingsScheduledTask>>()
     internal val memoryCache = SettingsMemoryCache()
     internal val cachedConnectorsByEnv = ConcurrentHashMap<String, List<SettingsConnector>>()
     internal val cachedConnectorSurfaceHashByEnv = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
@@ -149,6 +151,9 @@ internal class LiveSettingsSuiteService(
     @Volatile internal var pendingWebSessionRevokeNotice: Boolean = false
     @Volatile internal var lastIncludeClosedDecisions: Boolean = false
     @Volatile internal var chosenHomeEnvId: String? = null
+    @Volatile internal var cacheSizes = SettingsCacheSizes()
+    internal val partialSnapshots = MutableSharedFlow<SettingsPartialSnapshot>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    override val partials: SharedFlow<SettingsPartialSnapshot> get() = partialSnapshots
 
     internal fun preferencesStoreSnapshot(): RustClientPreferences = preferencesStore.snapshot()
     internal fun settingsStoreRevision(envId: String): Long = settingsStore.revision(envId)
@@ -185,16 +190,6 @@ internal class LiveSettingsSuiteService(
         return runtime.activeEnvironmentId
             ?: runtime.workspaceFlow.value.hosts.firstOrNull { it.isOnline || runtime.isConnected(it.id) }?.id
             ?: runtime.workspaceFlow.value.hosts.firstOrNull()?.id
-    }
-
-    internal fun targetDecisionEnvironmentIds(): List<String> {
-        val scopeIds = scopeProvider().selectedEnvironmentIds
-        val wsHosts = runtime.workspaceFlow.value.hosts
-        val connected = wsHosts
-            .filter { (it.isOnline || runtime.isConnected(it.id)) && (scopeIds == null || it.id in scopeIds) }
-            .map { it.id }
-        if (connected.isNotEmpty()) return connected
-        return listOfNotNull(targetEnvironmentId()?.takeIf { runtime.isConnected(it) })
     }
 
     internal suspend fun performScopedRpc(targetEnvId: String?, method: String, params: JSONObject): CoreValueResult<String> {
@@ -277,42 +272,21 @@ internal class LiveSettingsSuiteService(
         is CoreActionResult.Rejected -> M4CResult.Failure(M4CServiceError.ValidationFailed(message))
     }
 
+    override fun localSnapshot(): SettingsSuiteSnapshot { restoreComputerThemeChoiceImpl(); return buildSnapshotImpl() }
+
     override suspend fun loadSnapshot(): M4CResult<SettingsSuiteSnapshot> {
         restoreComputerThemeChoiceImpl()
         TemporaryWebSessionAlerts.bind(runtime.frames.temporaryWebSessionAlertsByEnv)
-        val envId = targetEnvironmentId()
-        val tasks = mutableListOf<SettingsScheduledTask>()
-        if (envId != null && runtime.isConnected(envId)) {
-            if (runtime.frames.hostSettingsFor(envId) == null) ensureLiveHostSettings(envId, timeoutMs = 250L)
-            (performScopedRpc(envId, "list_scheduled_tasks", JSONObject()) as? CoreValueResult.Success)?.let { res ->
-                val root = runCatching { JSONObject(res.value) }.getOrNull()
-                (root?.optJSONArray("scheduledTasks") ?: root?.optJSONArray("tasks")).mapObjects { t ->
-                    if (LiveSettingsSuiteParsers.isAppEventSchedule(t)) return@mapObjects null
-                    val parsed = LiveSettingsSuiteParsers.parseScheduledTaskRecord(envId, t)
-                    tasks.add(SettingsScheduledTask(parsed.id, parsed.title.ifBlank { parsed.prompt.take(40) }, t.optString("scheduleLabel").ifBlank { describeScheduledTaskSchedule(parsed.schedule) }, parsed.enabled))
-                }
-            }
-            if (runtime.isDirectlyConnected(envId)) {
-                (runtime.performCanonicalRpc(envId, "memory_list_files", JSONObject(), freshCid()) as? CoreValueResult.Success)?.let { res ->
-                    val root = runCatching { JSONObject(res.value) }.getOrNull()
-                    (root?.optJSONArray("memoryFiles") ?: root?.optJSONArray("files"))?.let { arr ->
-                        cachedMemoryByEnv[envId] = arr.mapObjects { f ->
-                            val path = f.optString("path").ifBlank { return@mapObjects null }
-                            SettingsMemoryItem(path, f.optString("title").ifBlank { path }, f.optString("kind").ifBlank { "machine" }, false, envId, path, f.optString("provenance").contains("import", ignoreCase = true), envId)
-                        }
-                    }
-                }
-            }
-            refreshChannelsImpl()
-            hydrateBotsFromHostImpl(envId)
-            refreshAccountAndWebSessions(envId)
-            refreshConnectorsImpl(envId)
-        }
-        refreshDecisionHistoryFromHosts(lastIncludeClosedDecisions)
-        return M4CResult.Success(buildSnapshotImpl(tasks))
+        loadSectionsImpl(targetEnvironmentId())
+        return M4CResult.Success(buildSnapshotImpl())
     }
 
-    private suspend fun refreshAccountAndWebSessions(envId: String) {
+    internal suspend fun refreshAccountAndWebSessions(envId: String) = coroutineScope {
+        launch { refreshAccountStatus(envId) }
+        launch { refreshWebSessions(envId) }
+    }
+
+    private suspend fun refreshAccountStatus(envId: String) {
         val ws = runtime.workspaceFlow.value
         val hostLabel = ws.hosts.firstOrNull { it.id == envId }?.name.orEmpty()
         val runningCount = ws.threads.count { it.isRunning }
@@ -333,6 +307,9 @@ internal class LiveSettingsSuiteService(
                 accountStatusError = statusPair?.let { LiveSettingsSuiteParsers.extractHttpError(it.second, "Could not load account status.") } ?: "Could not load account status."
             }
         }
+    }
+
+    private suspend fun refreshWebSessions(envId: String) {
         performHostHttp(envId, "GET", "/api/account/web-sessions")?.takeIf { it.first in 200..299 }?.let { pair ->
             runCatching { JSONObject(pair.second) }.getOrNull()?.let { root ->
                 cachedWebSessions = LiveSettingsSuiteParsers.parseWebSessions(root)
@@ -436,7 +413,7 @@ internal class LiveSettingsSuiteService(
             is SettingsMutation.SetProjectArchived -> PlannedHostRpc("update_project", JSONObject().put("projectId", mutation.projectKey).put("archived", mutation.archived))
             is SettingsMutation.RunConfirmed, is SettingsMutation.SetConnectorAccess, is SettingsMutation.CompleteConnectorOAuth, is SettingsMutation.SaveConnectorSecret -> null
         }
-        if (planned == null) return loadSnapshot()
+        if (planned == null) return if (mutation.isKeptOnThisPhone) M4CResult.Success(buildSnapshotImpl()) else loadSnapshot()
         return rpcOrFail(envId, planned.method, planned.params) { raw ->
             if (planned.method == "update_settings" && envId != null) {
                 planned.params.optJSONObject("notifications")?.let { runCatching { settingsStore.mergeNotificationPreferencesJson(envId, it.toString()) } }
@@ -628,7 +605,6 @@ internal class LiveSettingsSuiteService(
     override val autoRefreshDecisionsOnToggle: Boolean = true
     override suspend fun refreshDecisions(includeClosed: Boolean): M4CResult<SettingsSuiteSnapshot> {
         lastIncludeClosedDecisions = includeClosed
-        refreshDecisionHistoryFromHosts(includeClosed)
         return M4CResult.Success(buildSnapshotImpl())
     }
     override suspend fun resetHostAppearance() = rpcOrFail(null, "update_appearance", JSONObject().put("themeAction", JSONObject().put("kind", "resetToDefault"))) { loadSnapshot() }

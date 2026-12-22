@@ -40,7 +40,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,11 +52,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -66,11 +67,14 @@ import si.goat.mobile.designsystem.theme.GoatType
 import si.goat.mobile.features.settings.SettingsConfirmation
 import si.goat.mobile.features.settings.SettingsEnvironment
 import si.goat.mobile.features.settings.SettingsMemoryItem
-import si.goat.mobile.features.settings.SettingsSuiteLoadState
+import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.features.settings.localizedSettingsText
+import si.goat.mobile.features.settings.snapshotFor
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsMutation
+import si.goat.mobile.features.settings.pages.SettingsSwitch
 
 /**
  * Full RN-parity Settings > Memory V2 screen (`S4-02`, mirroring
@@ -86,7 +90,7 @@ internal fun SettingsMemoryV2Screen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return
+    val snapshot = state.snapshotFor(SettingsRoute.MEMORY) ?: return
     val colors = GoatTheme.colors
     val activeEnvId = state.memoryV2EnvironmentId
         ?: routeEnvironmentId
@@ -135,10 +139,10 @@ internal fun SettingsMemoryV2Screen(
                     border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(SettingsMemoryPresentation.INTERRUPTED_TITLE, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                        Text(SettingsMemoryPresentation.interruptedMessage(notice), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                        Text(localizedSettingsText(SettingsMemoryPresentation.INTERRUPTED_TITLE), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                        Text(localizedSettingsText(SettingsMemoryPresentation.interruptedMessage(notice)), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                         TextButton(onClick = { viewModel.apply(SettingsMutation.Act(SettingsMemoryPresentation.DISMISS_INTERRUPTED_ID)) }) {
-                            Text(SettingsMemoryPresentation.DISMISS_LABEL, color = colors.foreground)
+                            Text(localizedSettingsText(SettingsMemoryPresentation.DISMISS_LABEL), color = colors.foreground)
                         }
                     }
                 }
@@ -155,23 +159,23 @@ internal fun SettingsMemoryV2Screen(
                     border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(SettingsMemoryPresentation.undoBannerTitle(undo), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                        Text(localizedSettingsText(SettingsMemoryPresentation.undoBannerTitle(undo)), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                         if (undo.failed) {
-                            Text(SettingsMemoryPresentation.RESTORE_FAILED_LINE, style = MaterialTheme.typography.bodySmall, color = colors.danger)
+                            Text(localizedSettingsText(SettingsMemoryPresentation.RESTORE_FAILED_LINE), style = MaterialTheme.typography.bodySmall, color = colors.danger)
                         }
                         SettingsMemoryPresentation.undoFooter(undo)?.let { footer ->
-                            Text(footer, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                            Text(localizedSettingsText(footer), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { viewModel.apply(SettingsMutation.Act(SettingsMemoryPresentation.UNDO_ACTION_ID)) },
                                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                             ) {
-                                Text(SettingsMemoryPresentation.undoPrimaryLabel(undo), color = colors.foreground)
+                                Text(localizedSettingsText(SettingsMemoryPresentation.undoPrimaryLabel(undo)), color = colors.foreground)
                             }
                             if (undo.queued && undo.failed) {
                                 TextButton(onClick = { viewModel.apply(SettingsMutation.Act(SettingsMemoryPresentation.UNDO_CANCEL_ID)) }) {
-                                    Text(SettingsMemoryPresentation.CANCEL_LABEL, color = colors.foregroundMuted)
+                                    Text(localizedSettingsText(SettingsMemoryPresentation.CANCEL_LABEL), color = colors.foregroundMuted)
                                 }
                             }
                         }
@@ -184,12 +188,12 @@ internal fun SettingsMemoryV2Screen(
             item(key = "no-machine") {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        "Choose the environment whose memory you want to manage.",
+                        localizedSettingsText("Choose the environment whose memory you want to manage."),
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.foreground,
                     )
                     Text(
-                        "Missing an environment? Connect it or update its server to use Memory.",
+                        localizedSettingsText("Missing an environment? Connect it or update its server to use Memory."),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
@@ -206,7 +210,7 @@ internal fun SettingsMemoryV2Screen(
                     border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Reconnect this environment to manage its memory.", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                        Text(localizedSettingsText("Reconnect this environment to manage its memory."), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                         Text(activeEnv.label, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                     }
                 }
@@ -253,7 +257,7 @@ internal fun SettingsMemoryV2Screen(
                 }
                 if (state.memoryV2SearchHits.isNotEmpty() && searchQuery.isNotBlank()) {
                     item(key = "search-hits-header") {
-                        Text("Search matches", style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
+                        Text(localizedSettingsText("Search matches"), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
                     }
                     items(state.memoryV2SearchHits, key = { "hit:${it.path}:${it.line ?: 0}" }) { hit ->
                         Surface(
@@ -276,7 +280,7 @@ internal fun SettingsMemoryV2Screen(
                 if (envItems.isEmpty()) {
                     item(key = "overview-empty") {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("No memories found", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                            Text(localizedSettingsText("No memories found"), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                             Text(activeEnv.label, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                         }
                     }
@@ -322,7 +326,7 @@ internal fun SettingsMemoryV2Screen(
                             ) {
                                 Box(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
                                     Text(
-                                        filter.label,
+                                        localizedSettingsText(filter.label),
                                         style = MaterialTheme.typography.labelLarge,
                                         color = if (selected) colors.screen else colors.foreground,
                                     )
@@ -335,7 +339,7 @@ internal fun SettingsMemoryV2Screen(
                     item(key = "history-loading") {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.foreground)
-                            Text("Loading memory history...", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                            Text(localizedSettingsText("Loading memory history..."), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                         }
                     }
                 } else if (state.memoryV2HistoryRuns.isEmpty()) {
@@ -346,8 +350,8 @@ internal fun SettingsMemoryV2Screen(
                             border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                         ) {
                             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("No memory history yet", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                                Text("Edits, extractions, and dreaming runs on ${activeEnv.label} will appear here.", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                                Text(localizedSettingsText("No memory history yet"), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                                Text(localizedSettingsText("Edits, extractions, and dreaming runs on ${activeEnv.label} will appear here."), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                             }
                         }
                     }
@@ -355,7 +359,7 @@ internal fun SettingsMemoryV2Screen(
                     // The host refuses `memory_revert_run` from a phone (phone_policy.rs MemoryRevertRun).
                     if (state.memoryV2HistoryRuns.any { it.revertible && it.revertedBy == null }) {
                         item(key = "history-revert-desktop-only") {
-                            Text("To revert a run, use GOAT Desktop.", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                            Text(localizedSettingsText("To revert a run, use GOAT Desktop."), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                         }
                     }
                     items(state.memoryV2HistoryRuns, key = { it.runId }) { run ->
@@ -365,9 +369,9 @@ internal fun SettingsMemoryV2Screen(
                             border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                         ) {
                             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(run.summary, style = MaterialTheme.typography.titleSmall, color = colors.foreground)
+                                Text(if (run.summary == "Memory updated") localizedSettingsText(run.summary) else run.summary, style = MaterialTheme.typography.titleSmall, color = colors.foreground)
                                 val meta = listOfNotNull(
-                                    run.kind.replaceFirstChar { it.uppercase() },
+                                    if (run.kind == "edit") stringResource(R.string.b23_mem_kind_edit) else localizedSettingsText(run.kind.replaceFirstChar { it.uppercase() }),
                                     run.deviceLabel.takeIf { it.isNotBlank() },
                                     run.at.takeIf { it.isNotBlank() },
                                 ).joinToString(" · ")
@@ -409,7 +413,7 @@ private fun MemoryMachineChooser(
 ) {
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("Machine", style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
+        Text(localizedSettingsText("Machine"), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -429,7 +433,7 @@ private fun MemoryMachineChooser(
                 ) {
                     Box(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
                         Text(
-                            text = if (env.connected) env.label else "${env.label} (Offline)",
+                            text = if (env.connected) env.label else localizedSettingsText("${env.label} (Offline)"),
                             style = MaterialTheme.typography.labelLarge,
                             color = if (selected) colors.screen else colors.foreground,
                         )
@@ -485,7 +489,8 @@ private fun MemoryV2SegmentedTabs(
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                     ) {
                         Text(
-                            text = tab.label,
+                            // The shared "Overview" text is the project page's title, so this tab has its own.
+                            text = if (tab == SettingsMemoryV2Tab.OVERVIEW) stringResource(R.string.b23_mem_tab_overview) else localizedSettingsText(tab.label),
                             style = GoatType.Segment.copy(fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium),
                             color = if (isSelected) colors.foreground else colors.foregroundMuted,
                             maxLines = 1,
@@ -515,19 +520,19 @@ private fun MemoryV2OverviewSearchRow(
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
-                    text = if (fileCount == 1) "1 memory file" else "$fileCount memory files",
+                    text = localizedSettingsText(if (fileCount == 1) "1 memory file" else "$fileCount memory files"),
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.foreground,
                 )
                 IconButton(onClick = onRefresh, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh memory", tint = colors.foregroundMuted)
+                    Icon(Icons.Rounded.Refresh, contentDescription = localizedSettingsText("Refresh memory"), tint = colors.foregroundMuted)
                 }
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = onQueryChange,
-                    placeholder = { Text("Search memory...") },
+                    placeholder = { Text(localizedSettingsText("Search memory...")) },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
@@ -536,7 +541,7 @@ private fun MemoryV2OverviewSearchRow(
                     enabled = !searching && query.isNotBlank(),
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
-                    Icon(Icons.Rounded.Search, contentDescription = "Search memory", modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Search, contentDescription = localizedSettingsText("Search memory"), modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -553,7 +558,7 @@ private fun MemoryV2FileGroupCard(
 ) {
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title, style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 4.dp))
+        Text(localizedSettingsText(title), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 4.dp))
         Surface(
             shape = RoundedCornerShape(GoatRadius.InsetSection),
             color = colors.card,
@@ -580,14 +585,14 @@ private fun MemoryV2FileGroupCard(
                             }
                         }
                         IconButton(onClick = { onEdit(item) }, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-                            Icon(Icons.Outlined.Edit, contentDescription = "Edit ${item.path.ifBlank { item.id }}", tint = colors.foregroundMuted)
+                            Icon(Icons.Outlined.Edit, contentDescription = stringResource(R.string.b23_mem_edit_file, item.path.ifBlank { item.id }), tint = colors.foregroundMuted)
                         }
                         IconButton(
                             onClick = { onForget(item) },
                             enabled = !item.forgetPending && !disableForget,
                             modifier = Modifier.size(GoatTokens.MinTouchTarget),
                         ) {
-                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Forget ${item.path.ifBlank { item.id }}", tint = colors.danger)
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = localizedSettingsText("Forget ${item.path.ifBlank { item.id }}"), tint = colors.danger)
                         }
                     }
                 }
@@ -613,11 +618,11 @@ private fun MemoryV2InlineEditor(
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Memory Editor", style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
+                    Text(localizedSettingsText("Memory Editor"), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
                     Text(draft.path, style = MaterialTheme.typography.titleMedium, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 IconButton(onClick = onClose, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close editor", tint = colors.foregroundMuted)
+                    Icon(Icons.Rounded.Close, contentDescription = localizedSettingsText("Close editor"), tint = colors.foregroundMuted)
                 }
             }
             OutlinedTextField(
@@ -629,18 +634,18 @@ private fun MemoryV2InlineEditor(
                 modifier = Modifier.fillMaxWidth(),
             )
             draft.error?.let { err ->
-                Text(err, style = MaterialTheme.typography.bodySmall, color = colors.danger)
+                Text(localizedSettingsText(err), style = MaterialTheme.typography.bodySmall, color = colors.danger)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onClose, enabled = !draft.saving) {
-                    Text("Cancel", color = colors.foregroundMuted)
+                    Text(localizedSettingsText("Cancel"), color = colors.foregroundMuted)
                 }
                 Button(
                     onClick = onSave,
                     enabled = draft.dirty && !draft.saving,
                     colors = ButtonDefaults.buttonColors(containerColor = colors.foreground, contentColor = colors.screen),
                 ) {
-                    Text(if (draft.saving) "Saving..." else "Save")
+                    Text(localizedSettingsText(if (draft.saving) "Saving..." else "Save"))
                 }
             }
             MemoryFileHistoryAndForget(draft, onForget)
@@ -666,22 +671,22 @@ private fun MemoryV2ConfigureSection(
         ) {
             Column {
                 ConfigureToggleRow(
-                    title = "Memory enabled",
-                    subtitle = "Allow agents on this machine to read and update memory.",
+                    title = localizedSettingsText("Memory enabled"),
+                    subtitle = localizedSettingsText("Allow agents on this machine to read and update memory."),
                     checked = config.memoryEnabled,
                     onCheckedChange = { onPatchConfig(SettingsMemoryV2ConfigPatch(memoryEnabled = it)) },
                 )
                 HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                 ConfigureToggleRow(
-                    title = "Dreaming",
-                    subtitle = "Periodically consolidate recent episodic notes into durable facts.",
+                    title = localizedSettingsText("Dreaming"),
+                    subtitle = localizedSettingsText("Periodically consolidate recent episodic notes into durable facts."),
                     checked = config.dreamEnabled,
                     onCheckedChange = { onPatchConfig(SettingsMemoryV2ConfigPatch(dreamEnabled = it)) },
                 )
                 HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                 ConfigureToggleRow(
-                    title = "Require approval for core changes",
-                    subtitle = "Ask before Dreaming edits core memory files.",
+                    title = localizedSettingsText("Require approval for core changes"),
+                    subtitle = localizedSettingsText("Ask before Dreaming edits core memory files."),
                     checked = config.dreamRequireL1Approval,
                     onCheckedChange = { onPatchConfig(SettingsMemoryV2ConfigPatch(dreamRequireL1Approval = it)) },
                 )
@@ -696,7 +701,7 @@ private fun MemoryV2ConfigureSection(
         )
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Episodic retention", style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 4.dp))
+            Text(localizedSettingsText("Episodic retention"), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 4.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SettingsMemoryV2Retention.entries.forEach { option ->
                     val selected = option == config.retention
@@ -709,7 +714,7 @@ private fun MemoryV2ConfigureSection(
                             .heightIn(min = GoatTokens.MinTouchTarget),
                     ) {
                         Text(
-                            option.label,
+                            localizedSettingsText(option.label),
                             color = if (selected) colors.foreground else colors.foregroundMuted,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
@@ -721,7 +726,7 @@ private fun MemoryV2ConfigureSection(
 
         if (snapshot.goatBot.members.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Bot memory isolation", style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 4.dp))
+                Text(localizedSettingsText("Bot memory isolation"), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 4.dp))
                 Surface(
                     shape = RoundedCornerShape(GoatRadius.InsetSection),
                     color = colors.card,
@@ -732,7 +737,7 @@ private fun MemoryV2ConfigureSection(
                             if (index > 0) HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                             ConfigureToggleRow(
                                 title = member.name,
-                                subtitle = "Exclude shared memory from this bot",
+                                subtitle = localizedSettingsText("Exclude shared memory from this bot"),
                                 checked = member.excludeSharedMemory,
                                 onCheckedChange = { onToggleBotIsolation(member.id, it) },
                             )
@@ -767,6 +772,6 @@ internal fun ConfigureToggleRow(
             Text(title, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         }
-        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+        SettingsSwitch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }

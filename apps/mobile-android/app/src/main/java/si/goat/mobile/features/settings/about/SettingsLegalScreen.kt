@@ -63,6 +63,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.localizedSettingsText
 
 /**
  * Full-screen modal displaying GOAT legal documents in an incognito-like [WebView]
@@ -124,12 +125,12 @@ fun SettingsLegalScreen(
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back",
+                    contentDescription = localizedSettingsText("Back"),
                     tint = colors.foreground,
                 )
             }
             Text(
-                text = uiState.documentName,
+                text = localizedSettingsText(uiState.documentName),
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.foreground,
                 modifier = Modifier.weight(1f),
@@ -137,7 +138,7 @@ fun SettingsLegalScreen(
             IconButton(onClick = { openExternal(uiState.safeExternalUrl) }) {
                 Icon(
                     imageVector = Icons.Outlined.Language,
-                    contentDescription = SettingsLegalCopy.OPEN_EXTERNAL_HEADER_A11Y,
+                    contentDescription = localizedSettingsText(SettingsLegalCopy.OPEN_EXTERNAL_HEADER_A11Y),
                     tint = colors.foreground,
                 )
             }
@@ -221,14 +222,14 @@ private fun LegalDocumentErrorBody(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = SettingsLegalCopy.errorTitle(documentName),
+                text = localizedSettingsText(SettingsLegalCopy.errorTitle(documentName)),
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.foreground,
                 textAlign = TextAlign.Center,
             )
             SelectionContainer {
                 Text(
-                    text = errorDetail,
+                    text = localizedSettingsText(errorDetail),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                     textAlign = TextAlign.Center,
@@ -253,7 +254,7 @@ private fun LegalDocumentErrorBody(
                     .fillMaxWidth()
                     .heightIn(min = GoatTokens.MinTouchTarget),
             ) {
-                Text(text = SettingsLegalCopy.TRY_AGAIN)
+                Text(text = localizedSettingsText(SettingsLegalCopy.TRY_AGAIN))
             }
             Box(
                 modifier = Modifier
@@ -265,7 +266,7 @@ private fun LegalDocumentErrorBody(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = SettingsLegalCopy.OPEN_IN_BROWSER,
+                    text = localizedSettingsText(SettingsLegalCopy.OPEN_IN_BROWSER),
                     style = MaterialTheme.typography.bodyLarge,
                     color = colors.foregroundMuted,
                 )
