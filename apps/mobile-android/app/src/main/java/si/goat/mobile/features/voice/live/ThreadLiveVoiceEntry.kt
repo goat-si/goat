@@ -289,10 +289,7 @@ internal fun rememberThreadLiveVoiceController(
     val controller = remember(coreClient, env, targetRef, appContext, scope) {
         val byokStore = runCatching { LiveVoiceV2ByokStore.open(appContext) }
             .getOrElse { LiveVoiceV2ByokStore(InMemoryLiveVoiceSecretStore()) }
-        val wireClient = LiveVoiceV2WireClient(
-            http = HostLiveVoiceHttpTransport(coreClient as? LiveViewHostRpc, env, coreClient),
-            webSocket = HostVoiceWsTransport(coreClient = coreClient, environmentId = env),
-        )
+        val wireClient = hostLiveVoiceWireClient(coreClient, env)
         val audioEngine = AndroidLiveVoiceAudioEngine(appContext)
         val holder = LiveVoiceV2StateHolder(
             wireClient = wireClient,

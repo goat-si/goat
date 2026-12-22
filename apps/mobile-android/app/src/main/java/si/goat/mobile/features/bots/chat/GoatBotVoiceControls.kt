@@ -31,7 +31,6 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
-import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.voice.LocalGlobalVoiceInputRegistry
 import si.goat.mobile.features.voice.VoiceDraftBinding
 import si.goat.mobile.features.voice.VoiceDraftSnapshot
@@ -39,7 +38,6 @@ import si.goat.mobile.features.voice.VoiceInputBar
 import si.goat.mobile.features.voice.VoicePhase
 import si.goat.mobile.features.voice.VoiceTranscriber
 import si.goat.mobile.features.voice.live.AndroidLiveVoiceAudioEngine
-import si.goat.mobile.features.voice.live.HostLiveVoiceHttpTransport
 import si.goat.mobile.features.voice.live.HostVoiceWsTransport
 import si.goat.mobile.features.voice.live.InMemoryLiveVoiceSecretStore
 import si.goat.mobile.features.voice.live.LiveVoiceByokProvider
@@ -49,6 +47,7 @@ import si.goat.mobile.features.voice.live.LiveVoiceV2Overlay
 import si.goat.mobile.features.voice.live.LiveVoiceV2StateHolder
 import si.goat.mobile.features.voice.live.LiveVoiceV2WireClient
 import si.goat.mobile.features.voice.live.buildLiveV2TargetRef
+import si.goat.mobile.features.voice.live.hostLiveVoiceWireClient
 import si.goat.mobile.features.voice.live.resolveLiveVoiceV2Offer
 
 /**
@@ -190,7 +189,7 @@ interface GoatBotLiveVoiceController : LiveVoiceSessionController
  */
 internal class HostBackedGoatBotLiveVoiceController(
     private val targetRef: String,
-    private val wireClient: LiveVoiceV2WireClient,
+    internal val wireClient: LiveVoiceV2WireClient,
     private val byokStore: LiveVoiceV2ByokStore,
     private val scope: CoroutineScope,
     internal val stateHolder: LiveVoiceV2StateHolder,
@@ -227,7 +226,7 @@ internal class HostBackedGoatBotLiveVoiceController(
 
 /**
  * Creates a remembered production [GoatBotLiveVoiceController] for `(environmentId, threadId, botId)`,
- * wired to real [HostVoiceWsTransport] binary/text WebSockets and [AndroidLiveVoiceAudioEngine],
+ * wired by [hostLiveVoiceWireClient] to binary/text WebSockets and [AndroidLiveVoiceAudioEngine],
  * automatically observing lifecycle (`ON_STOP` audio teardown) and disposing on leave (`S1-04`, `P0-C9`).
  */
 @Composable
@@ -249,10 +248,7 @@ internal fun rememberGoatBotLiveVoiceController(
     val controller = remember(coreClient, env, targetRef, appContext, scope) {
         val byokStore = runCatching { LiveVoiceV2ByokStore.open(appContext) }
             .getOrElse { LiveVoiceV2ByokStore(InMemoryLiveVoiceSecretStore()) }
-        val wireClient = LiveVoiceV2WireClient(
-            http = HostLiveVoiceHttpTransport(coreClient as? LiveViewHostRpc, env, coreClient),
-            webSocket = HostVoiceWsTransport(coreClient = coreClient, environmentId = env),
-        )
+        val wireClient = hostLiveVoiceWireClient(coreClient, env)
         val holder = LiveVoiceV2StateHolder(
             wireClient = wireClient,
             byokStore = byokStore,

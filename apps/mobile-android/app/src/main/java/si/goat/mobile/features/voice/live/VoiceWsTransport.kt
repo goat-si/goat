@@ -12,6 +12,7 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import kotlin.coroutines.coroutineContext
@@ -27,15 +28,20 @@ import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.ffi.DirectWave19BinaryWsAndPushUniFfi
 import si.goat.mobile.core.ffi.PenOpenSocketRequest
 import si.goat.mobile.core.ffi.RustLiveVoiceV2TransportBinding
-import si.goat.mobile.core.ffi.UniFFINativeClientBridge
 import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.isLiveBacked
+import si.goat.mobile.core.rpc.rawPenTransport
+import si.goat.mobile.core.rpc.sidePenSocketRequest
+import si.goat.mobile.core.rpc.unwrapLiveCoreClient
+import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.voice.encodeBase64Standard
 
 private const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 private const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000
 private const val MAX_HANDSHAKE_HEADERS = 64
 private const val MAX_HANDSHAKE_LINE_BYTES = 8 * 1024
+private const val LIVE_VOICE_SOCKET_PURPOSE = "live-voice-v2"
+private val RUST_LIVE_VOICE_SAMPLE_RATES_HZ = 8_000..48_000
 private val HTTP_HEADER_TOKEN_REGEX = Regex("""^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$""")
 
 /** Redacted authentication credentials for `/ws/speech/live/v2/{session_id}`. */
@@ -349,7 +355,7 @@ object LiveVoiceWsTransportRegistry {
 /**
  * Production [VoiceWsTransport] resolving:
  * 1. Explicit [LiveVoiceWsTransportRegistry] provider,
- * 2. R-19D Rust FFI [RustPenVoiceWsTransport] when Pen bootstrap is supplied, or
+ * 2. R-19D Rust FFI [RustPenVoiceWsTransport] when Pen bootstrap is supplied ([hostLiveVoiceWireClient]), or
  * 3. Authenticated direct (`DIRECT_LAN`/`TAILSCALE`) host WebSocket via [SocketVoiceWsTransport].
  * Fails closed with [LiveV2ErrorCode.TRANSPORT_UNAVAILABLE] for `PEN_RELAY`/`OFFLINE`/unauthenticated hosts.
  */
@@ -365,8 +371,8 @@ class HostVoiceWsTransport(
     override suspend fun connect(path: String, authOverride: VoiceWsAuth?): LiveVoiceWebSocketConnection {
         LiveVoiceWsTransportRegistry.resolve(coreClient, environmentId)?.let { return it.connect(path, authOverride) }
         rustBootstrapProvider?.let { provider ->
-            val rawPen = ((coreClient as? LiveGoatCoreClient)?.runtime?.bridge as? UniFFINativeClientBridge)?.penTransport
-            return RustPenVoiceWsTransport({ rawPen }, environmentId, provider, rustTransportFactory).connect(path, authOverride)
+            val rawPenProvider = { coreClient.unwrapLiveCoreClient()?.rawPenTransport }
+            return RustPenVoiceWsTransport(rawPenProvider, environmentId, provider, rustTransportFactory).connect(path, authOverride)
         }
         val host = coreClient.workspace.value.hosts.firstOrNull { it.id == environmentId }
         if (host == null || host.routeKind == ConnectionRouteKind.PEN_RELAY || host.routeKind == ConnectionRouteKind.OFFLINE) {
@@ -380,4 +386,76 @@ class HostVoiceWsTransport(
         }
         return SocketVoiceWsTransport(VoiceWsEndpoint(baseUrl, auth), ioDispatcher).connect(path, auth)
     }
+}
+
+/**
+ * Passes Live Voice HTTP through to [http] and keeps the last session the host started, because Rust `open_session`
+ * needs that exact response and its target to open the session's Pen socket ([bootstrap]).
+ */
+internal class LiveVoicePenBootstrapper(
+    private val coreClient: GoatCoreClient,
+    private val environmentId: String,
+    private val http: LiveVoiceHttpTransport,
+) : LiveVoiceHttpTransport {
+    private class Started(val wsPath: String, val targetRef: String, val json: String, val sampleRateHz: Int)
+
+    private val lastStarted = AtomicReference<Started?>(null)
+
+    override suspend fun request(method: String, path: String, contentType: String?, body: ByteArray?): LiveVoiceHttpResponse {
+        val response = http.request(method, path, contentType, body)
+        if (method.equals("POST", ignoreCase = true) && path == LIVE_V2_SESSIONS_PATH && response.status in 200..299) {
+            lastStarted.set(parseStarted(body, response.body))
+        }
+        return response
+    }
+
+    private fun parseStarted(requestBody: ByteArray?, responseBody: ByteArray): Started? = runCatching {
+        val targetRef = JSONObject(requestBody!!.toString(Charsets.UTF_8)).getString("targetRef")
+        val json = responseBody.toString(Charsets.UTF_8)
+        val started = JSONObject(json)
+        val sampleRateHz = started.optJSONObject("media")?.optInt("sampleRateHz") ?: 0
+        Started(
+            wsPath = LIVE_V2_WS_PATH_PREFIX + started.getString("sessionId"),
+            targetRef = targetRef,
+            json = json,
+            sampleRateHz = sampleRateHz.takeIf { it in RUST_LIVE_VOICE_SAMPLE_RATES_HZ } ?: LIVE_VOICE_DEFAULT_CAPTURE_SAMPLE_RATE_HZ,
+        )
+    }.getOrNull()
+
+    /** The Pen bootstrap for the session at [wsPath], once; null when this client did not start that session. */
+    suspend fun bootstrap(wsPath: String): RustLiveVoiceSessionBootstrap? {
+        val started = lastStarted.get()?.takeIf { it.wsPath == wsPath } ?: return null
+        lastStarted.compareAndSet(started, null)
+        val live = coreClient.unwrapLiveCoreClient() ?: throw hostOffline()
+        val options = withContext(live.runtime.ioDispatcher) {
+            live.sidePenSocketRequest(environmentId, wsPath, LIVE_VOICE_SOCKET_PURPOSE)
+        } ?: throw hostOffline()
+        return RustLiveVoiceSessionBootstrap(options, started.targetRef, started.json, started.sampleRateHz)
+    }
+
+    private fun hostOffline() = LiveVoiceV2Error(LiveV2ErrorCode.HOST_OFFLINE, true, detail = "Paired host is offline.")
+}
+
+/**
+ * The production Live Voice wire client for a thread or bot chat. A live-backed [coreClient] opens the session socket
+ * over Pen; any other client keeps [HostVoiceWsTransport]'s direct-host path.
+ */
+internal fun hostLiveVoiceWireClient(
+    coreClient: GoatCoreClient,
+    environmentId: String,
+    rustTransportFactory: (Any?, String, Int) -> RustLiveVoiceV2TransportBinding? =
+        DirectWave19BinaryWsAndPushUniFfi::createLiveVoiceV2Transport,
+): LiveVoiceV2WireClient {
+    val http = HostLiveVoiceHttpTransport(coreClient as? LiveViewHostRpc, environmentId, coreClient)
+    if (!coreClient.isLiveBacked()) return LiveVoiceV2WireClient(http, HostVoiceWsTransport(coreClient, environmentId))
+    val pen = LiveVoicePenBootstrapper(coreClient, environmentId, http)
+    return LiveVoiceV2WireClient(
+        http = pen,
+        webSocket = HostVoiceWsTransport(
+            coreClient = coreClient,
+            environmentId = environmentId,
+            rustBootstrapProvider = pen::bootstrap,
+            rustTransportFactory = rustTransportFactory,
+        ),
+    )
 }

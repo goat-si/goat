@@ -36,10 +36,10 @@ import si.goat.mobile.features.voice.VoiceTranscriber
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Live [Wave11FServices] backed by [GoatCoreClient] so `LiveGoatCoreClient` and
- * `CutoverGatedGoatCoreClient` expose `ThreadBrowserPreview`, `ThreadDevicePreview`,
- * `HistorySearchClient`, and `ComputerUseStopClient` instead of falling back to
- * [Wave11FServices.None].
+ * Live [Wave11FServices] backed by [GoatCoreClient] so `LiveGoatCoreClient` and every wrapper around it
+ * expose `ThreadBrowserPreview`, `ThreadDevicePreview`, `HistorySearchClient`, and
+ * `ComputerUseStopClient` instead of falling back to [Wave11FServices.None]. Pass the outermost client:
+ * it forwards calls and registers frame listeners even while startup still gates the live client.
  */
 internal fun liveWave11FServices(coreClient: GoatCoreClient): Wave11FServices {
     val threadServices = LiveWave11FThreadServices(coreClient)

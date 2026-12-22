@@ -18,7 +18,9 @@ import org.json.JSONObject
 import si.goat.mobile.core.ffi.*
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
-import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.rawPenTransport
+import si.goat.mobile.core.rpc.sidePenSocketRequest
+import si.goat.mobile.core.rpc.unwrapLiveCoreClient
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.liveview.RustLiveViewAccessMode
@@ -32,6 +34,7 @@ internal fun parsePreviewImageDimensions(bytes: ByteArray): Pair<Int, Int>? =
 
 private val DEVICE_ORIENTATION_CYCLE = listOf("portrait", "landscape_left", "portrait_upside_down", "landscape_right")
 private const val SIMULATOR_STREAM_INPUT_NOTICE = "Simulator and emulator touch/button input requires the host device-hub stream."
+private const val DEVICE_STREAM_SOCKET_PURPOSE = "device-stream"
 private val PERMANENT_STREAM_CLOSE_CODES = setOf(404, 1002, 1003, 4401)
 
 private fun toDeviceOrientation(wire: String): DeviceOrientation = when (wire) {
@@ -57,11 +60,18 @@ internal class LiveDevicePreviewSource(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val streamSessionFactory: (Any?, RustDeviceStreamSessionConfig) -> RustDeviceStreamSessionBinding? =
         DirectWave19BinaryWsAndPushUniFfi::createDeviceStreamSession,
+    /** Test override; production dials the connected host with [sidePenSocketRequest]. */
     private val penStreamOpenOptionsProvider: ((environmentId: String, wsPath: String) -> PenOpenSocketRequest?)? = null,
 ) : DevicePreviewSource {
     private val liveRpc: LiveViewHostRpc? get() = coreClient as? LiveViewHostRpc
-    private val rawPenTransport: Any?
-        get() = ((coreClient as? LiveGoatCoreClient)?.runtime?.bridge as? UniFFINativeClientBridge)?.penTransport
+    private val rawPenTransport: Any? get() = coreClient.unwrapLiveCoreClient()?.rawPenTransport
+
+    /** Dial options source for [envId], or null when no Pen socket can reach it (frames then come over HTTP). */
+    private fun streamOpenOptionsProvider(envId: String): ((String, String) -> PenOpenSocketRequest?)? {
+        penStreamOpenOptionsProvider?.let { return it }
+        val live = coreClient.unwrapLiveCoreClient()?.takeIf { it.runtime.isDirectlyConnected(envId) } ?: return null
+        return { env, wsPath -> live.sidePenSocketRequest(env, wsPath, DEVICE_STREAM_SOCKET_PURPOSE) }
+    }
 
     private enum class BinarySendResult { SENT, FAILED_SURFACE_ONLY, NOT_STREAMING }
 
@@ -210,7 +220,7 @@ internal class LiveDevicePreviewSource(
             return null
         }
         val envId = resolveEnv(selected.key) ?: conn.environmentId ?: return null
-        val optsProvider = penStreamOpenOptionsProvider ?: return null
+        val optsProvider = streamOpenOptionsProvider(envId) ?: return null
         var existingToSync: ActiveBinaryStream? = null
         val nowMs = clockMs()
         synchronized(streamLock) {
@@ -237,7 +247,9 @@ internal class LiveDevicePreviewSource(
         val wsPath = runCatching { binding.wsPath() }.getOrNull()
             ?: DevicePreviewLiveInput.normalizeDeviceStreamWsPath(selected.deviceId, selected.hostId, plat)
             ?: return binding.run { close(); null }
-        val openOpts = optsProvider(envId, wsPath) ?: return binding.run { close(); null }
+        val openOpts = runCatching { optsProvider(envId, wsPath) }
+            .onFailure { recordStreamFailure(selected.key, gen, permanent = false) }
+            .getOrNull() ?: return binding.run { close(); null }
 
         val stream = ActiveBinaryStream(selected.key, gen, binding, desiredAccess)
         val superseded: ActiveBinaryStream?
