@@ -348,6 +348,7 @@ public struct ThreadMessageCardView: View, Equatable {
                     timestampLabel: ThreadMessageTimestamp.label(for: message),
                     steer: message.steer
                 )
+                ThreadMessageForkButton(message: message)
                 ThreadMessageEditButton(messageID: message.id, text: message.body)
             }
             ThreadMessageBranchSwitcher(messageID: message.id)
