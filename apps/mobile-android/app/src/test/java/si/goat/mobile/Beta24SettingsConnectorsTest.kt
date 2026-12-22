@@ -67,6 +67,7 @@ import si.goat.mobile.features.settings.bot.parseConnectorOAuthReturn
 import si.goat.mobile.features.settings.machines.SettingsEnvironmentDetailScreen
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.pages.SettingsSubScreen
+import si.goat.mobile.features.threads.list.ThreadListSettingsStore
 
 /** Beta .24 lane A7: bot settings, connectors and machine permissions, driven through the real pages against a fake computer. */
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
@@ -193,11 +194,14 @@ class Beta24SettingsConnectorsTest {
     // ---- TH-03: Show GOAT Bot threads ----
 
     @Test
-    fun th03_bothSettingsPagesAgreeOnShowGoatBotThreads() = runTest {
+    fun th03_bothSettingsPagesAndTheThreadListAgreeOnShowGoatBotThreads() = runTest {
         val live = attachLive()
+        ThreadListSettingsStore.attach(RuntimeEnvironment.getApplication())
         fun assertBoth(expected: Boolean, snapshot: SettingsSuiteSnapshot) {
             assertEquals("Thread behavior page", expected, snapshot.threadBehavior.showGoatBotThreads)
             assertEquals("GOAT Bot page", expected, snapshot.goatBot.showGoatBotThreads)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("Thread list", expected, ThreadListSettingsStore.settings.value.showGoatBotThreads)
         }
         for ((id, value) in listOf(
             "thread.showGoatBotThreads" to true, "goatBot.showThreads" to false,

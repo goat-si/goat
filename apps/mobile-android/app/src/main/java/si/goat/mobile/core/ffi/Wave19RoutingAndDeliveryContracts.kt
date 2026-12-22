@@ -5,7 +5,7 @@ import si.goat.mobile.core.rpc.MobileWireFfi
 /**
  * Pure-Kotlin Wave 19-R contracts for R-19A (RPC remote command gates & routed envelopes),
  * R-19B (remote catalog metadata lookup, `read_page` hydration, peer subscription planner),
- * and R-19C (exhaustive 85-`HostFrame` router, internal delivery, Bot Chat D3 clean view).
+ * and R-19C (exhaustive `HostFrame` router, internal delivery, Bot Chat D3 clean view).
  */
 
 // ---- R-19A: Remote Command Gates & Routed RPC Envelopes ----
@@ -183,7 +183,7 @@ data class RustRemoteSubscriptionPlan(
     val skipped: List<RustSkippedRemoteSubscription>,
 )
 
-// ---- R-19C: 85-HostFrame Router, Internal Delivery & Bot Chat D3 Clean View ----
+// ---- R-19C: HostFrame Router, Internal Delivery & Bot Chat D3 Clean View ----
 
 data class RustNormalizedHostFrame(
     val kindName: String,

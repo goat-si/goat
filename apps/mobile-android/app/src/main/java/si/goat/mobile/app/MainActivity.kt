@@ -54,6 +54,7 @@ import si.goat.mobile.core.i18n.AndroidSettingsAppLocaleStore
 import si.goat.mobile.designsystem.theme.applySystemBarAppearance
 import si.goat.mobile.features.notes.NotesOutboxWorkerEffect
 import si.goat.mobile.features.settings.appearance.AgentThemeReviewHost
+import si.goat.mobile.features.settings.bot.ConnectorOAuthReturns
 import si.goat.mobile.features.settings.pages.ComputerThemedApp
 import si.goat.mobile.features.usage.widget.attachAgentActivityWidgetCoordinator
 import si.goat.mobile.features.usage.widget.attachSubscriptionUsageWidgetCoordinator
@@ -363,6 +364,7 @@ class MainActivity : FragmentActivity() {
             ?: return
         if (action != Intent.ACTION_VIEW && action != Intent.ACTION_MAIN && action != null) return
         val normalized = resolveIncomingDeepLinkUrl(rawUrl) ?: return
+        if (ConnectorOAuthReturns.offer(normalized)) return
         if (MobileOAuthContract.isOAuthCallbackUrl(normalized)) {
             val oauthClient = activeCoreClient as? OAuthCallbackClient ?: return
             lifecycleScope.launch { oauthClient.handleOAuthCallback(normalized) }
