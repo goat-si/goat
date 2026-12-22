@@ -103,6 +103,8 @@ fun InboxRequestBody(
                 val canSubmit = canAnswer && (actions.answers(item) != null || onOpenSideChat != null && actions.opensSideChat(item))
                 GoatInboxActionPill(stringResource(if (busy) R.string.inbox_queue_waiting_update else R.string.inbox_queue_submit_answers),
                     primary = canSubmit, enabled = canSubmit, modifier = Modifier.fillMaxWidth()) { actions.submit(item, onOpenSideChat) }
+                if (item.isDismissibleQuestion()) GoatInboxActionPill(stringResource(R.string.b23t_input_dismiss),
+                    primary = false, enabled = enabled, modifier = Modifier.fillMaxWidth()) { actions.dismissQuestion(item) }
                 if (!item.canOperate && !item.paused) Text(stringResource(R.string.inbox_queue_cannot_answer),
                     style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             }

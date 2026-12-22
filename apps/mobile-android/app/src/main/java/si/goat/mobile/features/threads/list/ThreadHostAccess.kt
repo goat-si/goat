@@ -18,11 +18,13 @@ private const val OPERATE_SCOPE = "orchestration:operate"
  * - [softDeleteReceipts]: `host_status.softDeleteReceipts`. False means a delete is permanent.
  * - [remoteThreadCommands]: `host_status.remoteThreadCommands`. The host forwards pin, settle, snooze and
  *   rename to the machine that owns a thread (RN `remoteThreadCommandsCapability`).
+ * - [remoteDeleteArchive]: `host_status.remoteDeleteArchive`. The host forwards archive and delete there too.
  */
 internal data class ThreadHostAccess(
     val canOperate: Boolean? = null,
     val softDeleteReceipts: Boolean? = null,
     val remoteThreadCommands: Boolean? = null,
+    val remoteDeleteArchive: Boolean = false,
 )
 
 /** How a machine without its own connection is reached: the paired host, and the machine's id and name there. */
@@ -77,6 +79,7 @@ internal object ThreadHostAccessStore {
                 current.copy(
                     softDeleteReceipts = frame.opt("softDeleteReceipts") as? Boolean,
                     remoteThreadCommands = frame.opt("remoteThreadCommands") == true,
+                    remoteDeleteArchive = frame.opt("remoteDeleteArchive") == true,
                 )
             }
         }
