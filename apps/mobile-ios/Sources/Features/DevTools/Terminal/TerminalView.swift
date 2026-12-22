@@ -273,6 +273,7 @@ public struct TerminalView: View {
                     captureRequest: captureRequest,
                     onCapture: receiveCapture,
                     onInput: { text in viewModel.enqueueInput { await viewModel.writeTerminal(text) } },
+                    onQueryReply: { viewModel.sendQueryReply($0, forSessionID: session.sessionID) },
                     onResize: { localGrid = $0 }, onError: { viewModel.showOutputError($0) },
                     onLifecycleEvent: { viewModel.applyLiveLifecycleEvent($0, forSessionID: session.sessionID) },
                     onCompositionHandler: { viewModel.flushComposition = $0 })

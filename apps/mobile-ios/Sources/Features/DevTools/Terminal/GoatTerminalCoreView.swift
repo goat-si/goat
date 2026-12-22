@@ -41,6 +41,18 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate, @preconcur
   var lifecycleObservers: [any NSObjectProtocol] = []
 
   public var onInput: (([String: Any]) -> Void)?
+  /// What the terminal itself writes: answers to a program's queries, and mouse reports.
+  var onQueryReply: ((String) -> Void)?
+  var replySinks: [TerminalReplySink] = []
+  /// The output stopped inside an escape sequence, so the replay fence waits for the rest of it.
+  var replayFencePending = false
+  /// Off while the host replays history (`TerminalReplayGate`).
+  var answersQueries = false {
+    didSet {
+      guard oldValue != answersQueries else { return }
+      if answersQueries { setupWriteCallback() } else { removeWriteCallback() }
+    }
+  }
   public var onResize: (([String: Any]) -> Void)?
   public var onCapture: (([String: Any]) -> Void)?
   public var captureRequest: Double = 0 {

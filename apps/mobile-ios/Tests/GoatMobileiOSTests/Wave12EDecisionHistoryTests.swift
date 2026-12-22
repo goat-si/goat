@@ -110,7 +110,7 @@ final class Wave12EDecisionHistoryTests: XCTestCase, Wave12EFixtures {
         await model.load()
         var section = model.section(for: "env-studio")
         XCTAssertNil(section.page)
-        XCTAssertEqual(section.errorMessage, "Machine env-studio is offline.")
+        XCTAssertEqual(section.errorMessage, "This machine is offline.")
         XCTAssertFalse(section.isPending)
 
         await service.setFailing([])
@@ -122,7 +122,7 @@ final class Wave12EDecisionHistoryTests: XCTestCase, Wave12EFixtures {
         await service.setFailing(["env-studio"])
         await model.refresh(environmentID: "env-studio")
         section = model.section(for: "env-studio")
-        XCTAssertEqual(section.errorMessage, "Machine env-studio is offline.")
+        XCTAssertEqual(section.errorMessage, "This machine is offline.")
         XCTAssertEqual(section.page?.items.count, 1, "A failed refresh keeps the last page")
     }
 

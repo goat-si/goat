@@ -589,7 +589,8 @@ extension GoatAppDelegate: UNUserNotificationCenterDelegate {
             identifier: notification.request.identifier,
             userInfo: userInfo,
             isRemotePush: isRemotePush,
-            presence: ForegroundPresenceStore.shared.snapshot
+            presence: ForegroundPresenceStore.shared.snapshot,
+            resolveMachine: { [client = bootstrap.coreClient] in LiveGoatCoreClient.pairedEnvironmentID(forPushMachine: $0, client: client) }
         )
         switch disposition {
         case .suppress:

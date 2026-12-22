@@ -365,6 +365,7 @@ extension LiveGoatCoreClient {
             let connectionStatus: MachineConnectionStatus?
         }
 
+        let knowsSavedMachines = !hasPendingHydrationRetry
         let (rollback, evictedEnvIDs, evictedSockets) = try lock.withLock { () -> (RollbackState, [String], [String]) in
             let stale = try validateLineageLocked().staleEnvIDs
             let snapshot = RollbackState(pairedMachines: pairedMachines, machineOrder: machineOrder, activeMachineID: activeMachineID, connectionStatus: connectionStatusByEnv[environmentID])
@@ -394,6 +395,9 @@ extension LiveGoatCoreClient {
             revokedEnvIDs.remove(environmentID)
             return (snapshot, stale, closedSockets)
         }
+        LiveRemovedMachines.shared.forget(client: self, environmentID: environmentID)
+        // Messages from an earlier pairing, as in `pairMachine`: they must be gone before the socket opens.
+        if knowsSavedMachines, rollback.pairedMachines[environmentID] == nil { discardOutbox(environmentID: environmentID) }
         do {
             try connectMachineSocket(record)
         } catch {
