@@ -2,6 +2,7 @@ package si.goat.mobile.features.threads.detail
 
 import androidx.compose.runtime.compositionLocalOf
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +67,7 @@ internal class ThreadOperationsController(
     private val onFeedback: (String) -> Unit,
     private val confirmTimeoutMs: Long = CONFIRM_TIMEOUT_MS,
     private val stopRetryAfterMs: Long = STOP_RETRY_AFTER_MS,
+    private val readStoredCard: (suspend () -> JSONObject?)? = null,
 ) {
     private val _card = MutableStateFlow<ThreadOperationalCard?>(null)
     val card: StateFlow<ThreadOperationalCard?> = _card.asStateFlow()
@@ -76,6 +78,7 @@ internal class ThreadOperationsController(
 
     private var persistenceTimeout: Job? = null
     private var stopTimeout: Job? = null
+    private val acceptedFrames = AtomicLong()
 
     private val controls: ThreadControlOperationsClient? get() = resolveThreadControlOperationsClient(coreClient)
     val canControl: Boolean get() = controls != null
@@ -113,7 +116,10 @@ internal class ThreadOperationsController(
         val cards = root.optJSONArray("cards")
         val candidates = if (cards == null) listOfNotNull(root.optJSONObject("card")) else (0 until cards.length()).mapNotNull(cards::optJSONObject)
         // Newest last. A host republishes a card at the same sequence when only its live fields change.
-        candidates.lastOrNull { isThisThread(runtime, it) }?.let { acceptCard(ThreadOperationalCard.parse(it)) }
+        candidates.lastOrNull { isThisThread(runtime, it) }?.let {
+            acceptedFrames.incrementAndGet()
+            acceptCard(ThreadOperationalCard.parse(it))
+        }
     }
 
     private fun isThisThread(runtime: LiveGoatCoreClientRuntime, card: JSONObject): Boolean {
@@ -138,10 +144,21 @@ internal class ThreadOperationsController(
         }
     }
 
-    private suspend fun loadLocalCard(): Boolean {
-        val runtime = resolveLiveThreadRuntime(coreClient) ?: return false
+    /** False when the store does not have this thread. */
+    internal suspend fun loadLocalCard(): Boolean {
+        val framesBefore = acceptedFrames.get()
+        val stored = (if (readStoredCard != null) readStoredCard.invoke() else queryStoredCard()) ?: return false
+        val card = ThreadOperationalCard.parse(stored)
+        val currentSeq = _card.value?.appliedSeq ?: 0L
+        // Live fields change without a new sequence, so at the same one a frame that came during the read is newer.
+        if (card.appliedSeq > currentSeq || (card.appliedSeq == currentSeq && acceptedFrames.get() == framesBefore)) acceptCard(card)
+        return true
+    }
+
+    private suspend fun queryStoredCard(): JSONObject? {
+        val runtime = resolveLiveThreadRuntime(coreClient) ?: return null
         val title = coreClient.workspace.value.summary()?.title?.trim().orEmpty()
-        val stored = withContext(Dispatchers.IO) {
+        return withContext(Dispatchers.IO) {
             listOfNotNull(ref.environmentId, runtime.frames.remoteCardWireNodeId(ref.environmentId)).distinct().firstNotNullOfOrNull { machine ->
                 val query = RustRootCardsPageQuery(
                     environmentId = machine, rootOnly = false, archived = null, search = title.ifEmpty { null }, limit = LOCAL_CARD_LIMIT,
@@ -150,10 +167,7 @@ internal class ThreadOperationsController(
                     ?.firstOrNull { HostScopedThreadId.parse(it.threadId).threadId == ref.threadId }
                     ?.let { runCatching { JSONObject(it.payload.toString(Charsets.UTF_8)) }.getOrNull() }
             }
-        } ?: return false
-        val card = ThreadOperationalCard.parse(stored)
-        if (card.appliedSeq >= (_card.value?.appliedSeq ?: 0L)) acceptCard(card)
-        return true
+        }
     }
 
     private suspend fun loadLoggedCard() {
@@ -210,7 +224,7 @@ internal class ThreadOperationsController(
     fun controlGoal(action: GoalControlAction) = launchAction(GOAL) { control { it.goalControl(threadKey, action) } }
 
     fun controlPersistence(action: PersistenceControlAction, runId: String) {
-        if (_pending.value.persistence != null) return
+        if (_pending.value.persistence != null || PERSISTENCE in _pending.value.inFlight) return
         val waiting = if (action == PersistenceControlAction.PAUSE) ThreadPersistenceStatus.PAUSING else ThreadPersistenceStatus.RESUMING
         _pending.update { it.copy(persistence = waiting, persistenceRunId = runId) }
         persistenceTimeout?.cancel()
@@ -244,11 +258,11 @@ internal class ThreadOperationsController(
     }
 
     /**
-     * Stops every running child, then the thread. An idle thread's stop holds its queue and ends its own processes but
-     * does not reach its children (RN backgroundStopThreadIds).
+     * Stops every running child, then the thread, whose own stop covers its processes. An idle thread's stop does not
+     * reach its children (RN backgroundStopThreadIds, web threadComposerBanners.ts).
      */
     fun stopBackgroundWork(tasks: List<ThreadBackgroundTask>) {
-        if (tasks.isEmpty() || _pending.value.stoppingTaskIds.isNotEmpty()) return
+        if (tasks.isEmpty() || _pending.value.stoppingTaskIds.isNotEmpty() || STOP_BACKGROUND in _pending.value.inFlight) return
         val ids = tasks.mapTo(HashSet()) { it.id }
         _pending.update { it.copy(stoppingTaskIds = ids) }
         stopTimeout?.cancel()
@@ -308,10 +322,10 @@ internal class ThreadOperationsController(
 }
 
 /**
- * Whether the host that runs [threadKey] says it can force stop (RN ThreadDetailScreen.tsx canForceStop). A thread on
- * another machine cannot. Without a live connection nothing is known, so the offer stays.
+ * Whether the host that runs [threadKey] says it can force stop (RN ThreadDetailScreen.tsx canForceStop), so a message
+ * may promise it. A thread on another machine cannot. Without a live client nothing is known, and the promise stays.
  */
-internal fun threadForceStopOffered(coreClient: GoatCoreClient, threadKey: String): Boolean {
+internal fun threadForceStopAdvertised(coreClient: GoatCoreClient, threadKey: String): Boolean {
     val runtime = resolveLiveThreadRuntime(coreClient) ?: return true
     val environmentId = HostScopedThreadId.parse(threadKey).environmentId.ifBlank { runtime.activeEnvironmentId.orEmpty() }
     val (transport, machine) = runtime.resolveTransportAndMachine(environmentId)

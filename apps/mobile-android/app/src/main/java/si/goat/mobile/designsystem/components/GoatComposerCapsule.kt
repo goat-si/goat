@@ -341,8 +341,9 @@ fun GoatComposerSendButton(
         canSend -> colors.primary
         else -> colors.iconMuted
     }
-    var choosing by remember { mutableStateOf(false) }
     val choice = sendChoice.takeIf { isRunning && canSend }
+    // Starts closed again after the choice goes away, so a menu left open by an ending run does not come back.
+    var choosing by remember(choice != null) { mutableStateOf(false) }
 
     Box(
         modifier = modifier

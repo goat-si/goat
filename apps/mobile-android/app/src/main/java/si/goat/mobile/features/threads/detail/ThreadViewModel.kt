@@ -57,7 +57,7 @@ class ThreadViewModel(
     },
     private val includeLegacyPresentationRows: Boolean = true,
     private val stopUnresponsiveDelayMs: Long = DEFAULT_STOP_UNRESPONSIVE_DELAY_MS,
-    private val forceStopOffered: () -> Boolean = { threadForceStopOffered(coreClient, threadId) },
+    private val forceStopAdvertised: () -> Boolean = { threadForceStopAdvertised(coreClient, threadId) },
     clockMs: () -> Long = System::currentTimeMillis,
 ) {
     private val store: ThreadDraftStore = draftStore ?: ThreadDraftStore()
@@ -194,9 +194,7 @@ class ThreadViewModel(
         }
         wasStreaming = isStreaming
         lastStreamingRunId = if (isStreaming) activeRunId else null
-        // UNRESPONSIVE is what unlocks Force stop, so a host without it stays at STOPPING.
-        val activeStopPhase = if (!isStreaming || stopPhaseTurnEpoch != streamingTurnEpoch) ThreadRunStopPhase.NONE
-        else chromeState.runStopPhase.takeUnless { it == ThreadRunStopPhase.UNRESPONSIVE && !forceStopOffered() } ?: ThreadRunStopPhase.STOPPING
+        val activeStopPhase = if (isStreaming && stopPhaseTurnEpoch == streamingTurnEpoch) chromeState.runStopPhase else ThreadRunStopPhase.NONE
         val presentationRows = projectPresentationRows(items, runBoundaries, isStreaming, draft)
         val subagentPill = if (
             (cachedSubagentItems === items || cachedSubagentItems == items) &&
@@ -782,7 +780,7 @@ class ThreadViewModel(
         }
     }
     private fun handleActionResult(result: CoreActionResult) = chrome.update { it.copy(feedbackMessage = ComposerCopy.formatActionError(result)) }
-    private fun unresponsiveMessage() = ThreadOperationalCopy.stopUnresponsive(forceStopOffered())
+    private fun unresponsiveMessage() = ThreadOperationalCopy.stopUnresponsive(forceStopAdvertised())
 
     private companion object {
         const val RETRY_LOAD_ACTION_ID = "__thread_retry_load__"

@@ -157,9 +157,8 @@ private fun JSONArray?.objects(): List<JSONObject> =
     if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
 
 /**
- * Work that goes on after the thread's own turn: its running child threads and its background processes.
- * Children are listed only while the thread itself is idle, as in RN pendingBackgroundTasksFor (shellProjection.ts):
- * during a run the agents capsule already shows them.
+ * Work that goes on after the thread's own turn: its running child threads and its background processes. Empty while
+ * the thread itself runs, as in RN pendingBackgroundTasksFor (shellProjection.ts): Stop would end that run too.
  */
 internal fun threadBackgroundTasks(
     ref: GoatThreadRef,
@@ -168,7 +167,7 @@ internal fun threadBackgroundTasks(
     processes: List<ThreadBackgroundTask>,
     parentBusy: Boolean,
 ): List<ThreadBackgroundTask> {
-    if (parentBusy) return processes
+    if (parentBusy) return emptyList()
     var countedByHost = 0
     val children = workspace.threads.mapNotNull { summary ->
         val scoped = HostScopedThreadId.parse(summary.id, summary.environmentId)
@@ -235,9 +234,9 @@ internal object ThreadOperationalCopy {
         if (ko) "중지하지 못했습니다: ${names.joinToString()}" else "Could not stop ${names.joinToString()}"
     fun thisThread(ko: Boolean = ComposerCopy.isKorean()) = if (ko) "이 스레드" else "this thread"
 
-    fun stopUnresponsive(forceStopOffered: Boolean, ko: Boolean = ComposerCopy.isKorean()) = when {
-        forceStopOffered && ko -> "실행이 중지 요청에 응답하지 않습니다. 강제 중지를 눌러 종료하세요."
-        forceStopOffered -> "Run is not responding to Stop. Tap Force stop to terminate."
+    fun stopUnresponsive(forceStopAdvertised: Boolean, ko: Boolean = ComposerCopy.isKorean()) = when {
+        forceStopAdvertised && ko -> "실행이 중지 요청에 응답하지 않습니다. 강제 중지를 눌러 종료하세요."
+        forceStopAdvertised -> "Run is not responding to Stop. Tap Force stop to terminate."
         ko -> "실행이 중지 요청에 응답하지 않습니다."
         else -> "Run is not responding to Stop."
     }

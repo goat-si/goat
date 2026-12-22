@@ -57,6 +57,7 @@ import si.goat.mobile.designsystem.components.GoatProviderKind
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.GoalControlAction
 import si.goat.mobile.features.threads.PersistenceControlAction
 import si.goat.mobile.features.threads.ThreadListItemMetadata
@@ -123,7 +124,8 @@ internal fun ThreadOperationalBanners(
         )
     }
 
-    val background = rememberThreadBackgroundTasks(coreClient, ref, card?.processes.orEmpty(), state.isStreaming)
+    val surroundings = rememberThreadSurroundings(coreClient, ref, card?.processes.orEmpty(), state.isStreaming)
+    val background = surroundings.background
     if (background.isNotEmpty()) {
         ThreadBackgroundWorkBanner(
             tasks = background,
@@ -148,7 +150,7 @@ internal fun ThreadOperationalBanners(
         )
     }
 
-    if (composerChipIndicators(state.composerSelection, null).persistent) {
+    if (!surroundings.isBotSession && showsPersistence(state)) {
         val persistence = presentThreadPersistence(
             card = card,
             isStreaming = state.isStreaming,
@@ -182,21 +184,35 @@ internal fun ThreadOperationalBanners(
     }
 }
 
+private data class ThreadSurroundings(val background: List<ThreadBackgroundTask> = emptyList(), val isBotSession: Boolean = false)
+
+/** Persistence mode is on and the model has it (RN useThreadPersistence.tsx). A catalog still loading does not hide it. */
+private fun showsPersistence(state: ThreadUiState): Boolean {
+    val selection = state.composerSelection
+    if (!composerChipIndicators(selection, null).persistent) return false
+    val model = ComposerModelOption.resolve(state.availableModels, selection.modelId, selection.providerInstanceId)
+    return model == null || ModelPickerState.persistenceSource(model) != PersistenceSource.NONE
+}
+
+/** What the thread list knows about this thread: its running children, and whether it is a bot's own chat. */
 @Composable
-private fun rememberThreadBackgroundTasks(
+private fun rememberThreadSurroundings(
     coreClient: GoatCoreClient,
     ref: GoatThreadRef,
     processes: List<ThreadBackgroundTask>,
     parentBusy: Boolean,
-): List<ThreadBackgroundTask> {
+): ThreadSurroundings {
     val flow = remember(coreClient, ref, processes, parentBusy) {
         val metadata = (coreClient as? ThreadsListClient)?.threadsListMetadata
             ?: MutableStateFlow<Map<String, ThreadListItemMetadata>>(emptyMap())
         combine(coreClient.workspace, metadata) { workspace, byId ->
-            threadBackgroundTasks(ref, workspace, byId, processes, parentBusy)
+            ThreadSurroundings(
+                background = threadBackgroundTasks(ref, workspace, byId, processes, parentBusy),
+                isBotSession = resolveThreadChromeMetadata(ref, byId)?.isBotSession == true,
+            )
         }.distinctUntilChanged()
     }
-    return flow.collectAsStateWithLifecycle(initialValue = emptyList()).value
+    return flow.collectAsStateWithLifecycle(initialValue = ThreadSurroundings()).value
 }
 
 /** The one card shape of every row above the composer, shared with the queue strip. */

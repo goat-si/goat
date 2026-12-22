@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.getOrNull
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -240,6 +241,19 @@ class Beta21ComposerBannersSlashBgWorkTest {
         assertNull(findByDescription("Stop background work"))
     }
 
+    @Test
+    fun p112_aBotChatOrAModelWithoutPersistenceShowsNoBanner() {
+        val run = """"activeRunId":"run-1""""
+        val unsupported = running().persistent().copy(availableModels = running().availableModels)
+        for (client in listOf(HostClient(running().persistent(), run, botSession = true), HostClient(unsupported, run))) {
+            mountedThread(client = client) {
+                waitUntil { client.calls("read_page").isNotEmpty() }
+                idle()
+                assertFalse(hasTextContaining("Persistence mode"))
+            }
+        }
+    }
+
     // ---- P1-58: resume without queued messages ----
 
     @Test
@@ -305,6 +319,21 @@ class Beta21ComposerBannersSlashBgWorkTest {
         assertNull(send.config.getOrNull(SemanticsActions.OnLongClick))
     }
 
+    @Test
+    fun p161_aMenuLeftOpenByAnEndingRunDoesNotComeBack() {
+        val client = HostClient(running())
+        val (busy, done) = running() to idle()
+        mountedThread(draft = "Also check the docs", client = client) {
+            longClickDescription("Send message")
+            assertNotNull(findByText("Steer now"))
+            client.thread.value = done
+            waitUntil { findByText("Steer now") == null }
+            client.thread.value = busy
+            waitUntil { findByDescription("Send message")?.config?.getOrNull(SemanticsActions.OnLongClick) != null }
+            assertNull("Only a long press opens it", findByText("Steer now"))
+        }
+    }
+
     // ---- P1-81: background work ----
 
     @Test
@@ -319,6 +348,23 @@ class Beta21ComposerBannersSlashBgWorkTest {
             waitUntil { client.stopped.size == 2 }
             assertEquals(listOf(client.childKey, threadKey), client.stopped.toList())
             assertNotNull("Stop stays pending until the work is gone", findByText("Stopping…"))
+        }
+    }
+
+    @Test
+    fun p181_stopNeverReachesARunningThread() {
+        val process = """"activeBackgroundProcesses":[{"processId":"p1","label":"npm run dev","mode":"monitor","startedAt":"2026-12-22T09:00:00Z"}]"""
+        val client = HostClient(running(), card = """"activeRunId":"run-1",$process""")
+        val done = idle()
+        mountedThread(client = client) {
+            waitUntil { client.calls("read_page").isNotEmpty() }
+            idle()
+            assertNull("Stop here would end the turn", findByDescription("Stop background work"))
+            client.thread.value = done
+            waitUntil { findByText("Running · npm run dev") != null }
+            clickDescription("Stop background work")
+            waitUntil { client.stopped.isNotEmpty() }
+            assertEquals(listOf(threadKey), client.stopped.toList())
         }
     }
 
@@ -344,10 +390,10 @@ class Beta21ComposerBannersSlashBgWorkTest {
         }
     }
 
-    // ---- P2-103: Force stop is only named where the host offers it ----
+    // ---- P2-103: Force stop is only named where the host advertises it ----
 
     @Test
-    fun p2103_forceStopIsNotPromisedWhenTheHostDoesNotAdvertiseIt() = runTest(UnconfinedTestDispatcher()) {
+    fun p2103_forceStopIsNamedOnlyWhereTheHostAdvertisesIt() = runTest(UnconfinedTestDispatcher()) {
         for (advertised in listOf(false, true)) {
             val bridge = FakeNativeClientBridge()
             val client = LiveGoatCoreClient(PenChannel.RELEASE, bridge = bridge, ioDispatcher = Dispatchers.Unconfined)
@@ -365,7 +411,7 @@ class Beta21ComposerBannersSlashBgWorkTest {
             val message = vm.uiState.value.feedbackMessage.orEmpty()
             assertTrue(message, message.startsWith("Run is not responding to Stop"))
             assertEquals(message, advertised, "Force stop" in message)
-            assertEquals(advertised, vm.uiState.value.canForceStop)
+            assertTrue("The control itself stays available", vm.uiState.value.canForceStop)
         }
     }
 
@@ -418,6 +464,46 @@ class Beta21ComposerBannersSlashBgWorkTest {
         runCurrent()
         assertNull(operations.pending.value.persistence)
         assertEquals(listOf("No confirmation yet. Check the thread before retrying."), feedback)
+    }
+
+    @Test
+    fun aSecondCommandWaitsForTheFirstCallToReturn() = runTest {
+        val client = HostClient(running()).apply { gate = CompletableDeferred() }
+        val operations = ThreadOperationsController(client, threadKey, GoatThreadRef(env, rawThread), backgroundScope, {})
+        operations.controlPersistence(PersistenceControlAction.PAUSE, "run-1")
+        advanceTimeBy(15_001L)
+        runCurrent()
+        operations.controlPersistence(PersistenceControlAction.PAUSE, "run-1")
+        assertNull("Nothing was sent, so nothing is pending", operations.pending.value.persistence)
+        client.gate?.complete(Unit)
+        runCurrent()
+        operations.controlPersistence(PersistenceControlAction.PAUSE, "run-1")
+        runCurrent()
+        assertEquals(2, client.calls("persistence_control").size)
+    }
+
+    @Test
+    fun aStoredCardNeverReplacesANewerFrame() = runTest(UnconfinedTestDispatcher()) {
+        val client = LiveGoatCoreClient(PenChannel.RELEASE, bridge = FakeNativeClientBridge(), ioDispatcher = Dispatchers.Unconfined)
+        fun card(seq: Int, wait: Boolean) = """{"id":"thr-1","appliedSeq":$seq""" +
+            (if (wait) ""","providerWait":{"state":"silent","runId":"run-1","since":"2026-12-22T09:00:00Z"}""" else "") + "}"
+        var stored = card(7, wait = true)
+        var whileReading: () -> Unit = {}
+        val operations = ThreadOperationsController(
+            client, "env-hub::thr-1", GoatThreadRef("env-hub", "thr-1"), backgroundScope, {},
+            readStoredCard = { JSONObject(stored).also { whileReading() } },
+        )
+        fun frame(card: String) = operations.acceptFrame(client.runtime, routed("card_changed", """{"type":"card_changed","card":$card}"""))
+        assertTrue(operations.loadLocalCard())
+        assertNotNull("The store fills the card when the screen opens", operations.card.value?.providerWait)
+        whileReading = { frame(card(7, wait = false)) }
+        operations.loadLocalCard()
+        assertNull("A wait cleared during the read stays cleared", operations.card.value?.providerWait)
+        whileReading = {}
+        frame(card(9, wait = false))
+        stored = card(8, wait = true)
+        operations.loadLocalCard()
+        assertNull("An older sequence is ignored", operations.card.value?.providerWait)
     }
 
     @Test
@@ -512,6 +598,7 @@ class Beta21ComposerBannersSlashBgWorkTest {
 
     private fun ThreadDetailSnapshot.persistent() = copy(
         composerSelection = composerSelection.copy(optionSelections = mapOf("persistenceMode" to ComposerOptionValue.Flag(true))),
+        availableModels = availableModels.map { it.copy(modes = it.modes + "Persistent") },
     )
 
     private fun ThreadDetailSnapshot.withTodo() = copy(
@@ -530,6 +617,7 @@ class Beta21ComposerBannersSlashBgWorkTest {
         private val card: String = "",
         private val turnItem: String? = null,
         childRunning: Boolean = false,
+        botSession: Boolean = false,
         private val base: PreviewGoatCoreClient = PreviewGoatCoreClient(),
     ) : GoatCoreClient by base, ThreadsListClient by base, LiveViewHostRpc {
         val rpcs = CopyOnWriteArrayList<Pair<String, JSONObject>>()
@@ -537,7 +625,8 @@ class Beta21ComposerBannersSlashBgWorkTest {
         val sent = CopyOnWriteArrayList<Pair<String, ComposerDispatchMode?>>()
         val childKey = HostScopedThreadId.format(env, "thr-child")
         var refuseStopOf: String? = null
-        private val thread = MutableStateFlow<ThreadDetailSnapshot?>(snapshot)
+        var gate: CompletableDeferred<Unit>? = null
+        val thread = MutableStateFlow<ThreadDetailSnapshot?>(snapshot)
 
         fun calls(method: String): List<JSONObject> = rpcs.filter { it.first == method }.map { it.second }
 
@@ -551,6 +640,8 @@ class Beta21ComposerBannersSlashBgWorkTest {
         override val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>> = MutableStateFlow(
             if (childRunning) {
                 mapOf(childKey to ThreadListItemMetadata(threadId = childKey, environmentId = env, directParentThreadId = rawThread, hasActiveRun = true))
+            } else if (botSession) {
+                mapOf(threadKey to ThreadListItemMetadata(threadId = threadKey, environmentId = env, isBotSession = true))
             } else {
                 emptyMap()
             },
@@ -560,6 +651,7 @@ class Beta21ComposerBannersSlashBgWorkTest {
             environmentId: String?, method: String, params: JSONObject, clientRequestId: String?,
         ): CoreValueResult<String> {
             rpcs += method to params
+            gate?.await()
             return when (method) {
                 "read_page" -> CoreValueResult.Success(
                     """{"hasMore":false,"lines":[{"seq":9,"type":"checkpoint","at":"2026-12-22T09:00:00Z",
