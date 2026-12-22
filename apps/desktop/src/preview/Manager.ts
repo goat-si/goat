@@ -454,6 +454,8 @@ export const createPreviewManager = (
           method,
           params,
           admit,
+          (frameMethod, frameParams, frameId) =>
+            oopifRouter.sendForFrame(tabId, found.session.debugger as unknown as FlattenedDebugger, frameMethod, frameParams, frameId),
         );
       },
       answerJavaScriptDialog: (tabId, answer) => tabs.answerJavaScriptDialog(tabId, answer),

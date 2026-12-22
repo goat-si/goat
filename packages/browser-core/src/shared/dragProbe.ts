@@ -1,13 +1,15 @@
 // HTML5 drag source probe for AutomationDomHelpers.probeDraggableAtPoint, evaluated in an isolated world.
 
+import { SENSITIVE_FIELD_PAGE_SOURCE } from "@goat2/secret-redaction";
+
 const DRAG_PROBE_WORLD_NAME = "goat2-drag-probe";
 
 /**
  * Runs in an isolated world: the HTML5 drag source under (x, y), walking into open shadow roots and back up
  * through shadow hosts to the nearest draggable="true" element. Its text is blanked when it is or holds a
- * password or card field. Only a boolean and at most 256 characters come back.
+ * sensitive field (SENSITIVE_FIELD_PAGE_SOURCE). Only a boolean and at most 256 characters come back.
  */
-export const DRAGGABLE_AT_POINT_SCRIPT = `function(x, y) {
+export const DRAGGABLE_AT_POINT_SCRIPT = `function(x, y) {${SENSITIVE_FIELD_PAGE_SOURCE}
   var el = document.elementFromPoint(x, y);
   for (var depth = 0; el && el.shadowRoot && depth < 32; depth++) {
     var inner = el.shadowRoot.elementFromPoint(x, y);
@@ -20,9 +22,7 @@ export const DRAGGABLE_AT_POINT_SCRIPT = `function(x, y) {
     node = node.nodeType === 11 ? node.host : node.parentNode;
   }
   if (!source) return { draggable: false, text: "" };
-  var sel = 'input[type="password"],input[autocomplete*="password"],input[autocomplete*="cc-"]';
-  var sensitive = !!(source.matches(sel) || source.querySelector(sel));
-  return { draggable: true, text: sensitive ? "" : String(source.textContent || "").trim().slice(0, 256) };
+  return { draggable: true, text: goatHoldsSensitiveField(source) ? "" : String(source.textContent || "").trim().slice(0, 256) };
 }`;
 
 /** Probes the drag source at (x, y); answers "unavailable" when the frame, the world or the script fails. */
