@@ -523,6 +523,7 @@ public struct GoatAppRootView: View {
             .settingsMemoryUndoObserver(workspace: workspaceViewModel)
             .notesOutboxWorker(workspace: workspaceViewModel)
             .incomingShareImportAlerts(viewModel: incomingShareViewModel)
+            .refusedOfflineApprovalAlert { _ = workspaceViewModel.navigator.open(.detail(.thread(.existing($0)))) }
             .onChange(of: scenePhase) { _, phase in
                 ComposerDraftLifecycle.handleScenePhaseChange(phase, store: draftStore)
                 if phase == .active {
@@ -565,7 +566,8 @@ public struct GoatAppRootView: View {
             .onChange(of: workspaceViewModel.bots) { _, _ in
                 reportPresence(for: scenePhase)
             }
-            .onChange(of: workspaceViewModel.machines) { _, _ in
+            .onChange(of: workspaceViewModel.machines, initial: true) { _, machines in
+                GoatMachineNameDirectory.shared.update(machines)
                 syncMultiHostBadge()
             }
             .onChange(of: workspaceViewModel.inboxItems) { _, _ in
@@ -593,10 +595,7 @@ public struct GoatAppRootView: View {
             )
             #endif
             .onAppear {
-                if let pending = PendingNotificationDeepLinkStore.shared.takePending() {
-                    workspaceViewModel.markColdStartUserInteraction()
-                    _ = workspaceViewModel.navigator.open(pending)
-                }
+                if let pending = PendingNotificationDeepLinkStore.shared.takePending() { openNotificationLink(pending) }
                 let pendingShare = PendingIncomingShareHandoffStore.shared.takePending()
                 if pendingShare.hasPending {
                     workspaceViewModel.markColdStartUserInteraction()
@@ -610,10 +609,7 @@ public struct GoatAppRootView: View {
                     .receive(on: DispatchQueue.main)
             ) { notification in
                 if let link = PendingNotificationDeepLinkStore.shared.takePending()
-                    ?? (notification.userInfo?["link"] as? GoatDeepLink) {
-                    workspaceViewModel.markColdStartUserInteraction()
-                    _ = workspaceViewModel.navigator.open(link)
-                }
+                    ?? (notification.userInfo?["link"] as? GoatDeepLink) { openNotificationLink(link) }
             }
             .onReceive(
                 NotificationCenter.default.publisher(for: .goatIncomingShareHandoffDidReceive)
@@ -674,6 +670,15 @@ public struct GoatAppRootView: View {
             IncomingShareDraftRouter.isDraftThreadOpen(in: workspaceViewModel.navigator)
         )
         presentIncomingShareIfPending()
+    }
+
+    /// A push names its machine by another id than the app does, so the link is translated before it opens.
+    private func openNotificationLink(_ link: GoatDeepLink) {
+        workspaceViewModel.markColdStartUserInteraction()
+        Task { @MainActor in
+            let resolved = await link.resolvingPushMachine(with: workspaceViewModel.client)
+            _ = workspaceViewModel.navigator.open(resolved)
+        }
     }
 
     private func refreshIncomingShareInbox(preferredHandoffID: String? = nil) {

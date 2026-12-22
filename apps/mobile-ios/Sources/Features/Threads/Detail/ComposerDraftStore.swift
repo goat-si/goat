@@ -213,6 +213,10 @@ public final class ComposerDraftStore: @unchecked Sendable {
     }
 
     public func draft(for key: String) -> ComposerDraftRecord? { lock.withLock { drafts[key] } }
+    fileprivate func draftKeysAfterReading() -> [String] {
+        if backgroundIO { ioQueue.sync { retryFailedHydration() } }
+        return lock.withLock { Array(drafts.keys) }
+    }
 
     public func setDraft(_ text: String, attachments: [ComposerAttachmentItem], for key: String, now: Date = Date(), pruneUnlisted: Bool = true) {
         let (shouldSchedule, pendingCopies, shouldPrune) = lock.withLock { () -> (Bool, [ComposerAttachmentItem], Bool) in
@@ -594,4 +598,27 @@ public final class ComposerDraftStore: @unchecked Sendable {
         return "\(base)/t3-composer-attachments/\(name)"
     }
     #endif
+}
+
+// MARK: - Removed machines
+
+extension ComposerDraftStore {
+    /// True when a draft key names this machine: "<machine>::<thread>", and "default::<machine>::<thread>" from a composer
+    /// that knew the machine only through its thread id.
+    static func draftKey(_ key: String, belongsTo environmentID: String) -> Bool {
+        guard !environmentID.isEmpty else { return false }
+        return key.hasPrefix("\(environmentID)::") || key.hasPrefix("default::\(environmentID)::")
+    }
+
+    /// Deletes every draft of a removed machine with its attachments. Waits for the first read of the file, so that no
+    /// draft can come back from it.
+    public func removeDrafts(environmentID: String) {
+        let keys = draftKeysAfterReading().filter { Self.draftKey($0, belongsTo: environmentID) }
+        guard !keys.isEmpty else { return }
+        for key in keys {
+            setDraft("", attachments: [], for: key)
+            postDraftChange(for: key)
+        }
+        flush()
+    }
 }
