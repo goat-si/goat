@@ -5,8 +5,11 @@ package si.goat.mobile.features.richcontent.math
  * AST node count, and matrix cell caps. Any construct outside the supported subset or exceeding
  * hostile-input bounds returns [MathParseResult.Unsupported] so the caller falls back cleanly to
  * the code block RN shows when math rendering is off.
+ *
+ * [display] is TeX's display style, a formula on lines of its own: sums and integrals grow and the limits of `\sum`,
+ * `\prod` and `\lim` stack. Inline math ([display] false) keeps the operator at text size with its limits beside it.
  */
-fun parseMathTex(raw: String): MathParseResult {
+fun parseMathTex(raw: String, display: Boolean = true): MathParseResult {
     if (raw.length > MathLimits.MAX_TEX_LENGTH) {
         return MathParseResult.Unsupported("Math exceeds maximum length (${MathLimits.MAX_TEX_LENGTH})")
     }
@@ -14,7 +17,7 @@ fun parseMathTex(raw: String): MathParseResult {
     if (trimmed.isEmpty()) {
         return MathParseResult.Unsupported("Empty math expression")
     }
-    val parser = MathTexParser(trimmed)
+    val parser = MathTexParser(trimmed, display)
     return try {
         val node = parser.parseDocument()
         MathParseResult.Supported(node)
@@ -25,10 +28,19 @@ fun parseMathTex(raw: String): MathParseResult {
 
 private class UnsupportedMathException(message: String) : RuntimeException(message)
 
-private class MathTexParser(private val src: String) {
+private const val DISPLAY_OPERATOR_SCALE = 1.35f
+private const val DISPLAY_INTEGRAL_SCALE = 1.7f
+private const val TAG_GAP_EM = 2f
+
+private fun Char.isAsciiLetter(): Boolean = this in 'a'..'z' || this in 'A'..'Z'
+
+private class MathTexParser(private val src: String, private var displayStyle: Boolean) {
     private var pos: Int = 0
     private var depth: Int = 0
     private var nodeCount: Int = 0
+
+    /** The `\tag` of the current line, drawn after the line however early it was written. */
+    private var pendingTag: MathNode? = null
 
     private fun countNode(): Unit {
         nodeCount++
@@ -42,10 +54,12 @@ private class MathTexParser(private val src: String) {
         if (depth > MathLimits.MAX_NESTING_DEPTH) {
             throw UnsupportedMathException("Math exceeds nesting depth limit (${MathLimits.MAX_NESTING_DEPTH})")
         }
+        val outerDisplayStyle = displayStyle
         return try {
             block()
         } finally {
             depth--
+            displayStyle = outerDisplayStyle
         }
     }
 
@@ -59,6 +73,7 @@ private class MathTexParser(private val src: String) {
             if (src.startsWith("\\\\", pos)) {
                 pos += 2
                 consumeOptionalBracketSpacing()
+                takeTag(currentRow)
                 lines += listOf(collapseRow(currentRow.toList()))
                 currentRow.clear()
                 sawLineBreak = true
@@ -72,6 +87,7 @@ private class MathTexParser(private val src: String) {
             }
             currentRow += parseAtomWithScripts(styleOverride = null)
         }
+        takeTag(currentRow)
         if (!sawLineBreak) {
             if (currentRow.isEmpty()) throw UnsupportedMathException("Empty math expression")
             return collapseRow(currentRow)
@@ -84,6 +100,14 @@ private class MathTexParser(private val src: String) {
         }
         countNode()
         return MathNode.Matrix(MathMatrixKind.ALIGNED, lines)
+    }
+
+    private fun takeTag(row: MutableList<MathNode>) {
+        val tag = pendingTag ?: return
+        pendingTag = null
+        countNode()
+        row += MathNode.Space(TAG_GAP_EM)
+        row += tag
     }
 
     private fun parseSequence(
@@ -121,6 +145,7 @@ private class MathTexParser(private val src: String) {
 
     private fun parseAtomWithScripts(styleOverride: MathTextStyle?): MathNode {
         val base = parseAtom(styleOverride)
+        var stackLimits = base is MathNode.Brace || (displayStyle && base is MathNode.Run && base.isBigOperator)
         var sub: MathNode? = null
         var sup: MathNode? = null
         while (true) {
@@ -151,11 +176,21 @@ private class MathTexParser(private val src: String) {
                         MathNode.Row(listOf(sup, primeNode))
                     }
                 }
+                '\\' -> when {
+                    isControlWordAt(pos, "limits") -> {
+                        pos += "\\limits".length
+                        stackLimits = true
+                    }
+                    isControlWordAt(pos, "nolimits") -> {
+                        pos += "\\nolimits".length
+                        stackLimits = false
+                    }
+                    else -> break
+                }
                 else -> break
             }
         }
         if (sub == null && sup == null) return base
-        val stackLimits = base is MathNode.Run && base.isBigOperator
         countNode()
         return MathNode.Script(base = base, subscript = sub, superscript = sup, stackLimits = stackLimits)
     }
@@ -163,23 +198,33 @@ private class MathTexParser(private val src: String) {
     private fun parseScriptArgument(styleOverride: MathTextStyle?): MathNode {
         skipWhitespaceAndComments()
         if (pos >= src.length) throw UnsupportedMathException("Missing script argument")
+        displayStyle = false
         return if (src[pos] == '{') {
             pos++
             parseSequence(stopAtBrace = true, styleOverride = styleOverride)
         } else {
-            parseAtom(styleOverride)
+            parseSingleToken(styleOverride)
         }
     }
 
-    private fun parseRequiredGroup(styleOverride: MathTextStyle?): MathNode {
+    /** An argument without braces is one token, so `x^12` raises only the 1 and `\frac12` is one half. */
+    private fun parseSingleToken(styleOverride: MathTextStyle?): MathNode =
+        if (src[pos] in '0'..'9' || src[pos].code >= 0x80) {
+            parsePlainToken(styleOverride, single = true)
+        } else {
+            parseAtom(styleOverride)
+        }
+
+    private fun parseRequiredGroup(styleOverride: MathTextStyle?, textStyle: Boolean = false): MathNode {
         skipWhitespaceAndComments()
         if (pos >= src.length) throw UnsupportedMathException("Missing required argument")
         return withDepth {
+            if (textStyle) displayStyle = false
             if (src[pos] == '{') {
                 pos++
                 parseSequence(stopAtBrace = true, styleOverride = styleOverride)
             } else {
-                parseAtom(styleOverride)
+                parseSingleToken(styleOverride)
             }
         }
     }
@@ -201,14 +246,14 @@ private class MathTexParser(private val src: String) {
         return parsePlainToken(styleOverride)
     }
 
-    private fun parsePlainToken(styleOverride: MathTextStyle?): MathNode {
+    private fun parsePlainToken(styleOverride: MathTextStyle?, single: Boolean = false): MathNode {
         val c = src[pos]
         pos++
         countNode()
         return when {
             c in '0'..'9' -> {
                 val sb = StringBuilder().append(c)
-                while (pos < src.length && (src[pos] in '0'..'9' || (src[pos] == '.' && pos + 1 < src.length && src[pos + 1] in '0'..'9'))) {
+                while (!single && pos < src.length && (src[pos] in '0'..'9' || (src[pos] == '.' && pos + 1 < src.length && src[pos + 1] in '0'..'9'))) {
                     sb.append(src[pos])
                     pos++
                 }
@@ -231,8 +276,35 @@ private class MathTexParser(private val src: String) {
             c == '/' || c == '|' || c == '(' || c == ')' || c == '[' || c == ']' ||
                 c == ',' || c == ';' || c == ':' || c == '.' || c == '!' || c == '?' ->
                 MathNode.Run(c.toString(), uprightOrBold(styleOverride))
+            c.code >= 0x80 -> {
+                pos--
+                parseNonAsciiToken(styleOverride, single)
+            }
             else -> throw UnsupportedMathException("Unsupported character '$c'")
         }
+    }
+
+    /** Korean, accented and other letters written outside `\text`: neighbours join into one upright run, so words keep their shape. */
+    private fun parseNonAsciiToken(styleOverride: MathTextStyle?, single: Boolean): MathNode {
+        val start = pos
+        val first = src.codePointAt(pos)
+        pos += Character.charCount(first)
+        val symbol = src.substring(start, pos)
+        if (symbol in MathSymbols.DIRECT_OPERATORS) {
+            return MathNode.Run(symbol, uprightOrBold(styleOverride), isOperator = true)
+        }
+        if (symbol in MathSymbols.DIRECT_SYMBOLS) return MathNode.Run(symbol, uprightOrBold(styleOverride))
+        if (!Character.isLetter(first)) throw UnsupportedMathException("Unsupported character '$symbol'")
+        if (Character.UnicodeScript.of(first) == Character.UnicodeScript.GREEK) {
+            return MathNode.Run(symbol, styleOverride ?: MathTextStyle.ITALIC)
+        }
+        while (pos < src.length && src[pos].code >= 0x80) {
+            val next = src.codePointAt(pos)
+            val joins = Character.getType(next) == Character.NON_SPACING_MARK.toInt() || (!single && Character.isLetter(next))
+            if (!joins) break
+            pos += Character.charCount(next)
+        }
+        return MathNode.Run(src.substring(start, pos), styleOverride ?: MathTextStyle.UPRIGHT)
     }
 
     private fun parseCommand(styleOverride: MathTextStyle?): MathNode {
@@ -240,7 +312,7 @@ private class MathTexParser(private val src: String) {
         if (pos >= src.length) throw UnsupportedMathException("Trailing backslash")
         val next = src[pos]
         // Single non-letter control symbol
-        if (!next.isLetter()) {
+        if (!next.isAsciiLetter()) {
             pos++
             countNode()
             return when (next) {
@@ -255,7 +327,7 @@ private class MathTexParser(private val src: String) {
             }
         }
         val nameStart = pos
-        while (pos < src.length && src[pos].isLetter()) pos++
+        while (pos < src.length && src[pos].isAsciiLetter()) pos++
         // Allow trailing '*' on environment commands like \begin{align*} handled inside readBraceLiteral
         val name = src.substring(nameStart, pos)
         return handleControlWord(name, styleOverride)
@@ -264,10 +336,48 @@ private class MathTexParser(private val src: String) {
     private fun handleControlWord(name: String, styleOverride: MathTextStyle?): MathNode {
         when (name) {
             "frac", "dfrac", "tfrac" -> {
-                val num = parseRequiredGroup(styleOverride)
-                val den = parseRequiredGroup(styleOverride)
+                val num = parseRequiredGroup(styleOverride, textStyle = true)
+                val den = parseRequiredGroup(styleOverride, textStyle = true)
                 countNode()
                 return MathNode.Fraction(num, den)
+            }
+            "binom", "dbinom", "tbinom" -> {
+                val upper = parseRequiredGroup(styleOverride, textStyle = true)
+                val lower = parseRequiredGroup(styleOverride, textStyle = true)
+                countNode()
+                countNode()
+                val pair = MathNode.Fraction(upper, lower, rule = false)
+                return MathNode.Delimited(MathDelimiter.LPAREN, MathDelimiter.RPAREN, pair)
+            }
+            "boxed" -> {
+                val body = parseRequiredGroup(styleOverride)
+                countNode()
+                return MathNode.Boxed(body)
+            }
+            "underbrace", "overbrace" -> {
+                val body = parseRequiredGroup(styleOverride)
+                countNode()
+                return MathNode.Brace(body, over = name == "overbrace")
+            }
+            "overset", "stackrel", "underset" -> {
+                val mark = parseRequiredGroup(styleOverride, textStyle = true)
+                val base = parseRequiredGroup(styleOverride)
+                countNode()
+                return MathNode.Script(
+                    base = base,
+                    subscript = mark.takeIf { name == "underset" },
+                    superscript = mark.takeIf { name != "underset" },
+                    stackLimits = true,
+                )
+            }
+            "tag" -> {
+                if (pendingTag != null) throw UnsupportedMathException("Multiple '\\tag'")
+                val starred = pos < src.length && src[pos] == '*'
+                if (starred) pos++
+                val text = readTextBraceGroup()
+                countNode()
+                pendingTag = MathNode.Run(if (starred) text else "($text)", MathTextStyle.UPRIGHT)
+                return MathNode.Space(0f)
             }
             "sqrt" -> {
                 skipWhitespaceAndComments()
@@ -302,14 +412,6 @@ private class MathTexParser(private val src: String) {
                 countNode()
                 return MathNode.Run(text, MathTextStyle.ITALIC)
             }
-            "mathbb" -> {
-                val literal = readTextBraceGroup()
-                val mapped = buildString {
-                    for (ch in literal) append(MathSymbols.BLACKBOARD_BOLD[ch] ?: ch.toString())
-                }
-                countNode()
-                return MathNode.Run(mapped, MathTextStyle.UPRIGHT)
-            }
             "left" -> {
                 val leftDelim = parseDelimiter()
                 val body = withDepth { parseSequence(stopAtRight = true, styleOverride = styleOverride) }
@@ -324,12 +426,23 @@ private class MathTexParser(private val src: String) {
             "right" -> throw UnsupportedMathException("Unmatched '\\right'")
             "begin" -> return parseEnvironment(styleOverride)
             "end" -> throw UnsupportedMathException("Unmatched '\\end'")
-            "displaystyle", "textstyle", "scriptstyle", "limits", "nolimits" -> {
+            "displaystyle", "textstyle", "scriptstyle" -> {
+                displayStyle = name == "displaystyle"
+                countNode()
+                return MathNode.Space(0f)
+            }
+            "limits", "nolimits", "notag", "nonumber" -> {
                 countNode()
                 return MathNode.Space(0f)
             }
         }
 
+        MathSymbols.ALPHABET_COMMANDS[name]?.let { alphabet ->
+            skipWhitespaceAndComments()
+            val literal = if (pos < src.length && src[pos].isAsciiLetter()) src[pos++].toString() else readTextBraceGroup()
+            countNode()
+            return MathNode.Run(literal.map(alphabet::map).joinToString(""), MathTextStyle.UPRIGHT)
+        }
         MathSymbols.FONT_STYLE_COMMANDS[name]?.let { return parseRequiredGroup(it) }
         MathSymbols.ACCENT_COMMANDS[name]?.let { accent ->
             val body = parseRequiredGroup(styleOverride)
@@ -360,11 +473,13 @@ private class MathTexParser(private val src: String) {
         }
         MathSymbols.BIG_OPERATORS[name]?.let { glyph ->
             countNode()
-            return MathNode.Run(glyph, uprightOrBold(styleOverride), isBigOperator = true)
+            val scale = if (displayStyle && glyph.length == 1) DISPLAY_OPERATOR_SCALE else 1f
+            return MathNode.Run(glyph, uprightOrBold(styleOverride), isBigOperator = true, glyphScale = scale)
         }
         MathSymbols.INTEGRAL_OPERATORS[name]?.let { glyph ->
             countNode()
-            return MathNode.Run(glyph, uprightOrBold(styleOverride))
+            val scale = if (displayStyle) DISPLAY_INTEGRAL_SCALE else 1f
+            return MathNode.Run(glyph, uprightOrBold(styleOverride), glyphScale = scale)
         }
         if (name in MathSymbols.NAMED_FUNCTIONS) {
             countNode()
@@ -456,7 +571,7 @@ private class MathTexParser(private val src: String) {
                     '|' -> { pos++; MathDelimiter.DOUBLE_PIPE }
                     else -> {
                         val start = pos
-                        while (pos < src.length && src[pos].isLetter()) pos++
+                        while (pos < src.length && src[pos].isAsciiLetter()) pos++
                         MathSymbols.DELIMITER_COMMANDS[src.substring(start, pos)]
                             ?: throw UnsupportedMathException("Unsupported delimiter")
                     }
@@ -471,6 +586,8 @@ private class MathTexParser(private val src: String) {
         val kind = MathSymbols.MATRIX_ENVIRONMENTS[envName]
             ?: throw UnsupportedMathException("Unsupported environment '$envName'")
         return withDepth {
+            // Aligned and gathered lines are display formulas. The cells of a matrix or of cases are text style.
+            if (kind != MathMatrixKind.ALIGNED && kind != MathMatrixKind.GATHERED) displayStyle = false
             val rows = mutableListOf<List<MathNode>>()
             var currentRow = mutableListOf<MathNode>()
             var totalCells = 0
@@ -486,11 +603,14 @@ private class MathTexParser(private val src: String) {
                         throw UnsupportedMathException("Mismatched \\end{$closing} for \\begin{$envName}")
                     }
                     if (currentRow.isNotEmpty()) {
+                        tagLastCell(currentRow)
                         rows += currentRow
                     }
                     break
                 }
+                val cellStyle = displayStyle
                 val cell = parseSequence(stopAtCellEnd = true, styleOverride = styleOverride)
+                displayStyle = cellStyle
                 totalCells++
                 if (totalCells > MathLimits.MAX_MATRIX_CELLS) {
                     throw UnsupportedMathException("Matrix exceeds cell limit (${MathLimits.MAX_MATRIX_CELLS})")
@@ -505,6 +625,7 @@ private class MathTexParser(private val src: String) {
                     src.startsWith("\\\\", pos) -> {
                         pos += 2
                         consumeOptionalBracketSpacing()
+                        tagLastCell(currentRow)
                         rows += currentRow
                         if (rows.size > MathLimits.MAX_MATRIX_ROWS) {
                             throw UnsupportedMathException("Matrix exceeds row limit (${MathLimits.MAX_MATRIX_ROWS})")
@@ -519,6 +640,13 @@ private class MathTexParser(private val src: String) {
             countNode()
             MathNode.Matrix(kind, rows)
         }
+    }
+
+    private fun tagLastCell(row: MutableList<MathNode>) {
+        if (pendingTag == null) return
+        val cell = mutableListOf(row.removeAt(row.lastIndex))
+        takeTag(cell)
+        row += collapseRow(cell)
     }
 
     private fun consumeOptionalBracketSpacing() {
@@ -549,7 +677,7 @@ private class MathTexParser(private val src: String) {
         if (src[index] != '\\') return false
         if (!src.startsWith(word, index + 1)) return false
         val after = index + 1 + word.length
-        return after >= src.length || !src[after].isLetter()
+        return after >= src.length || !src[after].isAsciiLetter()
     }
 
     private fun uprightOrBold(override: MathTextStyle?): MathTextStyle = when (override) {

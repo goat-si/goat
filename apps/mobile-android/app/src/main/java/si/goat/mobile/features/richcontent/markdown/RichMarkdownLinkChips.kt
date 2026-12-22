@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -111,7 +112,7 @@ internal fun rememberRichMarkdownInlineContent(
     val formulas = remember(annotated) {
         annotated.getStringAnnotations(INLINE_MATH_TAG, 0, annotated.length).map { it.item }
     }
-    val inlineMath = rememberInlineMathContent(formulas, style.fontSize, colors.foreground)
+    val inlineMath = rememberInlineMathContent(formulas, style, style.color.takeOrElse { colors.foreground })
     val threadChipLabels = remember(annotated) {
         annotated.getStringAnnotations(THREAD_CHIP_TAG, 0, annotated.length).map { it.item }.distinct()
     }
