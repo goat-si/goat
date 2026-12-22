@@ -84,6 +84,7 @@ pub mod link_codes {
     pub const QR_EXPIRED: &str = "ERR_PAIRING_QR_EXPIRED";
     pub const QR_RELAY_NOT_ALLOWED: &str = "ERR_PAIRING_QR_RELAY_NOT_ALLOWED";
     pub const QR_INVALID: &str = "ERR_PAIRING_QR_INVALID";
+    pub const UNTRUSTED_HOST: &str = "ERR_PAIRING_UNTRUSTED_HOST";
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -560,6 +561,12 @@ fn parse_http_direct_uri(
         && scheme == "https"
         && is_https_pen_route(parsed.host_str().unwrap_or_default(), parsed.path())
     {
+        if parsed.port().is_some() {
+            return Err(PenServiceError::new(
+                link_codes::UNTRUSTED_HOST,
+                "custom ports are forbidden on https pairing links",
+            ));
+        }
         let is_repeated = parsed.query_pairs().filter(|(k, _)| k == "pen").count() > 1;
         let qr = decode_https_pen(pen, is_repeated, ctx)?;
         let mut output = build_pen_qr_output(qr, Some(scheme.to_owned()));
@@ -951,3 +958,7 @@ fn hex_nibble(b: u8) -> Option<u8> {
 #[cfg(test)]
 #[path = "link_parser_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "link_parser_port_tests.rs"]
+mod port_tests;
