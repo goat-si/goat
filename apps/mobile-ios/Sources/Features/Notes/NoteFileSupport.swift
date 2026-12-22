@@ -32,7 +32,7 @@ extension NoteDetailViewModel {
     /// Downloads the attachment a link or image in this note names.
     func loadNoteFile(_ source: String) async throws -> URL {
         guard let file = NoteFilePath.resolve(notePath: path, source: source) else {
-            throw GoatCoreError.rpcFailure(message: NotesL10n.noteFileUnavailable())
+            throw GoatCoreError.rpcFailure(message: NotesL10n.noteLinkNotAnAttachment())
         }
         return try await client.loadNoteFile(environmentID: environmentID, path: file)
     }

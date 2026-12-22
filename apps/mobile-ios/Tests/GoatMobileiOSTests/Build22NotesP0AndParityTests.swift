@@ -114,13 +114,11 @@ final class Build22NotesP0AndParityTests: XCTestCase {
             entered = true
             enteredWaiter?.resume()
             enteredWaiter = nil
-            if opened { return }
-            await withCheckedContinuation { openWaiter = $0 }
+            if !opened { await withCheckedContinuation { openWaiter = $0 } }
         }
 
         func waitUntilEntered() async {
-            if entered { return }
-            await withCheckedContinuation { enteredWaiter = $0 }
+            if !entered { await withCheckedContinuation { enteredWaiter = $0 } }
         }
 
         func open() {
@@ -167,7 +165,6 @@ final class Build22NotesP0AndParityTests: XCTestCase {
         lazy var worker = NotesOutboxWorker(client: hub, outbox: outbox, coordinator: coordinator) { [unowned self] in connected }
 
         init(backend: (any GoatNotesOutboxBackend)? = nil) { outbox = GoatNotesOutboxStore(backend: backend) }
-
         func detail(_ path: String = Build22NotesP0AndParityTests.path, editing: Bool = false) -> NoteDetailViewModel {
             NoteDetailViewModel(
                 environmentID: Build22NotesP0AndParityTests.env, path: path, client: hub,
@@ -284,6 +281,21 @@ final class Build22NotesP0AndParityTests: XCTestCase {
         XCTAssertTrue(note.shouldPreventLeave)
         note.cancelEditing()
         XCTAssertFalse(note.shouldPreventLeave)
+
+        // During a save only typing the save does not carry blocks leaving.
+        let gate = Gate()
+        bench.hub.writeGate = gate
+        note.isEditing = true
+        note.body = "Sent"
+        let save = Task { await note.save() }
+        await gate.waitUntilEntered()
+        XCTAssertFalse(note.shouldPreventLeave, "The text being sent is stored")
+        note.body = "Sent plus typing"
+        XCTAssertTrue(note.shouldPreventLeave)
+        gate.open()
+        _ = await save.value
+        XCTAssertTrue(note.shouldPreventLeave)
+        XCTAssertEqual(note.body, "Sent plus typing")
     }
 
     func testDiscardRemovesOnlyTheDraftThePersonWasAskedAbout() async throws {
@@ -296,7 +308,6 @@ final class Build22NotesP0AndParityTests: XCTestCase {
         XCTAssertFalse(note.discardEdits(expectedUpdatedAtMs: asked.localUpdatedAtMs))
         XCTAssertEqual(bench.row()?.body, "Second")
         XCTAssertNotNil(note.errorMessage)
-
         _ = try bench.outbox.markInFlight(environmentID: Self.env, path: Self.path)
         XCTAssertFalse(note.discardEdits(), "A draft that is being sent stays")
         _ = try bench.outbox.releaseInFlight(environmentID: Self.env, path: Self.path)
@@ -476,8 +487,7 @@ final class Build22NotesP0AndParityTests: XCTestCase {
         let third = Task { await bench.worker.flush(environmentID: Self.env) }
         gate.open()
         await first.value
-        await second.value
-        await third.value
+        _ = await (second.value, third.value)
         XCTAssertEqual(bench.hub.writes.map(\.path), ["one.md", "empty.md"], "Only the second pass sends the requested empty note")
         XCTAssertNil(bench.row("empty.md"))
         // The worker is idle again and accepts new work.
@@ -558,7 +568,7 @@ final class Build22NotesP0AndParityTests: XCTestCase {
         XCTAssertFalse(saved)
         XCTAssertTrue(bench.hub.writes.isEmpty)
         XCTAssertEqual(bench.row()?.body, "Phone text plus typing")
-        // The conflict screen's own acknowledgement then leaves the newer text waiting on the new revision.
+        // Its own acknowledgement then leaves the newer text waiting on the new revision.
         let remaining = try bench.outbox.settleDelivery(of: sent, savedRevision: "hub-9")
         XCTAssertEqual(remaining?.body, "Phone text plus typing")
         XCTAssertEqual(remaining?.baseRevision, "hub-9")
@@ -635,13 +645,9 @@ final class Build22NotesP0AndParityTests: XCTestCase {
         XCTAssertEqual(NoteFilePath.resolve(notePath: "work/a.md", source: "../" + file), file)
         XCTAssertEqual(NoteFilePath.resolve(notePath: "work/a.md", source: "/%2Eattachments/0123456789abcdef.png"), file)
         for source in [
-            "https://example.com/.attachments/0123456789abcdef.png", "//example.com/" + file, "file:///" + file,
-            "../" + file, "/.git/config", "/.attachments/../secret.md", "/.attachments/0123456789abcdef.png%0A",
-            "/.attachments/0123456789ABCDEF.png", "/.attachments/x.png", "/.attachments/sub/0123456789abcdef.png",
-            "other.md", "", "/.attachments/%ZZ",
-        ] {
-            XCTAssertNil(NoteFilePath.resolve(notePath: "a.md", source: source), source)
-        }
+            "https://example.com/" + file, "//example.com/" + file, "file:///" + file, "../" + file, "/.git/config", "/.attachments/../secret.md",
+            "/" + file + "%0A", "/.attachments/0123456789ABCDEF.png", "/.attachments/x.png", "/.attachments/sub/0123456789abcdef.png", "other.md", "", "/.attachments/%ZZ",
+        ] { XCTAssertNil(NoteFilePath.resolve(notePath: "a.md", source: source), source) }
     }
 
     func testLiveClientSignsAndDownloadsANoteFile() async throws {
@@ -674,8 +680,7 @@ final class Build22NotesP0AndParityTests: XCTestCase {
         let (client, bridge) = try await makeLiveHub(scopes: ["orchestration:read", "orchestration:operate"])
         let file = ".attachments/0123456789abcdef.png"
         do {
-            _ = try await client.loadNoteFile(environmentID: Self.env, path: file)
-            XCTFail("Expected a refusal")
+            _ = try await client.loadNoteFile(environmentID: Self.env, path: file); XCTFail("Expected a refusal")
         } catch {
             XCTAssertEqual(error.localizedDescription, GoatCoreError.rpcFailure(message: NotesL10n.noteFileNotPermitted()).localizedDescription)
         }
@@ -765,10 +770,7 @@ final class Build22NotesP0AndParityTests: XCTestCase {
     private func XCTAssertThrowsAsync(
         _ body: () async throws -> Void, file: StaticString = #filePath, line: UInt = #line
     ) async {
-        do {
-            try await body()
-            XCTFail("Expected an error", file: file, line: line)
-        } catch {}
+        do { try await body(); XCTFail("Expected an error", file: file, line: line) } catch {}
     }
 
     private func makeLiveHub(scopes: [String]) async throws -> (LiveGoatCoreClient, FakeNativeClientBridge) {

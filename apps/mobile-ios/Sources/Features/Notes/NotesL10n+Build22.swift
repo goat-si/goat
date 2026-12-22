@@ -83,6 +83,10 @@ public extension NotesL10n {
         text("This file is not in your notes.", "노트에 없는 파일이에요.", locale)
     }
 
+    static func noteLinkNotAnAttachment(locale: Locale = GoatL10n.activeLocale) -> String {
+        text("Only files attached to a note open here.", "노트에 첨부된 파일만 여기에서 열 수 있어요.", locale)
+    }
+
     static func noteFileNotPermitted(locale: Locale = GoatL10n.activeLocale) -> String {
         text("This connection cannot read files on the hub.", "이 연결로는 허브의 파일을 읽을 수 없어요.", locale)
     }

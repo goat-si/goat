@@ -178,9 +178,10 @@ public final class NoteDetailViewModel: NoteDeliveryObserving {
         conflictCurrent != nil
     }
 
-    /// Leaving now would drop typing that is stored nowhere. A running save has already stored it.
+    /// Leaving now would drop typing that is stored nowhere. A running save has stored what it sends, so only typing
+    /// added since then counts.
     public var shouldPreventLeave: Bool {
-        isEditing && isDirty && !isSaving
+        isEditing && isDirty
     }
 
     public var canRefresh: Bool {

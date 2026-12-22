@@ -15,22 +15,26 @@ private struct NoteSwipeBackBlocker: UIViewControllerRepresentable {
     final class Controller: UIViewController {
         /// Only gestures this view turned off, so it never enables one that was off before.
         private var blockedGestures: [UIGestureRecognizer] = []
+        /// False while another screen covers the note, so its swipe-back is left alone.
+        private var isVisible = false
         var isBlocked = false {
             didSet { apply() }
         }
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
+            isVisible = true
             apply()
         }
 
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
+            isVisible = false
             restore()
         }
 
         private func apply() {
-            guard isBlocked else { return restore() }
+            guard isBlocked, isVisible else { return restore() }
             for gesture in popGestures where gesture.isEnabled {
                 gesture.isEnabled = false
                 blockedGestures.append(gesture)
