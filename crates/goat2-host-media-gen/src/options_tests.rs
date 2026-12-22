@@ -145,22 +145,43 @@ fn quality_is_checked_against_the_chosen_model() {
 fn output_format_is_checked_against_the_chosen_model() {
     let mut a = openai(None, None);
     a.output_format = Some("webp".into());
-    let req = validate(&a).unwrap();
-    assert_eq!(req.output_format, "webp");
-    assert_eq!(req.requested_output_format.as_deref(), Some("webp"));
+    assert_eq!(validate(&a).unwrap().output_format, "webp");
     a.output_format = Some("jpg".into());
     assert_eq!(validate(&a).unwrap().output_format, "jpeg");
-
-    let mut x = args(MediaProviderChoice::Xai, "grok-imagine-image-2.0");
-    x.output_format = Some("webp".into());
+    a.output_format = Some("gif".into());
     assert!(matches!(
-        validate(&x).unwrap_err(),
-        MediaGenError::UnsupportedCapability(_)
+        validate(&a).unwrap_err(),
+        MediaGenError::InvalidRequest(_)
     ));
-    // A model without a format choice keeps accepting the PNG default it always returned.
-    x.output_format = Some("png".into());
-    let req = validate(&x).unwrap();
-    assert_eq!(req.requested_output_format, None);
+
+    // Models without a format choice keep accepting the values agents always sent: the baseline
+    // returned an image for them, and the recorded format comes from the file bytes.
+    for (provider, model) in [
+        (MediaProviderChoice::Xai, "grok-imagine-image-2.0"),
+        (MediaProviderChoice::Google, "gemini-nano-banana-3"),
+    ] {
+        for format in ["png", "jpeg", "webp"] {
+            let mut x = args(provider.clone(), model);
+            x.output_format = Some(format.into());
+            assert_eq!(
+                validate(&x).unwrap().output_format,
+                format,
+                "{model} {format}"
+            );
+        }
+    }
+}
+
+#[test]
+fn auto_routing_keeps_models_without_a_format_choice_for_jpeg() {
+    let mut a = args(MediaProviderChoice::Auto, "");
+    a.model = None;
+    a.output_format = Some("jpeg".into());
+    let req = validate_generate_image(&a, &policy(), |name| {
+        name == crate::capabilities::SECRET_GEMINI_API_KEY
+    })
+    .unwrap();
+    assert_eq!(req.provider, "google");
 }
 
 #[test]
@@ -440,7 +461,8 @@ async fn openai_request_carries_the_ratio_size_and_quality_and_records_them() {
     }
     assert_eq!(result.resolution.as_deref(), Some("1536x1024"));
     assert_eq!(result.quality.as_deref(), Some("high"));
-    assert_eq!(result.output_format.as_deref(), Some("webp"));
+    // The recorded format is read from the bytes: the mock answers with a PNG.
+    assert_eq!(result.output_format.as_deref(), Some("png"));
     assert_eq!(result.transparent_background, Some(true));
 
     let lib = MediaLibrary::new(&data_dir).unwrap();
@@ -452,7 +474,7 @@ async fn openai_request_carries_the_ratio_size_and_quality_and_records_them() {
         .unwrap();
     assert_eq!(item.resolution.as_deref(), Some("1536x1024"));
     assert_eq!(item.quality.as_deref(), Some("high"));
-    assert_eq!(item.output_format.as_deref(), Some("webp"));
+    assert_eq!(item.output_format.as_deref(), Some("png"));
     assert_eq!(item.transparent_background, Some(true));
     assert_eq!(item.aspect_ratio.as_deref(), Some("3:2"));
 
@@ -460,16 +482,19 @@ async fn openai_request_carries_the_ratio_size_and_quality_and_records_them() {
     let mut x = args(MediaProviderChoice::Xai, "grok-imagine-image-2.0");
     x.quality = Some("medium".into());
     x.resolution = Some("2k".into());
+    x.output_format = Some("jpeg".into());
     let result = svc.generate_image(&studio_ctx(), &x).await.unwrap();
     {
         let sent = bodies.lock().unwrap();
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[1]["quality"], "medium");
         assert_eq!(sent[1]["resolution"], "2k");
+        // xAI documents no format parameter, so none is sent.
+        assert!(sent[1].get("output_format").is_none());
     }
     assert_eq!(result.quality.as_deref(), Some("medium"));
     assert_eq!(result.resolution.as_deref(), Some("2k"));
-    assert_eq!(result.output_format, None);
+    assert_eq!(result.output_format.as_deref(), Some("png"));
     assert_eq!(result.transparent_background, None);
 }
 
