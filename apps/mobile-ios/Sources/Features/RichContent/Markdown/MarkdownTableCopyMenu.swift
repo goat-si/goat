@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// The copy button under a table, with the forms a table can be copied in (web `MarkdownTable.tsx`).
 struct MarkdownTableCopyMenu: View {
@@ -60,3 +63,37 @@ enum MarkdownTableCellStyles {
         return text
     }
 }
+
+#if canImport(UIKit)
+extension MarkdownTableCellStyles {
+    /// The same for the UIKit text of a cell with formulas.
+    static func apply(
+        _ style: UInt8, to text: NSMutableAttributedString, range: NSRange, span: MarkdownInlineSpan,
+        body: UIFont, bold: UIFont, codeBackground: UIColor
+    ) {
+        let isLink: Bool
+        var font: UIFont
+        switch span {
+        case .strikethrough: (isLink, font) = (false, style & RustRichMarkdownStyle.strong != 0 ? bold : body)
+        case .link: (isLink, font) = (true, body)
+        case .boldLink: (isLink, font) = (true, bold)
+        case .inlineCode:
+            text.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
+            return
+        default: return
+        }
+        if isLink, style & RustRichMarkdownStyle.code != 0 {
+            font = .monospacedSystemFont(ofSize: ThreadRNFeedStyle.inlineCodeFontSize, weight: .regular)
+            text.addAttribute(.backgroundColor, value: codeBackground, range: range)
+        }
+        if style & RustRichMarkdownStyle.emphasis != 0,
+           let slanted = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(.traitItalic)) {
+            font = UIFont(descriptor: slanted, size: font.pointSize)
+        }
+        text.addAttribute(.font, value: font, range: range)
+        if style & RustRichMarkdownStyle.strikethrough != 0 {
+            text.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
+        }
+    }
+}
+#endif

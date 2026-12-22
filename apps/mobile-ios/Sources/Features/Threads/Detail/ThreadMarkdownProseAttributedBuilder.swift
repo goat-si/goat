@@ -445,11 +445,11 @@ extension ThreadMarkdownProseGroupBuilder {
                 if isStruck { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
                 appendRun(value, attributes: attrs)
             case .inlineMath(let value):
-                appendRun("\u{00A0}\(value)\u{00A0}", attributes: [
-                    .font: context.inlineCodeFont,
-                    .foregroundColor: context.foregroundColor,
-                    .backgroundColor: context.inlineCodeBackground,
-                ])
+                output.append(NativeInlineMathAttachment.attributedString(
+                    for: value, font: baseFont, color: baseColor, sourceFont: context.inlineCodeFont,
+                    sourceColor: context.foregroundColor, sourceBackground: context.inlineCodeBackground,
+                    attributes: extraAttributes.merging([.paragraphStyle: activeParagraphStyle]) { $1 }
+                ))
             case .link(let label, let href), .boldLink(let label, let href):
                 let isBoldLink: Bool = if case .boldLink = span { true } else { false }
                 let isCode = style & RustRichMarkdownStyle.code != 0

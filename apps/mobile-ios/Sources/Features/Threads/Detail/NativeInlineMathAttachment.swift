@@ -350,6 +350,7 @@ struct NativeInlineMathProse: View {
     @Environment(\.multilineTextAlignment) private var alignment
     @Environment(\.openURL) private var openURL
     let spans: [MarkdownInlineSpan]
+    var styles: MarkdownSpanStyles = [:]
     let font: ThreadSelectableFontSpec
     let baseColor: Color
     let inlineCodeBackground: Color
@@ -372,8 +373,9 @@ struct NativeInlineMathProse: View {
 
     private var text: NSAttributedString {
         let text = NSMutableAttributedString(attributedString: ThreadInlineMarkdownRenderer.uiAttributedString(
-            from: spans, font: font, menuLinks: [], palette: palette, baseColor: baseColor, inlineCodeBackground: inlineCodeBackground,
-            chipBackground: palette.groupedCard.color, lineSpacing: lineSpacing, canOpenFeedFile: canOpenFeedFile, canOpenFeedMedia: false
+            from: spans, styles: styles, font: font, menuLinks: [], palette: palette, baseColor: baseColor,
+            inlineCodeBackground: inlineCodeBackground, chipBackground: palette.groupedCard.color, lineSpacing: lineSpacing,
+            canOpenFeedFile: canOpenFeedFile, canOpenFeedMedia: false
         ))
         guard alignment != .leading, text.length > 0,
               let style = (text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
@@ -391,6 +393,8 @@ struct NativeInlineMathCellText: View {
     @Environment(\.threadFeedStaticRendering) private var staticRendering
     let source: String
     let spans: [MarkdownInlineSpan]?
+    /// What the spans have beyond their kind: bold struck text, code in a link.
+    var styles: MarkdownSpanStyles = [:]
     let fontSize: CGFloat
     var isHeader = false
     let width: CGFloat
@@ -404,7 +408,7 @@ struct NativeInlineMathCellText: View {
                 swiftUIText(parsed)
             } else {
                 NativeInlineMathProse(
-                    spans: parsed, font: ThreadSelectableFontSpec(size: fontSize, bold: false, isSemibold: isHeader),
+                    spans: parsed, styles: styles, font: ThreadSelectableFontSpec(size: fontSize, bold: false, isSemibold: isHeader),
                     baseColor: palette.foreground.color, inlineCodeBackground: ThreadRNFeedStyle.mdCodeBg(for: palette).color,
                     canOpenFeedFile: canOpenFeedFile
                 )
@@ -413,9 +417,7 @@ struct NativeInlineMathCellText: View {
             swiftUIText(parsed)
             #endif
         } else if let spans {
-            Text(ThreadInlineMarkdownRenderer.attributedString(
-                from: spans, palette: palette, baseFont: font, baseColor: palette.foreground.color, canOpenFeedFile: canOpenFeedFile
-            ))
+            swiftUIText(spans)
         } else {
             Text(ThreadInlineMarkdownRenderer.attributedString(
                 for: source, palette: palette, baseFont: font, baseColor: palette.foreground.color, canOpenFeedFile: canOpenFeedFile
@@ -426,6 +428,17 @@ struct NativeInlineMathCellText: View {
     private var font: Font { .system(size: fontSize, weight: isHeader ? .semibold : .regular) }
 
     private func swiftUIText(_ spans: [MarkdownInlineSpan]) -> Text {
+        guard !styles.isEmpty else { return text(spans) }
+        return spans.enumerated().reduce(Text(verbatim: "")) { cell, item in
+            guard let style = styles[item.offset], style != 0 else { return cell + text([item.element]) }
+            let plain = ThreadInlineMarkdownRenderer.attributedString(
+                from: [item.element], palette: palette, baseFont: font, baseColor: palette.foreground.color, canOpenFeedFile: canOpenFeedFile
+            )
+            return cell + Text(MarkdownTableCellStyles.applying(style, to: plain, span: item.element, font: font, palette: palette))
+        }
+    }
+
+    private func text(_ spans: [MarkdownInlineSpan]) -> Text {
         ThreadInlineMarkdownRenderer.text(
             from: spans, palette: palette, baseFont: font, baseSize: fontSize, baseColor: palette.foreground.color,
             maximumWidth: width, canOpenFeedFile: canOpenFeedFile

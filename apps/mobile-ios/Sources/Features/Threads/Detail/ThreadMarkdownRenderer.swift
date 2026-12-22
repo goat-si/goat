@@ -655,25 +655,11 @@ private struct ThreadMarkdownTableView: View {
     }
 
     private func cellText(
-        _ source: String, parsed: [MarkdownInlineSpan]?, styles: MarkdownSpanStyles?, font: Font
-    ) -> AttributedString {
-        if let spans = MarkdownTableCellLineBreaks.spans(source: source, parsed: parsed) ?? parsed {
-            func text(_ spans: [MarkdownInlineSpan]) -> AttributedString {
-                ThreadInlineMarkdownRenderer.attributedString(
-                    from: spans, palette: palette, baseFont: font, baseColor: palette.foreground.color,
-                    canOpenFeedFile: openFeedFile != nil
-                )
-            }
-            guard let styles, !styles.isEmpty else { return text(spans) }
-            return spans.enumerated().reduce(into: AttributedString()) { cell, item in
-                cell.append(MarkdownTableCellStyles.applying(
-                    styles[item.offset] ?? 0, to: text([item.element]), span: item.element, font: font, palette: palette
-                ))
-            }
-        }
-        return ThreadInlineMarkdownRenderer.attributedString(
-            for: source, palette: palette, baseFont: font, baseColor: palette.foreground.color,
-            canOpenFeedFile: openFeedFile != nil
+        _ source: String, parsed: [MarkdownInlineSpan]?, styles: MarkdownSpanStyles?, size: CGFloat, isHeader: Bool = false, width: CGFloat
+    ) -> NativeInlineMathCellText {
+        NativeInlineMathCellText(
+            source: source, spans: MarkdownTableCellLineBreaks.spans(source: source, parsed: parsed) ?? parsed, styles: styles ?? [:],
+            fontSize: size, isHeader: isHeader, width: width, canOpenFeedFile: openFeedFile != nil
         )
     }
 
@@ -685,7 +671,9 @@ private struct ThreadMarkdownTableView: View {
     private func tableRows(widths: [CGFloat], cellSize: CGFloat) -> some View {
         HStack(alignment: .top, spacing: 0) {
             ForEach(Array(headers.enumerated()), id: \.offset) { colIndex, header in
-                Text(cellText(header, parsed: headerSpans(colIndex), styles: headerStyles(colIndex), font: .system(size: cellSize, weight: .semibold)))
+                cellText(
+                    header, parsed: headerSpans(colIndex), styles: headerStyles(colIndex), size: cellSize, isHeader: true, width: widths[colIndex]
+                )
                 .multilineTextAlignment(textAlignment(for: colIndex))
                 .frame(width: widths[colIndex], alignment: swiftUIAlignment(for: colIndex))
                 .padding(.horizontal, 10)
@@ -699,7 +687,9 @@ private struct ThreadMarkdownTableView: View {
             HStack(alignment: .top, spacing: 0) {
                 ForEach(0..<headers.count, id: \.self) { colIndex in
                     let cell = colIndex < row.count ? row[colIndex] : ""
-                    Text(cellText(cell, parsed: rowSpans(rowIndex, colIndex), styles: rowStyles(rowIndex, colIndex), font: .system(size: cellSize)))
+                    cellText(
+                        cell, parsed: rowSpans(rowIndex, colIndex), styles: rowStyles(rowIndex, colIndex), size: cellSize, width: widths[colIndex]
+                    )
                     .multilineTextAlignment(textAlignment(for: colIndex))
                     .frame(width: widths[colIndex], alignment: swiftUIAlignment(for: colIndex))
                     .padding(.horizontal, 10)

@@ -85,6 +85,7 @@ extension ThreadInlineMarkdownRenderer {
     @MainActor
     static func uiAttributedString(
         from spans: [MarkdownInlineSpan],
+        styles: MarkdownSpanStyles = [:],
         font spec: ThreadSelectableFontSpec,
         menuLinks: Set<String>,
         palette: GoatColorPalette,
@@ -112,7 +113,16 @@ extension ThreadInlineMarkdownRenderer {
             all[.paragraphStyle] = paragraph
             result.append(NSAttributedString(string: string, attributes: all))
         }
-        for span in spans {
+        for (index, span) in spans.enumerated() {
+            let start = result.length
+            defer {
+                if let style = styles[index], style != 0 {
+                    MarkdownTableCellStyles.apply(
+                        style, to: result, range: NSRange(location: start, length: result.length - start), span: span,
+                        body: body, bold: bold, codeBackground: UIColor(inlineCodeBackground)
+                    )
+                }
+            }
             switch span {
             case .text(let value): append(value, [.font: body, .foregroundColor: base])
             case .bold(let value): append(value, [.font: bold, .foregroundColor: base])
