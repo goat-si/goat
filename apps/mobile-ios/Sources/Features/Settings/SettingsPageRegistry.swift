@@ -82,8 +82,14 @@ extension SettingsPageDestinations {
                 SettingsLanguagePage(model: $0, onOpen: open)
             }) },
             .settingsNavigation: { _, _ in AnyView(SettingsNavigationPage()) },
-            .settingsKeyboard: { _, open in AnyView(SettingsStatefulPage(SettingsKeyboardPageModel(preferences: preferences, onOpen: open)) {
-                SettingsKeyboardPage(model: $0, onOpen: open)
+            .settingsKeyboard: { _, open in AnyView(SettingsStatefulPage(keyboardModel(context, open: open)) {
+                SettingsKeyboardPage(
+                    model: $0,
+                    promptSuggestionsHost: {
+                        ClientHostNotificationSettings.target(in: context.machines(), preferredID: preferences.document.goatBotEnvironmentId)
+                    },
+                    onOpen: open
+                )
             }) },
             .settingsThreads: { _, open in AnyView(SettingsStatefulPage(SettingsThreadBehaviorPageModel(
                 preferences: preferences,
@@ -250,8 +256,9 @@ extension SettingsPageDestinations {
             }
         }
         let usageService = ClientUsageService(client: context.client)
+        let fleetSource = UsageFleetSource(client: context.client)
         for (name, builder) in usageBuilders(service: usageService, fleetLimits: { UsageFleetLimitsFeed.live(context.client) }) {
-            builders[name] = builder
+            builders[name] = { request, open in AnyView(builder(request, open).environment(\.usageFleetSource, fleetSource)) }
         }
         builders[.settingsProjectGrouping] = { _, open in AnyView(SettingsStatefulPage(SettingsProjectGroupingPageModel(preferences: preferences, onOpen: open)) {
             SettingsProjectGroupingPage(model: $0, onOpen: open)
@@ -288,6 +295,19 @@ extension SettingsPageDestinations {
         // The app builds these pages once at start, which is when the saved lock-screen choice has to reach the client.
         SettingsNotificationPrivacySync.restore(preferences) { try await context.client.updateNotificationPrivacy($0) }
         return SettingsPageDestinations(builders: builders)
+    }
+
+    @MainActor
+    static func keyboardModel(
+        _ context: SettingsPageContext, open: @escaping @MainActor (SettingsRouteRequest) -> Void
+    ) -> SettingsKeyboardPageModel {
+        SettingsKeyboardPageModel(
+            preferences: context.preferences,
+            promptSuggestionsServing: LivePromptSuggestionsService(
+                client: context.client, machines: context.machines, preferences: context.preferences
+            ),
+            onOpen: open
+        )
     }
 
     /// The Delete account page's model. Its results go through `store`, which the Account page reads.

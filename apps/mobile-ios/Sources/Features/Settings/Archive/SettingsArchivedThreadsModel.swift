@@ -127,6 +127,59 @@ public enum SettingsDeletedReceiptActionKind: Sendable, Equatable {
     case purge
 }
 
+/// What the host says a deletion does. Nil means it has not said whether it keeps deleted threads.
+public struct SettingsArchivedThreadDeletionFacts: Equatable, Sendable {
+    public var softDeleteReceipts: Bool?
+    /// Set when another machine owns the thread: it deletes there, and only that machine can restore it.
+    public var remoteMachineName: String?
+
+    public init(softDeleteReceipts: Bool?, remoteMachineName: String? = nil) {
+        self.softDeleteReceipts = softDeleteReceipts
+        self.remoteMachineName = remoteMachineName
+    }
+}
+
+public struct SettingsArchivedThreadDeletePrompt: Equatable, Sendable {
+    public var thread: SettingsArchivedThread
+    public var facts: SettingsArchivedThreadDeletionFacts
+    public var title: String
+    public var message: String
+
+    /// RN threadDeletionMessage (useThreadListActions.ts:255-287). This page has the Recently deleted list, so the
+    /// recoverable wording points here.
+    init(thread: SettingsArchivedThread, facts: SettingsArchivedThreadDeletionFacts, locale: Locale) {
+        self.thread = thread
+        self.facts = facts
+        let name = thread.title
+        title = SettingsL10n.pair(en: "Delete thread?", ko: "스레드를 삭제할까요?", locale: locale)
+        if let machine = facts.remoteMachineName {
+            message = SettingsL10n.pair(
+                en: "“\(name)” is deleted on \(machine). Only \(machine) can restore it, from its Recently deleted list if it keeps one.",
+                ko: "“\(name)” 스레드가 \(machine)에서 삭제됩니다. \(machine)이 최근 삭제 목록을 보관하는 경우 그 컴퓨터에서만 복원할 수 있습니다.",
+                locale: locale
+            )
+        } else if facts.softDeleteReceipts == true {
+            message = SettingsL10n.pair(
+                en: "“\(name)” moves to Recently deleted. You can restore it from this page for 7 days.",
+                ko: "“\(name)” 스레드가 최근 삭제된 스레드로 이동합니다. 7일 동안 이 화면에서 복원할 수 있습니다.",
+                locale: locale
+            )
+        } else if facts.softDeleteReceipts == false {
+            message = SettingsL10n.pair(
+                en: "“\(name)” and its conversation history are deleted permanently.",
+                ko: "“\(name)” 스레드와 대화 기록이 영구 삭제됩니다.",
+                locale: locale
+            )
+        } else {
+            message = SettingsL10n.pair(
+                en: "“\(name)” may be deleted permanently: the paired host has not said whether it keeps deleted threads for 7 days.",
+                ko: "“\(name)” 스레드가 영구 삭제될 수 있습니다. 연결된 호스트가 삭제된 스레드를 7일간 보관하는지 알려 주지 않았습니다.",
+                locale: locale
+            )
+        }
+    }
+}
+
 /// ThreadSearchQuery.includeArchived includes archived threads with live ones. It is not an archived-only filter
 /// (GoatCoreThreadModels.swift ThreadSearchQuery). Searching would mix live threads into this list.
 public enum SettingsArchivedThreadFilter {
@@ -137,12 +190,26 @@ public enum SettingsArchivedThreadFilter {
 public protocol SettingsArchivedThreadsSourcing: AnyObject {
     func load(query: String, machineID: String?) async throws -> [SettingsArchivedThread]
     func unarchive(threadID: String) async throws
+    /// False hides Delete, for a client without the delete call.
+    var supportsDelete: Bool { get }
+    func deletionFacts(for thread: SettingsArchivedThread) async -> SettingsArchivedThreadDeletionFacts
+    func delete(_ thread: SettingsArchivedThread) async throws
     func loadDeleteReceipts(machineID: String?, machines: [SettingsMachineRecord]) async throws -> [SettingsDeletedThreadReceipt]
     func restoreDeletedThread(receiptID: String, machineID: String) async throws
     func purgeDeleteReceipt(receiptID: String, machineID: String) async throws
 }
 
 public extension SettingsArchivedThreadsSourcing {
+    var supportsDelete: Bool { false }
+
+    func deletionFacts(for thread: SettingsArchivedThread) async -> SettingsArchivedThreadDeletionFacts {
+        SettingsArchivedThreadDeletionFacts(softDeleteReceipts: nil)
+    }
+
+    func delete(_ thread: SettingsArchivedThread) async throws {
+        throw GoatCoreError.rpcFailure(message: "Deleting threads is unavailable on this connection.")
+    }
+
     func loadDeleteReceipts(machineID: String?, machines: [SettingsMachineRecord]) async throws -> [SettingsDeletedThreadReceipt] {
         _ = (machineID, machines)
         return []
@@ -198,6 +265,28 @@ public final class GoatClientArchivedThreadsSource: SettingsArchivedThreadsSourc
 
     public func unarchive(threadID: String) async throws {
         _ = try await client.setThreadArchived(threadID: threadID, isArchived: false)
+    }
+
+    public var supportsDelete: Bool { ThreadListClientResolver.resolve(client) != nil }
+
+    public func deletionFacts(for thread: SettingsArchivedThread) async -> SettingsArchivedThreadDeletionFacts {
+        guard let list = ThreadListClientResolver.resolve(client),
+              let snapshot = try? await list.loadThreadListLifecycle(threadIDs: [thread.id]) else {
+            return SettingsArchivedThreadDeletionFacts(softDeleteReceipts: nil)
+        }
+        let remote = snapshot.lifecycle(for: thread.id).remoteMachineName.map { name in
+            name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? thread.machineLabel : name
+        }
+        return SettingsArchivedThreadDeletionFacts(
+            softDeleteReceipts: snapshot.softDeleteReceipts[thread.machineID], remoteMachineName: remote
+        )
+    }
+
+    public func delete(_ thread: SettingsArchivedThread) async throws {
+        guard let list = ThreadListClientResolver.resolve(client) else {
+            throw GoatCoreError.rpcFailure(message: "Deleting threads is unavailable on this connection.")
+        }
+        try await list.deleteThread(threadID: thread.id)
     }
 
     public func loadDeleteReceipts(
@@ -280,7 +369,6 @@ public final class GoatClientArchivedThreadsSource: SettingsArchivedThreadsSourc
 }
 
 /// Archived threads (ArchivedThreadsScreen.tsx and archivedThreadList.ts).
-/// Delete is omitted: GoatCoreClientProtocol has no thread-delete call (U4-18).
 @Observable
 @MainActor
 public final class SettingsArchivedThreadsViewModel {
@@ -294,7 +382,13 @@ public final class SettingsArchivedThreadsViewModel {
     public private(set) var deletedErrorMessage: String?
     public private(set) var pendingDeletedReceiptID: String?
     public private(set) var pendingDeletedAction: SettingsDeletedReceiptActionKind?
-    public let offersDelete = false
+    public private(set) var deletePrompt: SettingsArchivedThreadDeletePrompt?
+    public private(set) var deletingThreadID: String?
+    /// A delete or Undo that failed, shown as an alert.
+    public private(set) var deleteFailure: SettingsNotice?
+    /// The receipt of the thread just deleted, while Undo is offered.
+    public private(set) var deleteUndo: SettingsDeletedThreadReceipt?
+    public var offersDelete: Bool { source.supportsDelete }
 
     @ObservationIgnored private let source: any SettingsArchivedThreadsSourcing
     private var machines: [SettingsMachineRecord]
@@ -362,7 +456,7 @@ public final class SettingsArchivedThreadsViewModel {
 
     public func swipeTitles(for id: String) -> [String] {
         guard let thread = threads.first(where: { $0.id == id }), !thread.isRemote else { return [] }
-        return ["Unarchive"]
+        return offersDelete ? ["Unarchive", "Delete"] : ["Unarchive"]
     }
 
     public func unarchiveAccessibility(for id: String) -> String? {
@@ -371,7 +465,7 @@ public final class SettingsArchivedThreadsViewModel {
     }
 
     public func unarchive(_ id: String) async {
-        guard swipeTitles(for: id) == ["Unarchive"] else { return }
+        guard swipeTitles(for: id).contains("Unarchive"), deletingThreadID != id else { return }
         do {
             try await source.unarchive(threadID: id)
             threads.removeAll { $0.id == id }
@@ -379,6 +473,67 @@ public final class SettingsArchivedThreadsViewModel {
             errorMessage = SettingsHostErrorText.message(error)
         }
     }
+
+    // MARK: - Delete (RN confirmThreadDeletion, useThreadListActions.ts:295-313)
+
+    /// Asks the host what a deletion does, then shows the confirmation.
+    public func requestDelete(_ id: String, locale: Locale = .current) async {
+        guard deletingThreadID == nil, swipeTitles(for: id).contains("Delete"),
+              let thread = threads.first(where: { $0.id == id }) else { return }
+        let facts = await source.deletionFacts(for: thread)
+        guard !Task.isCancelled, threads.contains(where: { $0.id == id }) else { return }
+        deletePrompt = SettingsArchivedThreadDeletePrompt(thread: thread, facts: facts, locale: locale)
+    }
+
+    public func cancelDelete() { deletePrompt = nil }
+
+    public func confirmDelete() async {
+        guard let prompt = deletePrompt, deletingThreadID == nil else { return }
+        deletePrompt = nil
+        deleteUndo = nil
+        let thread = prompt.thread
+        deletingThreadID = thread.id
+        defer { deletingThreadID = nil }
+        do {
+            try await source.delete(thread)
+        } catch {
+            deleteFailure = SettingsNotice(title: Self.deleteFailureTitle, message: SettingsHostErrorText.message(error))
+            return
+        }
+        threads.removeAll { $0.id == thread.id }
+        await reloadDeletedReceipts()
+        guard prompt.facts.remoteMachineName == nil, prompt.facts.softDeleteReceipts != false else { return }
+        let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
+        deleteUndo = deletedReceipts.first {
+            $0.machineID == thread.machineID && HostScopedThreadID.rawThreadID(from: $0.threadID) == rawID
+        }
+    }
+
+    /// Restores the thread just deleted and lists it again.
+    public func undoDelete() async {
+        guard let receipt = deleteUndo, pendingDeletedReceiptID == nil else { return }
+        deleteUndo = nil
+        pendingDeletedReceiptID = receipt.id
+        pendingDeletedAction = .restore
+        defer {
+            pendingDeletedReceiptID = nil
+            pendingDeletedAction = nil
+        }
+        do {
+            try await source.restoreDeletedThread(receiptID: receipt.receiptID, machineID: receipt.machineID)
+        } catch {
+            deleteFailure = SettingsNotice(title: Self.undoFailureTitle, message: SettingsHostErrorText.message(error))
+            return
+        }
+        deletedReceipts.removeAll { $0.id == receipt.id }
+        await reload()
+    }
+
+    public func dismissDeleteUndo() { deleteUndo = nil }
+    public func dismissDeleteFailure() { deleteFailure = nil }
+
+    private static var deleteFailureTitle: String { SettingsL10n.pair(en: "Could not delete thread", ko: "스레드를 삭제할 수 없습니다") }
+    private static var undoFailureTitle: String { SettingsL10n.pair(en: "Could not restore thread", ko: "스레드를 복원할 수 없습니다") }
 
     public func selectEnvironment(_ id: String?) { selectedMachineID = id }
     public func selectNewestFirst(_ newest: Bool) { sortNewestFirst = newest }
@@ -423,6 +578,7 @@ public final class SettingsArchivedThreadsViewModel {
     public func restoreDeletedReceipt(_ receipt: SettingsDeletedThreadReceipt) async {
         guard pendingDeletedReceiptID == nil else { return }
         deletedErrorMessage = nil
+        if deleteUndo?.id == receipt.id { deleteUndo = nil }
         pendingDeletedReceiptID = receipt.id
         pendingDeletedAction = .restore
         defer {
@@ -440,6 +596,7 @@ public final class SettingsArchivedThreadsViewModel {
     public func purgeDeletedReceipt(_ receipt: SettingsDeletedThreadReceipt) async {
         guard pendingDeletedReceiptID == nil else { return }
         deletedErrorMessage = nil
+        if deleteUndo?.id == receipt.id { deleteUndo = nil }
         pendingDeletedReceiptID = receipt.id
         pendingDeletedAction = .purge
         defer {
