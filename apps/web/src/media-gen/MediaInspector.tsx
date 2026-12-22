@@ -198,7 +198,6 @@ export function MediaInspector({
             className="ms-icon-btn"
             data-primary=""
             data-media-action="copy-location"
-            title={t("mediaGen.tooLarge.title")}
             onClick={() => void handleCopyLocation()}
           >
             {copiedLocation ? <CheckSmallIcon className="size-3.5" /> : <CopyPathIcon className="size-3.5" />}

@@ -6,6 +6,7 @@ import { useWebT } from "../i18n/index.ts";
 import { MediaRevealFrame } from "../motion/index.ts";
 import { deleteMediaLibraryItemViaApi, fetchMediaLibraryItemForAttachment, updateMediaLibraryItemViaApi } from "./api.ts";
 import { formatBytes } from "../lib/formatBytes.ts";
+import { useStableCallback } from "../lib/useLatest.ts";
 import { AlertSmallIcon, ExpandViewerIcon, GalleryIcon, PlayIcon, RerollIcon } from "./icons.tsx";
 import { HintButton } from "./HintButton.tsx";
 import { MediaInspector } from "./MediaInspector.tsx";
@@ -134,12 +135,13 @@ export function MediaPanelSurface({ threadId, attachmentId }: { readonly threadI
 function PanelImage({ item, onExpand }: { readonly item: MediaLibraryItem; readonly onExpand: () => void }) {
   const t = useWebT();
   const preview = useMediaItemFile(item, item.thumbUrl ? "thumb" : "full", { when: "mounted" });
+  const attach = useStableCallback((node: HTMLElement | null) => preview.attach(node));
   const state = preview.state;
   if (state.kind === "ready") {
-    return <img ref={preview.attach} src={state.src} alt={item.prompt} onClick={onExpand} draggable={false} />;
+    return <img ref={attach} src={state.src} alt={item.prompt} onClick={onExpand} draggable={false} />;
   }
   return (
-    <div ref={preview.attach} className="ms-panel-still" data-media-panel-file={state.kind} style={{ aspectRatio: String(item.width && item.height ? item.width / item.height : 1) }}>
+    <div ref={attach} className="ms-panel-still" data-media-panel-file={state.kind} style={{ aspectRatio: String(item.width && item.height ? item.width / item.height : 1) }}>
       {state.kind === "failed" ? (
         <span className="ms-lb-status" role="status">
           <AlertSmallIcon className="size-3.5" />
@@ -182,10 +184,11 @@ function PanelVideo({ item }: { readonly item: MediaLibraryItem }) {
 function PanelVideoPlayer({ item }: { readonly item: MediaLibraryItem }) {
   const t = useWebT();
   const file = useMediaItemFile(item, "full", { when: "mounted", priority: "high" });
+  const attach = useStableCallback((node: HTMLElement | null) => file.attach(node));
   const state = file.state;
-  if (state.kind === "ready") return <video ref={file.attach} src={state.src} controls autoPlay playsInline />;
+  if (state.kind === "ready") return <video ref={attach} src={state.src} controls autoPlay playsInline />;
   return (
-    <div ref={file.attach} className="ms-tile-still ms-panel-still" data-media-panel-file={state.kind} style={{ aspectRatio: String(item.width && item.height ? item.width / item.height : 16 / 9) }}>
+    <div ref={attach} className="ms-tile-still ms-panel-still" data-media-panel-file={state.kind} style={{ aspectRatio: String(item.width && item.height ? item.width / item.height : 16 / 9) }}>
       {state.kind === "tooLarge" ? (
         <div className="ms-lb-too-large" data-media-too-large="">
           <p className="ms-lb-too-large-title">{t("mediaGen.tooLarge.title")}</p>

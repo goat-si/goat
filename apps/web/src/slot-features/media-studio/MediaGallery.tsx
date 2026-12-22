@@ -275,7 +275,7 @@ function MediaTile({
         <span className="ms-tile-badge" data-corner="bottom" data-media-video-badge="">
           <PlayIcon className="size-2.5" />
           {duration}
-          {hostedTooLarge ? <span className="ms-tile-badge-size" title={t("mediaGen.tooLarge.title")}>{formatBytes(item.sizeBytes)}</span> : null}
+          {hostedTooLarge ? <span className="ms-tile-badge-size">{formatBytes(item.sizeBytes)}</span> : null}
         </span>
       ) : null}
       {item.saved ? (

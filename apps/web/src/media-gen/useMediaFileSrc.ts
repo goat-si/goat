@@ -115,7 +115,7 @@ export function useMediaItemFile(
     const release = holdMediaFile(key);
     let withdraw: (() => void) | null = null;
     const want = () => {
-      withdraw ??= requestMediaFile(key, () => latestUrl.current, priority);
+      if (withdraw === null) withdraw = requestMediaFile(key, () => latestUrl.current, priority);
     };
     const unwant = () => {
       withdraw?.();

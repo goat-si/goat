@@ -379,12 +379,13 @@ function LightboxVideo({
 }) {
   const t = useWebT();
   const full = useMediaItemFile(item, "full", { when: "mounted", priority: "high" });
+  const attach = useStableCallback((node: HTMLDivElement | null) => full.attach(node));
   const state = full.state;
   const size = formatBytes(item.sizeBytes);
   const duration = formatMediaDuration(item.durationMs);
   return (
     <div
-      ref={full.attach}
+      ref={attach}
       className="ms-lb-frame"
       data-lb-dir={dir}
       data-media-lb-frame=""
