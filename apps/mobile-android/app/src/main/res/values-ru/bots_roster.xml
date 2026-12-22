@@ -107,8 +107,8 @@
     </plurals>
     <string name="bot_home_suggested_heading">Рекомендации</string>
     <string name="bot_home_work_heading">Работа</string>
-    <string name="bot_home_routines_heading">Расписания</string>
-    <string name="bot_home_new_routine">Новое расписание</string>
+    <string name="bot_home_routines_heading">Рутины</string>
+    <string name="bot_home_new_routine">Новая рутина</string>
     <string name="bot_home_followed_threads">Отслеживаемые ветки</string>
     <string name="bot_home_search_tasks">Поиск задач</string>
     <string name="bot_home_no_recent_tasks">Нет недавних задач</string>

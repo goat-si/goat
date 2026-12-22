@@ -45,8 +45,9 @@ class Wave12GAgentReviewCloudTest {
             names.forEach { name ->
                 if (!File(folder, "$name.kt").isFile) hits += "missing $dir/$name.kt"
             }
-            // These folders hold later screens too; the floors below belong to the Wave 12G files.
-            for (file in names.map { File(folder, "$it.kt") }.filter { it.isFile }) {
+            // The inbox folder is older than Wave 12G, which added only its named screen; the other folders are checked whole.
+            val files = folder.walkTopDown().filter { it.isFile && (dir != "inbox" || it.nameWithoutExtension in names) }
+            for (file in files) {
                 val path = file.relativeTo(base).path
                 if (file.extension != "kt") {
                     hits += "unexpected non-Kotlin file $path"
@@ -54,7 +55,9 @@ class Wave12GAgentReviewCloudTest {
                 }
                 val name = file.nameWithoutExtension
                 val lines = file.readLines()
-                if (lines.size >= 600) hits += "$path has ${lines.size} lines (must be under 600)"
+                // Files added after Wave 12G follow the repository limit (check-native-mobile-ratchets.ts).
+                val maxLines = if (name in names) 600 else 800
+                if (lines.size >= maxLines) hits += "$path has ${lines.size} lines (must be under $maxLines)"
                 val text = lines.joinToString("\n")
                 lines.forEachIndexed { i, line ->
                     forbidden.forEach { (re, why) -> if (re.containsMatchIn(line)) hits += "$path:${i + 1} $why: ${line.trim()}" }

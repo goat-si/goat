@@ -42,7 +42,7 @@ Branch `pr/android-native-beta21`, based on `goat2` 16bcaf1156. Phase 1 joins th
 ## Open
 
 - `:app:contactSheetPreviewDebug` hangs in `Wave12F2ContactSheetTest` here and on `goat2` (observed before the repairs, not rerun).
-- Android refuses worktree cleanup edits (since #6907). RN allows them (`WorktreeCleanupSection.tsx`).
+- Android refuses worktree cleanup edits (since #6881). RN allows them (`WorktreeCleanupSection.tsx`).
 - A thread relayed from another machine still lists the paired machine's devices in the full device view.
 - The member bot editor shows a Pool Hub profile without `instructions` as empty instead of unknown.
 - The seven new translations were checked for keys, placeholders and escaping. No native speaker has read them.
