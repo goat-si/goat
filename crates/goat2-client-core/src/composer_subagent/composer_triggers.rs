@@ -9,8 +9,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::context_links::thread_link_query;
+
 const MENTION_MULTI_TOKEN_MAX_CHARS: usize = 32;
 const MENTION_MULTI_TOKEN_MAX_SPACES: usize = 2;
+/// Longest `@` token without spaces that may hold an app id or a thread link.
+const MENTION_ID_TOKEN_MAX_CHARS: usize = 512;
 
 /// Active trigger sigil kind detected at the caret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -313,7 +317,8 @@ pub fn is_currency_amount_query(query: &str) -> bool {
 }
 
 /// Parses an `@` mention's raw query for an explicit category prefix (`@file:`, `@skill:`,
-/// `@app:`, `@window:`, `@thread:`, `@tab:`, `@capability:`).
+/// `@app:`, `@window:`, `@thread:`, `@tab:`, `@capability:`). A thread link, with or without `@thread:`, becomes a
+/// thread query for its id.
 pub fn parse_mention_query(raw_query: &str) -> ParsedMentionQuery {
     let trimmed_start = raw_query.trim_start();
     if let Some((head, tail)) = trimmed_start.split_once(':')
@@ -331,12 +336,23 @@ pub fn parse_mention_query(raw_query: &str) -> ParsedMentionQuery {
             _ => None,
         };
         if let Some(prefix) = mapped {
+            let query = tail.trim_start();
+            let linked = (prefix == MentionPrefixKind::Thread)
+                .then(|| thread_link_query(query))
+                .flatten();
             return ParsedMentionQuery {
                 prefix: Some(prefix),
-                query: tail.trim_start().to_owned(),
+                query: linked.unwrap_or_else(|| query.to_owned()),
                 raw_query: raw_query.to_owned(),
             };
         }
+    }
+    if let Some(query) = thread_link_query(trimmed_start) {
+        return ParsedMentionQuery {
+            prefix: Some(MentionPrefixKind::Thread),
+            query,
+            raw_query: raw_query.to_owned(),
+        };
     }
     ParsedMentionQuery {
         prefix: None,
@@ -658,6 +674,32 @@ fn build_trigger_match(
     }
 }
 
+/// The byte offset of an `@` whose token up to `cursor` has no spaces and holds an app, window or thread query. App ids and
+/// thread links run past the window for plain `@` text.
+fn long_id_mention_start(text: &str, cursor: usize) -> Option<usize> {
+    let mut token_start = 0usize;
+    for (scanned, (idx, ch)) in text[..cursor].char_indices().rev().enumerate() {
+        if is_shared_whitespace(ch) {
+            token_start = idx + ch.len_utf8();
+            break;
+        }
+        if scanned > MENTION_ID_TOKEN_MAX_CHARS {
+            return None;
+        }
+    }
+    let token = &text[token_start..cursor];
+    let at = if token.starts_with('@') {
+        0
+    } else {
+        token.find("(@")? + 1
+    };
+    let is_id_query = matches!(
+        parse_mention_query(&token[at + 1..]).prefix,
+        Some(MentionPrefixKind::App | MentionPrefixKind::Window | MentionPrefixKind::Thread)
+    );
+    is_id_query.then_some(token_start + at)
+}
+
 /// Detects an active `@`, `$`, `/`, or `#` composer trigger ending at `cursor_utf16`.
 ///
 /// Matches Desktop `composerTriggerEngine.ts:61-130` and RN `composerTriggerParity.ts:351-426`
@@ -715,6 +757,20 @@ pub fn detect_composer_trigger(
             }
             break;
         }
+    }
+
+    if let Some(idx) = long_id_mention_start(text, cursor) {
+        let raw_query = &text[idx + 1..cursor];
+        let parsed = parse_mention_query(raw_query);
+        return Some(build_trigger_match(
+            text,
+            ComposerTriggerKind::Mention,
+            parsed.query,
+            raw_query.to_owned(),
+            parsed.prefix,
+            idx,
+            cursor,
+        ));
     }
 
     // 2. `$` (any Unicode `\p{Sc}`) skill trigger with currency guard & `(` boundary.

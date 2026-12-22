@@ -182,6 +182,29 @@ pub struct HostChildCounts {
     pub needs_you: u32,
 }
 
+/// Children of one launcher that keep a top-level row of their own. Host and SQLite counts still hold them, so a
+/// launcher's group subtracts them.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchUnfoldedSummary {
+    pub parent_scoped_id: String,
+    pub total: u32,
+    pub running: u32,
+    pub attention: u32,
+}
+
+/// A child that would fold under its parent but keeps its own row, so nothing hides: live work under a snoozed parent,
+/// or finished work nobody settled under a settled one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EscapedLaunchChild {
+    pub scoped_id: String,
+    pub parent_scoped_id: String,
+    pub kind: ThreadChildKind,
+    pub state: LaunchChildState,
+    pub lift: Option<LaunchLift>,
+}
+
 /// Full output of [`fold_nested_thread_tree`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -203,6 +226,13 @@ pub struct ThreadFoldResult {
     pub hidden_subagent_ids: Vec<String>,
     /// Archived or side-chat scoped IDs excluded from the main thread list.
     pub excluded_ids: Vec<String>,
+    /// Every top-level row by the launcher its launch record names: pinned, detached and moved children, escaped ones and
+    /// ones on a loop (iOS `unfoldedByParentID`). Sorted by parent ID.
+    pub unfolded_by_parent: Vec<LaunchUnfoldedSummary>,
+    /// The part of the top-level rows that escaped their parent, by that parent (iOS `unfoldedEscapedByParentID`).
+    pub unfolded_escaped_by_parent: Vec<LaunchUnfoldedSummary>,
+    /// The escaped children themselves, in input order.
+    pub escaped_children: Vec<EscapedLaunchChild>,
 }
 
 pub(super) fn trim_opt(value: Option<&str>) -> Option<&str> {
@@ -580,4 +610,20 @@ pub fn summarize_mixed_fold_with_host_counts(
         dots,
         summary_text,
     }
+}
+
+/// [`summarize_mixed_fold_with_host_counts`] for counts that also hold children with a row of their own: takes
+/// `unfolded` out first. Pass the `unfolded_by_parent` entry for counts that include pinned and detached children, and the
+/// `unfolded_escaped_by_parent` entry for counts that already leave those out.
+pub fn summarize_mixed_fold_with_unfolded(
+    base: &MixedFoldSummary,
+    host_counts: HostChildCounts,
+    unfolded: &LaunchUnfoldedSummary,
+) -> MixedFoldSummary {
+    let folded = HostChildCounts {
+        total: host_counts.total.saturating_sub(unfolded.total),
+        running: host_counts.running.saturating_sub(unfolded.running),
+        needs_you: host_counts.needs_you.saturating_sub(unfolded.attention),
+    };
+    summarize_mixed_fold_with_host_counts(base, folded)
 }
