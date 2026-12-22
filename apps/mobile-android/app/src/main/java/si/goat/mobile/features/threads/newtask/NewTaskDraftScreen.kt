@@ -1,5 +1,16 @@
 package si.goat.mobile.features.threads.newtask
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.compose.ui.platform.LocalContext
+import java.util.UUID
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.NewTaskEnvironment
+import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommand
+import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommandEffect
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.attach.formatComposerAttachmentSize
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
@@ -142,6 +153,55 @@ fun NewTaskDraftScreen(
             NewTaskStartOutcome.Ignored, null -> Unit
         }
     }
+    fun moveDraft(target: NewTaskProject) {
+        store.resetWorkspace(requestId)
+        navigator.replace(GoatRoute.Thread(GoatThreadTarget.Draft(draft.copy(environmentId = target.environmentId, projectId = target.id))))
+    }
+    // RN cycleEnvironment (NewTaskDraftScreen.tsx:357-379): Ctrl+Shift+H moves the draft to the next machine.
+    val cyclable = cyclableEnvironments(catalog)
+    if (project != null && isTop && cyclable.size > 1) {
+        HardwareKeyboardCommandEffect(HardwareKeyboardCommand.CycleHost) {
+            val current = (state.fleetOpen as? FleetOpen.Running)?.environmentId ?: project.environmentId
+            val next = nextEnvironment(cyclable, current)
+            if (!state.submitting && next != null) {
+                if (next.fleet != null) {
+                    controller.cancelFleetOpen(requestId)
+                    controller.openFleetMachine(requestId, next)
+                } else {
+                    moveDraft(projectOnEnvironment(catalog, project, next.environmentId))
+                }
+            }
+            true
+        }
+    }
+    LaunchedEffect(state.fleetOpen, isTop) {
+        if (!isTop || project == null) return@LaunchedEffect
+        when (val open = state.fleetOpen) {
+            is FleetOpen.Done -> {
+                controller.consumeFleetOpen(requestId)
+                when (val switch = fleetSwitch(coreClient.newTaskCatalog.value, project, open.environmentId)) {
+                    is FleetSwitch.Switched -> moveDraft(switch.project)
+                    FleetSwitch.ChooseProject ->
+                        navigator.navigate(GoatRoute.NewTaskProject(params = GoatRouteParams(mapOf("machine" to open.environmentId))))
+                }
+            }
+            is FleetOpen.Failed -> {
+                controller.consumeFleetOpen(requestId)
+                alert = NewTaskAlert(open.title, open.message)
+            }
+            else -> Unit
+        }
+    }
+    val context = LocalContext.current
+    val pasteImages: (List<Uri>) -> Unit = { uris ->
+        val images = pastedImageAttachments(context, uris)
+        val overflow = controller.addAttachments(requestId, images)
+        alert = when {
+            images.size < uris.size -> NewTaskAlert("Could not paste image", "This image type cannot be attached.")
+            overflow > 0 -> NewTaskAlert("Too many attachments", "Remove attachments until there are at most $NEW_TASK_MAX_ATTACHMENTS.")
+            else -> alert
+        }
+    }
     // RN usePreventRemove while the first message is being saved.
     BackHandler(enabled = state.submitting) {}
 
@@ -258,6 +318,7 @@ fun NewTaskDraftScreen(
                 onTextChange = { if (!state.submitting) controller.setText(requestId, it) },
                 onAttachmentsAdded = { controller.addAttachments(requestId, it) },
                 onRemoveAttachment = { if (!state.submitting) controller.removeAttachment(requestId, it) },
+                onPasteImageUris = pasteImages,
             )
             return@Column
         }
@@ -354,6 +415,7 @@ fun NewTaskDraftScreen(
             draftCwd = draftCwd,
             onStageContextRecord = { record -> controller.addContextRecord(requestId, record) },
             onSetInteractionMode = { mode -> controller.setInteractionMode(requestId, mode) },
+            onPasteImageUris = pasteImages,
         )
     }
 
@@ -479,6 +541,7 @@ private fun NoModelDraft(
     onTextChange: (String) -> Unit,
     onAttachmentsAdded: (List<ComposerAttachment>) -> Int,
     onRemoveAttachment: (String) -> Unit,
+    onPasteImageUris: (List<Uri>) -> Unit,
 ) {
     val colors = GoatTheme.colors
     val draftAttachHostCalls = remember(coreClient) {
@@ -537,6 +600,7 @@ private fun NoModelDraft(
                         onValueChange = onTextChange,
                         placeholder = "Ask anything",
                         enabled = !submitting,
+                        onPasteImageUris = onPasteImageUris.takeIf { !submitting },
                         modifier = Modifier.adaptiveComposerInput(),
                     )
                 },
@@ -552,4 +616,39 @@ private fun NoModelDraft(
             )
         }
     }
+}
+
+/** The machines Ctrl+Shift+H steps through: every paired machine, since an offline one queues, and fleet machines that can be picked. */
+internal fun cyclableEnvironments(catalog: NewTaskCatalog): List<NewTaskEnvironment> =
+    catalog.environments.filter { it.fleet?.status?.selectable ?: true }
+
+/** RN nextEnvironmentId (hardwareKeyboardCommands.ts:98-105). */
+internal fun nextEnvironment(environments: List<NewTaskEnvironment>, currentId: String): NewTaskEnvironment? =
+    if (environments.size < 2) null else environments[(environments.indexOfFirst { it.environmentId == currentId } + 1) % environments.size]
+
+private val PASTEABLE_IMAGE_TYPES = setOf("image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/heif")
+
+/** Pasted images as draft attachments; a type the host cannot take is left out. */
+internal fun pastedImageAttachments(context: Context, uris: List<Uri>): List<ComposerAttachment> = uris.mapNotNull { uri ->
+    val type = runCatching { context.contentResolver.getType(uri) }.getOrNull()?.lowercase()?.replace("image/jpg", "image/jpeg")
+    if (type !in PASTEABLE_IMAGE_TYPES) return@mapNotNull null
+    var name: String? = null
+    var size = 0L
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { row ->
+            if (row.moveToFirst()) {
+                name = row.getString(0)
+                size = if (row.isNull(1)) 0L else row.getLong(1)
+            }
+        }
+    }
+    ComposerAttachment(
+        id = "paste-${UUID.randomUUID()}",
+        name = name?.takeIf { it.isNotBlank() } ?: "pasted-image.${type!!.substringAfter('/')}",
+        kind = AttachmentKind.IMAGE,
+        sizeLabel = if (size > 0L) formatComposerAttachmentSize(size) else "",
+        uriString = uri.toString(),
+        mimeType = type,
+        sizeBytes = size,
+    )
 }
