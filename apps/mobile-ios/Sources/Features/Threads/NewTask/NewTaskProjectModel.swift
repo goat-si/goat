@@ -192,7 +192,8 @@ public enum NewTaskProjectPickerModel {
         activeEnvironmentId: String?,
         defaultMachine: Bool
     ) -> String? {
-        if let activeEnvironmentId, !activeEnvironmentId.isEmpty {
+        // A picker opened for a new thread starts on the default machine, whatever draft was open before it.
+        if !defaultMachine, let activeEnvironmentId, !activeEnvironmentId.isEmpty {
             return activeEnvironmentId
         }
         guard let environments = context?.environments else { return nil }
@@ -441,7 +442,7 @@ public enum NewTaskProjectPickerModel {
         let preferredEnv = resolvePreferredEnvironmentId(
             context: context,
             activeEnvironmentId: machineScope ?? activeEnvironmentId,
-            defaultMachine: defaultMachine
+            defaultMachine: defaultMachine && machineScope == nil
         )
         let startTarget = resolveStartTarget(context: context, preferredEnvironmentId: preferredEnv)
         let allRows = context.map { buildRows(context: $0, preferredEnvironmentId: preferredEnv) } ?? []

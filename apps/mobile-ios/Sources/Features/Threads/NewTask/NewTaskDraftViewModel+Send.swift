@@ -5,6 +5,7 @@ extension NewTaskDraftViewModel {
     @discardableResult
     public func send() async -> GoatThreadRef? {
         guard await finishDraftSetup() else { return nil }
+        flow.applyProjectWorkspaceDefault(draftId)
         // Class 1: Silent returns (RN NewTaskDraftScreen.tsx:780-820).
         guard !draftId.isEmpty,
               let record = flow.store.record(draftId),

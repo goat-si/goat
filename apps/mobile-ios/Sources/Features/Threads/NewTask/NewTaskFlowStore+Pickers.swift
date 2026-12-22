@@ -12,6 +12,44 @@ public enum NewTaskPickerSelectionOutcome: Sendable, Equatable {
     case failed
 }
 
+// MARK: - The project's default workspace
+
+extension NewTaskFlowStore {
+    /// Moves a draft to a project and takes that project's default workspace.
+    func retarget(_ draftId: String, environmentId: String, projectId: String) {
+        store.retarget(draftId, environmentId: environmentId, projectId: projectId)
+        applyProjectWorkspaceDefault(draftId)
+    }
+
+    func applyProjectWorkspaceDefaults() {
+        for record in store.records { applyProjectWorkspaceDefault(record.draftId) }
+    }
+
+    /// Gives a draft the project's Local or New worktree default until the person chooses (web newThreadDraft.ts:204-215,
+    /// 775-795). A submitted draft and one whose branch is being checked out stay as they are.
+    func applyProjectWorkspaceDefault(_ draftId: String) {
+        guard let record = store.record(draftId), record.workspaceFollowsProject == true, record.pendingSubmission == nil,
+              !checkoutsInFlight.contains(draftId), let project = project(for: record) else { return }
+        let usesWorktree = project.defaultWorkspaceMode == .worktree && project.isGitRepository && !project.isScratch
+        let mode: NewTaskWorkspaceMode = usesWorktree ? .worktree : .local
+        let fromRemote = usesWorktree && startsNewWorktreesFromRemote(project.environmentId)
+        guard record.workspace.mode != mode || record.workspace.startFromOrigin != fromRemote else { return }
+        store.update(draftId, keepsProjectDefault: true) { record in
+            if record.workspace.mode == mode {
+                record.workspace.startFromOrigin = fromRemote
+            } else {
+                record.workspace = NewTaskWorkspaceSelection(mode: mode, startFromOrigin: fromRemote)
+            }
+        }
+    }
+
+    /// The machine's own setting for new worktrees, as far as the phone read it (RN `newWorktreesStartFromOrigin`). A
+    /// machine starts them from the remote unless its owner turned that off.
+    func startsNewWorktreesFromRemote(_ environmentId: String?) -> Bool {
+        environmentId.flatMap { ServerControlsConfirmedCache.shared.get($0)?.newWorktreesStartFromOrigin } ?? true
+    }
+}
+
 extension NewTaskFlowStore {
     /// Starts a "No project" thread on `environmentId` via `client.openScratchLocation`
     /// (`NewTaskRouteScreen.tsx:517-538`).
@@ -64,7 +102,7 @@ extension NewTaskFlowStore {
             let location = try await client.openScratchLocation(environmentId: environmentId)
             let folderProjectId = newTaskFolderStartLocationID(path: normalizedPath)
             if let draftId = target, store.record(draftId) != nil {
-                store.retarget(draftId, environmentId: location.environmentId, projectId: folderProjectId)
+                retarget(draftId, environmentId: location.environmentId, projectId: folderProjectId)
                 return .retargeted
             }
             let route = newDraftRoute(
@@ -133,7 +171,7 @@ extension NewTaskFlowStore {
         if isNoProjectDraft {
             do {
                 let location = try await client.openScratchLocation(environmentId: environmentId)
-                store.retarget(targetDraftId, environmentId: location.environmentId, projectId: location.projectId)
+                retarget(targetDraftId, environmentId: location.environmentId, projectId: location.projectId)
                 return .switched
             } catch is CancellationError {
                 return .failed
@@ -150,7 +188,7 @@ extension NewTaskFlowStore {
         }
 
         if isFolderPathDraft, let folderProjectId = record.projectId {
-            store.retarget(targetDraftId, environmentId: environmentId, projectId: folderProjectId)
+            retarget(targetDraftId, environmentId: environmentId, projectId: folderProjectId)
             return .switched
         }
 
@@ -177,7 +215,7 @@ extension NewTaskFlowStore {
             replaceProjects(opened, onMachine: environmentId)
             let projectsOnTarget = opened.filter { $0.environmentId == environmentId }
             if let match = matchCarriedNewTaskFleetProject(projectsOnTarget: projectsOnTarget, selectedProject: selectedProject) {
-                store.retarget(targetDraftId, environmentId: match.environmentId, projectId: match.id)
+                retarget(targetDraftId, environmentId: match.environmentId, projectId: match.id)
                 return .switched
             }
             pendingProjectPickerMachineId = environmentId
@@ -188,7 +226,7 @@ extension NewTaskFlowStore {
             projectsOnTarget: projectsOnTarget,
             selectedProject: selectedProject
         ) {
-            store.retarget(targetDraftId, environmentId: match.environmentId, projectId: match.id)
+            retarget(targetDraftId, environmentId: match.environmentId, projectId: match.id)
             return .switched
         }
         return .chooseProject

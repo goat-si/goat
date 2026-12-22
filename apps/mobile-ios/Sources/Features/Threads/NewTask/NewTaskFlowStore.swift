@@ -107,6 +107,7 @@ public final class NewTaskFlowStore {
         openedFleetProjects[environmentId] = projects.filter { $0.environmentId == environmentId }
         guard let snapshot = context else { return }
         context = withOpenedFleetProjects(snapshot)
+        applyProjectWorkspaceDefaults()
     }
 
     private func withOpenedFleetProjects(_ snapshot: NewTaskContextSnapshot) -> NewTaskContextSnapshot {
@@ -209,6 +210,7 @@ public final class NewTaskFlowStore {
             contextLoadError = nil
             isLoadingContext = false
             needsContextReload = false
+            applyProjectWorkspaceDefaults()
             processPendingPromptLink()
             replayIncomingShares()
         } catch {
@@ -258,6 +260,7 @@ public final class NewTaskFlowStore {
             }
         }
         activeDraftId = draftId
+        applyProjectWorkspaceDefault(draftId)
         return draftId
     }
 
@@ -283,6 +286,7 @@ public final class NewTaskFlowStore {
             record.projectId = projectId
         }
         activeDraftId = draftId
+        applyProjectWorkspaceDefault(draftId)
         var params = extras
         params["draftId"] = draftId
         if let title { params["title"] = title }
@@ -306,7 +310,7 @@ public final class NewTaskFlowStore {
     /// the shell.
     public func chooseProject(environmentId: String, projectId: String, retargeting draftId: String?) -> GoatRoute? {
         if let draftId, store.record(draftId) != nil {
-            store.retarget(draftId, environmentId: environmentId, projectId: projectId)
+            retarget(draftId, environmentId: environmentId, projectId: projectId)
             if let link = pullRequestLinks[draftId], store.record(draftId).map(link.matches) != true {
                 setPullRequestLink(nil, draftId: draftId)
             }

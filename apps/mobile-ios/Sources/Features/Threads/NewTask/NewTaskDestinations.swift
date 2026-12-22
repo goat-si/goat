@@ -371,7 +371,8 @@ public enum NewTaskDestinations {
     ) -> GoatRoute {
         guard let context = flow.context else { return .newTaskProject(defaultMachine: true) }
         let projects = context.projects
-        let connected = context.environments.filter { $0.phase == .connected }.map(\.id)
+        let online = context.environments.filter(\.isConnected)
+        let connected = (online.filter(\.isDefault) + online.filter { !$0.isDefault }).map(\.id)
         var scopes: [String: [NewTaskProjectOption]] = [:]
         var order: [String] = []
         for project in projects {

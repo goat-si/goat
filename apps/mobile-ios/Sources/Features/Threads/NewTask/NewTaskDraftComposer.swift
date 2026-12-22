@@ -445,12 +445,14 @@ extension NewTaskDraftViewModel {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("goat-newtask-picks", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let ext = payload.fileExtension.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let name = "pasted-image-\(id.prefix(8)).\(ext.isEmpty ? "png" : ext)"
-        let url = folder.appendingPathComponent("\(id)-\(name)")
-        try payload.data.write(to: url, options: .atomic)
+        let image = try ComposerImageFit.sendable(
+            payload.data, name: "pasted-image-\(id.prefix(8)).\(ext.isEmpty ? "png" : ext)", mimeType: payload.mimeType
+        )
+        let url = folder.appendingPathComponent("\(id)-\(image.name)")
+        try image.data.write(to: url, options: .atomic)
         return ComposerAttachmentItem(
-            id: "att-\(id)", fileName: name, mimeType: payload.mimeType,
-            sizeLabel: StorageCacheBreakdown.formatBytes(Int64(payload.data.count)), localURI: url.absoluteString
+            id: "att-\(id)", fileName: image.name, mimeType: image.mimeType,
+            sizeLabel: StorageCacheBreakdown.formatBytes(Int64(image.data.count)), localURI: url.absoluteString
         )
     }
 }
