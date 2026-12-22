@@ -1,8 +1,8 @@
 # Android native Beta .22: ten slices, Wave 22-R and the release
 
 Branch `pr/android-native-beta22`, based on `goat2`. It joins the ten leaf branches `goat2_android_b22_a1` to `a10`, then the
-Wave 22-R Rust client (#7043, c5f407bb0c), and ships `goat2-native-android-v0.1.0-beta.20261222.22`. Emulator results, screenshots
-and the release build are in the pull request and the release notes.
+Wave 22-R Rust client (#7043, c5f407bb0c), and ships `goat2-native-android-v0.1.0-beta.20261222.22`. Screenshots are in
+the pull request, #7048.
 
 ## Leaf branches
 
@@ -46,6 +46,10 @@ and the release build are in the pull request and the release notes.
   `CutoverGatedGoatCoreClient`, which hands out one flow for each thread. `setActiveThreadPresence` now gives back exactly what
   `clearActiveThreadPresence` took. A first version also subscribed bots behind a Hub a second time, which review caught. Found on the
   emulator. `aThreadThatWasCoveredByAnotherPageGoesOnUpdating` and `aBotChatThatWasCoveredKeepsItsOwnSubscriptionAndPages` cover it.
+- That first fix could still leave a thread stale when the page was covered or shown again while its computer was offline.
+  `subscribeForScreen` now records the threads a screen shows before it looks at the connection. Found by review.
+- `LiveTF3AndroidGoatBotParityTest` failed in CI because it gave a background image decode only 0.3 seconds. It now waits up to 10
+  seconds and stops as soon as the image shows. With an image that takes 1 second the old test fails and the new one passes.
 - A cold compile of the three debug variants ran out of memory at the 4 GB that `native-android.yml` gave the Kotlin compiler. It
   passes at 6 GB, the value in `gradle.properties`. The job limit is now 45 minutes, because the terminal library is built there too.
 - The build picks the Rust bindings as soon as `generated/` holds them. `-PgoatPenRsBindingsDir` with a missing folder gives the
@@ -56,12 +60,44 @@ and the release build are in the pull request and the release notes.
 - With the generated bindings: preview 3,715 unit and 495 Compose tests, production 3,715 unit and 493 Compose tests. 0 failed, 13 unit
   tests skipped in each variant.
 - The tasks CI runs, without the bindings: the same counts, and dev with 3,715 unit and 493 Compose tests. 0 failed.
-- Independent review: round 1 passed on cddf5e35aa. The final review failed twice on the held messages above and passed on 336e49edc6.
+- Independent review: round 1 passed on cddf5e35aa. The final review failed on 83cc16d253 and ba36a1656b (held messages), passed on
+  336e49edc6, failed on a93bcb50fb and 5416ee34df (threads that stop updating) and passed on 2cb6ae97ca.
+- On 2cb6ae97ca with the generated bindings: preview 3,718 unit and 495 Compose tests, production 3,718 unit and 493 Compose tests.
+  0 failed, 13 unit tests skipped in each variant.
 - `check-native-mobile-ratchets.ts --android`: 0 / 0 / 0. `check-discipline.ts`: 0 findings.
 - The four Rust libraries are aligned for 16 KB pages.
 
+## Release
+
+The release was published on 2026-12-22 16:14 UTC, before #7048 was merged and before its CI finished. The coordinator asked for this
+order because GitHub's shared runners were congested. The APKs are built from 2cb6ae97ca. Later commits in #7048 change only a test and
+this file.
+
+- Version `0.1.0-beta.20261222.22`, version code 29965905, the same signing key as Beta .21.
+- The APKs pass `zipalign -c -P 16`, and every native library in them is aligned for 16 KB pages.
+- All 12 native functions of the terminal library are still present in the shrunk code of each APK.
+- The files were downloaded again after publishing and are identical to the local builds.
+- There is no `google_app_id` in the APKs, and the build uses the stub token provider. Push notifications do not work in this build.
+
+```
+957ce0f350fb6be2bf23557b4ce9d6b0a60ac1599dc32e542d0ae2c7f05e9e1c  goat2-native-android-beta-20261222.22-arm64-v8a.apk
+0a2ab94cfff5aa76e4b85e864e7208651e41a2418fd8a040df0ab455b4d94be5  goat2-native-android-beta-20261222.22-armeabi-v7a.apk
+32602571126a9e2ab16b4e0cfa368f0a6511064fcdd687094cbed84a3a0bee8c  goat2-native-android-beta-20261222.22-x86_64.apk
+c092303385e5a7c830025415de71cdcb28d171330625b5c77f98cda50eae9028  goat2-native-android-beta-20261222.22-x86.apk
+```
+
+Emulator (Android 15), signed x86_64 APK: it updated Beta .21 and started without a crash.
+
+Emulator, debug builds of this branch paired to a scratch host: mentions, the native terminal, new messages after visiting the terminal
+and files, reconnecting after a host restart, clearing caches, and the call pill above the Bot Home sheet.
+
+NOT RUN: pairing and the terminal in the signed APKs. Phone Use paused the emulator (`sidecar_transition`), and only a person can resume it.
+NOT RUN: the Steer badge and an uncropped tool screenshot on a device, a real voice call, real channel accounts, a physical phone.
+
 ## Open
 
+- A thread behind a Hub can be subscribed twice after a reconnect, or when a bot chat is also opened as a thread. Streamed text then
+  shows twice until the reply is finished. The reconnect case existed before this branch.
 - After a restart of the app a thread row shows its project and its folder, also when both have the same name.
 - No unit test covers turning the hold on, the Resend fallback, the calls from the runtime into the card restart, or the image fields
   `source`, `state` and `viewedImagePath`. The adapters need the native library.
