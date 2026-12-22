@@ -172,7 +172,7 @@ public struct SubagentFloatingCapsuleView: View {
                 .contentShape([.interaction, .accessibility], Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(pill.accessibilityLabel)
+            .accessibilityLabel(pill.localizedAccessibilityLabel(locale: effectiveLocale))
             .accessibilityHint(isKo ? "이 턴의 에이전트를 엽니다" : "Opens this turn's agents")
         case .queued(let count):
             Button(action: actions.openQueue) {

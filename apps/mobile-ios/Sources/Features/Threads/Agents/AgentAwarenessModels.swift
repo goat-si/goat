@@ -64,6 +64,23 @@ public struct AgentPillSegment: Sendable, Equatable {
         }
         return "\(count)개 완료"
     }
+
+    /// Formats VoiceOver accessibility text for the active UI locale so Korean VoiceOver matches
+    /// the localized pill label and hint rather than falling back to English.
+    public func localizedAccessibilityLabel(locale: Locale = GoatL10n.activeLocale) -> String {
+        guard GoatL10n.isKoreanLocale(locale) else { return accessibilityLabel }
+        if label.hasSuffix(" done"), let count = Int(label.dropLast(" done".count)) {
+            return "에이전트 \(count)개 완료"
+        }
+        if label.hasSuffix("개 완료"), let count = Int(label.dropLast("개 완료".count)) {
+            return "에이전트 \(count)개 완료"
+        }
+        let parts = label.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        if parts.count == 2, let live = Int(parts[0]), let total = Int(parts[1]) {
+            return "에이전트 \(total)개 중 \(live)개 실행 중"
+        }
+        return accessibilityLabel
+    }
 }
 public enum AgentRowTone: String, Sendable, Equatable { case working, completed, failed, stopped }
 public struct AgentRowModel: Sendable, Equatable {

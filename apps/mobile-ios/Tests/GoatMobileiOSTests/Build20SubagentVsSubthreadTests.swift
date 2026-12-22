@@ -1038,6 +1038,146 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
         }
     }
 
+    func testBuild21CGateR1Fixes_CaughtUpRunsRemoteRelayedThreadsSeqMonotonicityAndKoreanVoiceOver() async throws {
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store, enableNetworkMonitor: false)
+        client.lock.withLock {
+            client.activeMachineID = "env-hub"
+            client.socketIDByEnv["env-hub"] = "sock-hub"
+        }
+        let runtime = client.frames.botSettings.runtimeStore
+
+        // P1-1(1) & (2): Live `thread_caught_up` with `card` (NO `fold`) settles active runs & preserves `latestRunId: "run-42"`
+        // so settled native agents from `run-42` show `"1 done"` / `"1개 완료"` (never hidden by a fabricated `"run-..."`).
+        runtime.handleFrame(
+            "thread_event",
+            root: ["threadId": "thr_cu", "line": ["type": "run.started", "runId": "run-42", "at": "2026-12-22T00:00:00Z"]],
+            environmentID: "env-hub"
+        )
+        runtime.handleFrame(
+            "thread_caught_up",
+            root: [
+                "threadId": "thr_cu",
+                "cursor": "10",
+                "card": [
+                    "id": "thr_cu",
+                    "status": "idle",
+                    "latestRunId": "run-42",
+                    "latestRunOutcome": "completed",
+                    "latestRunCompletedAt": "2026-12-22T00:01:00Z",
+                ],
+                "nativeAgents": [[
+                    "subagentId": "nat-42",
+                    "driver": "claudeAgent",
+                    "runId": "run-42",
+                    "status": "completed",
+                    "title": "Code Explorer",
+                    "lastAt": "2026-12-22T00:00:55Z",
+                ]],
+            ],
+            environmentID: "env-hub"
+        )
+        var cuRoster: ThreadAgentRoster?
+        for try await value in client.subscribeThreadAgents(environmentID: "env-hub", threadID: "thr_cu") {
+            cuRoster = value
+            break
+        }
+        let cu = try XCTUnwrap(cuRoster)
+        XCTAssertTrue(cu.runs.allSatisfy { !$0.status.isActive }, "Idle thread_caught_up with card must settle active runs")
+        let cuTurn = try XCTUnwrap(deriveAgentTurnRoster(runs: cu.runs, agents: cu.agents))
+        XCTAssertFalse(cuTurn.turnActive)
+        XCTAssertTrue(cuTurn.latestTurn)
+        let cuPill = try XCTUnwrap(resolveAgentPillSegment(cuTurn))
+        XCTAssertEqual(cuPill.label, "1 done")
+        XCTAssertEqual(cuPill.localizedLabel(locale: Locale(identifier: "ko")), "1개 완료")
+        // P2-2: Korean VoiceOver accessibility label matches localized visible pill
+        XCTAssertEqual(cuPill.localizedAccessibilityLabel(locale: Locale(identifier: "ko")), "에이전트 1개 완료")
+        let livePill = AgentPillSegment(label: "1/3", accessibilityLabel: "1 of 3 agents working")
+        XCTAssertEqual(livePill.localizedAccessibilityLabel(locale: Locale(identifier: "ko")), "에이전트 3개 중 1개 실행 중")
+
+        // P1-1(3): Historical settled subagent cards with NO `child.started` draft and NO parent card never leak `"N done"`,
+        // and stale runless settled native agents from before a newer turn do not haunt later idle turns.
+        runtime.handleFrame(
+            "card_changed",
+            root: ["card": ["id": "thr_old_only", "title": "Old Worker", "status": "idle", "parent": ["threadId": "thr_empty_parent"]]],
+            environmentID: "env-hub"
+        )
+        var emptyParentRoster: ThreadAgentRoster?
+        for try await value in client.subscribeThreadAgents(environmentID: "env-hub", threadID: "thr_empty_parent") {
+            emptyParentRoster = value
+            break
+        }
+        XCTAssertTrue(try XCTUnwrap(emptyParentRoster).agents.isEmpty, "Unmatched historical settled child cards must not leak into idle Agents pill")
+
+        runtime.handleFrame(
+            "thread_caught_up",
+            root: [
+                "threadId": "thr_runless",
+                "cursor": "2",
+                "card": ["id": "thr_runless", "status": "idle", "latestRunId": "run-newer", "latestRunCompletedAt": "2026-12-22T02:00:00Z"],
+                "nativeAgents": [[
+                    "subagentId": "nat-old-runless",
+                    "driver": "codex",
+                    "runId": "",
+                    "status": "completed",
+                    "title": "Old Runless",
+                    "lastAt": "2026-12-22T01:00:00Z",
+                ]],
+            ],
+            environmentID: "env-hub"
+        )
+        var runlessRoster: ThreadAgentRoster?
+        for try await value in client.subscribeThreadAgents(environmentID: "env-hub", threadID: "thr_runless") {
+            runlessRoster = value
+            break
+        }
+        XCTAssertTrue(try XCTUnwrap(runlessRoster).agents.isEmpty, "Stale runless settled native agent older than latest started run must not haunt idle turns")
+
+        // P1-2 & P2-1: Hub-relayed remote thread (`goat2-remote:node-mbp2:thr_remote_coord`), nodeId -> transportEnv migration,
+        // remote-prefixed `childThreadId` normalization, and `seq` monotonicity on `child.started`.
+        runtime.handleFrame(
+            "thread_event_batch",
+            root: [
+                "threadId": "thr_remote_coord",
+                "machine": ["nodeId": "node-mbp2", "name": "macbookpro2"],
+                "lines": [
+                    ["seq": 10, "type": "run.started", "runId": "run-r2", "at": "2026-12-22T03:00:00Z"],
+                    ["seq": 11, "type": "child.started", "runId": "run-r2", "childThreadId": "goat2-remote:node-mbp2:thr_rsub", "task": "Newer"],
+                    // Older out-of-order replay (seq 5 < 11) MUST NOT clobber `run-r2`!
+                    ["seq": 5, "type": "child.started", "runId": "run-r1-stale", "childThreadId": "thr_rsub", "task": "Older"],
+                ],
+            ],
+            environmentID: "env-hub"
+        )
+        runtime.handleFrame(
+            "card_changed",
+            root: [
+                "card": [
+                    "id": "thr_rsub",
+                    "title": "Remote Active Subagent",
+                    "status": "running",
+                    "machine": ["nodeId": "node-mbp2", "name": "macbookpro2"],
+                    "parent": ["threadId": "thr_remote_coord"],
+                ],
+            ],
+            environmentID: "env-hub"
+        )
+        // Migrate nodeId -> transport env after frames already arrived
+        runtime.recordLocalNodeID("node-mbp2", forTransport: "env-mbp2")
+
+        var remoteRoster: ThreadAgentRoster?
+        for try await value in client.subscribeThreadAgents(environmentID: "env-hub", threadID: "goat2-remote:node-mbp2:thr_remote_coord") {
+            remoteRoster = value
+            break
+        }
+        let remoteUnwrapped = try XCTUnwrap(remoteRoster)
+        XCTAssertEqual(remoteUnwrapped.agents.map(\.id), ["thr_rsub"])
+        XCTAssertEqual(remoteUnwrapped.agents.first?.runID, "run-r2", "Out-of-order seq 5 child.started must not overwrite seq 11 run-r2")
+        let remoteTurn = try XCTUnwrap(deriveAgentTurnRoster(runs: remoteUnwrapped.runs, agents: remoteUnwrapped.agents))
+        XCTAssertEqual(resolveAgentPillSegment(remoteTurn)?.label, "1/1")
+    }
+
     func testTurnThreadCardJSONExtractionParsesGoatCallDelegateTaskAndThreadLaunch() {
         // 1. goat_call wrapping thread.launch
         let launchCard = TurnThreadCardsExtractor.parseDynamicToolCard(
