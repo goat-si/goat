@@ -420,7 +420,11 @@ internal class LiveGoatCoreClientFrames(
             "fleet" -> if (fleetState.handleFleetFrame(environmentId, root)) { _fleetVersion.value += 1L; onFleetUpdated() }
             "fleet_summary" -> if (fleetState.handleFleetSummaryFrame(environmentId, root)) { _fleetVersion.value += 1L; onFleetUpdated() }
             "fleet_delta" -> if (fleetState.handleFleetDeltaFrame(environmentId, root)) { _fleetVersion.value += 1L; onFleetUpdated() }
-            "host_status" -> { ThreadHostAccessStore.acceptFrame(environmentId, root); handleHostStatusFrame(environmentId, root) }
+            "host_status" -> {
+                ThreadHostAccessStore.acceptFrame(environmentId, root)
+                handleHostStatusFrame(environmentId, root)
+                HostLiveFeatureFrameBus.dispatch(environmentId, root)
+            }
             "cards_reset" -> { clearCardDigestsForEnv(environmentId); cardsStore.handleCardsReset(environmentId, root) }
             "card_changed", "cards_changed" -> {
                 val list = if (type == "card_changed") listOfNotNull(root.optJSONObject("card"))

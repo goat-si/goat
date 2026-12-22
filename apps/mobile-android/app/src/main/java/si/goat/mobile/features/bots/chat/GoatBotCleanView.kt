@@ -68,6 +68,7 @@ internal object GoatBotCleanView {
                 is GoatBotEntry.Approval,
                 is GoatBotEntry.Proposal,
                 is GoatBotEntry.Artifact,
+                is GoatBotEntry.HtmlRender,
                 -> out.add(entry)
             }
         }

@@ -63,8 +63,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.push.ClientPresenceClient
+import si.goat.mobile.features.bots.editor.MemberBotEditorSheet
+import si.goat.mobile.features.bots.pool.BotPoolFailoverBanner
+import si.goat.mobile.features.bots.proactive.BotProactiveBriefing
+import si.goat.mobile.features.bots.work.BotBoardHandoffDialog
+import si.goat.mobile.features.bots.work.BotChildApprovalsDock
+import si.goat.mobile.features.bots.work.BotHandoffWorker
+import si.goat.mobile.features.bots.work.BotQueuedSendNow
+import si.goat.mobile.features.bots.work.BotStallDockHost
+import si.goat.mobile.features.bots.work.LocalBotBoardHandoffOpener
+import si.goat.mobile.features.bots.work.LocalBotWorkController
+import si.goat.mobile.features.bots.work.rememberBotWorkController
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
+import si.goat.mobile.features.settings.M4CBiometricAuthorizer
 import si.goat.mobile.features.voice.VoiceTranscriber
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -84,15 +96,15 @@ fun GoatBotChatScreen(
     onBack: () -> Unit,
     /** Opens RN ArtifactViewer; null while that screen is not registered, and artifact rows are then inert. */
     onOpenArtifact: ((artifactId: String, version: Int?) -> Unit)?,
-    /** Opens RN Edit bot; null for main bot or when no Edit destination is registered (control stays hidden). */
-    onEditBot: (() -> Unit)? = null,
-    /** Opens Customize target from Home Suggested (`SettingsGoatBot` for main bot, Edit for member). */
+    /** Opens the main bot's settings page from Home. A member bot opens its own editor here instead. */
     onCustomize: (() -> Unit)? = null,
     /** Opens Pair a computer from Home Suggested (`SettingsEnvironmentNew`); null when unregistered. */
     onRoutineEdit: (() -> Unit)? = null,
     onPairComputer: (() -> Unit)? = null,
     /** Opens Connected computers / Machines settings over the chat; null when unregistered. */
     onManageComputers: (() -> Unit)? = null,
+    /** Opens Settings > Channels over the chat; null when unregistered. */
+    onOpenChannels: (() -> Unit)? = null,
     /** Whether a followed thread or task work thread can be drawn on the navigator. */
     canOpenThread: (environmentId: String, threadId: String) -> Boolean = { _, _ -> false },
     /** Opens a followed thread or task work thread; null when Thread is unregistered. */
@@ -107,6 +119,8 @@ fun GoatBotChatScreen(
     liveVoiceController: GoatBotLiveVoiceController? = null,
     /** Host presence client notified when this bot chat enters/leaves foreground (`S1-01`). */
     presenceClient: ClientPresenceClient? = null,
+    /** Biometric check a typed "yes" passes before it approves a card; without it only the card approves. */
+    approvalAuthorizer: M4CBiometricAuthorizer? = null,
 ) {
     val body: @Composable () -> Unit = {
         GoatBotChatScreenContent(
@@ -114,16 +128,17 @@ fun GoatBotChatScreen(
             modifier = modifier,
             onBack = onBack,
             onOpenArtifact = onOpenArtifact,
-            onEditBot = onEditBot,
             onCustomize = onCustomize,
             onRoutineEdit = onRoutineEdit,
             onPairComputer = onPairComputer,
             onManageComputers = onManageComputers,
+            onOpenChannels = onOpenChannels,
             canOpenThread = canOpenThread,
             onOpenThread = onOpenThread,
             voiceTranscriber = voiceTranscriber,
             liveVoiceController = liveVoiceController,
             presenceClient = presenceClient,
+            approvalAuthorizer = approvalAuthorizer,
         )
     }
     val wrappedBody: @Composable () -> Unit = {
@@ -150,16 +165,17 @@ private fun GoatBotChatScreenContent(
     modifier: Modifier,
     onBack: () -> Unit,
     onOpenArtifact: ((artifactId: String, version: Int?) -> Unit)?,
-    onEditBot: (() -> Unit)?,
     onCustomize: (() -> Unit)?,
     onRoutineEdit: (() -> Unit)?,
     onPairComputer: (() -> Unit)?,
     onManageComputers: (() -> Unit)?,
+    onOpenChannels: (() -> Unit)?,
     canOpenThread: (environmentId: String, threadId: String) -> Boolean,
     onOpenThread: ((environmentId: String, threadId: String) -> Unit)?,
     voiceTranscriber: VoiceTranscriber?,
     liveVoiceController: GoatBotLiveVoiceController?,
     presenceClient: ClientPresenceClient?,
+    approvalAuthorizer: M4CBiometricAuthorizer?,
 ) {
     val colors = GoatTheme.colors
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -188,7 +204,9 @@ private fun GoatBotChatScreenContent(
     }
     val snapshot = state.snapshot
     val botName = snapshot?.botName?.takeIf { it.isNotBlank() } ?: "GOAT Bot"
-    val headerVis = GoatBotHeaderVisibility.resolve(snapshot, hasEditBotDestination = onEditBot != null)
+    var editingBot by remember(snapshot?.environmentId, snapshot?.botId) { mutableStateOf(false) }
+    val headerVis = GoatBotHeaderVisibility.resolve(snapshot, hasEditBotDestination = GoatBotHomeTargets.canEditBot(snapshot))
+    val customize = if (headerVis.showEditBot) ({ editingBot = true }) else onCustomize
     val selectedMatchEntryId = state.focusedFindMatch?.entryId ?: state.findMatchEntryIds.getOrNull(state.findSelectedIndex)
     val conversationKey = "${snapshot?.environmentId.orEmpty()}:${snapshot?.activeChatTabId ?: snapshot?.activeThreadId ?: "main"}"
 
@@ -207,7 +225,30 @@ private fun GoatBotChatScreenContent(
         snapshot.refusedBy == null &&
         snapshot.availability == GoatBotAvailability.READY
 
-    if (state.homeSheetOpen) {
+    val botWork = rememberBotWorkController(snapshot?.environmentId, snapshot?.botId)
+    var handoffWorker by remember(snapshot?.environmentId, snapshot?.botId) { mutableStateOf<BotHandoffWorker?>(null) }
+    handoffWorker?.let { worker ->
+        BotBoardHandoffDialog(
+            worker = worker,
+            snapshot = snapshot,
+            onClose = { handoffWorker = null },
+            onOpenThread = { envId, threadId ->
+                if (canOpenThread(envId, threadId)) {
+                    handoffWorker = null
+                    onOpenThread?.invoke(envId, threadId)
+                }
+            },
+        )
+    }
+
+    if (editingBot && snapshot != null) {
+        MemberBotEditorSheet(snapshot = snapshot, onClose = { editingBot = false }, onSaved = viewModel::load)
+    }
+
+    if (state.homeSheetOpen) CompositionLocalProvider(
+        LocalBotWorkController provides botWork,
+        LocalBotBoardHandoffOpener provides { worker -> navigateAfterClosingHomeSheet { handoffWorker = worker } },
+    ) {
         GoatBotHomeSheet(
             state = state,
             botName = botName,
@@ -218,7 +259,7 @@ private fun GoatBotChatScreenContent(
                 viewModel.closeHomeSheet()
             },
             onEditBot = if (headerVis.showEditBot) {
-                { navigateAfterClosingHomeSheet { onEditBot?.invoke() } }
+                { navigateAfterClosingHomeSheet { editingBot = true } }
             } else {
                 null
             },
@@ -226,13 +267,16 @@ private fun GoatBotChatScreenContent(
                 { navigateAfterClosingHomeSheet(act) }
             },
             onNewRoutine = if (canDraftRoutine) viewModel::requestNewRoutineDraft else null,
-            onCustomize = onCustomize?.let { act ->
+            onCustomize = customize?.let { act ->
                 { navigateAfterClosingHomeSheet(act) }
             },
             onPairComputer = onPairComputer?.let { act ->
                 { navigateAfterClosingHomeSheet(act) }
             },
             onManageComputers = onManageComputers?.let { act ->
+                { navigateAfterClosingHomeSheet(act) }
+            },
+            onOpenChannels = onOpenChannels?.let { act ->
                 { navigateAfterClosingHomeSheet(act) }
             },
             canOpenThread = canOpenThread,
@@ -312,6 +356,8 @@ private fun GoatBotChatScreenContent(
             }
             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
         }
+        BotPoolFailoverBanner(snapshot)
+        BotProactiveBriefing(snapshot, viewModel.proactive, lifecycleResumed, onOpenThread)
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (!transcript.hasAnyRows) {
                 PullToRefreshBox(
@@ -387,6 +433,8 @@ private fun GoatBotChatScreenContent(
                 onSwitchNow = viewModel::switchModelNow,
             )
         }
+        BotChildApprovalsDock(snapshot, approvalAuthorizer, canOpenThread, onOpenThread)
+        BotStallDockHost(botWork)
         GoatBotLiveStatusFooter(
             state = state,
             botName = botName,
@@ -397,6 +445,7 @@ private fun GoatBotChatScreenContent(
                 viewModel.openHomeSheet()
             },
         )
+        BotQueuedSendNow(snapshot)
         GoatBotComposerBar(
             state = state,
             botName = botName,
@@ -409,6 +458,7 @@ private fun GoatBotChatScreenContent(
                 }
             },
             isFocused = !state.homeSheetOpen && !liveVoiceOpen,
+            approvalAuthorizer = approvalAuthorizer,
         )
     }
 }

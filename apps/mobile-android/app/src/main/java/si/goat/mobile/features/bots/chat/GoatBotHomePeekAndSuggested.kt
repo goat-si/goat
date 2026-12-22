@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.bots.pool.BotPoolPrimaryCard
 
 /** Home tab body: Suggested actions, Work card, and Routines card (`MobileBotWork.tsx:519-710`). */
 @Composable
@@ -67,6 +68,7 @@ internal fun GoatBotHomeTabBody(
     onRoutineEdit: (() -> Unit)? = null,
     onPairComputer: (() -> Unit)?,
     onManageComputers: (() -> Unit)? = null,
+    onOpenChannels: (() -> Unit)? = null,
     onOpenLibrary: () -> Unit = { viewModel.selectHomeTab(GoatBotHomeTab.LIBRARY) },
     canOpenThread: (environmentId: String, threadId: String) -> Boolean,
     onOpenThread: ((environmentId: String, threadId: String) -> Unit)?,
@@ -80,6 +82,20 @@ internal fun GoatBotHomeTabBody(
         canCustomizeDestination = onCustomize != null,
     )
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        GoatBotHomeStatusCard(
+            snapshot = state.snapshot,
+            onManageComputers = onManageComputers,
+            onChooseModel = {
+                onCloseToChat()
+                viewModel.openModelPicker()
+            },
+            onOpenTask = { task ->
+                val thread = task.ownThread?.takeIf { onOpenThread != null && canOpenThread(it.environmentId, it.threadId) }
+                if (thread != null) onOpenThread?.invoke(thread.environmentId, thread.threadId) else viewModel.openTaskPeek(task.taskId)
+            },
+            onOpenChat = onCloseToChat,
+        )
+        BotPoolPrimaryCard(state.snapshot)
         GoatBotHomeSuggestedSection(
             suggestions = suggestions,
             onAct = { id ->
@@ -137,6 +153,7 @@ internal fun GoatBotHomeTabBody(
             onOpenLibrary = onOpenLibrary,
             onPairComputer = onPairComputer,
             onManageComputers = onManageComputers,
+            onOpenChannels = onOpenChannels,
         )
     }
 }
