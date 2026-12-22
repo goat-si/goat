@@ -105,57 +105,56 @@
     <string name="a8_media_err_network">Не удалось связаться с хостом. Проверьте подключение и повторите попытку.</string>
     <string name="a8_media_err_safety">Запрос заблокирован фильтрами безопасности. Попробуйте изменить промпт.</string>
     <string name="a8_media_err_timeout">Время ожидания запроса истекло. Повторите попытку.</string>
-    <!-- Copy RN does not wrap in gt(); stays English in every locale. -->
     <!-- RN untranslated (Dialog.alert default) -->
-    <string name="a8_media_ok">OK</string>
+    <string name="a8_media_ok">ОК</string>
     <!-- RN untranslated (Android modal sheet scrim TalkBack label (not in RN en.json)) -->
-    <string name="a8_media_close_sheet">Close sheet</string>
+    <string name="a8_media_close_sheet">Закрыть панель</string>
     <!-- RN untranslated (Android viewer dialog scrim TalkBack label (not in RN en.json)) -->
-    <string name="a8_media_dismiss_dialog">Dismiss dialog</string>
+    <string name="a8_media_dismiss_dialog">Закрыть диалоговое окно</string>
     <!-- RN untranslated (useMobileMediaStudio.ts) -->
-    <string name="a8_media_err_load_library">Could not load the library.</string>
+    <string name="a8_media_err_load_library">Не удалось загрузить библиотеку.</string>
     <!-- RN untranslated (useMobileMediaStudio.ts) -->
-    <string name="a8_media_err_load_more">Could not load more.</string>
+    <string name="a8_media_err_load_more">Не удалось загрузить ещё.</string>
     <!-- RN untranslated (capabilitiesStore.ts) -->
-    <string name="a8_media_err_load_capabilities">Failed to load media capabilities.</string>
+    <string name="a8_media_err_load_capabilities">Не удалось загрузить возможности работы с медиа.</string>
     <!-- RN untranslated (useMobileMediaStudio.ts) -->
-    <string name="a8_media_err_update_item">Could not update the item.</string>
+    <string name="a8_media_err_update_item">Не удалось обновить элемент.</string>
     <!-- RN untranslated (useMobileMediaStudio.ts) -->
-    <string name="a8_media_err_delete_item">Could not delete the item.</string>
+    <string name="a8_media_err_delete_item">Не удалось удалить элемент.</string>
     <!-- RN untranslated (useMobileMediaStudio.ts) -->
-    <string name="a8_media_err_generation_failed_period">Generation failed.</string>
+    <string name="a8_media_err_generation_failed_period">Ошибка генерации.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_output_control_chars">Output path cannot contain control characters.</string>
+    <string name="a8_media_val_output_control_chars">Путь вывода не может содержать управляющие символы.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_output_parent_dir">Output path cannot traverse parent directories (\'..\').</string>
+    <string name="a8_media_val_output_parent_dir">Путь вывода не может переходить в родительские каталоги (\'..\').</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_empty_image_prompt">Enter a prompt to generate an image.</string>
+    <string name="a8_media_val_empty_image_prompt">Введите промпт, чтобы сгенерировать изображение.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_sunset_model">That model has been retired by its provider.</string>
+    <string name="a8_media_val_sunset_model">Провайдер прекратил поддержку этой модели.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_transparent_jpeg">Transparent backgrounds require PNG or WebP output.</string>
+    <string name="a8_media_val_transparent_jpeg">Для прозрачного фона требуется вывод в PNG или WebP.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_too_many_refs">This model accepts at most %1$d reference images.</string>
+    <string name="a8_media_val_too_many_refs">Эта модель принимает не более %1$d референсных изображений.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_empty_video_prompt">Enter a prompt to generate a video.</string>
+    <string name="a8_media_val_empty_video_prompt">Введите промпт, чтобы сгенерировать видео.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_sora_retired">OpenAI Sora video API is retired. Choose xAI Grok Imagine Video or Google Veo / Gemini Omni.</string>
+    <string name="a8_media_val_sora_retired">Видео-API OpenAI Sora отключён. Выберите xAI Grok Imagine Video или Google Veo / Gemini Omni.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_r2v_cap">Reference-to-video on this model is capped at 720p.</string>
+    <string name="a8_media_val_r2v_cap">Генерация видео по референсам в этой модели ограничена 720p.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_keyframe_range">Keyframe at %1$ss is outside 0-%2$ds.</string>
+    <string name="a8_media_val_keyframe_range">Ключевой кадр на %1$s с выходит за пределы 0-%2$d с.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_keyframe_collision">Keyframes must be separated by at least 1/3 second.</string>
+    <string name="a8_media_val_keyframe_collision">Ключевые кадры должны отстоять друг от друга минимум на 1/3 секунды.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaStudioDraft.ts) -->
-    <string name="a8_media_val_no_model">No model is available.</string>
+    <string name="a8_media_val_no_model">Нет доступных моделей.</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaStudioDraft.ts) -->
-    <string name="a8_media_val_pick_edit_image">Pick an image to edit.</string>
+    <string name="a8_media_val_pick_edit_image">Выберите изображение для редактирования.</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts) -->
-    <string name="a8_media_pick_unsupported_type">Unsupported file type for \'%1$s\'.</string>
+    <string name="a8_media_pick_unsupported_type">Неподдерживаемый тип файла: «%1$s».</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts) -->
-    <string name="a8_media_pick_too_large">\'%1$s\' exceeds the 10 MB attachment limit.</string>
+    <string name="a8_media_pick_too_large">Размер «%1$s» превышает лимит вложения 10 MB.</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts) -->
-    <string name="a8_media_pick_unreadable">Failed to read \'%1$s\'.</string>
+    <string name="a8_media_pick_unreadable">Не удалось прочитать «%1$s».</string>
     <!-- RN untranslated (MediaAndroidShare.kt) -->
-    <string name="a8_media_err_share_prepare">Unable to prepare media for sharing</string>
+    <string name="a8_media_err_share_prepare">Не удалось подготовить медиафайл для отправки</string>
 </resources>

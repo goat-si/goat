@@ -147,10 +147,8 @@ internal fun SettingsSkillsSection(
                             }
                             Switch(
                                 checked = skill.enabled,
-                                onCheckedChange = { checked ->
-                                    controller.toggleSkill(skill.name, skill.isBuiltIn, checked)
-                                },
-                                enabled = !state.serverControlsSaving,
+                                onCheckedChange = null,
+                                enabled = false,
                             )
                         }
                     }

@@ -229,6 +229,7 @@ internal fun SettingsMemoryV2Screen(
                     onContentChange = viewModel::updateMemoryV2DraftContent,
                     onSave = viewModel::saveMemoryV2Draft,
                     onClose = viewModel::closeMemoryV2Editor,
+                    onForget = { viewModel.request(SettingsConfirmation.ForgetMemory(draft.path, permanent = true, environmentId = draft.environmentId)) },
                 )
             }
         }
@@ -245,6 +246,9 @@ internal fun SettingsMemoryV2Screen(
                         onSearch = { viewModel.searchMemoryV2(activeEnvId, searchQuery) },
                         onRefresh = { viewModel.loadMemoryFiles(activeEnvId) },
                     )
+                }
+                if (state.memoryV2SearchedQuery == searchQuery.trim() && !state.memoryV2Searching) {
+                    item(key = "search-outcome") { MemorySearchOutcome(state.memoryV2SearchHits) }
                 }
                 if (state.memoryV2SearchHits.isNotEmpty() && searchQuery.isNotBlank()) {
                     item(key = "search-hits-header") {
@@ -289,6 +293,9 @@ internal fun SettingsMemoryV2Screen(
                             )
                         }
                     }
+                }
+                snapshot.memoryFactsByEnvironment[activeEnvId]?.let { facts ->
+                    item(key = "prompt-and-sources") { MemoryPromptAndSources(facts) }
                 }
             }
 
@@ -364,13 +371,7 @@ internal fun SettingsMemoryV2Screen(
                                     run.at.takeIf { it.isNotBlank() },
                                 ).joinToString(" · ")
                                 Text(meta, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
-                                run.files.forEach { diff ->
-                                    Text(
-                                        "${diff.path} (+${diff.factsAdded} / -${diff.factsRemoved})",
-                                        style = GoatTokens.TabularNumericStyle,
-                                        color = colors.foregroundMuted,
-                                    )
-                                }
+                                MemoryHistoryRunFiles(run)
                             }
                         }
                     }
@@ -379,6 +380,9 @@ internal fun SettingsMemoryV2Screen(
 
             SettingsMemoryV2Tab.CONFIGURE -> {
                 val resolvedConfig = state.effectiveMemoryV2Config(activeEnvId)
+                snapshot.memoryFactsByEnvironment[activeEnvId]?.status?.let { status ->
+                    item(key = "dream-and-sync") { MemoryDreamAndSync(status) }
+                }
                 item(key = "configure-panel") {
                     MemoryV2ConfigureSection(
                         snapshot = snapshot,
@@ -597,6 +601,7 @@ private fun MemoryV2InlineEditor(
     onContentChange: (String) -> Unit,
     onSave: () -> Unit,
     onClose: () -> Unit,
+    onForget: () -> Unit,
 ) {
     val colors = GoatTheme.colors
     Surface(
@@ -637,6 +642,7 @@ private fun MemoryV2InlineEditor(
                     Text(if (draft.saving) "Saving..." else "Save")
                 }
             }
+            MemoryFileHistoryAndForget(draft, onForget)
         }
     }
 }

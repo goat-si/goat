@@ -28,6 +28,8 @@ import si.goat.mobile.core.transport.PairingParseResult
 import si.goat.mobile.core.transport.ParsedPairingPayload
 import si.goat.mobile.core.transport.SupervisorHostState
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
+import si.goat.mobile.features.settings.machines.PhoneNetworkProbe
 
 /**
  * Live `M3-INT` implementation of [PairingHost] bridging the A5 (`#6611`) Pairing & Connections
@@ -69,6 +71,8 @@ internal class LivePairingHost(
     /** The reconnect supervisor's state of a machine: attempts, next retry and last error. */
     private val supervisorStateFor: (String) -> SupervisorHostState = { SupervisorHostState.Disconnected },
     private val clockMs: () -> Long = { System.currentTimeMillis() },
+    /** Whether this phone has any network. Null while Android does not say. */
+    private val phoneOnline: () -> Boolean? = { PhoneNetworkProbe.isOnline(LiveSettingsSuiteRuntimeBindings.appContext) },
 ) : PairingHost {
 
     @Volatile
@@ -124,7 +128,7 @@ internal class LivePairingHost(
         }
         val compiledRelays = pairingController.compiledRelaysForParsing()
         return when (val parsed = PairingLinkParser.parse(trimmed, compiledRelays, clockMs() / 1000L)) {
-            is PairingParseResult.Invalid -> HubConnectResult.Failed(parsed.reason, diagnosis = null)
+            is PairingParseResult.Invalid -> HubConnectResult.Failed(pairingParseErrorCopy(parsed), diagnosis = null)
             is PairingParseResult.Valid -> when (val payload = parsed.payload) {
                 is ParsedPairingPayload.PenQr -> {
                     if (!routeFor.isNullOrBlank()) {
@@ -132,8 +136,8 @@ internal class LivePairingHost(
                             return HubConnectResult.Failed(mismatch, diagnosis = null)
                         }
                     }
-                    when (val outcome = pairingController.runPenPairingForHost(trimmed) {}) {
-                        is PenPairingOutcome.Failed -> HubConnectResult.Failed(outcome.message, diagnosis = null)
+                    when (val outcome = runExplained(trimmed) {}) {
+                        is PenPairingOutcome.Failed -> HubConnectResult.Failed(outcome.message, outcome.diagnosis)
                         is PenPairingOutcome.Finished -> when (val view = outcome.view) {
                             is PenPairingView.Paired -> {
                                 val envId = pairingController.lastPairedEnvironmentId
@@ -143,7 +147,7 @@ internal class LivePairingHost(
                                 HubConnectResult.Connected(envId)
                             }
                             is PenPairingView.Refused -> HubConnectResult.Failed(view.reason, diagnosis = null)
-                            is PenPairingView.NotPaired -> HubConnectResult.Failed(view.reason, diagnosis = null)
+                            is PenPairingView.NotPaired -> explained(view.reason, trimmed).let { HubConnectResult.Failed(it.message, it.diagnosis) }
                             PenPairingView.NotConfirmed -> HubConnectResult.Failed(
                                 "Pairing timed out waiting for confirmation on your computer.",
                                 diagnosis = null,
@@ -195,7 +199,7 @@ internal class LivePairingHost(
         request: PenPairingRequest,
         onView: (PenPairingView) -> Unit,
     ): PenPairingOutcome = when (request) {
-        is PenPairingRequest.Payload -> pairingController.runPenPairingForHost(request.payload, onView)
+        is PenPairingRequest.Payload -> runExplained(request.payload, onView)
         is PenPairingRequest.Resume -> {
             val host = pairingController.allHosts().firstOrNull { it.nodeId == request.nodeId }
             val view = if (host != null) {
@@ -207,6 +211,20 @@ internal class LivePairingHost(
             PenPairingOutcome.Finished(view)
         }
     }
+
+    private suspend fun runExplained(payload: String, onView: (PenPairingView) -> Unit): PenPairingOutcome =
+        when (val outcome = pairingController.runPenPairingForHost(payload, onView)) {
+            is PenPairingOutcome.Failed -> explained(outcome.message, payload)
+            is PenPairingOutcome.Finished -> outcome
+        }
+
+    private fun explained(message: String, payload: String): PenPairingOutcome.Failed = explainPairingFailure(
+        message = message,
+        payload = payload,
+        compiledRelays = pairingController.compiledRelaysForParsing(),
+        nowSeconds = clockMs() / 1000L,
+        offline = phoneOnline() == false,
+    )
 
     override suspend fun awaitPenIdentity(): PenIdentityOutcome {
         val targetEnvId = pairingController.lastPairedEnvironmentId

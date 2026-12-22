@@ -69,6 +69,7 @@ data class SettingsMemoryV2FileDraft(
     val content: String,
     val originalContent: String = content,
     val baseRevision: String? = null,
+    val history: List<SettingsMemoryHistoryEntry> = emptyList(),
     val saving: Boolean = false,
     val error: String? = null,
 ) {
@@ -163,6 +164,7 @@ internal object SettingsMemoryV2Parsers {
             content = content,
             originalContent = content,
             baseRevision = rev,
+            history = SettingsMemoryFactsParsers.history(rawJson),
         )
     }
 

@@ -4,6 +4,8 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
+import si.goat.mobile.features.settings.pages.HOST_ONLY_NOTE
+import si.goat.mobile.features.settings.pages.SET_ON_COMPUTER
 
 /**
  * Composable-layer localization helper mapping canonical Settings Suite English model strings
@@ -232,6 +234,16 @@ private val SETTINGS_TEXT_TO_RES: Map<String, Int> = mapOf(
     "Paste the report into a GitHub issue. It contains the app version and the description the system recorded for each crash. A description can quote values from the app, so read it over before sharing. The stream report holds only ids, counts, reply lengths and times, never message text, and stays on this device until you paste it." to R.string.settings_suite_diagnostics_footer,
     "Copy crash report" to R.string.settings_suite_copy_crash_report,
     "Copy stream report" to R.string.settings_suite_copy_stream_report,
+    HOST_ONLY_NOTE to R.string.b22_host_only_note,
+    "Media and shared files" to R.string.b22_storage_shared,
+    "This removes copies of images, videos, and shared files. Drafts and everything on your computers stay intact." to
+        R.string.b22_storage_shared_detail,
+    "Could not clear cached data." to R.string.b22_storage_clear_failed,
+    "Permanently forget this memory file?" to R.string.b22_memory_forget_title,
+    "Permanent Forget" to R.string.b22_memory_forget_confirm,
+    "Removes the file, scrubs its history versions, clears it from search, and prevents it from returning." to
+        R.string.b22_memory_forget_body,
+    SET_ON_COMPUTER to R.string.b22_set_on_computer,
     "Copied" to R.string.settings_suite_copied,
     "Clear caches" to R.string.settings_suite_clear_caches,
     "Version" to R.string.settings_suite_version,

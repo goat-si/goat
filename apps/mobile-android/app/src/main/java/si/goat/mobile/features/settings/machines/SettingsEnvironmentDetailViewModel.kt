@@ -15,6 +15,7 @@ import si.goat.mobile.features.settings.pages.providers
 data class CheckedEnvironmentRelease(
     val fromVersion: String,
     val targetVersion: String?,
+    val report: EnvironmentUpdateReport? = null,
 )
 
 data class SettingsEnvironmentDetailUiState(
@@ -304,10 +305,17 @@ class SettingsEnvironmentDetailViewModel(
         runAction("check") {
             val fromVersion = detail.serverVersion
             when (val result = service.checkEnvironmentUpdate(environmentId)) {
-                is M4CResult.Success -> state.update {
-                    it.copy(checkedRelease = CheckedEnvironmentRelease(fromVersion, result.value))
+                is M4CResult.Success -> {
+                    // The reload carries what the check said about runtimes and failures. An older version's answer is dropped.
+                    val reloaded = (service.loadEnvironmentDetail(environmentId) as? M4CResult.Success)?.value
+                    state.update {
+                        it.copy(
+                            detail = reloaded ?: it.detail,
+                            checkedRelease = CheckedEnvironmentRelease(reloaded?.serverVersion ?: fromVersion, result.value, reloaded?.updateReport),
+                        )
+                    }
                 }
-                is M4CResult.Failure -> state.update { it.copy(error = result.error.message) }
+                is M4CResult.Failure -> state.update { it.copy(checkedRelease = null, error = result.error.message) }
             }
         }
     }
