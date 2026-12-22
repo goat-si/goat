@@ -6,13 +6,35 @@ import UIKit
 import AppKit
 #endif
 
-/// One piece of an inline formula, drawn once for its size and color.
+/// One piece of an inline formula, laid out for its size.
 struct NativeInlineMathPiece {
     let box: NativeMathBox
-    let image: CGImage
+    let color: CGColor
     /// Whole points, so the baseline falls between two rows of pixels.
     let size: CGSize
     let descent: CGFloat
+    fileprivate let leading: CGFloat
+    /// The name of its image in the cache.
+    fileprivate let key: String
+
+    /// The piece drawn at ratio of its size. Only the cache keeps the image, and it is no larger than what is shown, so a
+    /// long conversation full of formulas holds no bitmaps of its own.
+    func image(ratio: CGFloat = 1) -> CGImage? {
+        let name = "\(key)|\(Int((ratio * 1_000).rounded()))" as NSString
+        if let image = NativeInlineMath.images.object(forKey: name) { return image }
+        let scale = NativeInlineMath.imageScale * ratio
+        guard let context = CGContext(
+            data: nil, width: max(1, Int((size.width * scale).rounded())), height: max(1, Int((size.height * scale).rounded())),
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.scaleBy(x: scale, y: -scale)
+        context.translateBy(x: leading, y: -descent)
+        NativeMathCanvas.draw(box, in: context, color: color)
+        guard let image = context.makeImage() else { return nil }
+        NativeInlineMath.images.setObject(image, forKey: name, cost: image.bytesPerRow * image.height)
+        return image
+    }
 }
 
 /// An inline formula ("$...$" or "\(...\)") as images that stand on the baseline of the text around them.
@@ -23,21 +45,31 @@ enum NativeInlineMath {
     private static let unbrokenEms: CGFloat = 10
     /// Room above, below and beside the box for strokes and slanted letters that reach past it.
     private static let margin: CGFloat = 1
+    /// Points covered by one formula, several times a full line of tall fractions. Text from anyone may hold larger ones,
+    /// and those show their source.
+    private static let maximumArea: CGFloat = 200_000
 
     private final class Entry: @unchecked Sendable {
         let pieces: [NativeInlineMathPiece]
         init(_ pieces: [NativeInlineMathPiece]) { self.pieces = pieces }
     }
 
-    /// NSCache is safe to use from any thread.
-    private nonisolated(unsafe) static let cache: NSCache<NSString, Entry> = {
+    // NSCache is safe to use from any thread.
+    private nonisolated(unsafe) static let layouts: NSCache<NSString, Entry> = {
         let cache = NSCache<NSString, Entry>()
         cache.countLimit = 256
+        return cache
+    }()
+    fileprivate nonisolated(unsafe) static let images: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
         cache.totalCostLimit = 16 * 1_024 * 1_024
         return cache
     }()
 
-    static func trimMemory() { cache.removeAllObjects() }
+    static func trimMemory() {
+        layouts.removeAllObjects()
+        images.removeAllObjects()
+    }
 
     /// Nil when Render math is off or the formula is outside the supported LaTeX: the caller then shows the source.
     static func pieces(_ latex: String, size: CGFloat, color: CGColor, width: CGFloat? = nil) -> [NativeInlineMathPiece]? {
@@ -45,11 +77,19 @@ enum NativeInlineMath {
         guard GoatReadingPreferences.shared.rendersMath else { return nil }
         let unbroken = min(size * unbrokenEms, width ?? .greatestFiniteMagnitude)
         let ink = (color.components ?? []).map { "\($0)" }.joined(separator: ",")
-        let key = "\(size)|\(unbroken)|\(ink)|\(latex)" as NSString
-        if let entry = cache.object(forKey: key) { return entry.pieces.isEmpty ? nil : entry.pieces }
-        let pieces = draw(latex, size: size, color: color, unbrokenWidth: unbroken)
-        let cost = pieces.reduce(0) { $0 + $1.image.bytesPerRow * $1.image.height }
-        cache.setObject(Entry(pieces), forKey: key, cost: cost)
+        let key = "\(size)|\(unbroken)|\(ink)|\(latex)"
+        if let entry = layouts.object(forKey: key as NSString) { return entry.pieces.isEmpty ? nil : entry.pieces }
+        let boxes = boxes(latex, size: size, unbrokenWidth: unbroken)
+        let pieces = boxes.enumerated().map { index, box in
+            // Cut edges already hold half of the space after the operator.
+            let leading = index == 0 ? margin : 0, trailing = index == boxes.count - 1 ? margin : 0
+            let descent = ceil(box.descent + margin)
+            return NativeInlineMathPiece(
+                box: box, color: color, size: CGSize(width: ceil(box.width + leading + trailing), height: ceil(box.ascent + margin) + descent),
+                descent: descent, leading: leading, key: "\(index)|\(key)"
+            )
+        }
+        layouts.setObject(Entry(pieces), forKey: key as NSString)
         return pieces.isEmpty ? nil : pieces
     }
 
@@ -57,36 +97,10 @@ enum NativeInlineMath {
     static func boxes(_ latex: String, size: CGFloat, unbrokenWidth: CGFloat) -> [NativeMathBox] {
         guard let node = try? NativeMathParser.parse(latex) else { return [] }
         let boxes = NativeMathLayout.inlinePieces(node, size: size, unbrokenWidth: unbrokenWidth)
-        guard boxes.contains(where: { !$0.drawings.isEmpty }),
-              boxes.allSatisfy({ $0.width > 0 && $0.height > 0 && $0.width <= maximumSide && $0.height <= maximumSide })
+        guard boxes.allSatisfy({ !$0.drawings.isEmpty && $0.width > 0 && $0.height > 0 }),
+              boxes.reduce(0, { $0 + $1.width * $1.height }) <= maximumArea
         else { return [] }
         return boxes
-    }
-
-    /// Beyond any line of text; an image this large is not worth its memory.
-    private static let maximumSide: CGFloat = 1_600
-
-    private static func draw(_ latex: String, size: CGFloat, color: CGColor, unbrokenWidth: CGFloat) -> [NativeInlineMathPiece] {
-        let boxes = boxes(latex, size: size, unbrokenWidth: unbrokenWidth)
-        var pieces: [NativeInlineMathPiece] = []
-        for (index, box) in boxes.enumerated() {
-            // Cut edges already hold half of the space after the operator.
-            let leading = index == 0 ? margin : 0
-            let trailing = index == boxes.count - 1 ? margin : 0
-            let ascent = ceil(box.ascent + margin), descent = ceil(box.descent + margin)
-            let extent = CGSize(width: ceil(box.width + leading + trailing), height: ascent + descent)
-            guard let context = CGContext(
-                data: nil, width: Int(extent.width * imageScale), height: Int(extent.height * imageScale),
-                bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else { return [] }
-            context.scaleBy(x: imageScale, y: -imageScale)
-            context.translateBy(x: leading, y: -descent)
-            NativeMathCanvas.draw(box, in: context, color: color)
-            guard let image = context.makeImage() else { return [] }
-            pieces.append(NativeInlineMathPiece(box: box, image: image, size: extent, descent: descent))
-        }
-        return pieces
     }
 
     /// The source as it is copied.
@@ -100,24 +114,13 @@ final class NativeInlineMathAttachment: NSTextAttachment {
     let latex: String
     /// The place of this piece in its formula. Only the first piece stands for the source.
     let index: Int
-    private let box: NativeMathBox
-    private let color: CGColor
-    private let pieceSize: CGSize
-    private let descent: CGFloat
+    private let piece: NativeInlineMathPiece
 
-    private init(latex: String, index: Int, piece: NativeInlineMathPiece, color: CGColor) {
+    private init(latex: String, index: Int, piece: NativeInlineMathPiece) {
         self.latex = latex
         self.index = index
-        self.color = color
-        box = piece.box
-        pieceSize = piece.size
-        descent = piece.descent
+        self.piece = piece
         super.init(data: nil, ofType: nil)
-        #if canImport(UIKit)
-        image = UIImage(cgImage: piece.image, scale: NativeInlineMath.imageScale, orientation: .up)
-        #else
-        image = NSImage(cgImage: piece.image, size: piece.size)
-        #endif
         bounds = CGRect(origin: CGPoint(x: 0, y: -piece.descent), size: piece.size)
     }
 
@@ -147,7 +150,7 @@ final class NativeInlineMathAttachment: NSTextAttachment {
         }
         let result = NSMutableAttributedString()
         for (index, piece) in pieces.enumerated() {
-            result.append(NSAttributedString(attachment: NativeInlineMathAttachment(latex: latex, index: index, piece: piece, color: ink)))
+            result.append(NSAttributedString(attachment: NativeInlineMathAttachment(latex: latex, index: index, piece: piece)))
         }
         var all = attributes
         all[.font] = font
@@ -156,25 +159,60 @@ final class NativeInlineMathAttachment: NSTextAttachment {
         return result
     }
 
-    // MARK: Width
+    // MARK: Size and image
 
-    /// A piece that cannot be cut, such as a wide matrix, shrinks to the line.
-    private func fitted(to lineWidth: CGFloat) -> CGRect {
-        let ratio = lineWidth > 1 && lineWidth < pieceSize.width ? lineWidth / pieceSize.width : 1
-        return CGRect(x: 0, y: -descent * ratio, width: pieceSize.width * ratio, height: pieceSize.height * ratio)
+    /// A piece that cannot be cut, such as a wide matrix, shrinks to the line. TextKit proposes the whole width of the
+    /// container, with the indents of a list or a quote still in it.
+    private func fitted(to lineWidth: CGFloat, style: NSParagraphStyle?, padding: CGFloat) -> CGRect {
+        var width = lineWidth - padding * 2
+        if let style {
+            if style.tailIndent > 0 { width = min(width, style.tailIndent) } else { width += style.tailIndent }
+            width -= max(style.headIndent, style.firstLineHeadIndent)
+        }
+        let ratio = width > 1 && width < piece.size.width ? width / piece.size.width : 1
+        return CGRect(x: 0, y: -piece.descent * ratio, width: piece.size.width * ratio, height: piece.size.height * ratio)
     }
 
+    // TextKit 1
     override func attachmentBounds(
         for textContainer: NSTextContainer?, proposedLineFragment lineFrag: CGRect, glyphPosition position: CGPoint, characterIndex charIndex: Int
     ) -> CGRect {
-        fitted(to: lineFrag.width)
+        var style: NSParagraphStyle?
+        // A TextKit 2 container is not asked for a layout manager.
+        if let textContainer, textContainer.textLayoutManager == nil, let storage = textContainer.layoutManager?.textStorage, charIndex < storage.length {
+            style = storage.attribute(.paragraphStyle, at: charIndex, effectiveRange: nil) as? NSParagraphStyle
+        }
+        return fitted(to: lineFrag.width, style: style, padding: textContainer?.lineFragmentPadding ?? 0)
     }
 
+    override func image(forBounds imageBounds: CGRect, textContainer: NSTextContainer?, characterIndex charIndex: Int) -> ThreadMarkdownPlatformImage? {
+        image(width: imageBounds.width)
+    }
+
+    // TextKit 2
     override func attachmentBounds(
         for attributes: [NSAttributedString.Key: Any], location: any NSTextLocation, textContainer: NSTextContainer?,
         proposedLineFragment: CGRect, position: CGPoint
     ) -> CGRect {
-        fitted(to: proposedLineFragment.width)
+        fitted(
+            to: proposedLineFragment.width, style: attributes[.paragraphStyle] as? NSParagraphStyle,
+            padding: textContainer?.lineFragmentPadding ?? 0
+        )
+    }
+
+    override func image(
+        for bounds: CGRect, attributes: [NSAttributedString.Key: Any], location: any NSTextLocation, textContainer: NSTextContainer?
+    ) -> ThreadMarkdownPlatformImage? {
+        image(width: bounds.width)
+    }
+
+    private func image(width: CGFloat) -> ThreadMarkdownPlatformImage? {
+        guard width > 0, let image = piece.image(ratio: min(1, width / piece.size.width)) else { return nil }
+        #if canImport(UIKit)
+        return UIImage(cgImage: image, scale: NativeInlineMath.imageScale, orientation: .up)
+        #else
+        return NSImage(cgImage: image, size: CGSize(width: width, height: piece.size.height * width / piece.size.width))
+        #endif
     }
 
     // MARK: Equality
@@ -182,7 +220,7 @@ final class NativeInlineMathAttachment: NSTextAttachment {
     /// Text built again for the same formula is equal, so a text view keeps its selection.
     override func isEqual(_ object: Any?) -> Bool {
         guard let other = object as? NativeInlineMathAttachment else { return false }
-        return latex == other.latex && index == other.index && color == other.color && box == other.box
+        return latex == other.latex && index == other.index && piece.color == other.piece.color && piece.box == other.piece.box
     }
 
     override var hash: Int {
@@ -285,13 +323,13 @@ extension NativeInlineMath {
         guard let pieces = pieces(latex, size: size, color: ink, width: maximumWidth) else { return nil }
         var result = Text(verbatim: "")
         for (index, piece) in pieces.enumerated() {
-            let ratio = max(1, piece.size.width / max(1, maximumWidth))
-            let scale = imageScale * ratio
+            let ratio = min(1, max(1, maximumWidth) / piece.size.width)
+            guard let drawn = piece.image(ratio: ratio) else { return nil }
             // VoiceOver reads the formula once.
             let image = index == 0
-                ? Image(piece.image, scale: scale, label: Text(verbatim: spoken(latex)))
-                : Image(decorative: piece.image, scale: scale)
-            result = result + Text(image).baselineOffset(-piece.descent / ratio)
+                ? Image(drawn, scale: imageScale, label: Text(verbatim: spoken(latex)))
+                : Image(decorative: drawn, scale: imageScale)
+            result = result + Text(image).baselineOffset(-piece.descent * ratio)
         }
         return result
     }

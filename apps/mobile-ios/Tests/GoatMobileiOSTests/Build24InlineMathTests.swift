@@ -113,7 +113,7 @@ final class Build24InlineMathTests: XCTestCase {
     /// The bottom row of the ink of "n" is the baseline of the image.
     func testTheInkOfALetterEndsAtTheBaseline() throws {
         let piece = try XCTUnwrap(NativeInlineMath.pieces("n", size: 40, color: CGColor(gray: 0, alpha: 1))?.first)
-        let rows = try Self.inkRows(piece.image)
+        let rows = try Self.inkRows(XCTUnwrap(piece.image()))
         let baseline = (piece.size.height - piece.descent) * NativeInlineMath.imageScale
         XCTAssertEqual(CGFloat(rows.upperBound + 1), baseline, accuracy: 3)
     }
@@ -145,6 +145,63 @@ final class Build24InlineMathTests: XCTestCase {
         XCTAssertEqual(fitted.width, 100, accuracy: 0.01)
         XCTAssertEqual(fitted.height / attachment.bounds.height, 100 / attachment.bounds.width, accuracy: 0.01)
         XCTAssertEqual(fitted.minY / attachment.bounds.minY, 100 / attachment.bounds.width, accuracy: 0.01)
+        // Its image is drawn at the size it is shown, and the attachment keeps none.
+        XCTAssertNil(attachment.image)
+        let drawn = try XCTUnwrap(attachment.image(forBounds: fitted, textContainer: nil, characterIndex: 0))
+        XCTAssertEqual(drawn.size.width, 100, accuracy: 0.5)
+        XCTAssertEqual(drawn.size.height, fitted.height, accuracy: 0.5)
+    }
+
+    /// Half a kilobyte of LaTeX once made an image of 76 MB, and a message can hold many.
+    func testAHugeFormulaShowsItsSource() {
+        let wide = #"\text{"# + String(repeating: "W", count: 90) + "}"
+        let tall = #"\begin{matrix}"# + Array(repeating: "x", count: 12).joined(separator: #"\\"#) + #"\end{matrix}"#
+        let huge = #"\begin{matrix}"# + ([wide] + Array(repeating: tall, count: 6)).joined(separator: #"\\"#) + #"\end{matrix}"#
+        XCTAssertNotNil(NativeMathFormula.make(huge, size: 16), "a display formula scrolls")
+        XCTAssertTrue(NativeInlineMath.boxes(huge, size: 16, unbrokenWidth: 160).isEmpty)
+        XCTAssertFalse(NativeInlineMath.boxes(tall, size: 16, unbrokenWidth: 160).isEmpty)
+    }
+
+    /// The line fragment TextKit proposes includes the indents of a list or a quote.
+    func testAWideFormulaStaysInsideAnIndentedLine() throws {
+        let style = NSMutableParagraphStyle()
+        style.firstLineHeadIndent = 10
+        style.headIndent = 24
+        style.tailIndent = -10
+        let text = NSMutableAttributedString(attributedString: Self.attributed(#"\begin{matrix} aaaaaaa & bbbbbbb & ccccccc \end{matrix}"#))
+        text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
+        #if canImport(UIKit)
+        // TextKit 1. On macOS it sizes only attachments that hold an image.
+        let storage = NSTextStorage(attributedString: text), manager = NSLayoutManager()
+        let first = NSTextContainer(size: CGSize(width: 120, height: 10_000))
+        first.lineFragmentPadding = 0
+        manager.addTextContainer(first)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: first)
+        XCTAssertGreaterThan(manager.attachmentSize(forGlyphAt: 0).width, 50)
+        XCTAssertLessThanOrEqual(manager.location(forGlyphAt: 0).x + manager.attachmentSize(forGlyphAt: 0).width, 110.5)
+        #endif
+
+        // TextKit 2
+        let content = NSTextContentStorage(), layout = NSTextLayoutManager()
+        let second = NSTextContainer(size: CGSize(width: 120, height: 10_000))
+        second.lineFragmentPadding = 0
+        layout.textContainer = second
+        content.addTextLayoutManager(layout)
+        content.attributedString = text
+        layout.ensureLayout(for: layout.documentRange)
+        let fragment = try XCTUnwrap(layout.textLayoutFragment(for: layout.documentRange.location))
+        let frame = fragment.frameForTextAttachment(at: layout.documentRange.location)
+        XCTAssertGreaterThan(frame.width, 50)
+        XCTAssertLessThanOrEqual(fragment.layoutFragmentFrame.minX + frame.maxX, 110.5)
+    }
+
+    func testSpaceAfterTheLastOperatorKeepsTheFormula() {
+        for tail in [" = {}", #" = \quad"#] {
+            let boxes = NativeInlineMath.boxes("y = a + b + c + d + e + f + g + h + i + j" + tail, size: 16, unbrokenWidth: 160)
+            XCTAssertGreaterThan(boxes.count, 5, tail)
+            XCTAssertTrue(boxes.allSatisfy { !$0.drawings.isEmpty }, tail)
+        }
     }
 
     func testAFormulaFollowsTheTextSizeAndColor() throws {
@@ -153,8 +210,8 @@ final class Build24InlineMathTests: XCTestCase {
         XCTAssertEqual(large.height / small.height, 2, accuracy: 0.25)
         let white = try XCTUnwrap(NativeInlineMath.pieces("x", size: 16, color: CGColor(red: 1, green: 1, blue: 1, alpha: 1))?.first)
         let black = try XCTUnwrap(NativeInlineMath.pieces("x", size: 16, color: CGColor(red: 0, green: 0, blue: 0, alpha: 1))?.first)
-        XCTAssertGreaterThan(try Self.brightest(white.image), 240)
-        XCTAssertLessThan(try Self.brightest(black.image), 15)
+        XCTAssertGreaterThan(try Self.brightest(XCTUnwrap(white.image())), 240)
+        XCTAssertLessThan(try Self.brightest(XCTUnwrap(black.image())), 15)
     }
 
     /// The setting is read before the cache, so turning it back on sets the formula again.
@@ -232,6 +289,16 @@ final class Build24InlineMathTests: XCTestCase {
         XCTAssertNotNil(item["public.rtf"])
         XCTAssertNil(NativeInlineMathAttachment.pasteboardItem(for: text, range: NSRange(location: 0, length: 4)))
         XCTAssertNil(NativeInlineMathAttachment.pasteboardItem(for: text, range: NSRange(location: 0, length: 400)))
+
+        // Copy itself. Reading the text back would ask for permission; UIKit's own copy adds attachment types.
+        for view in [view, NativeInlineMathTextView()] {
+            view.attributedText = text
+            view.selectedRange = NSRange(location: 0, length: text.length)
+            let before = UIPasteboard.general.changeCount
+            view.copy(nil)
+            XCTAssertGreaterThan(UIPasteboard.general.changeCount, before)
+            XCTAssertEqual(Set(UIPasteboard.general.types), ["public.utf8-plain-text", "public.rtf"])
+        }
     }
 
     /// The live cell is as tall as its formula and no taller than SwiftUI text makes it; a wide formula stays in its column.
@@ -417,17 +484,20 @@ final class Build24InlineMathTests: XCTestCase {
         return found
     }
 
-    /// The used rectangles of the lines of a text in a container, from TextKit.
+    /// The rectangles of the lines of a text in a container, from TextKit 2 as in the feed's text views.
     private static func lines(_ text: NSAttributedString, width: CGFloat) -> [CGRect] {
-        let storage = NSTextStorage(attributedString: text)
-        let manager = NSLayoutManager()
-        let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        let content = NSTextContentStorage(), layout = NSTextLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: width, height: 10_000))
         container.lineFragmentPadding = 0
-        manager.addTextContainer(container)
-        storage.addLayoutManager(manager)
-        manager.ensureLayout(for: container)
+        layout.textContainer = container
+        content.addTextLayoutManager(layout)
+        content.attributedString = text
         var lines: [CGRect] = []
-        manager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: manager.numberOfGlyphs)) { _, used, _, _, _ in lines.append(used) }
+        layout.enumerateTextLayoutFragments(from: nil, options: [.ensuresLayout]) { fragment in
+            let origin = fragment.layoutFragmentFrame.origin
+            lines += fragment.textLineFragments.map { $0.typographicBounds.offsetBy(dx: origin.x, dy: origin.y) }
+            return true
+        }
         return lines
     }
 

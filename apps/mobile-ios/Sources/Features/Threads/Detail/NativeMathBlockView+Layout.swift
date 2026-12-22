@@ -75,7 +75,13 @@ struct NativeMathLayout {
         let layout = NativeMathLayout(measure: measure, minimumSize: max(8, size * 0.56), display: false)
         let whole = layout.box(node, size: size, depth: 0)
         guard whole.width > unbrokenWidth, case .row(let items) = node else { return [whole] }
-        return layout.rowPieces(items, size: size, depth: 0, breaks: true)
+        var pieces = layout.rowPieces(items, size: size, depth: 0, breaks: true)
+        // Space after the last operator, as in "a = {}", is no piece of its own.
+        if pieces.count > 1, let last = pieces.last, last.drawings.isEmpty {
+            pieces.removeLast()
+            pieces[pieces.count - 1].width += last.width
+        }
+        return pieces
     }
 
     /// The height of a fraction bar, which operators and tall delimiters are centered on.
