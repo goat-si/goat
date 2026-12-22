@@ -1,5 +1,9 @@
 package si.goat.mobile.features.threads.newtask
 
+import android.net.Uri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
+import si.goat.mobile.features.usage.ProviderSlashCommandParser
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -82,6 +86,7 @@ internal fun NewTaskDraftComposerBar(
     draftCwd: String? = null,
     onStageContextRecord: ((NewTaskContextWireRecord) -> Unit)? = null,
     onSetInteractionMode: ((NewTaskInteractionMode) -> Unit)? = null,
+    onPasteImageUris: ((List<Uri>) -> Unit)? = null,
     voiceTranscriber: VoiceTranscriber? = remember(coreClient) {
         wave11fDictationTranscriber(coreClient, wave11fServicesFor(coreClient))
     },
@@ -130,6 +135,7 @@ internal fun NewTaskDraftComposerBar(
     var files by remember(environmentId, draftCwd) { mutableStateOf<List<String>>(emptyList()) }
     var apps by remember(environmentId) { mutableStateOf<List<NewTaskTriggerSupport.AppCandidate>>(emptyList()) }
     var threads by remember(environmentId) { mutableStateOf<List<NewTaskTriggerSupport.ThreadCandidate>>(emptyList()) }
+    var pullRequests by remember(environmentId, draftCwd) { mutableStateOf<List<NewTaskTriggerSupport.PullRequestOption>>(emptyList()) }
     var cuaUnavailableReason by remember(environmentId) { mutableStateOf<String?>(null) }
     var triggerLoading by remember(requestId) { mutableStateOf(false) }
 
@@ -200,8 +206,28 @@ internal fun NewTaskDraftComposerBar(
         triggerLoading = false
     }
 
+    val pullRequestQuery = activeTrigger?.takeIf { it.kind == ComposerTriggerKind.PULL_REQUEST }?.query
+    LaunchedEffect(pullRequestQuery, environmentId, draftCwd, connected) {
+        if (pullRequestQuery == null || !connected) return@LaunchedEffect
+        triggerLoading = true
+        try {
+            // Each search asks the forge, so wait for a pause in typing.
+            delay(PULL_REQUEST_SEARCH_DELAY_MS)
+            pullRequests = NewTaskTriggerSupport.searchPullRequests(coreClient, environmentId, draftCwd, pullRequestQuery)
+        } finally {
+            triggerLoading = false
+        }
+    }
+
+    val providerCatalogVersion by ProviderSlashCommandParser.version.collectAsStateWithLifecycle()
+    val providerCatalog = remember(providerCatalogVersion, environmentId, selection.providerInstanceId, selection.modelId, draftCwd) {
+        ProviderSlashCommandParser.resolveFor(environmentId, selection.providerInstanceId, selection.modelId, draftCwd)
+    }
+
     val popoverState = remember(
         activeTrigger,
+        pullRequests,
+        providerCatalog,
         skills,
         files,
         apps,
@@ -218,6 +244,9 @@ internal fun NewTaskDraftComposerBar(
             computerUseUnavailableReason = cuaUnavailableReason,
             offersPlanMode = NEW_TASK_PLAN_MODE_ENABLED,
             loading = triggerLoading,
+            pullRequests = pullRequests,
+            providerCommands = providerCatalog.slashCommands,
+            providerDriver = providerCatalog.driver,
         )
     }
 
@@ -336,6 +365,7 @@ internal fun NewTaskDraftComposerBar(
                         enabled = !submitting,
                         externalRevision = externalRevision,
                         resetKey = requestId,
+                        onPasteImageUris = onPasteImageUris.takeIf { !submitting },
                         onTextLayout = { layout ->
                             if (layout.lineCount != wrappedLineCount) wrappedLineCount = layout.lineCount
                         },
@@ -393,6 +423,8 @@ internal fun NewTaskDraftComposerBar(
         }
     }
 }
+
+private const val PULL_REQUEST_SEARCH_DELAY_MS = 200L
 
 /** RN NewTaskWorkspaceIcon (NewTaskWorkspaceIcon.tsx): folder for Local, folder + mini branch badge for worktree. */
 @Composable

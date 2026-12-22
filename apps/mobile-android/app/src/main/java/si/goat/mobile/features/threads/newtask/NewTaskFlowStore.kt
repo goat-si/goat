@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.newtask
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import si.goat.mobile.core.auth.NewTaskContextWireRecord
 import kotlinx.coroutines.Job
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -102,6 +105,16 @@ data class NewTaskDraftState(
     val branchSearch: BranchSearch? = null,
     /** The send's outcome, kept until the draft screen opens the thread or shows the refusal. */
     val startResult: NewTaskStartOutcome? = null,
+    /** Set while the first message waits for its machine ([NewTaskOutbox]). */
+    val queued: NewTaskQueuedStart? = null,
+    /** Why the outbox gave the message back to the draft. */
+    val deliveryError: String? = null,
+    /** Set from just before a start is sent until its answer: the thread may already exist. */
+    val sent: NewTaskSentStart? = null,
+    /** The host's idempotency key of the start; a new one after a definite answer. */
+    val startKey: String = requestId,
+    /** The apps and threads mentioned in [text], sent with it. */
+    val contextRecords: List<NewTaskContextWireRecord> = emptyList(),
     /** RN creationMetadata.commandId: the idempotency key of this draft's relayed start. */
     val commandId: String = UUID.randomUUID().toString(),
 ) {
@@ -121,13 +134,30 @@ data class NewTaskDraftState(
  * [activeRequestId] is the draft the pickers serve.
  */
 class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTaskDraftPersistence.None) {
-    private val saved = persistence.load().takeLast(MAX_SAVED_DRAFTS)
+    private val saved = persistence.load().let { all ->
+        val recent = all.takeLast(MAX_SAVED_DRAFTS)
+        all.dropLast(recent.size).filter { it.first.queued != null } + recent
+    }
     private var nextOrder = (saved.maxOfOrNull { it.second } ?: 0L) + 1
     private val order = saved.associateTo(HashMap()) { it.first.requestId to it.second }
     private val drafts = MutableStateFlow<Map<String, NewTaskDraftState>>(saved.associate { it.first.requestId to it.first })
     val all: StateFlow<Map<String, NewTaskDraftState>> = drafts.asStateFlow()
 
     var activeRequestId: String? = null
+
+    private val holds = MutableStateFlow<Map<String, Int>>(emptyMap())
+
+    /** Drafts a person has open, also under a picker or in a second activity; the outbox leaves them alone. */
+    val openDrafts: Flow<Set<String>> = holds.map { it.keys }
+
+    fun isOpen(requestId: String): Boolean = requestId in holds.value
+
+    fun hold(requestId: String) = holds.update { it + (requestId to (it[requestId] ?: 0) + 1) }
+
+    fun release(requestId: String) = holds.update {
+        val left = (it[requestId] ?: 0) - 1
+        if (left > 0) it + (requestId to left) else it - requestId
+    }
 
     // Host work per draft ("models:<requestId>", ...). Not state: a job that died with its scope must not block a retry.
     private val jobs = HashMap<String, Job>()
@@ -218,15 +248,23 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
         return next
     }
 
+    /** Like [update], but a draft that was discarded or sent meanwhile stays gone. */
+    fun updateExisting(requestId: String, transform: (NewTaskDraftState) -> NewTaskDraftState) {
+        if (requestId in drafts.value) update(requestId, transform)
+    }
+
+    /** Waits until the saved drafts are on disk. */
+    fun flush() = persistence.flush()
+
     @Synchronized
     private fun save(content: NewTaskDraftState) {
         val requestId = content.requestId
         order[requestId] = nextOrder++
         persistence.save(content, order.getValue(requestId))
-        // Only the most recent drafts are kept, in memory and on disk.
+        // Only the most recent drafts are kept, in memory and on disk; a queued message is never dropped.
         val excess = order.size - MAX_SAVED_DRAFTS
         if (excess > 0) {
-            order.entries.sortedBy { it.value }.take(excess).map { it.key }.forEach { oldest ->
+            order.entries.filter { drafts.value[it.key]?.queued == null }.sortedBy { it.value }.take(excess).map { it.key }.forEach { oldest ->
                 order.remove(oldest)
                 persistence.remove(oldest)
                 drafts.update { it - oldest }
@@ -269,6 +307,10 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
                 branchSearch = null,
                 branchCheckout = null,
                 fleetOpen = null,
+                queued = null,
+                // A start that may have happened is not forgotten by choosing a project.
+                deliveryError = it.deliveryError.takeIf { _ -> it.sent != null },
+                sent = it.sent?.copy(params = null),
             )
         }
     }

@@ -1,5 +1,21 @@
 package si.goat.mobile.features.threads.newtask
 
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Job
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.auth.ProjectMetadataUpdate
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.NewTaskConnectionPhase
+import si.goat.mobile.core.models.NewTaskEnvironment
+import si.goat.mobile.core.models.NewTaskProject
+import si.goat.mobile.navigation.GoatThreadTarget
 import android.app.Application
 import android.content.Context
 import android.content.ContextWrapper
@@ -68,22 +84,32 @@ import java.util.UUID
  * not in a screen's composition.
  */
 class NewTaskFlowHolder(application: Application) : AndroidViewModel(application) {
-    /** Drafts are saved in app-private preferences and restored on the next launch (review finding 2). */
-    val store = NewTaskFlowStore(
-        SharedPreferencesNewTaskDraftPersistence(application.getSharedPreferences(DRAFTS_FILE, Context.MODE_PRIVATE)),
-    )
-    private val controllers = HashMap<GoatCoreClient, NewTaskDraftController>()
+    private val runtime = NewTaskRuntime.of(application)
+    private val onStack = HashSet<String>()
 
-    fun controller(coreClient: GoatCoreClient): NewTaskDraftController =
-        controllers.getOrPut(coreClient) { NewTaskDraftController(coreClient, store, viewModelScope) }
+    val store: NewTaskFlowStore get() = runtime.store
 
-    private companion object {
-        const val DRAFTS_FILE = "goat_new_task_drafts"
+    fun controller(coreClient: GoatCoreClient): NewTaskDraftController = runtime.controller(coreClient)
+
+    /** Keeps a draft open while its route is anywhere on this activity's stack, also under a picker or a file. */
+    fun holdWhile(requestId: String, isOnStack: () -> Boolean) {
+        if (!onStack.add(requestId)) return
+        store.hold(requestId)
+        viewModelScope.launch {
+            snapshotFlow(isOnStack).first { !it }
+        }.invokeOnCompletion {
+            onStack.remove(requestId)
+            store.release(requestId)
+        }
     }
 }
 
 /** The draft store and the controller that does its host work. */
-class NewTaskFlow(val store: NewTaskFlowStore, val controller: NewTaskDraftController)
+class NewTaskFlow(
+    val store: NewTaskFlowStore,
+    val controller: NewTaskDraftController,
+    val holdWhile: (requestId: String, isOnStack: () -> Boolean) -> Unit = { _, _ -> },
+)
 
 private tailrec fun Context.componentActivity(): ComponentActivity? = when (this) {
     is ComponentActivity -> this
@@ -99,7 +125,7 @@ fun rememberNewTaskFlow(coreClient: GoatCoreClient): NewTaskFlow {
     return remember(activity, coreClient) {
         val holder = activity?.let { ViewModelProvider(it)[NewTaskFlowHolder::class.java] }
         if (holder != null) {
-            NewTaskFlow(holder.store, holder.controller(coreClient))
+            NewTaskFlow(holder.store, holder.controller(coreClient), holder::holdWhile)
         } else {
             val store = NewTaskFlowStore()
             NewTaskFlow(store, NewTaskDraftController(coreClient, store, scope))
@@ -342,9 +368,14 @@ private fun AddProjectFlowScreen(
     val navigator = LocalGoatNavigator.current
     val colors = GoatTheme.colors
     val scope = rememberCoroutineScope()
-    val envParams = remember(environmentId) {
-        if (environmentId.isNullOrBlank()) GoatRouteParams.None
-        else GoatRouteParams(mapOf("environmentId" to environmentId))
+    val flow = rememberNewTaskFlow(coreClient)
+    val catalog by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
+    val machines = addProjectMachines(catalog)
+    var pickedMachine by rememberSaveable { mutableStateOf(environmentId) }
+    val machineId = pickedMachine?.takeIf { it.isNotBlank() } ?: machines.firstOrNull()?.environmentId
+    val envParams = remember(machineId) {
+        if (machineId.isNullOrBlank()) GoatRouteParams.None
+        else GoatRouteParams(mapOf("environmentId" to machineId))
     }
     var name by rememberSaveable { mutableStateOf("") }
     var pathOrUrl by rememberSaveable { mutableStateOf("") }
@@ -352,18 +383,59 @@ private fun AddProjectFlowScreen(
     var browsedDir by rememberSaveable { mutableStateOf("") }
     var dirEntries by remember { mutableStateOf<List<HostDirectoryEntry>>(emptyList()) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var alert by remember { mutableStateOf<NewTaskAlert?>(null) }
+    var browseJob by remember { mutableStateOf<Job?>(null) }
 
     val supportsBrowse = mode == AddProjectMode.LOCAL || mode == AddProjectMode.DESTINATION || mode == AddProjectMode.NEW
-    LaunchedEffect(supportsBrowse, environmentId) {
-        if (!supportsBrowse) return@LaunchedEffect
-        val rpc = coreClient as? LiveViewHostRpc ?: return@LaunchedEffect
-        when (val res = browseHostDirectory(rpc, environmentId, pathOrUrl.ifBlank { "~" })) {
-            is CoreValueResult.Success -> {
-                browsedDir = res.value.currentDir
-                if (pathOrUrl.isBlank()) pathOrUrl = res.value.currentDir
-                dirEntries = res.value.entries
+    // Only the newest folder answer counts, also after the machine changed.
+    fun openFolder(path: String) {
+        val rpc = coreClient as? LiveViewHostRpc
+        if (rpc == null) {
+            statusMessage = "Connect a live host to browse folders."
+            return
+        }
+        browseJob?.cancel()
+        val typed = pathOrUrl
+        browseJob = scope.launch {
+            when (val res = browseHostDirectory(rpc, machineId, browsePath(path))) {
+                is CoreValueResult.Success -> {
+                    browsedDir = res.value.currentDir
+                    // The person may have typed on while the machine answered.
+                    if (pathOrUrl == typed) pathOrUrl = res.value.currentDir
+                    dirEntries = res.value.entries
+                    statusMessage = null
+                }
+                is CoreValueResult.Failure -> statusMessage = res.message
             }
-            is CoreValueResult.Failure -> Unit
+        }
+    }
+    LaunchedEffect(supportsBrowse, machineId) {
+        if (supportsBrowse && machineId != null && coreClient is LiveViewHostRpc) openFolder(pathOrUrl)
+    }
+
+    fun openProject(target: NewTaskProject) {
+        val waiting = navigator.stack.asReversed().firstNotNullOfOrNull { ((it.route as? GoatRoute.Thread)?.target as? GoatThreadTarget.Draft)?.draft }
+        waiting?.let {
+            flow.store.resetWorkspace(it.requestId)
+            // Back to the draft that waits for a project, so it is replaced and not opened twice.
+            while ((navigator.topRoute as? GoatRoute.Thread)?.target != GoatThreadTarget.Draft(it)) navigator.goBack()
+        }
+        val draft = (waiting ?: GoatThreadDraft()).copy(environmentId = target.environmentId, projectId = target.id)
+        navigator.navigate(GoatRoute.Thread(GoatThreadTarget.Draft(draft)))
+    }
+
+    /** RN useOpenExistingProject: a folder that is already a project is opened, and brought back when archived. */
+    suspend fun showExisting(existing: NewTaskProject) {
+        val available = !existing.isArchived ||
+            coreClient.updateManagedProject(existing.environmentId, existing.id, ProjectMetadataUpdate(archived = false)) == CoreActionResult.Accepted
+        alert = if (available) {
+            NewTaskAlert(
+                "Project already exists",
+                existing.title,
+                listOf(NewTaskAlertButton("Cancel"), NewTaskAlertButton("Open") { openProject(existing) }),
+            )
+        } else {
+            NewTaskAlert("Project already exists", "${existing.title} is still archived. Try again later.")
         }
     }
 
@@ -380,6 +452,29 @@ private fun AddProjectFlowScreen(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(text = title, style = MaterialTheme.typography.titleLarge, color = colors.foreground)
             TextButton(onClick = { navigator.goBack() }) { Text("Close", color = colors.foregroundMuted) }
+        }
+        if (machines.size > 1 && mode != AddProjectMode.REPOSITORY) {
+            NewTaskGroupedCard {
+                machines.forEachIndexed { index, machine ->
+                    if (index > 0) NewTaskRowDivider()
+                    NewTaskSelectionRow(
+                        title = machine.label,
+                        subtitle = machine.statusText,
+                        selected = machine.environmentId == machineId,
+                        onClick = {
+                            if (machine.environmentId != machineId) {
+                                browseJob?.cancel()
+                                pickedMachine = machine.environmentId
+                                // A folder belongs to one machine.
+                                pathOrUrl = ""
+                                browsedDir = ""
+                                dirEntries = emptyList()
+                                statusMessage = null
+                            }
+                        },
+                    )
+                }
+            }
         }
         when (mode) {
             AddProjectMode.OVERVIEW -> {
@@ -417,57 +512,29 @@ private fun AddProjectFlowScreen(
                 )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        onClick = {
-                            val rpc = coreClient as? LiveViewHostRpc
-                            if (rpc == null) {
-                                statusMessage = "Connect a live host to browse folders."
-                                return@OutlinedButton
-                            }
-                            scope.launch {
-                                when (val res = browseHostDirectory(rpc, environmentId, pathOrUrl.ifBlank { "~" })) {
-                                    is CoreValueResult.Success -> {
-                                        browsedDir = res.value.currentDir
-                                        pathOrUrl = res.value.currentDir
-                                        dirEntries = res.value.entries
-                                        statusMessage = null
-                                    }
-                                    is CoreValueResult.Failure -> statusMessage = res.message
-                                }
-                            }
-                        },
+                        onClick = { openFolder(pathOrUrl) },
                         modifier = Modifier.weight(1f),
                     ) {
                         Text("Browse folder")
                     }
                 }
-                if (dirEntries.isNotEmpty()) {
+                val parent = parentDirectory(browsedDir)
+                if (dirEntries.isNotEmpty() || parent != null) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = if (browsedDir.isNotBlank()) "Folders in $browsedDir" else "Folders",
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.foregroundMuted,
                         )
-                        dirEntries.take(8).forEach { entry ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 44.dp)
-                                    .clickable {
-                                        pathOrUrl = entry.fullPath
-                                        if (name.isBlank()) name = entry.name
-                                        val rpc = coreClient as? LiveViewHostRpc ?: return@clickable
-                                        val drillPath = if (entry.fullPath == "/") "/" else "${entry.fullPath.trimEnd('/')}/"
-                                        scope.launch {
-                                            val res = browseHostDirectory(rpc, environmentId, drillPath)
-                                            if (res is CoreValueResult.Success) {
-                                                browsedDir = res.value.currentDir
-                                                dirEntries = res.value.entries
-                                            }
-                                        }
-                                    }
-                                    .padding(vertical = 8.dp),
-                            ) {
-                                Text(entry.name, color = colors.foreground, style = MaterialTheme.typography.bodyMedium)
+                        LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp).testTag("add-project-folders")) {
+                            if (parent != null) {
+                                item(key = "parent") { FolderRow("Parent folder") { openFolder(parent) } }
+                            }
+                            items(dirEntries, key = { "folder:" + it.fullPath }) { entry ->
+                                FolderRow(entry.name) {
+                                    if (name.isBlank()) name = entry.name
+                                    openFolder(entry.fullPath)
+                                }
                             }
                         }
                     }
@@ -489,7 +556,7 @@ private fun AddProjectFlowScreen(
                                 return@OutlinedButton
                             }
                             scope.launch {
-                                when (val res = createHostDirectory(rpc, environmentId, pathOrUrl, newFolderName)) {
+                                when (val res = createHostDirectory(rpc, machineId, pathOrUrl, newFolderName)) {
                                     is CoreValueResult.Success -> {
                                         pathOrUrl = res.value.fullPath
                                         if (name.isBlank()) name = res.value.name
@@ -516,9 +583,13 @@ private fun AddProjectFlowScreen(
                         scope.launch {
                             val trimmedPath = pathOrUrl.trim()
                             val trimmedName = name.trim()
-                            val resolvedTitle = trimmedName.ifBlank { trimmedPath.substringAfterLast('/') }
+                            val resolvedTitle = trimmedName.ifBlank { workspaceFolderName(trimmedPath).orEmpty() }
                             if (resolvedTitle.isEmpty()) {
                                 statusMessage = "Enter a project title or folder path."
+                                return@launch
+                            }
+                            existingProjectAt(coreClient.newTaskCatalog.value, machineId, trimmedPath)?.let {
+                                showExisting(it)
                                 return@launch
                             }
                             val params = JSONObject().apply {
@@ -526,7 +597,7 @@ private fun AddProjectFlowScreen(
                                 if (trimmedPath.isNotEmpty()) put("workspaceRoot", trimmedPath)
                                 put("createWorkspaceRootIfMissing", mode == AddProjectMode.NEW)
                             }
-                            when (val res = rpc.performLiveViewRpc(environmentId, "create_project", params, "crq-${UUID.randomUUID()}")) {
+                            when (val res = rpc.performLiveViewRpc(machineId, "create_project", params, "crq-${UUID.randomUUID()}")) {
                                 is CoreValueResult.Success -> navigator.goBack()
                                 is CoreValueResult.Failure -> statusMessage = res.message
                             }
@@ -538,6 +609,52 @@ private fun AddProjectFlowScreen(
                 }
             }
         }
+    }
+    alert?.let { NewTaskAlertDialog(it) { alert = null } }
+}
+
+@Composable
+private fun FolderRow(label: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick).padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = GoatTheme.colors.foreground, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+/** Machines this phone can add a project on: a relayed fleet machine takes no folder requests from a phone. */
+internal fun addProjectMachines(catalog: NewTaskCatalog): List<NewTaskEnvironment> =
+    catalog.environments.filter { it.fleet == null && it.phase == NewTaskConnectionPhase.CONNECTED && it.canOperate }
+
+private val DRIVE_ROOT = Regex("^[a-zA-Z]:$")
+
+/** A folder path that lists the folder itself; without the last separator the host lists its siblings. */
+internal fun browsePath(path: String): String {
+    val clean = path.trim()
+    return when {
+        clean.isEmpty() || clean == "~" -> "~"
+        clean.endsWith('/') || clean.endsWith('\\') -> clean
+        else -> clean + if ('\\' in clean) '\\' else '/'
+    }
+}
+
+/** The folder above [path], or null at a file system root. */
+internal fun parentDirectory(path: String): String? {
+    val clean = path.trim().trimEnd('/', '\\')
+    if (clean.isEmpty() || DRIVE_ROOT.matches(clean)) return null
+    val cut = clean.lastIndexOfAny(charArrayOf('/', '\\'))
+    if (cut < 0) return null
+    val parent = clean.substring(0, cut)
+    return if (parent.isEmpty() || DRIVE_ROOT.matches(parent)) parent + clean[cut] else parent
+}
+
+/** The project that already uses the folder [path] on this machine, archived ones included. */
+internal fun existingProjectAt(catalog: NewTaskCatalog, environmentId: String?, path: String): NewTaskProject? {
+    val folder = path.trim().trimEnd('/', '\\')
+    if (folder.isEmpty()) return null
+    return catalog.projects.firstOrNull {
+        it.environmentId == environmentId && !it.isScratch && it.workspaceRoot.trim().trimEnd('/', '\\') == folder
     }
 }
 
