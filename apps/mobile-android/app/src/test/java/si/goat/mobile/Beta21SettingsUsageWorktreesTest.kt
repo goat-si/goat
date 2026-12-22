@@ -147,7 +147,7 @@ class Beta21SettingsUsageWorktreesTest {
             val deadline = System.nanoTime() + 10_000_000_000L
             while (!ready()) {
                 if (System.nanoTime() > deadline) throw AssertionError("Timed out waiting for $what in ${texts()}")
-                Thread.sleep(20)
+                Thread.sleep(20) // discipline-allow: test-fixed-sleep one tick of a bounded 10 s poll
                 settle()
             }
         }
