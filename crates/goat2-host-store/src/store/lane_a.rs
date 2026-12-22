@@ -185,34 +185,25 @@ impl ThreadStore for LaneAStore {
     }
 
     fn read_after(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
-        let Some(head) = self.last_seq(id) else {
+        // An unreadable card answers "missing" here, as every read of this store does.
+        if self.last_seq(id).is_none() {
             return Err(StoreError::ThreadMissing(id.to_string()));
-        };
-        let mut pages: Vec<Vec<LogLine>> = Vec::new();
-        let mut total_len = 0usize;
-        let mut before = head.saturating_add(1);
-        while before > after.saturating_add(1) {
-            let page = self.store.read_page(id, before, PAGE)?;
-            // The oldest seq scanned, skipped lines included: a page of only lines this build
-            // skips still pages on.
-            let Some(first) = page.first_seq.filter(|f| *f < before) else {
-                break;
-            };
-            let lines: Vec<LogLine> = page.lines.into_iter().filter(|l| l.seq > after).collect();
-            total_len += lines.len();
-            if !lines.is_empty() {
-                pages.push(lines);
-            }
-            if !page.has_more || first <= after.saturating_add(1) {
-                break;
-            }
-            before = first;
         }
-        let mut out = Vec::with_capacity(total_len);
-        for page in pages.into_iter().rev() {
-            out.extend(page);
+        self.store.read_after(id, after)
+    }
+
+    fn read_after_bounded_sized(
+        &self,
+        id: &ThreadId,
+        after: u64,
+        max_events: usize,
+        max_bytes: usize,
+    ) -> StoreResult<Option<Vec<(LogLine, usize)>>> {
+        if self.last_seq(id).is_none() {
+            return Err(StoreError::ThreadMissing(id.to_string()));
         }
-        Ok(out)
+        self.store
+            .read_after_bounded_sized(id, after, max_events, max_bytes)
     }
 
     fn read_page(
