@@ -115,9 +115,10 @@ internal fun ThreadComposerSection(
     }
 
     if (state.feedbackMessage != null || (feedSlice.errorMessage != null && !feedSlice.hasOpenRequest)) {
+        val generic = stringResource(R.string.b23t_notice_generic)
         Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
             GoatFeedbackBanner(
-                message = state.feedbackMessage ?: feedSlice.errorMessage.orEmpty(),
+                message = state.feedbackMessage ?: ThreadNoticeText.clean(feedSlice.errorMessage.orEmpty()) { generic },
                 isWarning = true,
                 onDismiss = { viewModel.dismissFeedback(); feedController.dismissError() },
             )

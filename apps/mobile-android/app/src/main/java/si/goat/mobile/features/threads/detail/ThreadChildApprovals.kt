@@ -112,8 +112,8 @@ internal class ThreadChildApprovalsController(
             } catch (cancelled: CancellationException) {
                 local.update { it.copy(responding = it.responding - ref) }
                 throw cancelled
-            } catch (error: Throwable) {
-                CoreActionResult.Rejected("Could not send the response (" + error::class.simpleName + ").")
+            } catch (_: Throwable) {
+                CoreActionResult.Rejected("Could not send the response.")
             }
             if (result == CoreActionResult.Accepted) return@launch
             val closed = result is CoreActionResult.Rejected && result.reason == REQUEST_NOT_FOUND_REASON
