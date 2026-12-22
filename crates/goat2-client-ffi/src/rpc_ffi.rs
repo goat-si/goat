@@ -346,6 +346,29 @@ impl HostRpcClientHandle {
         }))
         .unwrap_or(Err(FfiRpcError::Poisoned))
     }
+
+    /// [Self::on_socket_closed] with the node's authenticated refusal reason. Not exported: only the
+    /// native client's Pen pipeline knows the reason.
+    pub(crate) fn on_socket_closed_with_refusal(
+        &self,
+        environment_id: &str,
+        socket_id: &str,
+        attachment_epoch: u64,
+        close_code: Option<u16>,
+        refusal_reason: Option<&str>,
+    ) -> Result<FfiRpcCloseReport, FfiRpcError> {
+        self.with_mux(|mux| {
+            mux.on_socket_closed_with_refusal(
+                environment_id,
+                socket_id,
+                attachment_epoch,
+                close_code,
+                refusal_reason,
+            )
+            .map(Into::into)
+            .map_err(Into::into)
+        })
+    }
 }
 
 #[uniffi::export]
@@ -504,7 +527,8 @@ impl HostRpcClientHandle {
         })
     }
 
-    /// Handle socket close or teardown; close code `4401` latches revocation.
+    /// Handle socket close or teardown. Never latches revocation: a close without the node's
+    /// refusal reason cannot tell a removed device from a GOAT that restarts.
     pub fn on_socket_closed(
         &self,
         environment_id: String,
