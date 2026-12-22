@@ -25,6 +25,14 @@ Measured before:
   771 logged memory sync failures, 401 of them the "first" failure of a row.
 - `event_loop` stalls up to 2,207 ms.
 
+After an update the same Mac ran the nightly built from `d5373ad510` (has #7033 to #7037). Over 30 minutes from just after
+its start the host used 60% of a core and Pen 2.5%, at a mean load of 87, with the build lanes of this work running. The
+causes A1, A2 and A4 were in its samples again, and E1 and E2 were new.
+
+The renderer used 16% of a core in one minute with a visible window and running agents. Its busy threads were mostly V8
+background work (1,508 samples, against 416 on the main thread), which fits garbage collection and compiling, not a render
+loop. NOT RUN: a renderer profile with script names.
+
 The machine was busy during the samples, so sample counts are shares of the sampled threads, not CPU percentages.
 
 ### Root causes
@@ -52,11 +60,13 @@ All still present at the baseline unless noted. M = measured, C = read in code.
 | D1 | Pen has no memory of an offline peer: each dial opens a new DNS lookup, TCP, TLS and WebSocket connection to every relay | `pen/internal/daemon/servicedial.go:176`, `pen/internal/relay/socket.go:326` | M: TLS, certificate and DNS frames; C: up to 3 full dials per request |
 | D2 | Every relay dial runs the system certificate check on its own thread, with no limit on how many run at once | `pen/internal/relay/socket.go:60` | M: `SecTrustEvaluateWithError`, about 1,070 threads |
 | D3 | Each token renewal replaces the uplinks, and each replaced uplink pushes the member list to every member | `pen/internal/daemon/uplink_renew.go:156`, `daemon.go:1107` | M: 14 renewals in the window; C |
+| E1 | A worktree cleanup pass and the inventory resolve the folder of every thread on disk again for every worktree, on an async worker | `goat2-host-worktree/src/worktree/inventory_core.rs:208,294`, `cleanup_core.rs:380`, `goat2-host-worktree-runtime/src/worktree/cleanup_run/plan.rs:34,45,71` | M: 1,254 of 1,296 samples of one thread, on the newer nightly built from `d5373ad510` |
+| E2 | Every cleanup pass measures each worktree again that it only plans to remove | `cleanup_run/mod.rs:604` | M: one thread walked folders for two whole samples (10 s and 5 s); C: the caller |
 
 Already fixed on `goat2`: the Hub archive copy loop behind "Hub timer claim failed: Hub copy in progress" (#7033 to
 #7041). It was 236 samples of the 10 s sample. The next nightly has to confirm it.
 
-Renderer: no idle animation or render loop found in the code. NOT RUN: a renderer profile.
+Renderer: no idle animation or render loop found in the code.
 
 ## Plan (after the audit)
 
@@ -79,6 +89,8 @@ Renderer: no idle animation or render loop found in the code. NOT RUN: a rendere
 | D1 | `service.dial` from the host remembers 4404 per relay and node after two in a row, 5 s doubling to 30 s, at most 5 s for `goat2-raft`. A remembered relay counts as failed at once. Direct addresses are always tried. | 10 dials in 3 s cause at most two upgrades per relay |
 | D2 | At most 16 relay handshakes at once **per relay**, so a dead relay delays only itself. Uplinks are exempt. | A burst of 100 dials never exceeds the limit; a dead relay does not delay a healthy one |
 | D3 | A renewed uplink pushes only to members whose last push failed or is older than the current record set | Renewing with everyone up to date pushes nothing; a member that missed a revoke still gets it |
+| E1 | `ThreadPaths` resolves each thread folder once per pass, off the async workers. The check right before a removal still builds a fresh context and resolves again. | A scan with last-used times resolves each folder at most twice, with the same holders |
+| E2 | A planned removal shows the size measured in the last ten minutes; a real removal measures again | Two reports walk a planned worktree once |
 
 ### Safety rules
 
