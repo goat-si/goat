@@ -130,6 +130,7 @@ async fn a_start_dropped_while_it_waits_for_the_lock_leaves_the_settling_to_the_
     assert!(dropped.is_err(), "the start waits for the held lock");
     drop(held);
     // Within the dropped start's lock wait: an open it left behind would take the lock now.
+    // discipline-allow: test-fixed-sleep moved from server/tests.rs; negative check that a cancelled start leaves no lock waiter
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     let (_store, report) = LaneAStore::open(dir.path()).unwrap();
     assert!(
@@ -729,6 +730,7 @@ fn a_local_request_has_one_deadline() {
             if s.write_all(&[*b]).is_err() {
                 return;
             }
+            // discipline-allow: test-fixed-sleep moved from server/tests.rs; slow-drip TCP fixture trickles 1 byte per 500ms to test deadline
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
     });
