@@ -23,13 +23,12 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.devtools.CoreValueResult
 
-/** Environments whose saved drafts can be delivered now, sorted so shell updates compare equal. */
+/**
+ * Environments whose saved drafts can be delivered now, sorted so shell updates compare equal. The workspace's own
+ * offline flag is left out: it describes the active host, and drafts of the other hosts still go out.
+ */
 internal fun notesFlushTargets(workspace: WorkspaceSnapshot): List<String> =
-    if (workspace.isOffline) {
-        emptyList()
-    } else {
-        workspace.hosts.filter { it.isOnline && !it.authExpired }.map { it.id }.distinct().sorted()
-    }
+    workspace.hosts.filter { it.isOnline && !it.authExpired }.map { it.id }.distinct().sorted()
 
 /**
  * Delivers saved note drafts without a manual Refresh. Port of RN `useNotesOutboxWorker` (`notes-state.ts:99`):

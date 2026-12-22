@@ -16,6 +16,11 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setText
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -31,6 +36,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.richcontent.media.MarkdownImageRef
@@ -58,9 +64,21 @@ internal class NoteLivePresentation(
     val targets: List<NoteLiveTarget>,
     private val sourceToDisplay: IntArray,
     private val displayToSource: IntArray,
+    private val displayToSourceEnd: IntArray,
 ) : OffsetMapping {
     override fun originalToTransformed(offset: Int): Int = sourceToDisplay[offset.coerceIn(0, source.length)]
     override fun transformedToOriginal(offset: Int): Int = displayToSource[offset.coerceIn(0, display.length)]
+
+    /** The source after an accessibility service replaced the displayed text with [text]; other marks stay. */
+    fun withDisplayedText(text: String): TextFieldValue {
+        val prefix = display.commonPrefixWith(text).length
+        val kept = display.substring(prefix).commonSuffixWith(text.substring(prefix)).length
+        val from = displayToSource[prefix]
+        val end = display.length - kept
+        val inserted = text.substring(prefix, text.length - kept)
+        val updated = source.replaceRange(from, if (end > prefix) displayToSourceEnd[end - 1] else from, inserted)
+        return TextFieldValue(updated, TextRange(from + inserted.length))
+    }
 }
 
 /** Longer notes show their plain source in the live editor, so typing stays quick. */
@@ -88,6 +106,7 @@ private val CODE_REGEX = Regex("(?<!`)(`+)(?!`)(.+?)(?<!`)\\1(?!`)")
 private val LINK_REGEX =
     Regex("\\[([^\\[\\]]+)]\\(\\s*<?([^\\s()<>]+(?:\\([^\\s()]*\\)[^\\s()<>]*)*)>?(?:\\s+(?:\"[^\"]*\"|'[^']*'))?\\s*\\)")
 private val URL_REGEX = Regex("https?://[^\\s<>()\u0000]+")
+private val ESCAPED_CHARACTER_REGEX = Regex("\\\\(\\p{Punct})")
 private val EMPHASIS = listOf(
     Regex("(\\*\\*)(?=\\S)(.+?)(?<=\\S)\\*\\*(?!\\*)") to NoteLiveStyle.BOLD,
     Regex("(?<![$WORD])(__)(?=\\S)(.+?)(?<=\\S)__(?![$WORD])") to NoteLiveStyle.BOLD,
@@ -221,7 +240,8 @@ private class NoteLiveBuilder(private val source: String, private val revealed: 
             style(from + label.first, from + label.last + 1, NoteLiveStyle.LINK)
             hideAround(link.range, label, from, shown)
             if (!shown) {
-                targets += SourceTarget(from + label.first, from + label.last + 1, link.groupValues[2], slot = null)
+                val href = text.substring(link.groups[2]!!.range).replace(ESCAPED_CHARACTER_REGEX, "$1")
+                targets += SourceTarget(from + label.first, from + label.last + 1, href, slot = null)
             }
             mask(link.range.first until label.first)
             mask(label.last + 1..link.range.last)
@@ -261,13 +281,17 @@ private class NoteLiveBuilder(private val source: String, private val revealed: 
         val display = StringBuilder(source.length)
         val toDisplay = IntArray(source.length + 1)
         val toSource = ArrayList<Int>(source.length + 1)
+        val toSourceEnd = ArrayList<Int>(source.length)
         var index = 0
         while (index < source.length) {
             val replacement = replacements[index]
             if (replacement != null) {
                 toDisplay[index] = display.length
                 for (inside in index + 1 until replacement.end) toDisplay[inside] = display.length + replacement.text.length
-                replacement.text.indices.forEach { toSource += if (it == 0) index else replacement.end }
+                for (at in replacement.text.indices) {
+                    toSource += if (at == 0) index else replacement.end
+                    toSourceEnd += replacement.end
+                }
                 display.append(replacement.text)
                 index = replacement.end
                 continue
@@ -277,6 +301,7 @@ private class NoteLiveBuilder(private val source: String, private val revealed: 
                 // The cursor goes in front of a whole CRLF, never between its two characters.
                 val beforeBreak = source[index] == '\n' && index > 0 && source[index - 1] == '\r'
                 toSource += if (beforeBreak) index - 1 else index
+                toSourceEnd += index + 1
                 display.append(source[index])
             }
             index += 1
@@ -302,6 +327,7 @@ private class NoteLiveBuilder(private val source: String, private val revealed: 
             },
             sourceToDisplay = toDisplay,
             displayToSource = toSource.toIntArray(),
+            displayToSourceEnd = toSourceEnd.toIntArray(),
         )
     }
 }
@@ -314,11 +340,13 @@ private val ANY_BREAK_REGEX = Regex("\r\n|\r|\n")
 
 /**
  * Keeps the line breaks of a note when text is typed, pasted or deleted in the live editor, and continues lists on
- * Enter (RN `note-editor-state.ts:38-63, 200-231`). [previous] is the text before the edit.
+ * Enter (RN `note-editor-state.ts:38-63, 200-231`). [previous] is the text before the edit; [sessionBreak] is the line
+ * break the note had earlier in this session, for a text that has none left.
  */
-internal fun adaptNoteLiveInput(previous: String, next: TextFieldValue): TextFieldValue {
+internal fun adaptNoteLiveInput(previous: String, next: TextFieldValue, sessionBreak: String = "\n"): TextFieldValue {
     if (previous == next.text) return next
-    val lineBreak = (noteEditorSupport(previous) as? NoteEditorSupport.Live)?.lineBreak ?: return next
+    val support = noteEditorSupport(previous) as? NoteEditorSupport.Live ?: return next
+    val lineBreak = if ('\n' in previous) support.lineBreak else sessionBreak
     val normalized = keepLineBreaks(previous, next, lineBreak)
     return continueNoteList(previous, normalized, lineBreak) ?: normalized
 }
@@ -453,12 +481,37 @@ internal fun NoteLiveEditor(
     val currentToggle by rememberUpdatedState(onToggleCheckbox)
     val currentOpenLink by rememberUpdatedState(onOpenLink)
     val currentEnabled by rememberUpdatedState(enabled)
+    val sessionBreak = remember { arrayOf("\n") }
+    if ('\n' in value.text) (noteEditorSupport(value.text) as? NoteEditorSupport.Live)?.let { sessionBreak[0] = it.lineBreak }
+    fun edit(next: TextFieldValue) = onValueChange(adaptNoteLiveInput(value.text, next, sessionBreak[0]))
+    val context = LocalContext.current
+    val actions = remember(presentation, enabled) {
+        presentation?.targets.orEmpty().filter { enabled || it is NoteLiveTarget.Link }.map { target ->
+            when (target) {
+                is NoteLiveTarget.Checkbox -> CustomAccessibilityAction(
+                    label = context.getString(
+                        if (target.slot.checked) R.string.a8_notes_checkbox_checked else R.string.a8_notes_checkbox_unchecked,
+                        target.slot.label,
+                    ),
+                ) { currentToggle(target.slot).let { true } }
+                is NoteLiveTarget.Link -> CustomAccessibilityAction(
+                    label = presentation!!.display.substring(target.start, target.end),
+                ) { currentOpenLink(target.href).let { true } }
+            }
+        }
+    }
 
     NoteMarkdownEditor(
         value = value,
-        onValueChange = { next -> onValueChange(adaptNoteLiveInput(value.text, next)) },
+        onValueChange = ::edit,
         enabled = enabled,
-        modifier = modifier.onFocusChanged { focused = it.isFocused },
+        modifier = modifier
+            .onFocusChanged { focused = it.isFocused }
+            .semantics {
+                customActions = actions
+                // The field reads as formatted text, so text set through accessibility is formatted text too.
+                if (presentation != null && enabled) setText { edit(presentation.withDisplayedText(it.text)).let { true } }
+            },
         // Headings are taller than the body, so each line takes the height its own text needs.
         textStyle = typography.bodyLarge.copy(lineHeight = TextUnit.Unspecified),
         visualTransformation = transformation,

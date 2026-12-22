@@ -296,18 +296,26 @@ private fun parseNoteTableRow(line: String): List<String> =
 
 private val LINKED_IMAGE_TAIL_REGEX = Regex("^]\\([^)]*\\)")
 
-/** Adds [text] as prose, with each image it contains as a block of its own between the text around it. */
-private fun MutableList<NoteMarkdownBlock>.addProse(text: String, asBlock: (String) -> NoteMarkdownBlock) {
+/**
+ * Adds [text] as prose, with each image it contains as a block of its own between the text around it. Text after an
+ * image uses [afterImage], so one list item does not turn into two.
+ */
+private fun MutableList<NoteMarkdownBlock>.addProse(
+    text: String,
+    afterImage: (String) -> NoteMarkdownBlock = NoteMarkdownBlock::Paragraph,
+    asBlock: (String) -> NoteMarkdownBlock,
+) {
     val images = parseMarkdownImageMatches(text)
     if (images.isEmpty()) {
         add(asBlock(text))
         return
     }
-    fun addText(part: String) {
-        if (part.isNotBlank()) add(asBlock(part.trim('\n', ' ')))
-    }
     var cursor = 0
+    fun addText(part: String, block: (String) -> NoteMarkdownBlock) {
+        if (part.isNotBlank()) add(block(part.trim('\n', ' ')))
+    }
     for (image in images) {
+        val block = if (cursor == 0) asBlock else afterImage
         var before = text.substring(cursor, image.range.first)
         cursor = image.range.last + 1
         // An image used as link text keeps the image; its link brackets would otherwise show as text.
@@ -316,7 +324,7 @@ private fun MutableList<NoteMarkdownBlock>.addProse(text: String, asBlock: (Stri
             before = before.dropLast(1)
             cursor += tail.value.length
         }
-        addText(before)
+        addText(before, block)
         val media = playableMediaLabel(image.ref.source, image.ref.alt)
         add(
             if (media != null) {
@@ -326,7 +334,7 @@ private fun MutableList<NoteMarkdownBlock>.addProse(text: String, asBlock: (Stri
             },
         )
     }
-    addText(text.substring(cursor))
+    addText(text.substring(cursor), afterImage)
 }
 
 /** Parses markdown into lightweight reader blocks while preserving exact checkbox offsets. */
@@ -350,7 +358,7 @@ fun parseNoteMarkdownBlocks(markdown: String): List<NoteMarkdownBlock> {
 
     fun flushParagraph() {
         if (paragraphBuffer.isNotEmpty()) {
-            blocks.addProse(paragraphBuffer.joinToString("\n"), NoteMarkdownBlock::Paragraph)
+            blocks.addProse(paragraphBuffer.joinToString("\n"), asBlock = NoteMarkdownBlock::Paragraph)
             paragraphBuffer.clear()
         }
     }
@@ -412,7 +420,7 @@ fun parseNoteMarkdownBlocks(markdown: String): List<NoteMarkdownBlock> {
             }
             trimmed.startsWith(">") -> {
                 flushParagraph()
-                blocks.addProse(trimmed.removePrefix(">").trim(), NoteMarkdownBlock::Quote)
+                blocks.addProse(trimmed.removePrefix(">").trim(), NoteMarkdownBlock::Quote, NoteMarkdownBlock::Quote)
                 idx++
             }
             line.contains("|") && idx + 1 < lineEntries.size && NOTE_TABLE_SEP_REGEX.matches(lineEntries[idx + 1].first) -> {
@@ -431,7 +439,7 @@ fun parseNoteMarkdownBlocks(markdown: String): List<NoteMarkdownBlock> {
             BULLET_BLOCK_REGEX.matches(line) -> {
                 flushParagraph()
                 val m = BULLET_BLOCK_REGEX.matchEntire(line)!!
-                blocks.addProse(m.groupValues[1].trim(), NoteMarkdownBlock::BulletItem)
+                blocks.addProse(m.groupValues[1].trim(), asBlock = NoteMarkdownBlock::BulletItem)
                 idx++
             }
             else -> {
@@ -514,6 +522,7 @@ internal class NoteImageHost(
         }
     }
 
+    /** `RichMarkdownImage` calls this on its IO dispatcher. */
     override suspend fun fetchThreadImageToFile(
         environmentId: String,
         threadId: String?,
@@ -521,7 +530,7 @@ internal class NoteImageHost(
         sinkFile: File,
     ): HostCallResult<Pair<String, String>> = when (val loaded = loadThreadImage(environmentId, threadId, source)) {
         is HostCallResult.Failure -> loaded
-        is HostCallResult.Success -> withContext(Dispatchers.IO) {
+        is HostCallResult.Success -> {
             sinkFile.writeBytes(loaded.value.bytes)
             HostCallResult.Success(loaded.value.name to loaded.value.mimeType)
         }

@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import android.app.Application
 import android.graphics.Bitmap
 import android.os.Looper
 import android.os.SystemClock
@@ -8,9 +9,14 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -27,8 +33,12 @@ import java.io.ByteArrayOutputStream
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -70,6 +80,7 @@ import si.goat.mobile.features.notes.NoteMarkdownBlock
 import si.goat.mobile.features.notes.NoteOutboxRow
 import si.goat.mobile.features.notes.NoteOutboxState
 import si.goat.mobile.features.notes.NoteStatus
+import si.goat.mobile.features.notes.NoteSavedSnapshot
 import si.goat.mobile.features.notes.NoteWriteOutcome
 import si.goat.mobile.features.notes.NoteWriteRequest
 import si.goat.mobile.features.notes.NotesEnvironmentAccess
@@ -81,6 +92,7 @@ import si.goat.mobile.features.notes.applyNoteFormatCommand
 import si.goat.mobile.features.notes.buildNoteLivePresentation
 import si.goat.mobile.features.notes.conflictNote
 import si.goat.mobile.features.notes.enqueueNote
+import si.goat.mobile.features.notes.flushNotesOutbox
 import si.goat.mobile.features.notes.isNoteImageSource
 import si.goat.mobile.features.notes.markNoteInFlight
 import si.goat.mobile.features.notes.noteLiveRevealedLines
@@ -100,7 +112,8 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+// A plain Application: the real one preloads preferences on a thread that can outlive a test.
+@Config(sdk = [34], application = Application::class)
 class Beta21NotesParityTest {
 
     @After
@@ -151,7 +164,63 @@ class Beta21NotesParityTest {
         val host = base.hosts.single()
         val hosts = listOf(host.copy(id = "z"), host.copy(id = "off", isOnline = false), host.copy(id = "expired", authExpired = true), host.copy(id = "a"))
         assertEquals(listOf("a", "z"), notesFlushTargets(base.copy(hosts = hosts)))
-        assertEquals(emptyList<String>(), notesFlushTargets(base.copy(hosts = hosts, isOffline = true)))
+        assertEquals("The flag describes the active host only", listOf("a", "z"), notesFlushTargets(base.copy(hosts = hosts, isOffline = true)))
+    }
+
+    @Test
+    fun p123_editingADraftThatFlushesMeanwhileDoesNotConflictWithItself() {
+        val host = ScriptedNotesHost(online = false)
+        host.seedDraft("plan.md", "# Written offline")
+        withNoteScreen(host, "plan.md") { screen ->
+            screen.click("Edit markdown")
+            host.setOnline(true)
+            screen.pump()
+            assertEquals(listOf<String?>(null), host.writes.map { it.baseRevision })
+
+            screen.editor()!!.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Written offline, then more"))
+            screen.pump()
+            screen.click("Save on phone")
+            assertEquals("# Written offline, then more", host.writes.last().body)
+            assertEquals(document("plan.md", "# Written offline").revision, host.writes.last().baseRevision)
+        }
+    }
+
+    @Test
+    fun p123_editsSavedDuringAWriteStillContinueFromTheLastDeliveredText() = runTest {
+        val host = ScriptedNotesHost(online = true)
+        val controller = NotesOutboxRegistry.controllerFor(host)
+        val gate = host.holdWrites()
+        fun edit(body: String, at: Long) = NoteEdit(ENV, "a.md", body, NoteStatus.IDEA, "r1", at)
+        controller.enqueue(edit("one", 1L))
+        val flush = launch { flushNotesOutbox(host, ENV) { true } }
+        runCurrent()
+        controller.enqueue(edit("two", 2L))
+        gate.complete(Unit)
+        flush.join()
+        assertEquals(listOf("r1", document("a.md", "one").revision), host.writes.map { it.baseRevision })
+        val base = controller.enqueue(edit("three", 3L), NoteSavedSnapshot("two", NoteStatus.IDEA))
+        assertEquals("The editor still holds r1", document("a.md", "two").revision, base)
+        controller.discard(ENV, "a.md", 3L)
+        assertEquals("Other text never adopts a newer revision", "r1", controller.enqueue(edit("x", 4L), NoteSavedSnapshot("other", NoteStatus.IDEA)))
+    }
+
+    @Test
+    fun p123_aSaveThatJoinsAFlushWhoseOwnerLeftIsStillDelivered() = runTest {
+        val host = ScriptedNotesHost(online = true)
+        val controller = NotesOutboxRegistry.controllerFor(host)
+        val gate = host.holdWrites()
+        var ownerActive = true
+        controller.enqueue(NoteEdit(ENV, "a.md", "one", NoteStatus.IDEA, null, 1L))
+        val owner = launch { flushNotesOutbox(host, ENV) { ownerActive } }
+        runCurrent()
+        ownerActive = false
+        controller.enqueue(NoteEdit(ENV, "b.md", "two", NoteStatus.IDEA, null, 2L))
+        val joined = launch { flushNotesOutbox(host, ENV) { true } }
+        runCurrent()
+        gate.complete(Unit)
+        owner.join()
+        joined.join()
+        assertEquals(listOf("a.md", "b.md"), host.writes.map { it.path })
     }
 
     @Test
@@ -209,11 +278,7 @@ class Beta21NotesParityTest {
     @Test
     fun p123_leavingTheScreenFinishesAStartedWriteAndHoldsTheNextOne() = runTest {
         val host = ScriptedNotesHost(online = true)
-        val gate = CompletableDeferred<Unit>()
-        host.onWrite = { request ->
-            gate.await()
-            CoreValueResult.Success(NoteWriteOutcome.Saved(document(request.path, request.body)))
-        }
+        val gate = host.holdWrites()
         host.seedDraft("a.md", "# First")
         host.seedDraft("b.md", "# Second")
         val worker = launch { NotesOutboxWorker(host).run(MutableStateFlow(Lifecycle.State.RESUMED)) }
@@ -265,7 +330,7 @@ class Beta21NotesParityTest {
         val blocks = parseNoteMarkdownBlocks(
             """
             See ![A (1)](<a b.png> "Title") here
-            - ![In list](/.attachments/0123456789abcdef.png)
+            - before ![In list](/.attachments/0123456789abcdef.png) after
             > quoted ![q](q.png)
             [![Badge](https://img.example/b.svg)](https://example.com)
             ![Clip](clip.mp4)
@@ -277,7 +342,9 @@ class Beta21NotesParityTest {
                 NoteMarkdownBlock.Paragraph("See"),
                 NoteMarkdownBlock.Image("A (1)", "a b.png"),
                 NoteMarkdownBlock.Paragraph("here"),
+                NoteMarkdownBlock.BulletItem("before"),
                 NoteMarkdownBlock.Image("In list", "/.attachments/0123456789abcdef.png"),
+                NoteMarkdownBlock.Paragraph("after"),
                 NoteMarkdownBlock.Quote("quoted"),
                 NoteMarkdownBlock.Image("q", "q.png"),
                 NoteMarkdownBlock.Image("Badge", "https://img.example/b.svg"),
@@ -334,6 +401,11 @@ class Beta21NotesParityTest {
 
         val onTitle = buildNoteLivePresentation(source, noteLiveRevealedLines(source, TextRange(3)))
         assertTrue(onTitle.display.startsWith("# Title\nquote\n"))
+
+        val escaped = buildNoteLivePresentation("[g](https://h.i/a\\_b)", revealed = null)
+        assertEquals("https://h.i/a_b", (escaped.targets.single() as NoteLiveTarget.Link).href)
+        val replaced = buildNoteLivePresentation("# T\r\nSome **bold** x", null).withDisplayedText("T\r\nSome brave x".replace("\r", ""))
+        assertEquals("Accessibility edits keep the marks", "# T\r\nSome **brave** x", replaced.text)
     }
 
     @Test
@@ -374,6 +446,8 @@ class Beta21NotesParityTest {
         assertSame("Plain typing must keep the IME composition", composing, adaptNoteLiveInput("한", composing))
         val mixed = TextFieldValue("a\r\nb\nc\n", TextRange(7))
         assertSame("Mixed breaks stay raw", mixed, adaptNoteLiveInput("a\r\nb\nc", mixed))
+        val lastBreakGone = TextFieldValue("ab\n", TextRange(3))
+        assertEquals("ab\r\n", adaptNoteLiveInput("ab", lastBreakGone, sessionBreak = "\r\n").text)
     }
 
     @Test
@@ -462,10 +536,11 @@ class Beta21NotesParityTest {
             assertEquals(body, screen.editor()?.config?.getOrNull(SemanticsProperties.EditableText)?.text)
 
             screen.click("Show markdown")
-            screen.editor()!!.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("# Title\n\nChanged"))
+            screen.editor()!!.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Title\n\nChanged"))
             screen.pump()
-            screen.click("Undo")
             screen.click("Show markdown")
+            assertEquals("# Title\n\nChanged", screen.editorText())
+            screen.click("Undo")
             assertEquals("Undo must restore the exact source", body, screen.editor()?.config?.getOrNull(SemanticsProperties.EditableText)?.text)
         }
     }
@@ -498,6 +573,14 @@ class Beta21NotesParityTest {
 
         fun draftCount(): Int = drafts.size
 
+        /** Every write waits until the returned gate opens, then succeeds. */
+        fun holdWrites(): CompletableDeferred<Unit> = CompletableDeferred<Unit>().also { gate ->
+            onWrite = { request ->
+                gate.await()
+                CoreValueResult.Success(NoteWriteOutcome.Saved(document(request.path, request.body)))
+            }
+        }
+
         override suspend fun loadNotesEnvironmentAccess(environmentId: String): CoreValueResult<NotesEnvironmentAccess> {
             val online = snapshots.value.hosts.single().isOnline
             return CoreValueResult.Success(NotesEnvironmentAccess(canWrite = online && canWrite, connected = online, knownEnvironment = true))
@@ -514,9 +597,7 @@ class Beta21NotesParityTest {
         }
 
         override suspend fun mintNoteFileUrl(
-            environmentId: String,
-            path: String,
-            disposition: String?,
+            environmentId: String, path: String, disposition: String?,
         ): CoreValueResult<NoteFileMintResult> {
             mints += path to disposition
             mintFailure?.let { return CoreValueResult.Failure(it) }
@@ -541,33 +622,24 @@ class Beta21NotesParityTest {
             return CoreValueResult.Success(Unit)
         }
 
-        override suspend fun markNoteOutboxInFlight(environmentId: String, path: String): CoreValueResult<NoteOutboxRow> {
-            val marked = markNoteInFlight(drafts.getValue(environmentId to path))
-            drafts[environmentId to path] = marked
-            return CoreValueResult.Success(marked)
+        private fun update(environmentId: String, path: String, change: (NoteOutboxRow) -> NoteOutboxRow?): NoteOutboxRow? {
+            val key = environmentId to path
+            val next = change(drafts.getValue(key))
+            if (next == null) drafts.remove(key) else drafts[key] = next
+            return next
         }
+
+        override suspend fun markNoteOutboxInFlight(environmentId: String, path: String): CoreValueResult<NoteOutboxRow> =
+            CoreValueResult.Success(update(environmentId, path, ::markNoteInFlight)!!)
 
         override suspend fun ackNoteOutboxRow(
-            environmentId: String,
-            path: String,
-            sentUpdatedAtMs: Long,
-            newRevision: String,
-        ): CoreValueResult<NoteOutboxRow?> {
-            val key = environmentId to path
-            val next = acknowledgeNote(drafts.getValue(key), sentUpdatedAtMs, newRevision)
-            if (next == null) drafts.remove(key) else drafts[key] = next
-            return CoreValueResult.Success(next)
-        }
+            environmentId: String, path: String, sentUpdatedAtMs: Long, newRevision: String,
+        ): CoreValueResult<NoteOutboxRow?> =
+            CoreValueResult.Success(update(environmentId, path) { acknowledgeNote(it, sentUpdatedAtMs, newRevision) })
 
         override suspend fun enqueueNoteOutboxRow(
-            environmentId: String,
-            path: String,
-            body: String,
-            status: NoteStatus?,
-            baseRevision: String?,
-            nowMs: Long,
-            title: String?,
-            tags: List<String>,
+            environmentId: String, path: String, body: String, status: NoteStatus?, baseRevision: String?,
+            nowMs: Long, title: String?, tags: List<String>,
         ): CoreValueResult<NoteOutboxRow> {
             val edit = NoteEdit(environmentId, path, body, status, baseRevision, nowMs)
             val next = enqueueNote(drafts.values.toList(), edit).last()
@@ -576,29 +648,49 @@ class Beta21NotesParityTest {
         }
 
         override suspend fun markNoteOutboxConflict(
-            environmentId: String,
-            path: String,
-            current: NoteDocumentItem,
-        ): CoreValueResult<NoteOutboxRow> {
-            val conflicted = conflictNote(drafts.getValue(environmentId to path), current)
-            drafts[environmentId to path] = conflicted
-            return CoreValueResult.Success(conflicted)
-        }
+            environmentId: String, path: String, current: NoteDocumentItem,
+        ): CoreValueResult<NoteOutboxRow> = CoreValueResult.Success(update(environmentId, path) { conflictNote(it, current) }!!)
 
-        override suspend fun clearNoteOutboxInFlight(environmentId: String, path: String): CoreValueResult<NoteOutboxRow?> {
-            val key = environmentId to path
-            val cleared = drafts[key]?.copy(inFlight = null)
-            if (cleared != null) drafts[key] = cleared
-            return CoreValueResult.Success(cleared)
-        }
+        override suspend fun clearNoteOutboxInFlight(environmentId: String, path: String): CoreValueResult<NoteOutboxRow?> =
+            CoreValueResult.Success(update(environmentId, path) { it.copy(inFlight = null) })
 
         override suspend fun isNotesEnvironmentRevoked(environmentId: String): CoreValueResult<Boolean> =
             CoreValueResult.Success(false)
     }
 
+    /** Runs Compose on its own recomposer and frame clock, so state other test classes leave behind cannot stall it. */
     private class NoteScreenHarness(val controller: ActivityController<ComponentActivity>) {
+        private val frameClock = BroadcastFrameClock()
+        private val scope = CoroutineScope(Job() + Dispatchers.Unconfined + frameClock)
+        private val recomposer = Recomposer(scope.coroutineContext)
+        private var frameTimeNanos = 0L
+
+        init {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        }
+
+        fun setContent(content: @Composable () -> Unit) {
+            val view = ComposeView(controller.get())
+            view.setParentCompositionContext(recomposer)
+            view.setContent(content)
+            controller.get().setContentView(view)
+            pump()
+        }
+
+        fun close() {
+            recomposer.cancel()
+            scope.cancel()
+        }
+
+        @OptIn(ExperimentalComposeUiApi::class)
         fun pump(frames: Int = 40) {
-            repeat(frames) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16)) }
+            repeat(frames) {
+                Snapshot.sendApplyNotifications()
+                frameTimeNanos += 16_000_000L
+                frameClock.sendFrame(frameTimeNanos)
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                roots(controller.get().window.decorView).forEach { it.measureAndLayoutForTest() }
+            }
         }
 
         fun nodes(): List<SemanticsNode> = roots(controller.get().window.decorView)
@@ -650,8 +742,9 @@ class Beta21NotesParityTest {
     private fun withNoteScreen(host: GoatCoreClient, path: String, block: (NoteScreenHarness) -> Unit) {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
+        val screen = NoteScreenHarness(controller)
         try {
-            controller.get().setContent {
+            screen.setContent {
                 GoatNativeTheme(darkTheme = false) {
                     CompositionLocalProvider(
                         LocalGoatNavigator provides navigator,
@@ -661,10 +754,9 @@ class Beta21NotesParityTest {
                     }
                 }
             }
-            val screen = NoteScreenHarness(controller)
-            screen.pump()
             block(screen)
         } finally {
+            screen.close()
             controller.pause().stop().destroy()
         }
     }

@@ -83,7 +83,8 @@ fun NoteDestination(
     val environmentId = route.environmentId
     val path = route.path
     val row: NoteOutboxRow? = outboxRows.find { it.environmentId == environmentId && it.path == path }
-    val hostOnline = workspace.hosts.find { it.id == environmentId }?.isOnline != false && !workspace.isOffline
+    // The workspace flag describes the active host, so it only decides for a host the list does not have.
+    val hostOnline = workspace.hosts.find { it.id == environmentId }?.isOnline ?: !workspace.isOffline
 
     var access by remember(environmentId) {
         mutableStateOf(NotesEnvironmentAccess(canWrite = true, connected = hostOnline, knownEnvironment = true))
@@ -95,7 +96,8 @@ fun NoteDestination(
         stateSaver = NoteEditorSavedStateSaver,
     ) {
         // Editing opens formatted, like RN; the toolbar switches to the raw markdown.
-        mutableStateOf(NoteEditorSavedState.initial(environmentId, path, row).copy(showSourceInToolbar = false))
+        val initial = NoteEditorSavedState.initial(environmentId, path, row).copy(showSourceInToolbar = false)
+        mutableStateOf(initial.continuing(row))
     }
     val createSessionMarker = remember(environmentId, path, editorState.createSessionMarker) {
         NotesCreateSession.consumeCreatingMarker(environmentId, path, editorState.createSessionMarker)
@@ -154,7 +156,7 @@ fun NoteDestination(
                     .find { it.environmentId == environmentId && it.path == path }
                 if (restoredRow != null && !editorState.dirty && !editorState.editing) {
                     bodyField = TextFieldValue(restoredRow.body, TextRange(restoredRow.body.length))
-                    editorState = editorState.withRestoredOutboxRow(restoredRow)
+                    editorState = editorState.withRestoredOutboxRow(restoredRow).continuing(restoredRow)
                     undoHistory.reset(restoredRow.body)
                 }
             }
@@ -538,7 +540,7 @@ fun NoteDestination(
                                 baseRevision = row?.baseRevision ?: note?.revision ?: editorState.baseRevision,
                                 showSourceInToolbar = false,
                                 editing = true,
-                            )
+                            ).continuing(row)
                             undoHistory.reset(bodyField.text)
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -672,6 +674,13 @@ fun NoteDestination(
 }
 
 internal const val NOTE_AUTOSAVE_DEBOUNCE_MS: Long = 1_500L
+
+/**
+ * Marks the editor's text as a continuation of the draft in [row]. The outbox may deliver that draft while the person
+ * keeps typing; the next save then builds on the delivered revision and does not conflict with the phone's own text.
+ */
+private fun NoteEditorSavedState.continuing(row: NoteOutboxRow?): NoteEditorSavedState =
+    if (row == null) this else copy(savedSnapshotBody = row.body, savedSnapshotStatus = row.status ?: status)
 
 /** Guard for debounced in-editor autosave (S1-P1-19). */
 internal fun shouldTriggerNoteAutosave(
