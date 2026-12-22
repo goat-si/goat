@@ -15,7 +15,7 @@ struct SettingsBotProactiveSection: View {
     @State private var token = ""
     var body: some View {
         Group {
-        if let snapshot = model.snapshot {
+        if let snapshot = model.snapshot, snapshot.settingsLoaded {
             let settings = snapshot.settings
             let disabled = !snapshot.connected || !snapshot.canWrite || model.busy
             let inactive = disabled || !settings.enabled
@@ -106,6 +106,12 @@ struct SettingsBotProactiveSection: View {
             if !snapshot.connected { Text("Connect \(snapshot.computer) to change Proactive Bot settings.") }
             else if !snapshot.canWrite { Text("This device does not have permission to change Proactive Bot settings.") }
             if let error = model.error { Text(error) }
+        } else if let snapshot = model.snapshot {
+            Section {
+                if snapshot.connected { Text("Couldn't load Proactive Bot settings. Try again.") }
+                else { Text("Connect \(snapshot.computer) to change Proactive Bot settings.") }
+                Button("Try again") { Task { await load() } }
+            }
         } else if let error = model.error {
             Section { Text(error); Button("Try again") { Task { await load() } } }
         } else {

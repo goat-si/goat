@@ -30,10 +30,13 @@ public struct SettingsBotProactiveSettings: Equatable, Sendable {
     public var mutedProjects: [String]
     public var dailyTokenBudget: Int
     public var nudgeCooldownMinutes: Int
+    /// Where the host shows briefings. There is no control for it here, so it is kept as received; nil when the host left it out.
+    public var deliveryMode: String?
     public init(enabled: Bool, proactivityLevel: String, morningBriefingEnabled: Bool, morningBriefingTime: String,
                 morningBriefingWeekdays: [Int], timezone: String?, contextualNudgesEnabled: Bool, paused: Bool,
                 pausedUntilMS: Int64?, sources: SettingsBotProactiveSources, mutedRepos: [String], mutedChannels: [String],
-                mutedProjects: [String], dailyTokenBudget: Int, nudgeCooldownMinutes: Int) {
+                mutedProjects: [String], dailyTokenBudget: Int, nudgeCooldownMinutes: Int, deliveryMode: String? = nil) {
+        self.deliveryMode = deliveryMode
         self.enabled = enabled; self.proactivityLevel = proactivityLevel; self.morningBriefingEnabled = morningBriefingEnabled
         self.morningBriefingTime = morningBriefingTime; self.morningBriefingWeekdays = morningBriefingWeekdays
         self.timezone = timezone; self.contextualNudgesEnabled = contextualNudgesEnabled; self.paused = paused
@@ -61,8 +64,12 @@ public struct SettingsBotProactiveSnapshot: Equatable, Sendable {
     public let discordTokenConfigured: Bool
     public let settings: SettingsBotProactiveSettings
     public let audit: [SettingsBotProactiveAudit]
+    /// False when the computer's settings have not arrived; `settings` then holds defaults that must not be shown or saved.
+    public let settingsLoaded: Bool
     public init(environmentID: String, computer: String, connected: Bool, canWrite: Bool, canOperate: Bool,
-                discordTokenConfigured: Bool, settings: SettingsBotProactiveSettings, audit: [SettingsBotProactiveAudit]) {
+                discordTokenConfigured: Bool, settings: SettingsBotProactiveSettings, audit: [SettingsBotProactiveAudit],
+                settingsLoaded: Bool = true) {
+        self.settingsLoaded = settingsLoaded
         self.environmentID = environmentID; self.computer = computer; self.connected = connected; self.canWrite = canWrite
         self.canOperate = canOperate; self.discordTokenConfigured = discordTokenConfigured; self.settings = settings; self.audit = audit
     }

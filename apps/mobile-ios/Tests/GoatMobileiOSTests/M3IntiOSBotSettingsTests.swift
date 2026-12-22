@@ -359,6 +359,36 @@ final class M3IntiOSBotSettingsTests: XCTestCase {
         XCTAssertTrue(bridge.recordedRPCs.contains(where: { $0.method == "reset_bot_memory" }))
     }
 
+    func testProactiveSettingsAreNotSavedBeforeTheyArriveAndKeepTheDeliveryMode() async throws {
+        let (client, bridge, _) = try await makeConnectedClient()
+        let socketID = bridge.openedSockets.first?.socketID ?? "sock-env-mbp"
+        bridge.rpcResponder = { _, _ in (true, "{}", nil) }
+
+        let before = try await client.loadSettingsBotProactive(environmentID: "env-mbp")
+        XCTAssertFalse(before.settingsLoaded)
+        do {
+            try await client.saveSettingsBotProactive(environmentID: "env-mbp", settings: before.settings)
+            XCTFail("Settings that never arrived must not be saved")
+        } catch {}
+        XCTAssertFalse(bridge.recordedRPCs.contains(where: { $0.method == "update_settings" }))
+
+        bridge.emitInboundFrame(
+            environmentID: "env-mbp",
+            socketID: socketID,
+            rawJSON: #"{"type":"settings","subId":"s","settings":{"proactiveBot":{"enabled":false,"deliveryMode":"card_only"}}}"#
+        )
+        let loaded = try await client.loadSettingsBotProactive(environmentID: "env-mbp")
+        XCTAssertTrue(loaded.settingsLoaded)
+        XCTAssertFalse(loaded.settings.enabled)
+        var next = loaded.settings
+        next.enabled = true
+        try await client.saveSettingsBotProactive(environmentID: "env-mbp", settings: next)
+        let rpc = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "update_settings" }))
+        let sent = try XCTUnwrap(decode(rpc.paramsJSON)["proactiveBot"] as? [String: Any])
+        XCTAssertEqual(sent["deliveryMode"] as? String, "card_only")
+        XCTAssertEqual(sent["enabled"] as? Bool, true)
+    }
+
     func testCutoverGatedAndDeferredLiveClientForwardsBotSettingsPostCutover() async throws {
         final class NoopTaskRunner: SuspensionBackgroundTaskRunner, @unchecked Sendable {
             func begin(name: String, expiration: @escaping @Sendable () -> Void) -> Int? { 1 }

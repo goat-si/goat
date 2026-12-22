@@ -1034,7 +1034,7 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 62] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some(
-            "Proactive bot harvesting, channel opt-ins, and briefing schedules are person-only.",
+            "Proactive bot harvesting, channel opt-ins, and briefing schedules are person-only. The main bot changes them only when the person asks in its own chat, with bot.proactive_update, and never opens a channel.",
         ),
     },
     SettingSchemaSpec {

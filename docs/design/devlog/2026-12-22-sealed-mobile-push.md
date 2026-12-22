@@ -117,6 +117,14 @@ Observed on `f3177da422`, on a Mac build machine, unless a line says otherwise.
   new frame consumers neither store nor log the frame that carries the key. On the merged tree: workspace clippy, the push tests of
   six crates, the Go relay tests, vectors, ratchets, layers, parity and discipline pass, and so do the Android unit tests (3727
   tests, 13 skipped).
+- Merged `goat2` at `36fc605838`, then at `7284b841a3`. Two conflicts, both in the iOS client: unpairing now forgets the sealed key and
+  also runs the new media route and cache cleanup, and the socket teardown is the shared one from `goat2`, which drops the pending key
+  request. On the merged tree: workspace clippy, discipline, vectors, ratchets, layers and parity pass. So do all contracts tests, the
+  push tests of host-kit, host-ports, host-ws and client-core, the Go relay tests, the Swift tests (4896 XCTest with 84 skipped, and
+  871 Swift Testing), the simulator builds of the iOS package and the extension, and the Android unit tests (3729, 13 skipped).
+- `goat2-pen-relay` on the merged tree fails in two places on macOS, neither from this change. `p3c_go_parity` fails in the same two
+  cases as before. In `webhook_ingress`, `only_an_entitled_account_may_host_webhooks` and `a_silent_hub_is_504_and_a_lost_one_is_503`
+  fail intermittently with a connection reset: 7 of 10 runs here, 5 of 10 on `goat2` at `7284b841a3` without this branch.
 
 NOT RUN: the Android APK and emulator on the merged tree. Packaging now needs NDK 27.1.12297006, which the build machine lacks. The
 screenshots in the PR are from `43af406d5c`.

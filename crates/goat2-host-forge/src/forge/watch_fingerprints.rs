@@ -18,7 +18,7 @@
 //! (`apps/server/src/orchestration-v2/PullRequestSyncReactor.ts:821-850` @ e4cf750abd).
 use super::super::super::credentials::{CredentialIdentity, CredentialSnapshot, CredentialSource};
 use super::super::super::protocol::{PullRequestWatchFingerprint, WatchFingerprintRead};
-use super::super::{ForgeHost, ForgeHostError};
+use super::super::{ForgeCredentialSweep, ForgeHost, ForgeHostError};
 use super::{ForgeError, PullRequestRef, request_matches_origin, valid_repository};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -113,11 +113,12 @@ pub(crate) struct ResolvedCredential {
 /// the one an answer was resolved under stays valid; comparing that credential's own source would
 /// miss it.
 #[derive(Default)]
-pub(crate) struct Selection {
+pub(crate) struct Selection<'a> {
     seen: HashMap<(String, String), Option<CredentialIdentity>>,
+    sweep: Option<&'a ForgeCredentialSweep>,
 }
 
-impl Selection {
+impl Selection<'_> {
     /// Whether a fresh request for `host` and `repository` would run under `identity` (the
     /// full identity: provider, origin, account, token fingerprint, credential id and generation).
     pub(crate) async fn selects(
@@ -129,7 +130,7 @@ impl Selection {
     ) -> bool {
         let key = (host.to_ascii_lowercase(), repository.to_ascii_lowercase());
         if !self.seen.contains_key(&key) {
-            let selected = forge.selected_identity(host, repository).await;
+            let selected = forge.selected_identity(host, repository, self.sweep).await;
             self.seen.insert(key.clone(), selected);
         }
         self.seen.get(&key).and_then(Option::as_ref) == Some(identity)
@@ -164,16 +165,13 @@ impl ForgeHost {
         &self,
         host: &str,
         repository: &str,
+        sweep: Option<&ForgeCredentialSweep>,
     ) -> Option<CredentialIdentity> {
-        let (source, _) = self
-            .resolve_credential_source(Some(host), Some(repository))
+        let (_, snapshot) = self
+            .resolve_credential_snapshot(host, repository, sweep)
             .await
             .ok()?;
-        source
-            .snapshot()
-            .await
-            .ok()
-            .map(|snapshot| snapshot.identity().clone())
+        Some(snapshot.identity().clone())
     }
 
     /// Read bounded GitHub watch fingerprints under separately verified credential snapshots.
@@ -199,6 +197,20 @@ impl ForgeHost {
         )
     }
 
+    /// [Self::pull_request_watch_sweep_fingerprints] as one step of a caller's sweep: each CLI
+    /// login is read once per forge host and account route for as long as `sweep` lives, so a login
+    /// switched in between is seen by the next sweep.
+    pub async fn pull_request_watch_sweep_fingerprints_with(
+        &self,
+        targets: &[(PathBuf, goat2_contracts::PullRequestRef)],
+        sweep: &ForgeCredentialSweep,
+    ) -> Result<Vec<WatchFingerprintRead>, ForgeHostError> {
+        plain(
+            self.scoped_watch_fingerprints_in(targets, Some(FingerprintUse::Watch), Some(sweep))
+                .await,
+        )
+    }
+
     /// Each target's fingerprint read, the credential it was resolved under and whether that
     /// credential hit a rate limit. `asker` reuses the other path's recent answers and records its
     /// own; `None` neither reuses nor records.
@@ -206,6 +218,16 @@ impl ForgeHost {
         &self,
         targets: &[(PathBuf, goat2_contracts::PullRequestRef)],
         asker: Option<FingerprintUse>,
+    ) -> Vec<ScopedFingerprint> {
+        self.scoped_watch_fingerprints_in(targets, asker, None)
+            .await
+    }
+
+    async fn scoped_watch_fingerprints_in(
+        &self,
+        targets: &[(PathBuf, goat2_contracts::PullRequestRef)],
+        asker: Option<FingerprintUse>,
+        sweep: Option<&ForgeCredentialSweep>,
     ) -> Vec<ScopedFingerprint> {
         use sha2::{Digest, Sha256};
         let mut output = vec![
@@ -219,8 +241,9 @@ impl ForgeHost {
         let mut prepared: Vec<Prepared> = Vec::new();
         let mut unique: HashMap<ScopedPr, usize> = HashMap::new();
         for (index, (cwd, pr)) in targets.iter().enumerate() {
-            let Ok((_, request, source, snapshot)) =
-                self.pr_write_context(cwd.clone(), pr.clone()).await
+            let Ok((_, request, source, snapshot)) = self
+                .pr_write_context_in(cwd.clone(), pr.clone(), sweep)
+                .await
             else {
                 continue;
             };
@@ -294,7 +317,10 @@ impl ForgeHost {
                 continue;
             }
             // Only pull requests whose credential the host still selects are asked.
-            let mut selection = Selection::default();
+            let mut selection = Selection {
+                sweep,
+                ..Default::default()
+            };
             let mut current = Vec::new();
             for entry in &chunk {
                 if selection
@@ -359,7 +385,10 @@ impl ForgeHost {
             };
             // An answer is kept only while the host still selects the credential it was asked
             // under (the selection may have moved while the request ran).
-            let mut selection = Selection::default();
+            let mut selection = Selection {
+                sweep,
+                ..Default::default()
+            };
             for (entry, fingerprint) in current.into_iter().zip(reply.fingerprints) {
                 let Some((status, remarks, updated)) = fingerprint.and_then(|value| {
                     Some((

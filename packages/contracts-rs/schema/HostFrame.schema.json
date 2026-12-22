@@ -14756,7 +14756,7 @@
           "default": {
             "contextualNudgesEnabled": true,
             "dailyTokenBudget": 50000,
-            "enabled": false,
+            "enabled": true,
             "morningBriefingEnabled": true,
             "morningBriefingTime": "08:30",
             "morningBriefingWeekdays": [
@@ -20508,7 +20508,8 @@
             "session",
             "fallback",
             "fixed",
-            "watchdog"
+            "watchdog",
+            "proactive"
           ],
           "type": "string"
         },
@@ -21822,9 +21823,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "deliveryMode": {
+          "$ref": "#/$defs/ProactiveDeliveryMode",
+          "description": "Where a briefing appears. Left off the wire at its default."
+        },
         "enabled": {
-          "default": false,
-          "description": "Master opt-in switch (default false: zero background work until the person opts in).",
+          "default": true,
+          "description": "Master switch (default true). Off means no background work, no database and no model call.",
           "type": "boolean"
         },
         "morningBriefingEnabled": {
@@ -22099,6 +22104,21 @@
         "dismissed"
       ],
       "type": "string"
+    },
+    "ProactiveDeliveryMode": {
+      "description": "Where a proactive briefing appears.",
+      "oneOf": [
+        {
+          "const": "chat_and_card",
+          "description": "A message in the main bot chat, with the structured card for its sources.",
+          "type": "string"
+        },
+        {
+          "const": "card_only",
+          "description": "The structured card alone.",
+          "type": "string"
+        }
+      ]
     },
     "ProactiveDraft": {
       "description": "Owner-private draft reply for a passive Slack or Discord channel signal.",
