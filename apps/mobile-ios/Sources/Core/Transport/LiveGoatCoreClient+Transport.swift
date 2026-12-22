@@ -234,6 +234,7 @@ extension LiveGoatCoreClient {
     @discardableResult
     private func promoteConnectedSocket(environmentID: String, socketID: String) -> Bool {
         ensureRustFFIBridgesAttached()
+        var wasRevoked = false
         let (resolvedSocket, cancelledWatchdog): (String?, DispatchWorkItem?) = lock.withLock {
             let candidate = socketID.isEmpty ? (socketIDByEnv[environmentID] ?? pendingSocketIDByEnv[environmentID]) : socketID
             guard let candidate, !candidate.isEmpty else { connectionStatusByEnv[environmentID] = .online; return (nil, disarmForegroundReconnectWatchdogLocked()) }
@@ -244,13 +245,15 @@ extension LiveGoatCoreClient {
             invalidateOfflineShellSummaryLocked(); workspaceStateGeneration &+= 1
             reconnectWorkItemByEnv.removeValue(forKey: environmentID)?.cancel()
             reconnectTokenByEnv.removeValue(forKey: environmentID); reconnectAttemptByEnv.removeValue(forKey: environmentID)
-            revokedEnvIDs.remove(environmentID)
+            wasRevoked = revokedEnvIDs.remove(environmentID) != nil
             let wd = disarmForegroundReconnectWatchdogLocked()
             guard previous != candidate else { return (nil, wd) }
             subscribedThreadsByEnv.removeValue(forKey: environmentID)
             return (candidate, wd)
         }
         cancelledWatchdog?.cancel()
+        // The computer lists this phone again.
+        if wasRevoked { LiveRemovedMachines.shared.forget(client: self, environmentID: environmentID) }
         clearPendingDialTimestamp(environmentID: environmentID)
         guard let sock = resolvedSocket else { return false }
         socketGovernor.confirmConnected(environmentID: environmentID, socketID: sock)
@@ -428,6 +431,7 @@ extension LiveGoatCoreClient {
             scheduleFailoverDeadlineTimerIfNeeded()
         }
         performSocketClosedTeardown(environmentID: envID, socketID: socketID, wasActive: wasActive, closeCode: closeCode, isRevoked: isRevoked)
+        if isRevoked { purgeDataAfterRevocation(environmentID: envID) }
         notifyWorkspaceChangedCoalesced(urgent: true)
         if shouldRetry { scheduleReconnectBackoff(for: envID) }
         if allOffline { armForegroundReconnectWatchdogIfNeeded() }

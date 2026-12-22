@@ -103,25 +103,11 @@ extension LiveGoatCoreClient {
         for oldSocket in oldSockets {
             bridge.closeManagedSocket(socketID: oldSocket, reason: "removed")
         }
-        frames.clearEnvironment(id)
-        historyPages.clearEnvironment(id)
-        clearCachedTerminals(environmentID: id)
-        notifyTerminalsChanged()
-        fileTreeCache.clearEnvironment(id)
-        presenceAndPush.clearEnvironment(id)
-        unregisterMediaProxyRoutes(environmentID: id)
+        clearLoadedData(environmentID: id)
         await GoatClientCacheStorage.live.removeMachineFiles(environmentID: id)
+        await clearCachedArtifacts(machineID: id)
+        dropFromSavedShell(environmentID: id)
         let replacementHomeID: String? = lock.withLock {
-            cachedUsageLedgerByEnv.removeValue(forKey: id)
-            cachedPRListPagesByKey.removeAll()
-            cachedPRStatsByKey.removeAll()
-            if let existingHotShell = cachedHotShellSnapshot {
-                let pruned = existingHotShell.removingMachine(id: id)
-                cachedHotShellSnapshot = pruned
-                hotShellLastPersistKey = ""
-                hotShellLastPreBuildKey = ""
-                hotShellStore.writeAsync(pruned)
-            }
             // If activeMachineID pointed to a fleet peer whose only transport was the removed hub, reset it.
             if let active = activeMachineID, pairedMachines[active] == nil,
                frames.catalog.fleetPeer(nodeID: active, connectedTransports: Set(socketIDByEnv.keys)) == nil {
@@ -383,9 +369,12 @@ extension LiveGoatCoreClient {
             for oldEnv in evictedEnvIDs {
                 frames.clearEnvironment(oldEnv)
             }
+            // This computer may have removed the phone moments ago.
+            await LiveRevokedMachinePurges.shared.wait(client: self, environmentID: record.environmentID)
+            let lostEarlierPairing = LiveRemovedMachines.shared.contains(client: self, environmentID: record.environmentID)
             LiveRemovedMachines.shared.forget(client: self, environmentID: record.environmentID)
             // Messages from an earlier pairing: Build 23 kept them, and the app can stop before a removal is done.
-            if evictions.isNewMachine, knowsSavedMachines { discardOutbox(environmentID: record.environmentID) }
+            if (evictions.isNewMachine && knowsSavedMachines) || lostEarlierPairing { discardOutbox(environmentID: record.environmentID) }
             persistMachinesSnapshot()
             machineStore.saveActiveMachineID(record.environmentID)
             lock.withLock { workspaceStateGeneration &+= 1 }
@@ -430,9 +419,9 @@ final class LiveRemovedMachines: @unchecked Sendable {
 // MARK: - What a removed machine leaves on this phone (RN `environment-owned-data-cleanup.ts`)
 
 extension LiveGoatCoreClient {
-    /// Discards the unsent messages, drafts and thread copies of a removed machine, so that nothing old is sent or shown
-    /// when it is paired again. Each part goes on when another one fails.
-    private func discardOwnedData(ofRemovedMachine id: String) async {
+    /// Discards the unsent messages, drafts and thread copies of a machine that was removed here or that removed this phone,
+    /// so that nothing old is sent or shown when it is paired again. Each part goes on when another one fails.
+    func discardOwnedData(ofRemovedMachine id: String) async {
         LiveRemovedMachines.shared.note(client: self, environmentID: id)
         discardOutbox(environmentID: id)
         RefusedOfflineApprovalStore.shared.forget(environmentID: id)
@@ -450,7 +439,7 @@ extension LiveGoatCoreClient {
         removeThreadCopies(environmentID: id)
         // An unread list of saved machines would read as "every other machine is gone" and take their messages too.
         guard !hasPendingHydrationRetry else { return }
-        let paired = lock.withLock { Set(pairedMachines.keys) }
+        let paired = lock.withLock { Set(pairedMachines.keys) }.subtracting([id])
         await MainActor.run {
             let outbox = GoatBotOutbox.shared
             outbox.attach(self)

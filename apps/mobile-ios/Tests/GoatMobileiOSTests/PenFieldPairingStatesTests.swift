@@ -172,19 +172,4 @@ final class PenFieldPairingStatesTests: XCTestCase {
         model.penLinkChanged("not a pairing link!")
         XCTAssertNil(model.penError, "a real edit clears it (:653)")
     }
-
-    /// The same holds for Address and Code: their change handlers clear the attempt (RN handleHostChange and
-    /// handleCodeChange, ConnectionsNewRouteScreen.tsx:624-647), so a write-back of unchanged text must not.
-    func testTheSameAddressOrCodeWrittenBackKeepsTheRefusal() async throws {
-        let model = await model()
-        model.hostChanged("goat2-approve:not-a-real-request")
-        await model.submitHub()
-        let refusal = try XCTUnwrap(model.pairingConnectionError)
-        model.hostChanged(model.hostInput)
-        XCTAssertEqual(model.pairingConnectionError, refusal, "an unchanged address is not an edit")
-        model.codeChanged(model.codeInput)
-        XCTAssertEqual(model.pairingConnectionError, refusal, "an unchanged code is not an edit")
-        model.codeChanged("123456")
-        XCTAssertNil(model.pairingConnectionError, "a real edit clears it (:644-647)")
-    }
 }

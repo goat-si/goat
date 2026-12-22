@@ -217,7 +217,8 @@ enum LiveGoatCoreClientPairing {
         }
         guard (200..<300).contains(postResp.status) else {
             hostEnded = true
-            throw GoatCoreError.rpcFailure(message: "Host pairing request rejected (HTTP \(postResp.status)).")
+            GoatCoreLog.warning("Pen pairing request rejected status=\(postResp.status)")
+            throw refusal(in: postResp) ?? (postResp.status == 429 ? PairingFailureReason.tooManyRequests : .hostRejected)
         }
 
         let postObj = LiveGoatCoreClientProjections.parseJSONObject(postResp.bodyText)
@@ -233,21 +234,21 @@ enum LiveGoatCoreClientPairing {
                 if pollResp.status == 204 { continue }
                 if pollResp.status == 409 {
                     hostEnded = true
-                    let reason = (LiveGoatCoreClientProjections.parseJSONObject(pollResp.bodyText)?["reason"] as? String) ?? "declined"
-                    throw GoatCoreError.rpcFailure(message: "Pairing request was \(reason) on the host.")
+                    throw refusal(in: pollResp) ?? PenPairingHostRefusal(reason: "declined")
                 }
                 guard pollResp.status == 200 else {
-                    throw GoatCoreError.rpcFailure(message: "Pairing approval poll failed (HTTP \(pollResp.status)).")
+                    GoatCoreLog.warning("Pen pairing approval poll failed status=\(pollResp.status)")
+                    throw PairingFailureReason.hostRejected
                 }
                 let pollObj = LiveGoatCoreClientProjections.parseJSONObject(pollResp.bodyText)
                 if let env = pollObj?["environmentId"] as? String, !env.isEmpty { finalObj = pollObj; break }
                 let legacy = ((pollObj?["status"] as? String) ?? "").lowercased()
                 if ["denied", "rejected", "expired"].contains(legacy) {
-                    throw GoatCoreError.rpcFailure(message: "Pairing request was \(legacy) on the host.")
+                    throw PenPairingHostRefusal(reason: legacy)
                 }
             }
             if finalObj == nil {
-                throw GoatCoreError.rpcFailure(message: "Timed out waiting for pairing approval on the host (SAS \(opened.sasCode)).")
+                throw PairingFailureReason.notApproved
             }
         }
 
@@ -264,6 +265,13 @@ enum LiveGoatCoreClientPairing {
         if let onCommitRecord, !onCommitRecord(record) { throw CancellationError() }
         pairSucceeded = true
         return record
+    }
+
+    /// The host's no, when the answer carries one (409 with "declined", "expired" or "full").
+    private static func refusal(in response: PenPairingHttpResponse) -> PenPairingHostRefusal? {
+        guard response.status == 409,
+              let reason = LiveGoatCoreClientProjections.parseJSONObject(response.bodyText)?["reason"] as? String else { return nil }
+        return PenPairingHostRefusal(reason: reason)
     }
 
     static func resolvedRelays(
@@ -395,9 +403,10 @@ extension LiveGoatCoreClient {
             revokedEnvIDs.remove(environmentID)
             return (snapshot, stale, closedSockets)
         }
+        let lostEarlierPairing = LiveRemovedMachines.shared.contains(client: self, environmentID: environmentID)
         LiveRemovedMachines.shared.forget(client: self, environmentID: environmentID)
         // Messages from an earlier pairing, as in `pairMachine`: they must be gone before the socket opens.
-        if knowsSavedMachines, rollback.pairedMachines[environmentID] == nil { discardOutbox(environmentID: environmentID) }
+        if (knowsSavedMachines && rollback.pairedMachines[environmentID] == nil) || lostEarlierPairing { discardOutbox(environmentID: environmentID) }
         do {
             try connectMachineSocket(record)
         } catch {
