@@ -72,6 +72,8 @@ public final class ThreadBoardPlanEditorModel: Identifiable {
     static let goalLineLimit = 500
     static let outcomeTextLimit = 500
     static let outcomeLimit = 64
+    static let goalTitleField = "goal.title"
+    static let goalLineField = "goal.line"
 
     public let boardID: String
     public private(set) var phase: Phase = .loading
@@ -83,6 +85,8 @@ public final class ThreadBoardPlanEditorModel: Identifiable {
     public private(set) var notice: String?
     /// The plan moved and its new revision could not be read yet, so a save would be refused again.
     public private(set) var needsReload = false
+    /// What happened elsewhere to a field the person also changed, by outcome id or goal field.
+    public private(set) var changedElsewhere: [String: String] = [:]
 
     @ObservationIgnored private let service: any ThreadBoardPlanEditing
     @ObservationIgnored private let idGenerator: @Sendable () -> String
@@ -134,6 +138,9 @@ public final class ThreadBoardPlanEditorModel: Identifiable {
     }
 
     public var canSave: Bool { phase == .ready && isDirty && !isSaving && !needsReload && problem == nil }
+
+    /// The line above the form. Why Save is off comes before an older notice, unless the plan must be read again first.
+    public var message: String? { needsReload ? notice : (isDirty ? problem : nil) ?? notice }
 
     public func load() async {
         phase = .loading
@@ -200,6 +207,7 @@ public final class ThreadBoardPlanEditorModel: Identifiable {
         notice = ThreadBoardPlanError.conflict.localizedDescription
         needsReload = true
         guard let latest = try? await service.readPlan(boardID: boardID) else { return }
+        changedElsewhere = Self.changes(base: base, title: goalTitle, line: goalLine, edited: outcomes, latest: latest)
         if goalTitle == (base.goal?.title ?? "") { goalTitle = latest.goal?.title ?? "" }
         if goalLine == (base.goal?.summary ?? "") { goalLine = latest.goal?.summary ?? "" }
         outcomes = Self.rebase(base: base.outcomes, edited: outcomes, latest: latest.outcomes)
@@ -207,8 +215,31 @@ public final class ThreadBoardPlanEditorModel: Identifiable {
         needsReload = false
     }
 
+    private static func changes(
+        base: ThreadBoardPlanDocument,
+        title: String,
+        line: String,
+        edited: [ThreadBoardPlanOutcomeDraft],
+        latest: ThreadBoardPlanDocument
+    ) -> [String: String] {
+        var changes: [String: String] = [:]
+        func compare(_ field: String, _ old: String, _ mine: String, _ theirs: String?) {
+            guard mine != old, theirs != old, theirs != mine else { return }
+            changes[field] = theirs.flatMap { $0.isEmpty ? nil : "Changed elsewhere to “\($0)”." } ?? "Removed elsewhere."
+        }
+        compare(goalTitleField, base.goal?.title ?? "", title, latest.goal?.title ?? "")
+        compare(goalLineField, base.goal?.summary ?? "", line, latest.goal?.summary ?? "")
+        let theirs = Dictionary(latest.outcomes.map { ($0.id, $0.text) }, uniquingKeysWith: { first, _ in first })
+        let mine = Dictionary(edited.map { ($0.id, $0.text) }, uniquingKeysWith: { first, _ in first })
+        for item in base.outcomes {
+            if let own = mine[item.id] { compare(item.id, item.text, own, theirs[item.id]) }
+            else if let text = theirs[item.id], text != item.text { changes[item.id] = "You removed this. It was changed elsewhere." }
+        }
+        return changes
+    }
+
     /// Keeps every change made elsewhere and every change the person made. An outcome one side edited and the other
-    /// removed stays, so no text is lost without someone seeing it.
+    /// removed stays. When both edited one field the person's text stays and `changedElsewhere` shows the other.
     static func rebase(
         base: [ThreadBoardPlanOutcomeDraft],
         edited: [ThreadBoardPlanOutcomeDraft],
@@ -235,6 +266,7 @@ public final class ThreadBoardPlanEditorModel: Identifiable {
         goalLine = plan.goal?.summary ?? ""
         outcomes = plan.outcomes
         needsReload = false
+        changedElsewhere = [:]
     }
 }
 
@@ -303,7 +335,7 @@ struct ThreadBoardPlanEditorView: View {
         case .ready:
             ScrollView {
                 VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
-                    if let message = model.notice ?? (model.isDirty ? model.problem : nil) { noticeRow(message) }
+                    if let message = model.message { noticeRow(message) }
                     goalCard
                     outcomesCard
                 }
@@ -336,8 +368,10 @@ struct ThreadBoardPlanEditorView: View {
         VStack(alignment: .leading, spacing: 0) {
             label("Goal")
             field("Goal title", text: $model.goalTitle)
+            elsewhere(ThreadBoardPlanEditorModel.goalTitleField)
             hairline
             field("What done looks like", text: $model.goalLine)
+            elsewhere(ThreadBoardPlanEditorModel.goalLineField)
         }
         .goatCardStyle(palette, radius: GoatTokens.Radius.pairingCard)
     }
@@ -358,6 +392,7 @@ struct ThreadBoardPlanEditorView: View {
                     .accessibilityLabel("Remove outcome \(outcome.text)")
                     .padding(.trailing, 4)
                 }
+                elsewhere(outcome.id)
                 hairline
             }
             HStack(spacing: 0) {
@@ -388,6 +423,16 @@ struct ThreadBoardPlanEditorView: View {
             .foregroundStyle(palette.foregroundMuted.color)
             .padding(.horizontal, GoatTokens.Layout.cardPadding)
             .padding(.top, GoatTokens.Layout.cardPadding)
+    }
+
+    @ViewBuilder private func elsewhere(_ field: String) -> some View {
+        if let change = model.changedElsewhere[field] {
+            Text(change)
+                .font(GoatTokens.Typography.caption)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .padding(.horizontal, GoatTokens.Layout.cardPadding)
+                .padding(.bottom, 10)
+        }
     }
 
     private func field(_ title: String, text: Binding<String>) -> some View {

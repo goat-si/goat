@@ -360,14 +360,15 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate, @preconcur
   }
 
   /// The web link at a point, found by hovering it as a Command pointer. Shift keeps the hover out of a program that
-  /// reads the mouse. The pointer then leaves the surface, so no link stays underlined.
+  /// reads the mouse. The pointer then leaves the surface, so no link stays underlined. Ghostty takes points and
+  /// applies the content scale itself.
   func link(at point: CGPoint) -> URL? {
     guard let surface else { return nil }
     let mods = ghostty_surface_mouse_captured(surface)
       ? ghostty_input_mods_e(rawValue: GHOSTTY_MODS_SUPER.rawValue | GHOSTTY_MODS_SHIFT.rawValue)
       : GHOSTTY_MODS_SUPER
     hoveredLink = nil
-    ghostty_surface_mouse_pos(surface, Double(point.x * contentScaleFactor), Double(point.y * contentScaleFactor), mods)
+    ghostty_surface_mouse_pos(surface, Double(point.x), Double(point.y), mods)
     let found = hoveredLink
     ghostty_surface_mouse_pos(surface, -1, -1, GHOSTTY_MODS_NONE)
     hoveredLink = nil

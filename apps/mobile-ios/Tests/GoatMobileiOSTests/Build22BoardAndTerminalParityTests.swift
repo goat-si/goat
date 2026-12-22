@@ -146,6 +146,12 @@ final class Build22BoardAndTerminalParityTests: XCTestCase {
         let first = try XCTUnwrap(found.first).point
         XCTAssertEqual(view.link(at: first)?.absoluteString, "https://goat.si/docs")
         XCTAssertEqual(view.link(at: first)?.absoluteString, "https://goat.si/docs", "a second tap on the same link works")
+        // Where a finger lands on rows 0, 1 and 4, from the grid the terminal reports.
+        let rowHeight = 300 / CGFloat(try XCTUnwrap(view.lastReportedGrid).rows)
+        func tap(row: CGFloat) -> URL? { view.link(at: CGPoint(x: 20, y: (row + 0.5) * rowHeight)) }
+        XCTAssertEqual(tap(row: 0)?.absoluteString, "https://goat.si/docs")
+        XCTAssertEqual(tap(row: 1)?.absoluteString, "https://goat.si/hidden")
+        XCTAssertNil(tap(row: 4))
 
         view.writeOutput(Data("\u{1B}[?1003h\u{1B}[?1006h".utf8), reset: false)
         for _ in 0..<200 { await Task.yield() }
@@ -253,9 +259,15 @@ final class Build22BoardAndTerminalParityTests: XCTestCase {
     func testAFailedRestartSaysWhetherTheOldTerminalIsGone() async throws {
         let listed = Box(["t1"])
         let (vm, _) = try await makeLiveTerminal(listed: listed) { (false, nil, "failed", "This terminal cannot be restarted.") }
+        vm.applyLiveLifecycleEvent(.transportDisconnected)
+        _ = await vm.writeTerminal("typed\r")
         await vm.restartTerminal(id: "t1")
         XCTAssertEqual(vm.bannerMessage, "This terminal cannot be restarted.")
+        XCTAssertEqual(vm.queuedReconnectInputCount, 1, "typing for a terminal that survived is kept")
+        vm.applyLiveLifecycleEvent(.transportReconnected)
         XCTAssertEqual(vm.activeSession?.status, .running, "a refused restart leaves the terminal running")
+        await vm.drainInput()
+        XCTAssertEqual(vm.queuedReconnectInputCount, 0)
 
         listed.change { $0 = [] }
         await vm.restartTerminal(id: "t1")
@@ -588,6 +600,48 @@ final class Build22BoardAndTerminalParityTests: XCTestCase {
             DispatchQueue.main.async { released.fulfill() }
         }
         wait(for: [released], timeout: 10)
+    }
+
+    // MARK: - P1-42 live work
+
+    /// The host sends the plan again when the editor opens and after a save, without any progress.
+    func testAPlanUpdateFromTheHostKeepsEachOutcomesProgress() async throws {
+        let board = ThreadBoardViewModel(threadID: "a", service: PlanStore(Self.basePlan))
+        await board.load()
+        let shown = try XCTUnwrap(board.snapshot)
+        board.applyLiveUpdate(.snapshotReplaced(shown.with(outcomes: [
+            ThreadBoardOutcome(id: "o1", text: "One, renamed", channel: "ios"), ThreadBoardOutcome(id: "o9", text: "New"),
+        ])))
+        XCTAssertEqual(board.snapshot?.outcomes, [
+            ThreadBoardOutcome(id: "o1", text: "One, renamed", status: .working, channel: "ios", latestSeq: 7),
+            ThreadBoardOutcome(id: "o9", text: "New"),
+        ])
+        board.applyLiveUpdate(.snapshotReplaced(shown.with(outcomes: [ThreadBoardOutcome(id: "o1", text: "One", status: .done, latestSeq: 9)])))
+        XCTAssertEqual(board.snapshot?.outcomes.first?.status, .done, "real progress still arrives")
+    }
+
+    func testTheOtherVersionOfAFieldBothSidesChangedIsShown() async {
+        let store = PlanStore(Self.basePlan)
+        let editor = await makeEditor(store)
+        editor.goalTitle = "Mine"
+        editor.outcomes[0].text = "My one"
+        editor.outcomes[1].text = "My two"
+        await store.replace(goal: ThreadBoardGoal(title: "Theirs", summary: "It is out"), outcomes: [
+            ThreadBoardPlanOutcomeDraft(id: "o1", text: "Their one"),
+        ])
+        _ = await editor.save()
+        XCTAssertEqual(editor.goalTitle, "Mine")
+        XCTAssertEqual(editor.changedElsewhere[ThreadBoardPlanEditorModel.goalTitleField], "Changed elsewhere to “Theirs”.")
+        XCTAssertNil(editor.changedElsewhere[ThreadBoardPlanEditorModel.goalLineField])
+        XCTAssertEqual(editor.changedElsewhere["o1"], "Changed elsewhere to “Their one”.")
+        XCTAssertEqual(editor.changedElsewhere["o2"], "Removed elsewhere.")
+        editor.goalTitle = ""
+        XCTAssertNotNil(editor.problem)
+        XCTAssertEqual(editor.message, editor.problem, "why Save is off comes before an older notice")
+        editor.goalTitle = "Mine"
+        let saved = await editor.save()
+        XCTAssertTrue(saved)
+        XCTAssertTrue(editor.changedElsewhere.isEmpty)
     }
 
     // MARK: - P1-42 live work

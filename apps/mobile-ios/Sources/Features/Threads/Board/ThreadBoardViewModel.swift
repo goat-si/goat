@@ -371,6 +371,7 @@ public final class ThreadBoardViewModel {
             upsertPost(post)
         case .snapshotReplaced(let replacement):
             guard replacement.threadID == threadID else { return }
+            let replacement = keepingOutcomeProgress(replacement)
             if snapshot == replacement {
                 return
             }
@@ -381,6 +382,16 @@ public final class ThreadBoardViewModel {
     }
 
     // MARK: - Plan
+
+    /// A plan update from the host lists outcomes without progress. Keep what the board already showed for each.
+    private func keepingOutcomeProgress(_ next: ThreadBoardSnapshot) -> ThreadBoardSnapshot {
+        guard let current = snapshot, current.boardID == next.boardID else { return next }
+        let known = Dictionary(current.outcomes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return next.with(outcomes: next.outcomes.map { item in
+            guard item.status == .waiting, item.latestSeq == nil, let old = known[item.id] else { return item }
+            return ThreadBoardOutcome(id: item.id, text: item.text, status: old.status, channel: item.channel, latestSeq: old.latestSeq)
+        })
+    }
 
     public var canEditPlan: Bool {
         guard hasPlanAccess, let snapshot else { return false }
@@ -407,16 +418,11 @@ public final class ThreadBoardViewModel {
     /// Shows a saved plan at once. Progress belongs to the board's events, so each outcome keeps its own.
     func applySavedPlan(_ plan: ThreadBoardPlanDocument) {
         guard let current = snapshot, current.boardID == plan.boardID else { return }
-        let known = Dictionary(current.outcomes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let outcomes = plan.outcomes.compactMap { item -> ThreadBoardOutcome? in
             let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return nil }
-            return ThreadBoardOutcome(
-                id: item.id, text: text, status: known[item.id]?.status ?? .waiting,
-                channel: item.channel, latestSeq: known[item.id]?.latestSeq
-            )
+            return text.isEmpty ? nil : ThreadBoardOutcome(id: item.id, text: text, channel: item.channel)
         }
-        commitFullSnapshot(current.with(goal: .some(plan.goal), outcomes: outcomes))
+        commitFullSnapshot(keepingOutcomeProgress(current.with(goal: .some(plan.goal), outcomes: outcomes)))
     }
 
     // MARK: - Mutations (Post & Resolve)

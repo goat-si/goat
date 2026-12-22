@@ -640,7 +640,7 @@ public final class TerminalViewModel {
             }
 
         case .restart:
-            reconnectingInputs.removeValue(forKey: sessionID)
+            let held = reconnectingInputs.removeValue(forKey: sessionID)
             do {
                 let updated = try await client.reconnectTerminalSession(sessionID: sessionID)
                 replaceSession(updated, replacingSessionID: sessionID)
@@ -648,17 +648,21 @@ public final class TerminalViewModel {
                     bannerMessage = "Restarted \(updated.metadata.title)."
                 }
             } catch {
-                await showFailedRestart(of: sessionID, message: error.localizedDescription)
+                await showFailedRestart(of: sessionID, held: held, message: error.localizedDescription)
             }
         }
     }
 
     /// The host closes the old terminal before it opens the new one, so a failure can leave neither. The list says which.
-    private func showFailedRestart(of id: String, message: String) async {
+    /// A terminal that survived gets back the typing that waited for it.
+    private func showFailedRestart(of id: String, held: [String]?, message: String) async {
         let listed = try? await client.loadTerminalSnapshot(threadID: clientThreadID)
         if let listed, !listed.sessions.contains(where: { $0.sessionID == id }),
            let gone = sessions.first(where: { $0.sessionID == id }) {
             replaceSession(updatingSession(gone, status: .exited))
+        } else if let held {
+            reconnectingInputs[id] = held
+            if sessions.first(where: { $0.sessionID == id })?.status == .running { flushQueuedReconnectInputs(for: id) }
         }
         if activeSession?.sessionID == id { bannerMessage = message }
     }
