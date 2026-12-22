@@ -13,6 +13,7 @@ import {
 } from "./AutomationPort.ts";
 import type { FillRefusal } from "./AutomationCredentialFill.ts";
 import type { ActionContext } from "./AutomationActions.ts";
+import { elementSubtree, frameOfNode } from "./observationSubtree.ts";
 
 const MAX_FILLED_SECRETS_PER_THREAD = 256;
 
@@ -38,6 +39,7 @@ const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
 
 export function filterDraftElements<
   T extends {
+    readonly frameId: string;
     readonly backendNodeId: number;
     readonly parentBackendNodeId: number | null;
     readonly role: string;
@@ -51,37 +53,12 @@ export function filterDraftElements<
   },
 >(
   elements: ReadonlyArray<T>,
-  opts: { readonly scopeNodeId?: number | null; readonly interactiveOnly?: boolean; readonly fullPage?: boolean },
+  /** scopeFrameId: the frame scopeNodeId is in (node ids repeat across processes); default: the first that has it. */
+  opts: { readonly scopeNodeId?: number | null; readonly scopeFrameId?: string; readonly interactiveOnly?: boolean; readonly fullPage?: boolean },
 ): ReadonlyArray<T> {
   let out = elements;
   if (opts.scopeNodeId !== undefined) {
-    if (opts.scopeNodeId === null) {
-      out = [];
-    } else {
-      const childrenByParent = new Map<number, number[]>();
-      for (const el of out) {
-        if (el.parentBackendNodeId !== null) {
-          const list = childrenByParent.get(el.parentBackendNodeId);
-          if (list) list.push(el.backendNodeId);
-          else childrenByParent.set(el.parentBackendNodeId, [el.backendNodeId]);
-        }
-      }
-      const allowed = new Set<number>([opts.scopeNodeId]);
-      const stack = [opts.scopeNodeId];
-      while (stack.length > 0) {
-        const current = stack.pop();
-        if (current === undefined) continue;
-        const children = childrenByParent.get(current);
-        if (!children) continue;
-        for (const childId of children) {
-          if (!allowed.has(childId)) {
-            allowed.add(childId);
-            stack.push(childId);
-          }
-        }
-      }
-      out = out.filter((el) => allowed.has(el.backendNodeId));
-    }
+    out = opts.scopeNodeId === null ? [] : elementSubtree(out, opts.scopeNodeId, opts.scopeFrameId ?? frameOfNode(out, opts.scopeNodeId));
   }
   if (opts.interactiveOnly === true) {
     out = out.filter(
