@@ -128,44 +128,6 @@ pub(super) fn sole_owner(v: &View) -> bool {
     v.me == v.hub.owner && v.voters.len() == 1 && v.voters.contains(&v.me) && v.member_count >= 2
 }
 
-/// How many computers besides the owner hold a Hub copy. With the owner they are a majority of
-/// the voters, so any majority left without the owner still includes a holder.
-pub(super) fn standby_count(v: &View) -> usize {
-    (v.voters.len() / 2).max(1)
-}
-
-/// Candidates for the Hub copy, best first: a joining machine's adoption, then online before offline, voters before learners, then a
-/// computer that already holds or awaits the copy, so it does not move without a reason. Only the
-/// leader knows who is online; elsewhere this starts with the leader and the other voters.
-fn ranked<'a>(v: &View, from: &'a BTreeSet<String>) -> Vec<&'a String> {
-    let holds = |m: &String| {
-        let clean = v.hub.clean.as_ref();
-        clean.is_some_and(|c| c.receipts.iter().any(|r| &r.replica == m))
-            || v.hub.dirty.as_ref().is_some_and(|d| d.replicas.contains(m))
-    };
-    let mut ranked: Vec<_> = from.iter().filter(|m| **m != v.hub.owner).collect();
-    let online = |m: &String| v.online.contains(m) || *m == v.leader;
-    // Stable: equals keep the set's name order.
-    let joins = |m: &String| v.hub.grant.as_ref().is_some_and(|g| &g.machine == m);
-    ranked.sort_by_key(|m| (!joins(m), !online(m), !v.voters.contains(*m), !holds(m)));
-    ranked
-}
-
-/// The computers that should hold the Hub copy, chosen from these. A person's own list
-/// (hubStandbyMachines) is taken whole. Without one, GOAT chooses as many as the quorum needs. Only
-/// the owner knows that list.
-pub(super) fn standbys(host: &Host, v: &View, from: &BTreeSet<String>) -> BTreeSet<String> {
-    let owner = v.me == v.hub.owner;
-    let allowed = |m: &&String| !owner || standby::receives(host, v, m);
-    let count = if owner && standby::chosen(host, v).is_some() {
-        usize::MAX
-    } else {
-        standby_count(v)
-    };
-    let chosen = ranked(v, from).into_iter().filter(allowed).take(count);
-    chosen.cloned().collect()
-}
-
 /// Every online computer that answers and can read the copy. [standbys] picks from them.
 pub(super) async fn reachable(
     host: &Host,

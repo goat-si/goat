@@ -32,6 +32,7 @@ use migration::*;
 pub(super) use migration::{adopt, cancel, switch};
 use replication::*;
 pub(super) use standby::Standby;
+use standby::{ranked, standby_count, standbys};
 use store::{CHUNK, Store, hash};
 pub(super) use wire::receive;
 use wire::*;
