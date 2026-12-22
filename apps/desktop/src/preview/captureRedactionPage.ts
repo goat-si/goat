@@ -83,7 +83,8 @@ export function captureRedactionPage(
   let captureWatchFrame = 0;
   // A screenshot tolerates small motion as long as every place a box was painted at is known (redactionDrift.ts paints
   // over them all). A style or class write is reported before the next paint and measured there. Every frame is measured
-  // again after layout, just before it is painted (paintWatch): a box that moved by then without a write is refused.
+  // again after layout, before it is painted (paintWatch): a box that moved by then without a write is refused. A move the
+  // page makes later still, in a second round of its own ResizeObserver callbacks, is seen only if the next frame has it.
   const MAX_DRIFT_PX = 64;
   type Edges = [number, number, number, number];
   let watch = { swept: [] as RedactionRect[], owners: {} as Record<string, { min: Edges; max: Edges }>,
