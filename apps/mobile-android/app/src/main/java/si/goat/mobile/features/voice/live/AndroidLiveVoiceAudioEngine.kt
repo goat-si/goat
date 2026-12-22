@@ -512,7 +512,7 @@ class AndroidLiveVoiceAudioEngine(
             synchronized(lock) {
                 if (focusHeld || !capturing.get()) return@launch
                 focusHeld = requestAudioFocusLocked()
-                if (focusHeld) focusSuppressed.set(false)
+                if (focusHeld) focusSuppressed.set(false) else reportAudioTaken()
             }
         }
     }
@@ -606,15 +606,20 @@ class AndroidLiveVoiceAudioEngine(
         }
     }
 
+    /** Without the audio nothing the microphone hears is sent, so the call must show it muted. */
+    private fun reportAudioTaken() {
+        muted.set(true)
+        routeListener?.onAudioTaken()
+    }
+
     private fun requestAudioFocusLocked(): Boolean = audioFocus.requestFocus(
         onFocusLost = { permanent ->
             focusSuppressed.set(true)
             if (permanent) {
                 synchronized(lock) { focusHeld = false }
-                muted.set(true)
+                reportAudioTaken()
             }
             cutPlayback()
-            if (permanent) routeListener?.onAudioTaken()
         },
         onFocusGained = {
             focusSuppressed.set(false)
@@ -632,6 +637,7 @@ class AndroidLiveVoiceAudioEngine(
             focusHeld = granted
             if (!granted) {
                 focusSuppressed.set(true)
+                reportAudioTaken()
                 runCatching { hw.release() }
                 return null
             }

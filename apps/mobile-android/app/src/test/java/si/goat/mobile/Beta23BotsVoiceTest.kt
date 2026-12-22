@@ -96,12 +96,15 @@ import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
 import si.goat.mobile.features.voice.live.AndroidLiveVoiceAudioEngine
 import si.goat.mobile.features.voice.live.HostBackedLiveVoiceSessionController
 import si.goat.mobile.features.voice.live.LiveVoiceAudioFocusController
+import si.goat.mobile.features.voice.live.LiveVoiceAudioRoute
+import si.goat.mobile.features.voice.live.LiveVoiceAudioRouteListener
 import si.goat.mobile.features.voice.live.LiveVoiceCallEntry
 import si.goat.mobile.features.voice.live.LiveVoiceCallStore
 import si.goat.mobile.features.voice.live.LiveVoiceCaptureHardware
 import si.goat.mobile.features.voice.live.LiveVoiceHttpResponse
 import si.goat.mobile.features.voice.live.LiveVoiceHttpTransport
 import si.goat.mobile.features.voice.live.LiveVoicePermissionChecker
+import si.goat.mobile.features.voice.live.LiveVoicePlaybackHardware
 import si.goat.mobile.features.voice.live.LiveVoiceV2ByokStore
 import si.goat.mobile.features.voice.live.LiveVoiceV2SessionState
 import si.goat.mobile.features.voice.live.LiveVoiceV2StateHolder
@@ -590,12 +593,13 @@ class Beta23BotsVoiceTest {
     // ---- E2E-12: another app takes the audio for good ----
 
     private class Focus : LiveVoiceAudioFocusController {
-        var requests = 0
-        var lost: ((Boolean) -> Unit)? = null
+        @Volatile var requests = 0
+        @Volatile var grants = true
+        @Volatile var lost: ((Boolean) -> Unit)? = null
         override fun requestFocus(onFocusLost: (permanent: Boolean) -> Unit, onFocusGained: () -> Unit): Boolean {
-            requests += 1
             lost = onFocusLost
-            return true
+            requests += 1
+            return grants
         }
         override fun abandonFocus() = Unit
     }
@@ -613,6 +617,14 @@ class Beta23BotsVoiceTest {
         }
         override fun stopRecording() = stopped.countDown()
         override fun release() = stopped.countDown()
+    }
+
+    private object Speaker : LiveVoicePlaybackHardware {
+        override val sampleRateHz = 24_000
+        override fun play() = Unit
+        override fun writePcm16(pcm16Bytes: ByteArray) = pcm16Bytes.size
+        override fun pauseAndFlush() = Unit
+        override fun release() = Unit
     }
 
     private class Socket : LiveVoiceWebSocketConnection {
@@ -676,6 +688,47 @@ class Beta23BotsVoiceTest {
         holder.toggleMute()
         until("Unmuting asks for the audio again, or replies stay silent") { focus.requests > before }
         assertFalse(holder.state.value.isMuted)
+    }
+
+    @Test
+    fun e2e12_anUnmuteAndroidRefusesNeverShowsALiveMicrophone() {
+        val focus = Focus()
+        val holder = liveCall(focus)
+        until("focus is requested") { focus.lost != null }
+        focus.lost!!(true)
+        idle()
+        focus.grants = false
+        val before = focus.requests
+        holder.toggleMute()
+        until("Unmuting asks for the audio") { focus.requests > before }
+        until("The other app keeps the audio, so nothing is heard and the call says so") { holder.state.value.isMuted }
+        focus.grants = true
+        holder.toggleMute()
+        until("The next try works") { focus.requests > before + 1 }
+        idle()
+        assertFalse(holder.state.value.isMuted)
+    }
+
+    @Test
+    fun e2e12_aReplyThatCannotGetTheAudioShowsAMutedMicrophone() {
+        val focus = Focus().apply { grants = false }
+        val muted = AtomicBoolean()
+        val engine = AndroidLiveVoiceAudioEngine(
+            permissionChecker = object : LiveVoicePermissionChecker {
+                override suspend fun requestRecordAudioPermission() = true
+            },
+            captureFactory = { Microphone() }, echoCancelerFactory = { null }, playbackFactory = { Speaker }, audioFocus = focus,
+        )
+        cleanups.addLast(engine::releaseAll)
+        engine.setRouteListener(object : LiveVoiceAudioRouteListener {
+            override fun onRouteChanged(route: LiveVoiceAudioRoute) = Unit
+            override fun onHeadsetLost(playsAloud: Boolean) = Unit
+            override fun onAudioTaken() = muted.set(true)
+        })
+        assertTrue(engine.startCapture(16_000) { _, _ -> })
+        assertFalse("The microphone works without the focus", muted.get())
+        engine.playAudioChunk(ByteArray(320))
+        until("The refused reply silences the microphone, so the call says so") { muted.get() }
     }
 
     // ---- E2E-25: Take Photo asks for the camera ----

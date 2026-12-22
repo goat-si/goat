@@ -50,7 +50,7 @@ interface LiveVoiceAudioRouteListener {
      */
     fun onHeadsetLost(playsAloud: Boolean)
 
-    /** Another app took the audio for good, a phone call for example, and the microphone was muted. */
+    /** Another app has the audio, a phone call for example, and does not give it back. The microphone was muted. */
     fun onAudioTaken() = Unit
 }
 
