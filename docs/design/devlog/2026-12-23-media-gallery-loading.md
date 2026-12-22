@@ -1,0 +1,83 @@
+# 2026-12-23 Media Studio gallery, lightbox and loading (lane G, PR4)
+
+Stack: PR4 of the Media Studio options stack, branch `goat2_media_opts_4_gallery`, built from `goat2` at
+`0d6a765007` and taking PR3 (`goat2_media_opts_3_ui`) in by merge when it is pushed (no rebase, AGENTS.md).
+
+## Problem
+
+On the hosted web the gallery cost far more traffic than it showed:
+
+- `useMediaFileSrc` fetched every mounted tile into a blob at mount, so `loading="lazy"` saved nothing.
+- Video tiles loaded `item.url`, the whole file; over 64 MiB it returned nothing.
+- The hosted blob cache was keyed by the capability URL, and the host mints new random tokens on every listing
+  (`crates/goat2-host-media-gen/src/file_tokens.rs` `mint`/`decorate`). The store relists after every finished
+  generation (`packages/goat2-client/src/mediaStudioStore.ts` `loadFirst`), so every visible thumbnail downloaded again.
+- Downloads on the hosted web went through the JSON Pen fetcher, capped at 8 MiB
+  (`packages/pen-protocol/src/client/http1.ts:16`); only the asset fetcher allows 64 MiB (`apps/web/src/hosted/hostedPenTransport.ts:406`).
+- The lightbox showed the original at its natural size with nothing in between, and the details lacked file size, format
+  and what was requested.
+
+## Measured (60-item page: 45 images, 15 videos, one video of 80 MiB)
+
+`apps/web/src/slot-features/media-studio/MediaGallery.hostedLoad.test.tsx` renders the page over a counting hosted fetch
+(stub IntersectionObserver reports 12 tiles near the view at first paint). The same file ran on `0d6a765007` for the
+baseline.
+
+| Moment | Before (0d6a765007) | After |
+|---|---|---|
+| First paint | 60 requests, 90,292,224 bytes | 9 requests, 442,368 bytes |
+| Relist (every link re-minted) | +60 requests, +90,292,224 bytes | 0 requests, 0 bytes |
+| Whole page scrolled into view | 120 requests, 180,584,448 bytes in total | 45 requests, 2,211,840 bytes |
+
+In Chromium (`apps/web/src/MediaGalleryLoading.browser.test.tsx`, real `.ms-canvas` scroller, 1440x900) requests stay
+below the 45 thumbnails at first paint, grow only after scrolling, are thumbnails only and never repeat.
+
+## What changed
+
+- `apps/web/src/hosted/hostedHttp.ts`: `loadHostedAssetBlob(url, { cacheKey, signal, priority })` returns a typed result
+  (ok, offline, failed with reason, cancelled). In-flight loads count their callers; a load is skipped only when every
+  caller aborted before it took one of the four slots. `priority: "high"` goes to the front of the queue. Pins
+  (`retainHostedAssetBlob`) keep a shown blob out of eviction. A 384 MiB byte budget applies to keyed entries only, so chat
+  assets and avatars keep the old 768-entry behaviour. `fetchHostedAssetBlobUrl` keeps its signature. MIME allowlist,
+  64 MiB cap and the clear on host change and sign-out are unchanged.
+- `apps/web/src/media-gen/useMediaFileSrcCache.ts` (new): per-file state keyed `media:<id>:<variant>:<sha256>`, read through
+  `useSyncExternalStore`. A clear resets entries; wanted ones load again only once the new session reports ready.
+  A failed file loads again when a relist brings a new link. `downloadMediaItemFile` downloads hosted files through the
+  64 MiB path and reuses a cached original.
+- `apps/web/src/media-gen/useMediaFileSrcViewport.ts` (new): one IntersectionObserver per scroll root (`.ms-canvas`),
+  600px ahead. `apps/web/src/media-gen/useMediaFileSrc.ts`: `useMediaItemFile` (no new React effects; ref callbacks start
+  and cancel loads); `useMediaFileSrc` keeps its signature for lane U's caller.
+- Gallery tiles load their thumbnail only near the view. Video tiles are still cards (play mark, duration, and the size
+  when over the hosted limit) and never read the file, on desktop too: desktop loses its first-frame preview until the
+  host makes posters. Failed tiles say so with Retry; offline tiles say they load when the connection is back.
+- Lightbox: a box with the recorded shape, as large as the stage allows and never past the real pixels. The cached
+  preview fills it at once; the original loads (no neighbour prefetch) and replaces it after it decoded, in the same box.
+  Videos load on open and show the still card with size while loading. Over the hosted limit the stage says the size and
+  that the desktop app opens it; the inspector's primary action becomes Copy file location.
+- Inspector: Model, Ratio, Pixels, Resolution, Quality, Format, Background, File size, Length, Created. When the item
+  recorded its request (a resolution), a clear difference shows as "3:2 · requested 16:9"; models with approximate
+  sizes (`outputSizesApproximate`) only get the shape note. The PR1 fields are read through an optional local type
+  until PR3 is merged in.
+- Chat panel: the preview first, the original in the lightbox; a video stays a still card until Play.
+- CSS: still card tokens, tile states, the lightbox frame and swap, a narrow-screen cap on the details sheet,
+  `(hover: none)` rules so a sticky touch hover does not flash the veil (touch reaches every action through the lightbox),
+  and both reduced-motion blocks. 19 new `mediaGen` keys in all nine languages.
+
+## Follow-ups for host and hub work (not in this PR)
+
+- Video posters: the host mints a thumbnail only for images (`crates/goat2-host-media-gen/src/file_tokens.rs:81`), so
+  video tiles cannot show a frame without reading the video.
+- A middle preview size: thumbnails are 640px (`crates/goat2-host-media-gen/src/library.rs:461`); a 1280-1600px variant
+  would let the lightbox show a sharp image sooner than the original.
+- Range requests over Pen: the hosted asset path buffers the whole body (`apps/web/src/hosted/hostedHttp.ts:354`, cap at
+  `apps/web/src/hosted/hostedPenTransport.ts:406`), so hosted video cannot stream and files over 64 MiB cannot be
+  opened or downloaded on the web at all.
+- The peer proxy accepts image types only, so a remote video of any size returns not found
+  (`crates/goat2-host-ws/src/media_gen_library_http.rs:430`).
+- `downloadMediaItem` (`apps/web/src/media-gen/api.ts:265`) still uses the 8 MiB JSON path on the hosted web; Media Studio
+  now calls `downloadMediaItemFile` instead, and nothing else calls it.
+- A fetch whose transport promise never settles after a dropped connection keeps its slot (unchanged from before).
+
+## Verification
+
+See the PR description for the exact commands and results on the final head.

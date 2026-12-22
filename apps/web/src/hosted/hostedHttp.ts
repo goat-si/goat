@@ -11,6 +11,13 @@ export const HOSTED_ASSET_MAX_BYTES = 64 * 1024 * 1024;
 /** Bounded blob LRU size (> combined upper cache capacities: assetUrls 256 + longLived 200 + surfaceIcons 256 = 712). */
 const MAX_HOSTED_ASSET_BLOBS = 768;
 
+/**
+ * Byte budget for entries stored under a caller's `cacheKey` (Media Studio files, up to 64 MiB each). It evicts only
+ * keyed, unpinned entries, so path-keyed chat assets and avatars, whose holders keep URLs without pinning, stay governed
+ * by the entry cap above exactly as before.
+ */
+const MAX_HOSTED_KEYED_BLOB_BYTES = 384 * 1024 * 1024;
+
 /** Client-side concurrency cap ahead of PenFetcher's 16-waiter queue to prevent `fetch-busy` errors under burst loads. */
 const MAX_CONCURRENT_ASSET_FETCHES = 4;
 
@@ -59,33 +66,92 @@ export interface HostedHttp {
 let source: (() => typeof fetch | null) | null = null;
 let assetSource: (() => typeof fetch | null) | null = null;
 
-const blobCache = new Map<string, string>();
-const inFlightFetches = new Map<string, Promise<string | null>>();
+/** The result of one hosted blob load. \`cancelled\` means every caller aborted before it started, or the epoch moved. */
+export type HostedBlobResult =
+  | { readonly status: "ok"; readonly url: string; readonly bytes: number }
+  | { readonly status: "offline" }
+  | { readonly status: "failed"; readonly reason: "http" | "type" | "too_large" | "empty" | "invalid" }
+  | { readonly status: "cancelled" };
+
+export interface HostedBlobOptions {
+  /**
+   * Cache identity instead of the URL path. Media Studio passes item id, variant and content hash, because the host
+   * mints a new capability URL for the same file on every listing (crates/goat2-host-media-gen/src/file_tokens.rs).
+   */
+  readonly cacheKey?: string | undefined;
+  /** Aborting drops this caller. The fetch is skipped only when every caller aborted before it took a slot. */
+  readonly signal?: AbortSignal | undefined;
+  /** "high" goes to the front of the queue (an item the person opened or asked to download). */
+  readonly priority?: "normal" | "high" | undefined;
+}
+
+interface BlobEntry {
+  readonly url: string;
+  readonly bytes: number;
+  readonly keyed: boolean;
+}
+
+interface InFlightFetch {
+  readonly task: Promise<HostedBlobResult>;
+  /** Callers that may still abort; a caller without a signal never leaves, so the fetch is never skipped. */
+  subscribers: number;
+  started: boolean;
+  cancel: () => void;
+  promote: () => void;
+}
+
+interface FetchWaiter {
+  readonly grant: () => void;
+}
+
+const blobCache = new Map<string, BlobEntry>();
+const pins = new Map<string, number>();
+const inFlightFetches = new Map<string, InFlightFetch>();
 const blobClearListeners = new Set<() => void>();
 const httpReadyListeners = new Set<() => void>();
 let blobEpoch = 0;
 let clearingBlobs = false;
+let keyedBytes = 0;
 
 let activeFetches = 0;
-const waitQueue: Array<() => void> = [];
+const waitQueue: FetchWaiter[] = [];
 
-function acquireFetchSlot(): Promise<void> {
+/** Takes a slot now (calls \`grant\` synchronously) or queues; the returned function removes a still-queued waiter. */
+function requestFetchSlot(priority: "normal" | "high", grant: () => void): { cancel: () => boolean; promote: () => void } {
   if (activeFetches < MAX_CONCURRENT_ASSET_FETCHES) {
     activeFetches += 1;
-    return Promise.resolve();
+    grant();
+    return { cancel: () => false, promote: () => undefined };
   }
-  return new Promise<void>((resolve) => {
-    waitQueue.push(() => {
+  const waiter: FetchWaiter = {
+    grant: () => {
       activeFetches += 1;
-      resolve();
-    });
-  });
+      grant();
+    },
+  };
+  if (priority === "high") waitQueue.unshift(waiter);
+  else waitQueue.push(waiter);
+  return {
+    cancel: () => {
+      const index = waitQueue.indexOf(waiter);
+      if (index < 0) return false;
+      waitQueue.splice(index, 1);
+      return true;
+    },
+    promote: () => {
+      const index = waitQueue.indexOf(waiter);
+      if (index > 0) {
+        waitQueue.splice(index, 1);
+        waitQueue.unshift(waiter);
+      }
+    },
+  };
 }
 
 function releaseFetchSlot(): void {
   activeFetches = Math.max(0, activeFetches - 1);
   const next = waitQueue.shift();
-  if (next) next();
+  if (next) next.grant();
 }
 
 function revokeUrlSafe(url: string): void {
@@ -95,6 +161,31 @@ function revokeUrlSafe(url: string): void {
     }
   } catch {
     // Ignore revocation failures in test environments without object URL support.
+  }
+}
+
+function dropEntry(key: string): void {
+  const entry = blobCache.get(key);
+  if (!entry) return;
+  blobCache.delete(key);
+  if (entry.keyed) keyedBytes -= entry.bytes;
+  revokeUrlSafe(entry.url);
+}
+
+function evictOverBudget(): void {
+  // Entry cap: oldest unpinned entries of any kind (unchanged for path-keyed callers, which never pin).
+  if (blobCache.size > MAX_HOSTED_ASSET_BLOBS) {
+    for (const key of [...blobCache.keys()]) {
+      if (blobCache.size <= MAX_HOSTED_ASSET_BLOBS) break;
+      if (!pins.has(key)) dropEntry(key);
+    }
+  }
+  // Byte budget: oldest unpinned keyed entries only.
+  if (keyedBytes > MAX_HOSTED_KEYED_BLOB_BYTES) {
+    for (const [key, entry] of [...blobCache.entries()]) {
+      if (keyedBytes <= MAX_HOSTED_KEYED_BLOB_BYTES) break;
+      if (entry.keyed && !pins.has(key)) dropEntry(key);
+    }
   }
 }
 
@@ -125,17 +216,18 @@ export function notifyHostedHttpReady(): void {
   }
 }
 
-/** Revokes all cached hosted asset `blob:` URLs and advances the epoch so stale in-flight fetches cannot populate it. */
+/** Revokes all cached hosted asset \`blob:\` URLs and advances the epoch so stale in-flight fetches cannot populate it. */
 export function clearHostedAssetBlobs(): void {
   if (clearingBlobs) return;
   clearingBlobs = true;
   try {
     blobEpoch += 1;
     inFlightFetches.clear();
-    for (const blobUrl of blobCache.values()) {
-      revokeUrlSafe(blobUrl);
+    for (const entry of blobCache.values()) {
+      revokeUrlSafe(entry.url);
     }
     blobCache.clear();
+    keyedBytes = 0;
     for (const listener of blobClearListeners) {
       try {
         listener();
@@ -146,6 +238,31 @@ export function clearHostedAssetBlobs(): void {
   } finally {
     clearingBlobs = false;
   }
+}
+
+/**
+ * Keeps a cached entry (or one still loading) out of eviction while a consumer shows its URL. Works before the key is
+ * cached. Release once; a clear still revokes pinned entries (host change and sign-out).
+ */
+export function retainHostedAssetBlob(key: string): () => void {
+  pins.set(key, (pins.get(key) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = (pins.get(key) ?? 1) - 1;
+    if (next <= 0) pins.delete(key);
+    else pins.set(key, next);
+  };
+}
+
+/** The cached \`blob:\` URL for a key (a \`cacheKey\` or a normalized path), without any network work. */
+export function peekHostedAssetBlob(key: string): string | null {
+  const entry = blobCache.get(key);
+  if (!entry) return null;
+  blobCache.delete(key);
+  blobCache.set(key, entry);
+  return entry.url;
 }
 
 /** Registered once by HostProvider for the hosted browser workspace; null clears it (tests). */
@@ -210,93 +327,147 @@ export function parseSafeHostedBlobMime(rawContentType: string | null | undefine
   return SAFE_HOSTED_BLOB_MIMES.has(mime) ? mime : null;
 }
 
-/**
- * Fetches a host-minted `/api/assets/...` path over the open Pen E2EE session and returns a same-origin `blob:` URL
- * backed by a bounded LRU cache. Fails closed (`null`) when disconnected, on unsafe MIME types (e.g. HTML/SVG),
- * oversized payloads (> 64 MiB), or when the hosted session epoch changes mid-flight.
- */
-export async function fetchHostedAssetBlobUrl(relativeUrl: string): Promise<string | null> {
-  const normalizedPath = normalizeHostedAssetPath(relativeUrl);
-  if (!normalizedPath) return null;
+async function runHostedBlobFetch(normalizedPath: string, key: string, keyed: boolean, expectedEpoch: number): Promise<HostedBlobResult> {
+  if (expectedEpoch !== blobEpoch) return { status: "cancelled" };
+  const activeHttp = hostedAssetHttp();
+  if (!activeHttp) return { status: "offline" };
+  try {
+    const response = await activeHttp.fetch(`${activeHttp.base}${normalizedPath}`, {
+      method: "GET",
+      cache: "no-store",
+      credentials: "omit",
+    });
+    if (expectedEpoch !== blobEpoch) return { status: "cancelled" };
+    if (!response.ok) return { status: "failed", reason: "http" };
 
-  const existing = blobCache.get(normalizedPath);
-  if (existing !== undefined) {
-    // Refresh LRU recency.
-    blobCache.delete(normalizedPath);
-    blobCache.set(normalizedPath, existing);
-    return existing;
-  }
+    const validatedMime = parseSafeHostedBlobMime(response.headers.get("content-type"));
+    if (!validatedMime) return { status: "failed", reason: "type" };
 
-  const http = hostedAssetHttp();
-  if (!http) return null;
-  if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return null;
-
-  const expectedEpoch = blobEpoch;
-  const inFlightKey = `${expectedEpoch}:${normalizedPath}`;
-  const existingTask = inFlightFetches.get(inFlightKey);
-  if (existingTask) return existingTask;
-
-  const holder: { task: Promise<string | null> | null } = { task: null };
-  const task = (async (): Promise<string | null> => {
-    await acquireFetchSlot();
-    try {
-      if (expectedEpoch !== blobEpoch) return null;
-      const activeHttp = hostedAssetHttp();
-      if (!activeHttp) return null;
-      const response = await activeHttp.fetch(`${activeHttp.base}${normalizedPath}`, {
-        method: "GET",
-        cache: "no-store",
-        credentials: "omit",
-      });
-      if (expectedEpoch !== blobEpoch || !response.ok) return null;
-
-      const validatedMime = parseSafeHostedBlobMime(response.headers.get("content-type"));
-      if (!validatedMime) return null;
-
-      const contentLengthHeader = response.headers.get("content-length");
-      if (contentLengthHeader !== null) {
-        const declaredLength = Number(contentLengthHeader.trim());
-        if (Number.isFinite(declaredLength) && declaredLength > HOSTED_ASSET_MAX_BYTES) {
-          return null;
-        }
-      }
-
-      const bytes = await response.arrayBuffer();
-      if (expectedEpoch !== blobEpoch) return null;
-      if (bytes.byteLength === 0 || bytes.byteLength > HOSTED_ASSET_MAX_BYTES) return null;
-
-      const blob = new Blob([bytes], { type: validatedMime });
-      const blobUrl = URL.createObjectURL(blob);
-      if (expectedEpoch !== blobEpoch) {
-        revokeUrlSafe(blobUrl);
-        return null;
-      }
-
-      const prior = blobCache.get(normalizedPath);
-      if (prior !== undefined && prior !== blobUrl) {
-        revokeUrlSafe(prior);
-      }
-      blobCache.delete(normalizedPath);
-      blobCache.set(normalizedPath, blobUrl);
-      while (blobCache.size > MAX_HOSTED_ASSET_BLOBS) {
-        const oldestKey = blobCache.keys().next().value;
-        if (oldestKey === undefined) break;
-        const oldestUrl = blobCache.get(oldestKey);
-        blobCache.delete(oldestKey);
-        if (oldestUrl !== undefined) revokeUrlSafe(oldestUrl);
-      }
-      return blobUrl;
-    } catch {
-      return null;
-    } finally {
-      releaseFetchSlot();
-      if (holder.task !== null && inFlightFetches.get(inFlightKey) === holder.task) {
-        inFlightFetches.delete(inFlightKey);
+    const contentLengthHeader = response.headers.get("content-length");
+    if (contentLengthHeader !== null) {
+      const declaredLength = Number(contentLengthHeader.trim());
+      if (Number.isFinite(declaredLength) && declaredLength > HOSTED_ASSET_MAX_BYTES) {
+        return { status: "failed", reason: "too_large" };
       }
     }
-  })();
-  holder.task = task;
 
-  inFlightFetches.set(inFlightKey, task);
-  return task;
+    const bytes = await response.arrayBuffer();
+    if (expectedEpoch !== blobEpoch) return { status: "cancelled" };
+    if (bytes.byteLength === 0) return { status: "failed", reason: "empty" };
+    if (bytes.byteLength > HOSTED_ASSET_MAX_BYTES) return { status: "failed", reason: "too_large" };
+
+    const blob = new Blob([bytes], { type: validatedMime });
+    const blobUrl = URL.createObjectURL(blob);
+    if (expectedEpoch !== blobEpoch) {
+      revokeUrlSafe(blobUrl);
+      return { status: "cancelled" };
+    }
+
+    const prior = blobCache.get(key);
+    if (prior !== undefined && prior.url !== blobUrl) dropEntry(key);
+    blobCache.set(key, { url: blobUrl, bytes: bytes.byteLength, keyed });
+    if (keyed) keyedBytes += bytes.byteLength;
+    evictOverBudget();
+    return { status: "ok", url: blobUrl, bytes: bytes.byteLength };
+  } catch {
+    // A transport error after the session dropped reads as offline; anything else is a failed load.
+    return hostedAssetHttp() ? { status: "failed", reason: "http" } : { status: "offline" };
+  }
+}
+
+function startHostedBlobFetch(
+  normalizedPath: string,
+  key: string,
+  keyed: boolean,
+  priority: "normal" | "high",
+  inFlightKey: string,
+): InFlightFetch {
+  const expectedEpoch = blobEpoch;
+  let resolveTask: (result: HostedBlobResult) => void = () => undefined;
+  const task = new Promise<HostedBlobResult>((resolve) => {
+    resolveTask = resolve;
+  });
+  const flight: InFlightFetch = { task, subscribers: 0, started: false, cancel: () => undefined, promote: () => undefined };
+  inFlightFetches.set(inFlightKey, flight);
+  const finish = (result: HostedBlobResult) => {
+    if (inFlightFetches.get(inFlightKey) === flight) inFlightFetches.delete(inFlightKey);
+    resolveTask(result);
+  };
+  const slot = requestFetchSlot(priority, () => {
+    flight.started = true;
+    void runHostedBlobFetch(normalizedPath, key, keyed, expectedEpoch).then((result) => {
+      releaseFetchSlot();
+      finish(result);
+    });
+  });
+  flight.cancel = () => {
+    if (!flight.started && slot.cancel()) finish({ status: "cancelled" });
+  };
+  flight.promote = slot.promote;
+  return flight;
+}
+
+/**
+ * Loads a host-minted `/api/assets/...`, `/api/media-gen/file/...` or `/api/bots/avatars/...` path over the open Pen E2EE
+ * session into a same-origin `blob:` URL backed by a bounded LRU cache, and says why when it cannot: offline,
+ * unsafe MIME types (e.g. HTML/SVG), oversized payloads (> 64 MiB), an HTTP failure, or a cancel (every caller aborted
+ * before the fetch started, or the hosted session epoch changed mid-flight).
+ */
+export function loadHostedAssetBlob(relativeUrl: string, options: HostedBlobOptions = {}): Promise<HostedBlobResult> {
+  const normalizedPath = normalizeHostedAssetPath(relativeUrl);
+  if (!normalizedPath) return Promise.resolve({ status: "failed", reason: "invalid" });
+  const keyed = typeof options.cacheKey === "string" && options.cacheKey !== "";
+  const key = keyed ? (options.cacheKey as string) : normalizedPath;
+
+  const existing = peekHostedAssetBlob(key);
+  if (existing !== null) {
+    const entry = blobCache.get(key);
+    return Promise.resolve({ status: "ok", url: existing, bytes: entry?.bytes ?? 0 });
+  }
+
+  if (!hostedAssetHttp()) return Promise.resolve({ status: "offline" });
+  if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+    return Promise.resolve({ status: "failed", reason: "invalid" });
+  }
+  const signal = options.signal;
+  if (signal?.aborted) return Promise.resolve({ status: "cancelled" });
+
+  const priority = options.priority ?? "normal";
+  const inFlightKey = `${blobEpoch}:${key}`;
+  const flight = inFlightFetches.get(inFlightKey) ?? startHostedBlobFetch(normalizedPath, key, keyed, priority, inFlightKey);
+  if (priority === "high") flight.promote();
+  if (!signal) {
+    // A caller that cannot abort keeps the fetch alive for good.
+    flight.subscribers = Number.POSITIVE_INFINITY;
+    return flight.task;
+  }
+  flight.subscribers += 1;
+  return new Promise<HostedBlobResult>((resolve) => {
+    let left = false;
+    const onAbort = () => {
+      if (left) return;
+      left = true;
+      flight.subscribers -= 1;
+      if (flight.subscribers <= 0) flight.cancel();
+      resolve({ status: "cancelled" });
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    void flight.task.then((result) => {
+      signal.removeEventListener("abort", onAbort);
+      if (!left) {
+        left = true;
+        resolve(result);
+      }
+    });
+  });
+}
+
+/**
+ * Fetches a host-minted path into a same-origin `blob:` URL (path-keyed, see loadHostedAssetBlob). Fails closed
+ * (`null`) when disconnected, on unsafe MIME types, oversized payloads (> 64 MiB), or when the hosted session epoch
+ * changes mid-flight.
+ */
+export async function fetchHostedAssetBlobUrl(relativeUrl: string): Promise<string | null> {
+  const result = await loadHostedAssetBlob(relativeUrl);
+  return result.status === "ok" ? result.url : null;
 }

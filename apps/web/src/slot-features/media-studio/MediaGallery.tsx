@@ -27,8 +27,13 @@ import {
 import { HintButton, MediaRevealFrame } from "../../media-gen/HintButton.tsx";
 import { sanitizeMediaErrorMessage } from "../../media-gen/studio.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
-import { downloadMediaItem } from "../../media-gen/api.ts";
-import { useMediaFileSrc } from "../../media-gen/useMediaFileSrc.ts";
+import {
+  downloadMediaItemFile,
+  exceedsHostedMediaLimit,
+  isHostedMediaWeb,
+  useMediaItemFile,
+} from "../../media-gen/useMediaFileSrc.ts";
+import { formatBytes } from "../../lib/formatBytes.ts";
 
 export interface MediaGalleryActions {
   readonly onOpen: (item: MediaLibraryItem) => void;
@@ -159,14 +164,22 @@ function MediaTile({
   const [confirm, setConfirm] = useState(false);
   const [shouldEnter] = useState(() => !seenTileIds.has(item.id));
   const isVideo = item.kind === "video";
-  const rawUrl = isVideo ? item.url : (item.thumbUrl ?? item.url);
-  const src = useMediaFileSrc(rawUrl);
+  // A grid tile never reads a video file: videos show a still card and load only when the person opens them.
+  const file = useMediaItemFile(isVideo ? null : item, "thumb", { when: "near" });
+  const src = file.state.kind === "ready" ? file.state.src : null;
   const [loadedSrc, setLoadedSrc] = useState<string | null>(() => (src && decodedMediaSrcs.has(src) ? src : null));
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const ready = !rawUrl || (src !== null && (loadedSrc === src || failedSrc === src || decodedMediaSrcs.has(src)));
+  const ready = isVideo || (src !== null && (loadedSrc === src || failedSrc === src || decodedMediaSrcs.has(src)));
+  const failed = !isVideo && (file.state.kind === "failed" || (src !== null && failedSrc === src));
+  const offline = !isVideo && file.state.kind === "offline";
   const aspect = mediaAspect(item.aspectRatio, item.width, item.height);
   const duration = formatMediaDuration(item.durationMs);
+  const hostedTooLarge = isVideo && isHostedMediaWeb() && exceedsHostedMediaLimit(item);
   const open = () => (picking ? actions.onReference(item) : actions.onOpen(item));
+  const tileRef = useStableCallback((node: HTMLDivElement | null) => {
+    if (node) rememberBounded(seenTileIds, item.id);
+    return file.attach(node);
+  });
 
   function markReady(resolvedSrc: string): void {
     rememberBounded(decodedMediaSrcs, resolvedSrc);
@@ -185,15 +198,14 @@ function MediaTile({
 
   return (
     <div
-      ref={(node) => {
-        if (node) rememberBounded(seenTileIds, item.id);
-      }}
+      ref={tileRef}
       className="ms-tile"
       role="button"
       tabIndex={0}
       aria-label={item.prompt || (isVideo ? t("mediaGen.kind.video") : t("mediaGen.kind.image"))}
       data-media-tile={item.id}
       data-media-kind={item.kind}
+      data-media-file={isVideo ? "still" : file.state.kind}
       data-ms-enter={shouldEnter ? "" : undefined}
       data-picking={picking ? "" : undefined}
       data-new={isNew ? "" : undefined}
@@ -207,45 +219,63 @@ function MediaTile({
         }
       }}
     >
-      <MediaRevealFrame
-        phase={ready ? "ready" : "loading"}
-        className="ms-reveal-fill"
-        style={{ aspectRatio: String(aspect) }}
-      >
-        {src === null ? null : isVideo ? (
-          <video
-            ref={(node) => {
-              if (node && node.readyState >= 1) markReady(src);
-            }}
-            className="ms-tile-media"
-            src={`${src}#t=0.1`}
-            muted
-            playsInline
-            preload="metadata"
-            onLoadedMetadata={() => markReady(src)}
-            onLoadedData={() => markReady(src)}
-            onError={() => markError(src)}
-          />
-        ) : (
-          <img
-            ref={(node) => {
-              if (node && node.complete && node.naturalWidth > 0) markReady(src);
-            }}
-            className="ms-tile-media"
-            src={src}
-            alt=""
-            loading="lazy"
-            decoding="async"
-            draggable={false}
-            onLoad={() => markReady(src)}
-            onError={() => markError(src)}
-          />
-        )}
-      </MediaRevealFrame>
       {isVideo ? (
-        <span className="ms-tile-badge" data-corner="bottom">
+        <div className="ms-tile-still" data-media-still="" aria-hidden="true">
+          <span className="ms-still-play">
+            <PlayIcon className="size-4" />
+          </span>
+        </div>
+      ) : (
+        <MediaRevealFrame
+          phase={ready && !failed && !offline ? "ready" : "loading"}
+          className="ms-reveal-fill"
+          style={{ aspectRatio: String(aspect) }}
+        >
+          {src === null || failed ? null : (
+            <img
+              ref={(node) => {
+                if (node && node.complete && node.naturalWidth > 0) markReady(src);
+              }}
+              className="ms-tile-media"
+              src={src}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              draggable={false}
+              onLoad={() => markReady(src)}
+              onError={() => markError(src)}
+            />
+          )}
+        </MediaRevealFrame>
+      )}
+      {failed || offline ? (
+        <div className="ms-tile-state" data-media-tile-state={failed ? "failed" : "offline"} role="status">
+          <span className="ms-tile-state-text">
+            <AlertSmallIcon className="size-3.5" />
+            {failed ? t("mediaGen.tile.failed") : t("mediaGen.tile.offline")}
+          </span>
+          {failed ? (
+            <button
+              type="button"
+              className="ms-chip-btn"
+              data-media-action="retry-preview"
+              onClick={(e) => {
+                e.stopPropagation();
+                setFailedSrc(null);
+                file.retry();
+              }}
+            >
+              <RerollIcon className="size-3.5" />
+              <span className="ms-chip-label">{t("mediaGen.action.retry")}</span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {isVideo ? (
+        <span className="ms-tile-badge" data-corner="bottom" data-media-video-badge="">
           <PlayIcon className="size-2.5" />
           {duration}
+          {hostedTooLarge ? <span className="ms-tile-badge-size" title={t("mediaGen.tooLarge.title")}>{formatBytes(item.sizeBytes)}</span> : null}
         </span>
       ) : null}
       {item.saved ? (
@@ -267,16 +297,18 @@ function MediaTile({
             >
               <StarIcon className="size-3.5" filled={item.saved} />
             </HintButton>
-            <HintButton
-              type="button"
-              className="ms-chip-btn"
-              aria-label={t("mediaGen.action.download")}
-              hint={t("mediaGen.action.download")}
-              data-media-action="download"
-              onClick={() => void downloadMediaItem(item).catch(() => undefined)}
-            >
-              <DownloadIcon className="size-3.5" />
-            </HintButton>
+            {hostedTooLarge ? null : (
+              <HintButton
+                type="button"
+                className="ms-chip-btn"
+                aria-label={t("mediaGen.action.download")}
+                hint={t("mediaGen.action.download")}
+                data-media-action="download"
+                onClick={() => void downloadMediaItemFile(item).catch(() => undefined)}
+              >
+                <DownloadIcon className="size-3.5" />
+              </HintButton>
+            )}
           </div>
           <div className="ms-tile-actions" data-corner="bottom" onClick={(e) => e.stopPropagation()}>
             {isVideo ? null : (
