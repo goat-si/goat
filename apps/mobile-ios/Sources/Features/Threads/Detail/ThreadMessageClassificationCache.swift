@@ -145,7 +145,7 @@ final class ThreadMessageClassificationCache {
             return .automation(automation)
         }
 
-        if role == .system,
+        if role == .system || message.inputAttribution == .agent,
            mayBeInternalDelivery(body),
            let delivery = ThreadInternalDeliveryClassifier.classify(message: message, locale: locale)
         {
@@ -167,6 +167,7 @@ final class ThreadMessageClassificationCache {
     /// Cheap O(1)-allocation token pre-check before invoking `ThreadInternalDeliveryClassifier` regexes.
     private static func mayBeInternalDelivery(_ body: String) -> Bool {
         body.contains("[GOAT")
+            || ThreadChildWakeParser.mayStartWithHeader(body)
             || body.contains("<remote_reports>")
             || body.contains("Decision ")
             || body.contains("<goat_skill")
