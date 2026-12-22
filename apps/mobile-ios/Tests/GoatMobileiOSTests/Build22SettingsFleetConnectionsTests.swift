@@ -236,6 +236,34 @@ final class Build22SettingsFleetConnectionsTests: XCTestCase {
         XCTAssertFalse(bridge.inner.recordedRPCs.contains { $0.method == "update_settings" })
     }
 
+    func testALatePromptSuggestionsWriteNeverPointsTheSwitchBackAtTheOldHost() async throws {
+        let (client, bridge, _) = await liveClient()
+        bridge.settings = #"{"promptSuggestions":true}"#
+        let started = expectation(description: "the write reached the host")
+        started.assertForOverFulfill = false
+        let release = DispatchSemaphore(value: 0)
+        bridge.inner.rpcResponder = { method, _ in
+            if method == "update_settings" {
+                started.fulfill()
+                _ = release.wait(timeout: .now() + 10)
+            }
+            return (true, "{}", nil)
+        }
+        var machines = [machine()]
+        let service = LivePromptSuggestionsService(client: client, machines: { machines })
+        _ = await service.load()
+        let write = Task { await service.setEnabled(false) }
+        await fulfillment(of: [started], timeout: 10)
+        machines = []
+        let reloaded = await service.load()
+        XCTAssertNil(reloaded)
+        release.signal()
+        let late = await write.value
+        XCTAssertFalse(late.canWrite, "the old host's answer cannot be changed again")
+        _ = await service.setEnabled(true)
+        XCTAssertEqual(bridge.inner.recordedRPCs.count { $0.method == "update_settings" }, 1, "nothing more goes to the old host")
+    }
+
     func testTheRegistryGivesTheKeyboardPageALiveService() async {
         let (client, bridge, _) = await liveClient()
         bridge.settings = #"{"promptSuggestions":true}"#
@@ -383,7 +411,7 @@ final class Build22SettingsFleetConnectionsTests: XCTestCase {
         let (client, bridge, store) = await liveClient(record(direct: ["192.168.1.4:47021", "100.101.1.2:47021"]))
         let model = await sheet(client)
         XCTAssertEqual(model.addressDraft, "192.168.1.4:47021")
-        for bad in ["studio.local", "8.8.8.8", "192.168.1.4:0", "192.168.1.4:99999", "192.168.1.4/path", "a b"] {
+        for bad in ["studio.local", "tail1234.ts.net", "-a.tail1234.ts.net", "studio.tail1234.ts.net:0", "8.8.8.8", "192.168.1.4:0", "192.168.1.4:99999", "192.168.1.4/path", "a b"] {
             model.addressDraft = bad
             await model.saveEdits()
             XCTAssertNotNil(model.editError, bad)
@@ -396,6 +424,16 @@ final class Build22SettingsFleetConnectionsTests: XCTestCase {
         XCTAssertEqual(saved.direct, ["192.168.1.9:47021", "100.101.1.2:47021"], "only the edited address changes")
         XCTAssertEqual(saved.hostAddress, "192.168.1.9:47021")
         XCTAssertEqual(bridge.inner.openedSockets.last?.direct.first, "192.168.1.9:47021")
+
+        // The transport resolves full MagicDNS names (goat2-mobile-transport client.rs parse_magicdns_hint).
+        model.toggle(Self.hostID)
+        await model.loadDetails()
+        model.addressDraft = "Studio.Tail1234.ts.net."
+        await model.saveEdits()
+        XCTAssertNil(model.editError)
+        XCTAssertEqual(store.loadPairedMachines().first?.direct.first, "studio.tail1234.ts.net:47021")
+        XCTAssertEqual(store.loadPairedMachines().first?.routeKindRaw, ConnectionRouteKind.tailscaleDirect.rawValue)
+        XCTAssertEqual(bridge.inner.openedSockets.last?.direct.first, "studio.tail1234.ts.net:47021")
     }
 
     func testClearingTheAddressNeedsARelay() async throws {
@@ -497,8 +535,9 @@ final class Build22SettingsFleetConnectionsTests: XCTestCase {
     func testMachineDetailListsProviderSignInStates() async throws {
         let rows = SettingsMachineProviderStatusRow.rows([
             account("codex", auth: "authenticated", status: "ready"),
-            account("claudeAgent", auth: "unauthenticated", status: "warning", email: "dev@example.com"),
-            account("cursor", auth: "unauthenticated", status: "warning"),
+            // The host reports a signed-out or rejected provider with status error too (codex probe.rs:427, claude probe.rs:363).
+            account("claudeAgent", auth: "unauthenticated", status: "error", email: "dev@example.com"),
+            account("cursor", auth: "unauthenticated", status: "error"),
             account("grok", auth: "authenticated", status: "error"),
             account("pi", auth: "unknown", status: "warning", installed: false),
             account("muse", auth: "authenticated", status: "ready", enabled: false),
@@ -532,7 +571,8 @@ final class Build22SettingsFleetConnectionsTests: XCTestCase {
             guard method == "fleet_update_check" else { return (true, "{}", nil) }
             return (true, Self.json(["fleetUpdateCheck": [
                 "checkedAt": "2026-12-22T10:00:00Z", "checkingMore": false, "timedOutHosts": [String](), "errors": [[String: Any]](),
-                "appAndServers": [["name": "goat"]], "runtimes": [["name": "codex"], ["name": "claude"]],
+                "appAndServers": [["id": "goat", "updateAvailable": true], ["id": "host", "updateAvailable": false]],
+                "runtimes": [["id": "codex", "updateAvailable": true], ["id": "claude", "updateAvailable": true], ["id": "pi", "updateAvailable": false]],
             ]]), nil)
         }
         let model = await detail(client)
@@ -549,7 +589,10 @@ final class Build22SettingsFleetConnectionsTests: XCTestCase {
         bridge.inner.rpcResponder = { _, _ in (true, Self.json(["fleetUpdateCheck": ["errors": [["host": "local"]]]]), nil) }
         await model.checkForUpdates()
         XCTAssertEqual(model.updateCheckText, "Could not check every update source. Try again.", "a failed source is never called up to date")
-        bridge.inner.rpcResponder = { _, _ in (true, Self.json(["fleetUpdateCheck": ["checkedAt": "2026-12-22T10:00:00Z"]]), nil) }
+        bridge.inner.rpcResponder = { _, _ in (true, Self.json(["fleetUpdateCheck": [
+            "checkedAt": "2026-12-22T10:00:00Z", "appAndServers": [["id": "goat", "updateAvailable": false]],
+            "runtimes": [["id": "codex", "updateAvailable": false], ["id": "claude"]],
+        ]]), nil) }
         await model.checkForUpdates()
         XCTAssertEqual(model.updateCheckText, "Up to date")
         bridge.inner.rpcResponder = { _, _ in (false, nil, "Update server is unreachable") }

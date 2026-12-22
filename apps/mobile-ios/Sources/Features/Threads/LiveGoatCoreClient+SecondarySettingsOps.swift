@@ -199,9 +199,14 @@ extension LiveGoatCoreClient: GoatSecondarySettingsClientProtocol {
             checkingMore: (checkObj["checkingMore"] as? Bool) ?? false,
             timedOutHosts: (checkObj["timedOutHosts"] as? [String]) ?? [],
             hostErrorCount: ((checkObj["errors"] as? [[String: Any]]) ?? []).count,
-            serverUpdateCount: ((checkObj["appAndServers"] as? [[String: Any]]) ?? []).count,
-            runtimeUpdateCount: ((checkObj["runtimes"] as? [[String: Any]]) ?? []).count
+            serverUpdateCount: Self.availableUpdateCount(checkObj["appAndServers"]),
+            runtimeUpdateCount: Self.availableUpdateCount(checkObj["runtimes"])
         )
+    }
+
+    /// The host lists every server and runtime, current ones too (fleet_updater/entries.rs build_server_entry).
+    private static func availableUpdateCount(_ entries: Any?) -> Int {
+        ((entries as? [[String: Any]]) ?? []).count { ($0["updateAvailable"] as? Bool) == true }
     }
 
     private static func parseWebhookDelivery(_ item: [String: Any]) -> WebhookDeliveryRecord? {

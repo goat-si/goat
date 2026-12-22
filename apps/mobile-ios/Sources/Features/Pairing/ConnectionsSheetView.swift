@@ -461,7 +461,7 @@ struct ConnectionsEditFields: View {
                         .autocorrectionDisabled()
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
-                        .keyboardType(.numbersAndPunctuation)
+                        .keyboardType(.URL)
                         #endif
                         .accessibilityLabel("Address")
                 }

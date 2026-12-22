@@ -603,7 +603,7 @@ final class LiveWaveParityIOS3Tests: XCTestCase {
             case "list_bot_notes", "write_bot_notes":
                 return (true, #"{"notes":{"revision":"rev-2","notes":[{"index":1,"text":"hello"}],"truncated":false}}"#, nil)
             case "fleet_update_check":
-                return (true, #"{"fleetUpdateCheck":{"checkedAt":"2026-12-20T12:00:00Z","checkingMore":false,"appAndServers":[{"host":"local"}],"runtimes":[],"timedOutHosts":[],"errors":[],"autoUpdate":[]}}"#, nil)
+                return (true, #"{"fleetUpdateCheck":{"checkedAt":"2026-12-20T12:00:00Z","checkingMore":false,"appAndServers":[{"host":"local","updateAvailable":true},{"host":"local","updateAvailable":false}],"runtimes":[{"host":"local","updateAvailable":false}],"timedOutHosts":[],"errors":[],"autoUpdate":[]}}"#, nil)
             default:
                 return (true, "{}", nil)
             }

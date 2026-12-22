@@ -106,6 +106,8 @@ final class LivePromptSuggestionsService: SettingsPromptSuggestionsServing {
     private let preferences: SettingsPreferences?
     /// The host and value on screen. A change goes to that host.
     private var shown: (environmentID: String, state: SettingsPromptSuggestionsState)?
+    /// Changes with every load. A write that outlives a load no longer decides what is on screen.
+    private var generation = 0
 
     init(
         client: any GoatCoreClientProtocol, machines: @escaping @MainActor () -> [SettingsMachineRecord],
@@ -122,8 +124,11 @@ final class LivePromptSuggestionsService: SettingsPromptSuggestionsServing {
 
     func load() async -> SettingsPromptSuggestionsState? {
         shown = nil
+        generation += 1
+        let loading = generation
         guard let environmentID = targetID, let live = try? await mobileLiveClient(client),
               let state = await live.readPromptSuggestions(environmentID: environmentID) else { return nil }
+        guard loading == generation else { return shown?.state }
         shown = (environmentID, state)
         return state
     }
@@ -132,6 +137,7 @@ final class LivePromptSuggestionsService: SettingsPromptSuggestionsServing {
         guard let shown else {
             return SettingsPromptSuggestionsState(enabled: !enabled, canWrite: false, error: Self.notSaved)
         }
+        let writing = generation
         var next = shown.state
         do {
             let live = try await mobileLiveClient(client)
@@ -139,6 +145,12 @@ final class LivePromptSuggestionsService: SettingsPromptSuggestionsServing {
             next.error = nil
         } catch {
             next.error = SettingsHostErrorText.message(error)
+        }
+        guard writing == generation else {
+            // Another host is on screen, or none yet: this answer must not make the old one editable again.
+            next.canWrite = false
+            next.error = nil
+            return self.shown?.state ?? next
         }
         self.shown = (shown.environmentID, next)
         return next

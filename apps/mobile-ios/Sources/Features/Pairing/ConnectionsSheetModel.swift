@@ -286,9 +286,9 @@ public final class ConnectionsSheetModel {
     public func dismissRoutingAlert() { routingSaveAlert = nil }
 }
 
-/// A typed direct address in the form the phone transport dials, `ip:port`.
+/// A typed direct address in the form the phone transport dials, `ip:port` or `name.tailnet.ts.net:port`.
 public enum ConnectionAddress {
-    public static let invalid = "Enter a local or Tailscale IP address, such as 192.168.1.4:47021. Host names are not supported."
+    public static let invalid = "Enter a local or Tailscale IP address, such as 192.168.1.4:47021, or a full Tailscale name ending in .ts.net."
 
     /// Nil for anything the transport would not dial. A missing port is the host's own (goat2-pen-node direct.rs:36-41).
     public static func normalize(_ raw: String, defaultPort: UInt16) -> String? {
@@ -309,6 +309,7 @@ public enum ConnectionAddress {
             host = String(text[..<colon])
             port = value
         }
+        if let name = TailnetHost.magicDNSName(host) { return "\(name):\(port)" }
         guard TailnetHost.isDialable(host) else { return nil }
         return host.contains(":") ? "[\(host.lowercased())]:\(port)" : "\(host):\(port)"
     }

@@ -93,13 +93,26 @@ public struct PairingDiagnosis: Sendable, Equatable {
 /// Shared Tailscale and RFC 1918 LAN address classification (packages/goat2-client host-classification).
 enum TailnetHost {
     /// The addresses the phone transport dials directly: private IPv4, Tailscale and unique local IPv6
-    /// (crates/goat2-pen-proto is_allowed_qr_direct_ip). Host names are never dialed.
+    /// (crates/goat2-pen-proto is_allowed_qr_direct_ip).
     static func isDialable(_ host: String) -> Bool {
         if let octets = parseIPv4Octets(host) {
             return isSharedAddressSpace(host) || (octets[0] != 127 && isPrivateLANIPv4(host))
         }
         guard let address = IPv6Address(host), let first = address.rawValue.first else { return false }
         return first & 0xFE == 0xFC
+    }
+
+    /// A full <name>.<tailnet>.ts.net name, the only host names the phone transport resolves
+    /// (crates/goat2-mobile-transport client.rs parse_magicdns_hint). Nil for any other name.
+    static func magicDNSName(_ host: String) -> String? {
+        var name = host.lowercased()
+        if name.hasSuffix(".") { name.removeLast() }
+        let labels = name.split(separator: ".", omittingEmptySubsequences: false)
+        guard name.hasSuffix(".ts.net"), name.utf8.count <= 253, labels.count >= 4, labels.allSatisfy({ label in
+            (1...63).contains(label.utf8.count) && !label.hasPrefix("-") && !label.hasSuffix("-")
+                && label.utf8.allSatisfy { (48...57).contains($0) || (97...122).contains($0) || $0 == 45 }
+        }) else { return nil }
+        return name
     }
 
     static func isTailnet(_ hostname: String) -> Bool {

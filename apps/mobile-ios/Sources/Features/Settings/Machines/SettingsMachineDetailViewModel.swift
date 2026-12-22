@@ -473,14 +473,15 @@ public struct SettingsMachineProviderStatusRow: Identifiable, Equatable, Sendabl
 
     private static func state(_ provider: SettingsProviderAccount) -> State {
         guard provider.installed else { return .notInstalled }
-        if provider.status == "error" { return .error }
+        // The host sends status error with unauthenticated, so the sign-in state is read first (web providerStatus.ts:70).
         switch provider.authStatus.lowercased() {
-        case "authenticated": return .signedIn
         case "expired": return .expired
         case "unauthenticated":
             // The host still knows the account, so its sign-in stopped working.
             let email = provider.email?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return email.isEmpty ? .signedOut : .expired
+        case _ where provider.status == "error": return .error
+        case "authenticated": return .signedIn
         default: return .unknown
         }
     }
