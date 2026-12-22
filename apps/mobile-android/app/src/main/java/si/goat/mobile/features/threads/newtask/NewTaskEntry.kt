@@ -2,6 +2,7 @@ package si.goat.mobile.features.threads.newtask
 
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.NewTaskConnectionPhase
+import si.goat.mobile.core.models.NewTaskDefaultMachine
 import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.core.models.NewTaskProjectRef
 import si.goat.mobile.navigation.GoatNavigator
@@ -148,7 +149,7 @@ fun newTaskFilteredProject(catalog: NewTaskCatalog, scopeKey: String, listEnviro
  * RN `handleStartNewTask` (AdaptiveWorkspaceLayout.tsx:504-548) with `newTaskDestination` and
  * `newTaskNoProjectDefault` (new-task-project-selection.ts:253-305). The current thread's project wins,
  * then the thread list's filtered project, then the last project; with none, an empty catalog starts a
- * No project draft on a connected machine, and otherwise the person chooses a project.
+ * No project draft on the default machine, and otherwise the person chooses a project.
  */
 fun resolveNewTaskEntry(
     catalog: NewTaskCatalog,
@@ -179,8 +180,12 @@ fun resolveNewTaskEntry(
     val environment = if (hasProjects) {
         null
     } else {
-        catalog.connectedEnvironments.firstOrNull { it.environmentId == listEnvironment }?.environmentId
-            ?: catalog.connectedEnvironments.firstOrNull()?.environmentId
+        catalog.connectedEnvironments.firstOrNull { it.environmentId == listEnvironment }?.environmentId ?: when (val default = catalog.defaultMachine) {
+            // A relayed machine is opened by the chooser first, and an unavailable one is named there.
+            is NewTaskDefaultMachine.Ready -> default.environmentId.takeIf { catalog.environment(it)?.fleet == null }
+            is NewTaskDefaultMachine.Unavailable -> null
+            NewTaskDefaultMachine.Unknown -> catalog.fallbackEnvironment?.environmentId
+        }
     }
     return if (environment != null) {
         NewTaskEntry.Draft(

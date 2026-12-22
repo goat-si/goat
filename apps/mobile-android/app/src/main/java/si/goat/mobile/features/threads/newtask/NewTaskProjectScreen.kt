@@ -68,7 +68,9 @@ fun NewTaskProjectScreen(
 ) {
     val navigator = LocalGoatNavigator.current
     val colors = GoatTheme.colors
-    val catalog by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
+    val live by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
+    val defaultMachine = rememberDefaultMachineView(route.defaultMachine, live, coreClient)
+    val catalog = defaultMachine.applyTo(live)
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     var search by rememberSaveable { mutableStateOf("") }
     var alert by remember { mutableStateOf<NewTaskAlert?>(null) }
@@ -144,6 +146,20 @@ fun NewTaskProjectScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (defaultMachine is DefaultMachineView.Opening) {
+                item("default-machine") {
+                    Column(
+                        Modifier.fillMaxWidth().padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(color = colors.foregroundMuted, modifier = Modifier.size(24.dp))
+                        Text("Opening ${defaultMachine.label}", style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                    }
+                }
+                return@LazyColumn
+            }
+            (defaultMachine as? DefaultMachineView.Notice)?.let { notice -> item("default-machine") { DefaultMachineNotice(notice) } }
             if (startTarget != null) {
                 item("start-locations") {
                     NewTaskGroupedCard {
