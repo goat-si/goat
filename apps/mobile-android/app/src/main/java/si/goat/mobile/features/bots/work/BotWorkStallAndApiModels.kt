@@ -70,6 +70,8 @@ data class BotWorkStallAndApiUiState(
     val busyThreadIds: Set<String> = emptySet(),
     val statusMessage: String? = null,
     val errorMessage: String? = null,
+    /** Why the last Wait or Stop failed; kept apart from the Home load error in [errorMessage]. */
+    val actionError: String? = null,
 )
 
 /**
@@ -376,7 +378,7 @@ internal class BotWorkStallAndApiController(
             return
         }
         if (item.workerThreadId in _state.value.busyThreadIds) return
-        _state.update { it.copy(busyThreadIds = it.busyThreadIds + item.workerThreadId, errorMessage = null) }
+        _state.update { it.copy(busyThreadIds = it.busyThreadIds + item.workerThreadId, actionError = null) }
         scope.launch {
             try {
                 when (val res = actions.waitOnStalledWork(item.workerThreadId, runId, item.lastActivityAt)) {
@@ -385,16 +387,16 @@ internal class BotWorkStallAndApiController(
                         _state.update { it.copy(statusMessage = if (isKo()) "계속 기다리도록 설정했습니다." else "Continuing to wait on worker.") }
                     }
                     is CoreActionResult.QueuedOffline -> _state.update { it.copy(statusMessage = res.message) }
-                    is CoreActionResult.Unavailable -> _state.update { it.copy(errorMessage = res.reason) }
+                    is CoreActionResult.Unavailable -> _state.update { it.copy(actionError = res.reason) }
                     // not_found: the worker moved on or ended, so nothing is left to decide (BotStallDock.tsx act).
                     is CoreActionResult.Rejected ->
-                        if (res.reason == "not_found") markHandled(item) else _state.update { it.copy(errorMessage = res.message) }
+                        if (res.reason == "not_found") markHandled(item) else _state.update { it.copy(actionError = res.message) }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {
                 _state.update {
-                    it.copy(errorMessage = if (isKo()) "대기 연장 요청에 실패했습니다." else "Could not extend wait.")
+                    it.copy(actionError = if (isKo()) "대기 연장 요청에 실패했습니다." else "Could not extend wait.")
                 }
             } finally {
                 _state.update { it.copy(busyThreadIds = it.busyThreadIds - item.workerThreadId) }
@@ -411,7 +413,7 @@ internal class BotWorkStallAndApiController(
             return
         }
         if (item.workerThreadId in _state.value.busyThreadIds) return
-        _state.update { it.copy(busyThreadIds = it.busyThreadIds + item.workerThreadId, errorMessage = null) }
+        _state.update { it.copy(busyThreadIds = it.busyThreadIds + item.workerThreadId, actionError = null) }
         scope.launch {
             try {
                 when (val res = actions.stopStalledWork(item.workerThreadId, runId, item.lastActivityAt)) {
@@ -420,16 +422,16 @@ internal class BotWorkStallAndApiController(
                         _state.update { it.copy(statusMessage = if (isKo()) "멈춘 작업을 중지했습니다." else "Stopped stalled work.") }
                     }
                     is CoreActionResult.QueuedOffline -> _state.update { it.copy(statusMessage = res.message) }
-                    is CoreActionResult.Unavailable -> _state.update { it.copy(errorMessage = res.reason) }
+                    is CoreActionResult.Unavailable -> _state.update { it.copy(actionError = res.reason) }
                     // not_found: the worker moved on or ended, so nothing is left to decide (BotStallDock.tsx act).
                     is CoreActionResult.Rejected ->
-                        if (res.reason == "not_found") markHandled(item) else _state.update { it.copy(errorMessage = res.message) }
+                        if (res.reason == "not_found") markHandled(item) else _state.update { it.copy(actionError = res.message) }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {
                 _state.update {
-                    it.copy(errorMessage = if (isKo()) "작업 중지에 실패했습니다." else "Could not stop stalled work.")
+                    it.copy(actionError = if (isKo()) "작업 중지에 실패했습니다." else "Could not stop stalled work.")
                 }
             } finally {
                 _state.update { it.copy(busyThreadIds = it.busyThreadIds - item.workerThreadId) }

@@ -36,6 +36,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import org.json.JSONObject
 import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
@@ -128,9 +130,20 @@ internal fun BotHomeWorkSection() {
 }
 
 @Composable
-private fun BotHandoffCard(hostEnvironmentId: String?, workers: List<BotWorkWorker>) {
+private fun BotHandoffCard(hostEnvironmentId: String?, allWorkers: List<BotWorkWorker>) {
     val open = LocalBotBoardHandoffOpener.current ?: return
-    if (hostEnvironmentId == null || workers.isEmpty()) return
+    val client = LocalRichContentScope.current?.host as? GoatCoreClient ?: return
+    if (hostEnvironmentId == null || allWorkers.isEmpty()) return
+    // Work rows include workers on other machines. Join takes only threads the bot's own host has.
+    val localWorkers = remember(client, hostEnvironmentId, allWorkers) {
+        client.workspace.map { workspace ->
+            val local = workspace.threads.filter { it.environmentId == hostEnvironmentId }
+                .mapTo(HashSet()) { LiveGoatBotFullSupport.stripRawThreadId(it.id) }
+            allWorkers.filter { it.threadId in local }
+        }.distinctUntilChanged()
+    }
+    val workers by localWorkers.collectAsStateWithLifecycle(initialValue = emptyList())
+    if (workers.isEmpty()) return
     val colors = GoatTheme.colors
     val details = stringResource(R.string.w11f_board_handoff_details)
     Surface(

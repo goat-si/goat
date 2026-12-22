@@ -67,7 +67,7 @@ internal fun BotWorkStallAndApiUi(
     val pillMinTouch = Modifier.heightIn(min = GoatTokens.MinTouchTarget)
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        state.errorMessage?.let { Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.danger) }
+        listOfNotNull(state.errorMessage, state.actionError).forEach { Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.danger) }
         state.statusMessage?.let { Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
 
         // 1. Stalled Worker Recovery
@@ -245,7 +245,7 @@ internal fun BotStallDock(
                     onStop = { confirmStopItem = item },
                 )
             }
-            state.errorMessage?.let { Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.danger) }
+            state.actionError?.let { Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.danger) }
         }
     }
     confirmStopItem?.let { target ->
@@ -308,12 +308,14 @@ private fun StalledWorkRow(
         ) {
             AutomationPillButton(
                 label = if (ko) "계속 기다리기" else "Keep waiting",
+                accessibilityLabel = "${if (ko) "계속 기다리기" else "Keep waiting"}, ${item.title}",
                 modifier = pillMinTouch,
                 enabled = !busy && hasRunId,
                 onClick = onWait,
             )
             AutomationPillButton(
                 label = if (ko) "작업 중지" else "Stop run",
+                accessibilityLabel = "${if (ko) "작업 중지" else "Stop run"}, ${item.title}",
                 modifier = pillMinTouch,
                 destructive = true,
                 enabled = !busy && hasRunId,

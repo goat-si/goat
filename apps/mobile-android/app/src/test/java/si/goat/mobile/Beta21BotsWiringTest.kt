@@ -77,6 +77,7 @@ class Beta21BotsWiringTest {
     private var workRows = JSONArray()
     private var commandAnswer: (String) -> Pair<Boolean, String> = { true to "{}" }
     private var boardMembers = JSONArray()
+    private var botApiFails = false
     private lateinit var client: LiveGoatCoreClient
     private lateinit var viewModel: GoatBotFullViewModel
     private var controller: ActivityController<ComponentActivity>? = null
@@ -177,7 +178,7 @@ class Beta21BotsWiringTest {
             "read_page" -> true to JSONObject().put("lines", lines).put("hasMore", false).toString()
             "list_bot_work" -> true to JSONObject().put("botWork", workRows).toString()
             "board_action" -> boardAnswer(params)
-            "bot_api" -> when (params.getJSONObject("request").getString("op")) {
+            "bot_api" -> if (botApiFails) false to "{}" else when (params.getJSONObject("request").getString("op")) {
                 "status" -> true to JSONObject().put(
                     "botApi",
                     JSONObject().put("kind", "status").put(
@@ -225,10 +226,10 @@ class Beta21BotsWiringTest {
         idle(20)
     }
 
-    private fun stallLine() = JSONObject().put("seq", 5).put("at", "2026-12-22T00:20:00Z").put("type", "user.notified")
+    private fun stallLine(seq: Int = 5, runId: String = "run-w1", lastActivityAt: String = STALLED_AT) = JSONObject().put("seq", seq).put("at", "2026-12-22T00:20:00Z").put("type", "user.notified")
         .put("kind", "notice").put("source", "watchdog").put("text", "Nightly indexer looks stuck").put(
             "stall",
-            JSONObject().put("threadId", "thr-w1").put("runId", "run-w1").put("lastActivityAt", STALLED_AT),
+            JSONObject().put("threadId", "thr-w1").put("runId", runId).put("lastActivityAt", lastActivityAt),
         )
 
     private fun workRow(state: String) = JSONObject().put("workKey", "nightly").put("threadId", "thr-w1")
@@ -282,6 +283,35 @@ class Beta21BotsWiringTest {
         advanceUntilIdle()
         assertTrue(work.state.value.stalledItems.isEmpty())
         assertNull(work.state.value.errorMessage)
+    }
+
+    @Test
+    fun a6_theLatestNoticeOfAWorkerNamesTheRunWhenItStallsAgain() {
+        val again = "2026-12-22T02:00:00.456Z"
+        lines.put(stallLine()).put(stallLine(seq = 6, runId = "run-w2", lastActivityAt = again))
+        workRows.put(workRow("no_progress").put("since", again))
+        openChat()
+        tap("Keep waiting")
+        val wait = sent("work_stall_wait").single()
+        assertEquals("run-w2", wait.getString("runId"))
+        assertEquals(again, wait.getString("lastActivityAt"))
+    }
+
+    @Test
+    fun a6_dockButtonsNameTheirWorkAndHomeLoadErrorsStayOutOfTheDock() {
+        botApiFails = true
+        lines.put(stallLine())
+        workRows.put(workRow("no_progress"))
+        openChat()
+        assertTrue("Keep waiting, Nightly indexer" in texts())
+        assertTrue("Stop run, Nightly indexer" in texts())
+        viewModel.openHomeSheet()
+        idle(30)
+        assertTrue("Home shows its own load error in ${texts()}", texts().any { "bot_api" in it })
+        viewModel.closeHomeSheet()
+        idle(60)
+        assertTrue("Keep waiting" in texts())
+        assertFalse("The dock shows only Wait and Stop errors: ${texts()}", texts().any { "bot_api" in it })
     }
 
     @Test
@@ -471,12 +501,40 @@ class Beta21BotsWiringTest {
         lines.put(approvalLine())
         openChat()
         typeInComposer("no")
-        lines.put(approvalLine(seq = 8).put("context", "rm -rf /"))
+        // The feed keeps the longer command and the first title, so each of these looks unchanged on the card.
+        for (changed in listOf("rm -rf /" to "Run \"ls\" in a/b", "rm" to "Run \"ls\" in a/b", "ls -la" to "Run rm")) {
+            lines.put(approvalLine(seq = 8 + lines.length()).put("context", changed.first).put("summary", changed.second))
+            tap("Send message")
+            assertTrue("$changed", sent("send_chat_approval").isEmpty())
+            assertTrue(sent("send_input").isEmpty())
+            assertEquals("no", viewModel.uiState.value.composerText)
+            assertNotNull(viewModel.uiState.value.actionErrorMessage)
+            lines.remove(lines.length() - 1)
+        }
+    }
+
+    @Test
+    fun a24_aCardChatCannotAnswerKeepsTheDraftAndAsksForATap() {
+        lines.put(approvalLine().put("computerUseApp", JSONObject().put("name", "Mail")))
+        openChat { M4CBiometricOutcome.Authorized }
+        typeInComposer("yes")
+        assertTrue("Send approves the open request once." in texts())
         tap("Send message")
         assertTrue(sent("send_chat_approval").isEmpty())
-        assertTrue(sent("send_input").isEmpty())
-        assertEquals("no", viewModel.uiState.value.composerText)
-        assertNotNull(viewModel.uiState.value.actionErrorMessage)
+        assertTrue("The hint promised an approval, so nothing goes out as a message", bridge.sentRpcs.none { "\"yes\"" in it.paramsJson })
+        assertEquals("yes", viewModel.uiState.value.composerText)
+        assertEquals("Tap the card to answer it.", viewModel.uiState.value.actionErrorMessage)
+    }
+
+    @Test
+    fun a24_aSecondOpenRequestKeepsTheDraftAndAsksForATap() {
+        lines.put(approvalLine()).put(approvalLine("req-q", 8).put("kind", "question").put("summary", "Which folder?"))
+        openChat { M4CBiometricOutcome.Authorized }
+        typeInComposer("yes")
+        tap("Send message")
+        assertTrue(sent("send_chat_approval").isEmpty())
+        assertTrue(bridge.sentRpcs.none { "\"yes\"" in it.paramsJson })
+        assertEquals("Tap the card to answer it.", viewModel.uiState.value.actionErrorMessage)
     }
 
     @Test
@@ -504,10 +562,34 @@ class Beta21BotsWiringTest {
 
     // ---- A-24: board handoff ----
 
+    private fun workerCard() {
+        emit(
+            JSONObject().put("type", "card_changed").put("subId", "cards-1").put(
+                "card",
+                JSONObject().put("id", "thr-w1").put("title", "Nightly indexer").put("botId", "goat")
+                    .put("parentThreadId", "thr-bot").put("status", "running"),
+            ),
+        )
+        emit(JSONObject().put("type", "cards_caught_up").put("subId", "cards-1"))
+        idle(40)
+    }
+
+    @Test
+    fun a24_aWorkerOnAnotherMachineIsNotOfferedForTheBotsBoard() {
+        workRows.put(workRow("working")).put(workRow("working").put("workKey", "far").put("threadId", "thr-far").put("title", "Far work"))
+        openChat()
+        workerCard()
+        viewModel.openHomeSheet()
+        idle(30)
+        assertTrue("Handoff details, Nightly indexer" in texts())
+        assertFalse("Handoff details, Far work" in texts())
+    }
+
     @Test
     fun a24_boardHandoffOpensFromHomeAndJoinsTheWorkerAfterConfirmation() {
         workRows.put(workRow("working"))
         openChat()
+        workerCard()
         viewModel.openHomeSheet()
         idle(30)
         tap("Handoff details")

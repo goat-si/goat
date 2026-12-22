@@ -51,6 +51,8 @@ internal object BotChatApprovalCodec {
     private val ACCEPT_WORDS = setOf("yes", "y", "yep", "approve", "approved", "승인", "허용", "응", "ㅇㅇ")
     private val DECLINE_WORDS = setOf("no", "n", "deny", "reject", "거절", "취소")
     private const val WINDOW_MS = 10 * 60 * 1000L
+    private const val CHANGED = "contentChanged"
+    private val CONTENT = listOf("requestId", "kind", "summary", "context", "itemId")
 
     fun classify(text: String): ChatApprovalWord? =
         when (text.trim().trimEnd('.', '!').trimEnd().lowercase(Locale.ROOT)) {
@@ -59,7 +61,10 @@ internal object BotChatApprovalCodec {
             else -> null
         }
 
-    /** The requests still open in a read_page answer. A reopened request keeps its first opening time (queueFold.ts). */
+    /**
+     * The requests still open in a read_page answer. A reopened request keeps its first opening time (queueFold.ts);
+     * [contentChanged] tells whether it came back with other content.
+     */
     fun openRequests(rawPage: String): List<JSONObject> {
         val root = runCatching { JSONObject(rawPage) }.getOrNull() ?: return emptyList()
         val lines = root.optJSONArray("lines") ?: root.optJSONObject("page")?.optJSONArray("lines") ?: return emptyList()
@@ -68,12 +73,19 @@ internal object BotChatApprovalCodec {
             val line = lines.optJSONObject(i) ?: continue
             val id = line.text("requestId").ifEmpty { continue }
             when (line.text("type")) {
-                "request.opened" -> open[id] = JSONObject(line.toString()).put("at", open[id]?.text("at") ?: line.text("at"))
+                "request.opened" -> {
+                    val first = open[id]
+                    val changed = first != null && (contentChanged(first) || CONTENT.any { first.text(it) != line.text(it) })
+                    open[id] = JSONObject(line.toString()).put("at", first?.text("at") ?: line.text("at")).put(CHANGED, changed)
+                }
                 "request.resolved" -> open.remove(id)
             }
         }
         return open.values.toList()
     }
+
+    /** The feed merges a reopened card with its first drawing, so the card can still show the old content. */
+    fun contentChanged(opened: JSONObject): Boolean = opened.optBoolean(CHANGED, false)
 
     /** Null when the card is not a plain approval that chat may answer. */
     fun binding(opened: JSONObject): ChatApprovalBinding? {
@@ -86,7 +98,7 @@ internal object BotChatApprovalCodec {
             LiveGoatCoreClientProjections.parseRfc3339Ms(expiresAt) ?: return null
         }
         val canonical = stringify(
-            listOf("requestId", "kind", "summary", "context", "itemId").map { opened.text(it) } + expiresAt,
+            CONTENT.map { opened.text(it) } + expiresAt,
         )
         val digest = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8))
         val hex = digest.joinToString("") { "%02x".format(Locale.ROOT, it) }
@@ -140,13 +152,14 @@ internal class BotTypedChatApprovalSender(
         }
         val open = BotChatApprovalCodec.openRequests(page)
         if (open.none { it.optString("requestId") == shown.requestId }) return refuse(cardChanged(), onError)
-        val opened = open.singleOrNull() ?: return ChatApprovalAnswer.FALLBACK
-        // The request may have been reopened with other content since the card was drawn.
+        // The composer said that Send answers the card, so a card chat cannot answer keeps the draft.
+        val opened = open.singleOrNull() ?: return refuse(tapTheCard(), onError)
+        if (BotChatApprovalCodec.contentChanged(opened)) return refuse(cardChanged(), onError)
         val current = LiveGoatCoreClientProjections.parseThreadPage(page).items
             .firstOrNull { it.approval?.approvalId == shown.requestId }?.approval
             ?.let(LiveGoatBotFullSupport::mapApprovalPayload)
         if (current == null || current.appName != shown.appName || current.detail != shown.detail) return refuse(cardChanged(), onError)
-        val binding = BotChatApprovalCodec.binding(opened) ?: return ChatApprovalAnswer.FALLBACK
+        val binding = BotChatApprovalCodec.binding(opened) ?: return refuse(tapTheCard(), onError)
         if (word == ChatApprovalWord.ACCEPT) {
             val option = shown.effectiveOptions.firstOrNull { it.id == "accept" } ?: GoatBotApprovalOption("accept", "Allow once", true)
             val gate = authorizer ?: return refuse(tapTheCard(), onError)
@@ -169,7 +182,7 @@ internal class BotTypedChatApprovalSender(
 
     private fun korean() = GoatTokens.isKoreanLocale(Locale.getDefault())
     private fun cardChanged() = if (korean()) "승인 카드가 바뀌었습니다. 카드를 눌러 확인하세요." else "Approval card changed; tap the card to review."
-    private fun tapTheCard() = if (korean()) "승인하려면 카드를 누르세요." else "Tap the card to approve."
+    private fun tapTheCard() = if (korean()) "카드를 눌러 답하세요." else "Tap the card to answer it."
 
     private companion object {
         const val MAX_SAFE_WIRE_INTEGER = 9_007_199_254_740_991L

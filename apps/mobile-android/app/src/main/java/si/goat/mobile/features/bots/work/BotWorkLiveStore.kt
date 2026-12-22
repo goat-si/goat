@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport
 
@@ -74,11 +75,15 @@ internal object LiveBotWorkBridge {
         }
         val previous = BotWorkLiveStore.current(environmentId, botId)?.takeIf { it.hostEnvironmentId == hostEnvironmentId }
         val notices = LinkedHashMap(previous?.notices.orEmpty())
-        // The feed is oldest first, so the latest notice of a worker wins.
-        for (item in scopedThreadKey?.let { runtime.threadFlows[it]?.value?.items }.orEmpty()) {
+        // The feed is newest first. Read it oldest first, so the latest notice of a worker wins.
+        for (item in scopedThreadKey?.let { runtime.threadFlows[it]?.value?.items }.orEmpty().asReversed()) {
             val stall = item.stallNotice ?: continue
             val runId = stall.runId?.takeIf { it.isNotBlank() } ?: continue
             val lastActivityAt = stall.lastActivityAt?.takeIf { it.isNotBlank() } ?: continue
+            // Loading older history must not bring back a stretch that a newer notice replaced.
+            val known = notices[stall.threadId]?.let { LiveGoatCoreClientProjections.parseRfc3339Ms(it.lastActivityAt) }
+            val at = LiveGoatCoreClientProjections.parseRfc3339Ms(lastActivityAt)
+            if (known != null && (at == null || at < known)) continue
             notices[stall.threadId] = BotStallNotice(stall.threadId, runId, lastActivityAt)
         }
         if (notices.isNotEmpty()) {
