@@ -62,13 +62,14 @@ internal object SealedPushNotifications {
 
     /**
      * Cancels what a clear covers, however it was delivered: sealed, readable or over the socket. A clear can arrive
-     * after an alert that was sent later, and leaves that one alone.
+     * after an alert that was sent later, and leaves that one alone. Alerts name the computer by the id this phone keeps it
+     * under ([pairedAs]) or by its own; the payload has its own.
      */
-    fun clear(context: Context, cleared: SealedPushPayload, clear: SealedPushMark) {
+    fun clear(context: Context, cleared: SealedPushPayload, clear: SealedPushMark, pairedAs: String) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         for (active in manager.activeNotifications) {
             val extras = active.notification.extras
-            val host = extras.getString("goat.host")
+            val host = extras.getString("goat.host")?.let { if (it == pairedAs) cleared.environmentId else it }
             val thread = extras.getString("goat.thread")
             val alert = SealedPushMark.from(extras)
             val covered = if (host != null && thread != null) {

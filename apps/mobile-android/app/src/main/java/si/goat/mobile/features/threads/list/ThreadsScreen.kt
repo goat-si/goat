@@ -76,7 +76,6 @@ internal enum class ThreadsListItemContentType {
     FEEDBACK,
     PENDING_DRAFTS,
     DECISIONS,
-    LIVE_ATTENTION,
     THREAD_GROUPS,
     BOTS_FOLD_HEADER,
     BOTS_FOLD_ROW,
@@ -89,6 +88,7 @@ internal enum class ThreadsListItemContentType {
     LAUNCH_MORE_ROW,
     SHELF_HEADER,
     PAGING_FOOTER,
+    EMPTY_MESSAGE,
 }
 
 internal fun threadListV2ContentType(entry: ThreadListV2Entry): ThreadsListItemContentType = when (entry) {
@@ -387,7 +387,7 @@ fun ThreadsScreen(
     }
 
     val groups = rememberThreadsGroupsMount(
-        activeViewModel.groupsHub, state, hostAccess, { coreClient.workspace.value.bots }, preferredHubId,
+        activeViewModel.groupsHub, state, hostAccess, { coreClient.workspace.value.bots },
     )
     // Read when a row acts, so a change of the groups or cards does not redraw every row.
     val currentGroups by rememberUpdatedState(groups)
@@ -503,6 +503,8 @@ fun ThreadsScreen(
                 }
             } else {
                 val listState = rememberLazyListState()
+                // The image cache knows a face by its loader, so one loader per bot outlives the rows.
+                val avatarLoaders = remember(coreClient) { HashMap<Pair<String, String?>, suspend (String) -> ByteArray?>() }
                 LaunchedEffect(scrollToTopNonce) { if (scrollToTopNonce > 0) listState.animateScrollToItem(0) }
                 val botsFoldExpanded = (state.listItems.firstOrNull() as? ThreadListV2Entry.BotsFoldHeader)?.expanded == true
                 val listScopeKey = remember(
@@ -586,9 +588,8 @@ fun ThreadsScreen(
                                 si.goat.mobile.features.threads.newtask.NewTaskPendingDraftSection(coreClient, savedDrafts)
                             }
                         }
-                        shownGroups?.run { header(onOpenThreadByRef) }
-                        items(
-                            items = displayedListItems,
+                        fun entryItems(entries: List<ThreadListV2Entry>) = items(
+                            items = entries,
                             key = { entry -> entry.key },
                             contentType = ::threadListV2ContentType,
                         ) { entry ->
@@ -596,12 +597,17 @@ fun ThreadsScreen(
                                 is ThreadListV2Entry.BotsFoldHeader -> ThreadListV2BotsFoldHeader(
                                     entry = entry,
                                     onToggle = activeViewModel::toggleBotsFold,
+                                    modifier = Modifier.padding(top = 12.dp),
                                 )
 
                                 is ThreadListV2Entry.BotsFoldRow -> ThreadListV2BotsFoldRow(
                                     entry = entry,
                                     onOpenThread = { onOpenThreadByRef(entry.thread.environmentId, entry.thread.id) },
-                                    liveTickNowMs = if (entry.key in visibleActiveTickKeys) visibleTickNowMs else null,
+                                    loadAvatarImage = entry.bot?.let { bot ->
+                                        avatarLoaders.getOrPut(bot.id to bot.rosterEnvironmentId) {
+                                            { url -> coreClient.goatBotFull(bot.id, bot.rosterEnvironmentId).loadAvatarImage(url) }
+                                        }
+                                    },
                                 )
 
                                 is ThreadListV2Entry.PriorityHeader -> ThreadListV2PriorityHeader(
@@ -662,6 +668,19 @@ fun ThreadsScreen(
                                         onToggle = onToggleThisShelf,
                                     )
                                 }
+                            }
+                        }
+
+                        val groupsAt = if (shownGroups == null) displayedListItems.size else threadGroupsIndex(displayedListItems)
+                        entryItems(displayedListItems.subList(0, groupsAt))
+                        shownGroups?.run { sections(onOpenThreadByRef) }
+                        entryItems(displayedListItems.subList(groupsAt, displayedListItems.size))
+
+                        // The bots' work is not a thread of the list: without one the list still says so (RN HomeScreen.tsx:992-1016).
+                        val onlyBots = displayedListItems.all { it is ThreadListV2Entry.BotsFoldHeader || it is ThreadListV2Entry.BotsFoldRow }
+                        if (onlyBots && savedDrafts.isEmpty() && !state.paging.isVisible) {
+                            item(key = "threads-empty-message", contentType = ThreadsListItemContentType.EMPTY_MESSAGE) {
+                                Box(Modifier.fillParentMaxHeight(EMPTY_MESSAGE_HEIGHT)) { ThreadsFilteredEmptyBody(state = state) }
                             }
                         }
 

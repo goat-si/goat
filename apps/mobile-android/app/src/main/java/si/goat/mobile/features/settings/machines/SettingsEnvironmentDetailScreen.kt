@@ -47,7 +47,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -82,7 +81,9 @@ import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsHub
 import si.goat.mobile.features.settings.SettingsRoute
 import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.localizedSettingsText
 import si.goat.mobile.features.settings.routeFor
+import si.goat.mobile.features.settings.pages.SettingsSwitch
 
 /**
  * Environment detail route screen (RN features/settings/SettingsEnvironmentDetailRouteScreen.tsx:55-598).
@@ -194,9 +195,11 @@ internal fun SettingsEnvironmentDetailContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = actions.back) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = colors.foreground)
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = localizedSettingsText("Back"), tint = colors.foreground)
             }
-            Text(state.title, style = MaterialTheme.typography.titleLarge, color = colors.foreground)
+            // A saved label is the person's own text; only the fallback title is translated.
+            val title = if (state.detail?.label.isNullOrBlank()) localizedSettingsText(state.title) else state.title
+            Text(title, style = MaterialTheme.typography.titleLarge, color = colors.foreground)
         }
 
         LazyColumn(
@@ -212,18 +215,18 @@ internal fun SettingsEnvironmentDetailContent(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         CircularProgressIndicator()
-                        Text("Loading environment\u2026", style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                        Text(localizedSettingsText("Loading environment\u2026"), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
                     }
                 }
                 state.loadError != null && state.detail == null -> item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(state.loadError!!, style = MaterialTheme.typography.bodyMedium, color = colors.danger)
-                        TextButton(onClick = viewModel::load) { Text("Retry") }
+                        Text(localizedSettingsText(state.loadError!!), style = MaterialTheme.typography.bodyMedium, color = colors.danger)
+                        TextButton(onClick = viewModel::load) { Text(localizedSettingsText("Retry")) }
                     }
                 }
                 state.isMissing -> item {
                     Text(
-                        "This environment is no longer saved on this device.",
+                        localizedSettingsText("This environment is no longer saved on this device."),
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.foregroundMuted,
                     )
@@ -249,7 +252,7 @@ internal fun SettingsEnvironmentDetailContent(
                     EnvironmentStatusCopy(state, detail)?.let { statusCopy ->
                         item {
                             Text(
-                                statusCopy,
+                                localizedSettingsText(statusCopy),
                                 modifier = Modifier.padding(horizontal = 8.dp),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.foregroundMuted,
@@ -259,20 +262,20 @@ internal fun SettingsEnvironmentDetailContent(
                     state.error?.let { err ->
                         item {
                             SelectionContainer {
-                                Text(err, modifier = Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodyMedium, color = colors.danger)
+                                Text(localizedSettingsText(err), modifier = Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodyMedium, color = colors.danger)
                             }
                         }
                     }
                     state.notice?.let { note ->
                         item {
-                            Text(note, modifier = Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                            Text(localizedSettingsText(note), modifier = Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
                         }
                     }
                     if (detail.hasConfig && !detail.outdated) {
                         val memoryTarget = SettingsTarget.Page(SettingsRoute.MEMORY, detail.environmentId)
                         if (detail.memoryReachable && actions.canOpen(memoryTarget)) {
                             item {
-                                DetailSectionCard("Memory") {
+                                DetailSectionCard(localizedSettingsText("Memory")) {
                                     Row(
                                         Modifier
                                             .fillMaxWidth()
@@ -289,7 +292,7 @@ internal fun SettingsEnvironmentDetailContent(
                                             modifier = Modifier.size(20.dp),
                                         )
                                         Text(
-                                            SettingsHub.memoryLabel(detail.label),
+                                            localizedSettingsText(SettingsHub.memoryLabel(detail.label)),
                                             Modifier.weight(1f),
                                             style = MaterialTheme.typography.bodyLarge,
                                             color = colors.foreground,
@@ -313,7 +316,7 @@ internal fun SettingsEnvironmentDetailContent(
                         ).filter { (route, _) -> actions.canOpen(SettingsTarget.Page(route, detail.environmentId)) }
                         if (hostControlRoutes.isNotEmpty()) {
                             item {
-                                DetailSectionCard("Host controls") {
+                                DetailSectionCard(localizedSettingsText("Host controls")) {
                                     hostControlRoutes.forEachIndexed { idx, (route, label) ->
                                         if (idx > 0) HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                                         Row(
@@ -325,7 +328,7 @@ internal fun SettingsEnvironmentDetailContent(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         ) {
-                                            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+                                            Text(localizedSettingsText(label), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
                                             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundTertiary)
                                         }
                                     }
@@ -343,10 +346,15 @@ internal fun SettingsEnvironmentDetailContent(
     state.pendingHubConfirm?.let { confirm ->
         AlertDialog(
             onDismissRequest = viewModel::dismissHubConfirm,
-            title = { Text(confirm.title) },
-            text = { Text(confirm.message) },
-            confirmButton = { TextButton(onClick = viewModel::confirmSetAsHub) { Text(confirm.confirmLabel) } },
-            dismissButton = { TextButton(onClick = viewModel::dismissHubConfirm) { Text(confirm.cancelLabel) } },
+            title = { Text(localizedSettingsText(confirm.title)) },
+            text = {
+                // The message is a routing sentence, plus the laptop warning as a second paragraph.
+                val unnamedHub = localizedSettingsText("your current Hub")
+                val paragraphs = confirm.message.split("\n\n").map { localizedSettingsText(it).replace("your current Hub", unnamedHub) }
+                Text(paragraphs.joinToString("\n\n"))
+            },
+            confirmButton = { TextButton(onClick = viewModel::confirmSetAsHub) { Text(localizedSettingsText(confirm.confirmLabel)) } },
+            dismissButton = { TextButton(onClick = viewModel::dismissHubConfirm) { Text(localizedSettingsText(confirm.cancelLabel)) } },
             containerColor = colors.card,
         )
     }
@@ -354,10 +362,10 @@ internal fun SettingsEnvironmentDetailContent(
     state.pendingServerUpdateConfirm?.let { confirm ->
         AlertDialog(
             onDismissRequest = viewModel::dismissServerUpdateConfirm,
-            title = { Text(confirm.title) },
-            text = { Text(confirm.message) },
-            confirmButton = { TextButton(onClick = viewModel::confirmServerUpdate) { Text(confirm.confirmLabel) } },
-            dismissButton = { TextButton(onClick = viewModel::dismissServerUpdateConfirm) { Text(confirm.cancelLabel) } },
+            title = { Text(localizedSettingsText(confirm.title)) },
+            text = { Text(localizedSettingsText(confirm.message)) },
+            confirmButton = { TextButton(onClick = viewModel::confirmServerUpdate) { Text(localizedSettingsText(confirm.confirmLabel)) } },
+            dismissButton = { TextButton(onClick = viewModel::dismissServerUpdateConfirm) { Text(localizedSettingsText(confirm.cancelLabel)) } },
             containerColor = colors.card,
         )
     }
@@ -365,12 +373,12 @@ internal fun SettingsEnvironmentDetailContent(
     if (state.pendingRemoveConfirm) {
         AlertDialog(
             onDismissRequest = viewModel::dismissRemoveConfirm,
-            title = { Text("Remove ${state.title}?") },
-            text = { Text("This removes the saved connection from this device. Files on that machine are not affected.") },
+            title = { Text(localizedSettingsText("Remove ${state.title}?")) },
+            text = { Text(localizedSettingsText("This removes the saved connection from this device. Files on that machine are not affected.")) },
             confirmButton = {
-                TextButton(onClick = viewModel::confirmRemove) { Text("Remove", color = colors.danger) }
+                TextButton(onClick = viewModel::confirmRemove) { Text(localizedSettingsText("Remove"), color = colors.danger) }
             },
-            dismissButton = { TextButton(onClick = viewModel::dismissRemoveConfirm) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = viewModel::dismissRemoveConfirm) { Text(localizedSettingsText("Cancel")) } },
             containerColor = colors.card,
         )
     }
@@ -402,7 +410,7 @@ private fun EnvironmentConnectionSection(
     var draftLabel by remember(detail.environmentId, detail.label) { mutableStateOf(detail.label) }
     var draftUrl by remember(detail.environmentId, detail.displayUrl) { mutableStateOf(detail.displayUrl.orEmpty()) }
 
-    DetailSectionCard("Connection") {
+    DetailSectionCard(localizedSettingsText("Connection")) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -432,7 +440,7 @@ private fun EnvironmentConnectionSection(
                     if (showHubBadge) HubPillBadge()
                 }
                 Text(
-                    text = statusText,
+                    text = localizedSettingsText(statusText),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                     color = colors.foregroundMuted,
                 )
@@ -444,14 +452,14 @@ private fun EnvironmentConnectionSection(
                     )
                 }
             }
-            Switch(
+            SettingsSwitch(
                 checked = detail.enabled,
                 enabled = state.pendingAction != "enable",
                 onCheckedChange = { viewModel.setEnabled(it) },
             )
             Icon(
                 if (state.connectionExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                contentDescription = if (state.connectionExpanded) "Collapse connection actions" else "Expand connection actions",
+                contentDescription = localizedSettingsText(if (state.connectionExpanded) "Collapse connection actions" else "Expand connection actions"),
                 tint = colors.foregroundMuted,
             )
         }
@@ -464,7 +472,7 @@ private fun EnvironmentConnectionSection(
                 OutlinedTextField(
                     value = draftLabel,
                     onValueChange = { draftLabel = it },
-                    label = { Text("Label") },
+                    label = { Text(localizedSettingsText("Label")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -478,7 +486,7 @@ private fun EnvironmentConnectionSection(
                     )
                 } else {
                     Text(
-                        text = "Managed over GOAT relay.",
+                        text = localizedSettingsText("Managed over GOAT relay."),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
@@ -515,7 +523,7 @@ private fun EnvironmentConnectionSection(
 @Composable
 private fun EnvironmentWorktreesSection(onOpen: () -> Unit) {
     val colors = GoatTheme.colors
-    DetailSectionCard("Storage") {
+    DetailSectionCard(localizedSettingsText("Storage")) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -538,7 +546,7 @@ private fun EnvironmentRoutesCard(
 ) {
     val colors = GoatTheme.colors
     var permissionsOpen by remember(detail.environmentId) { mutableStateOf(false) }
-    DetailSectionCard("Routes") {
+    DetailSectionCard(localizedSettingsText("Routes")) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -548,7 +556,7 @@ private fun EnvironmentRoutesCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Your permissions",
+                text = localizedSettingsText("Your permissions"),
                 style = MaterialTheme.typography.bodyLarge,
                 color = colors.foreground,
                 modifier = Modifier.weight(1f),
@@ -590,7 +598,7 @@ private fun EnvironmentRoutesCard(
                 modifier = Modifier.size(20.dp),
             )
             Text(
-                text = "Add route",
+                text = localizedSettingsText("Add route"),
                 style = MaterialTheme.typography.bodyLarge,
                 color = colors.foreground,
             )
@@ -606,9 +614,9 @@ private fun PermissionScopeRow(label: String, granted: Boolean) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = colors.foreground)
+        Text(localizedSettingsText(label), style = MaterialTheme.typography.bodySmall, color = colors.foreground)
         Text(
-            text = if (granted) "Allowed" else "Not granted",
+            text = localizedSettingsText(if (granted) "Allowed" else "Not granted"),
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
         )
@@ -630,24 +638,24 @@ private fun EnvironmentHubRoleSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    if (candidate.isCurrentHub) stringResource(R.string.settings_suite_current_hub) else "Secondary machine",
+                    if (candidate.isCurrentHub) stringResource(R.string.settings_suite_current_hub) else localizedSettingsText("Secondary machine"),
                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
                     color = colors.foreground,
                 )
                 if (candidate.isCurrentHub) HubPillBadge()
             }
             Text(
-                "Always-on primary machine that coordinates your fleet, mobile sync, and bots.",
+                localizedSettingsText("Always-on primary machine that coordinates your fleet, mobile sync, and bots."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )
             if (!candidate.isCurrentHub) {
                 if (candidate.sleepProne && candidate.canSetAsHub) {
-                    Text(HUB_LAPTOP_WARNING, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                    Text(localizedSettingsText(HUB_LAPTOP_WARNING), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                 }
                 if (!candidate.canSetAsHub && candidate.disabledReason != null) {
                     Text(
-                        hubDisabledReasonCopy(candidate.disabledReason),
+                        localizedSettingsText(hubDisabledReasonCopy(candidate.disabledReason)),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )

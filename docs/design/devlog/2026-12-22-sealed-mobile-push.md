@@ -133,6 +133,11 @@ Observed on `f3177da422`, on a Mac build machine, unless a line says otherwise.
   skipped) pass.
 - `goat2-host` test `fresh_session_task_keeps_one_thread_and_starts_each_run_in_a_new_session` (`mcp_schedule`) fails with
   `no_active_run`: 15 of 15 runs here and 10 of 10 on `goat2` at `04f0236463` without this branch.
+- Merged `goat2` at `a08db6b04e`. Android now files readable pushes under the id a computer was paired as, while a sealed payload has the
+  computer's own id. Sealed alerts therefore take the paired id from their key, and a remote clear matches alerts under either id.
+  Without that second part three `SealedPushTest` cases fail. iOS compares the structural key it stored and needed no change. On the
+  merged tree: workspace clippy, discipline, ratchets, layers, parity, vectors, the client-core and client-ffi tests, the push tests of
+  host-ports and host-ws, and the Android unit tests (3780, 13 skipped) pass.
 
 NOT RUN: the Android APK and emulator on the merged tree. Packaging now needs NDK 27.1.12297006, which the build machine lacks. The
 screenshots in the PR are from `43af406d5c`.

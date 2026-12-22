@@ -12,6 +12,7 @@ import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.resolveThreadChildKind
+import si.goat.mobile.features.threads.list.childThreadPreview
 import si.goat.mobile.navigation.GoatThreadRef
 
 /**
@@ -211,7 +212,7 @@ fun projectThreadAgentsSheetSections(
         } else {
             null
         }
-        val detail = summary.lastMessagePreview.takeIf { it.isNotBlank() } ?: meta?.lastError
+        val detail = childThreadPreview(summary.lastMessagePreview) ?: meta?.lastError
         val workspaceBranch = !meta?.branchName.isNullOrBlank()
         val workspaceLabel = meta?.branchName?.takeIf { it.isNotBlank() }
             ?: summary.projectName.takeIf { it.isNotBlank() }

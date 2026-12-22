@@ -6,7 +6,6 @@
 // subscribeRecordingInputs). GOAT 2: subscribeRecordingPrivate, and a closed tab's recording ends with the tab.
 import { redactAxTreePasswords } from "@goat2/browser-core";
 import { createAnnotationCapture } from "./AnnotationCapture.ts";
-import { createBackgroundTabLifecycle } from "./backgroundTabLifecycle.ts";
 import type { BeforeUnloadPrompt, JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
 import { createControlSessions } from "./ControlSession.ts";
 import { dispatchGuestDirectInput, scrollAtPointViaCdp, scrollOffsetsAtPointViaCdp } from "./GuestDirectKeyInput.ts";
@@ -28,6 +27,7 @@ import {
 import { createManagedPopupRegistry } from "./PopupLifecycle.ts";
 import { isSensitiveSubframeUrl } from "./CaptureRedaction.ts";
 import { SNAPSHOT_STYLES, type AxNode, type DomSnapshot, type FrameTreeNode } from "./automation/ObservationDraftBuilder.ts";
+import { rootScrollOf, snapshotInCssPixels, snapshotScaleOf } from "./automation/snapshotGeometry.ts";
 import {
   attempt,
   CapturePageTimeoutError,
@@ -640,7 +640,7 @@ export const createPreviewManager = (
           const nodeCount = metrics.metrics?.find((metric) => metric.name === "Nodes")?.value ?? 0;
           if (nodeCount > MAX_OBSERVE_NODES) return "unavailable";
           const topUrl = wc.getURL();
-          const [snapshot, ax, frames, topCookies, layoutMetrics] = await Promise.all([
+          const [rawSnapshot, ax, frames, topCookies, layoutMetrics] = await Promise.all([
             send("DOMSnapshot.captureSnapshot", {
               computedStyles: [...SNAPSHOT_STYLES],
               includePaintOrder: true,
@@ -652,6 +652,8 @@ export const createPreviewManager = (
             readObservationCookies(send, topUrl),
             send("Page.getLayoutMetrics").catch(() => null),
           ]);
+          const scale = snapshotScaleOf(layoutMetrics);
+          const snapshot = snapshotInCssPixels(rawSnapshot as DomSnapshot, scale);
           const cssVp = (layoutMetrics as {
             cssLayoutViewport?: { clientWidth?: unknown; clientHeight?: unknown };
             layoutViewport?: { clientWidth?: unknown; clientHeight?: unknown };
@@ -669,15 +671,15 @@ export const createPreviewManager = (
           const mainAxNodes: AxNode[] = (((ax as { nodes?: ReadonlyArray<AxNode> } | null)?.nodes) ?? []).map((node) =>
             rootFrameId ? { ...node, frameId: rootFrameId } : node,
           );
-          const extraFrameUrls = collectSafeInProcessFrameUrls(snapshot as DomSnapshot, frameTree).filter((u) => u !== topUrl);
+          const extraFrameUrls = collectSafeInProcessFrameUrls(snapshot, frameTree).filter((u) => u !== topUrl);
           const [childAxNodes, extraCookies] = await Promise.all([
-            collectChildFrameAxNodes(send, snapshot as DomSnapshot, frameTree),
+            collectChildFrameAxNodes(send, snapshot, frameTree),
             extraFrameUrls.length > 0 ? readObservationCookies(send, extraFrameUrls) : Promise.resolve(null),
           ]);
           const mergedCookies = extraCookies ? [...topCookies.cookies, ...extraCookies.cookies] : topCookies.cookies;
           const cookiesComplete = topCookies.cookiesComplete && (extraCookies ? extraCookies.cookiesComplete : true);
-          oopifRouter.setInProcessFrames(tabId, collectSafeInProcessFrameIds(snapshot as DomSnapshot, frameTree));
-          const hasOopifs = frameTree !== undefined && hasOutOfProcessFrames(snapshot as DomSnapshot, frameTree);
+          oopifRouter.setInProcessFrames(tabId, collectSafeInProcessFrameIds(snapshot, frameTree));
+          const hasOopifs = frameTree !== undefined && hasOutOfProcessFrames(snapshot, frameTree);
           if (!hasOopifs) oopifRouter.setTabRoutes(tabId, []);
           const flattened = session.debugger as unknown as FlattenedDebugger;
           return {
@@ -689,7 +691,7 @@ export const createPreviewManager = (
             cookiesComplete,
             metadataSourcesComplete: hasCompleteMetadataSources(snapshot, ax, frames, metrics),
             ...(viewport !== undefined ? { viewport } : {}),
-            ...(hasOopifs && frameTree ? { stitchOopifs: oopifRouter.createOopifStitcher(tabId, flattened, frameTree) } : {}),
+            ...(hasOopifs && frameTree ? { stitchOopifs: oopifRouter.createOopifStitcher(tabId, flattened, frameTree, { scroll: rootScrollOf(snapshot), scale }) } : {}),
           } as Awaited<ReturnType<Parameters<typeof createAutomationPorts>[0]["tabs"]["observeSources"]>>;
         } catch {
           return wc.isDestroyed() ? null : "unavailable";
@@ -783,20 +785,6 @@ export const createPreviewManager = (
     tabs.clearOpenLinkListeners();
     recordings.clearListeners();
   };
-
-  const setTabHiddenIfLive = (tabId: string, hidden: boolean): void => {
-    const id = store.get().get(tabId)?.webContentsId;
-    const wc = id == null ? null : port.fromId(id);
-    if (wc && !wc.isDestroyed()) void control.setTabHidden(tabId, wc, hidden);
-  };
-  const backgroundLifecycle = createBackgroundTabLifecycle({
-    onFreeze: (tabId) => setTabHiddenIfLive(tabId, true),
-    onResume: (tabId) => setTabHiddenIfLive(tabId, false),
-    onUnload: (tabId) => setTabHiddenIfLive(tabId, true),
-    onIdleClose: async (tabId) => { await tabs.closeTab(tabId); },
-    onApplyAudioMuted: (tabId, muted) => { void tabs.setAudioMuted(tabId, muted).catch(() => undefined); },
-    onStrictClose: async (tabId) => { await closeTab(tabId); },
-  });
 
   return {
     setMainWindow,
@@ -976,7 +964,6 @@ export const createPreviewManager = (
     screencast,
     /** Test access to the recordings. */
     recording: recordings,
-    backgroundLifecycle,
     destroy,
   };
 };

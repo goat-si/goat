@@ -162,7 +162,7 @@ class MainActivity : FragmentActivity() {
         // RN opens the launch link once per process (App.tsx:231-257, getInitialURL), not again on recreation.
         if (!shell.launchLinkTaken) {
             shell.launchLinkTaken = true
-            deliverLink(intent)
+            if (!isRepeatedShare(intent, restored = savedInstanceState != null)) deliverLink(intent)
         }
         setContent {
             if (demoClient == null) si.goat.mobile.core.push.RequestPairedPhonePermission(client)
@@ -389,6 +389,12 @@ class MainActivity : FragmentActivity() {
 
     companion object {
         private const val REQUEST_CODE_RECORD_AUDIO: Int = 0x60A7
+
+        /** An activity Android restores, or opens from Recents, still has the share it was started with. That share is on disk. */
+        internal fun isRepeatedShare(intent: Intent?, restored: Boolean): Boolean {
+            if (intent?.action != Intent.ACTION_SEND && intent?.action != Intent.ACTION_SEND_MULTIPLE) return false
+            return restored || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        }
 
         /**
          * Applies the stored per-app locale below Android 13 (`S10-07`). On API 33+,

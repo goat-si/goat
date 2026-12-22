@@ -5,7 +5,9 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.onLongClick
+import si.goat.mobile.R
 import si.goat.mobile.core.media.MessageAttachmentRef
 import si.goat.mobile.core.media.TurnArtifactTarget
 import si.goat.mobile.features.richcontent.TurnArtifactChips
@@ -82,8 +84,18 @@ private val FooterStyle = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Me
 
 internal fun steerIntentBadge(intent: ThreadFeedInputIntent, unread: Boolean): String? = when {
     !intent.isSteer -> null
-    unread -> "Steer · waiting to be read"
-    else -> "Steer"
+    unread -> STEER_UNREAD_BADGE
+    else -> STEER_BADGE
+}
+
+private const val STEER_BADGE = "Steer"
+private const val STEER_UNREAD_BADGE = "Steer · waiting to be read"
+
+@Composable
+private fun intentBadgeText(badge: String): String = when (badge) {
+    STEER_UNREAD_BADGE -> stringResource(R.string.b23t_steer_unread)
+    STEER_BADGE -> stringResource(R.string.b23t_steer)
+    else -> badge
 }
 
 /** What the footer under a user message shows (RN `renderMessageEntry.tsx:527-585`). */
@@ -122,6 +134,7 @@ internal fun ThreadUserMessageRow(
     val copyText = remember(displayBody, item.body) { ComposerContextDisplay.forCopy(displayBody.ifBlank { item.body }) }
     val promptLink = remember(copyText) { ThreadPromptLink.linkForMessage(copyText) }
     var showPromptLinkMenu by remember(item.id) { mutableStateOf(false) }
+    val actionsLabel = stringResource(R.string.b23t_message_actions)
 
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
@@ -141,7 +154,7 @@ internal fun ThreadUserMessageRow(
                                     )
                                 }
                                 .semantics {
-                                    onLongClick(label = "Message actions") {
+                                    onLongClick(label = actionsLabel) {
                                         onOpenActions()
                                         true
                                     }
@@ -161,12 +174,11 @@ internal fun ThreadUserMessageRow(
                         itemId = item.id,
                         bubbleColor = colors.groupedCard,
                     ) {
-                        MarkdownMessageBody(
-                            markdown = displayBody,
+                        UserMessageMarkdown(
+                            text = displayBody,
+                            messageId = item.id,
                             onCopyCode = onCopy,
                             onOpenThreadLink = onOpenThreadLink,
-                            inCardContainer = true,
-                            highlightComposerTokens = true,
                         )
                     }
                 }
@@ -183,23 +195,24 @@ internal fun ThreadUserMessageRow(
                     Icons.Rounded.SubdirectoryArrowRight, null, tint = colors.foregroundTertiary,
                     modifier = Modifier.size(12.dp),
                 )
-                Text(badge, style = GoatTheme.textAppearance.text(FooterStyle), color = colors.foregroundMuted)
+                Text(intentBadgeText(badge), style = GoatTheme.textAppearance.text(FooterStyle), color = colors.foregroundMuted)
                 Text("·", style = GoatTheme.textAppearance.text(FooterStyle), color = colors.foregroundMuted)
             }
             Text(
-                if (footer.pending) "Pending" else item.timestampLabel,
+                if (footer.pending) stringResource(R.string.b23t_pending) else item.timestampLabel,
                 style = GoatTheme.textAppearance.text(FooterStyle), color = colors.foregroundMuted,
             )
-            footer.onPromoteToSteer?.let { steer -> ReplyActionButton(Icons.Rounded.Bolt, "Steer now", steer) }
-            footer.onMoveQueuedUp?.let { moveUp -> ReplyActionButton(Icons.Rounded.KeyboardArrowUp, "Move up in queue", moveUp) }
-            footer.onMoveQueuedDown?.let { moveDown -> ReplyActionButton(Icons.Rounded.KeyboardArrowDown, "Move down in queue", moveDown) }
-            footer.onEditPending?.let { edit -> ReplyActionButton(Icons.Outlined.Edit, "Edit message", edit) }
-            footer.onCancelQueued?.let { cancel -> ReplyActionButton(Icons.Rounded.Close, "Cancel queued message", cancel) }
+            footer.onPromoteToSteer?.let { steer -> ReplyActionButton(Icons.Rounded.Bolt, stringResource(R.string.b23t_steer_now), steer) }
+            footer.onMoveQueuedUp?.let { moveUp -> ReplyActionButton(Icons.Rounded.KeyboardArrowUp, stringResource(R.string.b23t_queue_up), moveUp) }
+            footer.onMoveQueuedDown?.let { moveDown -> ReplyActionButton(Icons.Rounded.KeyboardArrowDown, stringResource(R.string.b23t_queue_down), moveDown) }
+            footer.onEditPending?.let { edit -> ReplyActionButton(Icons.Outlined.Edit, stringResource(R.string.b23t_edit_message), edit) }
+            footer.onCancelQueued?.let { cancel -> ReplyActionButton(Icons.Rounded.Close, stringResource(R.string.b23t_cancel_queued), cancel) }
+            if (!footer.pending) ThreadUserMessageBranchFooterActions(item)
             if (copyText.isNotBlank()) {
                 Box {
                     ReplyActionButton(
                         icon = Icons.Outlined.ContentCopy,
-                        label = "Copy message",
+                        label = stringResource(R.string.b23t_copy_message),
                         onClick = { onCopy(copyText) },
                         onLongClick = if (promptLink != null && footer.onCopyPromptLink != null) {
                             { showPromptLinkMenu = true }
@@ -213,7 +226,7 @@ internal fun ThreadUserMessageRow(
                             onDismissRequest = { showPromptLinkMenu = false },
                         ) {
                             DropdownMenuItem(
-                                text = { Text("Copy prompt link") },
+                                text = { Text(stringResource(R.string.b23t_copy_prompt_link)) },
                                 leadingIcon = {
                                     Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(16.dp))
                                 },
@@ -227,16 +240,17 @@ internal fun ThreadUserMessageRow(
                 }
             }
             if (onOpenActions != null) {
-                ReplyActionButton(Icons.Rounded.MoreHoriz, "Message actions", onOpenActions)
+                ReplyActionButton(Icons.Rounded.MoreHoriz, actionsLabel, onOpenActions)
             }
         }
+        if (!footer.pending) ThreadMessageBranchSwitcherPill(item.id)
         footer.waitReason?.let { reason ->
             Text(
                 reason, style = GoatTheme.textAppearance.text(TextStyle(fontSize = 12.sp)), color = colors.foregroundMuted,
                 modifier = Modifier.padding(end = 2.dp),
             )
         }
-        footer.onRetry?.let { retry -> TextButton(onClick = retry) { Text("Retry", color = colors.foreground) } }
+        footer.onRetry?.let { retry -> TextButton(onClick = retry) { Text(stringResource(R.string.action_retry), color = colors.foreground) } }
     }
 }
 
@@ -270,6 +284,7 @@ internal fun ThreadAssistantMessageRow(
 ) {
     val colors = GoatTheme.colors
     val haptic = LocalHapticFeedback.current
+    val actionsLabel = stringResource(R.string.b23t_message_actions)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -285,7 +300,7 @@ internal fun ThreadAssistantMessageRow(
                             )
                         }
                         .semantics {
-                            onLongClick(label = "Message actions") {
+                            onLongClick(label = actionsLabel) {
                                 onOpenActions()
                                 true
                             }
@@ -312,11 +327,11 @@ internal fun ThreadAssistantMessageRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                ReplyActionButton(Icons.Outlined.ContentCopy, "Copy response", footer.onCopy)
-                footer.onFork?.let { ReplyActionButton(Icons.Outlined.CallSplit, "Fork", it) }
-                footer.onRead?.let { ReplyActionButton(Icons.AutoMirrored.Outlined.MenuBook, "Read", it) }
+                ReplyActionButton(Icons.Outlined.ContentCopy, stringResource(R.string.b23t_copy_response), footer.onCopy)
+                footer.onFork?.let { ReplyActionButton(Icons.Outlined.CallSplit, stringResource(R.string.b23t_fork), it) }
+                footer.onRead?.let { ReplyActionButton(Icons.AutoMirrored.Outlined.MenuBook, stringResource(R.string.b23t_read), it) }
                 if (onOpenActions != null) {
-                    ReplyActionButton(Icons.Rounded.MoreHoriz, "Message actions", onOpenActions)
+                    ReplyActionButton(Icons.Rounded.MoreHoriz, actionsLabel, onOpenActions)
                 }
                 Text(item.timestampLabel, style = GoatTheme.textAppearance.text(FooterStyle), color = colors.foregroundMuted)
             }
@@ -393,7 +408,7 @@ internal fun ThreadAssistantReader(text: String, onClose: () -> Unit) {
                 .navigationBarsPadding(),
         ) {
             Row(Modifier.fillMaxWidth().padding(end = 8.dp), horizontalArrangement = Arrangement.End) {
-                GoatHeaderCircleButton(icon = Icons.Rounded.Close, contentDescription = "Close", onClick = onClose)
+                GoatHeaderCircleButton(icon = Icons.Rounded.Close, contentDescription = stringResource(R.string.action_close), onClick = onClose)
             }
             SelectionContainer(Modifier.weight(1f)) {
                 CompositionLocalProvider(LocalInsideSelectionContainer provides true) {

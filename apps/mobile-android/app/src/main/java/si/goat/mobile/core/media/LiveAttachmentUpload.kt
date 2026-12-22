@@ -7,7 +7,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
@@ -43,14 +42,11 @@ internal class LiveAttachmentUpload(
             val uri = Uri.parse(attachment.uriString ?: error("missing content"))
             require(uri.scheme == "content" || uri.scheme == "file")
             val name = attachment.name.trim()
-            val rawMime = attachment.mimeType?.trim().orEmpty().lowercase()
-            val mime = if (rawMime == "image/jpg") "image/jpeg" else rawMime
-            require(name.isNotEmpty() && name.length <= 255 && mime.isNotEmpty() && mime.length <= 100)
-            val isImage = attachment.kind == AttachmentKind.IMAGE || mime.startsWith("image/", ignoreCase = true)
-            if (isImage) {
-                require(mime in setOf("image/gif", "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"))
-            }
-            val wireAsImage = isImage && mime in setOf("image/gif", "image/jpeg", "image/png", "image/webp")
+            val mime = uploadMimeType(name, attachment.mimeType)
+            require(name.isNotEmpty() && name.length <= 255 && mime.length <= 100)
+            // Every other type (HEIC, SVG, BMP, TIFF, AVIF, documents) is a file: the host takes only these four as images
+            // (goat2-host-assets uploads.rs AttachmentImageMimeType).
+            val wireAsImage = mime in setOf("image/gif", "image/jpeg", "image/png", "image/webp")
             val max = if (wireAsImage) 10 * 1024 * 1024 else 50 * 1024 * 1024
             val bytes = withContext(Dispatchers.IO) {
                 val stream = openContent(uri) ?: error("missing content")
@@ -92,6 +88,26 @@ internal class LiveAttachmentUpload(
         } catch (_: Exception) {
             throw IllegalStateException("Attachment upload failed.")
         }
+    }
+}
+
+/** The type another app named, or the one the name stands for when it named none. */
+private fun uploadMimeType(name: String, named: String?): String {
+    val type = named?.trim().orEmpty().lowercase()
+    if (type == "image/jpg") return "image/jpeg"
+    if (type.isNotEmpty() && '*' !in type) return type
+    return when (name.substringAfterLast('.', "").lowercase()) {
+        "png" -> "image/png"
+        "jpg", "jpeg" -> "image/jpeg"
+        "gif" -> "image/gif"
+        "webp" -> "image/webp"
+        "heic" -> "image/heic"
+        "heif" -> "image/heif"
+        "svg" -> "image/svg+xml"
+        "bmp" -> "image/bmp"
+        "tif", "tiff" -> "image/tiff"
+        "avif" -> "image/avif"
+        else -> "application/octet-stream"
     }
 }
 

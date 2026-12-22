@@ -200,6 +200,24 @@ class SealedPushTest {
         assertEquals(1, manager.activeNotifications.size)
     }
 
+    /** The payload has the computer's own id, "env_1"; this phone keeps it as "mac". */
+    @Test fun aClearFindsAlertsUnderEitherNameOfTheComputer() {
+        val key = key(valid)
+        assertTrue(store.add(key))
+        val thread = "env:env_1/thr:thr_abc"
+        GoatPushMessageHandler.onPushData(context, seal(key, 5, "alert", "$thread/req:req_42"))
+        val sealed = manager.activeNotifications.single().notification
+        assertEquals("mac", sealed.extras.getString("goat.host"))
+        assertEquals("mac", shadowOf(sealed.contentIntent).savedIntent.getStringExtra("environmentId"))
+        for (host in listOf("mac", "env_1", "other")) {
+            val socket = """{"type":"phone_alert","eventId":"sock-$host","threadId":"thr_abc","kind":"bot_reply","viaPush":false}"""
+            PhoneAlertPoster(context, foreground = { false }).onFrame(host, socket, NotificationPrivacyMode.SAFE_GENERIC)
+        }
+        assertEquals(4, manager.activeNotifications.size)
+        GoatPushMessageHandler.onPushData(context, seal(key, 6, "clear", thread) { put("tsMs", System.currentTimeMillis() + 1) })
+        assertEquals("another computer's alert stays", "other", manager.activeNotifications.single().notification.extras.getString("goat.host"))
+    }
+
     @Test fun aLateClearLeavesTheAlertsSentAfterIt() {
         val key = key(valid)
         assertTrue(store.add(key))

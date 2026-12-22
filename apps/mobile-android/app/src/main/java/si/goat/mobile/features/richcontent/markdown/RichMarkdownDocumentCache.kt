@@ -160,7 +160,7 @@ internal class StreamingRichMarkdownParser(
                     rustSessionMarkdown = markdown
                     val rustDoc = session.richSnapshot(RustRichMarkdownOptions())
                     val budgeted = budgetedGenUiFenceOffsets(markdown, streaming = true, initialBudget = initialBudget)
-                    val blocks = RustRichMarkdownBridge.projectToRichBlocks(rustDoc, markdown, 0, budgeted)
+                    val blocks = resolveReferenceLinks(RustRichMarkdownBridge.projectToRichBlocks(rustDoc, markdown, 0, budgeted))
                     ParsedRichDocument(blocks = blocks, images = collectMarkdownImages(blocks))
                 }.getOrNull()
                 if (updated != null) {
@@ -374,8 +374,14 @@ private fun shiftRichBlockOffset(block: RichBlock, delta: Int): RichBlock {
     return when (block) {
         is RichBlock.Heading -> block.copy(sourceOffset = block.sourceOffset + delta)
         is RichBlock.Paragraph -> block.copy(sourceOffset = block.sourceOffset + delta)
-        is RichBlock.ListBlock -> block.copy(sourceOffset = block.sourceOffset + delta)
-        is RichBlock.Quote -> block.copy(sourceOffset = block.sourceOffset + delta)
+        is RichBlock.ListBlock -> block.copy(
+            sourceOffset = block.sourceOffset + delta,
+            items = block.items.map { item -> item.copy(blocks = item.blocks.map { shiftRichBlockOffset(it, delta) }) },
+        )
+        is RichBlock.Quote -> block.copy(
+            sourceOffset = block.sourceOffset + delta,
+            children = block.children.map { shiftRichBlockOffset(it, delta) },
+        )
         is RichBlock.Rule -> block.copy(sourceOffset = block.sourceOffset + delta)
         is RichBlock.Table -> block.copy(sourceOffset = block.sourceOffset + delta)
         is RichBlock.MathDisplay -> block.copy(sourceOffset = block.sourceOffset + delta)

@@ -70,6 +70,7 @@ import si.goat.mobile.features.settings.account.account
 import si.goat.mobile.features.settings.scheduledtasks.canManageTasks
 import si.goat.mobile.features.settings.bot.isCustomAutomationOrProjectRoute
 import si.goat.mobile.features.settings.localizedSettingsText
+import si.goat.mobile.features.settings.snapshotFor
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2Screen
 import si.goat.mobile.features.settings.notifications.rememberSettingsNotificationsCopy
 import si.goat.mobile.features.settings.provideraccounts.SettingsProviderAccountsScreen
@@ -108,7 +109,7 @@ fun SettingsSubScreen(
     LaunchedEffect(viewModel) { if (viewModel.uiState.value.loadState is SettingsSuiteLoadState.Idle) viewModel.load() }
     val notificationsCopy = if (route == SettingsRoute.NOTIFICATIONS) rememberSettingsNotificationsCopy() else SettingsNotificationsCopy.ENGLISH
     val page = if (route == SettingsRoute.ACCOUNT_DELETE) null else state.page(route, environmentId, notificationsCopy)
-    val loadedSnapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
+    val loadedSnapshot = state.snapshotFor(route)
     val suppressTopError = route == SettingsRoute.ACCOUNT_DELETE
     val suppressTopStatus = (route == SettingsRoute.ACCOUNT && loadedSnapshot?.account?.deleted == true) ||
         (route == SettingsRoute.NOTIFICATIONS && state.testNotificationSent)
@@ -132,7 +133,7 @@ fun SettingsSubScreen(
             }
             trailing?.invoke()
             if (route == SettingsRoute.SCHEDULED_TASKS && actions.canOpen(SettingsTarget.ScheduledTaskNew)) {
-                val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
+                val snapshot = state.snapshotFor(route)
                 if (snapshot != null) {
                     TaskCreateButton(scheduledTaskTargets(snapshot, state.effectiveScope).filter { it.canManageTasks }, actions)
                 }
@@ -144,7 +145,7 @@ fun SettingsSubScreen(
         if (!suppressTopError) state.actionErrorMessage?.let { message ->
             Surface(color = colors.dangerSurface) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(message.ifBlank { notSaved }, Modifier.weight(1f).padding(16.dp), color = colors.danger)
+                    Text(localizedSettingsText(message).ifBlank { notSaved }, Modifier.weight(1f).padding(16.dp), color = colors.danger)
                     IconButton(onClick = viewModel::dismissBanners) {
                         Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.settings_suite_dismiss))
                     }
@@ -161,23 +162,23 @@ fun SettingsSubScreen(
                 }
             }
         }
-        when (val body = settingsSubScreenBody(state)) {
+        when (val body = settingsSubScreenBody(state, route)) {
             SettingsSubScreenBody.Loading -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator()
                 Text(stringResource(R.string.settings_suite_loading_settings), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             }
             is SettingsSubScreenBody.Failed -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(stringResource(R.string.settings_suite_load_failed), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                Text(body.message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                Text(localizedSettingsText(body.message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
                 TextButton(onClick = { viewModel.load() }) { Text(stringResource(R.string.settings_suite_retry)) }
             }
             SettingsSubScreenBody.Ready -> if (local == null) SettingsSubScreenContent(route, page, viewModel, state, actions, environmentId)
         }
-        if (local != null && state.loadState !is SettingsSuiteLoadState.Loading) {
+        if (local != null && (page != null || state.loadState !is SettingsSuiteLoadState.Loading)) {
             val ui = state.pageUi().copy(notificationsCopy = notificationsCopy, testNotificationSent = local.testSent)
             val controls = localNotificationControls(local.prefs, ui)
             val sections = listOf(section(*controls.toTypedArray(), title = "GOAT Bot")) + page?.sections.orEmpty().drop(1)
-            if (local.testFailed) Text(SettingsNotificationsModel.TEST_FAILED_MESSAGE, color = colors.danger)
+            if (local.testFailed) Text(localizedSettingsText(SettingsNotificationsModel.TEST_FAILED_MESSAGE), color = colors.danger)
             SettingsPageContent(SettingsPage(route, title, sections), viewModel, actions, local)
         }
     }
@@ -194,10 +195,14 @@ internal sealed interface SettingsSubScreenBody {
     data object Ready : SettingsSubScreenBody
 }
 
-internal fun settingsSubScreenBody(state: SettingsSuiteUiState): SettingsSubScreenBody = when (val load = state.loadState) {
-    SettingsSuiteLoadState.Idle, SettingsSuiteLoadState.Loading -> SettingsSubScreenBody.Loading
-    is SettingsSuiteLoadState.Failed -> SettingsSubScreenBody.Failed(load.message)
-    is SettingsSuiteLoadState.Loaded -> SettingsSubScreenBody.Ready
+internal fun settingsSubScreenBody(state: SettingsSuiteUiState, route: SettingsRoute? = null): SettingsSubScreenBody {
+    // This phone's own pages need no computer, so they are drawn during the load and after a failed one.
+    if (route != null && state.snapshotFor(route) != null) return SettingsSubScreenBody.Ready
+    return when (val load = state.loadState) {
+        SettingsSuiteLoadState.Idle, SettingsSuiteLoadState.Loading -> SettingsSubScreenBody.Loading
+        is SettingsSuiteLoadState.Failed -> SettingsSubScreenBody.Failed(load.message)
+        is SettingsSuiteLoadState.Loaded -> if (route == null) SettingsSubScreenBody.Ready else SettingsSubScreenBody.Loading
+    }
 }
 
 @Composable

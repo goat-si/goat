@@ -145,7 +145,7 @@ internal fun SettingsLiveVoiceByokSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = LiveVoiceByokCodec.SECTION_TITLE,
+                text = localizedSettingsText(LiveVoiceByokCodec.SECTION_TITLE),
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.foregroundMuted,
             )
@@ -153,7 +153,7 @@ internal fun SettingsLiveVoiceByokSection(
                 onClick = { controller.loadLiveVoiceByok(activeEnv.id) },
                 enabled = !state.liveVoiceLoading && !busy,
             ) {
-                Text(if (state.liveVoiceLoading) "Checking\u2026" else "Refresh", color = colors.foreground)
+                Text(localizedSettingsText(if (state.liveVoiceLoading) "Checking\u2026" else "Refresh"), color = colors.foreground)
             }
         }
 
@@ -161,7 +161,7 @@ internal fun SettingsLiveVoiceByokSection(
             Column(Modifier.fillMaxWidth()) {
                 if (environments.size > 1) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Connected computer", style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
+                        Text(localizedSettingsText("Connected computer"), style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             environments.forEach { env ->
                                 FilterChip(
@@ -178,7 +178,7 @@ internal fun SettingsLiveVoiceByokSection(
 
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Hearing (speech-to-text)", style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
+                        Text(localizedSettingsText("Hearing (speech-to-text)"), style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             LiveVoiceHearingProvider.entries.forEach { opt ->
                                 val byok = opt.byokProvider()
@@ -187,13 +187,13 @@ internal fun SettingsLiveVoiceByokSection(
                                     selected = settings.hearingProvider == opt,
                                     onClick = { controller.updateByokSettings(settings.copy(hearingProvider = opt)) },
                                     enabled = enabled,
-                                    label = { Text(opt.displayLabel) },
+                                    label = { Text(localizedSettingsText(opt.displayLabel)) },
                                 )
                             }
                         }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Speaking (text-to-speech)", style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
+                        Text(localizedSettingsText("Speaking (text-to-speech)"), style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             LiveVoiceSpeakingProvider.entries.forEach { opt ->
                                 val byok = opt.byokProvider()
@@ -202,7 +202,7 @@ internal fun SettingsLiveVoiceByokSection(
                                     selected = settings.speakingProvider == opt,
                                     onClick = { controller.updateByokSettings(settings.copy(speakingProvider = opt)) },
                                     enabled = enabled,
-                                    label = { Text(opt.displayLabel) },
+                                    label = { Text(localizedSettingsText(opt.displayLabel)) },
                                 )
                             }
                         }
@@ -228,7 +228,7 @@ internal fun SettingsLiveVoiceByokSection(
                         ) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(entry.label, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-                                Text(entry.keySource.statusLabel, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                                Text(localizedSettingsText(entry.keySource.statusLabel), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                             }
                             if (!isEditing) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -236,14 +236,14 @@ internal fun SettingsLiveVoiceByokSection(
                                         onClick = { controller.beginEditingByokKey(entry.provider) },
                                         enabled = !busy,
                                     ) {
-                                        Text(if (entry.hasStoredKey) "Replace key" else "Add key")
+                                        Text(localizedSettingsText(if (entry.hasStoredKey) "Replace key" else "Add key"))
                                     }
                                     if (entry.hasStoredKey) {
                                         TextButton(
                                             onClick = { controller.removeByokKey(entry.provider) },
                                             enabled = !busy,
                                         ) {
-                                            Text("Remove", color = colors.danger)
+                                            Text(localizedSettingsText("Remove"), color = colors.danger)
                                         }
                                     }
                                 }
@@ -254,7 +254,7 @@ internal fun SettingsLiveVoiceByokSection(
                             OutlinedTextField(
                                 value = state.liveVoiceDraftKey,
                                 onValueChange = controller::updateByokDraftKey,
-                                placeholder = { Text("Enter API key") },
+                                placeholder = { Text(localizedSettingsText("Enter API key")) },
                                 singleLine = true,
                                 enabled = !busy,
                                 visualTransformation = PasswordVisualTransformation(),
@@ -266,10 +266,10 @@ internal fun SettingsLiveVoiceByokSection(
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = controller::saveByokKey, enabled = !busy) {
-                                    Text("Save key")
+                                    Text(localizedSettingsText("Save key"))
                                 }
                                 TextButton(onClick = controller::cancelEditingByokKey, enabled = !busy) {
-                                    Text("Cancel", color = colors.foregroundMuted)
+                                    Text(localizedSettingsText("Cancel"), color = colors.foregroundMuted)
                                 }
                             }
                         }
@@ -281,13 +281,13 @@ internal fun SettingsLiveVoiceByokSection(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text("Voice", style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
+                                    Text(localizedSettingsText("Voice"), style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
                                     if (entry.provider == LiveVoiceByokProvider.ELEVENLABS && entry.ready) {
                                         TextButton(
                                             onClick = { controller.refreshByokVoices(entry.provider) },
                                             enabled = !busy,
                                         ) {
-                                            Text("Load voices", color = colors.foreground)
+                                            Text(localizedSettingsText("Load voices"), color = colors.foreground)
                                         }
                                     }
                                 }
@@ -310,7 +310,7 @@ internal fun SettingsLiveVoiceByokSection(
 
                         if (!rowError.isNullOrBlank()) {
                             Text(
-                                text = rowError,
+                                text = localizedSettingsText(rowError),
                                 color = colors.danger,
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
@@ -322,7 +322,7 @@ internal fun SettingsLiveVoiceByokSection(
         }
 
         Text(
-            text = LiveVoiceByokCodec.VAULT_FOOTER,
+            text = localizedSettingsText(LiveVoiceByokCodec.VAULT_FOOTER),
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
             modifier = Modifier.padding(horizontal = 8.dp),
@@ -330,7 +330,7 @@ internal fun SettingsLiveVoiceByokSection(
 
         state.liveVoiceError?.let { err ->
             Text(
-                text = err,
+                text = localizedSettingsText(err),
                 color = colors.danger,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(horizontal = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
