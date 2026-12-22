@@ -81,3 +81,37 @@ below the 45 thumbnails at first paint, grow only after scrolling, are thumbnail
 ## Verification
 
 See the PR description for the exact commands and results on the final head.
+
+## Comparison ledger rows (lane C round 1), added the same day
+
+PR2 (`goat2_media_opts_2_client`) is merged into this branch, so the inspector reads PR1's item fields and PR2's
+`mediaStudioExpectedOutput` instead of its own size table, and failed cards use `classifyMediaGenerationError`.
+
+- Row 9 (P1): the gallery measures the floating prompt dock (`.ms-dock`, lane U's, not restyled) and adds only the bottom
+  room the canvas padding lacks; tiles carry `scroll-margin-bottom` equal to the dock clearance, so focus back from the
+  lightbox and a newly created tile stop above the dock. Chromium at 390x844: the lowest tile ended at 667 px under a
+  dock starting at 576 px with the extra room switched off (test fails), and clears it with the change (test passes).
+- Row 10: Copy prompt moved next to the prompt; Resolution, Quality, Format and Background rows show only when recorded.
+- Row 11: the five icon tools keep the app tooltip (focus and hover) with text equal to their accessible name.
+- Row 12: running cards show one quiet line (model, shape, resolution, quality); two or more running jobs show a count
+  above the grid (the canvas bar is lane U's, so the count sits at the top of the gallery).
+- Row 13: the failed card says the classified cause in one sentence first and keeps the provider's text, passed through
+  `redactDiagnosticText`, behind Details; Retry stays on one line. Two keys were added for kinds without copy yet:
+  `mediaGen.error.missingKey` and `mediaGen.error.upstream` (posted on the stack board for lane U).
+- Row 15: items recorded with `transparentBackground` sit on a token checkerboard in the tile and the lightbox.
+- Left for later as the ledger says: row 14 (search, date groups), row 16 (host video posters, see follow-ups), row 22.
+
+## Verification (observed 2026-12-23, branch head a95f77caf9, Chrome via GOAT2_PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH)
+
+- `pnpm --filter @goat2/web typecheck`: exit 0.
+- `vitest --project unit --project unit-compiled` on src/media-gen, src/slot-features/media-studio, src/hosted, src/assets,
+  src/bot-home/botAvatarApi.test.tsx, src/timeline: 694 passed.
+- `vitest --project browser` on MediaGalleryLoading, MediaStudio, MediaStudioSilhouette, MediaStudioProviders: 18 passed.
+- `pnpm check:i18n`: 0 missing keys, 0 problems.
+- `pnpm check:ratchets`: fails only on ts-orphan-exports-and-stubs (223 / 219), all seven new entries from PR2's
+  `packages/goat2-client/src/mediaStudioDraftOptions.ts` exports that PR3 wires; expected to clear after PR3 is merged in.
+  At fd3a1f65bc (before the PR2 merge) every ratchet passed.
+- Screenshots: before (0d6a765007) and after, light and dark, 1440x900 and 390x844, kept on the lane machine and
+  attached to the PR description.
+- NOT RUN: the packaged desktop app and a live host (web harness with fixture hosts only; no real generations).
+- NOT RUN: full CI (not allowed for this lane); the fast lane runs once on the final head.
