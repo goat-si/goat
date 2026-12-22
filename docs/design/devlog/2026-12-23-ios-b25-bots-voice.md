@@ -26,7 +26,6 @@ label) and `Features/Bots/LiveGoatCoreClient+BotSettingsProfiles.swift` (`create
   (`Build18SettingsDiagI18nTests`), so it did not change.
 - A call that cannot start says "Can't call from here yet" above the card. "Call interrupted" was wrong for it.
 
-## Checks
 ## Plan audit (independent, read-only)
 
 Verdict FAIL with one P1, folded in before any production change:
@@ -41,8 +40,48 @@ Verdict FAIL with one P1, folded in before any production change:
 - P2 BO-04: the row's explanation changes with its label. A separate `fastReplies` field was declined: it needs two more
   files outside the lane, and the row's two-value routing field already carries on and off. No test expectation changes.
 
-## Checks
+## Independent review, round 1 on `f64d2f99e4`
 
+Verdict FAIL with one P1. Fixed in `ce2fbd395f`:
 
-Red first on the base, then `swift build --build-tests` with no warnings, full `swift test`, the `GOAT2Native` Debug
-simulator build, `ios-swift-file-lines-over-800` 0, `check-discipline` 0, independent review.
+- P1 BO-02: the preview of a generated picture never loaded, because the host serves it as a media token without a file
+  extension and the avatar loader refuses that. It now uses the media download. A test runs the live client with a
+  64-character token.
+- P2 BT-12: the Board button needs `host_status.boardWs`, and `remoteBoard` too for a bot on a relayed computer.
+- P2 BO-06: both new call messages exist in all nine languages.
+- P2 BO-02: when the Hub moved, the New bot sheet follows it, loads its models and uploads new photos there.
+- P3: a failed model load offers Try again, a stand-in model is not offered, fast replies read and save the same main
+  bot, Hidden bots keeps its saved state during a search, and the call orb's VoiceOver label matches the headline.
+
+Left open, all P3:
+
+- A failed capability request reads as "no image generator" (`fetchAvailableImageModels` is outside the approved edits).
+- Board errors that come from the host or the client are in English.
+- Board members outside the bot's work list show their alias or a short id.
+- The older avatar preview in Settings uses the same refused loader. It is outside this lane.
+
+## For the integration (PL-02, lane I8)
+
+`BotRosterDiskCache.removeMachine(_ environmentID:)` in `Features/Bots/Tab/BotsViewModel.swift` forgets one computer's
+saved bots and cleans up after a save that was already queued. **Nothing calls it yet**, so a revoked computer's bots stay
+on disk until the integration adds `BotRosterDiskCache.shared.removeMachine(id)` to the remove and revoke paths. When
+wiring it, also check the copies in memory (`preloadedOfflineBots`, `BotKnownFaces.shared`) and bots relayed through a
+removed Hub, which may be saved under the other computer's id.
+
+## Independent review, round 2 on `ce2fbd395f`
+
+Verdict PASS, no P0 or P1. Left open, both P3: a preview that fails to load shows only a placeholder icon while "Use this
+image" stays enabled, and the call orb's VoiceOver label for a call that cannot start is English outside English and Korean.
+
+## Checks on `ce2fbd395f`
+
+- Red first on `03779827608` for BO-02, BO-04, BO-06, BO-14, BO-15, BT-12 and GP-07, and later for the model retry. No failing
+  run was kept for the tests of the other review fixes.
+- `swift build --build-tests -Xswiftc -warnings-as-errors`: pass.
+- `swift test -Xswiftc -warnings-as-errors`: 5181 XCTest, 85 skipped, 0 failures. 867 Swift Testing tests pass.
+- `GOAT2Native` Debug simulator build: pass, no warnings.
+- `ios-swift-file-lines-over-800` 0 / 0, `check-discipline` 0 findings.
+
+NOT RUN: a live call, picture generation, or Board join against a real host. Hosts are faked in the tests.
+NOT RUN: simulator tests and screen renders on `ce2fbd395f`. They last ran before the round 1 fixes.
+NOT RUN: VoiceOver on a device, and a native speaker's check of the translations.
