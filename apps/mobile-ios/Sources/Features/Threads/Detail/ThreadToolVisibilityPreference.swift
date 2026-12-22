@@ -1,0 +1,118 @@
+import Foundation
+
+/// Applies Settings > Threads > Tool calls to the feed (RN `lib/threadActivity.toolCallVisibility.ts`).
+enum ThreadToolVisibilityPreference {
+    /// The saved choice. A view that reads it redraws when Settings changes it.
+    static var current: SettingsToolCallVisibility { GoatReadingPreferences.shared.toolCallVisibility }
+
+    /// The feed's rows with the hidden work left out. A turn's artifact and thread cards still count hidden tools, as RN
+    /// builds them from the whole feed (`thread-feed/useThreadFeedRowLookups.ts:43-47`).
+    static func rows(
+        for resolved: ThreadFeedSourceResolver.Resolved,
+        disclosure: ThreadFeedDisclosure,
+        visibility: SettingsToolCallVisibility
+    ) -> [ThreadFeedRow] {
+        func present(_ source: ThreadFeedSource) -> [ThreadFeedRow] {
+            ThreadFeedPresenter.rows(for: source, disclosure: disclosure, timingKnown: resolved.timingKnown)
+        }
+        let shown = filter(resolved.source, visibility: visibility)
+        guard shown.entries.count != resolved.source.entries.count else { return present(resolved.source) }
+        var wholeFeed: [String: ThreadFeedMessageRow] = [:]
+        for case .message(let row) in present(resolved.source) { wholeFeed[row.id] = row }
+        return present(shown).map { row in
+            guard case .message(var message) = row, message.showsAssistantMeta, let whole = wholeFeed[message.id] else {
+                return row
+            }
+            message.artifacts = whole.artifacts
+            message.turnThreadCards = whole.turnThreadCards
+            return .message(message)
+        }
+    }
+
+    static func filter(_ source: ThreadFeedSource, visibility: SettingsToolCallVisibility) -> ThreadFeedSource {
+        guard visibility != .showAll else { return source }
+        let answers = visibility == .zen ? zenAnswerIDs(source) : []
+        return ThreadFeedSource(
+            entries: source.entries.filter { entry in
+                switch entry {
+                case .activity(let activity): !hides(activity, visibility: visibility)
+                case .message(let message):
+                    visibility != .zen || message.item.role != .assistant || answers.contains(message.id)
+                case .item: true
+                }
+            },
+            latestRun: source.latestRun,
+            activeWorkStartedAt: source.activeWorkStartedAt,
+            runlessWorkActive: source.runlessWorkActive
+        )
+    }
+
+    /// RN `workEntryHiddenByToolCallVisibility` (`packages/client-runtime/src/work-log/presentation.ts:447-462`) and
+    /// `zenKeepsActivity`.
+    static func hides(_ activity: ThreadFeedActivity, visibility: SettingsToolCallVisibility) -> Bool {
+        if visibility == .zen {
+            let kept = activity.isProminent || activity.questionAnswer != nil || activity.kind == .compaction
+                || activity.kind == .handoff || activity.kind == .notification
+                || (activity.kind == .error && activity.lifecycle != .completed)
+            return !kept
+        }
+        switch activity.kind {
+        case .commandExecution, .fileChange, .fileSearch, .webSearch, .dynamicTool:
+            return visibility == .hideAll
+                || (visibility == .hideSuccessful && activity.lifecycle == .completed && !activity.indicatesFailure)
+        default:
+            return false
+        }
+    }
+
+    /// RN `zenAnswerMessageIds`: each response's last reply once the response ends, replies marked final, finished
+    /// substantive replies, and the answer to a steer.
+    static func zenAnswerIDs(_ source: ThreadFeedSource) -> Set<String> {
+        let run = source.latestRun
+        let answering = source.activeWorkStartedAt != nil && run?.status != .preparing && run?.turnEnded != true
+        let answeringRunID = answering && run?.isUnsettled == true ? run?.runID : nil
+        var kept = ThreadFeedRunFolds.retainedAnswerIDs(source.entries.compactMap { entry in
+            if case .message(let message) = entry { .message(message) } else { nil }
+        })
+        var replies: [(message: ThreadFeedMessage, index: Int)] = []
+        var lastReplyByResponse: [String: String] = [:]
+        var userMessages = 0
+        var awaitingReply = false
+        var candidate: String?
+        var answeringFrom = answering ? 0 : source.entries.count
+        for (index, entry) in source.entries.enumerated() {
+            var reply: ThreadFeedMessage?
+            var startsResponse = false
+            switch entry {
+            case .activity(let activity):
+                if activity.kind == .reasoning { continue }
+                startsResponse = activity.kind == .notification
+            case .message(let message):
+                if message.item.role == .assistant { reply = message }
+                if message.item.role == .user {
+                    startsResponse = message.intent != .steer
+                    userMessages += 1
+                    awaitingReply = message.intent == .steer
+                }
+            case .item:
+                break
+            }
+            // A steer's answer counts once another reply follows it directly.
+            if let candidate, reply != nil { kept.insert(candidate) }
+            candidate = nil
+            if answering, startsResponse { answeringFrom = index + 1 }
+            guard let reply else { continue }
+            replies.append((reply, index))
+            lastReplyByResponse[reply.runID ?? "runless:\(userMessages)"] = reply.id
+            if awaitingReply {
+                candidate = reply.id
+                awaitingReply = false
+            }
+        }
+        let last = Set(lastReplyByResponse.values)
+        return Set(replies.filter { message, index in
+            kept.contains(message.id) || (last.contains(message.id) && index < answeringFrom
+                && (answeringRunID == nil || message.runID != answeringRunID))
+        }.map(\.message.id))
+    }
+}

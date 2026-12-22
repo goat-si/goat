@@ -207,7 +207,7 @@ public final class ThreadFeedState {
 
     @ObservationIgnored private var cachedResolveKey: (feed: ThreadFeedSource?, messages: [ThreadMessageItem], isStreamingActive: Bool)?
     @ObservationIgnored private var cachedResolved: ThreadFeedSourceResolver.Resolved?
-    @ObservationIgnored private var cachedInput: (ThreadFeedSourceResolver.Resolved, ThreadFeedDisclosure)?
+    @ObservationIgnored private var cachedInput: (ThreadFeedSourceResolver.Resolved, ThreadFeedDisclosure, SettingsToolCallVisibility)?
     @ObservationIgnored private var cachedRows: [ThreadFeedRow] = []
     @ObservationIgnored private var copyResetTask: Task<Void, Never>?
     @ObservationIgnored private var lastLatestRun: ThreadFeedRun?
@@ -243,11 +243,12 @@ public final class ThreadFeedState {
     /// streaming text lives in `ThreadStreamingTailStore`). Guarantees unique `row.id`s so `LazyVStack`/`ForEach`
     /// never crashes on duplicate IDs across merged history pages.
     public func rows(for resolved: ThreadFeedSourceResolver.Resolved) -> [ThreadFeedRow] {
-        if let cachedInput, cachedInput.0 == resolved, cachedInput.1 == disclosure { return cachedRows }
+        let visibility = ThreadToolVisibilityPreference.current
+        if let cachedInput, cachedInput.2 == visibility, cachedInput.0 == resolved, cachedInput.1 == disclosure { return cachedRows }
         perfRowsComputeCount &+= 1
-        let rawRows = ThreadFeedPresenter.rows(for: resolved.source, disclosure: disclosure, timingKnown: resolved.timingKnown)
+        let rawRows = ThreadToolVisibilityPreference.rows(for: resolved, disclosure: disclosure, visibility: visibility)
         let rows = Self.deduplicatedRows(rawRows)
-        cachedInput = (resolved, disclosure)
+        cachedInput = (resolved, disclosure, visibility)
         cachedRows = rows
         return rows
     }

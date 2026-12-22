@@ -68,7 +68,7 @@ public struct InboxTabView: View {
                         .foregroundStyle(palette.foreground.color)
                     if liveNeedsYouCount > 0 {
                         Text("\(liveNeedsYouCount)")
-                            .font(.system(size: 12, weight: .semibold))
+                            .goatScaledFont(size: 12, weight: .semibold)
                             .foregroundStyle(palette.primaryForeground.color)
                             .goatTabularDigits()
                             .padding(.horizontal, 6)
@@ -98,7 +98,7 @@ public struct InboxTabView: View {
                                 InboxLoadingSkeleton()
                             } else if loading {
                                 Text("Checking more requests…")
-                                    .font(.system(size: 12))
+                                    .goatScaledFont(size: 12)
                                     .foregroundStyle(palette.foregroundMuted.color)
                                     .padding(.horizontal, 12)
                                     .frame(minHeight: 32)
@@ -118,10 +118,10 @@ public struct InboxTabView: View {
                                 VStack(alignment: .leading, spacing: 10) {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(recovery.title)
-                                            .font(.system(size: 15, weight: .semibold))
+                                            .goatScaledFont(size: 15, weight: .semibold)
                                             .foregroundStyle(palette.foreground.color)
                                         Text(recovery.detail)
-                                            .font(.system(size: 14))
+                                            .goatScaledFont(size: 14)
                                             .foregroundStyle(palette.foregroundMuted.color)
                                     }
                                     Button {
@@ -132,7 +132,7 @@ public struct InboxTabView: View {
                                         viewModel.kindFilter = .all
                                     } label: {
                                         Text(recovery.buttonTitle)
-                                            .font(.system(size: 13, weight: .semibold))
+                                            .goatScaledFont(size: 13, weight: .semibold)
                                             .foregroundStyle(palette.primaryForeground.color)
                                             .padding(.horizontal, 14)
                                             .frame(minHeight: 36)
@@ -171,7 +171,7 @@ public struct InboxTabView: View {
                             }
                             if let error = viewModel.actionErrorMessage {
                                 Text(error)
-                                    .font(.system(size: 12))
+                                    .goatScaledFont(size: 12)
                                     .foregroundStyle(palette.danger.color)
                             }
                         }
@@ -220,7 +220,7 @@ public struct InboxTabView: View {
         return HStack {
             if let countLabel {
                 Text(countLabel)
-                    .font(.system(size: 14, weight: .medium))
+                    .goatScaledFont(size: 14, weight: .medium)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .goatTabularDigits()
             }
@@ -234,7 +234,7 @@ public struct InboxTabView: View {
                             viewModel.viewMode = mode
                         } label: {
                             Text(title)
-                                .font(.system(size: 13, weight: active ? .semibold : .medium))
+                                .goatScaledFont(size: 13, weight: active ? .semibold : .medium)
                                 .foregroundStyle(active ? palette.foreground.color : palette.foregroundMuted.color)
                                 .padding(.horizontal, 14)
                                 .frame(minHeight: GoatTokens.Layout.minTouchTarget)
@@ -298,10 +298,10 @@ public struct InboxTabView: View {
                             let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
                             HStack(spacing: 6) {
                                 Text(filter.localizedLabel(locale: effectiveLocale))
-                                    .font(.system(size: 13, weight: .medium))
+                                    .goatScaledFont(size: 13, weight: .medium)
                                     .foregroundStyle(active ? palette.primaryForeground.color : palette.foreground.color)
                                 Text("\(count)")
-                                    .font(.system(size: 13))
+                                    .goatScaledFont(size: 13)
                                     .foregroundStyle(active ? palette.primaryForeground.color : palette.foregroundMuted.color)
                                     .goatTabularDigits()
                             }
@@ -354,7 +354,7 @@ public struct InboxTabView: View {
                                 }
                                 if viewModel.expandedItemID != item.id, let error = viewModel.itemErrors[item.id] {
                                     Text(error)
-                                        .font(.system(size: 12))
+                                        .goatScaledFont(size: 12)
                                         .foregroundStyle(palette.danger.color)
                                         .padding(.horizontal, 16)
                                         .padding(.bottom, 12)

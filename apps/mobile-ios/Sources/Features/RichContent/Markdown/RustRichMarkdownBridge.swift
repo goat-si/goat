@@ -11,15 +11,20 @@ public enum RustRichMarkdownBridge {
     private struct DocCacheKey: Hashable, Sendable {
         let markdown: String
         let preserveSoftBreaks: Bool
+        var rendersMath = RustRichMarkdownBridge.rendersMath
     }
 
     private struct InlineCacheKey: Hashable, Sendable {
         let source: String
         let preserveSoftBreaks: Bool
+        var rendersMath = RustRichMarkdownBridge.rendersMath
     }
 
     private static let documentCache = ThreadMarkdownBoundedCache<DocCacheKey, RustRichMarkdownParsedDocument>(capacity: 384)
     private static let inlineCache = ThreadMarkdownBoundedCache<InlineCacheKey, [MarkdownInlineSpan]>(capacity: 512)
+
+    /// Settings > Appearance > Render math. Off leaves formulas as the text they were written in, as RN does.
+    private static var rendersMath: Bool { GoatReadingPreferences.shared.rendersMath }
 
     public static func trimMemory() {
         documentCache.trimMemory()
@@ -78,7 +83,8 @@ public enum RustRichMarkdownBridge {
         startingBlockID: Int,
         preserveSoftBreaks: Bool
     ) -> (blocks: [MarkdownBlock], alignmentsByBlockID: [Int: [MarkdownTableAlignment]]) {
-        let options = GoatClientCore.defaultRichMarkdownOptions()
+        var options = GoatClientCore.defaultRichMarkdownOptions()
+        options.enableMath = rendersMath
         guard let ffiDoc = try? GoatClientCore.parseRichMarkdownWithOptions(text: markdown, options: options) else {
             return ([.paragraph(id: startingBlockID, text: markdown)], [:])
         }
@@ -104,7 +110,8 @@ public enum RustRichMarkdownBridge {
         preserveSoftBreaks: Bool
     ) -> RustRichMarkdownParsedDocument {
         #if canImport(GoatClientCore)
-        let options = GoatClientCore.defaultRichMarkdownOptions()
+        var options = GoatClientCore.defaultRichMarkdownOptions()
+        options.enableMath = rendersMath
         if let ffiDoc = try? GoatClientCore.parseRichMarkdownWithOptions(text: markdown, options: options) {
             return project(document: mapFFIDocument(ffiDoc, sourceMarkdown: markdown), preserveSoftBreaks: preserveSoftBreaks)
         }
@@ -124,8 +131,11 @@ public enum RustRichMarkdownBridge {
             markdown,
             preserveSoftBreaks: preserveSoftBreaks
         )
+        let blocks = rendersMath ? withAlignments.blocks : withAlignments.blocks.map { block in
+            if case .mathBlock(let id, let tex) = block { .paragraph(id: id, text: mathSource(tex)) } else { block }
+        }
         return RustRichMarkdownParsedDocument(
-            blocks: withAlignments.blocks,
+            blocks: blocks,
             tableAlignmentsByBlockID: withAlignments.alignmentsByBlockID,
             inlineSpansByBlockID: [:],
             listItemSpansByBlockID: [:],
@@ -146,7 +156,7 @@ public enum RustRichMarkdownBridge {
         let options = FfiRichMarkdownOptions(
             maskFrontmatter: false,
             enableDetails: false,
-            enableMath: true,
+            enableMath: rendersMath,
             enableGithubAlerts: false
         )
         guard let ffiDoc = try? GoatClientCore.parseRichMarkdownWithOptions(text: source, options: options),
@@ -181,8 +191,23 @@ public enum RustRichMarkdownBridge {
         }
         return flattened.isEmpty ? [.text(source)] : flattened
         #else
-        return InlineMarkdownParser.parseCached(source)
+        let spans = InlineMarkdownParser.parseCached(source)
+        guard !rendersMath else { return spans }
+        return spans.reduce(into: []) { result, span in
+            if case .inlineMath(let tex) = span { appendMathSource("$\(tex)$", to: &result) }
+            else if case .text(let text) = span { appendMathSource(text, to: &result) }
+            else { result.append(span) }
+        }
         #endif
+    }
+
+    /// A display formula as written. The streaming session always parses math, so its formulas are turned back here.
+    private static func mathSource(_ tex: String) -> String { "$$\n\(tex)\n$$" }
+
+    /// Appends plain text, joined to the text before it.
+    private static func appendMathSource(_ text: String, to spans: inout [MarkdownInlineSpan]) {
+        if case .text(let previous)? = spans.last { spans[spans.count - 1] = .text(previous + text) }
+        else { spans.append(.text(text)) }
     }
 
     // MARK: - Pure DTO -> Swift AST Projection (Shared by iOS & macOS Tests)
@@ -322,6 +347,10 @@ public enum RustRichMarkdownBridge {
             return .horizontalRule(id: blockID)
 
         case .mathBlock(let tex):
+            guard rendersMath else {
+                inlineSpansByBlockID[blockID] = [.text(mathSource(tex))]
+                return .paragraph(id: blockID, text: mathSource(tex))
+            }
             return .mathBlock(id: blockID, latex: tex)
 
         case .details(let summary, let summaryText, let open):
@@ -362,6 +391,7 @@ public enum RustRichMarkdownBridge {
         }
         var spans: [MarkdownInlineSpan] = []
         spans.reserveCapacity(richText.runs.count)
+        func mathSpan(_ tex: String) -> MarkdownInlineSpan { rendersMath ? .inlineMath(tex) : .text("$\(tex)$") }
 
         func appendSpan(_ span: MarkdownInlineSpan) {
             if case .text(let next) = span {
@@ -382,10 +412,10 @@ public enum RustRichMarkdownBridge {
                 appendSpan(.text("\n"))
             case .inlineMath, .displayMath:
                 if let mathIdx = run.mathIndex, richText.mathRanges.indices.contains(mathIdx) {
-                    appendSpan(.inlineMath(richText.mathRanges[mathIdx].tex))
+                    appendSpan(mathSpan(richText.mathRanges[mathIdx].tex))
                 } else {
                     let raw = sliceUTF8(richText.text, byteStart: run.byteStart, byteEnd: run.byteEnd)
-                    if !raw.isEmpty { appendSpan(.inlineMath(raw)) }
+                    if !raw.isEmpty { appendSpan(mathSpan(raw)) }
                 }
             case .code:
                 let slice = sliceUTF8(richText.text, byteStart: run.byteStart, byteEnd: run.byteEnd)
@@ -504,7 +534,7 @@ public enum RustRichMarkdownBridge {
             if !trimmed.isEmpty { appendWithSeparator([.inlineCode(trimmed)]) }
         case .mathBlock(let tex):
             let trimmed = tex.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { appendWithSeparator([.inlineMath(trimmed)]) }
+            if !trimmed.isEmpty { appendWithSeparator([rendersMath ? .inlineMath(trimmed) : .text(mathSource(trimmed))]) }
         case .table(_, let header, let rows):
             let lines = ([header] + rows).map { $0.map(\.text).joined(separator: " | ") }.filter { !$0.isEmpty }
             if !lines.isEmpty { appendWithSeparator([.text(lines.joined(separator: "\n"))]) }

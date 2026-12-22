@@ -28,6 +28,12 @@ struct InboxExpandedBody: View {
     var presentation: InboxBodyPresentation = .row
 
     var body: some View {
+        // A tight height must not shorten the text: the command under approval has to stay readable in full.
+        card.fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private var card: some View {
         if presentation != .row {
             content
                 .padding(16)
@@ -52,23 +58,23 @@ struct InboxExpandedBody: View {
             // Focus shows parent and escalation lines above the card (InboxFocusView); rows show them inside.
             if presentation == .row, let parent = item.parentTitle, !parent.isEmpty {
                 Text("Asked by an agent in \(parent)")
-                    .font(.system(size: 12))
+                    .goatScaledFont(size: 12)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             if presentation == .row, item.routedToParent {
                 Text("\(item.parentTitle ?? "Its parent agent") is handling this first. You can still answer.")
-                    .font(.system(size: 12))
+                    .goatScaledFont(size: 12)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             if presentation == .row, let escalation = item.escalation {
                 Text("Handed to you by \(escalation.by): \(escalation.reason)")
-                    .font(.system(size: 12))
+                    .goatScaledFont(size: 12)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             if item.isPaused, inboxBodyShowsPausedLine(presentation: presentation) {
                 // RN "Checking this decision before you answer." (InboxTabScreen.tsx:983-987).
                 Text("Checking this decision before you answer.")
-                    .font(.system(size: 14))
+                    .goatScaledFont(size: 14)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             switch item.kind {
@@ -78,12 +84,12 @@ struct InboxExpandedBody: View {
                 if presentation == .decisions {
                     // RN DecisionsRouteScreen.tsx:365 wraps questions in "Fill in the pending answers".
                     Text("Fill in the pending answers")
-                        .font(.system(size: 18, weight: .bold))
+                        .goatScaledFont(size: 18, weight: .bold)
                         .foregroundStyle(palette.foreground.color)
                 } else if presentation == .focus {
                     // RN Focus wraps the questions in an "Answer to continue" card (InboxTabScreen.tsx:1150-1154).
                     Text(GoatL10n.string(.inboxAnswerToContinue, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
-                        .font(.system(size: 18, weight: .semibold))
+                        .goatScaledFont(size: 18, weight: .semibold)
                         .foregroundStyle(palette.foreground.color)
                 }
                 questionBody
@@ -96,14 +102,14 @@ struct InboxExpandedBody: View {
             }
             if presentation == .row, let error = viewModel.itemErrors[item.id] {
                 Text(error)
-                    .font(.system(size: 12))
+                    .goatScaledFont(size: 12)
                     .foregroundStyle(palette.danger.color)
             }
             if presentation == .row {
                 // RN secondary text link (InboxTabScreen.tsx:1574-1584); Focus has its own Open thread button.
                 Button(action: onOpenThread) {
                     Text(GoatL10n.string(.threadsOpen, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
-                        .font(.system(size: 12, weight: .medium))
+                        .goatScaledFont(size: 12, weight: .medium)
                         .underline()
                         .foregroundStyle(palette.foregroundMuted.color)
                         .frame(minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
@@ -124,15 +130,15 @@ struct InboxExpandedBody: View {
                 // RN PendingApprovalCard header: badge + title (PendingApprovalCard.tsx:182-198).
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.shield")
-                        .font(.system(size: 13))
+                        .goatScaledFont(size: 13)
                         .accessibilityHidden(true)
                     Text(GoatL10n.string(.inboxApprovalNeeded, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
-                        .font(.system(size: 13, weight: .medium))
+                        .goatScaledFont(size: 13, weight: .medium)
                         .accessibilityAddTraits(.isHeader)
                 }
                 .foregroundStyle(palette.warning.color)
                 Text(request.appName.flatMap { $0.isEmpty ? nil : $0 } ?? item.title)
-                    .font(.system(size: 20, weight: .bold))
+                    .goatScaledFont(size: 20, weight: .bold)
                     .foregroundStyle(palette.foreground.color)
             }
             if request.detail != nil || request.reason != nil {
@@ -142,13 +148,13 @@ struct InboxExpandedBody: View {
                     VStack(alignment: .leading, spacing: 6) {
                         if let detail = request.detail, !detail.isEmpty {
                             Text(detail)
-                                .font(.system(size: 15, weight: .regular))
+                                .goatScaledFont(size: 15, weight: .regular)
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .textSelection(.enabled)
                         }
                         if let reason = request.reason, !reason.isEmpty {
                             Text(reason)
-                                .font(.system(size: 13, weight: .regular))
+                                .goatScaledFont(size: 13, weight: .regular)
                                 .foregroundStyle(palette.warning.color)
                         }
                     }
@@ -157,13 +163,13 @@ struct InboxExpandedBody: View {
                     VStack(alignment: .leading, spacing: 6) {
                         if let detail = request.detail, !detail.isEmpty {
                             Text(detail)
-                                .font(.system(size: 12, design: .monospaced))
+                                .goatScaledFont(size: 12, design: .monospaced)
                                 .foregroundStyle(palette.foreground.color)
                                 .textSelection(.enabled)
                         }
                         if let reason = request.reason, !reason.isEmpty {
                             Text(reason)
-                                .font(.system(size: 12))
+                                .goatScaledFont(size: 12)
                                 .foregroundStyle(palette.foregroundMuted.color)
                         }
                     }
@@ -176,10 +182,10 @@ struct InboxExpandedBody: View {
             if let warning = request.externalSendWarning, !warning.isEmpty {
                 HStack(alignment: .top, spacing: 6) {
                     Image(systemName: "exclamationmark.triangle")
-                        .font(.system(size: 12))
+                        .goatScaledFont(size: 12)
                         .accessibilityHidden(true)
                     Text(warning)
-                        .font(.system(size: 12, weight: .medium))
+                        .goatScaledFont(size: 12, weight: .medium)
                 }
                 .foregroundStyle(palette.warning.color)
             }
@@ -209,7 +215,7 @@ struct InboxExpandedBody: View {
             }
             if presentation != .row, viewModel.inFlightItemIDs.contains(item.id) {
                 Text("Waiting for thread update…")
-                    .font(.system(size: 12))
+                    .goatScaledFont(size: 12)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             cannotOperateNote("This connection cannot respond to approvals.")
@@ -224,11 +230,11 @@ struct InboxExpandedBody: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if let header = question.header, !header.isEmpty {
                         Text(header)
-                            .font(.system(size: 12, weight: .medium))
+                            .goatScaledFont(size: 12, weight: .medium)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
                     Text(question.question)
-                        .font(.system(size: 14))
+                        .goatScaledFont(size: 14)
                         .foregroundStyle(palette.foreground.color)
                     if canAnswer {
                         ForEach(Array(question.options.enumerated()), id: \.offset) { _, option in
@@ -265,11 +271,11 @@ struct InboxExpandedBody: View {
         let selected = viewModel.decisionOptionIDs[item.id] ?? decision?.recommendedOptionID
         return VStack(alignment: .leading, spacing: 12) {
             Text(decision?.title ?? item.title)
-                .font(.system(size: 17, weight: .bold))
+                .goatScaledFont(size: 17, weight: .bold)
                 .foregroundStyle(palette.foreground.color)
             if let context = decision?.context, !context.isEmpty {
                 Text(context)
-                    .font(.system(size: 14))
+                    .goatScaledFont(size: 14)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             ForEach(decision?.options ?? []) { option in
@@ -278,7 +284,7 @@ struct InboxExpandedBody: View {
                     viewModel.decisionOptionIDs[item.id] = option.id
                 } label: {
                     Text(option.label + (decision?.recommendedOptionID == option.id ? " (recommended)" : ""))
-                        .font(.system(size: 14, weight: .medium))
+                        .goatScaledFont(size: 14, weight: .medium)
                         .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.foreground.color)
                         .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
                         .background(isSelected ? palette.primary.color : palette.screen.color)
@@ -290,7 +296,7 @@ struct InboxExpandedBody: View {
             }
             if let selected, let consequence = decision?.options.first(where: { $0.id == selected })?.consequence {
                 Text(consequence)
-                    .font(.system(size: 12))
+                    .goatScaledFont(size: 12)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             InboxSubmitPill(
@@ -313,7 +319,7 @@ struct InboxExpandedBody: View {
     private func cannotOperateNote(_ text: String) -> some View {
         if !item.canOperate && !item.isPaused {
             Text(text)
-                .font(.system(size: 12))
+                .goatScaledFont(size: 12)
                 .foregroundStyle(palette.foregroundMuted.color)
         }
     }
@@ -323,11 +329,11 @@ struct InboxExpandedBody: View {
         let secretDisabled = !item.canOperate || item.isPaused || viewModel.inFlightItemIDs.contains(item.id)
         return VStack(alignment: .leading, spacing: 12) {
             Text(secret?.label ?? "Secret")
-                .font(.system(size: 16, weight: .bold))
+                .goatScaledFont(size: 16, weight: .bold)
                 .foregroundStyle(palette.foreground.color)
             if let reason = secret?.reason, !reason.isEmpty {
                 Text(reason)
-                    .font(.system(size: 14))
+                    .goatScaledFont(size: 14)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             // The form appears only when the secret answer call exists (P4S3-07).
@@ -349,11 +355,11 @@ struct InboxExpandedBody: View {
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.shield")
-                        .font(.system(size: 13))
+                        .goatScaledFont(size: 13)
                         .accessibilityHidden(true)
                     if let note = secret?.privacyNote, !note.isEmpty {
                         Text(note)
-                            .font(.system(size: 12))
+                            .goatScaledFont(size: 12)
                     }
                 }
                 .foregroundStyle(palette.foregroundMuted.color)
@@ -366,7 +372,7 @@ struct InboxExpandedBody: View {
                     }
                 } label: {
                     Text("Decline")
-                        .font(.system(size: 14, weight: .medium))
+                        .goatScaledFont(size: 14, weight: .medium)
                         .foregroundStyle(palette.foreground.color)
                         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                 }
@@ -390,15 +396,15 @@ struct InboxExpandedBody: View {
         }()
         return VStack(alignment: .leading, spacing: 12) {
             Text(handoff?.title ?? item.title)
-                .font(.system(size: 16, weight: .bold))
+                .goatScaledFont(size: 16, weight: .bold)
                 .foregroundStyle(palette.foreground.color)
             if let reason = handoff?.reason, !reason.isEmpty {
                 Text(reason)
-                    .font(.system(size: 14))
+                    .goatScaledFont(size: 14)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             Text(meta)
-                .font(.system(size: 12))
+                .goatScaledFont(size: 12)
                 .foregroundStyle(palette.foregroundMuted.color)
             // The hint and the three actions appear only when the handoff response call exists (P4S3-08).
             if routes.respondHandoff != nil {
@@ -424,7 +430,7 @@ struct InboxExpandedBody: View {
                     Text(handoff?.target == .desktop
                         ? "Finish this step on the computer running GOAT, then confirm below."
                         : "Finish this step in the agent's browser tab, then confirm below.")
-                        .font(.system(size: 12))
+                        .goatScaledFont(size: 12)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
                 InboxSubmitPill(
@@ -485,11 +491,11 @@ struct InboxExpandedBody: View {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(option.label)
-                        .font(.system(size: 14, weight: .medium))
+                        .goatScaledFont(size: 14, weight: .medium)
                         .foregroundStyle(palette.foreground.color)
                     if let description = option.description, !description.isEmpty {
                         Text(description)
-                            .font(.system(size: 12))
+                            .goatScaledFont(size: 12)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
                 }
@@ -568,7 +574,7 @@ private struct FlowPills: View {
                     onSelect(option)
                 } label: {
                     Text(option.label)
-                        .font(.system(size: isFocusCard ? 14 : 13, weight: primary ? .semibold : .medium))
+                        .goatScaledFont(size: isFocusCard ? 14 : 13, weight: primary ? .semibold : .medium)
                         .foregroundStyle(primary ? palette.primaryForeground.color : palette.foreground.color)
                         .padding(.horizontal, isFocusCard ? 18 : 16)
                         .frame(minHeight: isFocusCard ? 48 : GoatTokens.Layout.minTouchTarget)

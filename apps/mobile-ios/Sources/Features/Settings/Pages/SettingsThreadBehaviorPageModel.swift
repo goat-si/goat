@@ -41,13 +41,16 @@ public final class SettingsThreadBehaviorPageModel {
         set { preferences.update { $0.workingShelfEnabled = newValue } }
     }
 
+    /// The saved choice. The feed reads the same document through `ThreadToolVisibilityPreference`.
+    public var toolCallVisibility: SettingsToolCallVisibility { preferences.document.resolvedToolCallVisibility }
+
     public var toolCallChoices: [SettingsMarkedChoice] {
         toolCallChoices(locale: nil)
     }
 
     public func toolCallChoices(locale: Locale? = nil) -> [SettingsMarkedChoice] {
         let effectiveLocale = locale ?? GoatL10n.activeLocale
-        let selected = preferences.document.resolvedToolCallVisibility.rawValue
+        let selected = toolCallVisibility.rawValue
         return [
             SettingsMarkedChoice(id: "showAll", label: SettingsL10n.pair(en: "Show all", ko: "모두 표시", locale: effectiveLocale), isSelected: selected == "showAll"),
             SettingsMarkedChoice(id: "hideSuccessful", label: SettingsL10n.pair(en: "Hide successful", ko: "성공한 호출 숨기기", locale: effectiveLocale), isSelected: selected == "hideSuccessful"),

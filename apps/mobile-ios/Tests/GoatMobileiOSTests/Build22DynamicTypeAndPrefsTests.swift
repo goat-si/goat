@@ -1,0 +1,315 @@
+import Foundation
+import SwiftUI
+import XCTest
+@testable import GoatMobileiOSCore
+
+/// Build 22 I13: P1-51 (text size scales the feed and the Inbox) and P1-34 (Render math and Tool calls apply).
+/// Preferences are written the way Settings writes them, to the app's own document in `UserDefaults`.
+@MainActor
+final class Build22DynamicTypeAndPrefsTests: XCTestCase {
+    private var savedDocument: Any?
+    private var preferences: SettingsPreferences!
+
+    override func setUp() async throws {
+        try await super.setUp()
+        GoatReadingPreferences.shared.setSystemTextSize(.large)
+        savedDocument = UserDefaults.standard.object(forKey: UserDefaultsPreferenceStorage.key)
+        UserDefaults.standard.removeObject(forKey: UserDefaultsPreferenceStorage.key)
+        preferences = SettingsPreferences(storage: UserDefaultsPreferenceStorage())
+    }
+
+    override func tearDown() async throws {
+        GoatReadingPreferences.shared.setSystemTextSize(.large)
+        if let savedDocument {
+            UserDefaults.standard.set(savedDocument, forKey: UserDefaultsPreferenceStorage.key)
+        } else {
+            UserDefaults.standard.removeObject(forKey: UserDefaultsPreferenceStorage.key)
+        }
+        try await super.tearDown()
+    }
+
+    // MARK: P1-51 feed text
+
+    func testInAppTextSizeScalesFeedTypography() {
+        XCTAssertEqual(ThreadRNFeedStyle.bodyFontSize, 16)
+        SettingsAppearancePageModel(preferences: preferences).setBaseFontSize(22)
+        XCTAssertEqual(ThreadRNFeedStyle.bodyFontSize, 22)
+        XCTAssertEqual(ThreadRNFeedStyle.codeFontSize, 18, "13 * 22 / 16 = 17.875, to the nearest half point")
+        XCTAssertEqual(ThreadInlineMarkdownRenderer.headingFontSize(for: 1), 29, accuracy: 0.5)
+        XCTAssertGreaterThan(ThreadRNFeedStyle.messageFooterTimestampSize, 12)
+        XCTAssertGreaterThan(ThreadRNFeedStyle.messageFooterHeight, 30, "The footer grows with its text instead of clipping it")
+    }
+
+    func testSmallestTextSizeKeepsTheTwelvePointFloor() {
+        SettingsAppearancePageModel(preferences: preferences).setBaseFontSize(11)
+        XCTAssertLessThan(ThreadRNFeedStyle.bodyFontSize, 16)
+        let sizes = ThreadRNFeedStyle.headingFontSizes
+            + [ThreadRNFeedStyle.bodyFontSize, ThreadRNFeedStyle.codeFontSize, ThreadRNFeedStyle.messageFooterTimestampSize]
+        for size in sizes { XCTAssertGreaterThanOrEqual(size, 12) }
+    }
+
+    func testSelectableProseFontsFollowTheTextSize() throws {
+        func bodyPointSize() throws -> CGFloat {
+            let built = ThreadMarkdownProseGroupBuilder.buildProseResult(
+                entries: [.block(.paragraph(id: 1, text: "Hello"))], rustDoc: nil, palette: .light,
+                isMutedProse: false, insideBorderedSurface: false
+            )
+            let font = built.attributedString.attribute(.font, at: 0, effectiveRange: nil) as? ThreadMarkdownPlatformFont
+            return try XCTUnwrap(font).pointSize
+        }
+        XCTAssertEqual(try bodyPointSize(), 16)
+        SettingsAppearancePageModel(preferences: preferences).setBaseFontSize(20)
+        XCTAssertEqual(try bodyPointSize(), 20)
+        XCTAssertEqual(ThreadInlineMarkdownRenderer.selectableFontSpec(for: ThreadRNFeedStyle.bodyFont)?.size, 20)
+    }
+
+    func testProseHeightGrowsWithDynamicType() throws {
+        let view = ThreadMarkdownProseSegmentView(
+            entries: [.block(.paragraph(id: 1, text: Self.longText))], rustDoc: nil, isMutedProse: false,
+            insideBorderedSurface: false, onOpenThreadReference: nil
+        ).environment(\.threadFeedStaticRendering, true)
+        XCTAssertGreaterThan(try height(view, .accessibility2), try height(view, .large) * 1.5)
+    }
+
+    func testCodeBlockHeightGrowsWithTextSize() throws {
+        let view = ThreadCodeBlockView(language: "swift", code: "let a = 1\nlet b = 2\nlet c = 3")
+            .environment(\.threadFeedStaticRendering, true)
+        let normal = try height(view, .large)
+        SettingsAppearancePageModel(preferences: preferences).setBaseFontSize(22)
+        XCTAssertGreaterThan(try height(view, .large), normal)
+    }
+
+    // MARK: P1-51 system size and in-app size together
+
+    func testSystemSizeAndInAppSizeMultiply() {
+        let shared = GoatReadingPreferences.shared
+        shared.setSystemTextSize(.accessibility1)
+        XCTAssertEqual(ThreadRNFeedStyle.bodyFontSize, 26.5, "16 * 1.65")
+        SettingsAppearancePageModel(preferences: preferences).setBaseFontSize(20)
+        XCTAssertEqual(ThreadRNFeedStyle.bodyFontSize, 33, "16 * 1.65 * 20 / 16")
+        // The app root replaces the environment's size with the in-app one, so a view must not lose the system's.
+        XCTAssertEqual(shared.metrics(for: .xLarge), shared.metrics)
+        XCTAssertEqual(ThreadRNFeedStyle.bodyLineSpacing, 4 * 33 / 16, accuracy: 0.01)
+    }
+
+    func testScaleStopsAtTheLargestSystemSize() {
+        let both = GoatDynamicTypeMetrics(dynamicTypeSize: .accessibility5, inAppBaseSize: 22)
+        XCTAssertEqual(both.pointSize(16), GoatDynamicTypeMetrics(dynamicTypeSize: .accessibility5).pointSize(16))
+    }
+
+    func testStyledInlineTextIsRebuiltAtTheNewSize() {
+        let before = ThreadInlineMarkdownRenderer.attributedString(for: "plain", palette: .light)
+        SettingsAppearancePageModel(preferences: preferences).setBaseFontSize(22)
+        XCTAssertNotEqual(ThreadInlineMarkdownRenderer.attributedString(for: "plain", palette: .light), before)
+    }
+
+    func testOnlyReadersOfTheChangedSettingAreTold() {
+        final class Flag: @unchecked Sendable { var fired = false }
+        let text = Flag(), math = Flag()
+        withObservationTracking { _ = ThreadRNFeedStyle.bodyFont } onChange: { text.fired = true }
+        withObservationTracking { _ = GoatReadingPreferences.shared.rendersMath } onChange: { math.fired = true }
+        SettingsAppearancePageModel(preferences: preferences).setBaseFontSize(19)
+        XCTAssertTrue(text.fired)
+        XCTAssertFalse(math.fired)
+    }
+
+    // MARK: P1-51 Inbox
+
+    func testInboxBodyHeightGrowsWithDynamicType() throws {
+        let view = inboxBody()
+        XCTAssertGreaterThan(try height(view, .accessibility2), try height(view, .large) * 1.3)
+    }
+
+    func testInboxBodyHeightGrowsWithTheInAppTextSize() throws {
+        let normal = try height(inboxBody(), .large)
+        SettingsAppearancePageModel(preferences: preferences).setBaseFontSize(22)
+        XCTAssertGreaterThan(try height(inboxBody(), .large), normal)
+    }
+
+    func testApprovalBodyKeepsItsFullHeightWhenSpaceIsTight() throws {
+        let body = InboxExpandedBody(
+            viewModel: InboxViewModel(),
+            item: InboxDecisionItem(
+                id: "a1", threadID: "t", kind: .approval, title: "Run command", summary: "", requiresBiometricApproval: false,
+                machineID: "m", approval: InboxApprovalRequest(detail: "git push origin a_branch_name_that_needs_a_second_line")
+            ),
+            queue: [], routes: Self.routes, client: PreviewGoatCoreClient(), onRefresh: {}, onOpenThread: {}
+        )
+        let free = try height(ProposedHeight(height: nil) { body }, .accessibility2)
+        XCTAssertEqual(try height(ProposedHeight(height: 60) { body }, .accessibility2), free)
+    }
+
+    // MARK: P1-34 math
+
+    func testRenderMathOffKeepsFormulasAsText() {
+        let markdown = "Mass $E=mc^2$ here\n\n$$\nx_1 + x_2\n$$"
+        func mathBlocks() -> Int {
+            RustRichMarkdownBridge.parseDocumentCached(markdown).blocks.filter {
+                if case .mathBlock = $0 { true } else { false }
+            }.count
+        }
+        func inlineMath() -> Int {
+            RustRichMarkdownBridge.parseInlineSpansCached("Mass $E=mc^2$ here").filter {
+                if case .inlineMath = $0 { true } else { false }
+            }.count
+        }
+        let model = SettingsAppearancePageModel(preferences: preferences)
+        XCTAssertEqual(mathBlocks(), 1)
+        XCTAssertEqual(inlineMath(), 1)
+        model.setMathRenderingEnabled(false)
+        XCTAssertEqual(mathBlocks(), 0, "Turning Render math off reaches a document that was already cached")
+        XCTAssertEqual(inlineMath(), 0)
+        XCTAssertEqual(RustRichMarkdownBridge.parseInlineSpansCached("Mass $E=mc^2$ here"), [.text("Mass $E=mc^2$ here")])
+        model.setMathRenderingEnabled(true)
+        XCTAssertEqual(mathBlocks(), 1)
+        XCTAssertEqual(inlineMath(), 1)
+    }
+
+    func testProjectedRustDocumentHonoursRenderMathOff() {
+        let document = RustRichMarkdownDocumentDTO(blocks: [
+            RustRichMarkdownBlockDTO(id: 1, nodes: [RustRichMarkdownBlockNodeDTO(parent: nil, depth: 0, kind: .mathBlock(tex: "x_1"))]),
+        ])
+        SettingsAppearancePageModel(preferences: preferences).setMathRenderingEnabled(false)
+        let projected = RustRichMarkdownBridge.project(document: document, preserveSoftBreaks: true)
+        XCTAssertEqual(projected.blocks, [.paragraph(id: 1, text: "$$\nx_1\n$$")])
+        XCTAssertEqual(projected.inlineSpansByBlockID[1], [.text("$$\nx_1\n$$")])
+    }
+
+    // MARK: P1-34 tool calls
+
+    func testToolCallVisibilityFiltersFeedRowsAndSurvivesReload() {
+        let state = ThreadFeedState()
+        let settings = SettingsThreadBehaviorPageModel(preferences: preferences)
+        func shown() -> Set<String> { Self.activityIDs(state.rows(for: Self.feed())) }
+
+        XCTAssertTrue(shown().isSuperset(of: ["ok", "bad", "notice"]))
+        settings.selectToolCall("hideSuccessful")
+        XCTAssertFalse(shown().contains("ok"))
+        XCTAssertTrue(shown().isSuperset(of: ["bad", "notice"]))
+        settings.selectToolCall("hideAll")
+        XCTAssertTrue(shown().isDisjoint(with: ["ok", "bad"]))
+        XCTAssertTrue(shown().contains("notice"), "Only tool calls hide")
+        XCTAssertEqual(
+            SettingsPreferences(storage: UserDefaultsPreferenceStorage()).document.resolvedToolCallVisibility, .hideAll
+        )
+        settings.selectToolCall("showAll")
+        XCTAssertTrue(shown().isSuperset(of: ["ok", "bad", "notice"]))
+    }
+
+    func testZenShowsOnlyTheFinalAnswer() {
+        let state = ThreadFeedState()
+        SettingsThreadBehaviorPageModel(preferences: preferences).selectToolCall("zen")
+        let messages = state.rows(for: Self.feed()).compactMap { row -> String? in
+            if case .message(let message) = row { message.id } else { nil }
+        }
+        XCTAssertEqual(messages, ["user", "final"])
+    }
+
+    func testZenHidesTheReplyBeingWrittenAndKeepsASteerAnswer() {
+        func message(_ id: String, _ role: ThreadMessageRole, _ intent: ThreadFeedInputIntent = .normal) -> ThreadFeedSourceEntry {
+            .message(ThreadFeedMessage(
+                item: ThreadMessageItem(id: id, role: role, authorLabel: "", body: id, timestampLabel: "", isStreaming: false),
+                runID: "r1", intent: intent, phase: role == .assistant ? .commentary : nil, createdAt: Date(timeIntervalSince1970: 1)
+            ))
+        }
+        let entries = [
+            message("ask", .user), message("early", .assistant), message("steer", .user, .steer),
+            message("steer-answer", .assistant), message("writing", .assistant),
+        ]
+        let started = Date(timeIntervalSince1970: 1)
+        let open = ThreadFeedSource(
+            entries: entries, latestRun: ThreadFeedRun(runID: "r1", status: .running, startedAt: started), activeWorkStartedAt: started
+        )
+        XCTAssertEqual(ThreadToolVisibilityPreference.zenAnswerIDs(open), ["steer-answer"])
+        let settled = ThreadFeedSource(
+            entries: entries, latestRun: ThreadFeedRun(runID: "r1", status: .completed, startedAt: started, completedAt: started)
+        )
+        XCTAssertEqual(ThreadToolVisibilityPreference.zenAnswerIDs(settled), ["steer-answer", "writing"])
+    }
+
+    func testHiddenToolsKeepTheirArtifactsUnderTheAnswer() throws {
+        let state = ThreadFeedState()
+        SettingsThreadBehaviorPageModel(preferences: preferences).selectToolCall("hideAll")
+        let answer = try XCTUnwrap(state.rows(for: Self.feed()).compactMap { row -> ThreadFeedMessageRow? in
+            if case .message(let message) = row, message.id == "final" { message } else { nil }
+        }.first)
+        XCTAssertEqual(answer.artifacts.map(\.title), ["Report"])
+    }
+
+    // MARK: Fixtures
+
+    private static let longText = String(repeating: "Text that wraps over several lines. ", count: 8)
+
+    private static let routes = InboxRoutes(
+        openDecisionInbox: nil, openMachines: nil, openAddEnvironment: nil, openThread: { _, _ in }, machineFilterID: { nil },
+        answerUserInput: nil, answerSecretRequest: nil, respondHandoff: nil
+    )
+
+    /// Reports the size its content takes when offered `height`.
+    private struct ProposedHeight: Layout {
+        let height: CGFloat?
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: height))
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+        }
+    }
+
+    private func height(_ view: some View, _ size: DynamicTypeSize) throws -> CGFloat {
+        let renderer = ImageRenderer(content: view.environment(\.dynamicTypeSize, size).frame(width: 340))
+        return CGFloat(try XCTUnwrap(renderer.cgImage).height)
+    }
+
+    private func inboxBody() -> some View {
+        InboxExpandedBody(
+            viewModel: InboxViewModel(),
+            item: InboxDecisionItem(
+                id: "h1", threadID: "t", kind: .handoff, title: "Finish the sign-in step for this account", summary: "",
+                requiresBiometricApproval: false, machineID: "m", routedToParent: true, parentTitle: "Release thread",
+                canOperate: false
+            ),
+            queue: [], routes: Self.routes,
+            client: PreviewGoatCoreClient(), onRefresh: {}, onOpenThread: {}
+        )
+    }
+
+    private static func activityIDs(_ rows: [ThreadFeedRow]) -> Set<String> {
+        Set(rows.flatMap { row -> [String] in
+            if case .workLog(let model) = row { model.rows.map(\.activity.id) } else { [] }
+        })
+    }
+
+    /// A stopped run, so the presenter prints each activity instead of folding them.
+    private static func feed() -> ThreadFeedSourceResolver.Resolved {
+        func at(_ second: Double) -> Date { Date(timeIntervalSince1970: 1_000 + second) }
+        func message(_ id: String, _ role: ThreadMessageRole, _ second: Double, _ phase: ThreadFeedAnswerPhase?) -> ThreadFeedSourceEntry {
+            .message(ThreadFeedMessage(
+                item: ThreadMessageItem(id: id, role: role, authorLabel: "", body: "Body of \(id)", timestampLabel: "", isStreaming: false),
+                runID: "r1", phase: phase, createdAt: at(second)
+            ))
+        }
+        func activity(_ id: String, _ kind: ThreadFeedItemKind, _ second: Double, fails: Bool = false, artifact: ThreadFeedArtifactRef? = nil) -> ThreadFeedSourceEntry {
+            .activity(ThreadFeedActivity(
+                id: id, createdAt: at(second), runID: "r1", kind: kind, lifecycle: fails ? .failed : .completed, label: id,
+                indicatesFailure: fails, savedArtifact: artifact
+            ))
+        }
+        return ThreadFeedSourceResolver.Resolved(
+            source: ThreadFeedSource(
+                entries: [
+                    message("user", .user, 0, nil),
+                    message("interim", .assistant, 1, .commentary),
+                    activity("ok", .commandExecution, 2, artifact: ThreadFeedArtifactRef(id: "a1", artifactID: "a1", title: "Report", version: 1)),
+                    activity("bad", .commandExecution, 3, fails: true),
+                    activity("notice", .notification, 4),
+                    message("final", .assistant, 5, .finalAnswer),
+                ],
+                latestRun: ThreadFeedRun(runID: "r1", status: .failed, startedAt: at(0), completedAt: at(6))
+            ),
+            timingKnown: true
+        )
+    }
+}
