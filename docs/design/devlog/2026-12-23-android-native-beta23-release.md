@@ -47,6 +47,11 @@ protects saved thread pages, and Wave 23-R R1.
   watcher never sees the draft with the file. The copy then stayed until a start at least a day later. `NewTaskAttachmentCopies` now
   remembers its copies. `aDraftRemovedBeforeItsCopyWasNoticedLeavesNoFile` failed before the fix. The fix came after the release, so the
   published APKs do not have it.
+- **A shared file could be deleted while a task or a waiting share still used it.** `aShareWaitsOnDiskWithItsFilesUntilItIsUsed` failed
+  once in CI, in the production variant. After `IncomingShareIntentInbox` gave a share its copied file, it looked again whether the share
+  still waited, and deleted the file if not. A task that took the share in between lost its file. The inbox now deletes a copy only when no
+  share received it, and `discard` reads the files and drops the share in one step.
+  `aTaskThatTakesAShareAsItsCopyLandsKeepsTheFile` failed before the fix. The published APKs do not have this fix either.
 
 ## Proofs (observed 2026-12-23)
 
@@ -55,8 +60,10 @@ protects saved thread pages, and Wave 23-R R1.
   list of classes with a JVM of their own.
 - The tasks CI runs, without the bindings, on 3b7edde318: 3,768 unit tests in each of preview, dev and production, and 641, 639 and 639
   Compose tests. 0 failed, 13 unit tests and 1 Compose test skipped in each.
+- The same tasks with the shared file fix: 3,768 unit tests in each variant, and 642, 640 and 640 Compose tests. 0 failed, the same
+  tests skipped. Preview needed one forced full compile first, because its incremental state was left from the build with bindings.
 - Independent review of cd2918d587: passed in round 1 with no P0, P1 or P2. It read the code and ran nothing. The commits after it were
-  not part of it: the JVM argument fix, the copied file fix, a test change from #7048, this file and the merges of `goat2`.
+  not part of it: the JVM argument fix, the two copied file fixes, a test change from #7048, this file and the merges of `goat2`.
 - `check-native-mobile-ratchets.ts --android`: 0 / 0 / 0. `check-discipline.ts`: 0 findings.
 - `goat2` holds #7048 as one squashed commit now. Its tree equals the merge of the #7048 head and the parent of that commit, so it was
   merged with this branch's content kept. No file under `apps/mobile-android` changed in these merges.

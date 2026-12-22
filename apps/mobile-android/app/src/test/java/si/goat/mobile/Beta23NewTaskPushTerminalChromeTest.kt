@@ -51,6 +51,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -295,6 +296,31 @@ class Beta23NewTaskPushTerminalChromeTest {
         IncomingShareIntentInbox.forgetProcessForTests()
         IncomingShareIntentInbox.restore(app)
         assertTrue("used once", IncomingShareIntentInbox.pending().isEmpty())
+    }
+
+    /** A task reads the share's own copy from then on, so the inbox must not delete it any more. */
+    @Test
+    fun aTaskThatTakesAShareAsItsCopyLandsKeepsTheFile() {
+        val taken = AtomicReference<String?>(null)
+        val task = CoroutineScope(Dispatchers.Unconfined).launch {
+            IncomingShareIntentInbox.pendingFlow.collect { shares ->
+                val share = shares.singleOrNull() ?: return@collect
+                val file = share.attachments.single().uri.takeIf { it.startsWith("file:") } ?: return@collect
+                taken.set(file)
+                IncomingShareIntentInbox.consume(share.id)
+            }
+        }
+        try {
+            share("Look at this", listOf(SharedFiles.put("photo.png", "image/png", byteArrayOf(1, 2, 3))))
+            awaitTrue("the task took the share") { taken.get() != null && IncomingShareIntentInbox.pending().isEmpty() }
+            val file = File(Uri.parse(taken.get()).path!!)
+            val until = System.nanoTime() + 1_000_000_000L // A removal runs on a background thread.
+            while (file.exists() && System.nanoTime() < until) idle(20)
+            assertTrue("the task still has its file", file.exists())
+            assertArrayEquals(byteArrayOf(1, 2, 3), file.readBytes())
+        } finally {
+            task.cancel()
+        }
     }
 
     @Test

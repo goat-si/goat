@@ -55,8 +55,11 @@ object IncomingShareIntentInbox {
 
     /** Drops a share nobody wants, with its files. */
     fun discard(context: Context, id: String) {
-        val files = pending().firstOrNull { it.id == id }?.copiedFiles().orEmpty()
-        consume(id)
+        var files = emptySet<String>()
+        change { list ->
+            files = list.firstOrNull { it.id == id }?.copiedFiles().orEmpty()
+            list.filterNot { it.id == id }
+        }
         DurableAttachmentCopies.removeDraftCopies(context, files)
     }
 
@@ -83,7 +86,9 @@ object IncomingShareIntentInbox {
         for (file in share.attachments.filter { it.uri.startsWith("content:", ignoreCase = true) }) copies.launch {
             val local = DurableAttachmentCopies.obtain(app, file.uri, file.name)
             if (local == null && !restored) return@launch
+            var isHandedOver = false
             change { list ->
+                isHandedOver = false
                 list.map { current ->
                     when {
                         current.id != share.id -> current
@@ -93,15 +98,17 @@ object IncomingShareIntentInbox {
                         )
                         else -> current.copy(
                             attachments = current.attachments.map {
-                                if (it == file) it.copy(uri = Uri.fromFile(local).toString(), sizeBytes = local.length()) else it
+                                if (it != file) return@map it
+                                isHandedOver = true
+                                it.copy(uri = Uri.fromFile(local).toString(), sizeBytes = local.length())
                             },
                         )
                     }
                 }
             }
-            // A task took the share meanwhile and made its own copy.
-            val copied = local?.let { Uri.fromFile(it).toString() } ?: return@launch
-            if (pending().none { copied in it.copiedFiles() }) DurableAttachmentCopies.removeDraftCopies(app, setOf(copied))
+            // A task took the share before this copy was ready and makes its own. A share that got the copy may be taken by
+            // now, and then the file belongs to that task.
+            if (local != null && !isHandedOver) DurableAttachmentCopies.removeDraftCopies(app, setOf(Uri.fromFile(local).toString()))
         }
     }
 
