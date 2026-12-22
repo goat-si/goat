@@ -1,6 +1,5 @@
 // Preview tab lifecycle (create/close/register/prepare/navigate/zoom/audio/dialogs/popups).
 // Synchronous Map swaps replace v1 SynchronizedRef; AsyncLock guards per-tab lifecycle transitions.
-import { createRequire } from "node:module";
 import { AsyncLock } from "./asyncLock.ts";
 import { alignUserAgentWithRequests } from "./BrowserClientHints.ts";
 import { createBrowserJavaScriptDialogs, type BeforeUnloadPrompt, type JavaScriptDialogAnswer, type JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
@@ -12,11 +11,11 @@ import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./Favic
 import { watchFirstPaint } from "./FirstPaintWatch.ts";
 import type { GuestInput } from "./Input.ts";
 import { loadUrlAllowingRedirects, navigateHistoryAndWait, reloadAndWait, stopLoad } from "./loadUrlAllowingRedirects.ts";
-import { adoptManagedPopupTab, composePopupAttachCleanup, isManagedPopupTabId, navigateManagedPopup, noticePopupLimit, resolveLiveTabOrPopupWebContents } from "./TabLifePopupHelpers.ts";
+import { adoptManagedPopupTab, composePopupAttachCleanup, isManagedPopupTabId, managedPopupWindowFactory, navigateManagedPopup, noticePopupLimit, resolveLiveTabOrPopupWebContents } from "./TabLifePopupHelpers.ts";
 import { clearErrorPageScriptMarker, installGuestNavigationSchemeGuard } from "./errorPageMarker.ts";
 import { createCookieFlushScheduler } from "./cookieFlushScheduler.ts";
 import { attempt, attemptPromise, PreviewOperationError, PreviewTabNotFoundError, PreviewWebContentsNotFoundError, PreviewWebviewNotInitializedError } from "./ManagerErrors.ts";
-import { createManagedPopupRegistry, createPreviewPopupLifecycle, isBlankPopupUrl, previewWindowOpenAction, type ManagedPopupHost, type ManagedPopupRegistry, type ManagedPopupWindowOptions, type PreviewPopupLifecycleOptions } from "./PopupLifecycle.ts";
+import { createManagedPopupRegistry, createPreviewPopupLifecycle, isBlankPopupUrl, previewWindowOpenAction, type ManagedPopupRegistry, type PreviewPopupLifecycleOptions } from "./PopupLifecycle.ts";
 import type { DesktopPreviewColorScheme, DesktopPreviewNavStatus, DesktopPreviewOpenLinkEvent, DesktopPreviewTabDefaults, DesktopPreviewTabState, PreviewAutomationLoadError } from "./previewContracts.ts";
 import * as PreviewNavigation from "./previewNavigation.ts";
 import { deadlineClock, DispatchExpiredError } from "./automation/AutomationPort.ts";
@@ -122,13 +121,7 @@ export const createTabLife = (deps: {
 }) => {
   const { port, store, control, input } = deps;
   const popupRegistry = deps.popupRegistry ?? createManagedPopupRegistry();
-  const createManagedHost: PreviewPopupLifecycleOptions["createManagedHost"] | undefined = deps.createManagedPopupHost ??
-    (typeof process.versions?.electron === "string"
-      ? (windowOptions: ManagedPopupWindowOptions): ManagedPopupHost => {
-          const { BrowserWindow } = createRequire(import.meta.url)("electron") as { readonly BrowserWindow: new (opts?: Electron.BrowserWindowConstructorOptions) => Electron.BrowserWindow };
-          return new BrowserWindow(windowOptions);
-        }
-      : undefined);
+  const createManagedHost = deps.createManagedPopupHost ?? managedPopupWindowFactory();
   const jsDialogs = createBrowserJavaScriptDialogs({ now: () => port.now(), onDialogEvent: (id, record) => { if (record.type === "beforeunload" && record.autoAccepted) port.log(`Left an agent page with unsaved work. webContentsId=${id} origin=${record.origin}`); }, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}), ...(deps.onBeforeUnload ? { onBeforeUnload: deps.onBeforeUnload } : {}), ...(deps.onGuestPromptReset ? { onDialogsCancelled: deps.onGuestPromptReset } : {}) });
   /** false: a person controls the tab; true: the agent drives it; undefined: a person's tab, where focus decides "background" for alerts (a beforeunload still asks, #5783). */ const isAgentDrivenFor = (tabId: string): boolean | undefined => { const tab = store.get().get(tabId); if (input.isHumanControlling?.(tabId) === true || input.isExplicitHumanTakeover?.(tabId) === true || tab?.controller === "human") return false; return deps.isAgentTab?.(tabId) === true || tab?.controller === "agent" || input.isAgentInjectingInput?.(tabId) === true ? true : undefined; };
   const isAgentOrBackgroundFor = (tabId: string, wc?: Electron.WebContents): boolean => {

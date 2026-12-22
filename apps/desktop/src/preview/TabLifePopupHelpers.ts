@@ -1,9 +1,19 @@
 // Managed popup helpers for TabLife.ts (kept separate to keep TabLife.ts within the 1000-line budget).
+import { createRequire } from "node:module";
 import type { ControlSessions } from "./ControlSession.ts";
 import { loadUrlAllowingRedirects } from "./loadUrlAllowingRedirects.ts";
 import { attempt, attemptPromise, PreviewTabNotFoundError } from "./ManagerErrors.ts";
-import type { ManagedPopupTabRecord } from "./PopupLifecycle.ts";
+import type { ManagedPopupHost, ManagedPopupTabRecord, ManagedPopupWindowOptions } from "./PopupLifecycle.ts";
 import { deadlineClock, DispatchExpiredError } from "./automation/AutomationPort.ts";
+
+/** Opens a managed popup's window; undefined outside Electron. */
+export function managedPopupWindowFactory(): ((windowOptions: ManagedPopupWindowOptions) => ManagedPopupHost) | undefined {
+  if (typeof process.versions?.electron !== "string") return undefined;
+  return (windowOptions) => {
+    const { BrowserWindow } = createRequire(import.meta.url)("electron") as { readonly BrowserWindow: new (opts?: Electron.BrowserWindowConstructorOptions) => Electron.BrowserWindow };
+    return new BrowserWindow(windowOptions);
+  };
+}
 
 export function isManagedPopupTabId(tabId: string): boolean {
   return tabId.includes(":popup:");
