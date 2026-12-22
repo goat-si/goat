@@ -1,8 +1,5 @@
 package si.goat.mobile.features.devtools.terminal
 
-import androidx.compose.ui.res.stringResource
-import si.goat.mobile.R
-
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -36,6 +33,7 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -44,6 +42,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -59,6 +58,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -67,15 +67,20 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
-import si.goat.mobile.features.devtools.TerminalSessionItem
-import si.goat.mobile.features.devtools.TerminalStatus
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
 import si.goat.mobile.designsystem.components.GoatMenu
 import si.goat.mobile.designsystem.components.GoatMenuItem
@@ -86,6 +91,9 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.theme.GoatType
 import si.goat.mobile.designsystem.theme.icon
+import si.goat.mobile.features.devtools.TerminalDimensions
+import si.goat.mobile.features.devtools.TerminalSessionItem
+import si.goat.mobile.features.devtools.TerminalStatus
 
 private const val TRAILING_EDGE_SCROLL_OFFSET = Int.MAX_VALUE / 2
 
@@ -348,6 +356,10 @@ fun TerminalViewportCard(
     modifier: Modifier = Modifier,
     commandPreview: String = "",
     showCursor: Boolean = true,
+    fontSizePt: Double = TerminalFontSize.DEFAULT_PT,
+    /** Text the keyboard is still composing while keys go straight to the shell; null while a line is edited here. */
+    livePending: String? = null,
+    onOpenLink: ((String) -> Unit)? = null,
     onRequestFocus: (() -> Unit)? = null,
     onViewportResized: ((cols: Int, rows: Int) -> Unit)? = null,
 ) {
@@ -361,6 +373,11 @@ fun TerminalViewportCard(
     val jumpContent = if (isDarkCanvas) TerminalPalette.JumpPillContent else colors.foreground
     val jumpBorder = if (isDarkCanvas) TerminalPalette.Divider else colors.border
     val promptBasename = session.cwd.trimEnd('/').substringAfterLast('/').ifBlank { "shell" }
+
+    val monoStyle = remember(fontSizePt) { terminalTextStyle(fontSizePt) }
+    // The cursor sits behind the shell's own prompt when its line is still open.
+    val openLineId = session.outputLines.lastOrNull()?.id?.takeIf { livePending != null && ":active:" in it }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
 
     val coroutineScope = rememberCoroutineScope()
 
@@ -404,28 +421,24 @@ fun TerminalViewportCard(
         }
     }
 
+    // The grid that fits here changes with the space, the text size and the terminal shown.
+    LaunchedEffect(viewportSize, fontSizePt, session.sessionId) {
+        if (onViewportResized == null || viewportSize.width <= 0 || viewportSize.height <= 0) return@LaunchedEffect
+        with(density) {
+            val charWidthPx = (monoStyle.fontSize.toPx() * 0.6f).coerceAtLeast(1f)
+            val lineHeightPx = (monoStyle.lineHeight.toPx() + 3.dp.toPx()).coerceAtLeast(1f)
+            onViewportResized(
+                ((viewportSize.width - 24.dp.toPx()) / charWidthPx).toInt().coerceIn(20, 500),
+                ((viewportSize.height - 20.dp.toPx()) / lineHeightPx).toInt().coerceIn(5, 200),
+            )
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .background(canvasBackground)
-            .onSizeChanged { size ->
-                if (onViewportResized != null && size.width > 0 && size.height > 0) {
-                    val horizontalPaddingPx = with(density) { 24.dp.toPx() }
-                    val verticalPaddingPx = with(density) { 20.dp.toPx() }
-                    val charWidthPx = with(density) { (GoatTokens.MonoStyle.fontSize.toPx() * 0.6f).coerceAtLeast(1f) }
-                    val lineHeightPx = with(density) {
-                        val lh = if (GoatTokens.MonoStyle.lineHeight.isSp) {
-                            GoatTokens.MonoStyle.lineHeight.toPx()
-                        } else {
-                            GoatTokens.MonoStyle.fontSize.toPx() * 1.4f
-                        }
-                        (lh + 3.dp.toPx()).coerceAtLeast(1f)
-                    }
-                    val cols = ((size.width - horizontalPaddingPx) / charWidthPx).toInt().coerceIn(20, 500)
-                    val rows = ((size.height - verticalPaddingPx) / lineHeightPx).toInt().coerceIn(5, 200)
-                    onViewportResized(cols, rows)
-                }
-            }
+            .onSizeChanged { viewportSize = it }
             .then(
                 if (onRequestFocus != null) {
                     Modifier.clickable(
@@ -456,17 +469,19 @@ fun TerminalViewportCard(
                     isDarkCanvas,
                     defaultForeground,
                     mutedForeground,
+                    onOpenLink,
                 ) {
                     buildTerminalAnnotatedLine(
                         raw = line.text,
                         isDarkCanvas = isDarkCanvas,
                         defaultForeground = defaultForeground,
                         mutedForeground = mutedForeground,
+                        onOpenLink = onOpenLink,
                     )
                 }
                 Text(
-                    text = annotated,
-                    style = GoatTokens.MonoStyle,
+                    text = if (line.id == openLineId) annotated.withLiveCursor(livePending.orEmpty(), showCursor && session.status.isInteractive, colors.focus) else annotated,
+                    style = monoStyle,
                     softWrap = softWrapEnabled,
                 )
             }
@@ -477,13 +492,15 @@ fun TerminalViewportCard(
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier.padding(top = 2.dp),
                 ) {
-                    Text(
-                        text = "$promptBasename % $commandPreview",
-                        style = GoatTokens.MonoStyle,
-                        color = defaultForeground,
-                        softWrap = softWrapEnabled,
-                    )
-                    if (showCursor && session.status.isInteractive) {
+                    if (openLineId == null) {
+                        Text(
+                            text = livePending ?: "$promptBasename % $commandPreview",
+                            style = monoStyle,
+                            color = defaultForeground,
+                            softWrap = softWrapEnabled,
+                        )
+                    }
+                    if (openLineId == null && showCursor && session.status.isInteractive) {
                         Box(
                             modifier = Modifier
                                 .width(8.dp)
@@ -541,8 +558,10 @@ private fun buildTerminalAnnotatedLine(
     isDarkCanvas: Boolean,
     defaultForeground: Color,
     mutedForeground: Color,
+    onOpenLink: ((String) -> Unit)?,
 ): AnnotatedString {
     val spans = TerminalAnsiParser.parse(raw)
+    val links = if (onOpenLink == null) emptyList() else findTerminalLinks(spans.joinToString("") { it.text })
     return buildAnnotatedString {
         for (span in spans) {
             val baseColor = when {
@@ -586,7 +605,21 @@ private fun buildTerminalAnnotatedLine(
                 append(span.text)
             }
         }
+        for (link in links) {
+            addLink(LinkAnnotation.Clickable(link.url, TERMINAL_LINK_STYLE) { onOpenLink?.invoke(link.url) }, link.start, link.end)
+        }
     }
+}
+
+private val TERMINAL_LINK_STYLE = TextLinkStyles(SpanStyle(textDecoration = TextDecoration.Underline))
+
+internal fun terminalTextStyle(fontSizePt: Double): TextStyle =
+    GoatTokens.MonoStyle.copy(fontSize = fontSizePt.sp, lineHeight = (fontSizePt * 18.0 / 13.0).sp)
+
+private fun AnnotatedString.withLiveCursor(pending: String, showCursor: Boolean, cursorColor: Color): AnnotatedString = buildAnnotatedString {
+    append(this@withLiveCursor)
+    append(pending)
+    if (showCursor) withStyle(SpanStyle(background = cursorColor)) { append(" ") }
 }
 
 /**
@@ -596,6 +629,7 @@ private fun buildTerminalAnnotatedLine(
 fun TerminalBrowseModeBar(
     onExitBrowseMode: () -> Unit,
     modifier: Modifier = Modifier,
+    onAttachOutput: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     Column(modifier = modifier.fillMaxWidth()) {
@@ -629,6 +663,11 @@ fun TerminalBrowseModeBar(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (onAttachOutput != null) {
+                TextButton(onClick = onAttachOutput, modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget)) {
+                    Text(TerminalStrings.attach, style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                }
+            }
             Button(
                 onClick = onExitBrowseMode,
                 shape = CircleShape,
@@ -644,126 +683,86 @@ fun TerminalBrowseModeBar(
     }
 }
 
-/**
- * RN keyboard accessory toolbar (`ThreadTerminal--default-keyboard-up.png`):
- * tactile circular arrow buttons (`↑`, `↓`, `←`, `→`), pill `esc`, pill `CTRL`, additional quick
- * keys (`tab`, `Ctrl+C`), and a pinned trailing circular keyboard-dismiss button.
- */
-@Composable
-fun TerminalQuickKeysRow(
-    enabled: Boolean,
-    ctrlModifierActive: Boolean,
-    onToggleCtrlModifier: () -> Unit,
-    onSendKey: (TerminalQuickKey) -> Unit,
-    modifier: Modifier = Modifier,
-    onDismissKeyboard: (() -> Unit)? = null,
-    onPaste: (() -> Unit)? = null,
-    onOpenCompose: (() -> Unit)? = null,
-) {
-    val colors = GoatTheme.colors
-    val arrowKeys = listOf(TerminalQuickKey.ARROW_UP, TerminalQuickKey.ARROW_DOWN, TerminalQuickKey.ARROW_LEFT, TerminalQuickKey.ARROW_RIGHT)
-    val extraKeys = listOf(TerminalQuickKey.TAB, TerminalQuickKey.CTRL_C)
+data class TerminalLink(val start: Int, val end: Int, val url: String)
 
-    Column(modifier = modifier.fillMaxWidth()) {
-        HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.border)
-        Row(
-            modifier = Modifier.fillMaxWidth().background(colors.screen).padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                for (key in arrowKeys) {
-                    TerminalAccessoryKeyButton(key.label, key.contentDescription, enabled, active = false, isCircle = true, onClick = { onSendKey(key) })
-                }
-                TerminalAccessoryKeyButton("esc", TerminalQuickKey.ESCAPE.contentDescription, enabled, active = false, isCircle = false, onClick = {
-                    onSendKey(TerminalQuickKey.ESCAPE)
-                })
-                TerminalAccessoryKeyButton(
-                    label = "CTRL",
-                    contentDescription = "Control modifier",
-                    enabled = enabled,
-                    active = ctrlModifierActive,
-                    isCircle = false,
-                    onClick = onToggleCtrlModifier,
-                    stateText = if (ctrlModifierActive) "Active" else "Inactive",
-                )
-                for (key in extraKeys) {
-                    TerminalAccessoryKeyButton(
-                        label = if (key == TerminalQuickKey.TAB) "tab" else key.label,
-                        contentDescription = key.contentDescription,
-                        enabled = enabled,
-                        active = false,
-                        isCircle = false,
-                        onClick = { onSendKey(key) },
-                    )
-                }
-                if (onPaste != null) {
-                    TerminalAccessoryKeyButton("Paste", "Paste clipboard into terminal", enabled, active = false, isCircle = false, onClick = onPaste)
-                }
-                if (onOpenCompose != null) {
-                    TerminalAccessoryKeyButton("Compose", "Compose multi-line terminal paste", enabled, active = false, isCircle = false, onClick = onOpenCompose)
-                }
-            }
+private val TERMINAL_LINK = Regex("""https?://[^\s<>"'`│┃║]+""", RegexOption.IGNORE_CASE)
 
-            if (onDismissKeyboard != null) {
-                Box(
-                    modifier = Modifier
-                        .size(GoatTokens.MinTouchTarget)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onDismissKeyboard)
-                        .semantics { contentDescription = "Dismiss keyboard" },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = colors.card,
-                        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                        modifier = Modifier.size(42.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.Keyboard, contentDescription = null, tint = colors.icon, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                }
-            }
+/** Web links in one line of plain terminal text. Closing punctuation of the sentence around a link is not part of it. */
+fun findTerminalLinks(text: String): List<TerminalLink> =
+    TERMINAL_LINK.findAll(text).mapNotNull { match ->
+        var url = match.value
+        while (url.isNotEmpty()) {
+            val last = url.last()
+            val opener = when (last) { ')' -> '('; ']' -> '['; '}' -> '{'; else -> null }
+            val trims = last in ".,;:!?" || (opener != null && url.count { it == last } > url.count { it == opener })
+            if (!trims) break
+            url = url.dropLast(1)
         }
-    }
+        if (url.substringAfter("://", "").isEmpty()) null
+        else TerminalLink(match.range.first, match.range.first + url.length, url)
+    }.toList()
+
+/** RN shouldShowFitTerminalPill (terminalUiState.ts:57): the shared grid differs from what fits this phone. */
+fun shouldShowTerminalFitPill(session: TerminalSessionItem?, localGrid: TerminalDimensions?, resizePending: Boolean): Boolean =
+    session?.status?.isInteractive == true && localGrid != null && !resizePending && session.dimensions != localGrid
+
+private val TERMINAL_ID_ORDER = Comparator<String> { a, b ->
+    val x = a.takeLastWhile(Char::isDigit).toBigIntegerOrNull()
+    val y = b.takeLastWhile(Char::isDigit).toBigIntegerOrNull()
+    if (x != null && y != null && x != y) x.compareTo(y) else a.compareTo(b)
 }
 
+/** RN previousLiveTerminalId (terminalMenu.ts:117): the live terminal below the ended one, else the first live one. */
+fun previousLiveTerminalId(sessions: List<TerminalSessionItem>, endedId: String): String? {
+    val live = sessions.filter { it.sessionId != endedId && it.status.isInteractive }.map { it.sessionId }.sortedWith(TERMINAL_ID_ORDER)
+    return live.lastOrNull { TERMINAL_ID_ORDER.compare(it, endedId) < 0 } ?: live.firstOrNull()
+}
+
+/** Says what happened to the shell and offers the one action that helps: Reconnect after a drop, Restart after an end. */
 @Composable
-private fun TerminalAccessoryKeyButton(
-    label: String,
-    contentDescription: String,
-    enabled: Boolean,
-    active: Boolean,
-    isCircle: Boolean,
-    onClick: () -> Unit,
-    stateText: String? = null,
+internal fun TerminalConnectionBanner(
+    session: TerminalSessionItem,
+    ended: Boolean,
+    reconnecting: Boolean,
+    restarting: Boolean,
+    onReconnect: () -> Unit,
+    onRestart: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val container = if (active) colors.primary else colors.card
-    val ink = when { !enabled -> colors.foregroundTertiary; active -> colors.onPrimary; else -> colors.foreground }
-    Box(
-        modifier = Modifier
-            .heightIn(min = GoatTokens.MinTouchTarget)
-            .widthIn(min = if (isCircle) GoatTokens.MinTouchTarget else 56.dp)
-            .clip(CircleShape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics { this.contentDescription = contentDescription; if (stateText != null) this.stateDescription = stateText },
-        contentAlignment = Alignment.Center,
+    Surface(
+        shape = RoundedCornerShape(GoatTokens.CardRadius),
+        color = colors.card,
+        border = BorderStroke(GoatTokens.BorderWidth, if (ended) colors.border else colors.warningBorder),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
-        Surface(
-            shape = CircleShape,
-            color = container,
-            border = if (active) null else BorderStroke(GoatTokens.BorderWidth, colors.border),
-            modifier = if (isCircle) Modifier.size(42.dp) else Modifier.heightIn(min = 42.dp).widthIn(min = 56.dp),
-        ) {
-            Box(modifier = if (isCircle) Modifier else Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
-                Text(label, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium), color = ink, maxLines = 1)
+        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(if (ended) Icons.Outlined.Terminal else Icons.Rounded.WifiOff, contentDescription = null, tint = if (ended) colors.icon else colors.warning)
+            Text(
+                text = when {
+                    !ended -> TerminalStrings.dropped
+                    (session.exitCode ?: 0) != 0 -> TerminalStrings.exitedWithCode(session.exitCode ?: 0)
+                    else -> TerminalStrings.exited
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.foreground,
+                modifier = Modifier.weight(1f),
+            )
+            Button(
+                onClick = if (ended) onRestart else onReconnect,
+                enabled = !reconnecting && !restarting,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+            ) {
+                Text(
+                    when {
+                        restarting -> TerminalStrings.restarting
+                        ended -> TerminalStrings.restart
+                        reconnecting -> stringResource(R.string.threads_status_reconnecting)
+                        else -> stringResource(R.string.machines_reconnect)
+                    },
+                )
             }
         }
     }

@@ -1017,6 +1017,7 @@ class LiveTF5BDevToolsParityTest {
         runTest(UnconfinedTestDispatcher()) {
             // Regression for C-Gate P1 #2: reconnectTerminalSession must NOT auto-subscribe (avoids double-sub).
             var devSurfacesSubscribeCount = 0
+            var restartRpcCount = 0
             val unsubscribed = mutableListOf<String>()
             val termState = LiveTerminalFrameState(clockMs = { 1_000L })
             termState.seedSession(
@@ -1033,6 +1034,7 @@ class LiveTF5BDevToolsParityTest {
             val surfaces = LiveGoatCoreClientDevSurfaces(
                 performRpc = { _, method, _, _ ->
                     if (method == LiveGoatCoreClientDevSurfaces.METHOD_TERMINAL_RESTART) {
+                        restartRpcCount += 1
                         CoreValueResult.Success(
                             """{"terminal":{"terminalId":"term-new-2","threadId":"thr-1","cwd":"/repo","title":"Shell","status":"running"}}""",
                         )
@@ -1055,10 +1057,11 @@ class LiveTF5BDevToolsParityTest {
 
             assertTrue(surfaces.selectTerminalSession("term-old") is CoreValueResult.Success)
             assertEquals(1, devSurfacesSubscribeCount)
-            val restarted = surfaces.reconnectTerminalSession("term-old")
-            assertTrue(restarted is CoreValueResult.Success)
-            assertEquals("term-new-2", (restarted as CoreValueResult.Success).value.sessionId)
-            assertEquals("Old subscription must be released on restart", listOf("sub-old"), unsubscribed)
+            val reattached = surfaces.reconnectTerminalSession("term-old")
+            assertTrue(reattached is CoreValueResult.Success)
+            assertEquals("Reconnect keeps the same terminal", "term-old", (reattached as CoreValueResult.Success).value.sessionId)
+            assertEquals("Reconnect must never send terminal_restart (Beta .21 P0-04)", 0, restartRpcCount)
+            assertEquals("Old subscription must be released on reconnect", listOf("sub-old"), unsubscribed)
             assertEquals("reconnectTerminalSession must not auto-subscribe and duplicate TerminalViewModel", 1, devSurfacesSubscribeCount)
 
             // Regression for C-Gate P2 #7: host-decoded EUC-KR/CP949 text with encoding="unsupported" renders cleanly.

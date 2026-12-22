@@ -63,6 +63,26 @@ internal class LiveTerminalFrameState(
         var lastFlushMs: Long = Long.MIN_VALUE
         var pendingFlushJob: Job? = null
 
+        /** End of the output shown so far, once the host has reported one. */
+        var shownUntil: TerminalCursor? = null
+
+        /**
+         * True when a frame starts a replay instead of continuing the output on screen. A new subscription without a
+         * cursor replays the terminal's whole buffer, and the host marks that with reset only when the client named an
+         * older epoch (crates/goat2-host-terminal/src/terminal/service.rs read_locked). Appending it would show the
+         * history twice, so the frame's own position decides: a replay starts before the end of what is shown.
+         *
+         * Bytes that are not UTF-8 arrive as U+FFFD, which is up to two bytes longer than what the host counted. Such a
+         * frame counts as a replay only when it is one for every possible length.
+         */
+        fun startsReplay(data: String, next: TerminalCursor): Boolean {
+            val shown = shownUntil ?: return false
+            if (next.epoch != shown.epoch) return true
+            val replaced = data.count { it == '\uFFFD' }
+            val latestStart = next.byteOffset - (data.toByteArray(Charsets.UTF_8).size - 2L * replaced)
+            return data.isNotEmpty() && latestStart < shown.byteOffset
+        }
+
         fun resetOutput() {
             committedLines.clear()
             activeLine.setLength(0)
@@ -386,6 +406,29 @@ internal class LiveTerminalFrameState(
         }
     }
 
+    /** Marks a session as reattaching. Its id, output and grid stay: the shell behind it is untouched. */
+    fun markReconnecting(sessionId: String): TerminalSessionItem? {
+        val (updated, gen) = synchronized(lock) {
+            val buf = buffers[sessionId] ?: return null
+            flushBufferOutputLocked(buf, clockMs())
+            buf.session = buf.session.copy(
+                status = TerminalStatus.RECONNECTING,
+                reconnectGeneration = buf.session.reconnectGeneration + 1L,
+            )
+            buf.session to revisionCounter.incrementAndGet()
+        }
+        publish(updated, gen)
+        return updated
+    }
+
+    /** Ended sessions of one thread, for dropping those the host no longer lists (a restarted terminal's old id). */
+    fun endedSessionIds(environmentId: String, rawThreadId: String): Set<String> = synchronized(lock) {
+        buffers.values.map { it.session }.filter {
+            it.environmentId == environmentId && it.threadId == rawThreadId &&
+                (it.status == TerminalStatus.EXITED || it.status == TerminalStatus.CLOSED)
+        }.mapTo(mutableSetOf()) { it.sessionId }
+    }
+
     fun clearEnvironment(environmentId: String) {
         val (removedIds, gen) = synchronized(lock) {
             val ids = buffers.values.filter { it.session.environmentId == environmentId }.map { it.session.sessionId }
@@ -413,8 +456,6 @@ internal class LiveTerminalFrameState(
         var immediatePublish: Pair<TerminalSessionItem, Long>? = null
         synchronized(lock) {
             val buf = getOrCreateBufferLocked(environmentId, terminalId, root)
-            if (reset) buf.resetOutput()
-            val bells = if (data.isNotEmpty()) buf.appendChunk(data) else 0L
             val prevCursor = buf.session.cursor
             val nextCursor = if (cursorObj != null) {
                 val position = when {
@@ -430,14 +471,19 @@ internal class LiveTerminalFrameState(
             } else {
                 prevCursor.copy(byteOffset = prevCursor.byteOffset + data.length)
             }
-            val nextStatus = if (buf.session.status == TerminalStatus.STARTING || buf.session.status == TerminalStatus.RECONNECTING) {
-                TerminalStatus.RUNNING
-            } else {
-                buf.session.status
+            if (reset || (cursorObj != null && buf.startsReplay(data, nextCursor))) buf.resetOutput()
+            if (cursorObj != null) buf.shownUntil = nextCursor
+            val bells = if (data.isNotEmpty()) buf.appendChunk(data) else 0L
+            // New output proves the shell is alive again after a drop. An ended shell stays ended: a subscription to it
+            // replays its old output first.
+            val resumed = when (buf.session.status) {
+                TerminalStatus.STARTING, TerminalStatus.RECONNECTING, TerminalStatus.ERROR -> true
+                else -> false
             }
             val approxLines = buf.committedLines.size + if (buf.activeLine.isNotEmpty()) 1 else 0
             buf.session = buf.session.copy(
-                status = nextStatus,
+                status = if (resumed) TerminalStatus.RUNNING else buf.session.status,
+                exitCode = if (resumed) null else buf.session.exitCode,
                 cursor = nextCursor,
                 metadata = buf.session.metadata.copy(
                     scrollbackLines = approxLines,
@@ -505,7 +551,7 @@ internal class LiveTerminalFrameState(
             buf.programMeta = programMeta
             buf.session = buf.session.copy(
                 status = mappedStatus,
-                exitCode = exitCode ?: buf.session.exitCode,
+                exitCode = if (mappedStatus.isInteractive) null else exitCode ?: buf.session.exitCode,
             )
             buf.session to revisionCounter.incrementAndGet()
         }
@@ -521,7 +567,10 @@ internal class LiveTerminalFrameState(
             flushBufferOutputLocked(buf, clockMs())
             val nextStatus = when (reason.lowercase()) {
                 "closed", "user_closed" -> TerminalStatus.CLOSED
-                "core_disconnected", "disconnected" -> TerminalStatus.ERROR
+                "core_disconnected", "disconnected", "not_owned" -> TerminalStatus.ERROR
+                // The host starts a new shell and this subscription continues with it (terminal.rs
+                // TerminalExitReason::Signaled). If it gives up, a second exit frame carries the final reason.
+                "signaled" -> TerminalStatus.RECONNECTING
                 else -> TerminalStatus.EXITED
             }
             buf.programMeta = buf.programMeta.copy(hasRunningSubprocess = false, needsYou = false)

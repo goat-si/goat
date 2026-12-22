@@ -6,6 +6,7 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.transport.FleetHubClient
+import si.goat.mobile.features.devtools.terminal.TerminalStrings
 import si.goat.mobile.features.library.GoatRemoteMachinesSource
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.ThreadListItemMetadata
@@ -333,6 +334,7 @@ internal suspend fun subscribeLiveTerminalSession(
     session: TerminalSessionItem?,
     rawThreadId: String?,
     targetEnv: String?,
+    onFailure: (String) -> Unit = {},
 ): Pair<String?, String>? {
     val liveRpc = client as? LiveViewHostRpc
     if (liveRpc != null) {
@@ -355,8 +357,49 @@ internal suspend fun subscribeLiveTerminalSession(
         }.getOrNull()
         if (!subId.isNullOrBlank()) return transportEnv to subId
     }
-    runCatching { client.selectTerminalSession(sessionId) }
+    val selected = runCatching { client.selectTerminalSession(sessionId) }.getOrNull()
+    if (selected is CoreValueResult.Failure) onFailure(selected.message)
     return null
+}
+
+/**
+ * Kills the shell and starts a new one in the same folder (terminal_restart). The history is gone and the terminal gets
+ * a new id, so only the explicit Restart action may call this, never Reconnect.
+ */
+internal suspend fun restartLiveTerminalSession(
+    client: GoatCoreClient,
+    session: TerminalSessionItem,
+    targetEnv: String?,
+): CoreValueResult<TerminalSessionItem> {
+    val liveRpc = client as? LiveViewHostRpc
+        ?: return CoreValueResult.Failure(TerminalStrings.restartNeedsHost, isUnavailable = true)
+    val (transportEnv, machineRef) = resolveTerminalTransportAndMachine(client, targetEnv)
+    val params = JSONObject().apply {
+        put("terminalId", session.sessionId)
+        put("cols", session.dimensions.cols.coerceIn(20, 500))
+        put("rows", session.dimensions.rows.coerceIn(5, 200))
+        session.threadId.takeIf { it.isNotBlank() }?.let { put("threadId", HostScopedThreadId.parse(it).threadId) }
+        machineRef?.let { put("machine", it) }
+    }
+    val method = LiveGoatCoreClientDevSurfaces.METHOD_TERMINAL_RESTART
+    return when (val res = liveRpc.performLiveViewRpc(transportEnv, method, params, "crq-" + UUID.randomUUID())) {
+        is CoreValueResult.Failure -> res
+        is CoreValueResult.Success -> {
+            val fresh = LiveGoatCoreClientDevParsers.parseTerminalSession(
+                rawJson = res.value,
+                fallbackCwd = session.cwd,
+                fallbackTitle = session.metadata.title,
+                fallbackWorktreePath = session.worktreePath,
+            )
+            CoreValueResult.Success(
+                fresh.copy(
+                    environmentId = fresh.environmentId.ifBlank { session.environmentId },
+                    threadId = fresh.threadId.ifBlank { session.threadId },
+                    dimensions = session.dimensions,
+                ),
+            )
+        }
+    }
 }
 
 internal fun applyResolvedWorktreePath(
