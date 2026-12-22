@@ -79,15 +79,7 @@ pub async fn show_busy(
         Err(_) => {}
     }
     if let Some(ts) = &thread_ts {
-        let assistant = json!({
-            "connectionId": connection_id,
-            "leaseSeq": lease_seq,
-            "mode": "assistant",
-            "channelId": target.channel_id,
-            "threadTs": ts,
-            "status": LOADING_MESSAGES[0],
-            "loadingMessages": LOADING_MESSAGES,
-        });
+        let assistant = assistant_status(connection_id, lease_seq, &target.channel_id, ts);
         match call_slot(slot, "slack/set_status", assistant, timeout).await {
             Ok(_) => {
                 return Shown::Assistant {
@@ -118,6 +110,54 @@ pub async fn show_busy(
         Err(err) => {
             debug_failure("eyes reaction", manager, connection_id, &err);
             Shown::Idle
+        }
+    }
+}
+
+fn assistant_status(
+    connection_id: &str,
+    lease_seq: u64,
+    channel_id: &str,
+    thread_ts: &str,
+) -> Value {
+    json!({
+        "connectionId": connection_id,
+        "leaseSeq": lease_seq,
+        "mode": "assistant",
+        "channelId": channel_id,
+        "threadTs": thread_ts,
+        "status": LOADING_MESSAGES[0],
+        "loadingMessages": LOADING_MESSAGES,
+    })
+}
+
+/// Sets an Assistant status again before Slack drops it. False when it is not one, or Slack refused it for good.
+pub async fn refresh_busy(
+    slot: &TransportSlot,
+    manager: &SlackChannelManager,
+    lease_seq: u64,
+    connection_id: &str,
+    shown: &Shown,
+    timeout: Duration,
+) -> bool {
+    let Shown::Assistant {
+        channel_id,
+        thread_ts,
+    } = shown
+    else {
+        return false;
+    };
+    let params = assistant_status(connection_id, lease_seq, channel_id, thread_ts);
+    match call_slot(slot, "slack/set_status", params, timeout).await {
+        Ok(_) => true,
+        Err(err) => {
+            debug_failure("assistant status refresh", manager, connection_id, &err);
+            let limited = err.slack_error() == Some("ratelimited");
+            limited
+                || !matches!(
+                    err,
+                    SlackTransportError::Slack { .. } | SlackTransportError::Refused(_)
+                )
         }
     }
 }

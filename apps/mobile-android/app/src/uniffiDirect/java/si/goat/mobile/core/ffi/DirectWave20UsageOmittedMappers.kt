@@ -24,6 +24,8 @@ import expo.modules.goatpenrs.core.FfiScopedFleetUsageParseResult
 import expo.modules.goatpenrs.core.FfiSearchResultEntry
 import expo.modules.goatpenrs.core.FfiSearchResultKind
 import expo.modules.goatpenrs.core.FfiToolOutputImage
+import expo.modules.goatpenrs.core.FfiToolOutputImageSource
+import expo.modules.goatpenrs.core.FfiToolOutputImageState
 import expo.modules.goatpenrs.core.FfiToolOutputLink
 import expo.modules.goatpenrs.core.FfiTurnDiffStat
 import expo.modules.goatpenrs.core.FfiTurnSeqAnchor
@@ -282,6 +284,17 @@ internal object DirectWave20UsageOmittedMappers {
         attachmentId = v.attachmentId,
         mimeType = v.mimeType,
         base64Data = v.base64Data,
+        source = when (v.source) {
+            FfiToolOutputImageSource.ATTACHMENT -> RustToolOutputImageSource.ATTACHMENT
+            FfiToolOutputImageSource.INLINE_BASE64 -> RustToolOutputImageSource.INLINE_BASE64
+            FfiToolOutputImageSource.VIEWED_FILE -> RustToolOutputImageSource.VIEWED_FILE
+        },
+        state = when (v.state) {
+            FfiToolOutputImageState.LOADABLE -> RustToolOutputImageState.LOADABLE
+            FfiToolOutputImageState.PENDING_TOOL -> RustToolOutputImageState.PENDING_TOOL
+            FfiToolOutputImageState.PENDING_FETCH -> RustToolOutputImageState.PENDING_FETCH
+        },
+        viewedImagePath = v.viewedImagePath,
     )
 
     fun mapParsedTurnItemSummary(v: FfiParsedTurnItemSummary): RustParsedTurnItemSummary = RustParsedTurnItemSummary(

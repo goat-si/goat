@@ -248,6 +248,11 @@ data class OutboxMessageItem(
     val createdRelativeLabel: String = "now",
     val intent: ThreadFeedInputIntent = ThreadFeedInputIntent.NORMAL,
     val isCreation: Boolean = false,
+    /** Queued by a child, a board or a routine. It shows as [delivery]'s card and never as something the person wrote. */
+    val isInternalDelivery: Boolean = false,
+    val delivery: ThreadFeedItem? = null,
+    /** The id this phone sent the message with; the computer logs it with the message it accepted. */
+    val clientRequestId: String? = null,
 )
 
 data class ThreadRunBoundary(
@@ -284,6 +289,10 @@ data class ThreadFeedItem(
     val deliverySenderLabel: String? = null,
     val deliverySenderThreadId: String? = null,
     val threadCardTargets: List<TurnThreadCardTarget> = emptyList(),
+    /** How a user message reached the agent; a steer splits its turn's work and shows the Steer badge. */
+    val intent: ThreadFeedInputIntent = ThreadFeedInputIntent.NORMAL,
+    /** The agent was stopped in the middle of this item. */
+    val wasInterrupted: Boolean = false,
 ) {
     /** Stable composite key for 120Hz LazyColumn reuse without ID collisions across item kinds. */
     val compositeKey: String get() = "${kind.wireName}:$id"

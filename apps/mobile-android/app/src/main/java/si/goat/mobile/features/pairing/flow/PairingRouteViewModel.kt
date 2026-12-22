@@ -289,7 +289,7 @@ class PairingRouteViewModel(
                         // Late frames from the camera are ignored until the person starts another scan.
                         approvalScanParked = true
                         scannerLocked = false
-                        _state.update { it.copy(penError = null, scanComplete = true) }
+                        _state.update { it.copy(penError = null, diagnosis = null, scanComplete = true) }
                         true
                     }
                     is QrApprovalLaunch.Rejected -> reject(launch.rejection)
@@ -299,7 +299,7 @@ class PairingRouteViewModel(
                 val mismatch = classified.channelMismatch
                 if (mismatch != null) {
                     emit(PairingEffect.Haptic(success = false))
-                    _state.update { it.copy(penView = null, penError = formatPenChannelMismatch(mismatch)) }
+                    _state.update { it.copy(penView = null, diagnosis = null, penError = formatPenChannelMismatch(mismatch)) }
                     emit(PairingEffect.RevealTop)
                 } else {
                     _state.update { it.copy(penLinkInput = classified.payload) }
@@ -319,7 +319,7 @@ class PairingRouteViewModel(
 
     private fun reject(classified: ClassifiedPairingInput): Boolean {
         emit(PairingEffect.Haptic(success = false))
-        _state.update { it.copy(penView = null, penError = formatRejectedPairingInput(classified)) }
+        _state.update { it.copy(penView = null, diagnosis = null, penError = formatRejectedPairingInput(classified)) }
         emit(PairingEffect.RevealTop)
         return false
     }
@@ -356,7 +356,7 @@ class PairingRouteViewModel(
 
     /** RN `handlePenLinkChange`: a complete Pen link starts pairing as soon as it is typed or pasted. */
     fun onPenLinkChange(value: String) {
-        _state.update { it.copy(lastEditedManualField = ManualField.PEN, penLinkInput = value, penError = null) }
+        _state.update { it.copy(lastEditedManualField = ManualField.PEN, penLinkInput = value, penError = null, diagnosis = null) }
         val classified = PairingInput.classify(value, penChannel)
         if (classified is ClassifiedPairingInput.PenLink && classified.channelMismatch == null) {
             startPenPairing(classified.payload, pastedText = null)

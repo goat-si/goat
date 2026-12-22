@@ -497,8 +497,6 @@ class Beta18LiveVoiceV2Test {
 
         LoopbackWsServer(onSession = { peer ->
             peer.sendUnmaskedFrame(0x9, byteArrayOf(1, 2, 3, 4))
-            val (pongOp, pongData) = peer.readMaskedClientFrame()
-            if (pongOp == 0xA) receivedPong.set(pongData)
 
             val jsonBytes = fragmentedJson.toByteArray(Charsets.UTF_8)
             val split = jsonBytes.size / 2
@@ -506,9 +504,11 @@ class Beta18LiveVoiceV2Test {
             peer.sendUnmaskedFrame(0x0, jsonBytes.copyOfRange(split, jsonBytes.size), fin = true)
             peer.sendUnmaskedFrame(0x2, downlinkPcm, fin = true)
 
-            repeat(3) {
+            // The pong comes from the reader thread, so it may arrive before or after the audio and the control.
+            repeat(4) {
                 val (op, data) = peer.readMaskedClientFrame()
                 when (op) {
+                    0xA -> receivedPong.set(data)
                     0x2 -> receivedPcm.set(data)
                     0x1 -> receivedControl.set(data.toString(Charsets.UTF_8))
                     0x8 -> receivedClose.countDown()
@@ -996,7 +996,7 @@ class Beta18LiveVoiceV2Test {
         assertFalse(shouldShowThreadLiveVoiceTrigger("", false, false, false, false))
 
         val threadDetail = locateMainJavaRoot()
-            .resolve("si/goat/mobile/features/threads/detail/ThreadDetailScreen.kt")
+            .resolve("si/goat/mobile/features/threads/detail/ThreadComposerSection.kt")
             .readText()
         assertTrue(threadDetail.contains("rememberThreadLiveVoiceEntry"))
         assertTrue(threadDetail.contains("rememberLiveVoiceCallRunning"))

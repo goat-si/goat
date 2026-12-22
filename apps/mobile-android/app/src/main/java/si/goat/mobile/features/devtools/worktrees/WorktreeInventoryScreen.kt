@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -39,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -47,9 +47,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
 import si.goat.mobile.designsystem.components.GoatHairline
 import si.goat.mobile.designsystem.components.GoatLoadingSkeleton
+import si.goat.mobile.designsystem.components.GoatSearchField
 import si.goat.mobile.designsystem.components.GoatStateCard
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -119,7 +121,13 @@ fun WorktreeInventoryScreen(
         }
         GoatHairline()
 
-        FlowRow(
+        if (!viewModel.isRelayed) GoatSearchField(
+            query = state.query,
+            placeholder = stringResource(R.string.b22_worktrees_search),
+            onQueryChange = viewModel::setQuery,
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
+        )
+        if (!viewModel.isRelayed) FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -134,7 +142,7 @@ fun WorktreeInventoryScreen(
             }
         }
 
-        if (state.errorMessage != null && state.inventory != null) {
+        if (state.errorMessage != null && (state.inventory != null || viewModel.isRelayed)) {
             GoatFeedbackBanner(
                 message = state.errorMessage.orEmpty(),
                 isDanger = true,
@@ -149,9 +157,14 @@ fun WorktreeInventoryScreen(
                 locale = locale,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
+            // Only here can a relayed worktree be removed: its machine does not list the others to this phone.
+            if (viewModel.isRelayed) RelayedWorktreeRemoval(state, wsStatus, locale, viewModel::requestOwnRemoval)
         }
 
         when {
+            viewModel.isRelayed -> if (state.isLoadingWorkspaceStatus && state.threadWorkspaceStatus == null) {
+                GoatLoadingSkeleton(label = WorktreeInventoryStrings.loading(locale), rowCount = 1)
+            }
             state.isLoading && state.inventory == null -> {
                 GoatLoadingSkeleton(label = WorktreeInventoryStrings.loading(locale), rowCount = 4)
             }
@@ -259,6 +272,29 @@ private fun WorktreeRemovalDialog(
 }
 
 @Composable
+private fun RelayedWorktreeRemoval(state: WorktreeInventoryUiState, status: ThreadWorkspaceStatus, locale: Locale, onRemove: () -> Unit) {
+    val colors = GoatTheme.colors
+    val path = status.worktreePath ?: return
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        state.removalErrors[path]?.let { Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.danger) }
+        if (status.state == ThreadWorkspaceState.PRESENT) {
+            val removing = state.removingPath != null
+            TextButton(
+                onClick = onRemove,
+                enabled = !removing,
+                modifier = Modifier.align(Alignment.End).heightIn(min = GoatTokens.MinTouchTarget),
+            ) {
+                Text(
+                    text = if (removing) WorktreeInventoryStrings.removing(locale) else WorktreeInventoryStrings.remove(locale),
+                    color = if (removing) colors.foregroundMuted else colors.danger,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun WorktreeRowCard(
     row: WorktreeInventoryRow,
     locale: Locale,
@@ -299,16 +335,19 @@ private fun WorktreeRowCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (row.main) {
                     WorktreeMetaPill(WorktreeInventoryStrings.mainCheckoutBadge(locale), isWarning = false)
                 } else if (row.managed) {
                     WorktreeMetaPill(WorktreeInventoryStrings.managedBadge(locale), isWarning = false)
+                } else if (row.manual) {
+                    WorktreeMetaPill(stringResource(R.string.b22_worktree_manual), isWarning = false)
                 }
+                if (row.missing) WorktreeMetaPill(stringResource(R.string.b22_worktree_missing), isWarning = true)
+                if (row.busy) WorktreeMetaPill(stringResource(R.string.b22_worktree_busy), isWarning = false)
                 if (row.cleanup?.planned == true) {
                     WorktreeMetaPill(WorktreeInventoryStrings.cleanupPlannedBadge(locale), isWarning = true)
                 }
-                Spacer(Modifier.weight(1f))
                 if ((row.dirtyCount ?: 0) > 0) {
                     Text(
                         text = WorktreeInventoryStrings.dirtySummary(row.dirtyCount ?: 0, locale),

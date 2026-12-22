@@ -17,8 +17,14 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.settings.bot.ChannelSupportStore
+import si.goat.mobile.features.settings.bot.PreferencesPendingChannelOAuthStore
 import si.goat.mobile.features.settings.machines.EnvironmentDetailData
+import si.goat.mobile.features.settings.machines.EnvironmentUpdateReport
+import si.goat.mobile.features.settings.machines.HostLanConnectionsStore
 import si.goat.mobile.features.settings.machines.WorktreeCleanupPatch
+import si.goat.mobile.features.settings.memory.SettingsMemoryCache
+import si.goat.mobile.features.settings.memory.SettingsMemoryStatusStore
 import si.goat.mobile.features.settings.memory.MemoryRemovedBackup
 import si.goat.mobile.features.settings.memory.MemoryUndoResult
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2ConfigPatch
@@ -101,14 +107,16 @@ internal class LiveSettingsSuiteService(
     internal data class PlannedHostRpc(val method: String, val params: JSONObject, val onSuccess: ((String) -> Unit)? = null)
 
     internal val localPrefsStore = SettingsLocalPrefsStore(contextProvider)
-    internal val clearedCacheEnvs = ConcurrentHashMap.newKeySet<String>()
+    internal val appCaches by lazy { newAppCaches() }
     internal val machineEnabledOverrides = ConcurrentHashMap<String, Boolean>()
 
     private val confirmedHostTogglesByEnv = ConcurrentHashMap<String, ConcurrentHashMap<String, Boolean>>()
     private val lastHostSettingsRawByEnv = ConcurrentHashMap<String, String>()
     internal val beta17 = LiveSettingsBeta17State()
-    init { registerLiveBeta17Service(); AttachedLiveSettings.register(this) }
-    internal val channels = si.goat.mobile.features.settings.bot.BotChannelOperationsClient(::openBrowserUrl, { runtime.clockMs() }, ::performScopedRpc)
+    init { registerLiveBeta17Service(); AttachedLiveSettings.register(this); HostLanConnectionsStore.attach(); ChannelSupportStore.attach(); SettingsHostPermissionStore.attach(); SettingsMemoryStatusStore.attach() }
+    internal val lastDirectFailureByEnv = ConcurrentHashMap<String, String>()
+    internal val lastUpdateReportByEnv = ConcurrentHashMap<String, EnvironmentUpdateReport>()
+    internal val channels = si.goat.mobile.features.settings.bot.BotChannelOperationsClient(::openBrowserUrl, { runtime.clockMs() }, PreferencesPendingChannelOAuthStore(contextProvider), ChannelSupportStore::current, ::performScopedRpc)
     internal val cachedFallbacksByBot = ConcurrentHashMap<String, List<BotFallbackEntry>>()
     internal val cachedBotFastRoutingByKey = ConcurrentHashMap<String, Boolean>()
     internal val cachedBotExcludeSharedMemoryByKey = ConcurrentHashMap<String, Boolean>()
@@ -121,8 +129,7 @@ internal class LiveSettingsSuiteService(
     internal val cachedDecisionHistoryByEnv = ConcurrentHashMap<String, List<SettingsDecisionItem>>()
     internal val hydratedDecisionHistoryEnvs = ConcurrentHashMap.newKeySet<String>()
     internal val decisionListUnsupportedSocketByEnv = ConcurrentHashMap<String, String>()
-    private val confirmedMemoryConfigPatchByEnv = ConcurrentHashMap<String, SettingsMemoryV2ConfigPatch>()
-    private val lastMemoryConfigHostRawByEnv = ConcurrentHashMap<String, String>()
+    internal val memoryCache = SettingsMemoryCache()
     internal val cachedConnectorsByEnv = ConcurrentHashMap<String, List<SettingsConnector>>()
     internal val cachedConnectorSurfaceHashByEnv = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
     internal val cachedBotConnectorAccessByEnv = ConcurrentHashMap<String, Map<String, Map<String, SettingsConnectorAccess>>>()
@@ -152,27 +159,6 @@ internal class LiveSettingsSuiteService(
 
     internal fun snapshotLocalPrefs(): Triple<Map<String, Boolean>, Map<String, Int>, Map<String, Int>> =
         localPrefsStore.snapshot()
-
-    internal fun confirmedMemoryConfigPatchFor(envId: String, hostSettings: JSONObject?): SettingsMemoryV2ConfigPatch? {
-        hostSettings?.toString()?.let { rawStr ->
-            if (lastMemoryConfigHostRawByEnv[envId]?.let { it != rawStr } == true) confirmedMemoryConfigPatchByEnv.remove(envId)
-            lastMemoryConfigHostRawByEnv[envId] = rawStr
-        }
-        return confirmedMemoryConfigPatchByEnv[envId]
-    }
-
-    internal fun recordConfirmedMemoryConfigPatch(envId: String, patch: SettingsMemoryV2ConfigPatch) {
-        runtime.frames.hostSettingsFor(envId)?.toString()?.let { lastMemoryConfigHostRawByEnv[envId] = it }
-        confirmedMemoryConfigPatchByEnv.compute(envId) { _, prev ->
-            SettingsMemoryV2ConfigPatch(
-                memoryEnabled = patch.memoryEnabled ?: prev?.memoryEnabled,
-                retention = patch.retention ?: prev?.retention,
-                dreamEnabled = patch.dreamEnabled ?: prev?.dreamEnabled,
-                dreamRequireL1Approval = patch.dreamRequireL1Approval ?: prev?.dreamRequireL1Approval,
-                memoryDreamAuthorizedProviders = patch.memoryDreamAuthorizedProviders ?: prev?.memoryDreamAuthorizedProviders,
-            )
-        }
-    }
 
     internal fun confirmedHostTogglesFor(envId: String?, hostSettings: JSONObject?): Map<String, Boolean> {
         if (envId.isNullOrBlank()) return emptyMap()
@@ -317,8 +303,7 @@ internal class LiveSettingsSuiteService(
                     }
                 }
             }
-            (performScopedRpc(envId, "bot_channel", JSONObject().put("request", JSONObject().put("op", "list_connections"))) as? CoreValueResult.Success)
-                ?.let { LiveSettingsSuiteParsers.parseChannelsResponse(it.value)?.let { cachedChannelsByEnv[envId] = it } }
+            refreshChannelsImpl()
             hydrateBotsFromHostImpl(envId)
             refreshAccountAndWebSessions(envId)
             refreshConnectorsImpl(envId)
@@ -360,7 +345,7 @@ internal class LiveSettingsSuiteService(
     override suspend fun apply(mutation: SettingsMutation): M4CResult<SettingsSuiteSnapshot> {
         val envId = targetEnvironmentId()
         val connectId = (mutation as? SettingsMutation.Act)?.id?.takeIf { it.startsWith(SettingsControlIds.CHANNEL_CONNECT_PREFIX) }
-        if (connectId != null) return connectChannelImpl(envId, connectId.removePrefix(SettingsControlIds.CHANNEL_CONNECT_PREFIX))
+        if (connectId != null) return connectChannelImpl(connectId.removePrefix(SettingsControlIds.CHANNEL_CONNECT_PREFIX))
         when (mutation) {
             is SettingsMutation.RunConfirmed -> return applyConfirmed(envId, mutation.confirmation)
             is SettingsMutation.SetConnectorAccess -> return applyConnectorAccessImpl(envId, mutation.connectorId, mutation.access, mutation.botId)
@@ -430,7 +415,10 @@ internal class LiveSettingsSuiteService(
         val planned: PlannedHostRpc? = when (mutation) {
             is SettingsMutation.Toggle -> handleToggleMutation(envId, mutation.id, mutation.value)
             is SettingsMutation.Choose -> handleChooseMutation(envId, mutation.id, mutation.index)
-            is SettingsMutation.Step -> { localPrefsStore.putStep(mutation.id, mutation.value); null }
+            is SettingsMutation.Step -> {
+                if (mutation.id == SettingsControlIds.THREAD_INACTIVE_DAYS) return desktopOnlyFailure(desktopOnlyToggleMessageImpl(SettingsControlIds.THREAD_AUTO_SETTLE_INACTIVE).orEmpty())
+                localPrefsStore.putStep(mutation.id, mutation.value); null
+            }
             is SettingsMutation.SubmitText -> { localPrefsStore.putText(mutation.id, mutation.text); null }
             is SettingsMutation.Act -> handleActMutation(envId, mutation.id)
             is SettingsMutation.UpdateBotProfile -> buildUpdateBotProfileCallImpl(envId, mutation)
@@ -527,9 +515,9 @@ internal class LiveSettingsSuiteService(
                 revokedDeviceIds.add(confirmation.deviceId); loadSnapshot()
             }
         }
-        is SettingsConfirmation.ClearEnvironmentCache -> { clearedCacheEnvs.add(confirmation.environmentId); clearLocalCacheDir(confirmation.environmentId); loadSnapshot() }
-        SettingsConfirmation.ClearAllCaches -> { runtime.workspaceFlow.value.hosts.forEach { clearedCacheEnvs.add(it.id) }; clearLocalCacheDir(null); loadSnapshot() }
-        is SettingsConfirmation.ForgetMemory -> forgetMemoryV2Impl(envId, confirmation.memoryId)
+        is SettingsConfirmation.ClearEnvironmentCache -> clearCachesImpl(confirmation.environmentId)
+        SettingsConfirmation.ClearAllCaches -> clearCachesImpl(null)
+        is SettingsConfirmation.ForgetMemory -> forgetMemoryV2Impl(confirmation.environmentId ?: envId, confirmation.memoryId)
         is SettingsConfirmation.AllowBackupModel -> {
             val slug = resolveCanonicalModelSlug(envId, confirmation.provider, confirmation.model)
             val planned = buildAddBackupModelCallImpl(envId, "${confirmation.provider}:$slug", slug, confirmation.provider, confirmation.fromProvider)
@@ -570,15 +558,6 @@ internal class LiveSettingsSuiteService(
 
     internal val diskIoDispatcher: CoroutineDispatcher
         get() = if (ioDispatcher::class.java.name.contains("StandardTestDispatcher")) ioDispatcher else Dispatchers.IO
-
-    internal suspend fun clearLocalCacheDir(environmentId: String?) = withContext(diskIoDispatcher) {
-        runCatching {
-            contextProvider()?.cacheDir?.listFiles()?.forEach { child ->
-                val matches = if (environmentId.isNullOrBlank()) child.name.startsWith("goat-") || child.name.startsWith("pen-") else child.name.contains(environmentId)
-                if (matches) child.deleteRecursively()
-            }
-        }
-    }
 
     override suspend fun deleteAccount(email: String, phrase: String): M4CResult<SettingsSuiteSnapshot> {
         val envId = targetEnvironmentId() ?: return M4CResult.Failure(M4CServiceError.Offline("Could not reach your paired computer."))

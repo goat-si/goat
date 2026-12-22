@@ -238,6 +238,9 @@ fn registry_examples_decode() {
                 "bot.notes_change" => {
                     serde_json::from_value::<api::BotNotesChangeArgs>(a).map(|_| ())
                 }
+                "bot.proactive_update" => {
+                    serde_json::from_value::<api::BotProactiveUpdateArgs>(a).map(|_| ())
+                }
                 "operation.read" => serde_json::from_value::<operations::ReadArgs>(a).map(|_| ()),
                 "operation.wait" => serde_json::from_value::<operations::WaitArgs>(a).map(|_| ()),
                 "operation.cancel" => {

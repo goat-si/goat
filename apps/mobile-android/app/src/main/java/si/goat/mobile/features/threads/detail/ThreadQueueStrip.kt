@@ -1,5 +1,9 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
+import si.goat.mobile.features.threads.composer.ComposerMentionLinks
+import si.goat.mobile.features.threads.composer.rememberMentionLabels
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -105,7 +109,7 @@ fun ThreadQueueStrip(
     val colors = GoatTheme.colors
     var expanded by remember(queuedItems.isEmpty(), heldTurnId) { mutableStateOf(initialExpanded) }
     var editingId by remember { mutableStateOf<String?>(null) }
-    var editDraft by remember { mutableStateOf("") }
+    var editDraft by remember { mutableStateOf(TextFieldValue()) }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -195,7 +199,8 @@ fun ThreadQueueStrip(
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 GoatTextField(
                                     value = editDraft,
-                                    onValueChange = { editDraft = it },
+                                    onValueChange = { editDraft = ComposerMentionLinks.keepWhole(editDraft, it) },
+                                    visualTransformation = rememberMentionLabels(),
                                     placeholder = ComposerCopy.editQueuedPlaceholder(),
                                     enabled = isMutable,
                                     singleLine = false,
@@ -204,11 +209,11 @@ fun ThreadQueueStrip(
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     GoatPrimaryButton(
                                         text = ComposerCopy.saveLabel(),
-                                        enabled = isMutable && editDraft.isNotBlank(),
+                                        enabled = isMutable && editDraft.text.isNotBlank(),
                                         onClick = {
-                                            val updated = editDraft.trim()
+                                            val updated = editDraft.text.trim()
                                             editingId = null
-                                            editDraft = ""
+                                            editDraft = TextFieldValue()
                                             onEdit(item.id, updated)
                                         },
                                     )
@@ -216,7 +221,7 @@ fun ThreadQueueStrip(
                                         text = ComposerCopy.cancelLabel(),
                                         onClick = {
                                             editingId = null
-                                            editDraft = ""
+                                            editDraft = TextFieldValue()
                                         },
                                     )
                                 }
@@ -228,7 +233,7 @@ fun ThreadQueueStrip(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
-                                    text = item.text.ifBlank {
+                                    text = remember(item.text) { ComposerContextDisplay.forCopy(item.text) }.ifBlank {
                                         if (item.attachments.isNotEmpty()) "Attachments" else "Queued message"
                                     },
                                     style = PendingBodyStyle,
@@ -251,7 +256,7 @@ fun ThreadQueueStrip(
                                     enabled = isMutable,
                                     onClick = {
                                         editingId = item.id
-                                        editDraft = item.text
+                                        editDraft = ComposerContextDisplay.forDraft(item.text).let { TextFieldValue(it, TextRange(it.length)) }
                                     },
                                 )
                                 if (index > 0) {
@@ -396,12 +401,17 @@ internal fun ThreadQueueStripSlot(
     val queueRevision = holdController.newestRevision(liveServerState.queueRevision)
     if ((serverQueued.isEmpty() && effectiveHeldTurnId.isNullOrBlank()) || !controlCoordinator.isAvailable) return
     val serverIds = remember(serverQueued) { serverQueued.map { it.id } }
+    // Child reports and board wakes hold a place in the queue but show as their own cards in the feed.
+    val ownQueued = remember(serverQueued) { serverQueued.filterNot { it.isInternalDelivery } }
+    if (ownQueued.isEmpty() && effectiveHeldTurnId.isNullOrBlank()) return
     ThreadQueueStrip(
-        queuedItems = serverQueued,
+        queuedItems = ownQueued,
         heldTurnId = effectiveHeldTurnId,
         heldTurnReason = liveServerState.startHold?.reason,
         canOperateThread = canOperateThread,
-        onEdit = { id, text -> controlCoordinator.editQueuedInput(id, text, queueRevision) },
+        onEdit = { id, text ->
+            controlCoordinator.editQueuedInput(id, ComposerContextWireCodec.expandCapabilityMentionsForSend(text), queueRevision)
+        },
         onMoveUp = { id -> controlCoordinator.moveQueuedInputUp(serverIds, id, queueRevision) },
         onMoveDown = { id -> controlCoordinator.moveQueuedInputDown(serverIds, id, queueRevision) },
         onPromoteToSteer = { id -> controlCoordinator.promoteQueuedToSteer(id) },

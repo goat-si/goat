@@ -134,6 +134,8 @@ sealed interface DiffVirtualItem {
         val chunkIndex: Int = 0,
         val isContinuationChunk: Boolean = false,
         val isLastInHunk: Boolean,
+        /** Revealed around the hunk. It is not part of the diff, so it takes no comment. */
+        val isRevealedContext: Boolean = false,
     ) : DiffVirtualItem {
         override val stableKey: String = if (chunkIndex == 0) {
             "hunk-line:$hunkId:${line.id}"
@@ -149,6 +151,11 @@ sealed interface DiffVirtualItem {
         val isLastInHunk: Boolean,
     ) : DiffVirtualItem {
         override val stableKey: String = "hunk-comment:$hunkId:${comment.commentId}"
+    }
+
+    /** Unchanged lines that are not shown. */
+    data class ContextGap(val gap: DiffContextGap) : DiffVirtualItem {
+        override val stableKey: String = "context-gap:${gap.index}"
     }
 }
 
@@ -167,22 +174,31 @@ fun buildDiffVirtualItems(
     detail: DiffFileDetail,
     collapsedHunkIds: Set<String>,
     wordWrap: Boolean,
+    gaps: List<DiffContextGap> = emptyList(),
     commentsForHunk: (DiffHunkItem) -> List<PrReviewCommentItem>,
 ): List<DiffVirtualItem> {
     if (detail.summary.isBinary || detail.hunks.isEmpty()) return emptyList()
     val items = mutableListOf<DiffVirtualItem>()
     val chunkBudget = if (wordWrap) 4096 else MAX_DIFF_LINE_DISPLAY_COLUMNS
-    for (hunk in detail.hunks) {
+    val gapAt = gaps.associateBy { it.index }
+    fun addGap(index: Int) {
+        gapAt[index]?.takeIf { it.hiddenCount > 0 }?.let { items.add(DiffVirtualItem.ContextGap(it)) }
+    }
+    detail.hunks.forEachIndexed { hunkIndex, hunk ->
+        addGap(hunkIndex)
         val collapsed = hunk.id in collapsedHunkIds
         val comments = if (collapsed) emptyList() else commentsForHunk(hunk)
         val hasBody = !collapsed && (hunk.lines.isNotEmpty() || comments.isNotEmpty())
         items.add(DiffVirtualItem.HunkHeader(hunk = hunk, collapsed = collapsed, hasBody = hasBody))
         if (!collapsed) {
-            hunk.lines.forEachIndexed { lineIdx, line ->
+            val above = gapAt[hunkIndex]?.linesBeforeNext.orEmpty()
+            val shown = above + hunk.lines + gapAt[hunkIndex + 1]?.linesAfterPrevious.orEmpty()
+            val hunkLines = above.size until above.size + hunk.lines.size
+            shown.forEachIndexed { lineIdx, line ->
                 val normalized = normalizeDiffLineText(line.content)
                 val chunks = chunkNormalizedDiffText(normalized, maxDisplayColumns = chunkBudget)
                 chunks.forEachIndexed { chunkIdx, segment ->
-                    val isLastSegmentOfLastLine = lineIdx == hunk.lines.lastIndex &&
+                    val isLastSegmentOfLastLine = lineIdx == shown.lastIndex &&
                         chunkIdx == chunks.lastIndex &&
                         comments.isEmpty()
                     val prefix = when {
@@ -200,6 +216,7 @@ fun buildDiffVirtualItems(
                             chunkIndex = chunkIdx,
                             isContinuationChunk = chunkIdx > 0,
                             isLastInHunk = isLastSegmentOfLastLine,
+                            isRevealedContext = lineIdx !in hunkLines,
                         ),
                     )
                 }
@@ -216,6 +233,7 @@ fun buildDiffVirtualItems(
             }
         }
     }
+    addGap(detail.hunks.size)
     return items
 }
 
@@ -288,6 +306,9 @@ data class DiffViewerUiState(
     val wordWrap: Boolean = false,
     val hideTestFiles: Boolean = false,
     val rangeSelection: DiffRangeSelection? = null,
+    /** The whole open file, to show unchanged lines around its hunks; null when the host sent only a patch. */
+    val fileLines: DiffFileLines? = null,
+    val revealedContext: Map<Int, DiffContextReveal> = emptyMap(),
     val actionBannerMessage: String? = null,
     val lastCopiedText: String? = null,
 ) {

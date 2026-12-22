@@ -53,6 +53,11 @@ import si.goat.mobile.features.notes.LiveNotesHostCalls
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.find.ThreadSearchAnswer
+import si.goat.mobile.features.threads.find.ThreadSearchMatches
+import si.goat.mobile.features.threads.find.ThreadSearchReply
+import si.goat.mobile.features.threads.find.ThreadSearchTarget
+import si.goat.mobile.features.threads.find.unavailableSearchHostNames
 import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import si.goat.mobile.features.usage.ScopedLedgerResultStatus
 import si.goat.mobile.features.usage.ScopedUsageLedgerData
@@ -530,42 +535,31 @@ internal class LiveNewTaskAndHistoryCalls(
                 return CoreValueResult.Failure("Thread-scoped search requires a direct connection to this computer.", isUnavailable = true, errorCode = "not_available")
             }
         } else targetsByTransport
-        val matches = coroutineScope {
-            dispatchTargets.entries.map { (transportEnv, routing) ->
-                val (includeLocal, remoteHosts) = routing
+        val answers = coroutineScope {
+            dispatchTargets.map { (transportEnv, routing) ->
+                val target = ThreadSearchTarget(transportEnv, includesLocal = routing.first, relayedHostIds = routing.second)
                 async {
                     val params = JSONObject().put("query", trimmedQuery).put("limit", 30).apply {
                         if (cleanScope != null) put("scope", cleanScope)
                         if (isThreadOrSubtree) put("threadId", rawThreadId)
-                        else if (!includeLocal && remoteHosts.isNotEmpty()) put("hosts", JSONArray(remoteHosts.take(32)))
+                        else if (!target.includesLocal && target.relayedHostIds.isNotEmpty()) put("hosts", JSONArray(target.relayedHostIds.take(32)))
                         if (cleanScope == "project" && !projectIds.isNullOrEmpty()) put("projectIds", JSONArray(projectIds.take(200)))
                     }
-                    val res = runtime.performCanonicalRpc(transportEnv, "search_threads", params, freshCid())
-                    if (res !is CoreValueResult.Success) return@async emptyList()
-                    val root = runCatching { JSONObject(res.value) }.getOrNull() ?: return@async emptyList()
-                    val wrapper = root.optJSONObject("searchThreads") ?: root
-                    val arr = wrapper.optJSONArray("matches") ?: wrapper.optJSONArray("hits")
-                        ?: root.optJSONArray("matches") ?: root.optJSONArray("hits") ?: return@async emptyList()
-                    buildList(arr.length()) {
-                        for (i in 0 until arr.length()) {
-                            val h = arr.optJSONObject(i) ?: continue
-                            val hitEnv = h.optNonNullString("host").trim().ifEmpty { transportEnv }
-                            if (explicitFilter.isNotEmpty() && hitEnv !in explicitFilter) continue
-                            add(
-                                ThreadMessageSearchMatch(
-                                    hitEnv, h.optNonNullString("threadId"), h.optNonNullString("messageId").ifBlank { "hit-$i" },
-                                    h.optNonNullString("source").ifBlank { "assistant" }, h.optNonNullString("snippet"),
-                                    if (h.has("quality") && !h.isNull("quality")) h.optDouble("quality") else null,
-                                    if (h.has("hits") && !h.isNull("hits")) h.optInt("hits") else null,
-                                    h.optNonNullString("messageCreatedAt").ifBlank { null },
-                                ),
-                            )
-                        }
-                    }
+                    val result = runtime.performCanonicalRpc(transportEnv, "search_threads", params, freshCid())
+                    result to ThreadSearchAnswer(target, (result as? CoreValueResult.Success)?.let { ThreadSearchReply.parse(it.value, transportEnv) })
                 }
-            }.awaitAll().flatten().distinctBy { Triple(it.environmentId, it.threadId, it.messageId) }
+            }.awaitAll()
         }
-        return CoreValueResult.Success(matches)
+        if (answers.all { (_, answer) -> answer.reply == null }) {
+            // No machine answered, which is not the same as no match.
+            return answers.firstNotNullOfOrNull { (result, _) -> result as? CoreValueResult.Failure }
+                ?: CoreValueResult.Failure("The computers sent an answer this app could not read.", errorCode = "invalid_response")
+        }
+        val matches = answers.flatMap { (_, answer) -> answer.reply?.matches.orEmpty() }
+            .filter { explicitFilter.isEmpty() || it.environmentId in explicitFilter }
+            .distinctBy { Triple(it.environmentId, it.threadId, it.messageId) }
+        val unavailable = unavailableSearchHostNames(answers.map { it.second }, requested.toSet(), runtime.workspaceFlow.value.hosts)
+        return CoreValueResult.Success(ThreadSearchMatches(matches, unavailable))
     }
 
     /** [window] is the range the person picked; without one the ledger covers all time. */

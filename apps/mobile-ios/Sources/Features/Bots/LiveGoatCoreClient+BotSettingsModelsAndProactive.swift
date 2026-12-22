@@ -137,8 +137,16 @@ extension LiveGoatCoreClient {
         }
         let connected = state.statuses[environmentID] == .online
         let computer = botSettingsDisplayName(for: environmentID, record: rec)
+        if connected, frames.botSettings.snapshot(for: environmentID).proactiveSettings == nil {
+            _ = await frames.botSettings.waitForSettings(
+                environmentID: environmentID,
+                timeoutNanoseconds: 1_500_000_000,
+                isStillConnected: { [weak self] in
+                    self?.botSettingsMachineSnapshot().statuses[environmentID] == .online
+                }
+            )
+        }
         let envSnap = frames.botSettings.snapshot(for: environmentID)
-        let settings = envSnap.proactiveSettings ?? LiveGoatCoreClientBotSettingsStore.defaultProactiveSettings()
         var discordConfigured = envSnap.proactiveDiscordConfigured ?? false
         var audit: [SettingsBotProactiveAudit] = []
 
@@ -175,8 +183,9 @@ extension LiveGoatCoreClient {
             canWrite: latestSnap.canWriteSettings(connected: finalConnected),
             canOperate: latestSnap.canOperate(connected: finalConnected),
             discordTokenConfigured: discordConfigured,
-            settings: settings,
-            audit: audit
+            settings: latestSnap.proactiveSettings ?? LiveGoatCoreClientBotSettingsStore.defaultProactiveSettings(),
+            audit: audit,
+            settingsLoaded: latestSnap.proactiveSettings != nil
         )
     }
 
@@ -188,6 +197,12 @@ extension LiveGoatCoreClient {
             environmentID,
             message: "Permission required to save proactive settings."
         )
+        // The host replaces the whole object, so nothing is sent before its own values have arrived.
+        guard let current = frames.botSettings.snapshot(for: envID).proactiveSettings else {
+            throw GoatCoreError.rpcFailure(message: "Couldn't load Proactive Bot settings. Try again.")
+        }
+        var settings = settings
+        settings.deliveryMode = current.deliveryMode
         _ = try await performCanonicalRPC(
             environmentID: envID,
             method: "update_settings",

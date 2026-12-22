@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 use super::RoomConfig;
 use super::sock::{Sock, SockId};
 use super::tunnel_host::RoomTunnelCtx;
+use super::webhook::InFlight;
 use crate::accounting::{
     Account, LiveBytes, MeterBook, QuotaBook, RoomBilling, RoomId, SessionTally, Traffic,
 };
@@ -24,6 +25,8 @@ use crate::policy::admission::RenewalState;
 use crate::policy::sockets::EntitlementMatch;
 use crate::policy::{Entitlement, GoTime, Policy};
 use crate::tunnel::{self, EndedBy, GOING_AWAY, Tunnel, TunnelConfig};
+use crate::webhook_ingress::WebhookRelay;
+use crate::webhook_ingress::link::Link;
 
 use wire::close_code::{CAPS, OFFLINE, RELAY_AUTH, TIMEOUT};
 
@@ -48,6 +51,8 @@ pub struct RoomEnv {
     pub(crate) custom_clock: bool,
     pub(crate) boot_mono: Instant,
     pub(crate) boot_wall: SystemTime,
+    /// The public webhook routes; None on a relay without a webhook listener, which then never speaks of them.
+    pub(crate) webhooks: Option<Arc<WebhookRelay>>,
 }
 
 impl RoomEnv {
@@ -121,6 +126,11 @@ pub struct Member {
     pub(super) origin: String,
     pub(super) challenge: Option<[u8; CHALLENGE_LEN]>,
     pub(super) ent: Option<Arc<Entitlement>>,
+    /// The Ed25519 key an uplink answered its challenge with.
+    pub(super) node_key: Option<[u8; 32]>,
+    /// Set while a host behind this uplink takes webhook deliveries.
+    pub(super) webhook: Option<Arc<Link>>,
+    pub(super) webhook_in_flight: Option<InFlight>,
     /// The wire bytes of the CLOSE frames reserved on this uplink.
     pub(super) close_wire: u64,
     // Tunnel.
@@ -172,6 +182,9 @@ impl Member {
             origin: String::new(),
             challenge: None,
             ent,
+            node_key: None,
+            webhook: None,
+            webhook_in_flight: None,
             close_wire: 0,
             parent_tunnel: None,
             client_sid: 0,
@@ -571,7 +584,7 @@ impl Room {
         let Some(u) = st.members.get(&up) else {
             return false;
         };
-        let fits = u.sent.saturating_sub(u.acked) + u.close_wire + SESSION_FRAME_WIRE
+        let fits = u.session_unacked() + u.close_wire + SESSION_FRAME_WIRE
             <= (SOCKET_WINDOW + RELAY_HEADROOM) as u64
             && u.out.reserve(2 * SESSION_FRAME_COST);
         if !fits {
@@ -754,6 +767,7 @@ impl Room {
             }
             m.closed = true;
             m.stop_timers();
+            m.close_webhook_link();
             let role = m.sock.role;
             let out = Arc::clone(&m.out);
             let sid = m.sid;

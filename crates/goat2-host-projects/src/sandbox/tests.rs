@@ -133,7 +133,12 @@ fn build_workspace_policy_constructs_valid_policies_and_rejects_invalid_config()
         #[cfg(target_os = "macos")]
         {
             let lb_policy = build_workspace_policy(&workspace, &[], &[], &lb_cfg).unwrap();
-            assert_eq!(lb_policy.network, NetworkPolicy::LoopbackOnly);
+            assert_eq!(
+                lb_policy.network,
+                NetworkPolicy::LoopbackOnly {
+                    allow_local_ports: Vec::new()
+                }
+            );
         }
 
         // Relative workspace path rejected fail-closed.
@@ -432,6 +437,7 @@ fn managed_egress_proxy_fences_lowercase_vars_and_revalidates_container_mounts()
         network: goat2_sandbox::NetworkPolicy::ProxyOnly {
             proxy_port: Some(8899),
             proxy_socket: Some(PathBuf::from("/run/goat2/proxy.sock")),
+            allow_local_ports: Vec::new(),
         },
         ..Default::default()
     };
@@ -479,4 +485,26 @@ fn managed_egress_proxy_fences_lowercase_vars_and_revalidates_container_mounts()
     ));
     gate.revalidate_before_start().unwrap();
     assert_eq!(gate.mark_started().unwrap(), 1);
+}
+
+#[test]
+fn local_ports_limit_the_loopback_and_proxy_modes_only() {
+    assert_eq!(
+        super::parse_local_ports(" 3000, 5173 ,").unwrap(),
+        [3000, 5173]
+    );
+    for bad in ["x", "70000", "-1", "3000;5173"] {
+        assert!(super::parse_local_ports(bad).is_err(), "{bad}");
+    }
+    let ports = vec![3000];
+    assert_eq!(
+        SandboxExecutionMode::EnforceLoopback.network_policy(ports.clone()),
+        NetworkPolicy::LoopbackOnly {
+            allow_local_ports: ports.clone()
+        }
+    );
+    assert_eq!(
+        SandboxExecutionMode::Enforce.network_policy(ports),
+        NetworkPolicy::Deny
+    );
 }

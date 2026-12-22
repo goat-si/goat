@@ -43,6 +43,11 @@ Design sources: PRD Part 1 (`prd-src/part1/{runtime,storage,model,mcp}.md`),
   `GOAT2_RELEASE_MLDSA65_PUBLIC_KEY_PATH`) works only on local builds.
   Pass `--stage-only` (mutually exclusive with `--yes`) to download, verify, and publish into
   `<prefix>/versions/<version>` without switching launchers or restarting any running service.
+  After an update, the release archive stays in `<prefix>/delta-base/<version>/` (one version). When the
+  next release publishes a signed `delta-manifest-<os>-<arch>.json` with a patch for it, only the patch is
+  downloaded, and the rebuilt archive must have the digest `SHA256SUMS` lists. A missing or damaged piece
+  falls back to the full archive. A signature, policy, URL or symlink problem stops the update.
+  `--no-delta` (or `GOAT2_UPDATE_DISABLE_DELTA=1`) always downloads the full archive and keeps none.
   Alternatively use `--base-url URL`
   (or `GOAT2_RELEASE_BASE_URL`) and `--version VERSION` (default `latest`); no URL is built in.
   Remote release URLs must use `https://` (enforcing HTTPS-only redirects up to 3 hops);

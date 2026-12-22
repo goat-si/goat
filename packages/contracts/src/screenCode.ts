@@ -84,6 +84,7 @@ export const ScreenMethod = Schema.Literals([
   "select_text",
   "wait_for",
   "invoke_menu",
+  "select_option",
   "fetch_tab",
   "tab_logs",
   "tab_evaluate",

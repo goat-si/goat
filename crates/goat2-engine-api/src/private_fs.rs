@@ -53,6 +53,81 @@ pub fn restrict_file(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Why [hold_private_dir] refused, with the code a caller reports. It names no account.
+#[derive(Debug)]
+pub struct ForeignControl;
+
+impl ForeignControl {
+    pub const CODE: &'static str = "windows_token_parent_foreign_control";
+
+    /// True when err carries this refusal.
+    pub fn is(err: &io::Error) -> bool {
+        err.get_ref()
+            .is_some_and(|inner| inner.is::<ForeignControl>())
+    }
+}
+
+impl std::fmt::Display for ForeignControl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: another Windows account can change this folder or the folder that holds it",
+            Self::CODE
+        )
+    }
+}
+
+impl std::error::Error for ForeignControl {}
+
+/// Keeps a private folder and the folder that holds it from being renamed or replaced while it
+/// lives (Windows; empty elsewhere).
+#[derive(Debug)]
+pub struct DirHold {
+    #[cfg(windows)]
+    _pins: [crate::owner_acl::Pinned; 2],
+}
+
+/// Checks that no other account can change the existing folder dir or swap it through its parent,
+/// and holds both.
+///
+/// Windows: a private dir is not enough, because whoever may delete children of its parent can put
+/// another folder in its place. Either one that an account other than this user, SYSTEM and
+/// Administrators may change is refused with [ForeignControl]. The parent may be reached through a
+/// junction (a moved data folder) and is checked where it lives; dir itself may not be one.
+///
+/// Unix: nothing to do here. Callers check the mode and the folders above on their own.
+pub fn hold_private_dir(dir: &Path) -> io::Result<DirHold> {
+    #[cfg(windows)]
+    {
+        use crate::owner_acl::{Kind, Pinned};
+        let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                ForeignControl,
+            ));
+        };
+        let parent = std::fs::canonicalize(parent)?;
+        let pins = [
+            Pinned::open_readonly(&parent, Kind::Dir)?,
+            Pinned::open_readonly(&parent.join(name), Kind::Dir)?,
+        ];
+        for pin in &pins {
+            if pin.foreign_writer()?.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    ForeignControl,
+                ));
+            }
+        }
+        Ok(DirHold { _pins: pins })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Ok(DirHold {})
+    }
+}
+
 /// Create every missing folder up to `dir`, then make `dir` this user's alone ([restrict_dir]).
 /// Unix creates each missing folder 0700; Windows creates a missing `dir` with the owner-only
 /// descriptor already in place, so it never holds anyone else's entries.
@@ -620,5 +695,41 @@ mod tests {
             // Must not follow the symlink to the target.
             assert!(!same_file_identity(&orig, &sym).unwrap());
         }
+    }
+
+    #[test]
+    fn foreign_control_is_recognized_and_names_no_account() {
+        let refused = io::Error::new(io::ErrorKind::PermissionDenied, ForeignControl);
+        assert!(ForeignControl::is(&refused));
+        assert!(refused.to_string().starts_with(ForeignControl::CODE));
+        assert!(!ForeignControl::is(&io::Error::other("else")));
+    }
+
+    /// Everyone may delete what the parent holds, so it could swap the private folder inside.
+    #[cfg(windows)]
+    #[test]
+    fn a_private_folder_in_a_folder_others_may_change_is_refused() {
+        let top = tempfile::tempdir().unwrap();
+        let parent = top.path().join("parent");
+        create_private_dir_all(&parent).unwrap();
+        let dir = parent.join("state");
+        create_private_dir_all(&dir).unwrap();
+        let hold = hold_private_dir(&dir).unwrap();
+        assert!(std::fs::rename(&dir, parent.join("moved")).is_err());
+        drop(hold);
+        for grant in ["*S-1-1-0:(DC)", "*S-1-5-32-545:(OI)(CI)M"] {
+            let granted = std::process::Command::new("icacls")
+                .arg(&parent)
+                .args(["/grant", grant])
+                .output()
+                .unwrap();
+            assert!(granted.status.success());
+            assert!(
+                ForeignControl::is(&hold_private_dir(&dir).unwrap_err()),
+                "{grant}"
+            );
+            restrict_dir(&parent).unwrap();
+        }
+        hold_private_dir(&dir).unwrap();
     }
 }

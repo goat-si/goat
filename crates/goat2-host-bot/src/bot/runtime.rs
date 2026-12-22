@@ -249,6 +249,8 @@ impl BotRuntime for BotService {
         super::board_collab::start(host);
         guards::start(host);
         watchdog::start(host);
+        // Before the loop reads its settings.
+        proactive::migrate_defaults(host);
         proactive::start(host);
         super::cache_lifecycle::start(host);
     }
@@ -732,6 +734,15 @@ impl BotRuntime for BotService {
         action: goat2_contracts::ProactiveAction,
     ) -> CommandReply {
         proactive::handle_action(host, action).await
+    }
+
+    fn proactive_status(
+        &self,
+        host: &Host,
+    ) -> Option<std::sync::Arc<goat2_contracts::ProactiveStatusSnapshot>> {
+        crate::bot::HostBots::bot_services(host)
+            .proactive
+            .last_status()
     }
 
     async fn begin_bot_write(

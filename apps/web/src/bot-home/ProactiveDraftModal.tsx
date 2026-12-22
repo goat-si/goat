@@ -38,13 +38,16 @@ export function ProactiveDraftModal({
   const [preparing, setPreparing] = useState(true);
   const [busy, setBusy] = useState<"send" | "discard" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A send spends its approval, so every failed one asks for a new nonce before Send is offered again.
+  const [approvalRound, setApprovalRound] = useState(0);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Mint a server-side approvalNonce challenge when opening the draft confirmation modal.
   useEffect(() => {
     let active = true;
     setPreparing(true);
-    setError(null);
     setChallenge(null);
+    // The message of the failed send stays; a refusal of the new approval only fills an empty slot.
+    const fail = (message: string) => setError((current) => current ?? message);
     void runProactiveAction(client, {
       action: "prepare_draft_send",
       draftId: draft.id,
@@ -53,7 +56,7 @@ export function ProactiveDraftModal({
         if (!active) return;
         setPreparing(false);
         if (!res.ok || !res.result?.draftChallenge) {
-          setError(res.errorMessage ?? webT("botHome.proactive.draftPrepareFailed"));
+          fail(res.errorMessage ?? webT("botHome.proactive.draftPrepareFailed"));
           return;
         }
         setChallenge(res.result.draftChallenge);
@@ -61,13 +64,13 @@ export function ProactiveDraftModal({
       (err: unknown) => {
         if (!active) return;
         setPreparing(false);
-        setError(err instanceof Error ? err.message : webT("botHome.proactive.draftPrepareFailed"));
+        fail(err instanceof Error ? err.message : webT("botHome.proactive.draftPrepareFailed"));
       },
     );
     return () => {
       active = false;
     };
-  }, [client, draft.id]);
+  }, [client, draft.id, approvalRound]);
 
   const busyRef = useLatestRef(busy);
   const onCloseRef = useLatestRef(onClose);
@@ -114,6 +117,10 @@ export function ProactiveDraftModal({
     }
     setBusy("send");
     setError(null);
+    const renewApproval = () => {
+      setChallenge(null);
+      setApprovalRound((round) => round + 1);
+    };
     try {
       const digest = sha256HexUtf8(text);
       const res = await runProactiveAction(client, {
@@ -128,16 +135,19 @@ export function ProactiveDraftModal({
       setBusy(null);
       if (!res.ok) {
         setError(res.errorMessage ?? tr("botHome.proactive.draftSendFailed"));
+        renewApproval();
         return;
       }
       const nextDraft = res.result?.draft ?? null;
       if (nextDraft?.status === "ambiguous") {
         setError(tr("botHome.proactive.draftAmbiguous", { platform: platformLabel }));
+        renewApproval();
         onResolved?.(nextDraft, res.result?.status);
         return;
       }
       if (nextDraft?.status === "failed") {
         setError(nextDraft.errorMessage ?? tr("botHome.proactive.draftSendFailed"));
+        renewApproval();
         onResolved?.(nextDraft, res.result?.status);
         return;
       }
@@ -146,6 +156,7 @@ export function ProactiveDraftModal({
     } catch (err: unknown) {
       setBusy(null);
       setError(err instanceof Error ? err.message : tr("botHome.proactive.draftSendFailed"));
+      renewApproval();
     }
   };
 

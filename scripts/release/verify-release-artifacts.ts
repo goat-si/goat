@@ -23,6 +23,7 @@ import { checkServerPieces } from "./verify-server-archive.ts";
 import { removeTempTree } from "./temp-cleanup.ts";
 import { resolveMldsa65Signing, writeMldsa65SumsSignature } from "./mldsa65.ts";
 import { writeReleaseChecksums } from "./release-checksums.ts";
+import { writeReleaseDeltas } from "./release-deltas.ts";
 import { desktopFeedExpiresAt, desktopFeedSerial, signDesktopFeed, validateDesktopFeedMinOs, type SignableDesktopFeedManifest } from "./desktop-feed.ts";
 import { checkRegularFile, verifyCuaDriverFiles } from "./cua-artifacts.ts";
 import { type SignedCtx, findAppleDoubleEntries, readXmlDict, runSignedCheck, verifyHostLauncherBundle, verifyTeamCodeSign } from "./verify-mac-signing.ts";
@@ -641,6 +642,8 @@ export interface AssembleReleaseOptions {
   readonly requireFeedSignature?: boolean;
   /** The committed ML-DSA-65 release public key, when the commit has one (mldsa65.ts resolveMldsa65Signing). */
   readonly mldsa65PublicKeyFile?: string;
+  /** Verified files of earlier releases, one folder per tag (fetch-prior-releases.ts), to build delta patches from. */
+  readonly deltaBaseDir?: string;
   readonly promotedFromTag?: string;
   readonly allowPartialPlatforms?: boolean;
   readonly builtAt?: string;
@@ -849,6 +852,9 @@ export async function assembleReleaseArtifacts(options: AssembleReleaseOptions):
   const latestPath = join(dir, "latest");
   await writeFile(latestPath, `${options.tag}\n`, "utf8");
 
+  if (options.deltaBaseDir !== undefined && derivedPubPem !== undefined && rawPrivateKey !== undefined) {
+    await writeReleaseDeltas({ dir, baseDir: resolve(options.deltaBaseDir), channel: options.channel, version, shortSha, releaseTag: parsedTag.releaseTag, downloadBase: dlBase, builtAt, ed25519PrivateKeyPem: rawPrivateKey, ed25519PublicKeysPem: bundledPubPem !== undefined ? [derivedPubPem, bundledPubPem] : [derivedPubPem], mldsa65: mldsaSigning });
+  }
   const { sha256SumsPath, sha256SumsContent } = await writeReleaseChecksums(dir, derivedPubPem);
 
   const sha256SumsSigPath = join(dir, "SHA256SUMS.sig");
@@ -892,7 +898,7 @@ export function parseVerifyArgs(argv: readonly string[]): ParsedVerifyCommand {
     "--dir", "--reports", "--version", "--channel", "--sha", "--team", "--platform", "--arch",
     "--report", "--tag", "--repo", "--signing-key-env", "--public-key-file", "--promoted-from-tag",
     "--expect-public-key-file", "--expect-host-version", "--staged-app-dir", "--mldsa65-public-key-file",
-    "--expect-authenticode", "--authenticode-scopes", "--stage",
+    "--expect-authenticode", "--authenticode-scopes", "--stage", "--delta-base-dir",
   ]);
   const boolFlags = new Set(["--require-signing", "--require-feed-signature", "--allow-partial-platforms", "--host-only"]);
   for (let i = 1; i < argv.length; i += 1) {
@@ -958,6 +964,7 @@ export function parseVerifyArgs(argv: readonly string[]): ParsedVerifyCommand {
       ...(publicKeyFile !== undefined ? { publicKeyFile } : {}),
       ...(flags.has("--require-feed-signature") ? { requireFeedSignature: true } : {}),
       ...(values["--mldsa65-public-key-file"] !== undefined ? { mldsa65PublicKeyFile: values["--mldsa65-public-key-file"] } : {}),
+      ...(values["--delta-base-dir"] !== undefined ? { deltaBaseDir: values["--delta-base-dir"] } : {}),
       ...(promotedFromTag !== undefined ? { promotedFromTag } : {}),
       ...(flags.has("--allow-partial-platforms") ? { allowPartialPlatforms: true } : {}),
     },

@@ -12,6 +12,8 @@ mod proof;
 mod service;
 mod snapshot;
 mod ssh_dir;
+mod webhook;
+pub use webhook::{MemberKeys, attach_webhooks, member_keys};
 
 pub use control::{
     ControlError, ControlStream, DirectSetAnswer, IMPL_CHECK_DEADLINE, InviteWas, NodeStatus,

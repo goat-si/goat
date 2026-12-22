@@ -17,6 +17,7 @@ import androidx.lifecycle.LifecycleOwner
 import java.io.ByteArrayInputStream
 import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -260,7 +261,11 @@ class LiveTF2AndroidParityTest {
         assertEquals(2, live.workspace.value.bots.size)
 
         // Calling refreshWorkspace on the same socket must NOT wipe live bots to emptyList().
-        live.refreshWorkspace()
+        val refresh = async { live.refreshWorkspace() }
+        runCurrent()
+        val question = JSONObject(bridge.sentRawTextFrames.last { "subscribe_host_status" in it.second }.second)
+        bridge.emitInboundFrame("env-mbp", sock, """{"type":"host_status","subId":"${question.getString("subId")}"}""")
+        assertEquals(CoreActionResult.Accepted, refresh.await())
         runCurrent()
         assertEquals(2, live.workspace.value.bots.size)
         assertEquals(BotRosterPhase.READY, live.botRoster.value.phase)

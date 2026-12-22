@@ -45,6 +45,7 @@ import {
   type WebhookSecretRotateResult,
   type WebhookTestEventResult,
 } from "./webhookPresets.ts";
+import { shownWebhookUrl, usePublicWebhookBase } from "./publicWebhookBase.ts";
 
 export interface WebhookRoutinePanelProps {
   readonly routine: RoutineEntry;
@@ -180,7 +181,8 @@ export function WebhookRoutinePanel({
   const rawBearerToken = isSignedMode
     ? null
     : (schedule.bearerToken ?? (presetId === "bearer_token" ? rawSecret : null));
-  const maskedUrl = schedule.webhookUrl ? maskWebhookUrl(schedule.webhookUrl) : null;
+  const webhookUrl = shownWebhookUrl(schedule, usePublicWebhookBase());
+  const maskedUrl = webhookUrl ? maskWebhookUrl(webhookUrl) : null;
   const maskedSecret = rawSecret
     ? maskWebhookSecret(rawSecret)
     : schedule.secretPreview ?? (schedule.signatureSet ? maskWebhookSecret(null) : null);
@@ -481,7 +483,7 @@ export function WebhookRoutinePanel({
       {/* Webhook URL row */}
       <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
         <span style={text(12, FAINT, 500)}>{copy.webhook.urlLabel}</span>
-        {schedule.webhookUrl ? (
+        {webhookUrl ? (
           <div style={CREDENTIAL_ROW}>
             <div data-webhook-url={routine.id} style={CODE_CHIP_STYLE}>
               <CardPreview text={maskedUrl ?? ""} />
@@ -490,7 +492,7 @@ export function WebhookRoutinePanel({
               type="button"
               data-routine-btn="secondary"
               data-webhook-copy="url"
-              onClick={() => void handleCopy("url", schedule.webhookUrl ?? null)}
+              onClick={() => void handleCopy("url", webhookUrl)}
               style={ACTION_BTN_CONTENT}
             >
               {copiedTarget === "url" ? <CheckIcon size={13} /> : <CopyIcon size={13} />}

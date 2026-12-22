@@ -13,6 +13,11 @@ import si.goat.mobile.features.settings.SettingsToolCallVisibility
  * - apps/mobile/src/features/settings/SettingsThreadsRouteScreen.tsx:38-332
  * - apps/mobile/src/features/settings/SettingsFollowUpRouteScreen.tsx:15-78
  */
+internal const val HOST_ONLY_NOTE = "Change this on the computer. A phone can only read it."
+
+/** The host refuses these from a phone (crates/goat2-host-ws/src/ws/phone_policy.rs:656-710). */
+private fun SettingsControl.Toggle.readOnly() = copy(enabled = false)
+
 internal fun grouping(snapshot: SettingsSuiteSnapshot) = page(
     SettingsRoute.PROJECT_GROUPING,
     listOf(
@@ -32,11 +37,13 @@ internal fun threads(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = Setti
     val prefs = snapshot.threadBehavior
     val projectSelected = ui.scope.selectedProjectKey != null
     val autoSettleControls = buildList {
-        add(toggle(SettingsControlIds.THREAD_AUTO_SETTLE_MERGED, "Auto-settle merged threads", prefs.autoSettleMerged))
-        add(toggle(SettingsControlIds.THREAD_AUTO_SETTLE_INACTIVE, "Auto-settle inactive threads", prefs.autoSettleInactive))
+        add(toggle(SettingsControlIds.THREAD_AUTO_SETTLE_MERGED, "Auto-settle merged threads", prefs.autoSettleMerged).readOnly())
+        // GOAT 2 has no such setting to show or change. Only a computer that reports one gets the row.
+        if (!prefs.autoSettleInactiveReported) return@buildList
+        add(toggle(SettingsControlIds.THREAD_AUTO_SETTLE_INACTIVE, "Auto-settle inactive threads", prefs.autoSettleInactive).readOnly())
         // RN SettingsThreadsRouteScreen.tsx:227-239: hide Inactive days when auto-settle inactive is off.
         if (prefs.autoSettleInactive) {
-            add(SettingsControl.Stepper(SettingsControlIds.THREAD_INACTIVE_DAYS, "Inactive days", prefs.inactiveDays, 1..90))
+            add(SettingsControl.Stepper(SettingsControlIds.THREAD_INACTIVE_DAYS, "Inactive days", prefs.inactiveDays, 1..90, enabled = false))
         }
     }
     val sections = buildList {
@@ -65,18 +72,19 @@ internal fun threads(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = Setti
                         "Resume after usage limits",
                         prefs.resumeAfterUsageLimits,
                         "Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread.",
-                    ),
+                    ).readOnly(),
                     toggle(
                         SettingsControlIds.THREAD_SNOOZE,
                         "Snooze until limits reset",
                         prefs.snoozeUntilLimitsReset,
                         "Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset.",
-                    ),
+                    ).readOnly(),
                     title = "Usage limits",
+                    footer = HOST_ONLY_NOTE,
                 ),
             )
         }
-        add(section(*autoSettleControls.toTypedArray(), title = "Auto-settle"))
+        add(section(*autoSettleControls.toTypedArray(), title = "Auto-settle", footer = HOST_ONLY_NOTE))
         add(
             section(
                 toggle(SettingsControlIds.THREAD_WORKING_SECTION, "Working section", prefs.workingSection),

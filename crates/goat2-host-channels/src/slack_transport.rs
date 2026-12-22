@@ -8,6 +8,8 @@ use async_trait::async_trait;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
+use crate::slack_native::error::NATIVE_UNAVAILABLE_ERRORS;
+
 /// Events reported by the transport outside request answers.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SlackBridgeEvent {
@@ -61,16 +63,8 @@ impl SlackTransportError {
     /// The workspace or app cannot use this Slack method (Lane 1 `SLACK_NATIVE_UNAVAILABLE_ERRORS`):
     /// the host falls back (a reaction for a status, the outbox for a stream).
     pub fn native_unavailable(&self) -> bool {
-        matches!(
-            self.slack_error(),
-            Some(
-                "unknown_method"
-                    | "method_not_supported"
-                    | "not_allowed"
-                    | "missing_scope"
-                    | "feature_not_enabled"
-            )
-        )
+        self.slack_error()
+            .is_some_and(|code| NATIVE_UNAVAILABLE_ERRORS.contains(&code))
     }
 }
 

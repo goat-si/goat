@@ -95,7 +95,7 @@ extension LiveGoatCoreClientBotSettingsStore {
 
     static func defaultProactiveSettings() -> SettingsBotProactiveSettings {
         SettingsBotProactiveSettings(
-            enabled: false,
+            enabled: true,
             proactivityLevel: "balanced",
             morningBriefingEnabled: true,
             morningBriefingTime: "08:30",
@@ -106,7 +106,7 @@ extension LiveGoatCoreClientBotSettingsStore {
             pausedUntilMS: nil,
             sources: SettingsBotProactiveSources(
                 threadsEnabled: true,
-                githubEnabled: false,
+                githubEnabled: true,
                 slackEnabled: false,
                 slackChannelIDs: [],
                 discordEnabled: false,
@@ -148,7 +148,8 @@ extension LiveGoatCoreClientBotSettingsStore {
             mutedChannels: stringArray(obj["mutedChannels"]),
             mutedProjects: stringArray(obj["mutedProjects"]),
             dailyTokenBudget: (obj["dailyTokenBudget"] as? NSNumber)?.intValue ?? def.dailyTokenBudget,
-            nudgeCooldownMinutes: (obj["nudgeCooldownMinutes"] as? NSNumber)?.intValue ?? def.nudgeCooldownMinutes
+            nudgeCooldownMinutes: (obj["nudgeCooldownMinutes"] as? NSNumber)?.intValue ?? def.nudgeCooldownMinutes,
+            deliveryMode: obj["deliveryMode"] as? String
         )
     }
 
@@ -180,6 +181,9 @@ extension LiveGoatCoreClientBotSettingsStore {
         }
         if let pausedUntil = settings.pausedUntilMS {
             obj["pausedUntilMs"] = pausedUntil
+        }
+        if let deliveryMode = settings.deliveryMode {
+            obj["deliveryMode"] = deliveryMode
         }
         return obj
     }

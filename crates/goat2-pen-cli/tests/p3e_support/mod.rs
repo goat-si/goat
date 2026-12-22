@@ -47,6 +47,7 @@ impl RelayFactory for CapturingFactory {
             let _ = tx.send(relay.clone());
         }
         Ok(BuiltRelay {
+            webhooks: None,
             service: Arc::new(relay),
             admission,
             meter: Some(meter),

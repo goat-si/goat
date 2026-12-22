@@ -265,6 +265,7 @@
   "desktop.updateCheckReason": "Не удалось проверить наличие обновлений: {reason}",
   "desktop.updateChecking": "Проверка обновлений",
   "desktop.updateConfirmFailed": "Не удалось подтвердить загруженное обновление. Повторите загрузку.",
+  "desktop.updateDeltaRefused": "Обновление остановлено: сведения о патче не прошли проверку безопасности ({v1}).",
   "desktop.updateDiagnostic01": "URL обновления не должен содержать встроенные учётные данные.",
   "desktop.updateDiagnostic02": "URL обновления должен использовать HTTPS (получено: {v1}).",
   "desktop.updateDiagnostic03": "Имя файла обновления небезопасно.",

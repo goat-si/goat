@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b22_attachment_open_a11y">%1$s öffnen</string>
+    <string name="b22_draft_file_unavailable">Diese Datei ist auf diesem Telefon nicht mehr verfügbar.</string>
+    <string name="b22_draft_not_open">Diese Aufgabe wird bereits gesendet. Es kann nichts mehr hinzugefügt werden.</string>
+    <string name="b22_plan_edit">Plan bearbeiten</string>
+    <string name="b22_plan_goal_title">Titel des Ziels</string>
+    <string name="b22_plan_goal_line">Woran man erkennt, dass es fertig ist</string>
+    <string name="b22_plan_outcome">Ergebnis</string>
+    <string name="b22_plan_remove_outcome">Ergebnis %1$s entfernen</string>
+    <string name="b22_plan_cancel">Abbrechen</string>
+    <string name="b22_plan_save">Speichern</string>
+    <string name="b22_plan_saving">Wird gespeichert…</string>
+    <string name="b22_plan_loading">Plan wird geladen</string>
+    <string name="b22_plan_unreadable">Der Plan des Boards konnte nicht gelesen werden. Versuche es erneut.</string>
+    <string name="b22_plan_conflict">Der Plan wurde geändert. Prüfe ihn vor dem Speichern.</string>
+    <string name="b22_plan_save_failed">Der Plan konnte nicht gespeichert werden. Deine Änderungen sind noch da.</string>
+    <string name="b22_plan_goal_incomplete">Gib dem Ziel einen Titel und beschreibe, wann es fertig ist.</string>
+    <string name="b22_plan_goal_title_long">Der Titel des Ziels darf höchstens %1$d Zeichen haben.</string>
+    <string name="b22_plan_goal_line_long">Die Beschreibung darf höchstens %1$d Zeichen haben.</string>
+    <string name="b22_plan_outcome_empty">Gib für jedes Ergebnis einen Text ein oder entferne es.</string>
+    <string name="b22_plan_outcome_long">Jedes Ergebnis darf höchstens %1$d Zeichen haben.</string>
+    <string name="b22_plan_outcomes_full">Ein Plan enthält höchstens %1$d Ergebnisse.</string>
+    <string name="b22_plan_changed_elsewhere">Anderswo geändert zu „%1$s“.</string>
+    <string name="b22_plan_removed_elsewhere">Anderswo entfernt.</string>
+    <string name="b22_plan_removed_here_changed_elsewhere">Du hast dies entfernt. Es wurde anderswo geändert.</string>
+    <string name="b22_plan_discard_title">Änderungen verwerfen?</string>
+    <string name="b22_plan_discard_body">Der Plan bleibt, wie er war.</string>
+    <string name="b22_plan_discard">Verwerfen</string>
+    <string name="b22_plan_keep_editing">Weiter bearbeiten</string>
+    <string name="b22_diff_more_below">%1$d Zeilen nach der Änderung darüber anzeigen</string>
+    <string name="b22_diff_more_above">%1$d Zeilen vor der Änderung darunter anzeigen</string>
+    <string name="b22_files_actions">Dateiaktionen</string>
+    <string name="b22_files_word_wrap">Zeilen umbrechen</string>
+    <string name="b22_files_copy_path">Pfad kopieren</string>
+    <string name="b22_files_copy_contents">Inhalt kopieren</string>
+    <string name="b22_files_copy_shown">Geladenen Teil kopieren</string>
+    <string name="b22_files_rendered_part">Nur der erste Teil dieser Datei wird angezeigt.</string>
+    <string name="b22_git_hook_running">%1$s wird ausgeführt</string>
+    <string name="b22_git_hook_failed">%1$s ist mit Code %2$d fehlgeschlagen</string>
+    <string name="b22_git_phase_commit">Commit wird erstellt</string>
+    <string name="b22_git_phase_push">Wird gepusht</string>
+    <string name="b22_git_phase_pr">Pull Request wird erstellt</string>
+    <string name="b22_git_worktrees">Worktrees</string>
+    <string name="b22_git_worktrees_desc">Alle Worktrees auf diesem Computer</string>
+    <string name="b22_git_worktrees_relayed_desc">Der Worktree dieses Threads</string>
+    <string name="b22_worktrees_search">Pfade und Branches suchen</string>
+    <string name="b22_worktree_manual">Manuell</string>
+    <string name="b22_worktree_missing">Fehlt</string>
+    <string name="b22_worktree_busy">In Verwendung</string>
+    <plurals name="b22_diff_show_unchanged">
+        <item quantity="one">%1$d unveränderte Zeile anzeigen</item>
+        <item quantity="other">%1$d unveränderte Zeilen anzeigen</item>
+    </plurals>
+</resources>

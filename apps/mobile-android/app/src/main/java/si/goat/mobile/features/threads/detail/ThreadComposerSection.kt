@@ -1,0 +1,248 @@
+package si.goat.mobile.features.threads.detail
+
+import si.goat.mobile.features.liveview.overlay.Wave11FDictationControl
+import si.goat.mobile.features.liveview.overlay.wave11fDictationActive
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import si.goat.mobile.R
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.threads.attach.ComposerAttachmentMenuButton
+import si.goat.mobile.features.threads.composer.ThreadDraftAttachmentStrip
+import si.goat.mobile.features.threads.composer.rememberComposerSendChoice
+import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
+import si.goat.mobile.features.voice.live.rememberLiveVoiceCallRunning
+import si.goat.mobile.features.voice.live.rememberThreadLiveVoiceEntry
+import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.designsystem.components.GoatFeedbackBanner
+import si.goat.mobile.designsystem.components.LocalGoatComposerSendChoice
+
+private data class ThreadComposerFeedSlice(
+    val errorMessage: String?,
+    val hasOpenRequest: Boolean,
+    val hasPendingApproval: Boolean,
+    val canOperateThread: Boolean,
+    val heldTurnId: String?,
+    val hasUsageLimitCard: Boolean,
+)
+
+@Composable
+internal fun ThreadComposerSection(
+    threadId: String,
+    environmentId: String,
+    coreClient: GoatCoreClient,
+    viewModel: ThreadViewModel,
+    feedController: ThreadFeedController,
+    controlCoordinator: ThreadControlCoordinator,
+    draftStore: ThreadDraftStore?,
+    wave11f: Wave11FThreadSurfaces,
+    onOpenThread: ((String) -> Unit)? = null,
+    operations: ThreadOperationsController,
+    ref: GoatThreadRef,
+    /** Outlives the composition, so a send in progress is not cut off by leaving the thread. */
+    scope: CoroutineScope,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val feedSliceFlow = remember(feedController) {
+        feedController.uiState
+            .map {
+                ThreadComposerFeedSlice(
+                    errorMessage = it.errorMessage,
+                    hasOpenRequest = it.question != null || it.approval != null || it.secretRequest != null || it.handoffRequest != null || it.pendingResend != null || it.usageLimitRecovery != null,
+                    hasPendingApproval = it.approval != null && !it.approvalClosed,
+                    canOperateThread = it.canOperateThread,
+                    heldTurnId = it.heldTurnId,
+                    hasUsageLimitCard = it.usageLimitRecovery != null,
+                )
+            }
+            .distinctUntilChanged()
+    }
+    val initialFeedSlice = remember(feedController) {
+        val current = feedController.uiState.value
+        ThreadComposerFeedSlice(
+            errorMessage = current.errorMessage,
+            hasOpenRequest = current.question != null || current.approval != null || current.secretRequest != null || current.handoffRequest != null || current.pendingResend != null || current.usageLimitRecovery != null,
+            hasPendingApproval = current.approval != null && !current.approvalClosed,
+            canOperateThread = current.canOperateThread,
+            heldTurnId = current.heldTurnId,
+            hasUsageLimitCard = current.usageLimitRecovery != null,
+        )
+    }
+    val feedSlice by feedSliceFlow.collectAsStateWithLifecycle(initialValue = initialFeedSlice)
+    val threadKey = coreClient.threadKey(ref.environmentId, ref.threadId)
+    val providerSubagent = remember(coreClient, threadKey, feedSlice.canOperateThread, state.hasSnapshot) {
+        if (state.hasSnapshot) providerSubagentThread(coreClient, threadKey, feedSlice.canOperateThread) else null
+    }
+    if (providerSubagent != null) {
+        ThreadProviderSubagentBar(
+            modelLabel = state.composerSelection.modelLabel.ifBlank { state.title },
+            status = stringResource(if (state.isStreaming) R.string.bots_status_running else R.string.bots_status_idle),
+            onOpenParent = providerSubagent.parentThreadKey?.let { parent -> onOpenThread?.let { open -> { open(parent) } } },
+        )
+        return
+    }
+    val compactFirst = rememberCompactBeforeSend(
+        coreClient, threadKey, scope, state,
+        isIdle = state.hasSnapshot && !state.isOffline && !state.isStreaming && !state.isSending && state.outbox.isEmpty() &&
+            !feedSlice.hasOpenRequest && feedSlice.heldTurnId == null && feedSlice.canOperateThread && state.items.isNotEmpty(),
+    )
+
+    val popover = state.popoverState
+    if (popover != null && popover.isVisible) {
+        ThreadComposerPopover(
+            state = popover,
+            onSelect = { row ->
+                viewModel.selectPopoverRow(
+                    row = row,
+                    onOpenBoard = { wave11f.openBoard() },
+                    onOpenThread = onOpenThread,
+                )
+            },
+            onDismiss = viewModel::dismissPopover,
+        )
+    }
+
+    if (state.feedbackMessage != null || (feedSlice.errorMessage != null && !feedSlice.hasOpenRequest)) {
+        Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+            GoatFeedbackBanner(
+                message = state.feedbackMessage ?: feedSlice.errorMessage.orEmpty(),
+                isWarning = true,
+                onDismiss = { viewModel.dismissFeedback(); feedController.dismissError() },
+            )
+        }
+    }
+
+    val liveVoice = rememberThreadLiveVoiceEntry(coreClient, environmentId, threadId, state.title)
+
+    val declineAttachmentNotice = stringResource(R.string.b22t_decline_without_files)
+    val context = LocalContext.current
+    // The draft stays: the person picks another model and sends the same message.
+    val refusesModel: () -> Boolean = remember(viewModel, context) {
+        {
+            val model = viewModel.uiState.value.takeUnless { isCommandDraft(it.draftText) }?.let(::unavailableModel)
+            if (model != null) viewModel.showFeedback(context.getString(R.string.b22t_model_unavailable, model.label))
+            model != null
+        }
+    }
+    val send: () -> Unit = remember(viewModel, feedController, wave11f, onOpenThread, declineAttachmentNotice, compactFirst, refusesModel) {
+        {
+            if (!declineApprovalWithDraft(viewModel, feedController, declineAttachmentNotice) && !refusesModel()) {
+                val compacts = compactFirst.compactThenSend(viewModel) {
+                    viewModel.sendMessage(ComposerDispatchMode.QUEUE, onOpenBoard = wave11f::openBoard, onOpenThread = onOpenThread)
+                }
+                if (!compacts) viewModel.sendMessage(onOpenBoard = wave11f::openBoard, onOpenThread = onOpenThread)
+            }
+        }
+    }
+    val sendAlternate: () -> Unit = remember(viewModel, feedController, wave11f, onOpenThread, declineAttachmentNotice, refusesModel) {
+        {
+            if (!declineApprovalWithDraft(viewModel, feedController, declineAttachmentNotice) && !refusesModel()) {
+                viewModel.sendAlternateMessage(onOpenBoard = wave11f::openBoard, onOpenThread = onOpenThread)
+            }
+        }
+    }
+    val attachLongPaste: (String) -> Boolean = remember(viewModel, context) {
+        { text ->
+            val file = if (!viewModel.uiState.value.hasSnapshot) null else ThreadLongPaste.save(context, text, viewModel.uiState.value.attachments.map { it.name })
+            val attached = file != null && viewModel.addAttachments(listOf(file)) == 0
+            if (attached) viewModel.showFeedback(context.getString(R.string.b22t_pasted_as_file))
+            attached
+        }
+    }
+    val pasteScope = rememberCoroutineScope()
+    val pasteController = remember(context, coreClient, viewModel) {
+        ThreadComposerPasteController(context, coreClient, viewModel, pasteScope)
+    }
+
+    ThreadWorkspaceBannerSlot(
+        coreClient = coreClient,
+        threadKey = threadKey,
+        isOnline = !state.isOffline,
+        canOperateThread = feedSlice.canOperateThread,
+        turnEpoch = state.runBoundaries.lastOrNull(),
+    )
+
+    ThreadComputerUseGrantSlot(
+        coreClient = coreClient, threadKey = threadKey, isActive = state.isStreaming && !state.isOffline, canOperateThread = feedSlice.canOperateThread,
+        turnEpoch = state.runBoundaries.lastOrNull()?.runId, onProblem = viewModel::showFeedback,
+    )
+
+    ThreadOperationalBannersSlot {
+        ThreadOperationalBanners(
+            operations = operations,
+            coreClient = coreClient,
+            ref = ref,
+            state = state,
+            canOperateThread = feedSlice.canOperateThread,
+            hasOpenRequest = feedSlice.hasOpenRequest,
+            showsUsageLimitCard = feedSlice.hasUsageLimitCard,
+            navigator = si.goat.mobile.navigation.LocalGoatNavigator.current,
+            onChangeModel = viewModel::openModelPicker,
+            onStop = viewModel::stopRun,
+        )
+    }
+
+    ThreadQueueStripSlot(
+        coreClient = coreClient,
+        isRunning = state.isStreaming,
+        onFeedback = viewModel::showFeedback,
+        outbox = state.outbox,
+        heldTurnId = feedSlice.heldTurnId,
+        canOperateThread = feedSlice.canOperateThread,
+        controlCoordinator = controlCoordinator,
+        onCancelOutbox = viewModel::cancelOutbox,
+    )
+
+    ThreadCompactBeforeSendNotice(compactFirst)
+
+    // The capsule's send button reads the choice from here: a long press offers Steer or Queue while a run is active.
+    CompositionLocalProvider(
+        LocalComposerLongPaste provides attachLongPaste,
+        LocalGoatComposerSendChoice provides rememberComposerSendChoice(state.sendPresentation, onSend = send, onAlternateSend = sendAlternate),
+    ) {
+        ThreadComposerBar(
+            state = state, onDraftChange = viewModel::updateDraftText, onSend = send, onAlternateSend = sendAlternate,
+            onPasteImageUris = pasteController::paste,
+            onStop = viewModel::stopRun, onOpenModelPicker = viewModel::openModelPicker, onRemoveAttachment = viewModel::removeAttachment,
+            attachButton = {
+                ComposerAttachmentMenuButton(
+                    threadId = threadId,
+                    environmentId = environmentId,
+                    coreClient = coreClient,
+                    existingAttachmentCount = state.attachments.size,
+                    disabled = !state.hasSnapshot || state.isSending,
+                    isDraft = false,
+                    onAttachmentsAdded = { picked ->
+                        viewModel.addAttachments(picked).also {
+                            if (draftStore != null) DurableAttachmentCopies.keepPicked(context, threadKey, picked, draftStore)
+                        }
+                    },
+                )
+            },
+            attachmentsStrip = {
+                ThreadDraftAttachmentStrip(
+                    attachments = state.attachments,
+                    onRemove = viewModel::removeAttachment,
+                )
+            },
+            dictation = if (wave11f.dictationTranscriber == null) null else { m -> Wave11FDictationControl(wave11f, draftStore, state.title, !state.hasSnapshot || state.isSending, state.draftText, viewModel::updateDraftText, send, m) }, // Hook for Wave 11F (N5-201)
+            dictationActive = wave11fDictationActive(wave11f), // Hook for Wave 11F (N5-201)
+            sendAllowed = feedSlice.canOperateThread,
+            hasPendingApproval = feedSlice.hasPendingApproval,
+            onStartLiveVoice = liveVoice?.let { entry -> entry::open },
+            liveVoiceActive = rememberLiveVoiceCallRunning(),
+        )
+    }
+}

@@ -17,6 +17,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'apps/mobile-android/**'
+      - 'native/android/libs/**'
       - 'scripts/check-native-mobile-ratchets.ts'
       - 'scripts/lib/ratchet-native-mobile.ts'
       - '.github/workflows/native-android.yml'
@@ -81,7 +82,7 @@ jobs:
       - name: Compile previewDebug Kotlin
         run: >-
           ./gradlew --no-daemon --stacktrace
-          '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' '-Pkotlin.daemon.jvmargs=-Xmx4g'
+          '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' '-Pkotlin.daemon.jvmargs=-Xmx6g'
           :app:compilePreviewDebugKotlin
 
   android:
@@ -91,7 +92,8 @@ jobs:
     # Dependabot PRs always skip while DEPENDABOT_PAUSED is 'true'.
     if: ${{ github.event_name != 'pull_request' || (!(github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true') && ((github.event.action == 'labeled' && (github.event.label.name == 'ci:mobile' || github.event.label.name == 'ci:full')) || (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:mobile') || contains(github.event.pull_request.labels.*.name, 'ci:full'))))) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # A run needs more than 50 minutes: three test variants, and the terminal library is built here too.
+    timeout-minutes: 75
     defaults:
       run:
         working-directory: apps/mobile-android
@@ -125,6 +127,15 @@ jobs:
           key: native-android-gradle-${{ runner.os }}-${{ hashFiles('apps/mobile-android/**/*.gradle.kts', 'apps/mobile-android/gradle/libs.versions.toml', 'apps/mobile-android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: native-android-gradle-${{ runner.os }}-
 
+      # libgoatterminal.so (native/android/libs/goat-terminal-core) is built from source with these exact versions.
+      - name: Install the NDK and CMake
+        working-directory: .
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (yes || true) | "$sdkmanager" --licenses > /dev/null
+          "$sdkmanager" --install "ndk;27.1.12297006" "cmake;3.22.1" > /dev/null
+          test -d "$ANDROID_HOME/ndk/27.1.12297006" && test -d "$ANDROID_HOME/cmake/3.22.1"
+
       # Robolectric fetches its android-all jars into ~/.m2 on first use.
       - name: Restore Robolectric cache
         id: robolectric-cache
@@ -140,7 +151,7 @@ jobs:
       - name: Build and test
         run: >-
           ./gradlew --no-daemon --stacktrace
-          '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' '-Pkotlin.daemon.jvmargs=-Xmx4g'
+          '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' '-Pkotlin.daemon.jvmargs=-Xmx6g'
           :app:assemblePreviewDebug :app:testPreviewDebugUnitTest :app:testDevDebugUnitTest :app:testProductionDebugUnitTest
       # Gradle prints no test counts; this sums the JUnit result files per variant so a run shows the tests it ran.
       - name: Test counts

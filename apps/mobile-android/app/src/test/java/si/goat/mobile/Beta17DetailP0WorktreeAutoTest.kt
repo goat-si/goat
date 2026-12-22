@@ -1143,9 +1143,8 @@ class Beta17DetailP0WorktreeAutoTest {
             assertTrue(ui.usageLimitRecovery?.isWorkspaceLimit == true)
             assertTrue(ui.usageLimitRecovery?.canSchedule == true)
 
-            mixController.toggleUsageLimitAutoResume()
             mixController.toggleUsageLimitSnooze()
-            assertTrue(mixClient.rpcCalls.any { it.method == "update_settings" && it.params.optBoolean("autoResumeLimitedThreads") })
+            assertFalse("The host refuses this setting from a phone", mixClient.rpcCalls.any { it.method == "update_settings" })
             assertTrue(mixClient.rpcCalls.any { it.method == "snooze_thread" && it.params.optString("snoozedUntil") == "2099-01-01T00:00:00Z" })
 
             // Finding #9: deriveWorktreeSetupFromItems parses canonical JSON in outputPreview.

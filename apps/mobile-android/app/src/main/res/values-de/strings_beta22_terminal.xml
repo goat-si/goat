@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Terminal: new terminal picker, reconnect buffer, read-only phones -->
+    <string name="b22_terminal_new">Neues Terminal</string>
+    <string name="b22_terminal_search_machines">Rechner suchen</string>
+    <string name="b22_terminal_recent">Zuletzt verwendet</string>
+    <string name="b22_terminal_machine">Rechner</string>
+    <string name="b22_terminal_all_machines">Alle Rechner</string>
+    <string name="b22_terminal_no_match">Kein Rechner passt zu „%1$s“.</string>
+    <string name="b22_terminal_machine_a11y">%1$s, %2$s</string>
+    <string name="b22_terminal_online">Online</string>
+    <string name="b22_terminal_offline">Offline</string>
+    <string name="b22_terminal_no_access">Kein Terminalzugriff</string>
+    <string name="b22_terminal_start_thread_first">Starte zuerst einen Thread auf diesem Rechner</string>
+    <string name="b22_terminal_folder_on">Ordner auf %1$s</string>
+    <string name="b22_terminal_folder_path">Ordnerpfad</string>
+    <string name="b22_terminal_folder_hint">Oder Ordner eingeben, z. B. ~/code/app</string>
+    <string name="b22_terminal_summary">%1$s · %2$s</string>
+    <string name="b22_terminal_open">Terminal öffnen</string>
+    <string name="b22_terminal_opening">Terminal wird geöffnet…</string>
+    <string name="b22_terminal_block_no_machines">Kopple einen Rechner, um dort Terminals zu öffnen.</string>
+    <string name="b22_terminal_block_none_online">Kein Rechner ist online.</string>
+    <string name="b22_terminal_block_offline">%1$s ist offline.</string>
+    <string name="b22_terminal_block_no_access">Dieses Telefon darf auf %1$s keine Terminals verwenden.</string>
+    <string name="b22_terminal_block_needs_thread">Noch keine Ordner auf %1$s. Starte dort zuerst einen Thread.</string>
+    <string name="b22_terminal_block_bad_folder">Gib einen vollständigen Ordnerpfad ein, der mit / oder ~ beginnt.</string>
+    <string name="b22_terminal_reconnecting_queued">Verbindung wird wiederhergestellt… (%1$d in Warteschlange)</string>
+    <string name="b22_terminal_queue_full">Es wartet zu viel auf die Verbindung. Die letzte Eingabe wurde nicht behalten.</string>
+    <string name="b22_terminal_read_only">Nur ansehen. Dieses Telefon darf in Terminals dieses Rechners nichts eingeben.</string>
+    <string name="b22_terminal_no_read_title">Kein Terminalzugriff</string>
+    <string name="b22_terminal_no_read_detail">Dieses Telefon wurde ohne Berechtigung gekoppelt, Terminals auf diesem Rechner zu sehen.</string>
+    <string name="b22_terminal_queue_dropped">Das ist möglicherweise eine neue Shell. Eingaben während der Wiederverbindung wurden nicht gesendet.</string>
+    <string name="b22_terminal_open_failed">Terminal konnte nicht geöffnet werden. Versuche es erneut.</string>
+</resources>

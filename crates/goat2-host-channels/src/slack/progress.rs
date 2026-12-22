@@ -24,7 +24,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 pub enum ProgressPhase {
     #[default]
     Working,
-    /// The run waits for a person (an approval or a question card above).
+    /// The run waits for a person (an approval or a question).
     WaitingForYou,
 }
 
@@ -32,7 +32,7 @@ impl ProgressPhase {
     pub fn text(self) -> &'static str {
         match self {
             Self::Working => ":hourglass_flowing_sand: Still working on it…",
-            Self::WaitingForYou => ":raised_hand: Waiting for your answer above…",
+            Self::WaitingForYou => ":raised_hand: Waiting for your answer…",
         }
     }
 }

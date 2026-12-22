@@ -115,10 +115,18 @@ impl ScheduledTaskService {
         store.webhook_routing(task_id)
     }
 
-    fn view_of(store: &ScheduleStore, record: &TaskRecord) -> Result<TaskView, ScheduleError> {
+    fn view_of(
+        &self,
+        store: &ScheduleStore,
+        record: &TaskRecord,
+    ) -> Result<TaskView, ScheduleError> {
         let mut view = record.to_view();
         if record.schedule.is_webhook() {
             view.webhook_routing = store.webhook_routing(&record.id)?;
+            view.webhook_public_address = self
+                .webhook_sync
+                .get()
+                .and_then(|sync| sync.public_address(record));
         }
         Ok(view)
     }
@@ -468,7 +476,7 @@ impl ScheduledTaskService {
         let view = {
             let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
             store.write_task_with_routing(&record, true, Some(routing.as_ref()))?;
-            Self::view_of(&store, &record)?
+            self.view_of(&store, &record)?
         };
         self.poke();
         if record.schedule.is_webhook() {
@@ -485,7 +493,7 @@ impl ScheduledTaskService {
     pub fn list_tasks(&self, project_id: Option<&str>) -> Result<Vec<TaskView>, ScheduleError> {
         let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
         let rows = store.list_tasks(project_id)?;
-        rows.iter().map(|row| Self::view_of(&store, row)).collect()
+        rows.iter().map(|row| self.view_of(&store, row)).collect()
     }
 
     /// The tasks app clients list over WebSocket (`list_scheduled_tasks`): every kind but the event
@@ -510,7 +518,7 @@ impl ScheduledTaskService {
         let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
         store
             .get_task(id)?
-            .map(|record| Self::view_of(&store, &record))
+            .map(|record| self.view_of(&store, &record))
             .transpose()
     }
 
@@ -557,7 +565,7 @@ impl ScheduledTaskService {
             let routing = check_routing(&updated, routing)?;
             store.write_task_with_routing(&updated, false, Some(routing.as_ref()))?;
             let syncs_webhook = was_webhook || updated.schedule.is_webhook();
-            (Self::view_of(&store, &updated)?, syncs_webhook)
+            (self.view_of(&store, &updated)?, syncs_webhook)
         };
 
         self.poke();
@@ -726,7 +734,7 @@ impl ScheduledTaskService {
             }
             task.updated_at_ms = now_ms;
             store.update_task(&task)?;
-            Self::view_of(&store, &task)?
+            self.view_of(&store, &task)?
         };
         self.poke();
         Ok(updated)

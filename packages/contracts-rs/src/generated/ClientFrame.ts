@@ -360,6 +360,12 @@ directMode?: DirectMode,
  */
 penImpl?: PenImplChoice,
 /**
+ * Sets [crate::HostSettings::public_webhook_base_url]. Absent leaves it, an empty string clears it, null
+ * and an address that is not canonical are invalid. A person's setting: this frame is the only way to
+ * change it.
+ */
+publicWebhookBaseUrl?: string,
+/**
  * Sets [crate::HostSettings::automatic_runtime_updates]. Absent leaves it; null is invalid.
  * A person's setting: this frame is the only way to change it.
  */

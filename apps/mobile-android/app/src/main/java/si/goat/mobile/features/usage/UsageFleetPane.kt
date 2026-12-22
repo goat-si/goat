@@ -156,7 +156,7 @@ fun UsageFleetPane(
             }
         }
         items(items = busyMachines, key = { "busy-${it.id}" }) { machine ->
-            BusyMachineSection(machine, onOpenThread)
+            BusyMachineSection(machine, fleetLimitLine(state.snapshot?.remainingLimitsOn(machine).orEmpty()), onOpenThread)
         }
         cloudByProvider.entries.forEach { (providerLabel, runs) ->
             item(key = "cloud-$providerLabel") { CloudRunsSection(providerLabel, runs, onOpenThread) }
@@ -168,7 +168,7 @@ fun UsageFleetPane(
                     busyMachines.isEmpty() -> stringResource(R.string.fleet_machines)
                     else -> "Other machines"
                 }
-                QuietMachinesSection(title, quietMachines, onOpenConnections)
+                QuietMachinesSection(title, quietMachines, { state.snapshot?.remainingLimitsOn(it).orEmpty() }, onOpenConnections)
             }
         }
     }
@@ -395,6 +395,7 @@ private fun FleetEmptyCard(
 @Composable
 private fun BusyMachineSection(
     machine: UsageFleetMachine,
+    limitLine: String?,
     onOpenThread: ((environmentId: String, threadId: String) -> Unit)?,
 ) {
     val colors = GoatTheme.colors
@@ -410,6 +411,18 @@ private fun BusyMachineSection(
                 if (index > 0) HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
                 FleetThreadRow(thread, onOpenThread)
             }
+            if (machine.notLoadedCount > 0) {
+                if (machine.threads.isNotEmpty()) HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+                Text(
+                    stringResource(R.string.b22_fleet_not_loaded, UsageFormatting.formatCount(machine.notLoadedCount)),
+                    style = MaterialTheme.typography.bodySmall.tabular(),
+                    color = colors.foregroundMuted,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                )
+            }
+        }
+        limitLine?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall.tabular(), color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 4.dp))
         }
         machine.subtitle?.takeIf { it.isNotBlank() }?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 4.dp))
@@ -497,6 +510,7 @@ private fun CloudRunsSection(
 private fun QuietMachinesSection(
     title: String,
     machines: List<UsageFleetMachine>,
+    limitsOn: (UsageFleetMachine) -> List<Pair<UsageProviderKind, Int>>,
     onOpenConnections: (() -> Unit)?,
 ) {
     val colors = GoatTheme.colors
@@ -505,9 +519,11 @@ private fun QuietMachinesSection(
         UsageInsetCard {
             machines.forEachIndexed { index, machine ->
                 if (index > 0) HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+                val limitLine = fleetLimitLine(limitsOn(machine))
                 val meta = buildList {
                     add(if (machine.answering) "Idle" else machine.connectionLabel.ifBlank { "Not connected" })
                     machine.subtitle?.takeIf { it.isNotBlank() }?.let(::add)
+                    limitLine?.let(::add)
                     machine.idleBillingOwner?.takeIf { it.isNotBlank() }?.let {
                         add("Billing while idle · stop it from $it")
                     }

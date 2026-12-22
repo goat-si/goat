@@ -3,7 +3,9 @@
 // on this machine; confirm applies exactly the previewed plan (expectedPlanHash); the inline strip's Undo and Redo
 // both call checkpoint_redo with the latest redoId. Other threads keep the revert_checkpoint flow.
 import type { CheckpointRestoreAnswer, CheckpointRestorePlan, CheckpointRestoreRefusal } from "@goat2/contracts-rs";
+import { useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
+import { useHostStatusFlag } from "../host/hostStatusFlag.ts";
 import { webT } from "../i18n/index.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import {
@@ -24,6 +26,19 @@ export function checkpointPlanSupported(client: HostClient | null | undefined, t
   if (!client || client.checkpointRestorePlan?.() !== true) return false;
   const card = client.getSnapshot().state.cards[threadId];
   return card !== undefined && !card.machine;
+}
+
+const NO_SUBSCRIBE = () => () => {};
+
+/** checkpointPlanSupported while rendering: follows both the host's status and the thread's card. */
+export function useCheckpointPlanSupported(client: HostClient | null | undefined, threadId: string | null): boolean {
+  const served = useHostStatusFlag(client, (c) => c.checkpointRestorePlan?.()) === true;
+  const supported = useSyncExternalStore(
+    client?.subscribe ?? NO_SUBSCRIBE,
+    () => threadId !== null && checkpointPlanSupported(client, threadId),
+    () => false,
+  );
+  return served && supported;
 }
 
 export type CheckpointPreview =

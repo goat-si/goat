@@ -19,6 +19,7 @@ pub use format::{
     CompressionKind, DELTA_FORMAT_VERSION, DELTA_HEADER_LEN, DELTA_MAGIC, DeltaHeader, OP_ADD,
     OP_COPY, OP_INSERT,
 };
+pub use fs_guard::{hash_regular_file, regular_dir_exists};
 pub use manifest::{
     DELTA_DESCRIPTOR_DOMAIN, DELTA_MANIFEST_DOMAIN, DeltaDescriptor, MAX_MANIFEST_DELTAS,
     SignedDeltaManifest, decode_ed25519_public_key, decode_ed25519_signature,

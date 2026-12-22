@@ -406,3 +406,32 @@ fn remote_text_append_gate_sanitizes_inherited_history_and_resists_map_saturatio
         );
     }
 }
+
+#[test]
+fn relayed_page_and_history_backfill_lines_are_sanitized() {
+    let evil = format!("Start\n```genui\n{}\n```\nEnd", evil_card_json());
+    let valid = format!("Start\n```genui\n{}\n```\nEnd", valid_card_json());
+    for frame_type in ["page", "history_backfill"] {
+        let mut wire = serde_json::json!({
+            "type": frame_type,
+            "reqId": "r",
+            "threadId": "t",
+            "lines": [
+                {"seq": 2, "type": "item.completed", "item": {"id": "a", "type": "assistant_message", "text": evil}},
+                {"seq": 3, "type": "item.completed", "item": {"id": "b", "type": "assistant_message", "text": valid}}
+            ],
+            "hasMore": true,
+            "nextBeforeSeq": 2
+        });
+        assert!(RemoteTextAppendGate::new().filter_frame(frame_type, &mut wire));
+        let text = wire["lines"][0]["item"]["text"].as_str().unwrap();
+        assert!(
+            !text.contains("```genui") && !text.contains("<script>"),
+            "invalid genui crossed the relay on {frame_type}: {text}"
+        );
+        assert!(text.starts_with("Start\n") && text.ends_with("\nEnd"));
+        assert_eq!(wire["lines"][1]["item"]["text"], valid);
+        assert_eq!(wire["hasMore"], true);
+        assert_eq!(wire["nextBeforeSeq"], 2);
+    }
+}
