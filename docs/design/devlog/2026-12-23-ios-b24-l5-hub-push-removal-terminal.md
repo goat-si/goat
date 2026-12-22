@@ -38,8 +38,9 @@ Baseline `40fefe7343` (2026-12-22). Findings from reading that commit, each with
   that answer.
 - **Answers are not typing**: they never wait for a reconnect, and closing the surface drops those on their way.
 - **Refused approvals** are recorded, removed from the outbox and shown in an alert that can open the thread.
-- **Approvals of a machine that is only away** stay. Only an answer with a reason code can refuse an approval. Errors without one
-  can arrive translated, so their text is not read. The Rust outbox gives up after five attempts, about 15 s, so each drain queues
+- **Approvals of a machine that is only away** stay. Only an answer with a reason code can refuse an approval. Other errors can
+  arrive translated, so their text is not read. The app also drops an approval that it can never send: the machine's GOAT is too
+  old, the request itself is wrong, or the core rejects it because of a later pairing. The Rust outbox gives up after five attempts, about 15 s, so each drain queues
   failed approvals again with the same request key, and a drain starts every minute while one is left. A machine that refuses gives
   its reason again. The independent reviews found that earlier versions, which read the error text, deleted such approvals after
   hub errors, after a timeout in Korean and after a failed send in Korean.
@@ -95,3 +96,10 @@ NOT RUN: Light and Dark screenshots of the refused approval alert. The pull requ
    fixed sentence, for relayed terminals only. Until the second lands, Bot Home can still show a raw thread id.
 3. **An approval for a machine that never comes back** is tried again while the app is connected to its hub, five times in about 15 s and
    then after a pause of up to a minute. The messages behind it wait. Removing the hub discards it. The app has no way to discard a single approval.
+4. **Small gaps left by the last review.** An approval with a damaged saved payload ("Host request could not be encoded") is tried
+   without end. A host that answers with an internal error while it shuts down counts as refusing, and the person is told. Queued
+   note edits survive the removal of a machine, as in the React Native app. A thread without any title can show an empty row in a
+   list. All read in the code, none reproduced.
+
+Independent review: four rounds. The first three each found one blocking fault in how refused approvals are told from delayed ones.
+The fourth, on `8199801b98`, passed with no P0 or P1. The commit after it changes this entry only.
