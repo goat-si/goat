@@ -18,6 +18,9 @@ impl CuaDriver {
         let (_, manifest_sha) = launch
             .write_capability_manifest(manifest_text)
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
+        // Held until the driver answered, so nobody can swap the folder between check and use.
+        let _state_dir_hold = win_token_guard::hold(&launch.state_dir)
+            .map_err(|e| CuaError::Start(format!("checking the driver state folder: {e}")))?;
         let (endpoint, _endpoint_dir_lock) = prepare_daemon_endpoint_locked(&launch.state_dir)
             .map_err(|e| CuaError::Start(format!("preparing embedded daemon endpoint: {e}")))?;
         #[cfg(not(target_os = "linux"))]

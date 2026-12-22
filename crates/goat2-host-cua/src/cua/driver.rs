@@ -41,6 +41,7 @@ mod start;
 mod stdio_start;
 #[cfg(unix)]
 pub(crate) mod unix_socket_guard;
+pub(crate) mod win_token_guard;
 
 #[cfg(unix)]
 use self::child_process::*;

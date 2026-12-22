@@ -206,3 +206,22 @@ async fn a_latched_window_refuses_every_other_input_path() {
         (0, 0, 0)
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_settle_tool_joins_the_manifest_only_when_advertised() {
+    let rig = FreezeRig::start(10, false).await;
+    let inner = rig.engine.inner.lock().await;
+    let driver = inner.driver.as_ref().unwrap();
+    let tool = crate::cua::capabilities::WAIT_FOR_WINDOW_SETTLE_TOOL;
+    let mut caps = driver.probe_capabilities().await;
+    assert!(!driver.allow_advertised_settle(&caps));
+    assert!(!driver.manifest_allows_tool(tool));
+    caps.native_wait_for_window_settle = true;
+    assert!(driver.allow_advertised_settle(&caps));
+    assert!(driver.manifest_allows_tool(tool));
+    assert!(driver.manifest_allows_tool("click"), "the rest of the manifest stays");
+    let applied = driver.manifest_sha256();
+    assert!(driver.allow_advertised_settle(&caps));
+    assert_eq!(driver.manifest_sha256(), applied, "a second call writes nothing");
+}

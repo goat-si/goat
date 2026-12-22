@@ -59,6 +59,31 @@ impl CuaDriver {
         DriverCapabilities::negotiate(&self.version, map)
     }
 
+    /// Lets this driver's manifest use the settle tool it advertises, so its own event listeners can
+    /// answer. The manifest GOAT writes at start names only tools every pinned driver has. True
+    /// when the manifest in force allows the tool.
+    pub(crate) fn allow_advertised_settle(&self, caps: &DriverCapabilities) -> bool {
+        let tool = crate::cua::capabilities::WAIT_FOR_WINDOW_SETTLE_TOOL;
+        if !caps.native_wait_for_window_settle {
+            return false;
+        }
+        if self.manifest_allows_tool(tool) {
+            return true;
+        }
+        if !self.supports_manifest_hot_reload() {
+            return false;
+        }
+        let current = self
+            .manifest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .text
+            .clone();
+        // The tool list ends the manifest (manifest.rs capability_manifest).
+        self.reload_capability_manifest(&format!("{current}    - \"{tool}\"\n"))
+            .is_ok()
+    }
+
     /// Capability-negotiated rich clipboard write (`clipboard_write_rich`, HTML/Markdown <= 1 MiB).
     ///
     /// Fails closed before any RPC when `--read-only` is active, payload validation fails,
