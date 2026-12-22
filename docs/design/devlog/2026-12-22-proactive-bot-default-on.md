@@ -134,3 +134,23 @@ Out of scope: merging, new mobile controls, enabling channels, any budget ceilin
   tools that are idempotent by state.
 - **A Hub move only makes the new machine quieter.** After off on A, move to B and on again at B, a move back to A
   finds A's saved "off" and stays off until the person says otherwise.
+- **The rule sits in the bot's standing rules.** Workers do not get it. A changed rule starts every live bot session once
+  more after the update, so the pinned fingerprint moved on purpose.
+
+## Phase C review (claude-sonnet-5-6, high): GO-WITH-FIXES, one P1, fixed
+
+- **P1, messages that join a run.** The caller check read the run's first messages and those the engine had accepted, but
+  not one still being sent or already read. A worker's report steered into the person's run could have changed the
+  settings. Every message of the run now counts, read back from the log to the run's start. Found while fixing it: an
+  agent can edit a waiting message with `queue.edit`, so an edited one no longer passes as the person's own words. Both
+  tests fail without the fix.
+- **P2 fixed:** the next briefing the bot names is the one the loop sends; addresses in other people's titles are removed
+  from the plain text; the 24-hour floor for reminders has a test.
+- **P2 left open:** with unreadable tool-server entries in the settings file, a moved stop is not merged on the new
+  machine; copied rows keep the old bot id, so a move can allow a second morning briefing that day; project mutes use ids
+  of one machine; a timed pause replaces an open-ended one.
+- **P3 left open:** a newer sender's extra field fails that Hub copy; a saved message recovered after a crash ignores mutes
+  added since.
+
+Added at the coordinator's request: `bot.proactive_update` without fields reports the current state and writes nothing,
+and the prompt asks for what was not checked, no closing question on a nudge, and no unrelated old topics.
