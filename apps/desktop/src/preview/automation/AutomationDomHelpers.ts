@@ -5,7 +5,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { SENSITIVE_FIELD_PAGE_SOURCE } from "@goat2/secret-redaction";
 import { createCredentialFillHelpers } from "./AutomationCredentialFill.ts";
 import { tabFetchExpression } from "./AutomationTabFetchScript.ts";
-import { probeDraggableInIsolatedWorld } from "./DragProbe.ts";
+import { DRAGGABLE_AT_POINT_SCRIPT, probeDraggableInIsolatedWorld } from "./DragProbe.ts";
 import { probeClickTargetAcrossFrames, type ClickTargetState, type FrameSendLookup } from "./ClickTargetProbe.ts";
 import { evaluateProvenReadOnly } from "./ReadOnlyEvaluate.ts";
 import { querySelectorWithRetry, settleAfterScrollFrame } from "./AutomationTabReadiness.ts";
@@ -685,7 +685,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       if (found === null || typeof found === "string") return found;
       const boundedTimeout = Math.max(50, Math.min(1000, Math.floor(timeoutMs)));
       try {
-        return await probeDraggableInIsolatedWorld((method, params) => found.send(method, params), x, y, boundedTimeout);
+        return await probeDraggableInIsolatedWorld((method, params) => found.send(method, params), x, y, boundedTimeout, DRAGGABLE_AT_POINT_SCRIPT);
       } catch {
         return mapSessionError(found);
       }

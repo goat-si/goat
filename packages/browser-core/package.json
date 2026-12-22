@@ -20,9 +20,6 @@
     "sync:js": "node scripts/sync-direct-cdp-js.mjs --write",
     "check:parity": "node scripts/sync-direct-cdp-js.mjs --check"
   },
-  "dependencies": {
-    "@goat2/secret-redaction": "workspace:*"
-  },
   "devDependencies": {
     "@types/node": "catalog:",
     "typescript": "catalog:",

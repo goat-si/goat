@@ -1185,10 +1185,6 @@ importers:
         version: 5.1.2(@types/node@24.19.5)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
 
   packages/browser-core:
-    dependencies:
-      '@goat2/secret-redaction':
-        specifier: workspace:*
-        version: link:../secret-redaction
     devDependencies:
       '@types/node':
         specifier: 'catalog:'

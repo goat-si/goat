@@ -52,7 +52,7 @@ Observed by reading source at the base commit:
 | Page hashes are combined with a key in the main process | A keyed prefix on the page's own hash could be undone from one known value |
 | Page is enabled on the iframe's session before its file chooser is armed | Observed on Chrome 157: without it the chooser event never arrives, and the upload ends as an unknown effect |
 | A button's file chooser that opens a directory input needs a directory, and the reverse | Chromium ignores plain files on a directory input |
-| `browser-core` depends on `secret-redaction` | One source for the field check. The package was already in the app |
+| The desktop passes the field check into the shared drag probe | `browser-core` may not import `secret-redaction` (frontend layer ratchet), and the check keeps one source |
 
 The directory limits are 1,000 files, 4,000 entries, 16 levels and 100 MiB. The secret names are the ones the host's file guard uses.
 
