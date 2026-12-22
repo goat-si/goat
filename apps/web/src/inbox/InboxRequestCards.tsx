@@ -373,7 +373,8 @@ export function QuestionCardBody({
   readonly onOpenThread: () => void;
 }) {
   const t = useWebT();
-  const liveInput = liveDock?.userInputs.find((u) => u.requestId === reqId) ?? item.request;
+  const loadedInput = liveDock?.userInputs.find((u) => u.requestId === reqId);
+  const liveInput = loadedInput ?? item.request;
   const firstQuestionId = liveInput.questions[0]?.id;
   const isSecret = firstQuestionId === SECRET_QUESTION_ID || Boolean(liveDock?.secretRequests.has(reqId));
   const isHandoff = firstQuestionId === HANDOFF_QUESTION_ID || Boolean(liveDock?.handoffRequests.has(reqId));
@@ -394,7 +395,7 @@ export function QuestionCardBody({
   const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
   const canRespond = liveInput.responseCapability !== "not_resumable";
   const isUnloaded = liveDock?.unloaded.has(reqId) === true;
-  const detailsPending = canRespond ? null : (
+  const detailsPending = canRespond || loadedInput ? null : (
     <p data-inbox-details-pending="" data-goat-skeleton-delay="" className="m-0 text-xs text-muted-foreground">
       {t("inbox.unwatchedNotice")}
     </p>

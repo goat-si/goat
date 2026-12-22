@@ -12,6 +12,7 @@ import { setGoat2InboxSource } from "../surfaces.shell.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { loadDeferredSurfaces } from "../surfaces.ts";
 import { InboxScreen } from "./InboxScreen.tsx";
+import { currentGoat2InboxPort } from "./source.ts";
 import { InboxBridge, isRemoteCard, waitsOnLocalPerson, waitsOnPerson } from "./InboxBridge.tsx";
 
 type PublishedSource = Parameters<typeof setGoat2InboxSource>[0];
@@ -167,11 +168,12 @@ describe("another machine's asks, answered from the Inbox", () => {
     const root = createRoot(host);
     act(() => root.render(createElement(HostProvider, { value: { client, now: () => new Date("2026-12-06T01:15:00Z"), desktop: false, build: null },
       children: [createElement(InboxBridge, { key: "bridge" }), createElement(InboxScreen, { key: "screen", onOpenThread: () => {} })] })));
-    act(() => transport.emit({ type: "inbox", subId: sent("subscribe_inbox").at(-1)!.subId, items: [{
+    const list = (title: string) => act(() => transport.emit({ type: "inbox", subId: sent("subscribe_inbox").at(-1)!.subId, items: [{
       id: "pending:far:remote-peer-a-" + kind, machine, source: "pending_request", kind, counted: true, dock: null, from: { threadId: "far", threadTitle: "Far" },
-      title: summary, context: "", options: [], recommended: null, expiresAt: null, status: "open", answer: null, answeredBy: null,
+      title, context: "", options: [], recommended: null, expiresAt: null, status: "open", answer: null, answeredBy: null,
       createdAt: at, updatedAt: at, humanRequired: false, routedTo: "person", truncated: true,
     }] } as unknown as HostFrame));
+    list(summary);
     let seq = 0;
     const emitLines = async (...lines: Record<string, unknown>[]) => {
       const sub = sent("subscribe_thread").findLast((f) => f.machine?.nodeId === machine.nodeId);
@@ -182,8 +184,8 @@ describe("another machine's asks, answered from the Inbox", () => {
         await new Promise((resolve) => setTimeout(resolve, 30));
       });
     };
-    const opened = (requestId: string, runId: string, context?: string) => ({ type: "request.opened", requestId, runId, itemId: null, kind, summary, ...(context ? { context } : {}) });
-    return { host, sent, emitLines, opened, option: (value: string) => host.querySelector<HTMLButtonElement>("[data-inbox-option='" + value + "']")!,
+    const opened = (requestId: string, runId: string, context?: string, asked = summary) => ({ type: "request.opened", requestId, runId, itemId: null, kind, summary: asked, ...(context ? { context } : {}) });
+    return { host, sent, list, emitLines, opened, option: (value: string) => host.querySelector<HTMLButtonElement>("[data-inbox-option='" + value + "']")!,
       submit: () => host.querySelector<HTMLButtonElement>("[data-inbox-submit]")!,
       close: () => { act(() => root.unmount()); client.close(); } };
   }
@@ -214,6 +216,37 @@ describe("another machine's asks, answered from the Inbox", () => {
     await inbox.emitLines({ type: "request.resolved", requestId: "resend:r1", outcome: "resend" }, inbox.opened("resend:r2", "r2"));
     expect(inbox.host.querySelector("[data-inbox-question-card='resend:r2']")).not.toBeNull();
     expect(inbox.submit().disabled).toBe(true);
+    inbox.close();
+  });
+
+  it("keeps the request being answered when the thread asks another one, then shows the next", async () => {
+    const inbox = mountRemoteAsk("resend");
+    await inbox.emitLines(inbox.opened("resend:r1", "r1"));
+    act(() => inbox.option("Drop").click());
+    // The host lists a thread's newest ask, so the item now carries the second one's words under the same id.
+    const next = "Not sure the last message reached the agent. Resend or drop it?";
+    await inbox.emitLines(inbox.opened("resend:r2", "r2", undefined, next));
+    inbox.list(next);
+    expect(inbox.host.querySelector("[data-inbox-question-card='resend:r1']")).not.toBeNull();
+    expect(inbox.option("Drop").getAttribute("data-selected")).toBe("true");
+    await act(async () => inbox.submit().click());
+    expect(inbox.sent("resolve_request")).toEqual([expect.objectContaining({ requestId: "resend:r1", outcome: "dropped" })]);
+    await inbox.emitLines({ type: "request.resolved", requestId: "resend:r1", outcome: "dropped" });
+    expect(inbox.host.querySelector("[data-inbox-question-card='resend:r2']")).not.toBeNull();
+    expect(inbox.submit().disabled).toBe(true);
+    inbox.close();
+  });
+
+  it("takes an answer only for a request open in the other machine's thread", async () => {
+    const inbox = mountRemoteAsk("approval");
+    const resolve = (requestId: string) => currentGoat2InboxPort()!.resolve({ threadId: threadKey("far", machine), requestId, outcome: "decline" });
+    // The selected ask's thread is watched, but it has not named a request yet.
+    expect(await resolve("ap-1")).toMatchObject({ ok: false });
+    await inbox.emitLines(inbox.opened("ap-1", "r1"));
+    expect(await resolve("ap-0")).toMatchObject({ ok: false });
+    expect(inbox.sent("resolve_request")).toEqual([]);
+    void resolve("ap-1");
+    expect(inbox.sent("resolve_request")).toEqual([expect.objectContaining({ threadId: "far", requestId: "ap-1", outcome: "decline" })]);
     inbox.close();
   });
 
