@@ -407,7 +407,7 @@ extension ThreadMessageItem {
             toolCalls: toolCalls, diffPreview: diffPreview, inlineApproval: inlineApproval, askRequest: askRequest,
             secretRequest: secretRequest, humanHandoff: humanHandoff, usageLimitRecovery: usageLimitRecovery, proposedPlan: proposedPlan,
             attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs,
-            inputAttribution: inputAttribution, scheduledTaskId: scheduledTaskId
+            inputAttribution: inputAttribution, scheduledTaskId: scheduledTaskId, steer: steer
         )
     }
 }

@@ -139,6 +139,7 @@ public struct ThreadFeedScrollView: View {
                     topScrolledOffset: ThreadFeedCoarseScrollState.fadeOffset(forBucket: topFadeBucket)
                 )
             }
+            .refreshable { await viewModel.refreshFromPull() }
             .onScrollGeometryChange(for: ThreadFeedCoarseScrollState.self) { geometry in
                 ThreadFeedCoarseScrollState.from(
                     ThreadFeedScrollMetrics.measure(

@@ -154,6 +154,11 @@ public struct ThreadFeedDisclosure: Sendable, Equatable {
 public enum ThreadFeedPresenter {
     public static let liveActivityRowID = "live-activity-row"
 
+    /// The last row already says the context is being compacted.
+    private static func isCompacting(_ entry: ThreadFeedGroupedEntry?) -> Bool {
+        entry?.group?.activities.contains { $0.kind == .compaction && $0.lifecycle == .inProgress } ?? false
+    }
+
     /// The rows for the host's feed; queued outbox messages are set aside by `rows(for:disclosure:timingKnown:)`.
     static func presentedRows(
         for source: ThreadFeedSource,
@@ -277,6 +282,7 @@ public enum ThreadFeedPresenter {
         }()
         let hasActiveOpenRun = activeRunID != nil || (source.runlessWorkActive && latestRun == nil)
         if hasActiveOpenRun, isWorking, source.activeWorkStartedAt != nil, latestRun?.turnEnded != true, !replyIsStreaming,
+           !Self.isCompacting(sourceFeed.last),
            !result.contains(where: { $0.id == liveActivityRowID }) {
             let waitingOn = activeRunID.map { runningSubagentsAtRunTail(sourceFeed, runID: $0) } ?? 0
             let label = waitingOn == 0

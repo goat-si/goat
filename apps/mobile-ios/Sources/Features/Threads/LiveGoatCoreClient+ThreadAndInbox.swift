@@ -283,10 +283,12 @@ extension LiveGoatCoreClient {
             text: trimmed,
             currentEnvironmentID: target.threadEnvironmentID
         )
+        // A thread that collects follow-ups keeps collecting, unless the person picked Steer or Queue (RN followUpMode.ts).
+        let collects = dispatchMode == .auto && threadTurnControl(threadID: threadID, machineID: nil)?.followUpMode == .collect
         var payload: [String: Any] = [
             "threadId": rawThreadID,
             "text": preparedContext.text,
-            "mode": LiveGoatCoreClientProjections.wireInputMode(for: resolvedConfig, dispatchMode: dispatchMode),
+            "mode": collects ? "collect" : LiveGoatCoreClientProjections.wireInputMode(for: resolvedConfig, dispatchMode: dispatchMode),
         ]
         if let machine = target.remoteMachineWire {
             payload["machine"] = machine

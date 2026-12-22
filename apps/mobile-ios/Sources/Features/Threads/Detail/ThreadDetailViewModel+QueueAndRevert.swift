@@ -161,6 +161,7 @@ extension ThreadDetailViewModel {
         }
         isQueueMutating = true
         inFlightOutboxIDs.insert(id)
+        turnControl.steerRefusals[id] = nil
         defer {
             isQueueMutating = false
             inFlightOutboxIDs.remove(id)
@@ -175,12 +176,15 @@ extension ThreadDetailViewModel {
                 hostQueuedInputs.removeAll { $0.inputID == id }
             }
             await refreshSilently()
+            if !result.accepted {
+                turnControl.steerRefusals[id] = GoatL10n.isKoreanLocale()
+                    ? "지금은 방향을 바꿀 수 없어 대기열에 남아 있습니다."
+                    : "The agent can't take it right now, so it stays in the queue."
+            }
             return result.accepted
         } catch {
-            sessionActionAlert = ComposerAlert(
-                title: "Could not steer queued message",
-                message: error.localizedDescription
-            )
+            // The reason stays on the row it is about.
+            if !Self.isCancellation(error) { turnControl.steerRefusals[id] = error.localizedDescription }
             return false
         }
     }

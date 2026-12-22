@@ -149,12 +149,7 @@ extension ThreadDetailViewModel {
                 }
             }
             if let hostIdx = hostQueuedInputs.firstIndex(where: { $0.inputID == mergedEntry.id }) {
-                let prior = hostQueuedInputs[hostIdx]
-                hostQueuedInputs[hostIdx] = ThreadQueuedInputSummary(
-                    inputID: prior.inputID,
-                    text: mergedEntry.text,
-                    mode: prior.mode
-                )
+                hostQueuedInputs[hostIdx] = hostQueuedInputs[hostIdx].replacing(text: mergedEntry.text)
             }
             editingQueuedEntry = nil
             let stashed = stashedDraftBeforeQueuedEdit
@@ -219,6 +214,7 @@ extension ThreadDetailViewModel {
         ThreadRunStopCoordinator.shared.clear(for: self)
 
         let dispatchMode = ComposerSendPresentation.dispatchMode(trailingControlInput, action: action)
+        let compactsFirst = dispatchMode == .auto && compactsBeforeSending(trimmed)
         // The saved copies stay while this send reads them, whatever is typed meanwhile.
         pinDraftAttachments(attachmentsSnapshot)
         defer { unpinDraftAttachments(attachmentsSnapshot) }
@@ -246,12 +242,17 @@ extension ThreadDetailViewModel {
         upsertMessage(optimisticMessage, countAsUnread: false)
 
         do {
+            if compactsFirst {
+                _ = try await client.dispatchMessage(
+                    threadID: threadID, text: "/compact", attachments: [], configuration: composerConfig, dispatchMode: .auto
+                )
+            }
             let result = try await client.dispatchMessage(
                 threadID: threadID,
                 text: trimmed,
                 attachments: attachmentsSnapshot,
                 configuration: composerConfig,
-                dispatchMode: dispatchMode
+                dispatchMode: compactsFirst ? .queue : dispatchMode
             )
             let appended = result.message
             runState = result.runState
@@ -520,7 +521,8 @@ extension ThreadDetailViewModel {
     }
 
     var activeRunStopState: FloatingWorkingStatusInput.Stop? {
-        ThreadRunStopCoordinator.shared.effectiveStopState(for: self)
+        let own = ThreadRunStopCoordinator.shared.effectiveStopState(for: self)
+        return own == .unresponsive ? own : hostRunStopState ?? own
     }
 
     @discardableResult

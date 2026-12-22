@@ -118,7 +118,7 @@ final class ThreadScreenFocusState {
         isCatchingUp = true
         returnLanding?.catchingUpChanged()
         refreshTask = Task { [weak self, weak viewModel] in
-            await viewModel?.refreshSilently(afterSave: false)
+            await viewModel?.refreshShowingSync()
             guard let self, !Task.isCancelled, self.refreshGeneration == gen else { return }
             self.refreshTask = nil
             self.isCatchingUp = false

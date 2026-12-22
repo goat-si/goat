@@ -429,6 +429,7 @@ extension ThreadDetailViewModel {
             }
         }
         runState = detail.runState
+        applyTurnControl()
         liveReconnectStartedAt = ComposerConnectionNotice.liveReconnectStart(
             previous: hasAppliedDetail ? connection.phase : nil,
             next: detail.connection.phase,
@@ -580,7 +581,7 @@ extension ThreadDetailViewModel {
             attachments: nextAttachments,
             inlineAttachmentIDs: message.inlineAttachmentIDs,
             inputAttribution: message.inputAttribution,
-            scheduledTaskId: message.scheduledTaskId
+            scheduledTaskId: message.scheduledTaskId, steer: message.steer
         )
     }
 

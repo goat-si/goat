@@ -363,12 +363,7 @@ extension LiveGoatCoreClientProjections {
         }
 
         func parseQueuedItem(_ item: [String: Any]) -> ThreadQueuedInputSummary? {
-            guard let id = (item["inputId"] as? String)?.parityTrimmedNonEmpty else { return nil }
-            return ThreadQueuedInputSummary(
-                inputID: id,
-                text: (item["text"] as? String) ?? "",
-                mode: (item["mode"] as? String) ?? "followup"
-            )
+            ThreadQueuedInputSummary.parse(item)
         }
 
         func take(from list: inout [ThreadQueuedInputSummary], inputID: String) -> ThreadQueuedInputSummary? {
@@ -463,12 +458,8 @@ extension LiveGoatCoreClientProjections {
                     || steeredInputs.contains { $0.inputID == id }
                     || pendingSteers.contains { $0.inputID == id }
                     || heldInputsByRequestID.values.contains { list in list.contains { $0.inputID == id } }
-                if !known {
-                    queuedInputs.append(ThreadQueuedInputSummary(
-                        inputID: id,
-                        text: (entry["text"] as? String) ?? "",
-                        mode: (entry["mode"] as? String) ?? "followup"
-                    ))
+                if !known, let accepted = ThreadQueuedInputSummary.parse(entry) {
+                    queuedInputs.append(accepted)
                     if (entry["startsRun"] as? Bool) == true {
                         startingInputIDs.append(id)
                     }
@@ -485,11 +476,7 @@ extension LiveGoatCoreClientProjections {
                 }
                 guard let idx = queuedInputs.firstIndex(where: { $0.inputID == id }) else { break }
                 let existing = queuedInputs[idx]
-                let updated = ThreadQueuedInputSummary(
-                    inputID: existing.inputID,
-                    text: (entry["text"] as? String) ?? existing.text,
-                    mode: (entry["mode"] as? String) ?? existing.mode
-                )
+                let updated = existing.replacing(text: entry["text"] as? String, mode: entry["mode"] as? String)
                 queuedInputs[idx] = updated
                 if let posU64 = uint64Value(entry["position"]) {
                     let posNum = Int(min(posU64, UInt64(Int.max)))
@@ -522,11 +509,7 @@ extension LiveGoatCoreClientProjections {
                     }
                     if isSteer && !queuedInputs.contains(where: { $0.inputID == id }),
                        let steered = take(from: &steeredInputs, inputID: id) {
-                        queuedInputs.append(ThreadQueuedInputSummary(
-                            inputID: steered.inputID,
-                            text: steered.text,
-                            mode: "followup"
-                        ))
+                        queuedInputs.append(steered.replacing(mode: "followup"))
                     }
                 case "refused":
                     activeRunInputIDs.removeAll { $0 == id }

@@ -345,7 +345,8 @@ public struct ThreadMessageCardView: View, Equatable {
                 ThreadMessageFooterView(
                     alignment: .trailing,
                     copyText: message.body,
-                    timestampLabel: ThreadMessageTimestamp.label(for: message)
+                    timestampLabel: ThreadMessageTimestamp.label(for: message),
+                    steer: message.steer
                 )
                 ThreadMessageEditButton(messageID: message.id, text: message.body)
             }
@@ -388,6 +389,7 @@ public struct ThreadMessageCardView: View, Equatable {
 
             // Pending approvals and questions sit above the composer (ThreadPendingRequestsView), as in RN.
             // Tool calls and the diff preview render as work-log rows before the reply (ThreadFeedPresenter).
+            if message.steer == .cutOff { ThreadSteerBadgeView(steer: .cutOff) }
             if !message.isStreaming, showsAssistantMeta {
                 ThreadMessageFooterView(
                     alignment: .leading,

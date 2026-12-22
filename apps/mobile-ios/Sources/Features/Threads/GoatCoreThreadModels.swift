@@ -305,6 +305,8 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
     public let inputAttribution: ThreadInputAttribution?
     /// Owning scheduled task ID when triggered by an automation routine (RN `scheduledTaskId`).
     public let scheduledTaskId: String?
+    /// Whether this message steered a running turn, or a steer cut this reply off; nil for every other message.
+    public let steer: ThreadMessageSteer?
 
     public init(
         id: String,
@@ -327,7 +329,8 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
         attachments: [ThreadMessageAttachment] = [],
         inlineAttachmentIDs: Set<String> = [],
         inputAttribution: ThreadInputAttribution? = nil,
-        scheduledTaskId: String? = nil
+        scheduledTaskId: String? = nil,
+        steer: ThreadMessageSteer? = nil
     ) {
         self.id = id
         self.role = role
@@ -350,6 +353,7 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
         self.localTime = localTime
         self.inputAttribution = inputAttribution
         self.scheduledTaskId = scheduledTaskId
+        self.steer = steer
     }
 
     /// A copy with some fields changed; every other field, the times included, carries over.
@@ -361,7 +365,8 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
         secretRequest: ThreadSecretRequestCard?? = nil,
         humanHandoff: ThreadHumanHandoffCard?? = nil,
         usageLimitRecovery: ThreadUsageLimitRecoveryCard?? = nil,
-        proposedPlan: ThreadProposedPlanCard?? = nil
+        proposedPlan: ThreadProposedPlanCard?? = nil,
+        steer: ThreadMessageSteer?? = nil
     ) -> ThreadMessageItem {
         ThreadMessageItem(
             id: id, role: role, authorLabel: authorLabel, body: body ?? self.body, timestampLabel: timestampLabel,
@@ -374,7 +379,7 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
             usageLimitRecovery: usageLimitRecovery ?? self.usageLimitRecovery,
             proposedPlan: proposedPlan ?? self.proposedPlan,
             attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs,
-            inputAttribution: inputAttribution, scheduledTaskId: scheduledTaskId
+            inputAttribution: inputAttribution, scheduledTaskId: scheduledTaskId, steer: steer ?? self.steer
         )
     }
 }

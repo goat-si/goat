@@ -545,6 +545,7 @@ public final class ThreadDetailViewModel {
             }
             return
         }
+        applyTurnControl()
         requestLiveRefresh(debounceMs: 100)
     }
 

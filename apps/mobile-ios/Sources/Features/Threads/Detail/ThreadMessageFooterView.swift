@@ -87,6 +87,7 @@ struct ThreadMessageFooterView: View {
     let timestampLabel: String
     /// The reply a Read button opens in the reader; nil hides the button (RN `canReadResponse`).
     var readText: String? = nil
+    var steer: ThreadMessageSteer? = nil
     @State private var didCopy: Bool = false
     @State private var isReading = false
 
@@ -99,7 +100,7 @@ struct ThreadMessageFooterView: View {
     }
 
     var body: some View {
-        if hasCopyableText || hasTimestamp || (alignment == .trailing && editQueuedAction != nil) || (alignment == .leading && forkAction != nil) {
+        if hasCopyableText || hasTimestamp || steer != nil || (alignment == .trailing && editQueuedAction != nil) || (alignment == .leading && forkAction != nil) {
             let iconColor = ThreadRNFeedStyle.footerIconSubtle(for: palette).color
             let metaColor = ThreadRNFeedStyle.footerSecondaryInk(for: palette).color
 
@@ -107,6 +108,8 @@ struct ThreadMessageFooterView: View {
                 if alignment == .trailing {
                     Spacer(minLength: 0)
                 }
+
+                if alignment == .trailing, let steer { ThreadSteerBadgeView(steer: steer) }
 
                 // RN user row reads time, edit (when queued), then copy (`thread-feed/renderMessageEntry.tsx:527-583`).
                 if alignment == .trailing, hasTimestamp {

@@ -325,6 +325,7 @@ final class LiveSubscriptionHub: @unchecked Sendable {
         root: [String: Any],
         environmentID: String
     ) {
+        LiveThreadTurnControlStore.shared.ingest(frameType: frameType, root: root, environmentID: environmentID, client: client)
         switch frameType {
         case "thread_caught_up":
             client.frames.botSettings.runtimeStore.handleFrame(frameType, root: root, environmentID: environmentID)
