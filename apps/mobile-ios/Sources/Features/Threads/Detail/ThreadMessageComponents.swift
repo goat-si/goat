@@ -298,7 +298,7 @@ public struct ThreadMessageCardView: View, Equatable {
         case .standard(let sanitizedBody):
             switch ThreadMessageSurfaceTier.tier(for: message.role) {
             case .l2UserBubble:
-                userBubbleBody(displayBody: ThreadUserMessageText.display(sanitizedBody), messageText: ThreadUserMessageText.display(message.body))
+                userBubbleBody(displayBody: ThreadUserMessageText.display(sanitizedBody), messageText: ThreadUserMessageText.plain(message.body))
             case .l1FlatCanvas:
                 flatCanvasBody(sanitizedBody: sanitizedBody)
             }

@@ -369,7 +369,7 @@ struct NewTaskComposerFloatingMenus: View {
 
     private var trigger: ComposerTrigger? {
         guard !viewModel.isInteractionLocked else { return nil }
-        return detectComposerTrigger(text: viewModel.composerText, cursorUTF16: cursorUTF16)
+        return detectComposerTrigger(text: viewModel.composerTriggerText, cursorUTF16: cursorUTF16)
     }
 
     private var triggerKey: String? {

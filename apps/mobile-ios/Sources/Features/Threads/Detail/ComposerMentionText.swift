@@ -5,20 +5,38 @@ import Foundation
 /// input method never meets an attachment. Turning one into the other and back gives the same text again, so typing
 /// never makes the editor replace its text.
 struct ComposerMentionText {
-    /// The links this composer has shown, by the text that stands for them.
-    private var links: [String: String] = [:]
+    typealias Shown = (text: String, links: [String: String], mentions: [NSRange])
 
-    func shown(for draft: String) -> String { Self.collapse(draft).text }
+    /// The links of this draft, by the text that stands for them.
+    private var links: [String: String] = [:]
+    /// The draft the links belong to. Any other draft (after a send, a restore) starts without them, so that typing
+    /// `@Browser` by hand asks for nothing.
+    private var written: String?
+
+    func shown(for draft: String) -> Shown { Self.collapse(draft, known: draft == written ? links : [:]) }
 
     /// The draft to store after an edit of the shown text. A mention that was changed is plain text from then on.
     mutating func draft(forShown shown: String, replacing current: String) -> String {
-        guard !shown.isEmpty else { links = [:]; return "" }
-        links.merge(Self.collapse(current).links) { _, newer in newer }
-        return Self.expand(shown, links: links)
+        let before = self.shown(for: current).links
+        if current != written || shown.isEmpty { links = [:] }
+        links.merge(before) { _, newer in newer }
+        let draft = Self.expand(shown, links: links)
+        links.merge(Self.collapse(draft, known: links).links) { _, newer in newer }
+        if draft.isEmpty { links = [:] }
+        written = draft
+        return draft
+    }
+
+    /// The caret in the shown text for the end of `head`, a start of the text just stored.
+    func caret(afterHead head: String) -> Int {
+        Self.collapse(Self.expand(head, links: links), known: links).text.utf16.count
     }
 
     /// The person removed a reference: what is left in the draft is all that still stands for a link.
-    mutating func keepOnly(linksIn draft: String) { links = Self.collapse(draft).links }
+    mutating func keepOnly(linksIn draft: String) {
+        links = shown(for: draft).links
+        written = draft
+    }
 
     // MARK: - Links to mentions
 
@@ -26,13 +44,22 @@ struct ComposerMentionText {
         pattern: #"(?<!!)\[([^\[\]\n]{0,512})\]\((goat-context://v1/[^\s)]+|goat-thread://v1/[^\s)]+|capability:(?:browser|computer-use|phone))\)"#
     )
 
-    /// Replaces reference links outside code with `@label`. `include` picks the links by their target.
-    static func collapse(_ text: String, include: (String) -> Bool = { _ in true }) -> (text: String, links: [String: String]) {
-        guard text.contains("](goat-") || text.contains("](capability:"), let linkRegex else { return (text, [:]) }
+    /// Replaces reference links outside code with `@label`. `include` picks the links by their target. A link in `known`
+    /// keeps the text it has there.
+    static func collapse(
+        _ text: String, known: [String: String] = [:], include: (String) -> Bool = { _ in true }
+    ) -> Shown {
+        guard text.contains("](goat-") || text.contains("](capability:"), let linkRegex else { return (text, [:], []) }
         let source = text as NSString
         let code = ComposerContextSerializer.closedCodeRanges(in: text)
         var links: [String: String] = [:]
         var targets: [String: String] = [:]
+        var tokens: [String: String] = [:]
+        for (token, link) in known where text.contains(link) {
+            targets[token] = target(ofLink: link)
+            tokens[link] = token
+        }
+        var mentions: [NSRange] = []
         var out = ""
         var cursor = 0
         for match in linkRegex.matches(in: text, range: NSRange(location: 0, length: source.length)) {
@@ -42,11 +69,11 @@ struct ComposerMentionText {
             var label = source.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces)
             if label.hasPrefix("@") { label.removeFirst() }
             if label.isEmpty { label = defaultLabel(for: target) }
-            var link = source.substring(with: range), token = "@" + label, number = 2
-            // Two threads can share a title. The second one gets a number, in its link too.
+            let link = source.substring(with: range)
+            var token = tokens[link] ?? "@" + label, number = 2
+            // Two threads can share a title. The second one shows a number, and its link keeps the title.
             while let taken = targets[token], taken != target {
                 token = "@\(label) (\(number))"
-                link = "[\(label) (\(number))](\(href))"
                 number += 1
             }
             targets[token] = target
@@ -54,11 +81,16 @@ struct ComposerMentionText {
             out += source.substring(with: NSRange(location: cursor, length: range.location - cursor))
             // A mention needs a gap on both sides to be read back.
             if let last = out.utf16.last, !canPrecedeMention(last) { out += " " }
+            mentions.append(NSRange(location: out.utf16.count, length: token.utf16.count))
             out += token
             if !canFollowMention(source, at: end) { out += " " }
             cursor = end
         }
-        return (out + source.substring(from: cursor), links)
+        return (out + source.substring(from: cursor), links, mentions)
+    }
+
+    private static func target(ofLink link: String) -> String {
+        target(of: String(link[(link.range(of: "](")?.upperBound ?? link.startIndex)...].dropLast()))
     }
 
     private static func target(of href: String) -> String {
@@ -133,20 +165,27 @@ protocol ComposerMentionDrafting: AnyObject {
 extension ComposerMentionDrafting {
     /// What the editor shows and edits. Carets and trigger ranges are offsets in this text.
     var composerText: String {
-        get { composerMentions.shown(for: storedDraft) }
+        get { composerMentions.shown(for: storedDraft).text }
         set { storedDraft = composerMentions.draft(forShown: newValue, replacing: storedDraft) }
+    }
+
+    /// The shown text for finding what is being typed. Tabs cover the mentions, because a picked `@Browser` followed by words is
+    /// no longer a search. Offsets are those of `composerText`.
+    var composerTriggerText: String {
+        let shown = composerMentions.shown(for: storedDraft)
+        guard !shown.mentions.isEmpty else { return shown.text }
+        let text = NSMutableString(string: shown.text)
+        for range in shown.mentions { text.replaceCharacters(in: range, with: String(repeating: "\t", count: range.length)) }
+        return text as String
     }
 
     /// Puts in text that may hold a picked reference as a link, and returns the caret for the shown text.
     @discardableResult
     func applyComposerText(_ text: String, cursorUTF16: Int) -> Int {
-        let current = storedDraft
+        composerText = text
         let source = text as NSString
         let head = source.substring(to: min(max(cursorUTF16, 0), source.length))
-        composerText = text
-        var mentions = composerMentions
-        let caret = mentions.shown(for: mentions.draft(forShown: head, replacing: current)).utf16.count
-        return min(caret, composerText.utf16.count)
+        return min(composerMentions.caret(afterHead: head), composerText.utf16.count)
     }
 
     /// Takes a reference out of the draft: its chip, its mention and what it would have sent.

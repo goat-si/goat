@@ -125,7 +125,7 @@ struct ThreadQueueStripView: View {
         )
         return HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Queued message" : ThreadUserMessageText.display(input.text))
+                Text(input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Queued message" : ThreadUserMessageText.plain(input.text))
                     .font(.system(size: 14))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(2)
@@ -179,7 +179,7 @@ struct ThreadQueueStripView: View {
         }()
         return HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Queued attachment" : ThreadUserMessageText.display(entry.text))
+                Text(entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Queued attachment" : ThreadUserMessageText.plain(entry.text))
                     .font(.system(size: 14))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(2)

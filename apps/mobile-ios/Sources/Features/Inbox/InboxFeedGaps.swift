@@ -145,7 +145,9 @@ struct InboxFeedGapsSummary: Equatable {
             en: unlisted == 1
                 ? "1 request is not listed here. It is in its thread, which the thread list shows as waiting for you."
                 : "\(unlisted) requests are not listed here. Each is in its thread, which the thread list shows as waiting for you.",
-            ko: "여기에 표시되지 않은 요청이 \(unlisted)개 있습니다. 각 요청은 해당 스레드에 있으며, 스레드 목록에 응답 대기로 표시됩니다.",
+            ko: unlisted == 1
+                ? "여기에 표시되지 않은 요청이 1개 있습니다. 이 요청은 해당 스레드에 있으며, 스레드 목록에 응답 대기로 표시됩니다."
+                : "여기에 표시되지 않은 요청이 \(unlisted)개 있습니다. 각 요청은 해당 스레드에 있으며, 스레드 목록에 응답 대기로 표시됩니다.",
             locale: locale
         )
     }

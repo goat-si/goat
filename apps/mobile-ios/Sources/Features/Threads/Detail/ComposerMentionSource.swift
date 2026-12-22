@@ -499,7 +499,7 @@ struct ComposerMentionMenu: View {
     }
 
     private var trigger: ComposerTrigger? {
-        ComposerMentionSource.mentionTrigger(text: viewModel.composerText, cursorUTF16: cursorUTF16)
+        ComposerMentionSource.mentionTrigger(text: viewModel.composerTriggerText, cursorUTF16: cursorUTF16)
     }
 
     private var effectiveComputerUnavailableReason: String? {

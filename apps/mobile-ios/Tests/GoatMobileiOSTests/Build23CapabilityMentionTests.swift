@@ -15,7 +15,7 @@ final class Build23CapabilityMentionTests: XCTestCase {
     /// Picks a row of the `@` menu the way `ComposerMentionMenu` does, with the caret at the end of the shown text.
     private func pick(_ candidate: ComposerTriggerCandidate, in composer: some ComposerMentionDrafting) throws -> Int {
         let text = composer.composerText
-        let trigger = try XCTUnwrap(ComposerMentionSource.mentionTrigger(text: text, cursorUTF16: text.utf16.count))
+        let trigger = try XCTUnwrap(ComposerMentionSource.mentionTrigger(text: composer.composerTriggerText, cursorUTF16: text.utf16.count))
         let applied = applyComposerTriggerAction(candidate.action, trigger: trigger, text: text)
         return composer.applyComposerText(applied.text, cursorUTF16: applied.cursorUTF16)
     }
@@ -110,6 +110,38 @@ final class Build23CapabilityMentionTests: XCTestCase {
         )
     }
 
+    /// Random edits around mentions, code and look-alikes. A different text back would end Hangul composition.
+    func testTheEditorAlwaysGetsItsOwnTextBack() throws {
+        struct Seeded: RandomNumberGenerator {
+            var state: UInt64
+            mutating func next() -> UInt64 {
+                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                return state ^ (state >> 29)
+            }
+        }
+        let pieces = [
+            "@Browser", "@Fix", "@Fix (2)", "로", "봐", "ㅂ", " ", " ", "\n", "`", "```\n", "!", "(", ")", "[", "]", ".", "/", "a", "2", "@", "👍",
+        ]
+        for seed in 1...60 {
+            var random = Seeded(state: UInt64(seed))
+            let vm = makeViewModel()
+            vm.draftText = "\(Self.browserLink) [Fix](goat-thread://v1/t1) and [Fix](goat-thread://v1/t2) "
+            XCTAssertEqual(vm.composerText, "@Browser @Fix and @Fix (2) ")
+            for step in 0..<120 {
+                var characters = Array(vm.composerText)
+                let start = Int.random(in: 0...characters.count, using: &random)
+                let end = min(characters.count, start + Int.random(in: 0...3, using: &random))
+                characters.replaceSubrange(start..<end, with: Array(Bool.random(using: &random) ? pieces.randomElement(using: &random)! : ""))
+                let shown = String(characters)
+                vm.composerText = shown
+                guard vm.composerText == shown else {
+                    return XCTFail("seed \(seed) step \(step): \(shown.debugDescription) became \(vm.composerText.debugDescription)")
+                }
+                XCTAssertEqual(vm.composerTriggerText.utf16.count, shown.utf16.count)
+            }
+        }
+    }
+
     func testAMentionStaysAReferenceWhileTheTextAroundItChanges() throws {
         let vm = makeViewModel()
         vm.composerText = "@phone"
@@ -127,6 +159,28 @@ final class Build23CapabilityMentionTests: XCTestCase {
         vm.composerText = ""
         vm.composerText = "@Phone"
         XCTAssertEqual(vm.draftText, "@Phone", "typing the word asks for nothing")
+    }
+
+    /// Seen in the simulator: after the pick, typing on opened "No matching mentions" again.
+    func testAPickedMentionIsNotSearchedAgain() throws {
+        let vm = makeViewModel()
+        func trigger() -> ComposerTrigger? {
+            detectComposerTrigger(text: vm.composerTriggerText, cursorUTF16: vm.composerText.utf16.count)
+        }
+        vm.composerText = "직접 상황을 @bro"
+        XCTAssertEqual(trigger()?.query, "bro")
+        _ = try pick(capability("browser"), in: vm)
+        for shown in ["직접 상황을 @Browser", "직접 상황을 @Browser ", "직접 상황을 @Browser 로봐", "직접 상황을 @Browser로 봐"] {
+            vm.composerText = shown
+            XCTAssertNil(trigger(), shown)
+            XCTAssertNil(vm.activeAutocompleteToken, shown)
+        }
+        vm.composerText = "@Browser @pho"
+        XCTAssertEqual(trigger(), ComposerTrigger(kind: .path, query: "pho", rangeStart: 9, rangeEnd: 13))
+        vm.composerText = "@Browser /mod"
+        XCTAssertEqual(vm.slashTrigger()?.rangeStart, 9)
+        vm.composerText = "직접 상황을 @Browse"
+        XCTAssertEqual(trigger()?.query, "Browse", "a changed mention is a search again")
     }
 
     func testRemovingAChipRemovesItsMention() throws {
@@ -148,10 +202,88 @@ final class Build23CapabilityMentionTests: XCTestCase {
         let caret = try pick(thread("t2", title: "Fix `login` flow"), in: vm)
         XCTAssertEqual(vm.composerText, "@Fix 'login' flow @Fix 'login' flow (2) ")
         XCTAssertEqual(caret, vm.composerText.utf16.count)
-        XCTAssertEqual(ComposerContextSerializer.prepareForSend(text: vm.draftText).contextRecords.map(\.threadID), ["t1", "t2"])
+        let records = ComposerContextSerializer.prepareForSend(text: vm.draftText).contextRecords
+        XCTAssertEqual(records.map(\.threadID), ["t1", "t2"])
+        XCTAssertEqual(records.map(\.title), ["Fix 'login' flow", "Fix 'login' flow"], "the number is only shown")
         vm.composerText = "@Fix 'login' flow (2) "
         XCTAssertEqual(vm.composerText, "@Fix 'login' flow (2) ")
         XCTAssertEqual(ComposerContextSerializer.prepareForSend(text: vm.draftText).contextRecords.map(\.threadID), ["t2"])
+    }
+
+    /// C-Gate P1: a send clears the draft without the editor, and the next message must not inherit its references.
+    func testATypedNameAsksForNothingAfterASend() throws {
+        let vm = makeViewModel()
+        vm.composerText = "@bro"
+        _ = try pick(capability("browser"), in: vm)
+        vm.composerText += "go"
+        vm.draftText = ""
+        vm.composerText = "what does @Browser do?"
+        XCTAssertEqual(vm.draftText, "what does @Browser do?")
+
+        let edit = ThreadBranchState()
+        edit.rewindEditedText = Self.browserLink
+        edit.composerText = "@Browser a"
+        edit.rewindEditedText = "Another message"
+        edit.composerText = "Another message @Browser"
+        XCTAssertEqual(edit.rewindEditedText, "Another message @Browser")
+    }
+
+    // MARK: - Queued messages
+
+    private static let env = "env-b23-mention"
+
+    private func makeOfflineClient() async throws -> (client: LiveGoatCoreClient, bridge: FakeNativeClientBridge, reconnect: () -> Void) {
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        store.savePairedMachines([PersistedPairedMachineRecord(
+            environmentID: Self.env, nodeID: "node-b23", displayName: "Mac",
+            remoteNoisePubB64: Data(repeating: 0x42, count: 32).base64EncodedString(),
+            relays: ["https://relay.example.test"], direct: [], hostAddress: "", routeKindRaw: "pen_relay"
+        )])
+        let client = LiveGoatCoreClient(bridge: bridge, machineStore: store, enableNetworkMonitor: false)
+        client.lock.withLock { _ = client.socketIDByEnv.removeValue(forKey: Self.env) }
+        bridge.rpcResponder = { method, _ in method == "send_input" ? (true, #"{"inputId":"in-1"}"#, nil) : (true, "{}", nil) }
+        return (client, bridge, { client.lock.withLock { client.socketIDByEnv[Self.env] = "sock-b23" } })
+    }
+
+    private func sent(_ method: String, _ bridge: FakeNativeClientBridge) throws -> [String: Any] {
+        let rpc = try XCTUnwrap(bridge.recordedRPCs.last { $0.method == method })
+        return try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(rpc.paramsJSON))
+    }
+
+    /// C-Gate P1: a message that waited on the phone reached the host with raw links and without its instructions.
+    func testAMessageQueuedOfflineSendsWhatADirectSendDoes() async throws {
+        let (client, bridge, reconnect) = try await makeOfflineClient()
+        let draft = "Open \(Self.browserLink) for [Fix](goat-thread://v1/t9)"
+        let entry = try await client.queueOutboxMessage(threadID: "\(Self.env)::thr", text: draft, attachments: [])
+        XCTAssertEqual(ThreadUserMessageText.plain(entry.text), "Open @Browser for @Fix")
+        reconnect()
+        _ = try await client.retryOutboxMessage(entryID: entry.id)
+        let expected = ComposerContextSerializer.prepareForSend(text: draft, currentEnvironmentID: Self.env)
+        let payload = try sent("send_input", bridge)
+        XCTAssertEqual(payload["text"] as? String, expected.text)
+        XCTAssertEqual((payload["contextRecords"] as? [[String: Any]])?.compactMap { $0["threadId"] as? String }, ["t9"])
+    }
+
+    /// C-Gate P1: saving an edited queued message dropped the capability.
+    func testAnEditedQueuedMessageKeepsItsCapability() async throws {
+        let (client, bridge, reconnect) = try await makeOfflineClient()
+        let threadID = "\(Self.env)::thr"
+        let entry = try await client.queueOutboxMessage(threadID: threadID, text: "Open \(Self.browserLink)", attachments: [])
+        let vm = ThreadDetailViewModel(threadID: threadID, machineID: Self.env, client: client)
+        vm.beginEditingQueuedMessage(entry)
+        vm.composerText = "Open @Browser now"
+        let saved = await vm.saveEditedQueuedMessage()
+        XCTAssertTrue(saved, vm.sendErrorMessage ?? "")
+        let queued = try XCTUnwrap(bridge.outboxEntries.first { $0.entryID == entry.id })
+        reconnect()
+        _ = try await client.retryOutboxMessage(entryID: queued.entryID)
+        let expected = ComposerContextSerializer.prepareForSend(text: "Open \(Self.browserLink) now").text
+        XCTAssertEqual(try sent("send_input", bridge)["text"] as? String, expected)
+
+        // One the host already holds.
+        _ = try await client.editQueuedMessage(threadID: threadID, entryID: "host-1", newText: "Open \(Self.browserLink) now")
+        XCTAssertEqual(try sent("edit_queued", bridge)["text"] as? String, expected)
     }
 
     func testStoredLinksAndEditedMessagesOpenClean() {

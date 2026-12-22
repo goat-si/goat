@@ -286,10 +286,28 @@ extension LiveGoatCoreClient {
         return nil
     }
 
+    /// A queued message keeps its references as links, so that it can be edited. The host gets what a direct send gives it.
+    /// Nil when there is nothing to change; a new thread's message was prepared when it was queued.
+    private static func outboxWirePayload(_ payload: [String: Any], environmentID: String, entryID: String?) -> [String: Any]? {
+        guard entryID.flatMap(newThreadMessageID(entryID:)) == nil, let text = payload["text"] as? String else { return nil }
+        let node = (payload["machine"] as? [String: Any])?["nodeId"] as? String
+        let prepared = ComposerContextSerializer.prepareForSend(text: text, currentEnvironmentID: node ?? environmentID)
+        guard prepared.text != text else { return nil }
+        var wire = payload
+        wire["text"] = prepared.text
+        if !prepared.contextRecords.isEmpty {
+            wire["contextRecords"] = (payload["contextRecords"] as? [[String: Any]] ?? []) + prepared.wireContextRecords
+        }
+        return wire
+    }
+
     func prepareOutboxPayloadForSend(
-        environmentID envID: String, threadID: String?, payloadObj: [String: Any],
-        fallbackPayloadJSON: String, entryID: String? = nil, expectedAttachmentPathCount: Int = 0
+        environmentID envID: String, threadID: String?, payloadObj queuedPayload: [String: Any],
+        fallbackPayloadJSON queuedJSON: String, entryID: String? = nil, expectedAttachmentPathCount: Int = 0
     ) async throws -> (paramsJSON: String, attachments: [ThreadMessageAttachment]) {
+        let wirePayload = Self.outboxWirePayload(queuedPayload, environmentID: envID, entryID: entryID)
+        let payloadObj = wirePayload ?? queuedPayload
+        let fallbackPayloadJSON = wirePayload.map { LiveGoatCoreClientProjections.encodeJSON($0) } ?? queuedJSON
         let containerRoots = ComposerDraftStore.ContainerRoots.current()
         func rebase(_ uri: String) -> String { ComposerDraftStore.rebaseAttachmentPath(uri, roots: containerRoots) }
 

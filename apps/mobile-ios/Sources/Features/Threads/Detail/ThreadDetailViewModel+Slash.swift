@@ -7,7 +7,7 @@ extension ThreadDetailViewModel {
     /// trigger engine instead of scanning from `composerText.last`.
     public func slashTrigger(cursorUTF16: Int? = nil) -> ComposerTrigger? {
         let cursor = cursorUTF16 ?? (composerText as NSString).length
-        guard let trigger = detectComposerTrigger(text: composerText, cursorUTF16: cursor),
+        guard let trigger = detectComposerTrigger(text: composerTriggerText, cursorUTF16: cursor),
               trigger.kind == .slashCommand else { return nil }
         return trigger
     }
@@ -15,7 +15,7 @@ extension ThreadDetailViewModel {
     /// Active `@mention` or `/slash` token at the end of the composer draft.
     public var activeAutocompleteToken: (trigger: ComposerAutocompleteTrigger, query: String)? {
         let cursor = (composerText as NSString).length
-        guard let trigger = detectComposerTrigger(text: composerText, cursorUTF16: cursor) else { return nil }
+        guard let trigger = detectComposerTrigger(text: composerTriggerText, cursorUTF16: cursor) else { return nil }
         switch trigger.kind {
         case .path:
             return (.mention, trigger.query)

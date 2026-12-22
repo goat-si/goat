@@ -97,7 +97,7 @@ struct ComposerPullRequestMenu: View {
     }
 
     private var trigger: ComposerTrigger? {
-        guard let found = detectComposerTrigger(text: viewModel.composerText, cursorUTF16: cursorUTF16),
+        guard let found = detectComposerTrigger(text: viewModel.composerTriggerText, cursorUTF16: cursorUTF16),
               found.kind == .pullRequest else { return nil }
         return found
     }

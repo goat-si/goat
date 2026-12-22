@@ -215,7 +215,7 @@ final class Build23StorageMediaCacheTests: XCTestCase {
             if case .images(_, let images) = segment { return images.map(\.source) }
             return []
         }
-        XCTAssertFalse(drawn.contains("https://example.test/x.png"))
+        XCTAssertEqual(drawn, ["https://example.test/y.png"], "the real image beside the code is drawn")
     }
 
     func testAParagraphOfOnlyCodeThatLooksLikeAnImageIsNotDrawn() {

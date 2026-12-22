@@ -4,10 +4,14 @@ import Foundation
 /// (`[Capability: Browser; ref=capability_browser]`) and, after the text, a `<goat_context version="1">` block of instructions
 /// for the agent. Port of `extractCapabilityContextForDisplay` (`apps/web/src/composer/composerCapabilityContext.ts:332-421`).
 enum ThreadUserMessageText {
-    /// The message as shown and copied: `@Browser` for a capability or an app, and no instruction block.
+    /// The message as its bubble draws it: `@Browser` for a capability or an app, and no instruction block. Links to threads
+    /// stay links, so that they open.
     static func display(_ text: String) -> String {
         ComposerMentionText.collapse(draft(text), include: isCapabilityOrApp).text
     }
+
+    /// The message where nothing draws markdown (a queued row, Copy, Find): every reference as `@label`.
+    static func plain(_ text: String) -> String { ComposerMentionText.collapse(draft(text)).text }
 
     /// The message as a composer draft: capabilities as links again, so sending it asks for them again.
     static func draft(_ text: String) -> String { extractCapabilities(text) ?? text }

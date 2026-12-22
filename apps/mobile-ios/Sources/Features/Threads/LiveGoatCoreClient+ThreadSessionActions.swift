@@ -99,6 +99,8 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
         let wireThreadID = target.wireThreadID
         let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
         let isConnected = lock.withLock { socketIDByEnv[envID] != nil }
+        let threadNode = target.remoteMachineWire?["nodeId"] as? String ?? envID
+        let wireText = ComposerContextSerializer.prepareForSend(text: trimmed, currentEnvironmentID: threadNode).text
 
         let tracked = lock.withLock { outboxScopeByEntryID[entryID] }
         let persistedRecord: NativeOutboxEntryRecord? = {
@@ -160,7 +162,7 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
             }
             Self.recordLocalOutboxAttachmentPaths(preservedPaths, for: entryID)
             if isConnected, !entryID.hasPrefix("outbox-") {
-                var rpcPayload: [String: Any] = ["threadId": wireThreadID, "inputId": entryID, "text": trimmed]
+                var rpcPayload: [String: Any] = ["threadId": wireThreadID, "inputId": entryID, "text": wireText]
                 if let machine = target.remoteMachineWire { rpcPayload["machine"] = machine }
                 _ = try await performCanonicalRPC(
                     environmentID: envID, method: "edit_queued",
@@ -178,7 +180,7 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
         }
 
         guard isConnected else { throw GoatCoreError.environmentOffline(environmentID: envID) }
-        var rpcPayload: [String: Any] = ["threadId": wireThreadID, "inputId": entryID, "text": trimmed]
+        var rpcPayload: [String: Any] = ["threadId": wireThreadID, "inputId": entryID, "text": wireText]
         if let machine = target.remoteMachineWire { rpcPayload["machine"] = machine }
         _ = try await performCanonicalRPC(
             environmentID: envID, method: "edit_queued",

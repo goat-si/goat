@@ -371,7 +371,7 @@ struct ComposerSkillMenu: View {
     @State private var dismissedStart: Int?
 
     private var trigger: ComposerTrigger? {
-        ComposerSkillMenuLogic.skillTrigger(text: viewModel.composerText, cursorUTF16: cursorUTF16)
+        ComposerSkillMenuLogic.skillTrigger(text: viewModel.composerTriggerText, cursorUTF16: cursorUTF16)
     }
 
     var body: some View {
