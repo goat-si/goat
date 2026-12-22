@@ -70,6 +70,8 @@ public struct SettingsMemoryV2Actions: Sendable {
     public var onLoadFileHistory: (@MainActor (String) async throws -> SettingsMemoryV2FileItem)?
     public var onSearch: (@MainActor (String) async throws -> SettingsMemoryV2SearchResponse)?
     public var onRevertRun: (@MainActor (String) async throws -> SettingsMemoryV2RevertFeedback)?
+    public var onReadFileText: SettingsMemoryFileEditorModel.Load?
+    public var onSaveFileText: SettingsMemoryFileEditorModel.Save?
 
     public init(
         onToggleMemory: (@MainActor (Bool) async throws -> Void)? = nil,
