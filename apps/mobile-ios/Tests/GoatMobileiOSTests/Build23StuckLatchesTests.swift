@@ -446,6 +446,39 @@ final class Build23StuckLatchesTests: XCTestCase {
 
     // MARK: - SL-01: a message queued while online is sent now
 
+    #if canImport(GoatClientCore)
+    /// The same rules in the store the app ships (`NotesStoreHandle.clearInFlight` and `clearHostInFlight`).
+    func testSL06_TheRustStoreClearsTheMarks() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("b23-notes-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let native = try UniFFINativeClientBridge(
+            conversationsDBPath: directory.appendingPathComponent("conversations.sqlite").path,
+            shellStorePath: directory.appendingPathComponent("shell.sqlite").path
+        )
+        let outbox = GoatNotesOutboxStore(backend: try XCTUnwrap(native.notesOutboxBackend))
+        try leaveInFlight(outbox)
+        let sent = try XCTUnwrap(outbox.entry(environmentID: Self.env, path: Self.path))
+        XCTAssertTrue(sent.inFlight)
+        let kept = try outbox.releaseInFlight(environmentID: Self.env, path: Self.path, sentUpdatedAtMs: sent.localUpdatedAtMs + 1)
+        XCTAssertEqual(kept?.inFlight, true, "A late failure leaves a newer send alone")
+        let released = try outbox.releaseInFlight(environmentID: Self.env, path: Self.path, sentUpdatedAtMs: sent.localUpdatedAtMs)
+        XCTAssertEqual(released?.inFlight, false)
+        XCTAssertEqual(released?.body, "Draft")
+        XCTAssertEqual(released?.baseRevision, "rev-1")
+
+        _ = try outbox.markInFlight(environmentID: Self.env, path: Self.path)
+        try leaveInFlight(outbox, path: "b.md")
+        XCTAssertEqual(try outbox.releaseHostInFlight(environmentID: Self.env), 2)
+
+        _ = try outbox.markInFlight(environmentID: Self.env, path: Self.path)
+        let hub = FakeHub()
+        await NotesOutboxWorker(client: hub, outbox: outbox, coordinator: NotesDeliveryCoordinator()).flush(environmentID: Self.env)
+        XCTAssertEqual(Set(hub.writes), [Self.path, "b.md"])
+        XCTAssertEqual(try outbox.list(environmentID: Self.env), [])
+    }
+    #endif
+
     func testSL01_AMessageQueuedOnlineIsSentWithoutAReconnect() async throws {
         let (client, bridge) = outboxClient(connected: true)
         let thread = HostScopedThreadID.format(environmentID: Self.env, threadID: "thr-1")
