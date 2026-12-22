@@ -1,5 +1,8 @@
 package si.goat.mobile
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import si.goat.mobile.app.CutoverMigrationState
+import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.ffi.NativeChangeKind
@@ -253,6 +256,34 @@ class Beta22IntegrationWiringTest : Beta22ThreadSteerSyncHarness() {
         val thread = requireNotNull(client.observeThread("env-b::t1").value)
         assertEquals("The page itself loaded", 1, thread.items.size)
         assertEquals(listOf("outbox-1"), thread.outbox.map { it.id })
+    }
+
+    @Test
+    fun aThreadThatWasCoveredByAnotherPageGoesOnUpdating() = runTest(UnconfinedTestDispatcher()) {
+        val bridge = FakeNativeClientBridge()
+        var lines = """{"v":1,"seq":4,"at":"2026-12-20T10:00:00Z","type":"input.accepted","text":"Earlier"}"""
+        bridge.rpcResponder = { req -> if (req.method == "read_page") true to """{"lines":[$lines]}""" else false to "offline" }
+        val live = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE, bridge = bridge, ioDispatcher = UnconfinedTestDispatcher(testScheduler), clockMs = { 1_797_768_000_000L },
+        )
+        bridge.emitChange(NativeClientChange(NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = "env-b", socketId = "sock-b", connected = true, attachmentEpoch = 1L, revision = 1L))
+        // The app talks to the client through this gate, which keeps one flow for each thread.
+        val app = CutoverGatedGoatCoreClient(
+            penChannel = PenChannel.RELEASE, cutoverState = MutableStateFlow(CutoverMigrationState.NoLegacyData), underlyingProvider = { live },
+            scope = backgroundScope, ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val shown = app.observeThread("env-b::t1")
+        backgroundScope.launch { shown.collect {} }
+        app.setActiveThreadPresence("env-b", "t1")
+        fun subscriptions() = bridge.wireEventLog.count { it == "subscribe:" + LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD }
+        assertEquals("Opening subscribes once", 1, subscriptions())
+
+        // The terminal covers the thread. Its state is kept, and the host stops sending to it.
+        app.clearActiveThreadPresence("env-b", "t1")
+        lines += """,{"v":1,"seq":5,"at":"2026-12-20T10:01:00Z","type":"input.accepted","text":"Sent meanwhile"}"""
+        app.setActiveThreadPresence("env-b", "t1")
+        assertEquals(2, subscriptions())
+        assertEquals("What was missed is there", 2, shown.value?.items?.size)
     }
 
     @Test

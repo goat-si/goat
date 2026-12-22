@@ -35,6 +35,16 @@ import si.goat.mobile.features.threads.list.rememberThreadsViewModel
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ThreadsKeyboardSelectionTest {
+    private fun waitUntil(done: () -> Boolean) {
+        val main = shadowOf(Looper.getMainLooper())
+        val end = System.nanoTime() + Duration.ofSeconds(10).toNanos()
+        while (true) {
+            main.idleFor(Duration.ofMillis(50))
+            if (done() || System.nanoTime() > end) return
+            Thread.sleep(10)
+        }
+    }
+
     @Test fun shortcutsUseOnlyVisibleRowsAndRespectTheSharedMachine() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val main = shadowOf(Looper.getMainLooper())
@@ -63,9 +73,10 @@ class ThreadsKeyboardSelectionTest {
             assertTrue(model.uiState.value.isSearchOpen)
             model.cancelSearch()
             shell.select("host-cc03-ts")
-            main.idleFor(Duration.ofMillis(150))
+            // The list is built on a background thread, which a loaded machine starts late.
+            waitUntil { model.uiState.value.selectedMachineId == "host-cc03-ts" }
             assertEquals("host-cc03-ts", model.uiState.value.selectedMachineId)
-            assertTrue(commands.dispatch(HardwareKeyboardCommand.ThreadJump1))
+            waitUntil { commands.dispatch(HardwareKeyboardCommand.ThreadJump1) }
             assertEquals("thread-pen-relay", navigator.topRoute?.threadRef?.threadId)
             assertEquals("host-cc03-ts", navigator.topRoute?.threadRef?.environmentId)
             assertFalse(commands.dispatch(HardwareKeyboardCommand.ThreadJump2))

@@ -478,6 +478,10 @@ internal object LiveGoatCoreClientRuntimeRouting {
         if (environmentId.isBlank() || rawThreadId.isBlank()) return
         val prev = rt.activeThreadIdsByEnv.put(environmentId, rawThreadId)
         if (prev != rawThreadId) rt.attachedSockets[environmentId]?.let { reportPresence(rt, it) }
+        // A thread that another page covered keeps its state but lost its subscription (clearActiveThreadPresence). The app's gate
+        // hands out one flow for each thread, so observing it again does not reach this client.
+        val scoped = HostScopedThreadId(environmentId, rawThreadId)
+        if (scoped.compositeId !in rt.subscribedThreads && rt.threadFlows.containsKey(scoped.compositeId)) ensureThreadSubscribed(rt, scoped)
     }
 
     fun clearActiveThreadPresence(
