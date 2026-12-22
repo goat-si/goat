@@ -149,6 +149,8 @@ internal object MathSymbols {
         "oint" to "\u222E",
     )
 
+    val INTEGRAL_GLYPHS: Set<String> = INTEGRAL_OPERATORS.values.toSet()
+
     /** Named upright mathematical functions (sin, log, det, etc.). */
     val NAMED_FUNCTIONS: Set<String> = setOf(
         "sin", "cos", "tan", "sec", "csc", "cot",
@@ -207,6 +209,47 @@ internal object MathSymbols {
         "thickspace" to 0.28f,
     )
 
+    /** Letters of `\mathbb`, `\mathcal`, `\mathscr` and `\mathfrak`, which Unicode encodes as characters of their own. */
+    enum class LetterAlphabet(private val upper: Int, private val lower: Int, private val exceptions: Map<Char, String>) {
+        BLACKBOARD(0x1D538, 0x1D552, BLACKBOARD_BOLD),
+        SCRIPT(
+            0x1D49C,
+            0x1D4B6,
+            mapOf(
+                'B' to "\u212C", 'E' to "\u2130", 'F' to "\u2131", 'H' to "\u210B", 'I' to "\u2110", 'L' to "\u2112",
+                'M' to "\u2133", 'R' to "\u211B", 'e' to "\u212F", 'g' to "\u210A", 'o' to "\u2134",
+            ),
+        ),
+        FRAKTUR(
+            0x1D504,
+            0x1D51E,
+            mapOf('C' to "\u212D", 'H' to "\u210C", 'I' to "\u2111", 'R' to "\u211C", 'Z' to "\u2128"),
+        ),
+        ;
+
+        fun map(char: Char): String = exceptions[char] ?: when (char) {
+            in 'A'..'Z' -> String(Character.toChars(upper + (char - 'A')))
+            in 'a'..'z' -> String(Character.toChars(lower + (char - 'a')))
+            else -> char.toString()
+        }
+    }
+
+    val ALPHABET_COMMANDS: Map<String, LetterAlphabet>
+        get() = ALPHABETS
+
+    private val ALPHABETS: Map<String, LetterAlphabet> by lazy {
+        mapOf(
+            "mathbb" to LetterAlphabet.BLACKBOARD,
+            "mathcal" to LetterAlphabet.SCRIPT,
+            "mathscr" to LetterAlphabet.SCRIPT,
+            "mathfrak" to LetterAlphabet.FRAKTUR,
+        )
+    }
+
+    /** Operator and symbol characters typed directly (`×`, `≤`, `∞`) instead of as a command. */
+    val DIRECT_OPERATORS: Set<String> by lazy { OPERATORS_AND_RELATIONS.values.toSet() }
+    val DIRECT_SYMBOLS: Set<String> by lazy { MISC_SYMBOLS.values.toSet() }
+
     /** Blackboard bold uppercase letters (`\mathbb{R}` -> `ℝ`). */
     val BLACKBOARD_BOLD: Map<Char, String> = mapOf(
         'C' to "\u2102",
@@ -232,6 +275,10 @@ internal object MathSymbols {
         "aligned" to MathMatrixKind.ALIGNED,
         "align" to MathMatrixKind.ALIGNED,
         "align*" to MathMatrixKind.ALIGNED,
+        "split" to MathMatrixKind.ALIGNED,
+        "gathered" to MathMatrixKind.GATHERED,
+        "gather" to MathMatrixKind.GATHERED,
+        "gather*" to MathMatrixKind.GATHERED,
     )
 
     /** Accent commands mapping control word name -> [MathAccentKind]. */
