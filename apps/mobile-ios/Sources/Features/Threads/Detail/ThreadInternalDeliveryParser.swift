@@ -304,18 +304,61 @@ public enum ThreadRemoteReportsParser {
 public enum ThreadInternalDeliveryKind: String, Sendable, Equatable {
     case remoteReports = "remote_reports", crossThread = "cross_thread", watchdog
     case runtimeNote = "runtime_note", prWatch = "pr_watch", boardWake = "board_wake", decision, systemNotice = "system_notice"
+    case childWake = "child_wake"
 }
 
 public struct ThreadInternalDeliveryPresentation: Sendable, Equatable {
     public let kind: ThreadInternalDeliveryKind, watchdogCode: String?, senderLabel: String?
     public let senderThreadID: String?, senderMachine: String?, summary: String, body: String
+    /// Raw host status of a `.childWake` (`completed`, `failed`, `interrupted`, ...); nil for every other kind.
+    public let childStatus: String?
 
     public init(
         kind: ThreadInternalDeliveryKind, watchdogCode: String? = nil, senderLabel: String? = nil,
-        senderThreadID: String? = nil, senderMachine: String? = nil, summary: String, body: String
+        senderThreadID: String? = nil, senderMachine: String? = nil, summary: String, body: String, childStatus: String? = nil
     ) {
         self.kind = kind; self.watchdogCode = watchdogCode; self.senderLabel = senderLabel
         self.senderThreadID = senderThreadID; self.senderMachine = senderMachine; self.summary = summary; self.body = body
+        self.childStatus = childStatus
+    }
+}
+
+/// A delegated child's wake header and the report below it (`packages/goat2-client/src/childSubagents.ts`,
+/// `goat2-host-core` `wake_input` and `child_preparation.rs`).
+struct ThreadChildWake: Sendable, Equatable {
+    let childThreadID: String, title: String?, status: String, body: String
+}
+
+enum ThreadChildWakeParser {
+    static let headerPrefix = "[child thread "
+    private static let headerRegex = try? NSRegularExpression(
+        pattern: #"\A\[child thread ([^\s\]]+) "([^\r\n]*)" (?:finished: ([^\]\r\n]+)|(workspace preparation failed))\][ \t]*(?:\r?\n|\z)"#,
+        options: [.caseInsensitive]
+    )
+
+    /// Allocation-free check that `text` starts with the header, ignoring leading whitespace.
+    static func mayStartWithHeader(_ text: String) -> Bool {
+        text.drop(while: \.isWhitespace).range(of: headerPrefix, options: [.anchored, .caseInsensitive]) != nil
+    }
+
+    /// Parses the header at the start of `text`, after optional `[GOAT runtime note: ...]` envelopes. Callers own the
+    /// origin check: the text alone cannot tell a host wake from a person's paste.
+    static func parse(_ text: String) -> ThreadChildWake? {
+        let candidate = ThreadInternalDeliveryClassifier.stripLeadingRuntimeNotes(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard mayStartWithHeader(candidate), let headerRegex,
+              let match = headerRegex.firstMatch(in: candidate, range: NSRange(candidate.startIndex..., in: candidate)),
+              let header = Range(match.range, in: candidate) else { return nil }
+        func group(_ index: Int) -> String? {
+            guard let range = Range(match.range(at: index), in: candidate) else { return nil }
+            let value = candidate[range].trimmingCharacters(in: .whitespacesAndNewlines)
+            return value.isEmpty ? nil : value
+        }
+        guard let childThreadID = group(1), let status = group(3) ?? group(4).map({ _ in "failed" }) else { return nil }
+        let report = String(candidate[header.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return ThreadChildWake(
+            childThreadID: childThreadID, title: group(2), status: status,
+            body: ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(report)
+        )
     }
 }
 
@@ -359,6 +402,7 @@ public enum ThreadInternalDeliveryClassifier {
     public static func hasHostEnvelopePrefix(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
+        if ThreadChildWakeParser.parse(trimmed) != nil { return true }
         let afterRuntime = stripLeadingRuntimeNotes(trimmed)
         #if canImport(GoatClientCore)
         if GoatClientCore.parsePrWatchWake(text: afterRuntime) != nil || GoatClientCore.parseBoardWake(text: afterRuntime) != nil { return true }
@@ -383,6 +427,10 @@ public enum ThreadInternalDeliveryClassifier {
     }
 
     public static func classify(message: ThreadMessageItem, locale: Locale = GoatL10n.activeLocale) -> ThreadInternalDeliveryPresentation? {
+        // An agent-attributed input is never a person's message, whatever role it was projected with.
+        if message.role == .user, message.inputAttribution == .agent, ThreadChildWakeParser.mayStartWithHeader(message.body) {
+            return childWakePresentation(message.body)
+        }
         guard message.role == .system,
               let presentation = classify(rawText: message.body, isSystemRole: true, locale: locale) else { return nil }
         if message.inputAttribution == .agent, presentation.kind == .systemNotice {
@@ -398,6 +446,8 @@ public enum ThreadInternalDeliveryClassifier {
     public static func classify(rawText: String, isSystemRole: Bool, locale: Locale = GoatL10n.activeLocale) -> ThreadInternalDeliveryPresentation? {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        // Before the Rust classifier, which reports the header as a generic cross-thread delivery and keeps it in the body.
+        if let childWake = childWakePresentation(trimmed) { return childWake }
         let afterRuntime = stripLeadingRuntimeNotes(trimmed)
         #if canImport(GoatClientCore)
         let input = FfiInternalDeliveryInput(
@@ -478,6 +528,14 @@ public enum ThreadInternalDeliveryClassifier {
         }
         return ThreadInternalDeliveryPresentation(kind: .systemNotice, senderLabel: stripped.senderLabel, senderThreadID: stripped.senderThreadID, senderMachine: stripped.senderMachine, summary: stripped.summary, body: stripped.body)
         #endif
+    }
+
+    private static func childWakePresentation(_ text: String) -> ThreadInternalDeliveryPresentation? {
+        guard let wake = ThreadChildWakeParser.parse(text) else { return nil }
+        return ThreadInternalDeliveryPresentation(
+            kind: .childWake, senderLabel: wake.title, senderThreadID: wake.childThreadID,
+            summary: firstNonEmptyLine(wake.body), body: wake.body, childStatus: wake.status
+        )
     }
 
     public static func stripEnvelope(_ text: String) -> (summary: String, body: String, senderLabel: String?, senderThreadID: String?, senderMachine: String?) {
