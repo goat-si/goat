@@ -151,7 +151,8 @@ public struct ThreadFeedRowView: View {
                 model: model,
                 isExpanded: feedState.isRowExpanded(model.id),
                 onToggle: { disclose { feedState.toggleWorkRow(model.id, standInGroupID: nil) } },
-                onOpenThread: onOpenThread
+                onOpenThread: onOpenThread,
+                transcript: { [viewModel] in viewModel.subagentTranscript($0) }
             )
         case .thinking(_, let label):
             ThreadThinkingRowView(
@@ -208,6 +209,8 @@ public struct ThreadFeedRowView: View {
     private func activityRow(_ row: ThreadWorkActivityRow) -> some View {
         if row.activity.kind == .systemNotice && SessionClearedDividerLogic.isSessionClearedEntryID(row.activity.id) {
             SessionClearedDividerView(entryID: row.activity.id)
+        } else if let failure = row.activity.extras?.preparation {
+            ThreadWorkspacePreparationRowView(activity: row.activity, failure: failure, viewModel: viewModel)
         } else {
             let isExpanded = feedState.isRowExpanded(row.id)
             let needsLazyInlineDiff = isExpanded

@@ -99,6 +99,8 @@ public enum ThreadMessageContextAction: String, Sendable, Equatable, Hashable, C
     case copy
     case selectText
     case share
+    case quoteReply
+    case readAloud
     case copyPromptLink
     case editMessage
     case fork
@@ -117,6 +119,8 @@ public enum ThreadMessageContextMenuSpec {
         text: String,
         hasFork: Bool,
         canRead: Bool,
+        canQuote: Bool = false,
+        canReadAloud: Bool = false,
         hasEditMessage: Bool = false,
         hasEditQueued: Bool = false,
         hasPromoteQueued: Bool = false,
@@ -130,6 +134,8 @@ public enum ThreadMessageContextMenuSpec {
             result.append(.copy)
             result.append(.selectText)
             result.append(.share)
+            if canQuote { result.append(.quoteReply) }
+            if canReadAloud, role == .assistant { result.append(.readAloud) }
         }
         if role == .user {
             if hasText, ThreadPromptLink.link(forMessage: text) != nil {
@@ -388,6 +394,8 @@ public struct ThreadMessageCardView: View, Equatable {
             }
             .threadResponseReader(isPresented: $isReadingFromContextMenu, text: sanitizedBody)
 
+            ThreadReadAloudStatus(messageID: message.id)
+
             // Pending approvals and questions sit above the composer (ThreadPendingRequestsView), as in RN.
             // Tool calls and the diff preview render as work-log rows before the reply (ThreadFeedPresenter).
             if message.steer == .cutOff { ThreadSteerBadgeView(steer: .cutOff) }
@@ -413,6 +421,8 @@ public struct ThreadMessageCardView: View, Equatable {
             text: actionText,
             hasFork: forkAction != nil,
             canRead: canReadResponse,
+            canQuote: branchHost != nil && editQueuedAction == nil && cancelQueuedAction == nil,
+            canReadAloud: true,
             hasEditMessage: editRunID != nil,
             hasEditQueued: editQueuedAction != nil,
             hasPromoteQueued: promoteQueuedAction != nil,
@@ -428,6 +438,16 @@ public struct ThreadMessageCardView: View, Equatable {
                 Button("Select text", systemImage: "character.cursor.ibeam") { selectedTextForSheet = actionText }
             case .share:
                 ShareLink("Share", item: actionText)
+            case .quoteReply:
+                Button(
+                    GoatBotBubbleAction.quoteReply.title(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+                    systemImage: "quote.bubble"
+                ) {
+                    haptics?.selectionTick()
+                    branchHost?.quoteReply(actionText)
+                }
+            case .readAloud:
+                ThreadReadAloudMenuButton(messageID: message.id, threadID: branchHost?.threadID, text: actionText)
             case .copyPromptLink:
                 if let link = ThreadPromptLink.link(forMessage: actionText) {
                     Button("Copy prompt link", systemImage: "link") { copyMessageText(link) }
@@ -530,14 +550,17 @@ public struct ThreadMessageCardView: View, Equatable {
             \.threadMessageImageGroup,
             (message.isStreaming || !displayBody.contains("![")) ? [] : ThreadMarkdownImage.all(in: displayBody)
         )
-        // GenUI cards in replies only, never in user bubbles (RN UserMessageContent.tsx:167,198). A thread reply wires only
-        // open_file (AssistantMarkdownBlocks.tsx:260), so send, submit and command buttons render disabled here.
-        .environment(\.genUiHost, Self.genUiHost(role: message.role, openFile: openFeedFile))
+        // GenUI cards in replies only, never in user bubbles (RN UserMessageContent.tsx:167,198). Their buttons send, submit
+        // and fill the composer, as on the web (GenUiCardHost.tsx:41-60).
+        .environment(\.genUiHost, Self.genUiHost(role: message.role, openFile: openFeedFile, thread: branchHost))
     }
 
-    /// The GenUI host for a message body: replies get cards that can open thread files; everything else keeps fences.
-    static func genUiHost(role: ThreadMessageRole, openFile: (@MainActor @Sendable (String, Int?) -> Void)?) -> GenUiHostActions? {
-        role == .assistant ? GenUiHostActions(openFile: openFile) : nil
+    /// The GenUI host for a message body: replies get cards that act on their thread, and everything else keeps fences.
+    static func genUiHost(
+        role: ThreadMessageRole, openFile: (@MainActor @Sendable (String, Int?) -> Void)?, thread: ThreadDetailViewModel? = nil
+    ) -> GenUiHostActions? {
+        guard role == .assistant else { return nil }
+        return thread?.genUiActions(openFile: openFile) ?? GenUiHostActions(openFile: openFile)
     }
 
     public nonisolated static func primaryActionColors(

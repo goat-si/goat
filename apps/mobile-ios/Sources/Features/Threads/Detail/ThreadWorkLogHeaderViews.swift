@@ -354,12 +354,19 @@ public struct ThreadSubagentGroupView: View {
     public let isExpanded: Bool
     public let onToggle: () -> Void
     public let onOpenThread: ((String) -> Void)?
+    /// The recorded work of an agent that has no thread to open.
+    var transcript: ((ThreadFeedSubagent) -> ThreadSubagentTranscriptModel?)? = nil
+    @State private var openTranscript: ThreadSubagentTranscriptModel?
 
     private var effectiveLocale: Locale {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
     public var body: some View {
+        rows.sheet(item: $openTranscript) { ThreadSubagentTranscriptSheet(model: $0).environment(\.goatPalette, palette) }
+    }
+
+    private var rows: some View {
         VStack(alignment: .leading, spacing: 0) {
             if model.subagents.count > 1 {
                 Button {
@@ -396,7 +403,10 @@ public struct ThreadSubagentGroupView: View {
             if model.subagents.count == 1 || isExpanded {
                 VStack(spacing: 1) {
                     ForEach(model.subagents, id: \.id) { subagent in
-                        ThreadSubagentRowView(subagent: subagent, onOpenThread: onOpenThread)
+                        ThreadSubagentRowView(
+                            subagent: subagent, onOpenThread: onOpenThread,
+                            onOpenTranscript: transcript.map { make in { openTranscript = make(subagent) } }
+                        )
                     }
                 }
                 .padding(4)
@@ -479,8 +489,11 @@ struct ThreadSubagentRowView: View {
     @Environment(\.goatPalette) private var palette
     let subagent: ThreadFeedSubagent
     let onOpenThread: ((String) -> Void)?
+    var onOpenTranscript: (() -> Void)? = nil
 
-    var body: some View { ThreadSubagentRowContent(subagent: subagent, onOpenThread: onOpenThread) }
+    var body: some View {
+        ThreadSubagentRowContent(subagent: subagent, onOpenThread: onOpenThread, onOpenTranscript: onOpenTranscript)
+    }
 
     /// The agent's latest words. A worker told to stay silent answers with a marker such as NO_REPLY, which is not one.
     static func detail(_ raw: String?) -> String? {
@@ -512,7 +525,10 @@ private struct ThreadSubagentRowContent: View {
     @Environment(\.locale) private var locale
     let subagent: ThreadFeedSubagent
     let onOpenThread: ((String) -> Void)?
+    let onOpenTranscript: (() -> Void)?
 
+    /// Only an agent without a thread has a transcript to open.
+    private var opensTranscript: Bool { subagent.childThreadID == nil && onOpenTranscript != nil }
     /// The child thread a tap opens, when there is one and a thread screen can open it.
     private var openableChild: String? { onOpenThread == nil ? nil : subagent.childThreadID }
     private var displayTitle: String { formatSubagentDisplayTitle(subagent.title) }
@@ -521,7 +537,7 @@ private struct ThreadSubagentRowContent: View {
 
     var body: some View {
         Button {
-            if let child = openableChild { onOpenThread?(child) }
+            if let child = openableChild { onOpenThread?(child) } else if opensTranscript { onOpenTranscript?() }
         } label: {
             HStack(alignment: .top, spacing: 12) {
                 // RN `SubagentStatusDot` (`placement="sheet"` = `h-2 w-2` = 8pt circle, `SubagentStatusDot.tsx:28`).
@@ -545,7 +561,7 @@ private struct ThreadSubagentRowContent: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         ThreadSubagentElapsedView(subagents: [subagent])
-                        if openableChild != nil {
+                        if openableChild != nil || opensTranscript {
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(ThreadRNFeedStyle.footerIconSubtle(for: palette).color)
@@ -572,11 +588,12 @@ private struct ThreadSubagentRowContent: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(ThreadWorkLogRowButtonStyle())
-        .disabled(openableChild == nil)
+        .disabled(openableChild == nil && !opensTranscript)
         .accessibilityHint(accessibilityHint)
     }
 
     private var accessibilityHint: String {
+        if opensTranscript { return ThreadConversationL10n.agentOpens(effectiveLocale) }
         if subagent.childThreadID == nil { return ThreadWorkLogCopy.providerManaged(effectiveLocale) }
         return openableChild == nil ? "" : ThreadWorkLogCopy.opensAgentThread(effectiveLocale)
     }
