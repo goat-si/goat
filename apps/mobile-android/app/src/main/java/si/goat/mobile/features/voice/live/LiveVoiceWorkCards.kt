@@ -58,6 +58,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import si.goat.mobile.designsystem.components.GoatDateFormats
 import si.goat.mobile.designsystem.theme.GoatLayout
@@ -506,7 +507,8 @@ internal fun LiveVoiceTranscript(snapshot: LiveVoiceV2UiSnapshot, modifier: Modi
     LaunchedEffect(listState) {
         // New words and a question that takes height from the list both move the end.
         snapshotFlow { Triple(currentRows, listState.layoutInfo.totalItemsCount, listState.layoutInfo.viewportSize.height) }
-            .collect { if (following) pinToEnd() }
+            // A finger on the list cancels the scroll. collectLatest loses only that one scroll, not the following.
+            .collectLatest { if (following) pinToEnd() }
     }
     LaunchedEffect(listState) {
         snapshotFlow { (listState.isScrollInProgress && !pinning) to listState.canScrollForward }

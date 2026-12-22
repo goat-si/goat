@@ -1,6 +1,8 @@
 package si.goat.mobile
 
 import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
@@ -18,6 +20,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -116,8 +119,7 @@ class Beta21LiveVoiceParityTest {
 
     @Test
     fun p1_59_workFrameShowsApprovalCardAndApproveSendsDecideOnce() {
-        val call = Call()
-        call.start()
+        val call = startedCall()
         call.emit(1, work(state = "needs_confirmation", summary = "Ship the release notes"))
 
         val root = render { call.Overlay() }
@@ -132,8 +134,7 @@ class Beta21LiveVoiceParityTest {
 
     @Test
     fun p1_59_approvalWithoutItsPayloadCanOnlyBeDeclined() {
-        val call = Call()
-        call.start()
+        val call = startedCall()
         call.emit(1, work(state = "needs_confirmation", summary = null))
         val root = render { call.Overlay() }
         val names = labels(root)
@@ -147,8 +148,7 @@ class Beta21LiveVoiceParityTest {
 
     @Test
     fun p1_59_answeredRequestNeverReopensAcrossOldRevisionsAndResync() {
-        val call = Call()
-        call.start()
+        val call = startedCall()
         val ask = { work(revision = 2, state = "needs_confirmation", summary = "Ship it") }
         call.emit(1, ask())
         assertTrue(call.holder.state.value.needsYou)
@@ -177,8 +177,7 @@ class Beta21LiveVoiceParityTest {
 
     @Test
     fun p1_59_answerTheSocketRefusedCanBeGivenAgain() {
-        val call = Call()
-        call.start()
+        val call = startedCall()
         call.emit(1, work(state = "needs_confirmation", summary = "Ship it"))
         call.socket.accepts = false
         call.holder.decide("req-1", true)
@@ -192,8 +191,7 @@ class Beta21LiveVoiceParityTest {
 
     @Test
     fun p1_59_endingTheCallDeclinesAnUnansweredRequestBeforeStop() {
-        val call = Call()
-        call.start()
+        val call = startedCall()
         call.emit(1, work(state = "needs_confirmation", summary = "Ship it"))
         call.holder.stop()
         idle()
@@ -206,8 +204,7 @@ class Beta21LiveVoiceParityTest {
     @Test
     @Config(sdk = [34], qualifiers = "ko-rKR-w411dp-h891dp-xxhdpi")
     fun p1_59_messageApprovalReadsInKorean() {
-        val call = Call()
-        call.start()
+        val call = startedCall()
         call.emit(1, work(state = "needs_confirmation", summary = "배포해 줘", activity = "thread_send", threadLabel = "릴리스"))
         val root = render { call.Overlay() }
         val names = labels(root)
@@ -219,8 +216,7 @@ class Beta21LiveVoiceParityTest {
 
     @Test
     fun p1_59_controlsStayOnScreenOnAShortWindow() {
-        val call = Call()
-        call.start()
+        val call = startedCall()
         repeat(12) { call.emit(it + 1, caption(it, "Line $it of a long conversation")) }
         repeat(4) {
             call.emit(13 + it, work(jobId = "j$it", state = "needs_confirmation", summary = "Step\nby\nstep\n$it", requestId = "r$it"))
@@ -233,8 +229,7 @@ class Beta21LiveVoiceParityTest {
 
     @Test
     fun p1_59_approvalsNeverTakeHeightFromTheThreadComposer() {
-        val call = Call()
-        call.start()
+        val call = startedCall()
         repeat(12) { call.emit(it + 1, caption(it, "Line $it of a long conversation")) }
         repeat(2) {
             call.emit(13 + it, work(jobId = "j$it", state = "needs_confirmation", summary = "Step\nby\nstep\n$it", requestId = "r$it"))
@@ -255,8 +250,7 @@ class Beta21LiveVoiceParityTest {
 
     @Test
     fun p1_59_messageTitlesOnlyClaimWhatTheHostReported() {
-        val call = Call()
-        call.start()
+        val call = startedCall()
         fun title(revision: Int, state: String): String {
             call.emit(revision, work(revision = revision, state = state, summary = "Turn", activity = "thread_send", threadLabel = "Release"))
             return LiveVoiceStrings.English.workTitle(call.card("job-1"))
@@ -272,8 +266,7 @@ class Beta21LiveVoiceParityTest {
 
     @Test
     fun p2_23_transcriptKeepsTheLatestWordsWhenAnApprovalShrinksIt() {
-        val call = Call()
-        call.start()
+        val call = startedCall()
         val root = render { call.Overlay() }
         repeat(14) { call.emit(it + 1, caption(it, "Line $it")) }
         assertTrue("Line 13" in labels(root))
@@ -383,8 +376,7 @@ class Beta21LiveVoiceParityTest {
 
     @Test
     fun p2_23_silencedRepliesAreNotPlayedAndTheOverlaySaysSo() {
-        val call = Call()
-        call.start()
+        val call = startedCall()
         val root = render { call.Overlay() }
         val chunk = LiveVoiceWsFrame.BinaryAudio(ByteArray(320))
         call.emit(1, playing())
@@ -407,8 +399,7 @@ class Beta21LiveVoiceParityTest {
 
     @Test
     fun p2_23_runningToolShowsAsOneRowAndMovesIntoTheTranscriptWhenDone() {
-        val call = Call()
-        call.start()
+        val call = startedCall()
         call.emit(1, work(state = "running", title = "git.status", activity = "mcp_call"))
         val root = render { call.Overlay() }
         assertEquals(1, labels(root).count { it == "git.status" })
@@ -419,8 +410,7 @@ class Beta21LiveVoiceParityTest {
 
     @Test
     fun p2_23_transcriptStaysWhereThePersonScrolledUntilTheyJumpToLatest() {
-        val call = Call()
-        call.start()
+        val call = startedCall()
         val root = render { call.Overlay() }
         repeat(14) { call.emit(it + 1, caption(it, "Line $it")) }
         assertTrue("Line 13 missing in ${labels(root)}", "Line 13" in labels(root))
@@ -436,6 +426,29 @@ class Beta21LiveVoiceParityTest {
         click(root, "Jump to latest")
         assertTrue("Line 14" in labels(root))
         assertFalse("Jump to latest" in labels(root))
+    }
+
+    @Test
+    fun p2_23_newWordsDuringADragDoNotStopTheTranscriptFollowing() {
+        val call = startedCall()
+        val root = render { call.Overlay() }
+        repeat(14) { call.emit(it + 1, caption(it, "Line $it")) }
+        assertTrue("Line 13" in labels(root))
+        val list = nodes(root).first { it.config.getOrNull(SemanticsActions.ScrollBy) != null }.boundsInRoot
+        fun touch(action: Int, dy: Float) {
+            val now = SystemClock.uptimeMillis()
+            val event = MotionEvent.obtain(now, now, action, list.center.x, list.center.y + dy, 0)
+            (root as ViewRootForTest).view.dispatchTouchEvent(event)
+            idle(16)
+        }
+        touch(MotionEvent.ACTION_DOWN, 0f)
+        for (step in 1..6) touch(MotionEvent.ACTION_MOVE, -30f * step)
+        call.emit(15, caption(14, "Line 14"))
+        labels(root)
+        touch(MotionEvent.ACTION_UP, -180f)
+        if ("Jump to latest" in labels(root)) click(root, "Jump to latest")
+        call.emit(16, caption(15, "Line 15"))
+        assertTrue("Following stopped: ${labels(root)}", "Line 15" in labels(root))
     }
 
     // P2-102: the recording clock.
@@ -574,6 +587,8 @@ class Beta21LiveVoiceParityTest {
             activity?.let { put("activity", it) }
         }
 
+    private fun startedCall() = Call().apply { start() }
+
     private inner class Call(val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)) {
         val sockets = mutableListOf<Socket>()
         val audio = Audio()
@@ -623,17 +638,7 @@ class Beta21LiveVoiceParityTest {
         @Composable
         fun Overlay() {
             val snap by holder.state.collectAsStateWithLifecycle()
-            LiveVoiceV2Overlay(
-                snapshot = snap,
-                onStart = {},
-                onStop = {},
-                onToggleMute = {},
-                onBargeIn = {},
-                onRetry = {},
-                onSelectByokProvider = {},
-                onSaveByokKey = { _, _ -> },
-                onRemoveByokKey = {},
-            )
+            LiveVoiceV2Overlay(snap, {}, {}, {}, {}, {}, {}, { _, _ -> }, {})
         }
     }
 
