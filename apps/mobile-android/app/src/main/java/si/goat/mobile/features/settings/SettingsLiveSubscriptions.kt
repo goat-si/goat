@@ -582,7 +582,8 @@ internal fun rememberWithLiveFleetUsage(state: UsageScreenUiState, coreClient: G
         fleetUsageScope = "usage-screen:",
     )
     val live by SettingsLiveSubscriptionStore.fleetUsageByEnv.collectAsStateWithLifecycle()
-    return remember(state, live) { state.withLiveFleetUsage(live) }
+    // Another screen can store readings too, so an offline host's are left out here and not only cleared.
+    return remember(state, live, onlineHosts) { state.withLiveFleetUsage(live.filterKeys { it in onlineHosts }) }
 }
 
 /**

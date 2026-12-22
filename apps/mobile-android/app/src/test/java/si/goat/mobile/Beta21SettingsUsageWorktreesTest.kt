@@ -335,7 +335,6 @@ class Beta21SettingsUsageWorktreesTest {
         }
 
         val result = live.client.settingsSuite.deleteAccount("", "DELETE ACCOUNT")
-
         val account = (result as M4CResult.Success).value.account
         assertTrue(account.deletionInFlight)
         assertEquals(listOf("ok", "ok"), AccountRecoveryLogic.resolveRecoverySteps(account).map { it.status })
@@ -372,7 +371,6 @@ class Beta21SettingsUsageWorktreesTest {
         }
 
         val result = live.client.settingsSuite.deleteAccount("", "DELETE ACCOUNT")
-
         assertEquals(
             "No signed-in or bound GOAT account is present on this machine.",
             (result as M4CResult.Failure).error.message,
@@ -641,7 +639,6 @@ class Beta21SettingsUsageWorktreesTest {
         viewModel.requestRemoval(row)
         viewModel.confirmRemoval()
         runCurrent()
-
         val state = viewModel.uiState.value
         assertEquals(false, forced)
         assertNull(state.removalPrompt ?: state.removingPath)
@@ -773,6 +770,9 @@ class Beta21SettingsUsageWorktreesTest {
         ui.settle()
         assertFalse("A lost host leaves no reading that looks current", ui.has("GPU weekly"))
         assertEquals(1, rpc.unsubscribed.size)
+        SettingsLiveSubscriptionStore.acceptFrame(ENV, fleetUsageFrame()) // As the Settings hub's own subscription would.
+        ui.settle()
+        assertFalse(ui.has("GPU weekly"))
         hosts.value = hub(online = true)
         ui.settle()
         assertEquals("Reconnecting subscribes again", 2, rpc.subscriptions.size)
