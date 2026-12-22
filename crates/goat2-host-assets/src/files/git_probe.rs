@@ -8,6 +8,7 @@ use std::time::Duration;
 
 static STARTED: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
 static HOLDS: Mutex<Vec<(PathBuf, Arc<Gate>)>> = Mutex::new(Vec::new());
+static LIFETIMES: Mutex<Vec<(PathBuf, Duration)>> = Mutex::new(Vec::new());
 
 #[derive(Default)]
 struct Gate {
@@ -47,6 +48,22 @@ impl Drop for Hold {
 
 fn real(dir: &Path) -> PathBuf {
     std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
+}
+
+/// Sets how long answers about folders under `dir` are kept, instead of the product's time.
+pub fn keep_answers(dir: &Path, lifetime: Duration) {
+    let mut lifetimes = LIFETIMES.lock().unwrap_or_else(|e| e.into_inner());
+    lifetimes.retain(|(of, _)| of != dir);
+    lifetimes.push((dir.to_path_buf(), lifetime));
+}
+
+/// What [keep_answers] set for `folder`.
+pub fn lifetime(folder: &Path) -> Option<Duration> {
+    let lifetimes = LIFETIMES.lock().unwrap_or_else(|e| e.into_inner());
+    lifetimes
+        .iter()
+        .find(|(of, _)| folder.starts_with(of))
+        .map(|(_, lifetime)| *lifetime)
 }
 
 /// Called by the runner before it starts git.

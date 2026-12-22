@@ -1,11 +1,11 @@
 //! Identical git reads asked at the same time share one, counted by process with git_probe.
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use goat2_contracts::WorkspaceGitStatus;
 
-use super::git_probe::{Hold, started};
+use super::git_probe::{Hold, keep_answers, started};
 use super::git_status::{READS, git_status};
 use super::ignore_rules::{IgnoreCache, SETTINGS_READS, TOP_READS};
 use super::list::list;
@@ -112,6 +112,7 @@ fn a_failed_status_is_not_kept() {
 fn four_cold_listings_start_at_most_four_git_processes() {
     let (_dir, root) = repo();
     let cwd = root.to_str().unwrap();
+    keep_answers(&root, Duration::MAX);
     let hold = Hold::new(&root);
     std::thread::scope(|scope| {
         let calls: Vec<_> = (0..4)
@@ -134,4 +135,12 @@ fn four_cold_listings_start_at_most_four_git_processes() {
     list(&IgnoreCache::default(), cwd, "").unwrap();
     assert_eq!(started(&root).len(), cold, "a warm listing starts none");
     assert_eq!(SETTINGS_READS.callers(&root), 0);
+    // Once the kept answers are too old, git is asked again.
+    keep_answers(&root, Duration::ZERO);
+    list(&IgnoreCache::default(), cwd, "").unwrap();
+    assert_eq!(
+        started(&root).len(),
+        2 * cold,
+        "old answers are asked again"
+    );
 }

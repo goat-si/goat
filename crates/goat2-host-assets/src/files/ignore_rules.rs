@@ -201,6 +201,16 @@ pub(super) struct Settings {
 /// How long a repository's settings are trusted before git is asked again.
 const SETTINGS_TTL: Duration = Duration::from_secs(10);
 
+/// [SETTINGS_TTL], unless a test set another time for `folder`.
+fn kept_for(folder: &Path) -> Duration {
+    #[cfg(test)]
+    if let Some(lifetime) = super::git_probe::lifetime(folder) {
+        return lifetime;
+    }
+    let _ = folder;
+    SETTINGS_TTL
+}
+
 fn home() -> Option<PathBuf> {
     goat2_engine_api::home::home_dir()
 }
@@ -290,7 +300,7 @@ static SETTINGS: LazyLock<Mutex<HashMap<PathBuf, CachedSettings>>> =
 fn kept_settings(workdir: &Path, stamps: &[Option<Stamp>]) -> Option<Option<Settings>> {
     let kept = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
     let (at, seen, settings) = kept.get(workdir)?;
-    (at.elapsed() < SETTINGS_TTL && seen == stamps).then(|| settings.clone())
+    (at.elapsed() < kept_for(workdir) && seen == stamps).then(|| settings.clone())
 }
 
 fn settings(workdir: &Path) -> Option<Settings> {
@@ -360,7 +370,7 @@ static TOPS: LazyLock<Mutex<HashMap<PathBuf, CachedTop>>> = LazyLock::new(Defaul
 fn kept_top(start: &Path) -> Option<Option<PathBuf>> {
     let kept = TOPS.lock().unwrap_or_else(|e| e.into_inner());
     let (at, top) = kept.get(start)?;
-    (at.elapsed() < SETTINGS_TTL).then(|| top.clone())
+    (at.elapsed() < kept_for(start)).then(|| top.clone())
 }
 
 fn ask_top(start: &Path) -> Option<PathBuf> {
