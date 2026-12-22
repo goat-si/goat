@@ -37,7 +37,7 @@ public struct EdgeDictationPillView: View {
             .background(palette.card.color, in: shape)
             .overlay(shape.strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth))
             .clipShape(shape)
-            .dynamicTypeSize(...DynamicTypeSize.large)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.26), value: isExpanded)
             .onDisappear { isExpanded = false }
         }

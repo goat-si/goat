@@ -9,12 +9,9 @@ public struct LiveCallPillView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let store: ThreadLiveVoiceSessionStore
-    private let presenterID: UUID?
 
-    /// `presenterID` is the view that presents the call when this pill is tapped.
-    public init(store: ThreadLiveVoiceSessionStore, presenterID: UUID? = nil) {
+    public init(store: ThreadLiveVoiceSessionStore) {
         self.store = store
-        self.presenterID = presenterID
     }
 
     public var body: some View {
@@ -36,7 +33,7 @@ public struct LiveCallPillView: View {
         let status = Self.statusText(controller)
         return HStack(spacing: 0) {
             Button {
-                store.expand(from: presenterID)
+                store.expand()
             } label: {
                 HStack(spacing: 8) {
                     audioDot(controller)

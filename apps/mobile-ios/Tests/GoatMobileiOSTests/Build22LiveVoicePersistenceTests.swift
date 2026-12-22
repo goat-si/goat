@@ -3,6 +3,8 @@ import SwiftUI
 import XCTest
 #if canImport(AppKit)
 import AppKit
+#elseif canImport(UIKit)
+import UIKit
 #endif
 @testable import GoatMobileiOSCore
 
@@ -84,7 +86,7 @@ final class Build22LiveVoicePersistenceTests: XCTestCase {
         let rig = VoiceRig()
         let store = rig.makeStore()
         let host = UUID()
-        store.openOrResume(target: threadA, computerName: nil, client: rig.client, hostID: host, presenterID: host)
+        store.openOrResume(target: threadA, computerName: nil, client: rig.client, presenterID: host)
         XCTAssertFalse(store.isConnected)
         await rig.waitUntil { store.isConnected }
         let running = try XCTUnwrap(store.controller)
@@ -110,7 +112,7 @@ final class Build22LiveVoicePersistenceTests: XCTestCase {
         await rig.waitUntil { store.isSpeaking }
         XCTAssertTrue(store.isSpeaking)
 
-        store.expand(from: host)
+        store.expand()
         XCTAssertTrue(store.isPresentingCall(from: host))
         await store.endAndDismiss()
         XCTAssertEqual(rig.audio.teardownCount, 1)
@@ -118,24 +120,34 @@ final class Build22LiveVoicePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testACallPresentedInASheetMovesToTheRootPillWhenTheSheetCloses() async throws {
+    func testMinimizingKeepsATypedReply() async throws {
         let rig = VoiceRig()
         let store = rig.makeStore()
-        let host = UUID(), composer = UUID()
-        XCTAssertEqual(LiveVoicePresenter.resolve(rootHostID: host, composerID: composer, isInsidePresentedLayer: false), host)
-        XCTAssertEqual(LiveVoicePresenter.resolve(rootHostID: host, composerID: composer, isInsidePresentedLayer: true), composer)
-        XCTAssertEqual(LiveVoicePresenter.resolve(rootHostID: nil, composerID: composer, isInsidePresentedLayer: false), composer)
-
-        store.openOrResume(target: threadA, computerName: nil, client: rig.client, hostID: host, presenterID: composer)
+        store.openOrResume(target: threadA, computerName: nil, client: rig.client)
         await rig.waitUntil { store.isConnected }
-        store.presentedLayersDidClose(hostID: UUID())
-        XCTAssertTrue(store.isPresentingCall(from: composer), "Another window's sheets do not matter")
-        store.presentedLayersDidClose(hostID: host)
-        XCTAssertTrue(store.showsMinimizedPill)
-        XCTAssertEqual(rig.audio.teardownCount, 0)
-        store.expand(from: host)
-        XCTAssertTrue(store.isPresentingCall(from: host))
+        store.controller?.typedReply.open(subject: "Deploy")
+        store.controller?.typedReply.text = "use stag"
+        store.minimize()
+        store.expand()
+        XCTAssertEqual(store.controller?.typedReply.text, "use stag")
+        XCTAssertEqual(store.controller?.typedReply.isOpen, true)
         await store.endAndDismiss()
+    }
+
+    @MainActor
+    func testOpenThreadFromACallClosesTheSheetsAboveTheThread() {
+        let registry = GoatDestinationRegistry()
+        registry.registerPartial(.thread) { _ in AnyView(EmptyView()) }
+        registry.register(.settings) { _ in EmptyView() }
+        let navigator = GoatNavigator(registry: registry, effects: .none, onUnregisteredRoute: { _ in })
+        let first = GoatThreadRef(environmentId: "env-1", threadId: "thr-a"), second = GoatThreadRef(environmentId: "env-1", threadId: "thr-b")
+        navigator.openThreadFromLiveCall(first)
+        navigator.openThreadFromLiveCall(second)
+        XCTAssertEqual(navigator.path, [.thread(.existing(first)), .thread(.existing(second))], "Back returns to the first thread")
+        navigator.presentations = [GoatPresentedLayer(root: .settings)]
+        navigator.openThreadFromLiveCall(second)
+        XCTAssertTrue(navigator.presentations.isEmpty)
+        XCTAssertEqual(navigator.path.last, .thread(.existing(second)))
     }
 
     #if os(macOS)
@@ -154,7 +166,7 @@ final class Build22LiveVoicePersistenceTests: XCTestCase {
         await rig.settle { model.hostID != nil }
         let host = try XCTUnwrap(model.hostID)
 
-        store.openOrResume(target: threadA, computerName: nil, client: rig.client, hostID: host, presenterID: host)
+        store.openOrResume(target: threadA, computerName: nil, client: rig.client, presenterID: host)
         await rig.waitUntil { store.isConnected }
         store.minimize()
         model.threadID = "thr-b"
@@ -165,6 +177,75 @@ final class Build22LiveVoicePersistenceTests: XCTestCase {
         await rig.settle { false }
         XCTAssertTrue(store.isSessionActive, "The call also outlives the composer")
         await store.endAndDismiss()
+    }
+
+    /// A drag that starts on End used to hang up.
+    @MainActor
+    func testDraggingThePillByItsEndButtonNeverHangsUp() async throws {
+        let rig = VoiceRig()
+        let store = rig.makeStore()
+        let model = SwitchingModel()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 390, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(
+            rootView: SwitchingComposer(model: model, store: store).frame(width: 390, height: 700)
+                .liveVoiceOverlayMount(store: store, dictation: GlobalVoiceInputStore())
+        )
+        window.orderFrontRegardless()
+        defer { window.close() }
+        await rig.settle { model.hostID != nil }
+        store.openOrResume(target: threadA, computerName: nil, client: rig.client, presenterID: try XCTUnwrap(model.hostID))
+        await rig.waitUntil { store.isConnected }
+        store.minimize()
+        await rig.settle { false }
+
+        // The pill is 340pt wide, centred, 52pt below the top; End is its last 44pt.
+        let end = CGPoint(x: 195 + 170 - 4 - 22, y: 700 - 52 - 26)
+        func send(_ type: NSEvent.EventType, _ point: CGPoint) throws {
+            window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            )))
+        }
+        try send(.leftMouseDown, end)
+        for step in 1...10 { try send(.leftMouseDragged, CGPoint(x: end.x, y: end.y - CGFloat(step) * 2)) }
+        try send(.leftMouseUp, CGPoint(x: end.x, y: end.y - 20))
+        await rig.settle { !store.isSessionActive }
+        XCTAssertTrue(store.isSessionActive, "Dragging the pill must not end the call")
+
+        try send(.leftMouseDown, end)
+        try send(.leftMouseUp, end)
+        await rig.settle { !store.isSessionActive }
+        XCTAssertFalse(store.isSessionActive, "A plain click on End ends it, so the drag above did start on End")
+    }
+
+    /// The real composer registers its draft with the app-wide dictation, and the pill takes over when it leaves.
+    @MainActor
+    func testTheThreadComposerHandsItsDictationToThePill() async throws {
+        let rig = VoiceRig()
+        let thread = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: PreviewGoatCoreClient().settlingPendingQuestions())
+        await thread.load()
+        thread.draftText = "Please"
+        let model = SwitchingModel()
+        let store = GlobalVoiceInputStore.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 390, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(
+            rootView: ThreadComposerHarness(model: model, thread: thread).liveVoiceOverlayMount(store: rig.makeStore(), dictation: store)
+        )
+        window.contentView?.layoutSubtreeIfNeeded()
+        defer { window.close() }
+        await rig.settle { model.hostID != nil }
+        let host = try XCTUnwrap(model.hostID)
+
+        await store.start(makeVoice(transcript: "fix it"), ownerKey: thread.draftKey, label: "T", hostID: host)
+        XCTAssertTrue(store.isBusy, "The composer registered its draft")
+        model.showsComposer = false
+        await rig.settle { store.floatingSession(hostID: host) != nil }
+        XCTAssertNotNil(store.floatingSession(hostID: host))
+        await store.finish()
+        XCTAssertEqual(thread.draftText, "Please fix it")
+        thread.draftText = ""
     }
 
     @MainActor
@@ -183,6 +264,55 @@ final class Build22LiveVoicePersistenceTests: XCTestCase {
         model.threadID = "thr-b"
         await rig.settle { !store.isSessionActive }
         XCTAssertFalse(store.isSessionActive, "No pill would show the open microphone")
+    }
+    #endif
+
+    #if os(iOS)
+    /// The pills live in their own window: above a presented sheet, and invisible to touches anywhere else.
+    @MainActor
+    func testPillsStayAboveSheetsAndLetOtherTouchesThrough() async throws {
+        let rig = VoiceRig()
+        let store = rig.makeStore()
+        let model = SwitchingModel()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(
+            rootView: SwitchingComposer(model: model, store: store).frame(maxWidth: .infinity, maxHeight: .infinity)
+                .liveVoiceOverlayMount(store: store, dictation: GlobalVoiceInputStore())
+        )
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        func overlay() -> VoiceOverlayWindow? { scene.windows.compactMap { $0 as? VoiceOverlayWindow }.first { !$0.isHidden } }
+        func turn(until done: () -> Bool) async {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while !done(), ContinuousClock.now < deadline {
+                await withCheckedContinuation { next in DispatchQueue.main.async { next.resume() } }
+            }
+        }
+        await turn { model.hostID != nil }
+        XCTAssertNil(overlay(), "No window without a call")
+
+        store.openOrResume(target: threadA, computerName: nil, client: rig.client, presenterID: try XCTUnwrap(model.hostID))
+        await turn { store.isConnected && overlay()?.rootViewController?.presentedViewController != nil }
+        let voiceWindow = try XCTUnwrap(overlay())
+        XCTAssertNotNil(voiceWindow.rootViewController?.presentedViewController, "The call is presented from the voice window")
+        XCTAssertTrue(voiceWindow.isKeyWindow, "Its message field can take the keyboard")
+
+        store.minimize()
+        await turn { voiceWindow.rootViewController?.presentedViewController == nil && voiceWindow.regions.frames["call"] != nil }
+        let sheet = UIViewController()
+        window.rootViewController?.present(sheet, animated: false)
+        await turn { sheet.view.window != nil }
+        let pill = try XCTUnwrap(voiceWindow.regions.frames["call"])
+        XCTAssertGreaterThan(voiceWindow.windowLevel, window.windowLevel)
+        XCTAssertGreaterThanOrEqual(pill.height, 44)
+        XCTAssertNotNil(voiceWindow.hitTest(CGPoint(x: pill.midX, y: pill.midY), with: nil), "The pill takes touches over the sheet")
+        XCTAssertNil(voiceWindow.hitTest(CGPoint(x: pill.midX, y: pill.maxY + 200), with: nil), "The rest goes to the app")
+        XCTAssertTrue(window.isKeyWindow, "The app has its keyboard back")
+
+        await store.endAndDismiss()
+        await turn { overlay() == nil }
+        XCTAssertNil(overlay())
     }
     #endif
 
@@ -249,7 +379,7 @@ final class Build22LiveVoicePersistenceTests: XCTestCase {
         let host = UUID(), composer = UUID()
         let draft = DraftBox("Please")
         let voice = makeVoice(transcript: "fix the tests")
-        store.composerDidAppear(composer, ownerKey: "a", draft: draft.endpoint(owner: "a"))
+        store.composerDidAppear(composer, ownerKey: "a", hostID: host, draft: draft.endpoint(owner: "a"))
         await store.start(voice, ownerKey: "a", label: "Fix audio", hostID: host)
         XCTAssertEqual(voice.state.phase, .recording)
         XCTAssertNil(store.floatingSession(hostID: host), "Its composer already shows the controls")
@@ -260,7 +390,7 @@ final class Build22LiveVoicePersistenceTests: XCTestCase {
         XCTAssertTrue(store.isBusy(outside: "b"))
 
         let other = makeVoice(transcript: "no")
-        store.composerDidAppear(UUID(), ownerKey: "b", draft: DraftBox("").endpoint(owner: "b"))
+        store.composerDidAppear(UUID(), ownerKey: "b", hostID: host, draft: DraftBox("").endpoint(owner: "b"))
         await store.start(other, ownerKey: "b", label: "Docs", hostID: host)
         XCTAssertEqual(other.state.phase, .idle, "One dictation at a time")
 
@@ -277,9 +407,9 @@ final class Build22LiveVoicePersistenceTests: XCTestCase {
         let host = UUID(), first = UUID(), second = UUID()
         let draft = DraftBox("")
         let voice = makeVoice(transcript: "hi")
-        store.composerDidAppear(first, ownerKey: "a", draft: draft.endpoint(owner: "a"))
+        store.composerDidAppear(first, ownerKey: "a", hostID: host, draft: draft.endpoint(owner: "a"))
         await store.start(voice, ownerKey: "a", label: "A", hostID: host)
-        store.composerDidAppear(second, ownerKey: "a", draft: draft.endpoint(owner: "a"))
+        store.composerDidAppear(second, ownerKey: "a", hostID: host, draft: draft.endpoint(owner: "a"))
         store.composerDidDisappear(first, ownerKey: "a")
         XCTAssertNil(store.floatingSession(hostID: host))
         XCTAssertTrue(store.voiceInput(for: "a") === voice)
@@ -299,7 +429,7 @@ final class Build22LiveVoicePersistenceTests: XCTestCase {
         let host = UUID(), composer = UUID()
         let draft = DraftBox("")
         let voice = makeVoice(transcript: "")
-        store.composerDidAppear(composer, ownerKey: "a", draft: draft.endpoint(owner: "a"))
+        store.composerDidAppear(composer, ownerKey: "a", hostID: host, draft: draft.endpoint(owner: "a"))
         await store.start(voice, ownerKey: "a", label: "A", hostID: host)
         store.composerDidDisappear(composer, ownerKey: "a")
         await store.finish()
@@ -312,11 +442,46 @@ final class Build22LiveVoicePersistenceTests: XCTestCase {
         XCTAssertEqual(voice.state.phase, .idle)
     }
 
+    @MainActor
+    func testTheSameDraftInASecondWindowDoesNotHideTheRecordingWindowsPill() async {
+        let store = GlobalVoiceInputStore()
+        let host = UUID(), otherHost = UUID(), first = UUID(), second = UUID()
+        let draft = DraftBox("")
+        let voice = makeVoice(transcript: "hi")
+        store.composerDidAppear(first, ownerKey: "a", hostID: host, draft: draft.endpoint(owner: "a"))
+        store.composerDidAppear(second, ownerKey: "a", hostID: otherHost, draft: draft.endpoint(owner: "a"))
+        await store.start(voice, ownerKey: "a", label: "A", hostID: host)
+        store.composerDidDisappear(first, ownerKey: "a")
+        XCTAssertNotNil(store.floatingSession(hostID: host), "The recording window shows its control")
+        XCTAssertTrue(store.voiceInput(for: "a") === voice, "The other window's composer shows it too")
+        await store.cancel()
+    }
+
+    @MainActor
+    func testAnotherScreensRecorderDoesNotStartOverARunningDictation() async {
+        let store = GlobalVoiceInputStore()
+        let draft = DraftBox("")
+        let running = makeVoice(transcript: "hi")
+        store.composerDidAppear(UUID(), ownerKey: "a", hostID: nil, draft: draft.endpoint(owner: "a"))
+        await store.start(running, ownerKey: "a", label: "Fix audio")
+        let bot = VoiceInputViewModel(
+            permissionAuthorizer: RigPermission(), recorder: RigRecorder(), transcriber: RigTranscriber(text: "x"),
+            meterIntervalNanoseconds: 0, microphoneBlocker: { store.microphoneBlocker(for: $0) }
+        )
+        await bot.start()
+        XCTAssertEqual(bot.state.errorMessage, "Finish dictating into Fix audio first.")
+        XCTAssertEqual(running.state.phase, .recording)
+        await store.cancel()
+        await bot.start()
+        XCTAssertEqual(bot.state.phase, .recording)
+        await bot.cancel()
+    }
+
     // MARK: - One microphone
 
     @MainActor
     func testACallAndADictationNeverTakeTheMicrophoneFromEachOther() async {
-        let voice = makeVoice(transcript: "hi", isLiveCallActive: true)
+        let voice = makeVoice(transcript: "hi", blocker: "End the live voice call before dictating.")
         await voice.start()
         XCTAssertEqual(voice.state.phase, .error)
         XCTAssertEqual(voice.state.errorMessage, "End the live voice call before dictating.")
@@ -336,7 +501,7 @@ final class Build22LiveVoicePersistenceTests: XCTestCase {
         let rig = VoiceRig()
         let store = rig.makeStore()
         let host = UUID()
-        store.openOrResume(target: threadA, computerName: "Mac Studio", client: rig.client, hostID: host, presenterID: host)
+        store.openOrResume(target: threadA, computerName: "Mac Studio", client: rig.client, presenterID: host)
         await rig.waitUntil { store.isConnected }
         let controller = try XCTUnwrap(store.controller)
         let byok = try XCTUnwrap(store.byokViewModel)
@@ -348,7 +513,7 @@ final class Build22LiveVoicePersistenceTests: XCTestCase {
 
         let dictation = GlobalVoiceInputStore()
         let composer = UUID()
-        dictation.composerDidAppear(composer, ownerKey: "a", draft: DraftBox("").endpoint(owner: "a"))
+        dictation.composerDidAppear(composer, ownerKey: "a", hostID: host, draft: DraftBox("").endpoint(owner: "a"))
         await dictation.start(makeVoice(transcript: "x"), ownerKey: "a", label: "Fix audio", hostID: host)
         dictation.composerDidDisappear(composer, ownerKey: "a")
 
@@ -402,13 +567,13 @@ final class Build22LiveVoicePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    private func makeVoice(transcript: String, isLiveCallActive: Bool = false) -> VoiceInputViewModel {
+    private func makeVoice(transcript: String, blocker: String? = nil) -> VoiceInputViewModel {
         VoiceInputViewModel(
             permissionAuthorizer: RigPermission(),
             recorder: RigRecorder(),
             transcriber: RigTranscriber(text: transcript),
             meterIntervalNanoseconds: 0,
-            isLiveCallActive: { isLiveCallActive }
+            microphoneBlocker: { _ in blocker }
         )
     }
 }
@@ -448,6 +613,22 @@ private struct SwitchingComposer: View {
         }
     }
 }
+
+#if os(macOS)
+/// The real composer beside a probe that reads the mount's host.
+private struct ThreadComposerHarness: View {
+    @Environment(\.liveVoiceRootHostID) private var rootHostID
+    let model: SwitchingModel
+    let thread: ThreadDetailViewModel
+
+    var body: some View {
+        VStack {
+            Color.clear.onAppear { model.hostID = rootHostID }
+            if model.showsComposer { ThreadComposerBarView(viewModel: thread) {} }
+        }
+    }
+}
+#endif
 
 @MainActor
 private final class DraftBox {

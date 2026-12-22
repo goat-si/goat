@@ -47,9 +47,7 @@ public final class ThreadLiveVoiceSessionStore {
     public private(set) var controller: LiveVoiceV2SessionController?
     public private(set) var byokViewModel: LiveVoiceByokViewModel?
     public var isExpanded: Bool = false
-    /// The window whose root overlay draws this call's pill. Nil for a composer-owned store.
-    public private(set) var hostID: UUID?
-    /// The view that presents the expanded call: a window's root overlay, or a composer inside a sheet.
+    /// What presents the call and draws its pill: a window's root overlay, or the composer that owns a private store.
     public private(set) var presenterID: UUID?
 
     private let audioManagerFactory: () -> any LiveVoiceAudioSessionManaging
@@ -109,10 +107,8 @@ public final class ThreadLiveVoiceSessionStore {
         target: LiveVoiceV2Target,
         computerName: String?,
         client: (any GoatCoreLiveVoiceProviding)?,
-        hostID: UUID? = nil,
         presenterID: UUID? = nil
     ) {
-        self.hostID = hostID
         self.presenterID = presenterID
         if isSessionActive, activeTarget != nil {
             isExpanded = true
@@ -161,10 +157,8 @@ public final class ThreadLiveVoiceSessionStore {
         isExpanded = false
     }
 
-    /// Reopens the call. `presenterID` is the view whose pill was tapped; it presents the call from now on.
-    public func expand(from presenterID: UUID? = nil) {
+    public func expand() {
         guard controller != nil, activeTarget != nil else { return }
-        if let presenterID { self.presenterID = presenterID }
         isExpanded = true
     }
 
@@ -174,12 +168,6 @@ public final class ThreadLiveVoiceSessionStore {
         guard let machineID else { return }
         minimize()
         navigate(GoatThreadRef(environmentId: machineID, threadId: threadID))
-    }
-
-    /// The window's sheets closed. A call presented from inside one lost its presenter, so it goes to the root pill.
-    public func presentedLayersDidClose(hostID: UUID) {
-        guard self.hostID == hostID, presenterID != hostID, isExpanded else { return }
-        minimize()
     }
 
     public func endAndDismiss(reason: String = "user_end") async {
@@ -208,7 +196,6 @@ public final class ThreadLiveVoiceSessionStore {
         computerName = nil
         controller = nil
         byokViewModel = nil
-        hostID = nil
         presenterID = nil
         deinitCleanup.update(controller: nil, byokViewModel: nil)
     }

@@ -32,7 +32,8 @@ public struct ThreadComposerBarView: View {
     @State private var externalMutationRevision: UInt64 = 0
     @State private var draftOriginTracker = ComposerDraftOriginTracker()
     @State private var skillCatalog = ComposerSkillCatalogController()
-    @State private var voice: VoiceInputViewModel
+    /// Records the next dictation of this composer; `voice` is the one to show.
+    @State private var nextVoice: VoiceInputViewModel
     /// Used only without a root voice overlay (see `liveVoiceOverlayMount`): they end with this composer.
     @State private var ownLiveVoiceStore = ThreadLiveVoiceSessionStore()
     @State private var ownDictationStore = GlobalVoiceInputStore()
@@ -55,7 +56,7 @@ public struct ThreadComposerBarView: View {
     ) {
         self.onOpenSideChat = onOpenSideChat
         self.viewModel = viewModel
-        _voice = State(initialValue: voiceInput ?? ComposerDictationEngine.makeVoiceInput())
+        _nextVoice = State(initialValue: voiceInput ?? ComposerDictationEngine.makeVoiceInput())
         self.onOpenMediaStudio = onOpenMediaStudio
         self.onOpenStatus = onOpenStatus
         self.onOpenBoard = onOpenBoard
@@ -67,13 +68,7 @@ public struct ThreadComposerBarView: View {
     private var liveVoiceStore: ThreadLiveVoiceSessionStore { voiceRootHostID == nil ? ownLiveVoiceStore : .shared }
     private var dictationStore: GlobalVoiceInputStore { voiceRootHostID == nil ? ownDictationStore : .shared }
 
-    private var callPresenterID: UUID {
-        LiveVoicePresenter.resolve(
-            rootHostID: voiceRootHostID,
-            composerID: voiceComposerID,
-            isInsidePresentedLayer: navigator?.presentations.isEmpty == false
-        )
-    }
+    private var voice: VoiceInputViewModel { dictationStore.voiceInput(for: viewModel.draftKey) ?? nextVoice }
 
     private var isThreadLoaded: Bool {
         if case .loaded = viewModel.loadState { return true }
@@ -213,7 +208,8 @@ public struct ThreadComposerBarView: View {
                 presenterID: voiceComposerID,
                 ownsLifecycle: voiceRootHostID == nil,
                 boundThreadID: voiceRootHostID == nil ? viewModel.threadID : nil,
-                onOpenThread: navigator.map { navigator in { _ = navigator.openLinkedThread($0) } }
+                // Only the root overlay can show this call over another thread.
+                onOpenThread: nil
             )
         )
         .modifier(
@@ -222,7 +218,7 @@ public struct ThreadComposerBarView: View {
                 composerID: voiceComposerID,
                 ownerKey: viewModel.draftKey,
                 draft: dictationDraft,
-                onAdopt: { voice = $0 ?? ComposerDictationEngine.makeVoiceInput() }
+                isShown: !viewModel.isComposerSlotHidden
             )
         )
     }
@@ -303,8 +299,8 @@ public struct ThreadComposerBarView: View {
                 liveReconnectStartedAt: viewModel.liveReconnectStartedAt
             )
             ComposerDictationStatusRow(voice: voice)
-            if callPresenterID == voiceComposerID {
-                ThreadLiveVoicePillView(store: liveVoiceStore, presenterID: voiceComposerID)
+            if voiceRootHostID == nil {
+                ThreadLiveVoicePillView(store: liveVoiceStore)
             }
             if viewModel.editingQueuedEntry != nil {
                 HStack(spacing: 8) {
@@ -587,8 +583,11 @@ public struct ThreadComposerBarView: View {
 
     private func startDictation() {
         let title: String? = if case .loaded(let detail) = viewModel.loadState { detail.summary.title } else { nil }
+        let recording = voice
+        // The recording belongs to this draft from now on; another thread shown here starts with a fresh one.
+        if recording === nextVoice { nextVoice = ComposerDictationEngine.makeVoiceInput() }
         Task {
-            await dictationStore.start(voice, ownerKey: viewModel.draftKey, label: title ?? "Draft", hostID: voiceRootHostID)
+            await dictationStore.start(recording, ownerKey: viewModel.draftKey, label: title ?? "Draft", hostID: voiceRootHostID)
         }
     }
 
@@ -716,8 +715,7 @@ public struct ThreadComposerBarView: View {
                         target: target,
                         computerName: loadedDetail?.summary.machineName,
                         client: viewModel.client as? any GoatCoreLiveVoiceProviding,
-                        hostID: voiceRootHostID,
-                        presenterID: callPresenterID
+                        presenterID: voiceRootHostID ?? voiceComposerID
                     )
                 }
             case .standardSend:

@@ -160,19 +160,16 @@ public struct ThreadLiveVoiceEntryButton: View {
     }
 }
 
-/// The call pill inside the Thread Detail composer, for a composer that presents its own call (no root overlay, or a
-/// thread opened in a sheet). Everywhere else the root overlay draws `LiveCallPillView`.
+/// The call pill inside the Thread Detail composer when no root overlay is mounted to draw `LiveCallPillView`.
 public struct ThreadLiveVoicePillView: View {
     private let store: ThreadLiveVoiceSessionStore
-    private let presenterID: UUID?
 
-    public init(store: ThreadLiveVoiceSessionStore, presenterID: UUID? = nil) {
+    public init(store: ThreadLiveVoiceSessionStore) {
         self.store = store
-        self.presenterID = presenterID
     }
 
     public var body: some View {
-        LiveCallPillView(store: store, presenterID: presenterID)
+        LiveCallPillView(store: store)
     }
 }
 
@@ -184,7 +181,7 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
     @Environment(\.scenePhase) private var scenePhase
     let store: ThreadLiveVoiceSessionStore
     let presenterID: UUID
-    /// Exactly one presenter per window ends the call when the window goes to the background.
+    /// Ends the call when the app goes to the background. The root overlay does that from the app's own window.
     let ownsLifecycle: Bool
     /// Set only by a composer that owns its call: switching to another thread then ends it.
     var boundThreadID: String?
@@ -193,7 +190,7 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
     func body(content: Content) -> some View {
         presenting(content)
             .onChange(of: scenePhase) { _, next in
-                guard next == .background, ownsLifecycle, store.hostID == nil || store.hostID == presenterID else { return }
+                guard next == .background, ownsLifecycle else { return }
                 Task { await store.handleBackgroundTransition() }
             }
             .onChange(of: boundThreadID) { previous, next in

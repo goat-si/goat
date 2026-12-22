@@ -23,7 +23,7 @@ public final class VoiceInputViewModel {
     private let maxDurationSeconds: Int
     private let meterIntervalNanoseconds: UInt64
     private let availabilityOverride: Bool
-    private let isLiveCallActive: @MainActor () -> Bool
+    private let microphoneBlocker: @MainActor (VoiceInputViewModel) -> String?
 
     public private(set) var state: VoiceInputState
     public private(set) var audioLevels: [Double]
@@ -54,9 +54,9 @@ public final class VoiceInputViewModel {
         initialState: VoiceInputState = .idle,
         initialAudioLevels: [Double]? = nil,
         initialElapsedSeconds: Int = 0,
-        isLiveCallActive: @escaping @MainActor () -> Bool = { ThreadLiveVoiceSessionStore.shared.isSessionActive }
+        microphoneBlocker: @escaping @MainActor (VoiceInputViewModel) -> String? = { GlobalVoiceInputStore.microphoneBlocker(for: $0) }
     ) {
-        self.isLiveCallActive = isLiveCallActive
+        self.microphoneBlocker = microphoneBlocker
         self.permissionAuthorizer = permissionAuthorizer
         self.recorder = recorder
         self.staticTranscriber = transcriber
@@ -108,10 +108,10 @@ public final class VoiceInputViewModel {
     ) async {
         guard canStartFromCurrentPhase else { return }
 
-        // A call that outlived its thread still holds the microphone, on every screen with a composer.
-        guard !isLiveCallActive() else {
+        // A call or dictation that outlived its thread still holds the microphone, on every screen with a composer.
+        if let reason = microphoneBlocker(self) {
             clearSessionCallbacks()
-            state = VoiceInputState(phase: .error, errorMessage: "End the live voice call before dictating.", errorAction: .retry)
+            state = VoiceInputState(phase: .error, errorMessage: reason, errorAction: .retry)
             return
         }
 

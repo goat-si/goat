@@ -38,6 +38,7 @@ public final class LiveVoiceV2SessionController {
     public private(set) var sentAudioByteCount: Int = 0
     public private(set) var droppedUplinkAudioChunkCount: Int = 0
 
+    @ObservationIgnored let typedReply = LiveVoiceTypedReply()
     @ObservationIgnored var rustTransport: RustLiveVoiceV2TransportBridge?
     @ObservationIgnored private var capabilitiesByEnvironment: [String: LiveVoiceV2Capabilities] = [:]
     @ObservationIgnored private var operationToken: UInt64 = 0

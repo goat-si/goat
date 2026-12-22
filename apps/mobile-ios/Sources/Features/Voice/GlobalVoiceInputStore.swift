@@ -37,8 +37,9 @@ public final class GlobalVoiceInputStore {
     }
 
     public private(set) var session: Session?
-    /// Composers on screen per draft. A set, because a pushed copy can appear before the old one disappears.
-    private var visibleComposers: [String: Set<UUID>] = [:]
+    /// Composers on screen per draft, each with its window. Several, because a pushed copy can appear before the old one
+    /// disappears and two windows can show the same thread.
+    private var visibleComposers: [String: [UUID: UUID?]] = [:]
     @ObservationIgnored private var drafts: [String: VoiceDraftEndpoint] = [:]
 
     public init() {}
@@ -49,13 +50,13 @@ public final class GlobalVoiceInputStore {
     /// The dictation to show in the edge pill of `hostID`'s window, or nil when there is none or its composer is visible.
     public func floatingSession(hostID: UUID) -> Session? {
         guard let session, session.hostID == hostID,
-              visibleComposers[session.ownerKey, default: []].isEmpty,
+              !visibleComposers[session.ownerKey, default: [:]].values.contains(hostID),
               session.voice.presentation.statusKind != nil
         else { return nil }
         return session
     }
 
-    /// The running dictation of this draft, so a composer that comes back shows its own recording.
+    /// The dictation of this draft, shown by every composer of the draft, also one that comes back or sits in another window.
     public func voiceInput(for ownerKey: String) -> VoiceInputViewModel? {
         session?.ownerKey == ownerKey ? session?.voice : nil
     }
@@ -64,15 +65,26 @@ public final class GlobalVoiceInputStore {
         isBusy && session?.ownerKey != ownerKey
     }
 
+    /// Why `voice` may not record now: the app-wide call or another app-wide dictation holds the microphone.
+    public static func microphoneBlocker(for voice: VoiceInputViewModel) -> String? {
+        if ThreadLiveVoiceSessionStore.shared.isSessionActive { return "End the live voice call before dictating." }
+        return shared.microphoneBlocker(for: voice)
+    }
+
+    func microphoneBlocker(for voice: VoiceInputViewModel) -> String? {
+        guard isBusy, let session, session.voice !== voice else { return nil }
+        return "Finish dictating into \(session.label) first."
+    }
+
     // MARK: - Composers
 
-    public func composerDidAppear(_ composerID: UUID, ownerKey: String, draft: VoiceDraftEndpoint) {
-        visibleComposers[ownerKey, default: []].insert(composerID)
+    public func composerDidAppear(_ composerID: UUID, ownerKey: String, hostID: UUID?, draft: VoiceDraftEndpoint) {
+        visibleComposers[ownerKey, default: [:]].updateValue(hostID, forKey: composerID)
         drafts[ownerKey] = draft
     }
 
     public func composerDidDisappear(_ composerID: UUID, ownerKey: String) {
-        visibleComposers[ownerKey]?.remove(composerID)
+        visibleComposers[ownerKey]?.removeValue(forKey: composerID)
         if visibleComposers[ownerKey]?.isEmpty == true { visibleComposers[ownerKey] = nil }
         if let session, session.ownerKey == ownerKey, session.voice.presentation.statusKind == nil {
             self.session = nil
@@ -125,35 +137,55 @@ public final class GlobalVoiceInputStore {
     }
 
     private func releaseUnusedDraft(_ ownerKey: String) {
-        guard session?.ownerKey != ownerKey, visibleComposers[ownerKey, default: []].isEmpty else { return }
+        guard session?.ownerKey != ownerKey, visibleComposers[ownerKey, default: [:]].isEmpty else { return }
         drafts[ownerKey] = nil
     }
 }
 
-/// Registers a composer's draft while it is on screen and hands a returning composer its running dictation.
+/// Registers a composer's draft while its controls can be seen.
 struct ComposerDictationPresence: ViewModifier {
+    @Environment(\.liveVoiceRootHostID) private var hostID
     let store: GlobalVoiceInputStore
     let composerID: UUID
     let ownerKey: String
     let draft: VoiceDraftEndpoint
-    /// The dictation to show: the draft's running one, or nil for a fresh one after a thread switch.
-    let onAdopt: (VoiceInputViewModel?) -> Void
+    /// False while a question card takes the composer's place; the recording then moves to the edge pill.
+    let isShown: Bool
+    @State private var isOnScreen = false
+
+    private struct Registration: Equatable {
+        let ownerKey: String
+        let hostID: UUID?
+        let isVisible: Bool
+    }
 
     func body(content: Content) -> some View {
         content
             .onAppear {
-                store.composerDidAppear(composerID, ownerKey: ownerKey, draft: draft)
-                if let running = store.voiceInput(for: ownerKey) { onAdopt(running) }
+                isOnScreen = true
+                apply(Registration(ownerKey: ownerKey, hostID: hostID, isVisible: isShown), replacing: nil)
             }
-            .onDisappear { store.composerDidDisappear(composerID, ownerKey: ownerKey) }
-            .onChange(of: ownerKey) { previous, next in
-                // Without a root overlay no pill would show the recording left behind.
-                if store.session?.hostID == nil, store.voiceInput(for: previous) != nil {
-                    Task { await store.cancel() }
-                }
-                store.composerDidDisappear(composerID, ownerKey: previous)
-                store.composerDidAppear(composerID, ownerKey: next, draft: draft)
-                onAdopt(store.voiceInput(for: next))
+            .onDisappear {
+                isOnScreen = false
+                store.composerDidDisappear(composerID, ownerKey: ownerKey)
             }
+            .onChange(of: Registration(ownerKey: ownerKey, hostID: hostID, isVisible: isShown && isOnScreen)) { previous, next in
+                apply(next, replacing: previous)
+            }
+    }
+
+    private func apply(_ next: Registration, replacing previous: Registration?) {
+        if let previous, previous.ownerKey != next.ownerKey {
+            // Without a root overlay no pill would show the recording left behind.
+            if previous.hostID == nil, store.voiceInput(for: previous.ownerKey) != nil {
+                Task { await store.cancel() }
+            }
+            store.composerDidDisappear(composerID, ownerKey: previous.ownerKey)
+        }
+        if next.isVisible {
+            store.composerDidAppear(composerID, ownerKey: next.ownerKey, hostID: next.hostID, draft: draft)
+        } else {
+            store.composerDidDisappear(composerID, ownerKey: next.ownerKey)
+        }
     }
 }

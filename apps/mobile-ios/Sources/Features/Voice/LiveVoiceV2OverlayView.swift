@@ -154,7 +154,6 @@ public struct LiveVoiceV2OverlayView: View {
     public let onOpenThread: ((String) -> Void)?
 
     @State private var showByokSettings = false
-    @State private var typedReply = LiveVoiceTypedReply()
 
     public init(
         controller: LiveVoiceV2SessionController,
@@ -177,6 +176,9 @@ public struct LiveVoiceV2OverlayView: View {
         self.onOpenSystemSettings = onOpenSystemSettings
         self.onOpenThread = onOpenThread
     }
+
+    /// Kept with the call, so minimizing does not lose what was typed.
+    private var typedReply: LiveVoiceTypedReply { controller.typedReply }
 
     public var body: some View {
         VStack(spacing: 0) {
