@@ -244,6 +244,17 @@ final class Build23HostRebootReconnectTests: XCTestCase {
         XCTAssertTrue(isOnline(client))
     }
 
+    func testAHostThatClosesWith4401WhileRestartingIsRedialedWithoutAnyUserAction() async throws {
+        let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering)
+        let client = makeClient(bridge: bridge, host: host, backoff: 0.02)
+        _ = try await client.loadWorkspaceSnapshot()
+        await settle(client)
+        dropFromPen(bridge, socketID: try XCTUnwrap(socketID(client)), code: 4401, refusal: nil)
+        await waitUntil("The client redials on its own") { bridge.openedSockets.count == 2 }
+        await settle(client)
+        XCTAssertTrue(isOnline(client))
+    }
+
     func testForegroundRecoversAHostThatRefusedAsUnregistered() async throws {
         let bridge = FakeNativeClientBridge(), host = HostSwitch(.wedged)
         let client = makeClient(bridge: bridge, host: host)

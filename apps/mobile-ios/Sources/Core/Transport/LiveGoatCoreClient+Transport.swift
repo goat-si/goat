@@ -382,7 +382,7 @@ extension LiveGoatCoreClient {
         clearPendingDialTimestamp(environmentID: envID)
         let wasGoverned = socketGovernor.shouldAutoReconnect(environmentID: envID)
         socketGovernor.releaseSocket(environmentID: envID, socketID: socketID)
-        let closeCode = UniFFINativeClientBridge.parseSocketCloseCode(from: detail)
+        let closeCode = effectiveSocketCloseCode(environmentID: envID, socketID: socketID, detail: detail)
         let isRevoked = closeCode == 4401
         let (wasActive, wasPending, shouldRetry, allOffline) = lock.withLock { () -> (Bool, Bool, Bool, Bool) in
             let activeMatch = (socketIDByEnv[envID] == socketID || socketID.isEmpty)

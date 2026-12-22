@@ -348,6 +348,7 @@ public struct ThreadsTabView: View {
                 .refreshable {
                     // RN fires a light impact as the pull starts (`use-environment-pull-refresh.ts:38-41`).
                     viewModel.effects.lightImpact()
+                    await workspace.recoverConnections()
                     await refreshAll()
                 }
                 .onChange(of: scrollTarget) { _, target in
