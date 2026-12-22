@@ -173,6 +173,9 @@ extension ThreadDetailViewModel {
     /// The screen shows saved messages that no page from the machine confirmed yet.
     var needsFirstPage: Bool { opening.client != nil && !opening.isFromHost && !opening.isHolding }
 
+    /// Saved messages are on screen while the machine is asked for the newest ones.
+    var awaitsFirstPage: Bool { opening.client != nil && !opening.isFromHost && opening.isRequesting }
+
     /// A signed-out machine takes no message. A deleted thread has no loaded messages, so it cannot send either.
     var opensForSending: Bool { opening.failure?.kind != .signInRequired }
 
