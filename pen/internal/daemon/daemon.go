@@ -787,9 +787,10 @@ type uplinkSlot struct {
 	lostDuringRenewal atomic.Bool
 	// takesOver is set on a renewal uplink until it first came up: renewSlot decides whom that first up is news to.
 	takesOver atomic.Bool
-	// relieved closes on a renewal uplink once the slot it renews received its 4409.
-	relieved     chan struct{}
-	relievedOnce sync.Once
+	// oldEnded closes on a renewal uplink once the socket it renews has ended, by its 4409 or otherwise. What the end
+	// was (replacedDuringRenewal, lostDuringRenewal) is recorded before.
+	oldEnded     chan struct{}
+	oldEndedOnce sync.Once
 	// taken closes once the relay took this renewal uplink: its first pong, or the 4409 the old socket got for it.
 	taken     chan struct{}
 	takenOnce sync.Once
@@ -830,7 +831,7 @@ func (sl *uplinkSlot) dialedDigest() [32]byte {
 
 func (sl *uplinkSlot) markTaken() { sl.takenOnce.Do(func() { close(sl.taken) }) }
 
-func (sl *uplinkSlot) markRelieved() { sl.relievedOnce.Do(func() { close(sl.relieved) }) }
+func (sl *uplinkSlot) markOldEnded() { sl.oldEndedOnce.Do(func() { close(sl.oldEnded) }) }
 
 func (sl *uplinkSlot) markDropped() { sl.droppedOnce.Do(func() { close(sl.dropped) }) }
 
@@ -894,7 +895,7 @@ func (d *Daemon) addSlotLocked(url, source string) {
 func (d *Daemon) newSlotLocked(url, source string, renews *uplinkSlot) *uplinkSlot {
 	ctx, cancel := context.WithCancel(d.runCtx)
 	sl := &uplinkSlot{url: url, source: source, cancel: cancel, state: "connecting", taken: make(chan struct{}),
-		dropped: make(chan struct{}), relieved: make(chan struct{})}
+		dropped: make(chan struct{}), oldEnded: make(chan struct{})}
 	if renews != nil {
 		sl.renews.Store(renews)
 		sl.takesOver.Store(true)
@@ -933,10 +934,12 @@ func (d *Daemon) newSlotLocked(url, source string, renews *uplinkSlot) *uplinkSl
 		if sl.retired.Load() {
 			return
 		}
-		if !up && sl.renewal.Load() != nil {
-			// Most likely the relay replacing this socket with the renewal uplink; renewSlot settles the state.
+		if fresh := sl.renewal.Load(); !up && fresh != nil {
+			// Most likely the relay replacing this socket with the renewal uplink (OnReplaced follows); renewSlot
+			// settles the state.
 			if !sl.up.Replaced() {
 				sl.lostDuringRenewal.Store(true)
+				fresh.markOldEnded()
 			}
 			return
 		}
@@ -956,7 +959,7 @@ func (d *Daemon) newSlotLocked(url, source string, renews *uplinkSlot) *uplinkSl
 		}
 		if fresh := sl.renewal.Load(); fresh != nil {
 			sl.replacedDuringRenewal.Store(true)
-			fresh.markRelieved()
+			fresh.markOldEnded()
 			fresh.markTaken()
 			return
 		}

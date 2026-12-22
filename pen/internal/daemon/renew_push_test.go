@@ -356,6 +356,18 @@ func (p *freezingProxy) freeze() {
 	}
 }
 
+// cut closes the connections freeze left open.
+func (p *freezingProxy) cut() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, pr := range p.pairs {
+		if pr.frozen.Load() {
+			pr.a.Close()
+			pr.b.Close()
+		}
+	}
+}
+
 // revokeRig is a mesh of a, b and c on one relay: a, which signs, reaches the relay itself, b only through proxy, and c is
 // a key no process runs for. a and b hold entitlements, and a's pushes give up after 500 ms.
 type revokeRig struct {
@@ -569,5 +581,49 @@ func TestAnInBandRenewalPushesOnceToMembersThatAreBehind(t *testing.T) {
 			}
 			log.quiet(t, "an in-band renewal with nobody left to tell")
 		})
+	}
+}
+
+// The dead uplink is noticed while the renewal still waits for its 4409. That ends the wait at once: the old slot must
+// be retired before it dials again, or the relay would replace the new uplink with it. Everyone is synced all the same.
+func TestALossDuringTheHandoverWaitEndsItBeforeTheOldUplinkRedials(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	asked := make(chan struct{}, 1)
+	r := startRevokeRig(t, ctx, legacyRelay, func(o *Options) {
+		o.HandoverAfter = func(time.Duration) <-chan time.Time {
+			asked <- struct{}{}
+			return nil // the wait never runs out by itself
+		}
+	})
+	slot := func() *uplinkSlot {
+		r.b.d.upMu.Lock()
+		defer r.b.d.upMu.Unlock()
+		return r.b.d.slots[0]
+	}
+	old := slot()
+	r.proxy.freeze()
+	r.revokeUnheard(t, ctx)
+	next := rotateTokenUntil(t, r.priv, r.b.d.nodeID, "jti_rig_wait", time.Now().Add(55*time.Minute))
+	if !r.b.d.applyRefreshedEntitlement("acct_rotate_01", "https://auth.example", next) {
+		t.Fatal("the refresh was refused")
+	}
+	select {
+	case <-asked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the renewal never waited for the old uplink's 4409")
+	}
+	r.rs.DrainUplinks(r.b.d.NodeID())
+	r.proxy.cut()
+	waitFor(t, 5*time.Second, "the renewal still waits for the 4409 of an uplink that is gone", func() bool { return slot() != old })
+	waitFor(t, 5*time.Second, "b was not synced after the loss", func() bool { return !r.bCountsC() })
+	// The old uplink would have dialed again within 500 ms.
+	short, stop := context.WithTimeout(ctx, 700*time.Millisecond)
+	defer stop()
+	if err := r.rs.NextUplink(short, r.b.d.NodeID()); err == nil {
+		t.Fatal("the old uplink dialed again and replaced the new one")
+	}
+	if got := r.b.d.status().Uplink; got != "up" {
+		t.Fatalf("b's uplink is %s after the renewal, want up", got)
 	}
 }

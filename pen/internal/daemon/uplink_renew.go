@@ -216,8 +216,10 @@ func (d *Daemon) renewSlot(ctx context.Context, old *uplinkSlot, silent bool) bo
 		if after == nil {
 			after = time.After
 		}
+		// Any end of the old socket ends the wait: once lost, the old uplink dials again within half a second, and the
+		// relay would replace the new one with it unless the old slot is retired by then.
 		select {
-		case <-fresh.relieved:
+		case <-fresh.oldEnded:
 		case <-after(handoverWait):
 		case <-fresh.dropped:
 		case <-ctx.Done():
