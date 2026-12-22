@@ -269,6 +269,7 @@ enum ThreadChildWakeOutcome: Equatable {
 struct ThreadInternalDeliveryCardView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.goatOpenFeedFile) private var openFeedFile
     @Environment(\.goatOpenThreadReference) private var openThreadReference
     @Environment(\.threadDeliveryContext) private var deliveryContext
@@ -387,30 +388,35 @@ struct ThreadInternalDeliveryCardView: View {
     private func childWakeHeader(title: String, target: ThreadDeliveryResolvedTarget?) -> some View {
         let outcome = ThreadChildWakeOutcome(status: presentation.childStatus)
         let status = outcome.label(locale: effectiveLocale)
-        return HStack(spacing: 8) {
-            Circle()
-                .fill(outcome.color(in: palette))
-                .frame(width: 8, height: 8)
-                .accessibilityHidden(true)
-            if openThreadReference != nil, target != nil {
-                Button { openSourceThread(target) } label: {
-                    HStack(spacing: 4) {
-                        childWakeTitle(title)
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(palette.iconMuted.color)
-                            .accessibilityHidden(true)
+        // At accessibility sizes the status needs its own line, or it would squeeze the title down to an ellipsis.
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(outcome.color(in: palette))
+                    .frame(width: 8, height: 8)
+                    .accessibilityHidden(true)
+                if openThreadReference != nil, target != nil {
+                    Button { openSourceThread(target) } label: {
+                        HStack(spacing: 4) {
+                            childWakeTitle(title)
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(palette.iconMuted.color)
+                                .accessibilityHidden(true)
+                        }
+                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                        .contentShape(Rectangle())
                     }
-                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isKo ? "\(title) 열기" : "Open \(title)")
+                } else {
+                    childWakeTitle(title)
                 }
-                .buttonStyle(.plain)
-                .layoutPriority(1)
-                .accessibilityLabel(isKo ? "\(title) 열기" : "Open \(title)")
-            } else {
-                childWakeTitle(title)
-                    .layoutPriority(1)
             }
+            .layoutPriority(1)
             if hasReport {
                 Button { toggleExpanded() } label: { childWakeTrailing(status: status, outcome: outcome) }
                     .buttonStyle(.plain)
@@ -428,7 +434,9 @@ struct ThreadInternalDeliveryCardView: View {
         Text(title)
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(palette.foreground.color)
-            .lineLimit(1)
+            .lineLimit(isExpanded ? nil : (dynamicTypeSize.isAccessibilitySize ? 3 : 1))
+            .multilineTextAlignment(.leading)
+            .padding(.vertical, 8)
     }
 
     @ViewBuilder
@@ -461,6 +469,7 @@ struct ThreadInternalDeliveryCardView: View {
                     .frame(width: 24)
             }
         }
+        .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 8 : 0)
         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
         .contentShape(Rectangle())
     }

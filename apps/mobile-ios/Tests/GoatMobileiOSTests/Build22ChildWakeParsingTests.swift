@@ -230,10 +230,24 @@ final class Build22ChildWakeParsingTests: XCTestCase {
         }
     }
 
+    func testAccessibilityTextSizesGiveTheStatusItsOwnLine() throws {
+        let card = try delivery(message(Self.payload))
+        func height(_ size: DynamicTypeSize) throws -> Int {
+            try render(
+                card, expanded: false, palette: .light, scheme: .light, locale: Self.english, name: "collapsed-\(size)", typeSize: size
+            ).height
+        }
+        XCTAssertLessThan(try height(.xxxLarge), try height(.large) + 2 * 40)
+        for size in [DynamicTypeSize.accessibility1, .accessibility3, .accessibility5] {
+            XCTAssertGreaterThanOrEqual(try height(size), try height(.large) + 2 * 40, "\(size)")
+        }
+    }
+
     /// Set `GOAT_B22_RENDER_DIR` to keep the PNGs for a visual check.
     private func render(
         _ presentation: ThreadInternalDeliveryPresentation, expanded: Bool,
-        palette: GoatColorPalette, scheme: ColorScheme, locale: Locale, name: String
+        palette: GoatColorPalette, scheme: ColorScheme, locale: Locale, name: String,
+        typeSize: DynamicTypeSize = .large
     ) throws -> CGImage {
         let view = ThreadInternalDeliveryCardView(
             presentation: presentation, timestampLabel: "11:42 AM", attachments: [], inlineAttachmentIDs: [],
@@ -245,6 +259,7 @@ final class Build22ChildWakeParsingTests: XCTestCase {
         .environment(\.goatPalette, palette)
         .environment(\.colorScheme, scheme)
         .environment(\.locale, locale)
+        .environment(\.dynamicTypeSize, typeSize)
         .environment(\.goatOpenThreadReference, { @Sendable _ in })
         .environment(\.threadFeedStaticRendering, true)
         let renderer = ImageRenderer(content: view)
