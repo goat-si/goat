@@ -138,11 +138,6 @@ pub fn handle_edge_delivery(
     if delivery.hub_epoch != current_epoch {
         return (WebhookEdgeAck::HubOffline, Some("hub_epoch_mismatch"));
     }
-    // No gateway endpoint declares a URL secret yet (Stage 1): a delivery that carries one is not for any
-    // endpoint here, so it is refused like an unknown route instead of being accepted without the check.
-    if delivery.url_secret.is_some() {
-        return (WebhookEdgeAck::Rejected(404), None);
-    }
     let Ok(body) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&delivery.body_b64)
     else {
         return (WebhookEdgeAck::Rejected(400), None);
@@ -155,10 +150,18 @@ pub fn handle_edge_delivery(
         }
         headers.insert(lower, value.clone());
     }
-    headers.insert("x-goat-internal-path".into(), delivery.path.clone());
+    // Recorded under the Hub's own route: neither the public token nor a URL secret reaches the outbox.
+    headers.insert(
+        "x-goat-internal-path".into(),
+        format!("/v1/hooks/{}", delivery.webhook_id),
+    );
+    if let Some(url_secret) = &delivery.url_secret {
+        headers.insert("x-goat-internal-path-secret".into(), url_secret.clone());
+    }
     headers.insert("x-goat-internal-query".into(), delivery.query.clone());
     let mut request = InboundWebhookRequest::new(delivery.webhook_id.clone(), headers, body);
     request.source_ip = Some(delivery.peer_ip.clone());
+    request.refuse_undeclared_url_secret = true;
     let result = gateway.verify_delivery(&request);
     (edge_ack_for(&result), edge_error_code(&result))
 }

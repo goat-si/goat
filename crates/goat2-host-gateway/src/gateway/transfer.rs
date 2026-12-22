@@ -29,9 +29,9 @@ use serde::{Deserialize, Serialize};
 use super::outbox::PendingWebhook;
 use super::store::{
     GatewayStore, GatewayStoreError, decode_signature_encoding, encode_webhook_scheme,
-    tighten_sqlite_files_best_effort,
+    set_url_secret_ref, tighten_sqlite_files_best_effort, url_secret_ref,
 };
-use super::webhooks::{WebhookAuthScheme, WebhookEndpoint, WebhookSecret};
+use super::webhooks::{WebhookAuthScheme, WebhookEndpoint, WebhookSecret, WebhookUrlSecret};
 use crate::secrets::store::SecretStore;
 
 /// One consistent copy of a webhook's gateway state, taken on the source Hub. Holds the plaintext secret in
@@ -52,6 +52,8 @@ pub struct StagedWebhookImport {
     pub scheme: WebhookAuthScheme,
     pub timestamp_in_signed_payload: bool,
     pub sealed_secret: SealedWebhookSecret,
+    /// The declared URL secret, sealed like the signing secret. Present exactly when config says one is required.
+    pub sealed_url_secret: Option<SealedWebhookSecret>,
     pub replay_nonces: Vec<(String, u64)>,
     pub outbox: Vec<PendingWebhook>,
 }
@@ -66,6 +68,8 @@ struct StagedEndpointRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     auth_mode: Option<String>,
     timestamp_in_signed_payload: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sealed_url_secret: Option<SealedWebhookSecret>,
 }
 
 fn ms_i64(ms: u64) -> Result<i64, GatewayStoreError> {
@@ -91,7 +95,8 @@ impl GatewayStore {
             .query_row(
                 "SELECT scheme, signature_header, timestamp_header, signature_prefix, encoding, \
                  replay_window_secs, max_payload_bytes, rate_limit_per_minute, held, \
-                 timestamp_in_signed_payload, secret_ref, auth_mode \
+                 timestamp_in_signed_payload, secret_ref, auth_mode, \
+                 (SELECT u.secret_ref FROM webhook_url_secrets u WHERE u.webhook_id = ?1) \
                  FROM webhook_endpoints WHERE webhook_id = ?1",
                 params![webhook_id],
                 |row| {
@@ -108,6 +113,7 @@ impl GatewayStore {
                         row.get::<_, i64>(9)?,
                         row.get::<_, String>(10)?,
                         row.get::<_, Option<String>>(11)?,
+                        row.get::<_, Option<String>>(12)?,
                     ))
                 },
             )
@@ -126,6 +132,7 @@ impl GatewayStore {
             ts_signed_raw,
             secret_ref,
             auth_mode,
+            url_secret,
         )) = row
         else {
             return Ok(None);
@@ -150,8 +157,9 @@ impl GatewayStore {
             rate_limit_per_minute: u32::try_from(rate_limit_raw)
                 .map_err(|_| GatewayStoreError::CorruptData("invalid rate_limit_per_minute"))?,
             held: held_raw != 0,
+            url_secret_required: false,
         };
-        Ok(Some(WebhookEndpoint {
+        let endpoint = WebhookEndpoint {
             config,
             secret,
             timestamp_in_signed_payload: ts_signed_raw != 0,
@@ -159,7 +167,11 @@ impl GatewayStore {
                 &scheme_raw,
                 auth_mode.as_deref(),
             )?,
-        }))
+            url_secret: None,
+        };
+        Ok(Some(
+            endpoint.with_url_secret(self.read_url_secret(url_secret)?),
+        ))
     }
 
     /// Unexpired replay nonces of one webhook (read only; expired rows are left for the next prune).
@@ -235,22 +247,30 @@ impl GatewayStore {
     ) -> Result<(), GatewayStoreError> {
         let webhook_id = import.config.webhook_id.as_str();
         // The same bounds a registration gets: an endpoint the gateway would refuse to load is never staged.
+        const INVALID: GatewayStoreError =
+            GatewayStoreError::CorruptData("invalid staged endpoint");
         let probe = WebhookEndpoint {
             config: import.config.clone(),
-            secret: WebhookSecret::new(vec![1])
-                .map_err(|_| GatewayStoreError::CorruptData("invalid staged endpoint"))?,
+            secret: WebhookSecret::new(vec![1]).map_err(|_| INVALID)?,
             timestamp_in_signed_payload: import.timestamp_in_signed_payload,
             scheme: import.scheme,
+            // Stands in for the sealed value: a declared secret without one, or the reverse, is refused here.
+            url_secret: import
+                .sealed_url_secret
+                .as_ref()
+                .map(|_| WebhookUrlSecret::new("staged-url-secret"))
+                .transpose()
+                .map_err(|_| INVALID)?,
         };
-        super::webhooks::validate_endpoint(&probe)
-            .map_err(|_| GatewayStoreError::CorruptData("invalid staged endpoint"))?;
+        super::webhooks::validate_endpoint(&probe).map_err(|_| INVALID)?;
         let endpoint_json = serde_json::to_string(&StagedEndpointRecord {
             config: import.config.clone(),
             scheme: encode_webhook_scheme(import.scheme).to_owned(),
             auth_mode: super::store::encode_webhook_auth_mode(import.scheme).map(str::to_owned),
             timestamp_in_signed_payload: import.timestamp_in_signed_payload,
+            sealed_url_secret: import.sealed_url_secret.clone(),
         })
-        .map_err(|_| GatewayStoreError::CorruptData("invalid staged endpoint"))?;
+        .map_err(|_| INVALID)?;
         let sealed_json = serde_json::to_string(&import.sealed_secret)
             .map_err(|_| GatewayStoreError::CorruptData("invalid sealed secret"))?;
         let mut conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
@@ -396,6 +416,7 @@ impl GatewayStore {
                 )?,
                 timestamp_in_signed_payload: record.timestamp_in_signed_payload,
                 sealed_secret,
+                sealed_url_secret: record.sealed_url_secret,
                 replay_nonces,
                 outbox,
             });
@@ -412,6 +433,7 @@ impl GatewayStore {
         transfer_id: &str,
         webhook_id: &str,
         secret: &WebhookSecret,
+        url_secret: Option<&WebhookUrlSecret>,
     ) -> Result<(), GatewayStoreError> {
         let staged = self
             .staged_webhook_transfer(transfer_id)?
@@ -419,10 +441,22 @@ impl GatewayStore {
             .find(|s| s.config.webhook_id == webhook_id)
             .ok_or(GatewayStoreError::CorruptData("no staged webhook"))?;
         let cfg = &staged.config;
+        if cfg.url_secret_required != url_secret.is_some() {
+            return Err(GatewayStoreError::CorruptData(
+                "staged url secret not opened",
+            ));
+        }
         let secret_ref = format!("webhook-{}", uuid::Uuid::new_v4());
         self.secrets
             .create(&secret_ref, secret.as_bytes())
             .map_err(|_| GatewayStoreError::Io)?;
+        let url_ref = match self.create_url_secret(url_secret) {
+            Ok(url_ref) => url_ref,
+            Err(err) => {
+                self.remove_secret_refs([secret_ref]);
+                return Err(err);
+            }
+        };
         let mut conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let result = (|| {
             let tx = sql(conn.transaction_with_behavior(TransactionBehavior::Immediate))?;
@@ -486,20 +520,19 @@ impl GatewayStore {
                  WHERE transfer_id = ?1 AND webhook_id = ?2",
                 params![transfer_id, webhook_id],
             ))?;
+            let old_url_ref = set_url_secret_ref(&tx, webhook_id, url_ref.as_deref())?;
             sql(tx.commit())?;
-            Ok(old_ref)
+            Ok([old_ref, old_url_ref])
         })();
         drop(conn);
         match result {
-            Ok(old_ref) => {
-                if let Some(old_ref) = old_ref.filter(|r| r != &secret_ref) {
-                    let _ = self.secrets.remove(&old_ref);
-                }
+            Ok(replaced) => {
+                self.remove_secret_refs(replaced.into_iter().flatten());
                 tighten_sqlite_files_best_effort(&self.path);
                 Ok(())
             }
             Err(err) => {
-                let _ = self.secrets.remove(&secret_ref);
+                self.remove_secret_refs([Some(secret_ref), url_ref].into_iter().flatten());
                 Err(err)
             }
         }
@@ -565,6 +598,7 @@ impl GatewayStore {
                 |row| row.get(0),
             )
             .optional())?;
+        let old_url_ref = url_secret_ref(&tx, webhook_id)?;
         let ours = matches!(
             fence_of(&tx, webhook_id)?,
             Some((t, role)) if t == transfer_id && role == "target"
@@ -586,8 +620,8 @@ impl GatewayStore {
         clear_staged(&tx, transfer_id, None)?;
         sql(tx.commit())?;
         drop(conn);
-        if ours && let Some(old_ref) = old_ref {
-            let _ = self.secrets.remove(&old_ref);
+        if ours {
+            self.remove_secret_refs([old_ref, old_url_ref].into_iter().flatten());
         }
         tighten_sqlite_files_best_effort(&self.path);
         Ok(())
@@ -749,6 +783,7 @@ impl GatewayStore {
                 |row| row.get(0),
             )
             .optional())?;
+        let old_url_ref = url_secret_ref(&tx, webhook_id)?;
         sql(tx.execute(
             "DELETE FROM webhook_replay_nonces WHERE webhook_id = ?1",
             params![webhook_id],
@@ -775,9 +810,7 @@ impl GatewayStore {
         ))?;
         sql(tx.commit())?;
         drop(conn);
-        if let Some(old_ref) = old_ref {
-            let _ = self.secrets.remove(&old_ref);
-        }
+        self.remove_secret_refs([old_ref, old_url_ref].into_iter().flatten());
         tighten_sqlite_files_best_effort(&self.path);
         Ok(())
     }

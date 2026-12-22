@@ -326,6 +326,19 @@ pub fn export_portable_webhook(
             )
         })
         .transpose()?;
+    let sealed_url_secret = gateway_snapshot
+        .endpoint
+        .url_secret
+        .as_ref()
+        .map(|secret| {
+            crypto::seal_url_secret(
+                secret,
+                &request.transfer_id,
+                &request.target_hub_node_id,
+                &target_public,
+            )
+        })
+        .transpose()?;
     let sig = signer.sign(&OldHubWebhookLeaseRevoked::signing_bytes(
         request.old_hub_epoch,
         &source_node_id,
@@ -343,6 +356,7 @@ pub fn export_portable_webhook(
         timestamp_in_signed_payload: gateway_snapshot.endpoint.timestamp_in_signed_payload,
         sealed_secret,
         sealed_url_token,
+        sealed_url_secret,
         replay_nonces: gateway_snapshot.replay_nonces,
         outbox: gateway_snapshot.outbox,
         proof: ActivationProof::LeaseRevoked(OldHubWebhookLeaseRevoked {
@@ -566,6 +580,7 @@ pub fn stage_portable_webhook(
         scheme: bundle.scheme.into(),
         timestamp_in_signed_payload: bundle.timestamp_in_signed_payload,
         sealed_secret: bundle.sealed_secret.clone(),
+        sealed_url_secret: bundle.sealed_url_secret.clone(),
         replay_nonces: bundle.replay_nonces.clone(),
         outbox: bundle.outbox.clone(),
     };
@@ -654,8 +669,25 @@ fn finish_activation(
             return Err(TransferError::InvalidState);
         }
         let secret = open_staged_secret(&staged[0].sealed_secret, &journal, keys)?;
+        let url_secret = staged[0]
+            .sealed_url_secret
+            .as_ref()
+            .map(|sealed| {
+                crypto::open_url_secret(
+                    sealed,
+                    &journal.transfer_id,
+                    &journal.target_hub_node_id,
+                    &keys.own_x25519_secret()?,
+                )
+            })
+            .transpose()?;
         gateway
-            .activate_staged_webhook(&journal.transfer_id, &journal.webhook_id, &secret)
+            .activate_staged_webhook(
+                &journal.transfer_id,
+                &journal.webhook_id,
+                &secret,
+                url_secret.as_ref(),
+            )
             .map_err(|_| TransferError::Gateway)?;
     } else if gateway
         .load_webhook_endpoint(&journal.webhook_id)

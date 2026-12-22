@@ -619,6 +619,7 @@ fn consumer_sees_no_staged_rows_until_promotion() {
                 scheme: bundle.scheme.into(),
                 timestamp_in_signed_payload: bundle.timestamp_in_signed_payload,
                 sealed_secret: bundle.sealed_secret.clone(),
+                sealed_url_secret: bundle.sealed_url_secret.clone(),
                 replay_nonces: bundle.replay_nonces.clone(),
                 outbox: bundle.outbox.clone(),
             },

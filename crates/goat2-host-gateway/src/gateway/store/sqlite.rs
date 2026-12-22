@@ -227,6 +227,13 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             role TEXT NOT NULL,
             created_at_ms INTEGER NOT NULL
         );
+        -- A declared URL secret (#6402), by reference into the file secret store. A table of its own, so a routine
+        -- save, which rewrites the endpoint row, leaves it alone. It goes with its endpoint.
+        CREATE TABLE IF NOT EXISTS webhook_url_secrets (
+            webhook_id TEXT PRIMARY KEY NOT NULL,
+            secret_ref TEXT NOT NULL,
+            FOREIGN KEY (webhook_id) REFERENCES webhook_endpoints(webhook_id) ON DELETE CASCADE
+        );
         CREATE TABLE IF NOT EXISTS webhook_signature_proofs (
             delivery_id TEXT PRIMARY KEY NOT NULL, verified INTEGER NOT NULL
         );",
