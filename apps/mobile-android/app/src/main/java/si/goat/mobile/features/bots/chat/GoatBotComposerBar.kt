@@ -1,5 +1,7 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.features.threads.composer.rememberMentionLabels
+import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -388,6 +390,7 @@ private fun GoatBotComposerBarContent(
         val onPasteImages = ingestPastedUris.takeIf { canSend && slice.attachmentsSupported && !dictationActive }
         val hasExtras = slice.attachments.isNotEmpty() || triggers.targetBot != null
         BotTypedApprovalHint(typedApproval.word(slice.composerText, hasExtras))
+        slice.followUpMode?.let { GoatBotFollowUpModeRow(it, viewModel::selectFollowUpMode) }
 
         GoatComposerCapsule(
             modifier = Modifier.fillMaxWidth(),
@@ -466,9 +469,11 @@ private fun GoatBotComposerBarContent(
                 BotImagePasteTarget(onImages = onPasteImages) {
                     GoatComposerFieldText(
                         value = slice.composerText,
+                        visualTransformation = rememberMentionLabels(),
+                        reviseEdit = ComposerMentionLinks::keepWhole,
                         onValueChange = triggers.onTextEdited,
                         placeholder = slice.placeholder,
-                        enabled = canSend,
+                        enabled = slice.canType,
                         externalRevision = externalRevision + triggers.triggerRevision,
                         resetKey = slice.conversationKey,
                         onPasteImageUris = onPasteImages?.let { onDroppedImageUris },

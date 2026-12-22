@@ -154,16 +154,8 @@ extension GoatBotFullViewModel {
     /// Shares `stopPending` with `stop()` so double-tapping Stop and Switch now only interrupts once
     /// (RN `GoatBotScreen.stopTurn.test.tsx:207`). Works even when the user has typed a draft.
     public func switchNowFromDeferredSwitch() async {
-        guard deferredProviderSwitch != nil, turnRunning, chatCanSend, !stopPending, let bot, let chatID else { return }
-        stopPending = true
-        let captured = generation
-        do {
-            try await service.stopTurn(botID: bot.id, chatID: chatID)
-        } catch {
-            guard captured == generation else { return }
-            stopPending = false
-            if !(error is CancellationError) { banner = Self.message(for: error) }
-        }
+        guard deferredProviderSwitch != nil, turnRunning, chatCanSend, !stopPending else { return }
+        await requestStop()
     }
 
     /// Compares two provider selections by exact case-insensitive `instanceId` whenever both sides

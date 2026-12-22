@@ -268,6 +268,7 @@ impl CuaAppEngine {
             let group_tool = match method {
                 AppMethod::InvokeMenu => Some("invoke_menu"),
                 AppMethod::SelectText => Some("select_text"),
+                AppMethod::SelectOption => Some("select_option"),
                 AppMethod::Hover => Some("move_cursor"),
                 other => input_tool(other),
             };
@@ -455,7 +456,17 @@ impl CuaAppEngine {
                 Ok(reply)
             }
             AppMethod::Screenshot => {
+                let used_by_person = self
+                    .refuse_window_yield(ctx.binding.map(|binding| binding.window_id))
+                    .is_err();
                 let reply = self.observe(inner, &ctx, &args, true).await?;
+                // A picture lets input go on after a person used the window, but places nothing anew.
+                if used_by_person
+                    && let Some(bound) =
+                        Self::bound_key(&ctx).and_then(|key| inner.bound.get_mut(&key))
+                {
+                    bound.frames_outdated = true;
+                }
                 self.mark_window_observed(ctx.binding.map(|binding| binding.window_id));
                 Ok(reply)
             }
@@ -466,17 +477,21 @@ impl CuaAppEngine {
                     Self::bound_window(inner, &ctx)?;
                     return Ok(hover::hover_unavailable_on_this_os());
                 }
-                self.input(inner, &ctx, "move_cursor", &args, batch_info)
+                self.input_guarded(inner, &ctx, "move_cursor", &args, batch_info)
                     .await
                     .map(hover::hover_reply)
             }
             AppMethod::InvokeMenu => self.invoke_menu(inner, &ctx, &args).await,
             AppMethod::LaunchApp => self.launch(inner, &ctx, &args).await,
             AppMethod::SelectText => self.select_text(inner, &ctx, &args).await,
+            AppMethod::SelectOption => self.select_option(inner, &ctx, &args).await,
             AppMethod::FillSecret => self.fill_secret(inner, &ctx, &args).await,
             AppMethod::FillLogin => self.fill_login(inner, &ctx, &args).await,
             other => match input_tool(other) {
-                Some(tool) => self.input(inner, &ctx, tool, &args, batch_info).await,
+                Some(tool) => {
+                    self.input_guarded(inner, &ctx, tool, &args, batch_info)
+                        .await
+                }
                 None => Err(not_sent(
                     "unsupported",
                     "This app method is not available in this build yet.",

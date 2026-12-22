@@ -569,6 +569,7 @@ impl TaskRecord {
             gate_timeout_ms: self.gate_timeout_ms,
             timing: (self.timing != StoredTiming::default()).then(|| self.timing.clone()),
             webhook_routing: None,
+            webhook_public_address: None,
         }
     }
 }
@@ -610,6 +611,10 @@ pub struct TaskView {
     /// only the owner's WebSocket view ([goat2_contracts::ScheduledTaskView]) carries it.
     #[serde(skip)]
     pub webhook_path: Option<WebhookPath>,
+    /// Webhook routines: the whole address on a connected relay (#6402). It carries the same kind of credentials as
+    /// the path and is kept out of agent JSON the same way.
+    #[serde(skip)]
+    pub webhook_public_address: Option<WebhookPath>,
     /// Optional 0-token pre-check command; omitted when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_script: Option<String>,

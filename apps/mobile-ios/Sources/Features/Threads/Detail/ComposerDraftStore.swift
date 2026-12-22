@@ -146,21 +146,46 @@ public final class ComposerDraftStore: @unchecked Sendable {
         return record
     }
 
+    private func readDrafts() throws -> [String: ComposerDraftRecord] {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return [:] }
+        let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601
+        let roots = Self.ContainerRoots.current()
+        return try d.decode(FileShape.self, from: Data(contentsOf: fileURL)).drafts.mapValues { rec in
+            ComposerDraftRecord(text: rec.text, attachments: rec.attachments.map { att in
+                let uri = Self.rebaseAttachmentPath(att.localURI, roots: roots)
+                return ComposerDraftRecord.Attachment(ComposerAttachmentItem(id: att.id, fileName: att.fileName, mimeType: att.mimeType, sizeLabel: att.sizeLabel, localURI: uri), localURI: uri)
+            }, updatedAt: rec.updatedAt)
+        }
+    }
+
+    /// Reads the file again after a failed first read, such as one made while the phone was locked. What was typed or
+    /// cleared meanwhile wins over the file. Runs before every save; until it works nothing overwrites the file.
+    private func retryFailedHydration() {
+        guard lock.withLock({ _hydrationFailed }), let loaded = try? readDrafts() else { return }
+        let restored = lock.withLock { () -> [String] in
+            guard _hydrationFailed else { return [] }
+            var merged: [String] = []
+            for (k, rec) in loaded where !touchedKeysBeforeHydration.contains(k) { drafts[k] = rec; merged.append(k) }
+            touchedKeysBeforeHydration.removeAll()
+            _hydrationFailed = false; _lastWriteError = nil
+            return merged
+        }
+        for key in restored { postDraftChange(for: key, hydrated: true) }
+    }
+
+    /// Tries the read again a few times without waiting for the next edit.
+    private func scheduleHydrationRetry(attempt: Int = 0) {
+        guard attempt < 6 else { return }
+        scheduler(TimeInterval(1 << attempt)) { [weak self] in
+            guard let self, self.hydrationFailed else { return }
+            self.flush()
+            if self.hydrationFailed { self.scheduleHydrationRetry(attempt: attempt + 1) }
+        }
+    }
+
     private func hydrateFromDisk(async: Bool) {
         var loaded: [String: ComposerDraftRecord] = [:]; var readError: String?
-        if FileManager.default.fileExists(atPath: fileURL.path) {
-            do {
-                let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601
-                loaded = try d.decode(FileShape.self, from: Data(contentsOf: fileURL)).drafts
-                let roots = Self.ContainerRoots.current()
-                loaded = loaded.mapValues { rec in
-                    ComposerDraftRecord(text: rec.text, attachments: rec.attachments.map { att in
-                        let uri = Self.rebaseAttachmentPath(att.localURI, roots: roots)
-                        return ComposerDraftRecord.Attachment(ComposerAttachmentItem(id: att.id, fileName: att.fileName, mimeType: att.mimeType, sizeLabel: att.sizeLabel, localURI: uri), localURI: uri)
-                    }, updatedAt: rec.updatedAt)
-                }
-            } catch { readError = "Composer drafts could not be read: \(error.localizedDescription)" }
-        }
+        do { loaded = try readDrafts() } catch { readError = "Composer drafts could not be read: \(error.localizedDescription)" }
         let (hydratedKeys, shouldFlush) = lock.withLock { () -> ([String], Bool) in
             if let readError {
                 _hydrationFailed = true; _lastWriteError = readError; isHydrated = true
@@ -172,6 +197,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
             let flushNow = pendingFlushAfterHydration; pendingFlushAfterHydration = false
             return (merged, flushNow)
         }
+        if readError != nil { scheduleHydrationRetry() }
         guard async else { return }
         if readError != nil { postErrorChange() }
         for key in hydratedKeys { postDraftChange(for: key, hydrated: true) }
@@ -190,11 +216,12 @@ public final class ComposerDraftStore: @unchecked Sendable {
 
     public func setDraft(_ text: String, attachments: [ComposerAttachmentItem], for key: String, now: Date = Date(), pruneUnlisted: Bool = true) {
         let (shouldSchedule, pendingCopies, shouldPrune) = lock.withLock { () -> (Bool, [ComposerAttachmentItem], Bool) in
-            if !isHydrated { touchedKeysBeforeHydration.insert(key) }
+            let awaitsFile = !isHydrated || _hydrationFailed
+            if awaitsFile { touchedKeysBeforeHydration.insert(key) }
             if text.isEmpty && attachments.isEmpty {
                 let removed = drafts.removeValue(forKey: key) != nil
                 if !backgroundIO && pruneUnlisted { pruneDirectory(key: key, keepingIDs: []) }
-                guard removed || !isHydrated else { return (false, [], backgroundIO && pruneUnlisted) }
+                guard removed || awaitsFile else { return (false, [], backgroundIO && pruneUnlisted) }
                 return (armWriteScheduleLocked(), [], backgroundIO && pruneUnlisted)
             }
             let previous = drafts[key]?.attachments ?? []; _attachmentError = nil
@@ -242,7 +269,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
 
     func appendDurableTextAttachment(id: String, fileName: String, mimeType: String, data: Data, for key: String, now: Date) throws -> ComposerAttachmentItem {
         let (item, shouldSchedule) = try lock.withLock { () -> (ComposerAttachmentItem, Bool) in
-            if !isHydrated { touchedKeysBeforeHydration.insert(key) }
+            if !isHydrated || _hydrationFailed { touchedKeysBeforeHydration.insert(key) }
             let existing = drafts[key]; let existingAtts = existing?.attachments ?? []
             guard existingAtts.count < ComposerAttachmentMenuModel.maxAttachments else {
                 throw ComposerTerminalOutputError.attachmentLimitReached(max: ComposerAttachmentMenuModel.maxAttachments)
@@ -302,11 +329,12 @@ public final class ComposerDraftStore: @unchecked Sendable {
     private func performFlush() {
         enum Snap { case deferHydration, failed, ready([String: ComposerDraftRecord]) }
         writeLock.withLock {
+            retryFailedHydration()
             let snap: Snap = lock.withLock {
                 writeScheduled = false
                 if backgroundIO && !isHydrated { pendingFlushAfterHydration = true; return .deferHydration }
                 if _hydrationFailed {
-                    needsWriteRetry = false; _lastWriteError = "Composer drafts were not saved because the existing drafts file could not be read."
+                    needsWriteRetry = true; _lastWriteError = "Composer drafts were not saved because the existing drafts file could not be read."
                     return .failed
                 }
                 return .ready(drafts)

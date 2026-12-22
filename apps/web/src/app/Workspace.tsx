@@ -76,6 +76,7 @@ import { CodeJoinGate } from "../onboarding/CodeJoinGate.tsx";
 import { CodeJoinDock } from "../onboarding/CodeJoinDock.tsx";
 import { AccountJoinDock } from "../onboarding/AccountJoinDock.tsx";
 import { btn, railTrigger, railCount, useRailDestinationMeta } from "./rail.tsx";
+import { ProactiveDot, useProactiveAttention } from "../bot-home/proactiveAttention.tsx";
 import { HostedFullScreenOverlay, HostedPrimaryHubOfflineBanner, HostedTempSessionCountdown, HostedTopBarActions, hostedAuthGateSnapshot, hostedFullScreenOverlayKind } from "./hostedGate.tsx";
 import { WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected, DesktopHostDownBanner, WorkspaceStatusBannerFallback } from "./workspaceParts.tsx";
 import { BotChatRoute, SplitThreadPaneRoute, TerminalsRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
@@ -358,6 +359,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   // Unknown until host_status answers: kept off the rail so it never flashes in on a host without artifacts.
   const artifactsAvailable = artifactsFeed.known && artifactsFeed.available;
   const railPrewarm = usePerceivedPerfPrewarmList<WorkspaceRailPrewarmId>("rail-destination", prewarmRailDestination);
+  const proactiveAttention = useProactiveAttention(ui.mode === "bots" && !pendingChat && bot?.role === "main" && !bot.card?.machine);
   const railDestinationMeta = useRailDestinationMeta({ artifactsAvailable, inbox, locale, setUi, ui });
   const explicitlyHiddenScheduled = ui.railPrefs?.hidden?.includes("scheduled") ?? false;
   const resolvedRailDestinations = resolveGoat2RailDestinations(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable }).map((item) =>
@@ -401,12 +403,13 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     const index = railSlotIndex.get(id) ?? 0;
     return { index, name, shortcut: railJumpLabels[index] ?? null };
   };
+  const mainProactive = proactiveAttention && !main?.card?.machine;
   const railIcons = new Map<string, ReactNode>();
   if (main) {
     railIcons.set(
       MAIN_RAIL_ICON,
-      <RailDestinationTooltip label={main.name} slot={railSlot(MAIN_RAIL_ICON, main.name)}>{(trigger) => <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : null}
-        button={railTrigger(btn(main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId }), withPrewarm(trigger, railPrewarm.propsFor("bots", ui.mode !== "bots")))} />}</RailDestinationTooltip>,
+      <RailDestinationTooltip label={main.name} slot={railSlot(MAIN_RAIL_ICON, main.name)}>{(trigger) => <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : mainProactive ? <span style={{ position: "absolute", right: 1, top: 1 }}><ProactiveDot /></span> : null}
+        button={railTrigger(btn(mainProactive ? main.name + ", " + webT("botSidebar.proactiveUnread") : main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId }), withPrewarm(trigger, railPrewarm.propsFor("bots", ui.mode !== "bots")))} />}</RailDestinationTooltip>,
     );
   }
   for (const r of railExtraRows) {
@@ -549,6 +552,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         <BotSidebar
           rows={rows}
           ui={ui}
+          proactiveUnread={mainProactive}
           setUi={setUi}
           connection={connection}
           onNewBot={() => {

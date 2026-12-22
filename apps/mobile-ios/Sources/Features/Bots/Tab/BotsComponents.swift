@@ -463,6 +463,7 @@ struct BotFaceMark: View {
                 eyeColor: palette.screen.color,
                 loadAvatar: loadAvatar
             )
+            .moving(.init(bot, status: status))
             if status.needsYou {
                 Circle()
                     .fill(palette.attention.color)

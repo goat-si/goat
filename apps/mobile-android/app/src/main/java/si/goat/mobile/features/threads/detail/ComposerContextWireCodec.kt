@@ -456,7 +456,7 @@ object ComposerContextWireCodec {
         return out
     }
 
-    private fun replaceOutsideCode(text: String, transform: (String) -> String): String {
+    internal fun replaceOutsideCode(text: String, transform: (String) -> String): String {
         val fences = findClosedFencedRanges(text)
         if (fences.isEmpty()) return replaceOutsideInlineCode(text, transform)
         val out = StringBuilder(text.length)

@@ -74,14 +74,16 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
         var capabilities: [String: ThreadListCapabilities] = [:]
         var snoozePresets: [String: [ThreadListSnoozePreset]] = [:]
         var softDeleteReceipts: [String: Bool] = [:]
-        let presets = LiveThreadListCatalogStore.defaultSnoozePresets(now: now)
+        let presets = { (caps: LiveHostStatusCapabilities) in
+            ThreadsSnoozePresets.resolve(caps.snoozePresets ?? ThreadsSnoozePresetSetting.hostDefaults, now: now)
+        }
         for (envID, hostCaps) in batch.hostStatusByEnv {
             var caps: ThreadListCapabilities = [.settlement, .snooze, .pinning, .pinReorder, .autoSettleOptOut, .titleRegeneration]
             if hostCaps.remoteThreadCommands {
                 caps.insert(.remoteThreadCommands)
             }
             capabilities[envID] = caps
-            snoozePresets[envID] = presets
+            snoozePresets[envID] = presets(hostCaps)
             if let receipts = hostCaps.softDeleteReceipts {
                 softDeleteReceipts[envID] = receipts
             }
@@ -95,7 +97,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
                 caps.insert(.pinReorder)
             }
             capabilities[remoteNodeID] = caps
-            snoozePresets[remoteNodeID] = presets
+            snoozePresets[remoteNodeID] = presets(hostCaps)
             if let receipts = hostCaps.softDeleteReceipts {
                 softDeleteReceipts[remoteNodeID] = receipts
             }

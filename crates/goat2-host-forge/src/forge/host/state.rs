@@ -1,6 +1,21 @@
 //! ForgeHost accessors, lifecycle, repository locks and credential source resolution.
 
 use super::*;
+use crate::forge::credentials::CredentialSnapshot;
+
+type ResolvedSource = (
+    Arc<dyn CredentialSource>,
+    Option<String>,
+    Option<CredentialSnapshot>,
+);
+
+fn source_error(failure: SourceFailure) -> ForgeHostError {
+    match failure {
+        SourceFailure::Host(error) => error,
+        SourceFailure::Cli(problem) => ForgeHostError::Unavailable(problem.message()),
+        SourceFailure::Azure(problem) => ForgeHostError::Unavailable(problem.message()),
+    }
+}
 
 impl ForgeHost {
     /// True when this host has a forge service configured and wired (`host_status.forge`,
@@ -142,11 +157,28 @@ impl ForgeHost {
     ) -> Result<(Arc<dyn CredentialSource>, Option<String>), ForgeHostError> {
         self.resolve_credential_source_typed(host, repository)
             .await
-            .map_err(|failure| match failure {
-                SourceFailure::Host(error) => error,
-                SourceFailure::Cli(problem) => ForgeHostError::Unavailable(problem.message()),
-                SourceFailure::Azure(problem) => ForgeHostError::Unavailable(problem.message()),
-            })
+            .map_err(source_error)
+    }
+
+    /// The credential source for `(host, repository)` and the snapshot to use now. A CLI login is
+    /// read once: the snapshot its resolution read (or `sweep` holds) is the one returned.
+    pub(super) async fn resolve_credential_snapshot(
+        &self,
+        host: &str,
+        repository: &str,
+        sweep: Option<&ForgeCredentialSweep>,
+    ) -> Result<(Arc<dyn CredentialSource>, CredentialSnapshot), ForgeHostError> {
+        let (source, _, read) = self
+            .resolve_credential(Some(host), Some(repository), sweep)
+            .await
+            .map_err(source_error)?;
+        let snapshot = match read {
+            Some(snapshot) => snapshot,
+            None => source.snapshot().await.map_err(|_| {
+                ForgeHostError::Unavailable("forge credential unavailable".to_owned())
+            })?,
+        };
+        Ok((source, snapshot))
     }
 
     pub(super) async fn resolve_credential_source_typed(
@@ -154,8 +186,20 @@ impl ForgeHost {
         host: Option<&str>,
         repository: Option<&str>,
     ) -> Result<(Arc<dyn CredentialSource>, Option<String>), SourceFailure> {
+        let (source, authority, _) = self.resolve_credential(host, repository, None).await?;
+        Ok((source, authority))
+    }
+
+    /// The selected source, its authority, and the snapshot when selecting it already read a CLI
+    /// login.
+    async fn resolve_credential(
+        &self,
+        host: Option<&str>,
+        repository: Option<&str>,
+        sweep: Option<&ForgeCredentialSweep>,
+    ) -> Result<ResolvedSource, SourceFailure> {
         if let Some(src) = &self.credential_source {
-            return Ok((src.clone(), host.map(str::to_owned)));
+            return Ok((src.clone(), host.map(str::to_owned), None));
         }
         let store = self.credentials.as_ref();
         if let Some(host) = host {
@@ -169,6 +213,7 @@ impl ForgeHost {
                     return Ok((
                         Arc::new(store.source(id, self.secret_reader.clone())),
                         Some(host.to_owned()),
+                        None,
                     ));
                 }
             }
@@ -179,6 +224,7 @@ impl ForgeHost {
                     self.azure_credential_source(&normalized, repository)
                         .await?,
                     Some(normalized),
+                    None,
                 ));
             }
             // A host the user's tea login or Gitea environment names (gitea_credentials.rs). Other
@@ -187,7 +233,7 @@ impl ForgeHost {
                 && let Some(source) = gitea.source_for(&normalized).await
             {
                 return match source.snapshot().await {
-                    Ok(_) => Ok((source, Some(normalized))),
+                    Ok(_) => Ok((source, Some(normalized), None)),
                     Err(_) => Err(ForgeHostError::Unavailable(format!(
                         "The Gitea login for {normalized} could not be verified. Check the token for this server (GITEA_SERVER_TOKEN with GITEA_SERVER_URL, GITEA_TOKEN with GITEA_CLI_HOST, or the tea login for {normalized} in `tea login list`), then retry."
                     ))
@@ -202,11 +248,10 @@ impl ForgeHost {
                     .as_ref()
                     .is_some_and(|cli| cli.is_gitlab_host(&normalized));
             if !gitlab_host {
-                return Ok((
-                    self.cli_credential_source_for(&normalized, repository)
-                        .await?,
-                    Some(normalized),
-                ));
+                let (source, snapshot) = self
+                    .cli_credential_source_for(&normalized, repository, sweep)
+                    .await?;
+                return Ok((source, Some(normalized), Some(snapshot)));
             }
             // The glab login through the side that serves GitLab (the forge helper by default, which
             // proves the glab binary refuses cross-origin redirects and checks the account before any
@@ -219,7 +264,7 @@ impl ForgeHost {
                 )
             }) && source.snapshot().await.is_ok()
             {
-                return Ok((source, Some(normalized)));
+                return Ok((source, Some(normalized), None));
             }
             return Err(ForgeHostError::Unavailable(format!(
                 "No forge credential is configured for {normalized}. Run `glab auth login --hostname {normalized}`, then retry."
@@ -235,10 +280,12 @@ impl ForgeHost {
         let Some((id, origin)) = stored else {
             // No stored credential: the GitHub login on this host, if there is one.
             return match self
-                .cli_credential_source_for("github.com", repository)
+                .cli_credential_source_for("github.com", repository, sweep)
                 .await
             {
-                Ok(source) => Ok((source, Some("github.com".to_owned()))),
+                Ok((source, snapshot)) => {
+                    Ok((source, Some("github.com".to_owned()), Some(snapshot)))
+                }
                 Err(_) => Err(ForgeHostError::Unavailable(
                     "No forge credential is configured.".to_owned(),
                 )
@@ -261,26 +308,32 @@ impl ForgeHost {
         Ok((
             Arc::new(store.source(id, self.secret_reader.clone())),
             authority,
+            None,
         ))
     }
 
-    /// The user's CLI login for `(host, repository)`. One snapshot is read first only to report a
-    /// missing login with what to run; the returned source reads the login again for every snapshot.
+    /// The user's CLI login for `(host, repository)`: one snapshot, read now (or held by `sweep`),
+    /// which also reports a missing login with what to run, and the source that reads the login
+    /// again for every later snapshot.
     pub(super) async fn cli_credential_source_for(
         &self,
         host: &str,
         repository: Option<&str>,
-    ) -> Result<Arc<dyn CredentialSource>, SourceFailure> {
+        sweep: Option<&ForgeCredentialSweep>,
+    ) -> Result<(Arc<dyn CredentialSource>, CredentialSnapshot), SourceFailure> {
         let Some(cli) = &self.cli_credentials else {
             return Err(ForgeHostError::Unavailable(
                 "No forge credential is configured for this host.".to_owned(),
             )
             .into());
         };
-        cli.resolve_for_repository(host, repository)
-            .await
-            .map_err(SourceFailure::Cli)?;
-        Ok(Arc::new(cli.source_for_repository(host, repository)))
+        let snapshot = match sweep {
+            Some(sweep) => sweep.cli_snapshot(cli, host, repository).await,
+            None => cli.resolve_for_repository(host, repository).await,
+        }
+        .map_err(SourceFailure::Cli)?;
+        let source = Arc::new(cli.source_for_repository(host, repository));
+        Ok((source, snapshot))
     }
 
     /// Supply live host settings for every CLI credential snapshot.

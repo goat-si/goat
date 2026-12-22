@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ThreadCard, ThreadDeleteReceipt } from "../host/wire.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { useHostStatusFlag } from "../host/hostStatusFlag.ts";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import { useWebLocale, useWebT, webT as translateWeb } from "../i18n/index.ts";
@@ -170,7 +171,8 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
   };
   // "Delete permanently" only when this host said it deletes for good (host_status.softDeleteReceipts false), as the
   // delete dialogs do; a thread of another machine follows that machine's own setting, which this host does not know.
-  const deleteIsPermanent = (card: ThreadCard) => !card.machine && client.softDeleteReceipts() === false;
+  const softDeleteReceipts = useHostStatusFlag(client, (c) => c.softDeleteReceipts());
+  const deleteIsPermanent = (card: ThreadCard) => !card.machine && softDeleteReceipts === false;
   const confirmDelete = (card: ThreadCard) => {
     const threadId = threadKey(card.id, card.machine);
     const title = card.title;

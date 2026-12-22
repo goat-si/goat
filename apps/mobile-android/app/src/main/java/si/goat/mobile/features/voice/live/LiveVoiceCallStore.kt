@@ -1,68 +1,14 @@
 package si.goat.mobile.features.voice.live
 
-import androidx.activity.addCallback
-import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import android.os.SystemClock
 import androidx.annotation.MainThread
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CallEnd
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.MicOff
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -70,24 +16,43 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import si.goat.mobile.designsystem.theme.GoatLayout
-import si.goat.mobile.designsystem.theme.GoatTheme
-import si.goat.mobile.designsystem.theme.GoatTokens
 
 data class LiveVoiceCallTarget(
     val environmentId: String,
     val targetRef: String,
     val title: String,
+    /** The name of the computer the call runs on. */
+    val computer: String? = null,
 ) {
     internal fun isSameAs(other: LiveVoiceCallTarget): Boolean =
         environmentId == other.environmentId && targetRef == other.targetRef
+
+    /** The thread this call talks to. Null for a bot's chat, which has no thread page (RN liveReply.ts:155). */
+    val threadId: String? get() = liveVoiceThreadId(targetRef)
 }
 
 data class LiveVoiceCall(
     val target: LiveVoiceCallTarget,
     val controller: LiveVoiceSessionController,
     val expanded: Boolean = true,
+    internal val entry: LiveVoiceCallEntry,
+    /** The person has not yet read what live voice shares from this computer, so nothing has started. */
+    val awaitsPrivacyNotice: Boolean = false,
+    /** When the call first connected, on [LiveVoiceCallStore.clockMs]. */
+    val startedAtMs: Long? = null,
+    internal val typed: LiveVoiceTypedDraft = LiveVoiceTypedDraft(),
 )
+
+/** A finished call. It holds no microphone, only the words, until the person closes it. */
+data class LiveVoiceEndedCall(
+    val target: LiveVoiceCallTarget,
+    val durationMs: Long,
+    val snapshot: LiveVoiceV2UiSnapshot,
+    internal val entry: LiveVoiceCallEntry,
+)
+
+/** Why the live voice button did not open a call. */
+enum class LiveVoiceNotice { DICTATION_HAS_MICROPHONE }
 
 /**
  * The one live call of the app, aligned with RN `state/liveCall.ts`. The store owns the session's
@@ -100,9 +65,23 @@ data class LiveVoiceCall(
 class LiveVoiceCallStore(
     private val newScope: () -> CoroutineScope = { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) },
     private val appLifecycle: () -> Lifecycle = { ProcessLifecycleOwner.get().lifecycle },
+    internal val clockMs: () -> Long = SystemClock::elapsedRealtime,
 ) : DefaultLifecycleObserver {
     private val _call = MutableStateFlow<LiveVoiceCall?>(null)
     val call: StateFlow<LiveVoiceCall?> = _call.asStateFlow()
+
+    private val _ended = MutableStateFlow<LiveVoiceEndedCall?>(null)
+
+    /** The last call's words and length, until it is closed or another call opens. */
+    val ended: StateFlow<LiveVoiceEndedCall?> = _ended.asStateFlow()
+
+    private val _notice = MutableStateFlow<LiveVoiceNotice?>(null)
+    val notice: StateFlow<LiveVoiceNotice?> = _notice.asStateFlow()
+
+    private val _viewed = MutableStateFlow<LiveVoiceCallEntry?>(null)
+
+    /** The conversation on screen. A call that runs elsewhere can be moved to it. */
+    internal val viewed: StateFlow<LiveVoiceCallEntry?> = _viewed.asStateFlow()
 
     private var callScope: CoroutineScope? = null
 
@@ -114,20 +93,49 @@ class LiveVoiceCallStore(
     fun open(
         target: LiveVoiceCallTarget,
         createController: (CoroutineScope) -> LiveVoiceSessionController,
-    ): LiveVoiceCall {
+    ): LiveVoiceCall = open(LiveVoiceCallEntry(target, this, createController = createController))
+
+    @MainThread
+    internal fun open(entry: LiveVoiceCallEntry): LiveVoiceCall {
         _call.value?.let { current ->
-            if (current.target.isSameAs(target) || current.controller.snapshot.value.isActive) {
+            if (current.target.isSameAs(entry.target) || current.controller.snapshot.value.isActive) {
                 return current.copy(expanded = true).also { _call.value = it }
             }
             end()
         }
+        _ended.value = null
+        _notice.value = null
         val scope = newScope()
-        val opened = LiveVoiceCall(target, createController(scope))
+        val opened = LiveVoiceCall(
+            target = entry.target,
+            controller = entry.createController(scope),
+            entry = entry,
+            awaitsPrivacyNotice = entry.needsPrivacyNotice(),
+        )
         callScope = scope
         _call.value = opened
         appLifecycle().addObserver(this)
         scope.launch { followSession(opened.controller) }
         return opened
+    }
+
+    /** The person pressed Start. On the privacy notice, that is also how they accept it. */
+    @MainThread
+    fun startCall() {
+        val current = _call.value ?: return
+        if (current.entry.isDictating()) return explain(LiveVoiceNotice.DICTATION_HAS_MICROPHONE)
+        if (current.awaitsPrivacyNotice) {
+            current.entry.acceptPrivacyNotice()
+            _call.value = current.copy(awaitsPrivacyNotice = false)
+        }
+        current.controller.start()
+    }
+
+    @MainThread
+    fun retry() {
+        val current = _call.value ?: return
+        if (current.entry.isDictating()) return explain(LiveVoiceNotice.DICTATION_HAS_MICROPHONE)
+        current.controller.retry()
     }
 
     @MainThread
@@ -146,14 +154,91 @@ class LiveVoiceCallStore(
         }
     }
 
+    /** Ends the call and leaves nothing behind. */
     @MainThread
     fun end() {
+        _ended.value = null
         val current = _call.value ?: return
         _call.value = null
         appLifecycle().removeObserver(this)
         current.controller.dispose()
         callScope?.cancel()
         callScope = null
+    }
+
+    /** Ends the call and keeps its words on screen. A call that never connected has none (RN `endLiveCall(true)`). */
+    @MainThread
+    fun hangUp() {
+        val current = _call.value ?: return
+        val startedAt = current.startedAtMs
+        val last = current.controller.snapshot.value
+        val summary = if (startedAt == null) null else LiveVoiceEndedCall(
+            target = current.target,
+            durationMs = clockMs() - startedAt,
+            snapshot = last.copy(
+                sessionState = LiveVoiceV2SessionState.IDLE,
+                // An open question ends with the call: the host is told it was declined.
+                workCards = last.workCards.filterNot { it.isOpenRequest || it.isRunning },
+                error = null,
+                actions = null,
+            ),
+            entry = current.entry,
+        )
+        end()
+        _ended.value = summary
+    }
+
+    @MainThread
+    fun closeSummary() {
+        _ended.value = null
+    }
+
+    @MainThread
+    fun callAgain() {
+        _ended.value?.entry?.open()
+    }
+
+    /**
+     * Ends the running call and starts one with [entry]. The person always asks for this: a call never follows them to
+     * another conversation by itself, since its recent messages go to the voice provider.
+     */
+    @MainThread
+    internal fun moveTo(entry: LiveVoiceCallEntry) {
+        val current = _call.value ?: return
+        if (current.target.isSameAs(entry.target)) return expand()
+        val before = current.controller.snapshot.value
+        end()
+        val moved = open(entry)
+        if (before.isMuted) moved.controller.toggleMute()
+        if (before.audioRoute?.output == LiveVoiceAudioOutput.EARPIECE) {
+            moved.controller.snapshot.value.actions?.setSpeakerOn(false)
+        }
+        if (!moved.awaitsPrivacyNotice) moved.controller.start()
+    }
+
+    @MainThread
+    internal fun view(entry: LiveVoiceCallEntry) {
+        _viewed.value = entry
+        val current = _call.value ?: return
+        // A thread is often named after the call began.
+        if (current.target.isSameAs(entry.target) && current.target != entry.target) {
+            _call.value = current.copy(target = entry.target, entry = entry)
+        }
+    }
+
+    @MainThread
+    internal fun leave(entry: LiveVoiceCallEntry) {
+        if (_viewed.value === entry) _viewed.value = null
+    }
+
+    @MainThread
+    fun explain(notice: LiveVoiceNotice) {
+        _notice.value = notice
+    }
+
+    @MainThread
+    fun dismissNotice() {
+        _notice.value = null
     }
 
     /** The microphone never stays open in the background. */
@@ -164,176 +249,24 @@ class LiveVoiceCallStore(
     private suspend fun followSession(controller: LiveVoiceSessionController) {
         var started = false
         controller.snapshot.map { it.sessionState }.distinctUntilChanged().collect { state ->
+            val current = _call.value?.takeIf { it.controller === controller } ?: return@collect
             when (state) {
-                LiveVoiceV2SessionState.IDLE -> if (started && _call.value?.expanded == false) end()
+                // It ended by itself, in the background or on the computer. Its words stay, so it does not just vanish.
+                // A call that never connected has none. Its open card stays, so the person can start it again after
+                // turning the microphone on in Settings.
+                LiveVoiceV2SessionState.IDLE -> if (started && (current.startedAtMs != null || !current.expanded)) hangUp()
                 // A failure needs words and a way to retry, which the pill has no room for.
                 LiveVoiceV2SessionState.ERROR -> expand()
-                else -> started = true
+                LiveVoiceV2SessionState.CONNECTING, LiveVoiceV2SessionState.RECONNECTING -> started = true
+                LiveVoiceV2SessionState.LISTENING, LiveVoiceV2SessionState.THINKING, LiveVoiceV2SessionState.SPEAKING -> {
+                    started = true
+                    if (current.startedAtMs == null) _call.value = current.copy(startedAtMs = clockMs())
+                }
             }
         }
     }
 
     companion object {
         val Default = LiveVoiceCallStore()
-    }
-}
-
-/** Renders the app's live call above every screen: the full card, or the pill once minimized. */
-@Composable
-fun LiveVoiceCallHost(
-    modifier: Modifier = Modifier,
-    store: LiveVoiceCallStore = LiveVoiceCallStore.Default,
-) {
-    val current by store.call.collectAsStateWithLifecycle()
-    val call = current ?: return
-    val controller = call.controller
-    if (call.expanded) {
-        val snapshot by controller.snapshot.collectAsStateWithLifecycle()
-        FoldOnBack(store)
-        Box(
-            modifier = modifier
-                .fillMaxSize()
-                .safeDrawingPadding()
-                .padding(horizontal = GoatLayout.ComposerScreenInset, vertical = 6.dp),
-            contentAlignment = Alignment.BottomCenter,
-        ) {
-            LiveVoiceV2Overlay(
-                snapshot = snapshot,
-                onStart = controller::start,
-                onStop = store::end,
-                onToggleMute = controller::toggleMute,
-                onBargeIn = controller::bargeIn,
-                onRetry = controller::retry,
-                onSelectByokProvider = controller::selectByokProvider,
-                onSaveByokKey = controller::saveByokKey,
-                onRemoveByokKey = controller::removeByokKey,
-                onDismiss = store::end,
-                onMinimize = store::minimize,
-            )
-        }
-        return
-    }
-
-    // The microphone level changes many times a second and the pill does not draw it.
-    val pillFlow = remember(controller) { controller.snapshot.map(::pillSnapshot).distinctUntilChanged() }
-    val snapshot by pillFlow.collectAsStateWithLifecycle(initialValue = pillSnapshot(controller.snapshot.value))
-    BoxWithConstraints(modifier = modifier.fillMaxSize().safeDrawingPadding()) {
-        val density = LocalDensity.current
-        val top = with(density) { PillHeaderClearance.toPx() }
-        val low = with(density) { (maxHeight - GoatTokens.MinTouchTarget - PillComposerClearance).toPx() }.coerceAtLeast(top)
-        var restsLow by rememberSaveable { mutableStateOf(false) }
-        var drag by remember { mutableFloatStateOf(0f) }
-        val y = ((if (restsLow) low else top) + drag).coerceIn(top, low)
-        LiveCallPill(
-            title = call.target.title,
-            snapshot = snapshot,
-            onExpand = store::expand,
-            onToggleMute = controller::toggleMute,
-            onEnd = store::end,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .offset { IntOffset(0, y.roundToInt()) }
-                .draggable(
-                    state = rememberDraggableState { drag += it },
-                    orientation = Orientation.Vertical,
-                    onDragStopped = {
-                        restsLow = ((if (restsLow) low else top) + drag) > (top + low) / 2
-                        drag = 0f
-                    },
-                ),
-        )
-    }
-}
-
-/**
- * Back folds the open card first. The newest back callback wins, and a recreated activity composes the card together with
- * the navigation host, so the card registers from a launched effect, which runs after every BackHandler of that pass.
- */
-@Composable
-private fun FoldOnBack(store: LiveVoiceCallStore) {
-    val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher ?: return
-    val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(dispatcher, lifecycleOwner, store) {
-        val callback = dispatcher.addCallback(lifecycleOwner) { store.minimize() }
-        try {
-            awaitCancellation()
-        } finally {
-            callback.remove()
-        }
-    }
-}
-
-private val PillHeaderClearance = 52.dp
-private val PillComposerClearance = 76.dp
-
-private fun pillSnapshot(snapshot: LiveVoiceV2UiSnapshot): LiveVoiceV2UiSnapshot =
-    snapshot.copy(inputLevel = 0f, captions = emptyList())
-
-/**
- * The minimized call: its state in words with working Mute and End, so threads stay usable while
- * talking. Tapping it opens the call again (RN `LiveCallPill.tsx`).
- */
-@Composable
-fun LiveCallPill(
-    title: String,
-    snapshot: LiveVoiceV2UiSnapshot,
-    onExpand: () -> Unit,
-    onToggleMute: () -> Unit,
-    onEnd: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GoatTheme.colors
-    val strings = liveVoiceStrings()
-    val label = strings.callStatus(snapshot)
-    Surface(
-        modifier = modifier.widthIn(max = 340.dp).padding(horizontal = 16.dp).height(GoatTokens.MinTouchTarget),
-        shape = CircleShape,
-        color = colors.card,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        shadowElevation = 4.dp,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = GoatTokens.MinTouchTarget)
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = strings.open
-                        stateDescription = "$title, $label"
-                        liveRegion = LiveRegionMode.Polite
-                    }
-                    .clickable(role = Role.Button, onClick = onExpand)
-                    .padding(start = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(Icons.Rounded.GraphicEq, null, tint = colors.foreground, modifier = Modifier.size(18.dp))
-                if (snapshot.needsYou) {
-                    Box(Modifier.size(6.dp).clip(CircleShape).background(colors.attention))
-                }
-                Text(
-                    text = label,
-                    style = LiveVoiceV2OverlayTokens.ControlLabelStyle,
-                    color = colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (snapshot.isActive) {
-                IconButton(onClick = onToggleMute, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-                    Icon(
-                        if (snapshot.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                        if (snapshot.isMuted) strings.unmute else strings.mute,
-                        tint = colors.foreground,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-            IconButton(onClick = onEnd, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-                Box(Modifier.size(36.dp).clip(CircleShape).background(colors.primary), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.CallEnd, strings.endCall, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
-                }
-            }
-        }
     }
 }

@@ -2,7 +2,9 @@
 //! stagger, half-period catch-up grace, and quiet-hours evaluation.
 
 use chrono::{DateTime, Utc};
-use goat2_contracts::{HostNotificationSettings, ProactiveBotSettings};
+use goat2_contracts::{
+    DEFAULT_MORNING_BRIEFING_TIME, HostNotificationSettings, ProactiveBotSettings,
+};
 use goat2_host_kit::push::quiet_hours::is_muted_by_quiet_hours;
 use goat2_host_kit::push::sign::PushKind;
 use jiff::Timestamp;
@@ -12,6 +14,8 @@ use sha2::{Digest, Sha256};
 
 /// Maximum top-of-hour stagger (120 seconds) to avoid `:00` spikes across machines.
 const TOP_OF_HOUR_STAGGER_MAX_MS: i64 = 120_000;
+/// See [daily_offset_ms].
+const DAILY_OFFSET_MAX_MS: i64 = 15 * 60 * 1000;
 /// Minimum half-period catch-up grace (2 minutes).
 const MIN_GRACE_MS: i64 = 2 * 60 * 1000;
 /// Maximum half-period catch-up grace (2 hours).
@@ -77,6 +81,17 @@ pub fn catch_up_grace_ms(period_ms: i64) -> i64 {
     (period_ms / 2).clamp(MIN_GRACE_MS, MAX_GRACE_MS)
 }
 
+/// How long after the chosen time a briefing goes out. Nobody picked the default time, so it moves
+/// by up to 15 minutes from day to day; a chosen time is kept, but for the top-of-hour spread.
+fn daily_offset_ms(bot_id: &str, hh_mm: &str, date: Date) -> i64 {
+    if hh_mm != DEFAULT_MORNING_BRIEFING_TIME {
+        return top_of_hour_stagger_ms(bot_id, hh_mm);
+    }
+    let digest = Sha256::digest(format!("{bot_id}:{date}").as_bytes());
+    let num = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
+    i64::from(num) % DAILY_OFFSET_MAX_MS
+}
+
 /// Returns the YYYY-MM-DD local date key for daily budget tracking.
 pub fn local_day_key(now_ms: i64, tz_opt: Option<&str>) -> String {
     let (tz, _) = resolve_timezone(tz_opt);
@@ -107,7 +122,6 @@ pub fn next_morning_briefing_slot(
     }
     let (hour, minute) = parse_hh_mm(&settings.morning_briefing_time)?;
     let (tz, tz_label) = resolve_timezone(settings.timezone.as_deref());
-    let stagger = top_of_hour_stagger_ms(bot_id, &settings.morning_briefing_time);
     let grace = catch_up_grace_ms(DAY_MS);
 
     let now_ts = Timestamp::from_millisecond(now_ms).ok()?;
@@ -119,7 +133,8 @@ pub fn next_morning_briefing_slot(
         if !settings.morning_briefing_weekdays.contains(&weekday_sun0) {
             continue;
         }
-        let slot_ms = wall_clock_to_ms(date, hour, minute, &tz)? + stagger;
+        let slot_ms = wall_clock_to_ms(date, hour, minute, &tz)?
+            + daily_offset_ms(bot_id, &settings.morning_briefing_time, date);
         let firing_id = format!(
             "morning:{bot_id}:{:04}-{:02}-{:02}:{:02}:{:02}",
             date.year(),
@@ -166,7 +181,6 @@ pub fn missed_today_beyond_grace_firing_id(
     }
     let (hour, minute) = parse_hh_mm(&settings.morning_briefing_time)?;
     let (tz, _) = resolve_timezone(settings.timezone.as_deref());
-    let stagger = top_of_hour_stagger_ms(bot_id, &settings.morning_briefing_time);
     let grace = catch_up_grace_ms(DAY_MS);
 
     let now_ts = Timestamp::from_millisecond(now_ms).ok()?;
@@ -175,7 +189,8 @@ pub fn missed_today_beyond_grace_firing_id(
     if !settings.morning_briefing_weekdays.contains(&weekday_sun0) {
         return None;
     }
-    let slot_ms = wall_clock_to_ms(today, hour, minute, &tz)? + stagger;
+    let slot_ms = wall_clock_to_ms(today, hour, minute, &tz)?
+        + daily_offset_ms(bot_id, &settings.morning_briefing_time, today);
     let firing_id = format!(
         "morning:{bot_id}:{:04}-{:02}-{:02}:{:02}:{:02}",
         today.year(),
@@ -254,6 +269,22 @@ mod tests {
             next_morning_briefing_slot(&settings, "goat", ts_late_3h, |_| false).expect("next");
         assert!(!next.late_catch_up);
         assert!(next.firing_id.contains("2026-12-13:08:30"));
+    }
+
+    #[test]
+    fn proactive_default_time_moves_daily_and_a_chosen_time_does_not() {
+        let days: Vec<Date> = (1..=28)
+            .map(|d| Date::new(2026, 12, d).expect("date"))
+            .collect();
+        let offsets: std::collections::BTreeSet<i64> = days
+            .iter()
+            .map(|d| daily_offset_ms("goat", "08:30", *d))
+            .collect();
+        assert!(offsets.len() > 20, "{offsets:?}");
+        assert!(offsets.iter().all(|o| (0..DAILY_OFFSET_MAX_MS).contains(o)));
+        for day in &days {
+            assert_eq!(daily_offset_ms("goat", "08:45", *day), 0);
+        }
     }
 
     #[test]

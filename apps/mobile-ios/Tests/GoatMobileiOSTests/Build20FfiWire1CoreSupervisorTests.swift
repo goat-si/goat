@@ -548,7 +548,7 @@ final class Build20FfiWire1CoreSupervisorTests: XCTestCase {
         // 4401 revoke on env-standby-2 excludes it from governedHomeMachineForAutoConnect.
         bridge.setNextDeadlineOffsetMs(nil)
         let standbySock = bridge.openedSocketIDs[1]
-        bridge.inner.triggerWake(with: NativeChangeBatch(changes: [.socketStateChanged(environmentID: "env-standby-2", socketID: standbySock, state: "disconnected", detail: "closeCode=4401")], hasMore: false))
+        bridge.inner.triggerWake(with: NativeChangeBatch(changes: [.socketStateChanged(environmentID: "env-standby-2", socketID: standbySock, state: "disconnected", detail: "closeCode=4401 refusalReason=unlisted")], hasMore: false))
         await client.waitForDrainIdle()
         XCTAssertTrue(bridge.revokedHosts.contains("env-standby-2"))
         let autoHome = client.governedHomeMachineForAutoConnect()

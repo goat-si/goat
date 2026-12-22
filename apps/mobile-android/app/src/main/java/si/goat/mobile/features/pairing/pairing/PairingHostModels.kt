@@ -74,7 +74,7 @@ sealed interface PenPairingOutcome {
     data class Finished(val view: PenPairingView?) : PenPairingOutcome
 
     /** The run threw; [message] is already the RN `formatPenPairingError` copy. */
-    data class Failed(val message: String) : PenPairingOutcome
+    data class Failed(val message: String, val diagnosis: PairingDiagnosis? = null) : PenPairingOutcome
 }
 
 /** RN `PairingDiagnosticStepId` (@goat2/client-runtime/connection). */

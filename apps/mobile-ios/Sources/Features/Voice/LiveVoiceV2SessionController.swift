@@ -103,10 +103,10 @@ public final class LiveVoiceV2SessionController {
         capabilitiesByEnvironment[environmentID] = caps; capabilities = caps; return caps
     }
 
-    public func startBestPcmSession(target: LiveVoiceV2Target, model: String? = nil, voice: String? = nil, locale: String? = Locale.current.identifier, forceRefreshCapabilities: Bool = false) async {
+    public func startBestPcmSession(target: LiveVoiceV2Target, model: String? = nil, voice: String? = nil, locale: String? = Locale.current.identifier, forceRefreshCapabilities: Bool = false, continuesCall: Bool = false) async {
         guard let targetRef = target.targetRef else { transitionToError(.startFailed, detail: LiveVoiceV2Error.invalidTargetRef.localizedDescription); return }
         if phase.isActiveSession { await endSession(reason: "replaced_by_new_session") }
-        let token = prepareNewSessionState(target: target, offer: nil, model: model, voice: voice, locale: locale)
+        let token = prepareNewSessionState(target: target, offer: nil, model: model, voice: voice, locale: locale, continuesCall: continuesCall)
         let discovered: LiveVoiceV2Capabilities?
         if !forceRefreshCapabilities, let cached = capabilitiesByEnvironment[target.environmentID] { discovered = cached; capabilities = cached }
         else {
@@ -137,13 +137,13 @@ public final class LiveVoiceV2SessionController {
         await activateAndEstablish(token: token, target: target, targetRef: targetRef, offer: offer, model: model, voice: voice, locale: locale)
     }
 
-    private func prepareNewSessionState(target: LiveVoiceV2Target, offer: LiveVoiceV2Offer?, model: String?, voice: String?, locale: String?) -> UInt64 {
+    private func prepareNewSessionState(target: LiveVoiceV2Target, offer: LiveVoiceV2Offer?, model: String?, voice: String?, locale: String?, continuesCall: Bool = false) -> UInt64 {
         operationToken &+= 1; let token = operationToken
         reconnectTask?.cancel(); reconnectTask = nil
         activeTarget = target; activeOffer = offer; activeModel = model; activeVoice = voice; activeLocale = locale
-        errorCause = nil; errorDetail = nil; isMuted = false; isOutputCut = false; isAudioPausedForInterruption = false
+        errorCause = nil; errorDetail = nil; isMuted = continuesCall && isMuted; isOutputCut = false; isAudioPausedForInterruption = false
         needsResync = false; lastSeq = 0; resyncRequestedForSeq = nil; activeOutputGeneration = nil; stoppedOutputGeneration = nil
-        decidedRequestIDs.removeAll(); hasAttemptedReconnectForSession = false; elapsedSeconds = 0; audioLevel = 0
+        decidedRequestIDs.removeAll(); hasAttemptedReconnectForSession = false; audioLevel = 0; if !continuesCall { elapsedSeconds = 0 }
         audioLevels = Array(repeating: 0, count: VoiceInputMetering.waveformSampleCount)
         downlinkSampleRateHz = LiveVoicePcmConstants.defaultDownlinkSampleRateHz
         receivedAudioChunkCount = 0; receivedAudioByteCount = 0; droppedCutAudioChunkCount = 0
@@ -160,6 +160,7 @@ public final class LiveVoiceV2SessionController {
         guard !Task.isCancelled, isCurrent(token) else { return }
         guard permission.granted else { transitionToError(.micDenied, detail: permission.reason); return }
         guard await activateAudioForSession(token: token, failureDetail: "Could not activate full-duplex audio.", useFailSession: false) else { return }
+        if isMuted { bridge.setMuted(true); await audioManager.setMuted(true) }
         await establishSession(token: token, environmentID: target.environmentID, targetRef: targetRef, offer: offer, model: model, voice: voice, locale: locale, isReconnect: false)
     }
 

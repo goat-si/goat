@@ -698,6 +698,11 @@ pub struct HostSettings {
     )]
     #[ts(as = "Option<bool>", optional)]
     pub claude_oauth_usage_checks: bool,
+    /// The https address senders on the internet use to reach this host's webhooks, shown in webhook addresses
+    /// ([crate::public_webhook_base_url]). None: not set. A person's setting; the host never connects to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub public_webhook_base_url: Option<String>,
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
@@ -825,6 +830,7 @@ impl Default for HostSettings {
             hub_standby_replication: false,
             hub_standby_machines: Vec::new(),
             lan_connections: None,
+            public_webhook_base_url: None,
             direct_mode: None,
             pen_impl: crate::PenImplChoice::Go,
             automatic_runtime_updates: true,
@@ -1048,6 +1054,11 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         running_session_switch_policy: Option<crate::RunningSessionSwitchPolicy>,
         #[serde(default, rename = "claudeOAuthUsageChecks")]
         claude_oauth_usage_checks: bool,
+        #[serde(
+            default,
+            deserialize_with = "crate::public_webhook_base_url::deserialize_file"
+        )]
+        public_webhook_base_url: Option<String>,
     }
     let f = FileSettings::deserialize(d)?;
     Ok(HostSettings {
@@ -1121,6 +1132,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         codex_allow_extra_credits: f.codex_allow_extra_credits,
         running_session_switch_policy: f.running_session_switch_policy,
         claude_oauth_usage_checks: f.claude_oauth_usage_checks,
+        public_webhook_base_url: f.public_webhook_base_url,
     })
 }
 

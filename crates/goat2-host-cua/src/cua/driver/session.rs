@@ -206,18 +206,13 @@ impl CuaDriver {
         let deadline = tokio::time::Instant::now() + timeout;
         let mut abort_rx = self.abort_rx.clone();
         let mut eof_rx = daemon.eof_rx.clone();
-        let resp = daemon_exchange_cancellable(
-            &daemon.endpoint,
-            &req,
-            deadline,
-            &mut abort_rx,
-            &mut eof_rx,
-        )
-        .await
-        .map_err(|err| CuaError::Unverifiable {
-            tool: "turn_ended".into(),
-            reason: format!("{err:?}"),
-        })?;
+        let resp = daemon
+            .exchange_control(&req, deadline, &mut abort_rx, &mut eof_rx)
+            .await
+            .map_err(|err| CuaError::Unverifiable {
+                tool: "turn_ended".into(),
+                reason: format!("{err:?}"),
+            })?;
         if !resp.ok {
             return Err(CuaError::Tool {
                 tool: "turn_ended".into(),
@@ -260,14 +255,9 @@ impl CuaDriver {
         let deadline = tokio::time::Instant::now() + DAEMON_CONTROL_TIMEOUT;
         let mut abort_rx = self.abort_rx.clone();
         let mut eof_rx = daemon.eof_rx.clone();
-        let Ok(resp) = daemon_exchange_cancellable(
-            &daemon.endpoint,
-            &req,
-            deadline,
-            &mut abort_rx,
-            &mut eof_rx,
-        )
-        .await
+        let Ok(resp) = daemon
+            .exchange_control(&req, deadline, &mut abort_rx, &mut eof_rx)
+            .await
         else {
             return FrameOutcome::NotDelivered;
         };
@@ -304,7 +294,8 @@ impl CuaDriver {
         let deadline = tokio::time::Instant::now() + DAEMON_CONTROL_TIMEOUT;
         let mut abort_rx = self.abort_rx.clone();
         let mut eof_rx = daemon.eof_rx.clone();
-        daemon_exchange_cancellable(&daemon.endpoint, &req, deadline, &mut abort_rx, &mut eof_rx)
+        daemon
+            .exchange_control(&req, deadline, &mut abort_rx, &mut eof_rx)
             .await
             .is_ok_and(|resp| resp.ok)
     }
@@ -360,6 +351,10 @@ impl CuaDriver {
             }
             DriverBackend::EmbeddedDaemon(daemon) => {
                 if !*self.abort_rx.borrow() {
+                    if daemon.reads.two_lane {
+                        let control = window_reads::control_endpoint(&daemon.endpoint);
+                        send_daemon_shutdown(&control, DAEMON_CONTROL_TIMEOUT).await;
+                    }
                     send_daemon_shutdown(&daemon.endpoint, DAEMON_CONTROL_TIMEOUT).await;
                 }
                 daemon

@@ -75,17 +75,20 @@ public struct HistorySearchResult: Sendable, Equatable {
     public let localOnly: Bool
     public let truncated: Bool
     public let indexComplete: Bool
+    public let unavailableHosts: [HistorySearchUnavailableHost]
 
     public init(
         hits: [HistorySearchHit],
         localOnly: Bool = false,
         truncated: Bool = false,
-        indexComplete: Bool = true
+        indexComplete: Bool = true,
+        unavailableHosts: [HistorySearchUnavailableHost] = []
     ) {
         self.hits = hits
         self.localOnly = localOnly
         self.truncated = truncated
         self.indexComplete = indexComplete
+        self.unavailableHosts = unavailableHosts
     }
 
     public static let empty = HistorySearchResult(hits: [])
@@ -342,7 +345,8 @@ public enum HistorySearchWire: Sendable {
             hits: hits,
             localOnly: (body["localOnly"] as? Bool) == true,
             truncated: (body["truncated"] as? Bool) == true,
-            indexComplete: (body["indexComplete"] as? Bool) ?? true
+            indexComplete: (body["indexComplete"] as? Bool) ?? true,
+            unavailableHosts: HistorySearchUnavailableHost.list(from: body)
         )
     }
 
@@ -376,6 +380,7 @@ public final class HistorySearchViewModel {
     public private(set) var status: HistorySearchStatus = .idle
     public private(set) var hits: [HistorySearchHit] = []
     public private(set) var localOnly: Bool = false
+    public private(set) var unavailableHosts: [HistorySearchUnavailableHost] = []
 
     private let searchAction: SearchAction
     private let debounceNanoseconds: UInt64
@@ -444,6 +449,7 @@ public final class HistorySearchViewModel {
             status = .idle
             hits = []
             localOnly = false
+            unavailableHosts = []
             return
         }
         status = .searching
@@ -459,11 +465,13 @@ public final class HistorySearchViewModel {
                 guard !Task.isCancelled, let self, self.sequence == requestSeq else { return }
                 self.hits = result.hits
                 self.localOnly = result.localOnly
+                self.unavailableHosts = result.unavailableHosts
                 self.status = .done
             } catch {
                 guard !Task.isCancelled, let self, self.sequence == requestSeq else { return }
                 self.hits = []
                 self.localOnly = false
+                self.unavailableHosts = []
                 self.status = .failed
             }
         }

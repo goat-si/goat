@@ -1,5 +1,8 @@
 package si.goat.mobile.features.usage
 
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
@@ -122,6 +125,13 @@ fun UsageScreen(
                     context.startActivity(intent)
                 }
             }
+        }
+    }
+
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    if (state.tab == UsageTab.FLEET) {
+        LaunchedEffect(usageViewModel, lifecycle) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { usageViewModel.followFleetThreads() }
         }
     }
 

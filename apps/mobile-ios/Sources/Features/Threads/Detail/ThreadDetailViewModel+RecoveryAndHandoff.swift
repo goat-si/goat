@@ -72,7 +72,14 @@ extension ThreadDetailViewModel {
         do {
             switch action {
             case .review:
-                if let parityClient = client as? any ThreadDetailParityActionsClient {
+                if let opener = client as? any ThreadHandoffHumanClient {
+                    let location = messages.compactMap(\.humanHandoff).first { $0.decisionID == decisionID }?.location
+                    let human = try await opener.openThreadHumanHandoff(
+                        threadID: threadID, requestID: decisionID,
+                        fallbackLocation: location ?? InboxHandoffHuman.defaultLocation
+                    )
+                    setHandoffHuman(human, decisionID: decisionID)
+                } else if let parityClient = client as? any ThreadDetailParityActionsClient {
                     try await parityClient.respondThreadHumanHandoff(
                         threadID: threadID, requestID: decisionID, response: .review
                     )
@@ -88,6 +95,7 @@ extension ThreadDetailViewModel {
                     try await client.resolveDecision(decisionID: decisionID, action: .approve)
                 }
                 openedHumanHandoffIDs.remove(decisionID)
+                setHandoffHuman(nil, decisionID: decisionID)
                 patchHumanHandoffState(decisionID: decisionID, state: .completed)
             case .decline:
                 if let parityClient = client as? any ThreadDetailParityActionsClient {
@@ -98,6 +106,7 @@ extension ThreadDetailViewModel {
                     try await client.respondHandoff(decisionID: decisionID, response: .decline)
                 }
                 openedHumanHandoffIDs.remove(decisionID)
+                setHandoffHuman(nil, decisionID: decisionID)
                 patchHumanHandoffState(decisionID: decisionID, state: .declined)
             case .cancel:
                 if let parityClient = client as? any ThreadDetailParityActionsClient {
@@ -108,6 +117,7 @@ extension ThreadDetailViewModel {
                     try await client.respondHandoff(decisionID: decisionID, response: .cancel)
                 }
                 openedHumanHandoffIDs.remove(decisionID)
+                setHandoffHuman(nil, decisionID: decisionID)
                 patchHumanHandoffState(decisionID: decisionID, state: .cancelled)
             }
             await refreshSilently()

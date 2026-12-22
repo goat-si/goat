@@ -215,7 +215,7 @@ extension LiveGoatCoreClientProjections {
 
         let cursors = root["cursors"] as? [String: Any], meta = root["metadata"] as? [String: Any]
         return (
-            messages,
+            messages.markingSteers(from: rawEntries),
             uint64Value(cursors?["maxSeq"]) ?? ownSortedEntries.compactMap { uint64Value($0["seq"]) }.max() ?? 0,
             (meta?["hasOpenRun"] as? Bool) ?? false,
             (meta?["sawRunLifecycle"] as? Bool) ?? false
@@ -325,7 +325,7 @@ extension LiveGoatCoreClientProjections {
             if let idx = messages.lastIndex(where: { $0.role == .assistant && $0.isStreaming }) { messages[idx] = messages[idx].replacing(body: override, isStreaming: true) }
             else if !covered, !trimmed.isEmpty { messages.append(ThreadMessageItem(id: "streaming-tail", role: .assistant, authorLabel: "GOAT", body: override, timestampLabel: "", isStreaming: true, localTime: .now)) }
         }
-        return (messages, maxSeq, hasOpenRun, sawRunLifecycle)
+        return (messages.markingSteers(from: rawEntries), maxSeq, hasOpenRun, sawRunLifecycle)
     }
 
     private static let ignoredLogLineTypes: Set<String> = [
@@ -376,12 +376,14 @@ extension LiveGoatCoreClientProjections {
         case "approval_request":
             let k = ((item["requestKind"] as? String) ?? "").lowercased()
             guard k != "codex-hooks" && k != "codex_hooks" else { return }
-            attachInlineApproval(ThreadInlineApprovalCard(decisionID: reqID, title: approvalTitle(for: item["requestKind"] as? String, fallback: item["title"] as? String), summary: (item["prompt"] as? String) ?? (item["reason"] as? String) ?? "Approval required", requiresBiometricApproval: false, resolutionLabel: nil), createdAt: createdAt, updatedAt: updatedAt, into: &messages)
+            let facts = approvalFacts(item)
+            attachInlineApproval(ThreadInlineApprovalCard(decisionID: reqID, title: approvalTitle(for: item["requestKind"] as? String, fallback: item["title"] as? String), summary: (item["prompt"] as? String) ?? (item["reason"] as? String) ?? "Approval required", requiresBiometricApproval: false, resolutionLabel: nil, options: facts.options, canRespond: facts.canRespond, supportsFeedback: facts.supportsFeedback, singleCallOnly: facts.singleCallOnly), createdAt: createdAt, updatedAt: updatedAt, into: &messages)
         case "user_input_request":
             let qs = parseUserInputQuestions(item["questions"] as? [[String: Any]])
+            let canRespond = questionCanRespond(item)
             let card: ThreadAskRequestCard = !qs.isEmpty
-                ? ThreadAskRequestCard(decisionID: reqID, questions: qs, dismissible: (item["dismissible"] as? Bool) ?? true, canRespond: (item["canRespond"] as? Bool) ?? true, answeredText: nil)
-                : ThreadAskRequestCard(decisionID: reqID, question: ((item["questions"] as? [[String: Any]])?.first?["question"] as? String) ?? "Input requested", options: (((item["questions"] as? [[String: Any]])?.first?["options"] as? [[String: Any]]) ?? []).compactMap { ($0["label"] as? String) ?? ($0["value"] as? String) }, allowCustomAnswer: true, answeredText: nil)
+                ? ThreadAskRequestCard(decisionID: reqID, questions: qs, dismissible: (item["dismissible"] as? Bool) ?? true, canRespond: canRespond, answeredText: nil)
+                : ThreadAskRequestCard(decisionID: reqID, questions: [ThreadUserInputQuestion(id: reqID, header: "", question: ((item["questions"] as? [[String: Any]])?.first?["question"] as? String) ?? "Input requested", options: (((item["questions"] as? [[String: Any]])?.first?["options"] as? [[String: Any]]) ?? []).compactMap { ($0["label"] as? String) ?? ($0["value"] as? String) }.map { ThreadUserInputOption(label: $0) })], canRespond: canRespond)
             attachAskRequest(card, createdAt: createdAt, updatedAt: updatedAt, into: &messages)
         default: break
         }
@@ -432,7 +434,12 @@ extension LiveGoatCoreClientProjections {
                 decisionID: card.decisionID,
                 title: (ex?.title == "Approval required" && card.title != "Approval required") ? card.title : (ex?.title ?? card.title),
                 summary: (ex?.summary.count ?? 0) >= card.summary.count ? (ex?.summary ?? card.summary) : card.summary,
-                requiresBiometricApproval: false, resolutionLabel: card.resolutionLabel ?? ex?.resolutionLabel
+                requiresBiometricApproval: false, resolutionLabel: card.resolutionLabel ?? ex?.resolutionLabel,
+                options: card.options.isEmpty ? (ex?.options ?? []) : card.options,
+                // A dead request stays dead: a second copy that says nothing about it does not revive it.
+                canRespond: (ex?.canRespond ?? true) && card.canRespond,
+                supportsFeedback: (ex?.supportsFeedback ?? true) && card.supportsFeedback,
+                singleCallOnly: (ex?.singleCallOnly ?? false) || card.singleCallOnly
             ))
             return
         }
@@ -443,11 +450,12 @@ extension LiveGoatCoreClientProjections {
     static func attachAskRequest(_ card: ThreadAskRequestCard, createdAt: Date?, updatedAt: Date?, into messages: inout [ThreadMessageItem]) {
         if let idx = messages.firstIndex(where: { $0.askRequest?.decisionID == card.decisionID }) {
             let ex = messages[idx].askRequest, richer = isRicherAskCard(incoming: card, existing: ex)
-            if richer || (ex?.answeredText == nil && card.answeredText != nil) {
+            let canRespond = (ex?.canRespond ?? true) && card.canRespond
+            if richer || (ex?.answeredText == nil && card.answeredText != nil) || canRespond != ex?.canRespond {
                 messages[idx] = messages[idx].replacing(askRequest: ThreadAskRequestCard(
                     decisionID: card.decisionID, questions: richer ? card.questions : (ex?.questions ?? card.questions),
                     dismissible: richer ? card.dismissible : (ex?.dismissible ?? card.dismissible),
-                    canRespond: richer ? card.canRespond : (ex?.canRespond ?? card.canRespond),
+                    canRespond: canRespond,
                     answeredText: card.answeredText ?? ex?.answeredText
                 ))
             }
@@ -469,7 +477,7 @@ extension LiveGoatCoreClientProjections {
         }
         for idx in messages.indices {
             if let a = messages[idx].inlineApproval, a.decisionID == reqID {
-                messages[idx] = messages[idx].replacing(inlineApproval: ThreadInlineApprovalCard(decisionID: a.decisionID, title: a.title, summary: a.summary, requiresBiometricApproval: false, resolutionLabel: label))
+                messages[idx] = messages[idx].replacing(inlineApproval: a.resolved(label))
             }
             if let q = messages[idx].askRequest, q.decisionID == reqID {
                 messages[idx] = messages[idx].replacing(askRequest: q.answered(formatResolvedQuestionSummary(entry: entry, ask: q, outcome: outcome)))

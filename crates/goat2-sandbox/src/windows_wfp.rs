@@ -278,6 +278,13 @@ pub fn build_windows_wfp_egress_plan(
         }
         ipc_ports.insert(port);
     }
+    if let NetworkPolicy::LoopbackOnly { allow_local_ports }
+    | NetworkPolicy::ProxyOnly {
+        allow_local_ports, ..
+    } = &policy.network
+    {
+        ipc_ports.extend(allow_local_ports);
+    }
 
     let mut rules = Vec::new();
     match &policy.network {
@@ -300,7 +307,7 @@ pub fn build_windows_wfp_egress_plan(
             }
             push_catchall_blocks(&mut rules, app_container_sid);
         }
-        NetworkPolicy::LoopbackOnly => {
+        NetworkPolicy::LoopbackOnly { .. } => {
             if enforcement_mode != WfpEnforcementMode::StrictFailClosed {
                 return Err(SandboxError::EnforcementFailed {
                     stage: "windows_wfp",

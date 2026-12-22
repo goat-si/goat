@@ -1,5 +1,6 @@
 package si.goat.mobile.navigation
 
+import si.goat.mobile.features.threads.detail.threadLinkPrompt
 import java.net.URLDecoder
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
 
@@ -106,7 +107,7 @@ internal object GoatLinkMatcher {
                     ?: query["node_id"],
             )
             // `new/draft` links are rebuilt by GoatDeepLink before matching.
-            GoatRouteName.Thread -> ref()?.let { GoatRoute.Thread(GoatThreadTarget.Existing(it)) }
+            GoatRouteName.Thread -> ref()?.let { GoatRoute.Thread(GoatThreadTarget.Existing(it), prompt = threadLinkPrompt(query["prompt"])) }
             // The link's other params (prompt, repo, pr, provider, model, ...) ride along (NewTaskRouteScreen.tsx:56-70).
             GoatRouteName.NewTaskProject -> GoatRoute.NewTaskProject(query["defaultMachine"] == "1", GoatRouteParams(query - "defaultMachine"))
             GoatRouteName.NewTaskEnvironment -> GoatRoute.NewTaskEnvironment
@@ -135,7 +136,7 @@ internal object GoatLinkMatcher {
                     surface = if (query["surface"] == "desktop") RemoteBrowserSurface.DESKTOP else RemoteBrowserSurface.BROWSER,
                 )
             }
-            GoatRouteName.ThreadReview -> ref()?.let { GoatRoute.ThreadReview(it) }
+            GoatRouteName.ThreadReview -> ref()?.let { GoatRoute.ThreadReview(it, turnRunId = query["turnRunId"]?.trim()?.ifEmpty { null }) }
             GoatRouteName.ThreadReviewComment -> ref()?.let { GoatRoute.ThreadReviewComment(it) }
             GoatRouteName.ProjectFiles -> {
                 val environmentId = p["environmentId"] ?: return null

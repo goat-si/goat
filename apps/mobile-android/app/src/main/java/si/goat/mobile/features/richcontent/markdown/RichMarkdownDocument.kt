@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
@@ -67,8 +68,10 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.navigation.open
+import si.goat.mobile.designsystem.theme.GoatTextAppearance
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.LocalGoatTextAppearance
 
 /**
  * True when an ancestor (such as [RichMarkdownDocument] or [si.goat.mobile.features.threads.detail.ThreadAssistantReader])
@@ -178,7 +181,7 @@ private fun RichBlockView(
     val body = MaterialTheme.typography.bodyLarge.copy(color = colors.foreground)
     when (block) {
         is RichBlock.Heading -> {
-            val headingSize = HEADING_SIZES.getOrElse(block.level - 1) { 15.sp }
+            val headingSize = markdownHeadingSize(block.level, body.fontSize.value, LocalGoatTextAppearance.current)
             MarkdownText(
                 block.text,
                 body.copy(
@@ -244,6 +247,12 @@ private fun RichBlockView(
 }
 
 private val HEADING_SIZES = listOf(24.sp, 20.sp, 17.sp, 16.sp, 15.sp, 15.sp)
+
+/** Headings follow the text size, and levels 1 to 4 stay one step apart and above prose of [bodySp], also at the 12 sp floor. */
+private fun markdownHeadingSize(level: Int, bodySp: Float, appearance: GoatTextAppearance): TextUnit {
+    val scaled = appearance.text(TextStyle(fontSize = HEADING_SIZES[(level - 1).coerceIn(HEADING_SIZES.indices)])).fontSize.value
+    return maxOf(scaled, bodySp + (5 - level).coerceAtLeast(0)).sp
+}
 
 @Composable
 private fun ParagraphView(text: String, style: TextStyle, gallery: List<MarkdownImageRef>) {
@@ -318,6 +327,7 @@ private fun TableView(table: RichBlock.Table, style: TextStyle) {
                                     textAlign = textAlign,
                                 ),
                                 modifier = Modifier.fillMaxWidth(),
+                                tableCell = true,
                             )
                         }
                     }
@@ -393,7 +403,7 @@ private fun TableView(table: RichBlock.Table, style: TextStyle) {
  * `navigator.canOpen(GoatRouteName.ThreadFile)` and the enclosing [RichContentScope] has a thread.
  */
 @Composable
-internal fun MarkdownText(text: String, style: TextStyle, modifier: Modifier = Modifier) {
+internal fun MarkdownText(text: String, style: TextStyle, modifier: Modifier = Modifier, tableCell: Boolean = false) {
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val navigator = LocalGoatNavigator.current
@@ -401,7 +411,7 @@ internal fun MarkdownText(text: String, style: TextStyle, modifier: Modifier = M
     val allowFileLinks = canOpenMarkdownFileLinks(navigator, scope)
     val mathEnabled = LocalDocumentMathRendering.current ?: scope?.mathRenderingEnabled ?: true
     var unavailableThread by remember { mutableStateOf<ThreadLinkTarget?>(null) }
-    val annotated = remember(text, colors, allowFileLinks, navigator, scope, mathEnabled) {
+    val annotated = remember(text, colors, allowFileLinks, navigator, scope, mathEnabled, tableCell) {
         val parsed = inlineMarkdown(
             text = text,
             colors = InlineMarkdownColors(colors.link, colors.foreground, colors.groupedCard),
@@ -410,7 +420,7 @@ internal fun MarkdownText(text: String, style: TextStyle, modifier: Modifier = M
             canOpenThreadLink = { threadId -> navigator.canOpenThreadLink(threadId, scope?.environmentId) },
             mathEnabled = mathEnabled,
         )
-        withClickableLinks(parsed) { href ->
+        withClickableLinks(if (tableCell) MarkdownTableLineBreaks.apply(parsed) else parsed) { href ->
             openMarkdownLink(context, navigator, scope, href) { target -> unavailableThread = target }
         }
     }

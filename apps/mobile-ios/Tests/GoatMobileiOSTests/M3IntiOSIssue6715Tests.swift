@@ -185,7 +185,7 @@ final class M3IntiOSIssue6715Tests: XCTestCase {
                         environmentID: envID,
                         socketID: request.socketID,
                         state: "disconnected",
-                        detail: "closeCode=4401"
+                        detail: "closeCode=4401 refusalReason=unlisted"
                     )
                 ],
                 hasMore: false

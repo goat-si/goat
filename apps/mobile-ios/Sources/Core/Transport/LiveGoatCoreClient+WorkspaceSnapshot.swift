@@ -368,6 +368,7 @@ extension LiveGoatCoreClient {
     }
 
     func persistMachinesSnapshot() {
+        retryMachineHydrationIfNeeded()
         machineStore.savePairedMachines(lock.withLock { machineOrder.compactMap { pairedMachines[$0] } })
     }
 

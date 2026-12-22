@@ -153,7 +153,7 @@ impl TunnelRoom for RoomTunnelCtx<'_> {
         let Some(u) = self.st.members.get(&up) else {
             return false;
         };
-        u.sent.saturating_sub(u.acked) + u.close_wire + SESSION_FRAME_WIRE
+        u.session_unacked() + u.close_wire + SESSION_FRAME_WIRE
             <= (SOCKET_WINDOW + RELAY_HEADROOM) as u64
             && u.out.reserve(2 * SESSION_FRAME_COST)
     }

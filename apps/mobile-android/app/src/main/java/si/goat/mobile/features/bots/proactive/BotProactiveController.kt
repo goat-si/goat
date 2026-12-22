@@ -42,6 +42,9 @@ data class BotDraftReview(
     val error: String? = null,
 ) {
     val canSend: Boolean get() = !preparing && !sending && challenge != null && text.isNotBlank()
+
+    /** The approval check failed, so Send stays off until it is read again. */
+    val needsCheck: Boolean get() = !preparing && !sending && challenge == null
 }
 
 data class BotProactiveUiState(val busy: Boolean = false, val error: String? = null, val review: BotDraftReview? = null)
@@ -126,6 +129,12 @@ class BotProactiveController(
                 is M4CResult.Success -> review.copy(preparing = false, challenge = result.value, error = keepError)
             }
         }
+    }
+
+    fun checkAgain() {
+        val review = _state.value.review?.takeIf { it.needsCheck } ?: return
+        editReview(review.draftId) { it.copy(preparing = true, error = null) }
+        scope.launch { prepare(review.draftId, keepError = null) }
     }
 
     fun editReviewText(text: String) = _state.update { state ->

@@ -141,7 +141,7 @@ fun NotesDestination(coreClient: GoatCoreClient) {
                     EnvironmentNotesSection(
                         coreClient = coreClient,
                         environmentId = activeEnvId,
-                        hostOnline = selectedEnvironment.isOnline && !workspace.isOffline,
+                        hostOnline = selectedEnvironment.isOnline,
                         path = activePath,
                         onPathChange = { nextPath ->
                             indexState = indexState.copy(
@@ -221,6 +221,20 @@ private fun EnvironmentNotesSection(
                 feed = null
                 feedError = feedResult.message
             }
+        }
+    }
+
+    // A delivered draft leaves the outbox before the list knows its note, so the list is read again.
+    val waitingPaths = remember(outbox, environmentId) { outbox.filter { it.environmentId == environmentId }.mapTo(HashSet()) { it.path } }
+    var seenWaiting by remember(environmentId) { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(waitingPaths) {
+        val delivered = seenWaiting - waitingPaths
+        seenWaiting = waitingPaths
+        if (delivered.isEmpty()) return@LaunchedEffect
+        val read = coreClient.loadNotesFeed(environmentId)
+        if (read is CoreValueResult.Success) {
+            feed = read.value
+            feedError = null
         }
     }
 

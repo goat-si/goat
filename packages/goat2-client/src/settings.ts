@@ -20,6 +20,7 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "lanConnections",
   "directMode",
   "cliProxyEndpoint",
+  "publicWebhookBaseUrl",
   "pullRequestWatchPolicySupported",
   "memoryDreamAuthorizedProviders",
   "allowedModelProviders",

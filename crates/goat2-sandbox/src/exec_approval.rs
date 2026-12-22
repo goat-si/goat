@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::error::SandboxError;
 use crate::permission_ceiling::{ExecApprovalError, PermissionCeiling, canonicalize_existing_dir};
+use crate::policy::{FilesystemAskAccess, FilesystemAskRule, SandboxPolicy, refuse_protected};
+use crate::workspace_protect::{contains, real_root};
 
 /// Default bounded capacity for pending allow-once grants and retained consumed replay IDs.
 pub const DEFAULT_MAX_ALLOW_ONCE_ENTRIES: usize = 4096;
@@ -44,6 +47,164 @@ fn ct_eq_hex(a: &str, b: &str) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+/// Answer to a program's request for a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalDecision {
+    /// The policy already grants it.
+    Allow,
+    /// A person must approve it. `requested_path` is the resolved path to show and to grant.
+    Ask {
+        matched_rules: Vec<FilesystemAskRule>,
+        requested_path: PathBuf,
+        access: FilesystemAskAccess,
+    },
+    /// It can never be granted under this policy.
+    Deny { path: PathBuf, reason: String },
+}
+
+/// What became of the question put to a person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilesystemAskOutcome {
+    ApprovedByPerson,
+    Declined,
+    TimedOut,
+    /// Nobody could be asked.
+    NonInteractive,
+}
+
+/// One approved path for one run. Only [FilesystemAskGrant::from_answer] makes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilesystemAskGrant {
+    path: PathBuf,
+    access: FilesystemAskAccess,
+    recursive: bool,
+}
+
+/// Decide whether `requested` may be used with `access` under `policy`.
+pub fn evaluate_filesystem_access(
+    policy: &SandboxPolicy,
+    requested: &Path,
+    access: FilesystemAskAccess,
+) -> Result<ApprovalDecision, SandboxError> {
+    policy.validate()?;
+    let deny = |path: PathBuf, reason: &str| {
+        Ok(ApprovalDecision::Deny {
+            path,
+            reason: reason.to_owned(),
+        })
+    };
+    if !requested.is_absolute() {
+        return deny(requested.to_path_buf(), "the path must be absolute");
+    }
+    let path = real_root(requested)?;
+    let Ok(meta) = std::fs::symlink_metadata(&path) else {
+        return deny(path, "the path does not exist");
+    };
+    if let Err(err) = refuse_protected(policy, &path, meta.is_dir()) {
+        return deny(path, &err.to_string());
+    }
+    let granted = |roots: &[PathBuf]| {
+        roots
+            .iter()
+            .any(|root| real_root(root).is_ok_and(|root| contains(&root, &path)))
+    };
+    if granted(&policy.write_paths) || (!access.writes() && granted(&policy.read_paths)) {
+        return Ok(ApprovalDecision::Allow);
+    }
+    let matched_rules: Vec<FilesystemAskRule> = policy
+        .filesystem_ask
+        .iter()
+        .filter(|rule| {
+            rule.matches(&path, access)
+                || (rule.matches(requested, access)
+                    && real_root(&rule.path).is_ok_and(|root| contains(&root, &path)))
+        })
+        .cloned()
+        .collect();
+    if matched_rules.is_empty() {
+        return deny(path, "no filesystem_ask rule covers it");
+    }
+    if meta.is_dir() && !matched_rules.iter().any(|rule| rule.recursive) {
+        return deny(path, "a folder can only be approved with `recursive`");
+    }
+    Ok(ApprovalDecision::Ask {
+        matched_rules,
+        requested_path: path,
+        access,
+    })
+}
+
+impl FilesystemAskGrant {
+    /// Turn an answered question into a grant. `None` when the policy already allowed the request.
+    /// Every outcome except a person's approval is an error.
+    pub fn from_answer(
+        decision: ApprovalDecision,
+        outcome: FilesystemAskOutcome,
+    ) -> Result<Option<Self>, ExecApprovalError> {
+        let denied = |path, reason: &str| {
+            Err(ExecApprovalError::FilesystemAskDenied {
+                path,
+                reason: reason.to_owned(),
+            })
+        };
+        match decision {
+            ApprovalDecision::Allow => Ok(None),
+            ApprovalDecision::Deny { path, reason } => denied(path, &reason),
+            ApprovalDecision::Ask {
+                matched_rules,
+                requested_path,
+                access,
+            } => match outcome {
+                FilesystemAskOutcome::ApprovedByPerson => Ok(Some(Self {
+                    path: requested_path,
+                    access,
+                    recursive: matched_rules.iter().any(|rule| rule.recursive),
+                })),
+                FilesystemAskOutcome::Declined => denied(requested_path, "a person declined it"),
+                FilesystemAskOutcome::TimedOut => denied(requested_path, "nobody answered in time"),
+                FilesystemAskOutcome::NonInteractive => {
+                    denied(requested_path, "nobody could be asked")
+                }
+            },
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub const fn access(&self) -> FilesystemAskAccess {
+        self.access
+    }
+}
+
+impl SandboxPolicy {
+    /// This policy with exactly the approved path added. The launcher recognises it by its rule.
+    pub fn with_filesystem_grant(&self, grant: FilesystemAskGrant) -> Result<Self, SandboxError> {
+        let mut policy = self.clone();
+        let roots = if grant.access.writes() {
+            &mut policy.write_paths
+        } else {
+            &mut policy.read_paths
+        };
+        if !roots.contains(&grant.path) {
+            roots.push(grant.path.clone());
+        }
+        let rule = FilesystemAskRule {
+            path: grant.path,
+            access: grant.access,
+            recursive: grant.recursive,
+        };
+        // Its own rule answers for the path from now on.
+        policy
+            .filesystem_ask
+            .retain(|other| !other.matches(&rule.path, rule.access));
+        policy.filesystem_ask.push(rule);
+        policy.validate()?;
+        Ok(policy)
+    }
 }
 
 pub use crate::login_shell_script::extract_login_shell_single_script;

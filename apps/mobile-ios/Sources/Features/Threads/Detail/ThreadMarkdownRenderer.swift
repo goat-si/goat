@@ -49,6 +49,10 @@ public struct ThreadMarkdownRendererView: View {
     private let trailingFenceOpen: Bool
     /// False joins a paragraph's single line breaks with a space (RN FileMarkdownPreview); the feed keeps them.
     private var preserveSoftBreaks = true
+    /// What the message has left for GenUI cards here: all of it, or for the body of a fold what came before it left.
+    private var genUiBudget = GenUiBudget.message
+    /// The body of a fold whose reply is still streaming into it.
+    private var isStreamingFold = false
 
     public init(markdown: String) {
         self.markdown = markdown
@@ -113,6 +117,14 @@ public struct ThreadMarkdownRendererView: View {
         self.trailingFenceOpen = parsedDocument.trailingFenceOpen
     }
 
+    /// The body of a fold, which shares its message's GenUI budget.
+    fileprivate func insideFold(budget: GenUiBudget, isStreaming: Bool) -> Self {
+        var view = self
+        view.genUiBudget = budget
+        view.isStreamingFold = isStreaming
+        return view
+    }
+
     public var body: some View {
         let rustDoc: RustRichMarkdownParsedDocument? = precomputedDocument
             ?? (precomputedBlocks == nil
@@ -123,11 +135,13 @@ public struct ThreadMarkdownRendererView: View {
         let lastBlockID = blocks.last?.id
         // One GenUI budget for the message, in document order (RN assistantMarkdownGenUi.ts). A settled message is final
         // even when its last fence never closed (RN isFinal = closed || !streaming).
-        let genUiPlan = genUiHost == nil || !GenUiBlockPlan.mayHoldCards(blocks) ? nil
-            : GenUiBlockPlan(blocks: blocks, lastBlockOpen: precomputedBlocks != nil && trailingFenceOpen)
+        let foldBlocks = rustDoc?.detailsChildBlocksByBlockID ?? [:]
+        let isStreamingFence = (isStreamingFold || precomputedBlocks != nil) && lastFenceOpen
+        let genUiPlan = genUiHost == nil || !GenUiBlockPlan.mayHoldCards(blocks, foldBlocks: foldBlocks) ? nil
+            : GenUiBlockPlan(blocks: blocks, lastBlockOpen: isStreamingFence, budget: genUiBudget, foldBlocks: foldBlocks)
         let tableAlignmentsByBlockID: [Int: [MarkdownTableAlignment]] = rustDoc?.tableAlignmentsByBlockID ?? [:]
         let segments = ThreadMarkdownRendererSegments.splittingStandaloneVideos(
-            ThreadMarkdownProseGroupBuilder.group(blocks: blocks)
+            ThreadMarkdownProseGroupBuilder.group(blocks: blocks, inlineSpansByBlockID: rustDoc?.inlineSpansByBlockID ?? [:])
         )
 
         VStack(alignment: .leading, spacing: 8) {
@@ -193,7 +207,7 @@ public struct ThreadMarkdownRendererView: View {
                                 tableCellSpansByBlockID: doc.tableCellSpansByBlockID,
                                 detailsChildBlocksByBlockID: doc.detailsChildBlocksByBlockID,
                                 blockquoteAlertByBlockID: doc.blockquoteAlertByBlockID,
-                                trailingFenceOpen: false
+                                trailingFenceOpen: isStreamingFence && id == lastBlockID
                             )
                         }
                         MarkdownDetailsFoldView(
@@ -201,6 +215,8 @@ public struct ThreadMarkdownRendererView: View {
                             summarySpans: rustDoc?.inlineSpansByBlockID[id],
                             bodyMarkdown: body,
                             childDocument: childDocument,
+                            genUiBudget: genUiPlan?.foldBudgets[id] ?? genUiBudget,
+                            isStreaming: isStreamingFence && id == lastBlockID,
                             initiallyOpen: initiallyOpen,
                             insideBorderedSurface: insideBorderedSurface,
                             onOpenThreadReference: onOpenThreadReference
@@ -208,8 +224,9 @@ public struct ThreadMarkdownRendererView: View {
 
                     case .mathBlock(_, let latex):
                         if GoatReadingPreferences.shared.rendersMath {
-                            MarkdownMathBlockView(
+                            NativeMathBlockView(
                                 latex: latex,
+                                isMuted: isMutedProse,
                                 insideBorderedSurface: insideBorderedSurface
                             )
                         } else {
@@ -421,6 +438,8 @@ private struct MarkdownDetailsFoldView: View {
     let summarySpans: [MarkdownInlineSpan]?
     let bodyMarkdown: String
     let childDocument: RustRichMarkdownParsedDocument?
+    let genUiBudget: GenUiBudget
+    let isStreaming: Bool
     let insideBorderedSurface: Bool
     let onOpenThreadReference: ((String) -> Void)?
     @State private var isExpanded: Bool
@@ -430,6 +449,8 @@ private struct MarkdownDetailsFoldView: View {
         summarySpans: [MarkdownInlineSpan]? = nil,
         bodyMarkdown: String,
         childDocument: RustRichMarkdownParsedDocument? = nil,
+        genUiBudget: GenUiBudget,
+        isStreaming: Bool,
         initiallyOpen: Bool,
         insideBorderedSurface: Bool,
         onOpenThreadReference: ((String) -> Void)?
@@ -438,6 +459,8 @@ private struct MarkdownDetailsFoldView: View {
         self.summarySpans = summarySpans
         self.bodyMarkdown = bodyMarkdown
         self.childDocument = childDocument
+        self.genUiBudget = genUiBudget
+        self.isStreaming = isStreaming
         self.insideBorderedSurface = insideBorderedSurface
         self.onOpenThreadReference = onOpenThreadReference
         _isExpanded = State(initialValue: initiallyOpen)
@@ -478,6 +501,7 @@ private struct MarkdownDetailsFoldView: View {
                         insideBorderedSurface: true,
                         onOpenThreadReference: onOpenThreadReference
                     )
+                    .insideFold(budget: genUiBudget, isStreaming: isStreaming)
                 } else if !bodyMarkdown.isEmpty {
                     Divider().overlay(palette.hairlineColor)
                     ThreadMarkdownRendererView(
@@ -486,6 +510,7 @@ private struct MarkdownDetailsFoldView: View {
                         insideBorderedSurface: true,
                         onOpenThreadReference: onOpenThreadReference
                     )
+                    .insideFold(budget: genUiBudget, isStreaming: isStreaming)
                 }
             }
         }
@@ -493,31 +518,6 @@ private struct MarkdownDetailsFoldView: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(insideBorderedSurface ? palette.screen.color : palette.card.color)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-        )
-    }
-}
-
-/// Display LaTeX math block (`$$...$$` / `\[...\]`) (`P0-04`).
-private struct MarkdownMathBlockView: View {
-    @Environment(\.goatPalette) private var palette
-    let latex: String
-    let insideBorderedSurface: Bool
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            Text(latex)
-                .goatScaledFont(size: ThreadRNFeedStyle.codeDesignSize, design: .monospaced)
-                .foregroundStyle(palette.foreground.color)
-                .textSelection(.enabled)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .background(insideBorderedSurface ? palette.screen.color : palette.recessedTray.color)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)

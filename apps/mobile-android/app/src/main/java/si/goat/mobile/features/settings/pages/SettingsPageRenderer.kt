@@ -260,9 +260,9 @@ private fun SettingsControlRow(control: SettingsControl, sectionTitle: String?, 
         }
         is SettingsControl.Stepper -> Row(row.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             ControlLabel(control.label, null, Modifier.weight(1f))
-            IconButton(onClick = { vm.apply(SettingsMutation.Step(control.id, control.value - 1)) }, enabled = control.value > control.range.first) { Icon(Icons.Rounded.Remove, contentDescription = "Decrease ${control.label}") }
+            IconButton(onClick = { vm.apply(SettingsMutation.Step(control.id, control.value - 1)) }, enabled = control.enabled && control.value > control.range.first) { Icon(Icons.Rounded.Remove, contentDescription = "Decrease ${control.label}") }
             Text(control.value.toString(), color = colors.foreground)
-            IconButton(onClick = { vm.apply(SettingsMutation.Step(control.id, control.value + 1)) }, enabled = control.value < control.range.last) { Icon(Icons.Rounded.Add, contentDescription = "Increase ${control.label}") }
+            IconButton(onClick = { vm.apply(SettingsMutation.Step(control.id, control.value + 1)) }, enabled = control.enabled && control.value < control.range.last) { Icon(Icons.Rounded.Add, contentDescription = "Increase ${control.label}") }
         }
         is SettingsControl.TextInput -> {
             var draft by remember(control.id, control.value) { mutableStateOf(control.value) }

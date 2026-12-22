@@ -2002,7 +2002,7 @@ jobs:
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.desktop_mac.result == 'success' && needs.desktop_other.result == 'success' && needs.verify_linux_old_distro.result == 'success' && (needs.windows_signpath.result == 'success' || (needs.windows_signpath.result == 'skipped' && needs.prepare.outputs.windows_route == 'release-run')) }}
     environment: goat2-release-assemble
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 75
     permissions:
       contents: read
     env:
@@ -2091,6 +2091,37 @@ jobs:
           set -euo pipefail
           cp scripts/install-goat2-server.sh scripts/install-goat2-server.ps1 LICENSE NOTICE release/
 
+      # Verified files of the newest earlier releases of this channel, to build delta patches from
+      # (scripts/release/release-deltas.ts). This step has no signing key. The repository variable DELTA_PRIOR_RELEASES sets
+      # how many releases (default 3, at most 10; 0 publishes no patches).
+      - name: Fetch earlier releases for delta patches
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
+          DELTA_PRIOR_RELEASES: ${{ vars.DELTA_PRIOR_RELEASES }}
+        run: |
+          set -euo pipefail
+          pub_key_file=apps/desktop/resources/release-public-key.pem
+          if [ -n "$(printf '%s' "${GOAT2_RELEASE_PUBLIC_KEY:-}" | tr -d '[:space:]')" ]; then
+            pub_key_file="$RUNNER_TEMP/delta-release-public-key.pem"
+            printf '%s\n' "$GOAT2_RELEASE_PUBLIC_KEY" > "$pub_key_file"
+          fi
+          fetch_args=(
+            --repo goat-si/goat2-releases
+            --channel "$CHANNEL"
+            --version "$VERSION"
+            --sha "$SHA"
+            --count "$DELTA_PRIOR_RELEASES"
+            --out "$RUNNER_TEMP/delta-bases"
+            --public-key-file "$pub_key_file"
+          )
+          mldsa_pub=crates/goat2-host-service/src/update/release-mldsa65-public-key.pem
+          if [ -f "$mldsa_pub" ]; then
+            fetch_args+=(--mldsa65-public-key-file "$mldsa_pub")
+          fi
+          node scripts/release/fetch-prior-releases.ts "${fetch_args[@]}"
+
       - name: Assemble release manifest, update feeds, and SHA256SUMS
         shell: bash
         env:
@@ -2109,6 +2140,7 @@ jobs:
             --tag "$TAG"
             --repo goat-si/goat2-releases
             --signing-key-env GOAT2_RELEASE_ED25519_PRIVATE_KEY
+            --delta-base-dir "$RUNNER_TEMP/delta-bases"
           )
           if [ -n "${PROMOTED_NIGHTLY_TAG:-}" ]; then
             assemble_args+=(--promoted-from-tag "$PROMOTED_NIGHTLY_TAG")
@@ -2162,7 +2194,7 @@ jobs:
       (github.event_name != 'workflow_dispatch' || inputs.publish == true)
     environment: goat2-release-publish
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     permissions:
       contents: read
       issues: read

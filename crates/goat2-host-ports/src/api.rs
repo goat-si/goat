@@ -167,6 +167,11 @@ pub trait WsHost: Send + Sync + 'static {
     }
     /// The bot's work rows (S5, `bot_work_changed`): sent with every cards answer too, so a
     /// subscription that lagged or reset gets the rows it may have missed. Empty by default.
+    /// The main bot's last proactive status, from memory (never a database read): None while
+    /// proactive never ran on this host.
+    fn proactive_status(&self) -> Option<Arc<goat2_contracts::ProactiveStatusSnapshot>> {
+        None
+    }
     fn bot_work_rows(&self, _bot_id: &goat2_contracts::BotId) -> Vec<goat2_contracts::BotWorkRow> {
         Vec::new()
     }
@@ -1753,6 +1758,20 @@ pub trait McpHost: Send + Sync + 'static {
             ErrorCode::Unavailable,
             "not_supported",
             "no bot notes here",
+            false,
+        )
+    }
+    /// The main bot makes its proactive messages quieter because the person asked.
+    async fn bot_proactive_update(
+        &self,
+        caller: &Caller,
+        args: BotProactiveUpdateArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no proactive bot here",
             false,
         )
     }

@@ -16,14 +16,17 @@ public final class ThreadDetailViewModel {
     @ObservationIgnored public let resolveLinkedThread: (@MainActor @Sendable (_ threadID: String, _ currentEnvironmentID: String, _ currentThreadID: String) -> WorkspaceViewModel.LinkedThreadResolution)?
     @ObservationIgnored public let resolveDeliveryThread: (@MainActor @Sendable (_ threadID: String, _ machine: String?) -> ThreadDeliveryResolvedTarget?)?
     public let streamingTail = ThreadStreamingTailStore()
+    public let modelAvailability = ComposerModelAvailability()
     /// Folds, groups and rows the reader opened; lives as long as this thread screen (RN `ThreadFeed.tsx:226-232`).
     public let feedState = ThreadFeedState()
     /// Coalesces live thread notifications targeting this view model without cancelling in-flight refreshes.
     @ObservationIgnored private let liveRefreshCoalescer = LiveRefreshCoalescer()
 
+    /// The stored draft. The editor shows `composerText`, where a picked reference reads as a mention.
     public var draftText: String = "" {
         didSet { persistDraft() }
     }
+    @ObservationIgnored var composerMentions = ComposerMentionText()
     public var sendErrorMessage: String?
     /// Each increase asks the thread screen to dismiss the keyboard (RN `collapseComposer`).
     public internal(set) var keyboardDismissRequests = 0
@@ -385,7 +388,8 @@ public final class ThreadDetailViewModel {
     public var canSendDraft: Bool {
         isDetailLoaded
             && !awaitingQuestionAnswer
-            && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !stagedAttachments.isEmpty)
+            && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !composerAttachments.isEmpty)
+            && !isSelectedModelUnavailable
             && !isSending
             && !isStagingAttachments
     }
@@ -545,6 +549,7 @@ public final class ThreadDetailViewModel {
             }
             return
         }
+        applyTurnControl()
         requestLiveRefresh(debounceMs: 100)
     }
 

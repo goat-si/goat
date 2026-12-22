@@ -437,8 +437,11 @@ sealed interface SettingsConfirmation {
     data class ClearEnvironmentCache(val environmentId: String, val label: String) : SettingsConfirmation {
         override val title: String = "Clear cache for $label?"
         override val confirmLabel: String = "Clear Cache"
-        override val message: String =
+        override val message: String = if (environmentId == SettingsAppCaches.SHARED_ID) {
+            "This removes copies of images, videos, and shared files. Drafts and everything on your computers stay intact."
+        } else {
             "This removes offline threads, server metadata, and cached branches for this environment. The saved connection and credentials stay intact."
+        }
     }
 
     data object ClearAllCaches : SettingsConfirmation {
@@ -448,10 +451,23 @@ sealed interface SettingsConfirmation {
             "This removes offline data for every environment. Connections, credentials, account data, and app preferences stay intact."
     }
 
-    data class ForgetMemory(val memoryId: String, val imported: Boolean = false) : SettingsConfirmation {
-        override val title: String = "Forget this memory?"
-        override val confirmLabel: String = "Confirm forget"
-        override val message: String = SettingsMemoryPresentation.forgetConfirmMessage(imported)
+    /**
+     * Removes a memory file with an undo, or with [permanent] for good (RN MemoryV2Screen.tsx:1582-1598): the computer
+     * then never brings the file back. [environmentId] names the computer that holds a permanently forgotten file.
+     */
+    data class ForgetMemory(
+        val memoryId: String,
+        val imported: Boolean = false,
+        val permanent: Boolean = false,
+        val environmentId: String? = null,
+    ) : SettingsConfirmation {
+        override val title: String = if (permanent) "Permanently forget this memory file?" else "Forget this memory?"
+        override val confirmLabel: String = if (permanent) "Permanent Forget" else "Confirm forget"
+        override val message: String = if (permanent) {
+            "Removes the file, scrubs its history versions, clears it from search, and prevents it from returning."
+        } else {
+            SettingsMemoryPresentation.forgetConfirmMessage(imported)
+        }
     }
 
     data class AllowBackupModel(

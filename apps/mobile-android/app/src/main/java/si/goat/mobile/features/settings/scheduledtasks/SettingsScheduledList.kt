@@ -29,6 +29,7 @@ import si.goat.mobile.features.settings.SettingsSuiteLoadState
 import si.goat.mobile.features.settings.SettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteUiState
 import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.TASKS_NOT_LOADED
 import si.goat.mobile.features.settings.bot.scheduled
 import si.goat.mobile.features.settings.bot.scheduledTaskTargets
 
@@ -48,6 +49,8 @@ internal data class ScheduledListState(
     val tasks: List<ScheduledTaskRecord> = emptyList(),
     val busy: Boolean = false,
     val error: String? = null,
+    /** Why one computer's list could not be read, by environment id. */
+    val hostErrors: Map<String, String> = emptyMap(),
 )
 
 /** Read back from the editor service so list and editor always see the same machine-scoped records. */
@@ -63,7 +66,7 @@ internal class ScheduledListController(private val service: SettingsSuiteService
 
     private suspend fun read() {
         mutable.value = when (val result = service.loadScheduledTaskEditorData()) {
-            is M4CResult.Success -> ScheduledListState(tasks = result.value.tasks)
+            is M4CResult.Success -> ScheduledListState(tasks = result.value.tasks, hostErrors = result.value.taskErrors)
             is M4CResult.Failure -> ScheduledListState(error = result.error.message)
         }
     }
@@ -134,9 +137,16 @@ internal fun ScheduledList(controller: ScheduledListController, state: SettingsS
                 !host.settingsWrite -> "Settings write permission is required on this device."
                 else -> null
             }
+            val hostError = list.hostErrors[host.id]
             if (rows.isNotEmpty() || (!list.busy && list.error == null)) item(key = host.id) {
                 TaskSectionCard(title = host.label, footer = footer) {
-                    if (rows.isEmpty()) Text(
+                    if (hostError != null) Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text(stringResource(R.string.b22_task_load_failed), color = GoatTheme.colors.danger)
+                        if (hostError != TASKS_NOT_LOADED) Text(
+                            hostError, style = MaterialTheme.typography.bodySmall, color = GoatTheme.colors.foregroundMuted,
+                        )
+                        TextButton(onClick = controller::refresh) { Text(stringResource(R.string.settings_suite_retry)) }
+                    } else if (rows.isEmpty()) Text(
                         if (project == null) stringResource(R.string.settings_suite_no_scheduled_tasks) else "No tasks in this project.",
                         Modifier.padding(16.dp),
                     )
@@ -166,6 +176,7 @@ private fun TaskListRow(
                 Text(task.title, style = MaterialTheme.typography.titleMedium)
                 Text(describeScheduledTaskSchedule(task.schedule) + if (task.enabled) "" else " · Paused",
                     color = GoatTheme.colors.foregroundMuted)
+                ScheduledTaskRunFacts(task)
             }
             if (operational) {
                 Switch(checked = task.enabled, enabled = !busy && host.permits(task, TaskOperation.TOGGLE),

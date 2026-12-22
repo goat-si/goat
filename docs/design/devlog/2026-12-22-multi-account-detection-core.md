@@ -65,7 +65,8 @@ Baseline `0d6a765007c` (2026-12-22). Observed by reading code at that commit.
 15. **The three account maps are boxed in `update_settings`.** Unboxed, they grew the future that runs a peer's
     settings command to 16,624 bytes, over the 16 KiB limit that
     `ws_remote::remote_settings::tests::a_peer_settings_command_fits_a_small_thread_stack` guards. Boxed, it is
-    16,192 bytes. 192 bytes are left, so PR 2 must box any larger field it adds to that frame.
+    16,192 bytes, and 16,336 after `goat2` added `publicWebhookBaseUrl`. 48 bytes are left, so the next field on
+    that frame needs a box or a smaller future first.
 
 ## Files
 

@@ -8,6 +8,10 @@ public struct CutoverHydrationResult: Sendable, Equatable {
     public let source: String
     public let didPersist: Bool
 
+    /// The Keychain could not be used, so empty `machines` says nothing about which computers are saved. Hydrate again
+    /// later, and do not write the native list before that has worked.
+    public var needsRetry: Bool { source == "keychain_locked" || source == "keychain_error" }
+
     public init(
         machines: [PersistedPairedMachineRecord],
         activeMachineID: String?,

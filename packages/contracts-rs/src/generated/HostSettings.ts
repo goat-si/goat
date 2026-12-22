@@ -392,4 +392,9 @@ runningSessionSwitchPolicy?: RunningSessionSwitchPolicy,
 /**
  * Let GOAT read Claude usage with the account's own sign-in when a person asks for it. Default false.
  */
-claudeOAuthUsageChecks?: boolean, };
+claudeOAuthUsageChecks?: boolean,
+/**
+ * The https address senders on the internet use to reach this host's webhooks, shown in webhook addresses
+ * ([crate::public_webhook_base_url]). None: not set. A person's setting; the host never connects to it.
+ */
+publicWebhookBaseUrl?: string, };

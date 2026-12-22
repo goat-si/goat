@@ -544,3 +544,61 @@ exit 1
             .is_err()
     );
 }
+
+/// A folder a sandboxed program turned into a repository without `.git`: its config runs a command that
+/// leaves `ran` behind.
+#[cfg(unix)]
+fn planted_repository() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    git(&["init", "-q", "--bare", "."]);
+    for (key, value) in [
+        ("core.bare", "false"),
+        ("core.worktree", "."),
+        ("core.fsmonitor", "touch ran; false"),
+        (
+            "remote.origin.url",
+            "https://gitlab.example.test/team/repo.git",
+        ),
+    ] {
+        git(&["--git-dir=.", "config", key, value]);
+    }
+    std::fs::write(dir.path().join("tracked"), "x").unwrap();
+    git(&[
+        "--git-dir=.",
+        "-c",
+        "core.fsmonitor=false",
+        "add",
+        "tracked",
+    ]);
+    assert!(!dir.path().join("ran").exists());
+    dir
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn git_run_by_gh_refuses_a_planted_repository() {
+    let dir = planted_repository();
+    let bin = tempfile::tempdir().unwrap();
+    let gh = bin.path().join("gh");
+    std::fs::write(
+        &gh,
+        "#!/bin/sh\ngit status --porcelain >/dev/null 2>&1\necho \"rc=$?\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let out = GhCliPrDriver::new(gh)
+        .run_gh(dir.path(), &["pr", "create"], None)
+        .await
+        .unwrap();
+    assert!(!dir.path().join("ran").exists(), "the planted command ran");
+    assert_ne!(out.trim(), "rc=0");
+}

@@ -1,5 +1,9 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
+import si.goat.mobile.features.threads.composer.ComposerMentionLinks
+import si.goat.mobile.features.threads.composer.rememberMentionLabels
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -44,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -53,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -83,6 +89,7 @@ enum class ThreadMessageActionKind(
     EDIT_AND_RESEND("Edit & resend"),
     SWITCH_BRANCH("Switch branch"),
     FORK_FROM_HERE("Fork from here"),
+    FORK_NEW_WORKTREE("Fork in a new worktree"),
     PRE_COMPACT_FORK("Compact & fork"),
 }
 
@@ -92,6 +99,14 @@ internal data class ThreadMessageActionTarget(
     val isUser: Boolean,
     val rawMarkdown: String,
     val runId: String?,
+    /** What "Edit & resend" starts from, when that is not what the message shows. */
+    val editText: String = rawMarkdown,
+)
+
+/** A user message without the parts that are meant for the agent. */
+internal fun userMessageActionTarget(key: String, item: ThreadFeedItem, runId: String?) = ThreadMessageActionTarget(
+    key = key, item = item, isUser = true, rawMarkdown = ComposerContextDisplay.forCopy(item.body), runId = runId,
+    editText = ComposerContextDisplay.forDraft(item.body),
 )
 
 object ThreadMessageActionsResolver {
@@ -136,6 +151,7 @@ object ThreadMessageActionsResolver {
         canPreCompactFork: Boolean,
         canSwitchBranch: Boolean,
         canQuote: Boolean,
+        canForkNewWorktree: Boolean = false,
     ): List<ThreadMessageActionKind> {
         val hasText = responseText.isNotBlank()
         return buildList {
@@ -148,6 +164,7 @@ object ThreadMessageActionsResolver {
             }
             if (!item.isStreaming && canFork) {
                 add(ThreadMessageActionKind.FORK_FROM_HERE)
+                if (canForkNewWorktree) add(ThreadMessageActionKind.FORK_NEW_WORKTREE)
             }
             if (!item.isStreaming && canOperate && canPreCompactFork) {
                 add(ThreadMessageActionKind.PRE_COMPACT_FORK)
@@ -316,11 +333,14 @@ internal fun ThreadMessageActionSheetHost(
                     canPreCompactFork = actions.onPreCompactFork != null,
                     canSwitchBranch = actions.onSwitchBranch != null && hasSwitchableSiblingBranch,
                     canQuote = actions.onQuoteReply != null,
+                    canForkNewWorktree = actions.onForkNewWorktree != null && actions.canOperateThread,
                 )
             }
         }
         ThreadMessageActionSheet(
             actions = available,
+            links = remember(target.rawMarkdown) { ThreadMessageLinks.of(target.rawMarkdown) },
+            onCopyLink = { onCopy(target.key, it) },
             onSelect = { kind ->
                 when (kind) {
                     ThreadMessageActionKind.COPY ->
@@ -335,12 +355,14 @@ internal fun ThreadMessageActionSheetHost(
                         actions.onQuoteReply?.invoke(target.rawMarkdown)
                     ThreadMessageActionKind.EDIT_AND_RESEND -> {
                         val runId = target.runId ?: target.item.runId
-                        if (!runId.isNullOrBlank()) editTarget = runId to target.rawMarkdown
+                        if (!runId.isNullOrBlank()) editTarget = runId to target.editText
                     }
                     ThreadMessageActionKind.SWITCH_BRANCH ->
                         switchBranchOpen = true
                     ThreadMessageActionKind.FORK_FROM_HERE ->
                         (target.runId ?: target.item.runId)?.takeIf(String::isNotBlank)?.let { actions.onFork?.invoke(it) }
+                    ThreadMessageActionKind.FORK_NEW_WORKTREE ->
+                        (target.runId ?: target.item.runId)?.takeIf(String::isNotBlank)?.let { actions.onForkNewWorktree?.invoke(it) }
                     ThreadMessageActionKind.PRE_COMPACT_FORK ->
                         actions.onPreCompactFork?.invoke()
                 }
@@ -358,7 +380,7 @@ internal fun ThreadMessageActionSheetHost(
             initialText = initialBody,
             onConfirm = { edited ->
                 editTarget = null
-                actions.onEditAndResend?.invoke(runId, edited)
+                actions.onEditAndResend?.invoke(runId, ComposerContextWireCodec.expandCapabilityMentionsForSend(edited))
             },
             onDismiss = { editTarget = null },
         )
@@ -382,6 +404,8 @@ internal fun ThreadMessageActionSheet(
     actions: List<ThreadMessageActionKind>,
     onSelect: (ThreadMessageActionKind) -> Unit,
     onDismiss: () -> Unit,
+    links: List<ThreadMessageLink> = emptyList(),
+    onCopyLink: (String) -> Unit = {},
 ) {
     if (actions.isEmpty()) return
     val colors = GoatTheme.colors
@@ -394,6 +418,7 @@ internal fun ThreadMessageActionSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(bottom = 16.dp)
                 .testTag("thread-message-action-sheet"),
         ) {
@@ -419,7 +444,7 @@ internal fun ThreadMessageActionSheet(
                         modifier = Modifier.size(20.dp),
                     )
                     Text(
-                        text = action.label,
+                        text = if (action == ThreadMessageActionKind.FORK_NEW_WORKTREE) stringResource(R.string.b22t_fork_new_worktree) else action.label,
                         style = MaterialTheme.typography.bodyLarge,
                         color = tint,
                     )
@@ -432,6 +457,7 @@ internal fun ThreadMessageActionSheet(
                     )
                 }
             }
+            links.forEach { link -> ThreadMessageLinkRow(link) { onDismiss(); onCopyLink(link.target) } }
         }
     }
 }
@@ -496,7 +522,7 @@ private fun ThreadEditAndResendDialog(
     onDismiss: () -> Unit,
 ) {
     val colors = GoatTheme.colors
-    var draft by remember(initialText) { mutableStateOf(initialText) }
+    var draft by remember(initialText) { mutableStateOf(TextFieldValue(initialText, TextRange(initialText.length))) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.card,
@@ -506,7 +532,8 @@ private fun ThreadEditAndResendDialog(
         text = {
             OutlinedTextField(
                 value = draft,
-                onValueChange = { draft = it },
+                onValueChange = { draft = ComposerMentionLinks.keepWhole(draft, it) },
+                visualTransformation = rememberMentionLabels(),
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 2,
                 maxLines = 6,
@@ -514,8 +541,8 @@ private fun ThreadEditAndResendDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = draft.trim().isNotEmpty(),
-                onClick = { onConfirm(draft.trim()) },
+                enabled = draft.text.isNotBlank(),
+                onClick = { onConfirm(draft.text.trim()) },
             ) {
                 Text("Resend", color = colors.foreground)
             }
@@ -597,6 +624,6 @@ private fun threadActionIcon(action: ThreadMessageActionKind): ImageVector = whe
     ThreadMessageActionKind.QUOTE_REPLY -> Icons.Outlined.FormatQuote
     ThreadMessageActionKind.EDIT_AND_RESEND -> Icons.Outlined.Edit
     ThreadMessageActionKind.SWITCH_BRANCH -> Icons.Outlined.AccountTree
-    ThreadMessageActionKind.FORK_FROM_HERE -> Icons.AutoMirrored.Outlined.CallSplit
+    ThreadMessageActionKind.FORK_FROM_HERE, ThreadMessageActionKind.FORK_NEW_WORKTREE -> Icons.AutoMirrored.Outlined.CallSplit
     ThreadMessageActionKind.PRE_COMPACT_FORK -> Icons.Outlined.Compress
 }

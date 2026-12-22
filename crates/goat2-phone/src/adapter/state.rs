@@ -101,6 +101,15 @@ impl Goat2PhoneAdapter {
         }
     }
 
+    /// Replaces the last known foreground app without touching the active snapshot.
+    pub(super) fn note_live_foreground(&self, device_id: &str, bundle: &str) {
+        let mut cache = self.last_observed.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .entry(device_id.to_owned())
+            .or_insert_with(CachedObservationGuard::unobserved)
+            .foreground_bundle = Some(bundle.to_owned());
+    }
+
     pub(super) fn note_foreground_verified(&self, device_id: &str) {
         if let Some(entry) = self
             .last_observed

@@ -466,6 +466,8 @@ export function buildLateDesktopSubsystems(
           const options = { type: "info" as const, buttons: [desktopText("ok")], message, detail };
           await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
         },
+        isAgentControlledWebContents: previewManager.isAgentControlledWebContents,
+        log,
       });
       // BD-202: strip app & Electron/ tokens globally (incl. Workers) while keeping Google Sign-In exception.
       applyGlobalBrowserUserAgent({ app, defaultSession: session.defaultSession, chromeVersion: process.versions.chrome });

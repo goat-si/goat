@@ -793,8 +793,9 @@ class LiveTF3AndroidGoatBotParityTest {
             }
         }
         var photoShown = false
-        var attempts = 0
-        while (!photoShown && attempts++ < 30) {
+        // A slow CI machine needs longer than a moment to decode the picture in the background.
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (!photoShown && System.nanoTime() < deadline) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(10) // discipline-allow: test-fixed-sleep short UI settle for Dispatchers.IO BitmapFactory decode
             val photoNodes = run {

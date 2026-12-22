@@ -21,6 +21,7 @@ pub const ERR_EXEC_APPROVAL_CWD_MISMATCH: &str = "exec_approval_cwd_mismatch";
 pub const ERR_EXEC_APPROVAL_ALREADY_CONSUMED: &str = "exec_approval_already_consumed";
 pub const ERR_EXEC_APPROVAL_UNSANDBOXED_RETRY_NEW_ID: &str =
     "exec_approval_unsandboxed_retry_requires_new_id";
+pub const ERR_FILESYSTEM_ASK_DENIED: &str = "filesystem_ask_denied";
 pub const ERR_EXEC_APPROVAL_WAIT_TIMED_OUT: &str = "exec_approval_wait_timed_out";
 pub const ERR_EXEC_REVIEWER_PAYLOAD_INVALID: &str = "exec_reviewer_payload_invalid";
 
@@ -64,6 +65,8 @@ pub enum ExecApprovalError {
     RegistryFull { limit: usize },
     #[error("{ERR_EXEC_APPROVAL_WAIT_TIMED_OUT}: approval wait exceeded budget ({budget_ms} ms)")]
     ApprovalWaitTimedOut { budget_ms: u64 },
+    #[error("{ERR_FILESYSTEM_ASK_DENIED}: {path:?}: {reason}")]
+    FilesystemAskDenied { path: PathBuf, reason: String },
     #[error("{ERR_EXEC_REVIEWER_PAYLOAD_INVALID}: {0}")]
     ReviewerPayloadInvalid(String),
 }
@@ -83,6 +86,7 @@ impl ExecApprovalError {
             Self::UnknownApprovalId { .. } => "exec_approval_unknown_id",
             Self::RegistryFull { .. } => "exec_approval_registry_full",
             Self::ApprovalWaitTimedOut { .. } => ERR_EXEC_APPROVAL_WAIT_TIMED_OUT,
+            Self::FilesystemAskDenied { .. } => ERR_FILESYSTEM_ASK_DENIED,
             Self::ReviewerPayloadInvalid(_) => ERR_EXEC_REVIEWER_PAYLOAD_INVALID,
         }
     }

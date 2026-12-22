@@ -20,6 +20,9 @@ pub struct RepoActivityHarvestInput {
     pub issue_watermark_iso: Option<String>,
     /// Page size (`per_page`, `1..=100`, defaults to `30`).
     pub limit: Option<u8>,
+    /// Also read recent releases and failed default-branch or release workflow runs (up to three
+    /// more conditional requests per repository). Off: the pulls and issues requests only.
+    pub include_releases_and_runs: bool,
 }
 
 /// One harvested GitHub pull request returned in ascending `(updated_at, number)` order.
@@ -51,6 +54,46 @@ pub struct HarvestedIssue {
     pub html_url: String,
 }
 
+/// One file attached to a release.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HarvestedReleaseAsset {
+    pub name: String,
+    pub size: u64,
+}
+
+/// One published (never draft) release, in ascending `(published_at, tag)` order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HarvestedRelease {
+    pub tag: String,
+    pub name: Option<String>,
+    pub published_at: String,
+    pub html_url: String,
+    pub draft: bool,
+    pub prerelease: bool,
+    pub assets: Vec<HarvestedReleaseAsset>,
+}
+
+/// One completed workflow run that concluded `failure`, `timed_out` or `action_required` on the
+/// default branch or for a release, in ascending `(updated_at, run_id)` order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HarvestedWorkflowRun {
+    pub run_id: u64,
+    /// The run's title (GitHub's `display_title`).
+    pub run_name: String,
+    pub workflow_name: String,
+    /// Head branch or tag name.
+    pub head_ref: Option<String>,
+    pub html_url: String,
+    pub conclusion: String,
+    pub updated_at: String,
+    pub is_default_branch: bool,
+    /// Started by a release, or on a tag of this repository.
+    pub is_release: bool,
+}
+
 /// Incremental repository activity harvest across pull requests and issues.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -62,6 +105,12 @@ pub struct RepoActivityHarvest {
     pub issues: Vec<HarvestedIssue>,
     pub prs_truncated: bool,
     pub issues_truncated: bool,
+    /// Empty unless [RepoActivityHarvestInput::include_releases_and_runs] was set.
+    #[serde(default)]
+    pub releases: Vec<HarvestedRelease>,
+    /// Empty unless [RepoActivityHarvestInput::include_releases_and_runs] was set.
+    #[serde(default)]
+    pub workflow_runs: Vec<HarvestedWorkflowRun>,
 }
 
 fn validate_rfc3339_opt(
@@ -106,6 +155,24 @@ impl ForgeHost {
     pub async fn harvest_repo_activity(
         &self,
         input: RepoActivityHarvestInput,
+    ) -> Result<RepoActivityHarvest, ForgeHostError> {
+        self.harvest_repo_activity_in(input, None).await
+    }
+
+    /// [Self::harvest_repo_activity] as one step of a sweep: a CLI login `sweep` already holds for
+    /// this forge host and account route is used without reading it again.
+    pub async fn harvest_repo_activity_with(
+        &self,
+        input: RepoActivityHarvestInput,
+        sweep: &ForgeCredentialSweep,
+    ) -> Result<RepoActivityHarvest, ForgeHostError> {
+        self.harvest_repo_activity_in(input, Some(sweep)).await
+    }
+
+    async fn harvest_repo_activity_in(
+        &self,
+        input: RepoActivityHarvestInput,
+        sweep: Option<&ForgeCredentialSweep>,
     ) -> Result<RepoActivityHarvest, ForgeHostError> {
         let cwd = match input.cwd {
             Some(path) => {
@@ -155,13 +222,9 @@ impl ForgeHost {
             ));
         }
 
-        let (source, _) = self
-            .resolve_credential_source(Some(&host), Some(&repository))
+        let (_, snapshot) = self
+            .resolve_credential_snapshot(&host, &repository, sweep)
             .await?;
-        let snapshot = source
-            .snapshot()
-            .await
-            .map_err(|_| ForgeHostError::Unavailable("forge credential unavailable".to_owned()))?;
         if snapshot.identity().provider() != "github" {
             return Err(ForgeHostError::Unavailable(
                 "repository activity harvest is only supported for GitHub repositories".to_owned(),
@@ -185,6 +248,9 @@ impl ForgeHost {
         }
         if let Some(limit) = input.limit {
             params.insert("limit".into(), json!(limit));
+        }
+        if input.include_releases_and_runs {
+            params.insert("includeReleasesAndRuns".into(), json!(true));
         }
         let raw = service
             .dispatch_repo_activity_feed(&request, &snapshot, &Value::Object(params))

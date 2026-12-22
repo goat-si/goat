@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.features.threads.detail.ComposerContextDisplay
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
@@ -324,6 +325,7 @@ internal fun GoatBotUserBubble(
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val shownText = remember(entry.text) { ComposerContextDisplay.forCopy(entry.text) }
     var actionSheetOpen by remember(entry.id, entry.text, entry.delivery) { mutableStateOf(false) }
     var selectTextOpen by remember(entry.id, entry.text) { mutableStateOf(false) }
     val messageActions = remember(entry, canRetry, canQuote, onRetry, onEdit, onDiscard, onQuote) {
@@ -339,7 +341,7 @@ internal fun GoatBotUserBubble(
     val performAction: (GoatBotMessageActionKind) -> Unit = { action ->
         when (action) {
             GoatBotMessageActionKind.COPY -> {
-                if (copyBotMessageToClipboard(context, entry.text)) {
+                if (copyBotMessageToClipboard(context, shownText)) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     onCopyFeedback?.invoke(GoatBotMessageActionsCopy.COPIED)
                 } else {
@@ -348,11 +350,11 @@ internal fun GoatBotUserBubble(
             }
             GoatBotMessageActionKind.SELECT_TEXT -> selectTextOpen = true
             GoatBotMessageActionKind.SHARE -> {
-                if (!shareBotMessage(context, entry.text)) {
+                if (!shareBotMessage(context, shownText)) {
                     onActionError?.invoke(GoatBotMessageActionsCopy.SHARE_FAILED)
                 }
             }
-            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(entry.text)
+            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(shownText)
             GoatBotMessageActionKind.RETRY -> onRetry?.invoke()
             GoatBotMessageActionKind.EDIT -> onEdit?.invoke()
             GoatBotMessageActionKind.CANCEL_QUEUED,
@@ -369,7 +371,7 @@ internal fun GoatBotUserBubble(
     }
     if (selectTextOpen) {
         GoatBotSelectTextSheet(
-            text = entry.text,
+            text = shownText,
             onDismiss = { selectTextOpen = false },
         )
     }
@@ -383,9 +385,9 @@ internal fun GoatBotUserBubble(
             if (entry.attachments.isNotEmpty()) {
                 GoatBotUserAttachments(entry.attachments, Modifier.widthIn(max = bubbleMaxWidth))
             }
-            if (entry.text.isNotBlank()) {
+            if (shownText.isNotBlank()) {
                 Text(
-                    text = entry.text,
+                    text = shownText,
                     style = MaterialTheme.typography.bodyLarge,
                     color = colors.foreground,
                     modifier = Modifier
@@ -408,7 +410,7 @@ internal fun GoatBotUserBubble(
                         )
                         .padding(horizontal = 14.dp, vertical = 9.dp)
                         .semantics {
-                            contentDescription = "You: " + entry.text
+                            contentDescription = "You: " + shownText
                             if (messageActions.isNotEmpty()) {
                                 customActions = messageActions.map { act ->
                                     CustomAccessibilityAction(act.label) {

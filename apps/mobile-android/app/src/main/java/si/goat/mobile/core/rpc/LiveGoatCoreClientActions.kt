@@ -15,6 +15,7 @@ import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
 import si.goat.mobile.features.threads.detail.ComposerContextWireContext
 import si.goat.mobile.features.threads.detail.ComposerDispatchMode
 import si.goat.mobile.features.threads.detail.ComposerDispatchModeContext
+import si.goat.mobile.features.threads.detail.ThreadDraftHandOver
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -323,6 +324,7 @@ internal class LiveGoatCoreClientActions(
             kind = NativeOutboxKind.THREAD_MESSAGE,
         )
         if (!saved) return CoreActionResult.Rejected("Could not save the message.")
+        currentCoroutineContext()[ThreadDraftHandOver]?.onOutboxAccepted()
         runtime.refreshOutboxSnapshots()
         val attached = runtime.resolveAttachedSocket(transportEnvId)
             ?: return CoreActionResult.QueuedOffline(entryId, "Queued in offline outbox; will send when host reconnects.")
@@ -762,9 +764,9 @@ internal class LiveGoatCoreClientActions(
         val scoped = runtime.resolveScopedThreadId(threadId)
         bridge.retryOutboxEntry(outboxId, clockMs())
         runtime.refreshOutboxSnapshots()
-        val route = runtime.resolveRouteTarget(scoped.environmentId.ifBlank { null })
-        val attached = runtime.resolveAttachedSocket(route?.transportEnvironmentId ?: scoped.environmentId.ifBlank { null })
-            ?: return CoreActionResult.QueuedOffline(outboxId, "Queued for retry once host reconnects.")
+        val carrier = bridge.listOutboxEntries(null).firstOrNull { it.entryId == outboxId }?.environmentId // Only this computer can send it.
+            ?: runtime.resolveRouteTarget(scoped.environmentId.ifBlank { null })?.transportEnvironmentId ?: scoped.environmentId.ifBlank { null }
+        val attached = runtime.resolveAttachedSocket(carrier) ?: return CoreActionResult.QueuedOffline(outboxId, "Queued for retry once host reconnects.")
         return runtime.dispatchReadyOutbox(attached, targetClientRequestId = null, targetEntryId = outboxId)
     }
 

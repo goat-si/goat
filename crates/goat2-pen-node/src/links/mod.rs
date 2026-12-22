@@ -29,6 +29,7 @@ mod recovery;
 mod renew;
 mod slots;
 mod wake;
+mod webhook;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -176,6 +177,10 @@ impl Lane for LinksLane {
         links.attach(at.core())?;
         at.links(Arc::clone(&links) as Arc<dyn crate::runtime::ports::LinkDriver>)?;
         at.op(RELAYS_OP, ops::handler(Arc::clone(&links)))?;
+        at.op(
+            goat2_pen_proto::webhook::ATTACH_OP,
+            webhook::handler(Arc::clone(&links)),
+        )?;
         at.task(Box::new(move |core, stop| {
             Box::pin(async move { links.serve(core, stop).await })
         }));

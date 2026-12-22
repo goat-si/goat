@@ -3,6 +3,7 @@ package si.goat.mobile.features.threads.list
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.features.threads.ThreadListStatus
 
 /** Open enum matching Rust `ThreadGroupRole` (`crates/goat2-contracts/src/thread_group.rs:50-56`). */
 enum class ThreadGroupRole(val wireValue: String) {
@@ -56,13 +57,21 @@ data class ThreadGroupCardInfo(
     val threadId: String,
     val machineId: String?,
     val title: String?,
-    val status: String,
+    val status: ThreadListStatus,
     val needsYou: Boolean = false,
     val openPrCount: Int = 0,
     /** The machine id the groups' host uses for this thread; null when the thread is on that host itself. */
     val wireMachineId: String? = null,
     val canJoinGroup: Boolean = false,
-)
+    /** The thread has a run of its own to stop. One that only waits for its subagents has none. */
+    val canForceStop: Boolean = status == ThreadListStatus.WORKING,
+) {
+    /** Work goes on, also while the run is held or waits for its subagents (iOS `ThreadGroupsModels.swift:253`). */
+    val isRunning: Boolean get() = status == ThreadListStatus.WORKING || status == ThreadListStatus.WAITING
+
+    /** The groups' machine has this thread: it runs there, or on a machine it relays. */
+    fun isKnownTo(environmentId: String): Boolean = machineId == environmentId || wireMachineId != null
+}
 
 data class ThreadGroupsFramePayload(
     val subId: String,

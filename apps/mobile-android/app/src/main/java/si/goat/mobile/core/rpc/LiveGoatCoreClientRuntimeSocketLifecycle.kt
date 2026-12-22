@@ -25,7 +25,13 @@ import java.util.WeakHashMap
  * Wave 17-D Hub failover handoff, and post-connect subscription replay backing [LiveGoatCoreClientRuntime].
  */
 internal object LiveGoatCoreClientRuntimeSocketLifecycle {
-    private const val WS_CLOSE_REVOKED: Int = 4401
+    /** Pen's "not admitted": this phone was removed ("unlisted"), or GOAT on the host is not running right now. */
+    private const val WS_CLOSE_NOT_ADMITTED: Int = 4401
+    private const val REFUSAL_UNREGISTERED: String = "unregistered"
+    // The waits of React Native's packages/client-runtime/src/goat2/session.ts.
+    private const val SESSION_ENDED_REDIAL_MS: Long = 3_000L
+    private const val UNREGISTERED_RECHECK_MS: Long = 5_000L
+    private const val REFUSED_RECHECK_MS: Long = 30_000L
     private const val WS_CLOSE_OVER_CAP: Int = LiveGoatCoreClientReconnect.WS_CLOSE_OVER_CAP
     private const val KEEPALIVE_TIMEOUT_REASON: String = "keepalive_timeout"
     private const val KEEPALIVE_SEND_FAILED_REASON: String = "keepalive_send_failed"
@@ -67,13 +73,16 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         if (!host.isEnabled) return
         rt.reconnect.bindClock(rt.clockMs)
         val nowMs = rt.clockMs()
-        val explicitDemand = consumeExplicitDemand(rt, host.environmentId) || rt.activeEnvironmentId == host.environmentId
+        val requested = consumeExplicitDemand(rt, host.environmentId)
+        val explicitDemand = requested || rt.activeEnvironmentId == host.environmentId
         val decision = rt.reconnect.reserveSlotForDial(host.environmentId, explicitDemand, nowMs)
         if (!decision.permitted) {
             rt.reconnect.ensureRecoveryArmed(host.environmentId, nowMs)
             return
         }
         decision.evictedEnvironmentIds.forEach { evictManagedSocket(rt, it, "evicted_direct_slot") }
+        // "Reconnect" on a machine that looks connected: a kept dead socket would block the retries of this dial.
+        if (requested && rt.attachedSockets.containsKey(host.environmentId)) evictManagedSocket(rt, host.environmentId, "replaced_by_redial")
 
         rt.reconnect.cancelPendingTimer(host.environmentId)
         val gen = rt.socketGenerationCounter.getAndIncrement()
@@ -81,6 +90,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         rt.managedHosts.add(host.environmentId)
         val previousPending = rt.pendingSockets.put(host.environmentId, socketId)
         rt.pendingSocketOpenedAtMs[host.environmentId] = nowMs
+        rt.closeCauseByEnv.remove(host.environmentId)
         if (previousPending != null && previousPending != socketId) rt.bridge.closePenSocket(previousPending, 1000, "superseded_pending")
         val fallbackRelays = try {
             rt.bridge.compiledRelays()
@@ -97,6 +107,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         val effectiveRelays = MobileWireFfi.resolvePenRelays(host.relays, host.direct, fallbackRelays)
         val effectiveFallbackRelays = if (host.direct.isNotEmpty() && host.relays.isEmpty()) emptyList() else fallbackRelays
         try {
+            rt.bridge.clearHostRevocation(host.environmentId)
             rt.bridge.openManagedSocket(
                 environmentId = host.environmentId,
                 options = PenOpenSocketRequest(
@@ -155,6 +166,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
 
         val attached = LiveGoatCoreClientRuntime.AttachedSocket(envId, socketId, resolvedEpoch)
         rt.attachedSockets[envId] = attached
+        if (existing != null && existing.socketId != socketId) runCatching { rt.bridge.closePenSocket(existing.socketId, 1000, "replaced") }
         rt.lastInboundFrameMsByEnv[envId] = nowMs
         if (rt.activeEnvironmentId == null) rt.activeEnvironmentId = envId
         val host = rt.hostLookup(envId)
@@ -231,6 +243,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
             cleanupEnvironmentSessionState(rt, envId, closeCode = 1000)
             rt.rebuildHostList()
         }
+        rt.reconnect.armOfflineWatchdog() // This may have been the last connected machine.
     }
 
     private fun cleanupEnvironmentSessionState(rt: LiveGoatCoreClientRuntime, envId: String, closeCode: Int?) {
@@ -262,6 +275,8 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         if (!matchesActive && !matchesPending) return
         if (!matchesActive && active != null) {
             if (matchesPending && rt.pendingSockets.remove(envId, pendingId)) rt.pendingSocketOpenedAtMs.remove(envId)
+            // The older socket stays in use, so the quiet check has to watch it again.
+            if (matchesPending) rt.reconnect.onConnected(envId, rt.clockMs(), managedByDial = rt.managedHosts.contains(envId))
             return
         }
         rt.reconnect.bindClock(rt.clockMs)
@@ -275,14 +290,16 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         }
         if (matchesPending && rt.pendingSockets.remove(envId, pendingId)) rt.pendingSocketOpenedAtMs.remove(envId)
         cleanupEnvironmentSessionState(rt, envId, closeCode)
-        rt.rpcCoordinator.onSocketClosed(envId, socketId.ifBlank { active?.socketId.orEmpty() }, closeCode = closeCode)
 
         val nowMs = rt.clockMs()
         val effectiveSocketId = socketId.ifBlank { active?.socketId ?: pendingId.orEmpty() }
         val refusal = explicitRefusalReason
             ?: rt.lastRefusalReasonByEnv.remove(envId)
             ?: effectiveSocketId.takeIf { it.isNotBlank() }?.let { rt.managedSocketInfo(it)?.refusalReason?.takeIf(String::isNotBlank) }
-        val isUnlisted = closeCode == WS_CLOSE_REVOKED && (refusal == null || refusal == "unlisted")
+        rt.rpcCoordinator.onSocketClosed(
+            envId, socketId.ifBlank { active?.socketId.orEmpty() }, closeCode = closeCode, refusalReason = refusal,
+        )
+        val isUnlisted = closeCode == WS_CLOSE_NOT_ADMITTED && refusal == LiveHostRpcSessionCoordinator.REFUSAL_UNLISTED
         if (isUnlisted) {
             rt.reconnect.markRevoked(envId)
             rt.reconnect.syncHubFailoverCandidates(nowMs = nowMs)
@@ -300,8 +317,27 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                     GoatCoreLog.w("Pen socket over-cap (4430) env=$envId; enforcing >=60s backoff floor")
                     rt.reconnect.scheduleBackoffIfEligible(envId, WS_CLOSE_OVER_CAP, "ERR_PEN_OVER_CAP", nowMs)
                 }
+                closeCode == WS_CLOSE_NOT_ADMITTED -> {
+                    val waitMs = when {
+                        refusal == REFUSAL_UNREGISTERED -> UNREGISTERED_RECHECK_MS
+                        matchesActive -> SESSION_ENDED_REDIAL_MS
+                        else -> REFUSED_RECHECK_MS
+                    }
+                    if (refusal == null && !matchesActive && rt.activeEnvironmentId == envId) {
+                        // An older Pen gives no reason, so both causes are possible: name them and keep asking.
+                        val name = rt.hostLookup(envId)?.label ?: envId
+                        val message = "GOAT on $name is not running, or $name no longer lists this phone. If GOAT is running there, pair this phone again."
+                        rt.workspaceFlow.update { it.copy(connectionState = CoreConnectionState.Error(message)) }
+                    }
+                    GoatCoreLog.i("GOAT on env=$envId is not running right now (4401); asking again in $waitMs ms")
+                    rt.reconnect.scheduleRecheck(envId, waitMs, nowMs)
+                }
                 refusal == KEEPALIVE_TIMEOUT_REASON -> rt.reconnect.scheduleBackoffFromSupervisorState(envId, nowMs)
-                else -> rt.reconnect.scheduleBackoffIfEligible(envId, closeCode, refusal ?: "transport_closed", nowMs)
+                else -> {
+                    val offlineCause = if (closeCode == 4404 || closeCode == 4429) "closed $closeCode" else null
+                    if (refusal == null && offlineCause != null) rt.closeCauseByEnv[envId] = offlineCause
+                    rt.reconnect.scheduleBackoffIfEligible(envId, closeCode, refusal ?: offlineCause ?: "transport_closed", nowMs)
+                }
             }
             rt.reconnect.reportHubHealth(envId, RustHubHealth.DOWN, nowMs)
         }
@@ -397,7 +433,15 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         }
     }
 
-    fun onHostConnected(rt: LiveGoatCoreClientRuntime, attached: LiveGoatCoreClientRuntime.AttachedSocket) {
+    /**
+     * [replaceSubscriptions]: the socket is live and already carries its subscriptions. Everything
+     * that keeps up with a new id is asked for again, each ending its older copy; other screens keep what they hold.
+     */
+    fun onHostConnected(
+        rt: LiveGoatCoreClientRuntime,
+        attached: LiveGoatCoreClientRuntime.AttachedSocket,
+        replaceSubscriptions: Boolean = false,
+    ) {
         val id = attached.environmentId
         val rpcEpoch = rt.rpcCoordinator.attachSocketOrNull(id, attached.socketId) ?: return
         var promotedDeferredHub = false
@@ -442,6 +486,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                     continue
                 }
                 if (sub.scopeId.isNotBlank()) replayedScopes.add(sub.scopeId)
+                if (replaceSubscriptions && !isSharedScope(sub.scopeId, id) && !followsNewIds(sub.topic)) continue
                 val isMainCardsScope = sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS && (sub.scopeId.isBlank() || sub.scopeId == "ws:cards:$id")
                 val effectiveCursor = if (isMainCardsScope) rt.frames.cardsCursorFor(id) else sub.cursor
                 val effectiveParamsJson = if (sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS) {
@@ -449,7 +494,11 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                         .put("includeRemote", includeRemoteForSocket).toString()
                 } else sub.paramsJson
                 val fallbackId = sub.subscriptionId ?: sub.scopeId.ifBlank { "${sub.topic}:$id" }
+                val olderId = if (replaceSubscriptions) rt.rpcCoordinator.subscriptionIdForScope(id, sub.scopeId) else null
                 val dispatchedSubId = rt.sendSubscriptionFrame(attached, sub.scopeId, sub.topic, effectiveParamsJson, effectiveCursor, fallbackId)
+                if (olderId != null && dispatchedSubId != null && olderId != dispatchedSubId) {
+                    runCatching { rt.bridge.unsubscribeStream(attached.socketId, olderId, true) }
+                }
                 if (dispatchedSubId != null) {
                     if (isMainCardsScope) cardsSubOk = true
                     if (sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD && sub.scopeId.startsWith("thread:")) {
@@ -510,4 +559,12 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
             synchronized(stateLock) { stateByRuntime[rt]?.connectingEnvs?.remove(id) }
         }
     }
+
+    /** Screens that keep up with a new subscription id: they look it up, or the coordinator translates it. */
+    private fun followsNewIds(topic: String): Boolean =
+        topic in LiveGoatCoreClientRuntime.SCREEN_TOPICS || topic in LiveHostRpcSessionCoordinator.FIRST_ID_TOPICS
+
+    private fun isSharedScope(scopeId: String, environmentId: String): Boolean =
+        scopeId.startsWith("thread:") || scopeId.startsWith("ws:providers:remote:") || scopeId == "ws:cards:$environmentId" ||
+            INITIAL_HOST_TOPICS.any { (prefix, _) -> scopeId == "$prefix:$environmentId" }
 }

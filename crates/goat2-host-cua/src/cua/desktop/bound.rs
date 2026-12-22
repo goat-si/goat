@@ -77,6 +77,8 @@ pub struct BoundWindow {
     /// frozen post-input screenshot and a later screenshot without fresh input does not repeat it.
     pub pending_paint_freeze_check: bool,
     pub frames: Option<ElementFrames>,
+    /// An input went to this process since frames were read, so anything may sit elsewhere now.
+    pub frames_outdated: bool,
     pub elements_by_token: Option<HashMap<String, GuardElement>>,
     /// Set when the previous input on this window clicked a table cell (v1: number | string).
     pub last_clicked_table_cell: Option<Value>,
@@ -139,6 +141,7 @@ impl BoundWindow {
             last_input_at: None,
             pending_paint_freeze_check: false,
             frames: None,
+            frames_outdated: false,
             elements_by_token: None,
             last_clicked_table_cell: None,
             sheet_trigger: None,
@@ -172,6 +175,32 @@ impl BoundWindow {
     /// Whether strict input guards (paste, chat send, table-cell edit) are active on this window.
     pub fn strict_input_guards_enabled(&self) -> bool {
         self.strict_input_guards == Some(true)
+    }
+
+    /// Keeps what was read of the window usable after the driver gave its elements new tokens.
+    pub fn carry_tokens(&mut self, carried: &HashMap<String, String>) {
+        for row in [&mut self.rows, &mut self.full_rows]
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if let Some(now) = carried.get(&row.driver_token) {
+                row.driver_token.clone_from(now);
+            }
+        }
+        let renamed = |token: String| carried.get(&token).cloned().unwrap_or(token);
+        self.elements_by_token = self.elements_by_token.take().map(|all| {
+            all.into_iter()
+                .map(|(token, e)| (renamed(token), e))
+                .collect()
+        });
+        self.frames = self.frames.take().map(|all| {
+            let mut moved = ElementFrames::default();
+            for (token, placed) in all.iter() {
+                moved.insert(renamed(token.to_owned()), *placed);
+            }
+            moved
+        });
     }
 
     /// Applies the host's strict-input-guards setting before planning an input (`DF-411`).

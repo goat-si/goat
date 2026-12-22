@@ -126,7 +126,13 @@ struct ThreadPendingQuestionCard: View {
                                 .questionTextTap(onCloseKeyboard)
                         }
                         ForEach(request.questions) { question in
-                            questionBlock(question, disabled: disabled)
+                            if request.canRespond {
+                                questionBlock(question, disabled: disabled)
+                            } else {
+                                // A dead request keeps its questions readable and offers nothing to answer them with.
+                                ThreadQuestionPrompt(question: question, onCloseKeyboard: onCloseKeyboard)
+                                    .padding(.top, 4)
+                            }
                         }
                     }
                     // RN keeps the focused answer in view: its questions scroll with Submit pinned under them
@@ -148,25 +154,14 @@ struct ThreadPendingQuestionCard: View {
                 }
             }
 
-            let colors = answers == nil
-                ? ThreadMessageCardView.secondaryActionColors(palette: palette, isDisabled: disabled)
-                : ThreadMessageCardView.primaryActionColors(palette: palette, isDisabled: disabled)
-            Button { if let answers { onSubmit(answers) } } label: {
-                Text("Submit answers")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(colors.foreground.color)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(Capsule().fill(colors.background.color))
-            }
-            .buttonStyle(.plain)
-            .disabled(answers == nil || disabled)
-            .id(Self.submitID(request.decisionID))
+            if request.canRespond { submitButton(answers: answers, disabled: disabled) }
 
+            // Not an answer, so a dead request keeps it: it is the way out when the run cannot be stopped.
             if request.dismissible {
                 Button("Dismiss without answering", action: onDismiss)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
-                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
                     .buttonStyle(.plain)
                     .disabled(isResponding)
             }
@@ -187,11 +182,33 @@ struct ThreadPendingQuestionCard: View {
         .coordinateSpace(.named(ThreadQuestionCardTapTargets.space))
     }
 
+    @ViewBuilder
+    private func submitButton(answers: [String: ThreadUserInputAnswer]?, disabled: Bool) -> some View {
+        let colors = answers == nil
+            ? ThreadMessageCardView.secondaryActionColors(palette: palette, isDisabled: disabled)
+            : ThreadMessageCardView.primaryActionColors(palette: palette, isDisabled: disabled)
+        Button { if let answers { onSubmit(answers) } } label: {
+            Text("Submit answers")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(colors.foreground.color)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(Capsule().fill(colors.background.color))
+        }
+        .buttonStyle(.plain)
+        .disabled(answers == nil || disabled)
+        .id(Self.submitID(request.decisionID))
+    }
+
     private func questionBlock(_ question: ThreadUserInputQuestion, disabled: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ThreadQuestionPrompt(question: question, onCloseKeyboard: onCloseKeyboard)
             ForEach(question.options, id: \.submitValue) { option in
                 optionRow(option, question: question, disabled: disabled)
+                if let preview = option.preview {
+                    // RN draws the option's preview as markdown under its row (PendingUserInputBody.tsx:194-204).
+                    ThreadMarkdownRendererView(markdown: preview)
+                        .padding(.horizontal, 14)
+                }
             }
             if question.allowCustomAnswer {
                 Group {
