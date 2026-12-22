@@ -70,7 +70,43 @@ struct Search<'a> {
     by: HashMap<&'a str, HashSet<&'a str>>,
 }
 
+/// What the look found out about the conversations in question.
+#[derive(Debug, Default)]
+pub(super) struct Names {
+    /// Those nothing that stays names, by family: each with every one that names it or that it names.
+    /// One that is in none must stay.
+    pub families: Vec<HashSet<String>>,
+}
+
 impl<'a> Search<'a> {
+    fn names(self) -> Names {
+        let mut linked: HashMap<&str, HashSet<&str>> = HashMap::new();
+        for (from, to) in &self.by {
+            for to in to {
+                linked.entry(from).or_default().insert(to);
+                linked.entry(to).or_default().insert(from);
+            }
+        }
+        let ids: HashSet<&str> = self.halves.values().copied().collect();
+        let kept = self.kept();
+        let mut families = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for id in ids {
+            let mut family = HashSet::new();
+            let mut next = vec![id];
+            while let Some(id) = next.pop() {
+                if !kept.contains(id) && seen.insert(id) {
+                    family.insert(id.to_owned());
+                    next.extend(linked.get(id).into_iter().flatten());
+                }
+            }
+            if !family.is_empty() {
+                families.push(family);
+            }
+        }
+        Names { families }
+    }
+
     /// The ids named by what stays, and by the conversations that stay because of that.
     fn kept(self) -> HashSet<String> {
         let mut kept = self.found.clone();
@@ -116,7 +152,10 @@ impl<'a> Search<'a> {
         let mut buf = vec![0u8; CHUNK + 64];
         let mut held = 0;
         loop {
-            let n = from.read(&mut buf[held..])?;
+            let n = match from.read(&mut buf[held..]) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                n => n?,
+            };
             if n == 0 {
                 return Ok(());
             }
@@ -127,18 +166,51 @@ impl<'a> Search<'a> {
             buf.copy_within(filled - held..filled, 0);
         }
     }
+
+    /// Reads one file, or adds what is in a folder to `stack`. What is gone by now names nothing.
+    fn visit(
+        &mut self,
+        path: &Path,
+        own: Option<&'a str>,
+        stack: &mut Vec<(PathBuf, Option<&'a str>)>,
+    ) -> io::Result<()> {
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.is_dir() {
+            // Tool output and an agent's scratch files say nothing about who owns a conversation.
+            if path.ends_with("blobs") || path.ends_with("scratch") {
+                return Ok(());
+            }
+            for entry in std::fs::read_dir(path)? {
+                let entry = entry?;
+                // A record can name a conversation by its file name alone.
+                self.scan(entry.file_name().as_encoded_bytes(), own);
+                stack.push((entry.path(), own));
+            }
+            return Ok(());
+        }
+        if !meta.is_file() {
+            return Ok(());
+        }
+        let file = File::open(path)?;
+        if path.extension().is_some_and(|ext| ext == "zst") {
+            self.read(zstd::stream::read::Decoder::new(file)?, own)
+        } else {
+            self.read(file, own)
+        }
+    }
 }
 
-/// The ids of `ids` that must stay because something that stays names them. `Err` (also when `stop` says so): not everything was read,
-/// so nothing may be concluded.
+/// Looks for the names of the conversations `asked` about, each given with the profile it is in: the
+/// same id in another profile is another copy, which stays. `Err` (also when `stop` says so): not
+/// everything was read, so nothing may be concluded.
 pub(super) fn mentioned(
     data_dir: &Path,
     profiles: &[PathBuf],
-    ids: &HashSet<String>,
+    asked: &HashSet<(PathBuf, String)>,
     stop: &dyn Fn() -> bool,
-) -> io::Result<HashSet<String>> {
+) -> io::Result<Names> {
     let mut halves = HashMap::new();
-    for id in ids {
+    for (_, id) in asked {
         let bytes = id.as_bytes();
         if bytes.len() != 36 {
             return Err(io::Error::other("not a conversation id"));
@@ -187,8 +259,10 @@ pub(super) fn mentioned(
                 // Only this name says whose the files are: further inside, a started agent's id can
                 // name the record its parent keeps of it.
                 let name = entry.file_name().to_string_lossy().into_owned();
-                let own = name.get(..36).and_then(|id| ids.get(id));
-                stack.push((entry.path(), own.map(String::as_str)));
+                let own = name
+                    .get(..36)
+                    .and_then(|id| asked.get(&(profile.clone(), id.to_owned())));
+                stack.push((entry.path(), own.map(|(_, id)| id.as_str())));
             }
         }
     }
@@ -196,37 +270,12 @@ pub(super) fn mentioned(
         if stop() {
             return Err(io::Error::from(io::ErrorKind::Interrupted));
         }
-        let meta = match std::fs::symlink_metadata(&path) {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
-        };
-        if meta.is_dir() {
-            // Tool output and an agent's scratch files say nothing about who owns a conversation.
-            let skip = path.ends_with("blobs") || path.ends_with("scratch");
-            if !skip {
-                for entry in std::fs::read_dir(&path)? {
-                    let entry = entry?;
-                    // A record can name a conversation by its file name alone.
-                    search.scan(entry.file_name().as_encoded_bytes(), own);
-                    stack.push((entry.path(), own));
-                }
+        match search.visit(&path, own, &mut stack) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                return Err(io::Error::other(format!("{}: {e}", path.display())));
             }
-            continue;
-        }
-        if !meta.is_file() {
-            continue;
-        }
-        let file = match File::open(&path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
-        };
-        if path.extension().is_some_and(|ext| ext == "zst") {
-            search.read(zstd::stream::read::Decoder::new(file)?, own)?;
-        } else {
-            search.read(file, own)?;
+            _ => {}
         }
     }
-    Ok(search.kept())
+    Ok(search.names())
 }

@@ -88,6 +88,8 @@ pub fn spawn(
     mut gate: impl FnMut() -> Option<Gate> + Send + 'static,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let first = reclaimer.clone();
+        let _ = tokio::task::spawn_blocking(move || first.recover()).await;
         while cfg!(any(target_os = "linux", target_os = "macos")) {
             tokio::time::sleep(LOOK_EVERY).await;
             let Some(gate) = gate() else { return };

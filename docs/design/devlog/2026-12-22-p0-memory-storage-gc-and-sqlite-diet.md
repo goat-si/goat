@@ -4,7 +4,7 @@
 - **Branch:** `feat/p0-memory-storage-gc-and-sqlite-diet`
 - **Base SHA:** `0d6a765007` (`origin/goat2`)
 - **Work class:** C4 (storage, data retention, deletion)
-- **Status:** built; final independent review and pull request pending
+- **Status:** built and reviewed (two rounds); pull request next
 
 ## 1. Measurements
 
@@ -84,10 +84,11 @@ The diagnostics storage walk stops after 20 s and then reports partial totals
 - **Unnamed means searched for.** The cleanup reads every folder of the data dir except a list of those that
   say nothing about use (checkouts, caches, logs, credentials), so `deleted-threads/` protects a thread that can
   still be restored, and so does a folder added later. A conversation stays when something that stays names it;
-  old conversations that only name each other go together. The provider's own lists of all conversations do
+  old conversations that only name each other go together or not at all. The search can take many minutes, so
+  the open files and the threads are read again after it; one in use by then keeps all until the next search. The provider's own lists of all conversations do
   not count. A read error keeps everything, is retried daily and becomes a warning.
 - **Removal:** note where the parts were, move them aside, check them again, drop the note, delete. An entry used
-  in between goes back, and a host that stops during the check leaves the note, so the next pass puts them back.
+  in between goes back, and a host that stops during the check leaves the note, so the next start puts them back. While that is not done nothing is deleted.
 - **It cannot stall silently.** `storage-reclaim.json` holds, for each area and for thread compaction, bytes before
   and after, why entries stayed, passes held back in a row and the last progress. Three passes with work left
   and nothing removed, or a week above the high mark, become a `warning` in `host.diagnostics`
@@ -138,15 +139,21 @@ Independent review of `f996390365`: 1 P0, 4 P1, all reproduced by the reviewer a
 | P1: a scan that always fails was silent | Counted as work left; daily retry; warning after three passes |
 | P1: added accounts were never cleaned | `provider-homes/` is covered |
 
+The second review, of `140b7fd9ad`, found 0 P0 and 0 P1. Its P2 findings are fixed with tests: a conversation opened
+during the search, the same id in two accounts, an agent removed before the conversation that started it, and
+threads that can never be compacted going unnoticed. So are the crash recovery gaps it listed. No review ran
+after these last fixes.
+
 Green, macOS:
 
 - Full suites of `goat2-thread-store`, `goat2-host-store`, `goat2-host-memory`, `goat2-host-search`,
-  `goat2-engine-api` and `goat2-engine-acp`: 0 failed. `goat2-host-diagnostics`: 129 passed.
+  `goat2-engine-api` and `goat2-engine-acp`: 0 failed. `goat2-host-diagnostics`: 135 passed.
 - `goat2-host-core` (storage tests), `goat2-host-mcp` (storage tests) and `goat2-host --test storage_mcp`: 0 failed.
 - Clippy with warnings as errors on the changed crates, format, layers, ratchets and discipline.
 
 Known local failures outside this change: 10 `goat2-host-mcp` tests. Seven use a GNU-only `sed` pattern in their
 mock server and three read `/tmp/x`, which holds an unrelated file on the test machine.
 
+- Not covered by a test: that the note is dropped before the first file is deleted.
 - NOT RUN: Windows and Linux locally; a real provider resume; a cleanup pass on a live data folder; a real crash
   in the middle of a removal (the state it leaves is tested).

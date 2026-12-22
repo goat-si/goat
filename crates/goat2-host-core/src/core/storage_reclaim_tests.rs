@@ -47,6 +47,31 @@ async fn the_cleanup_hears_of_every_threads_conversation() {
     assert_eq!(context.conversations[ID].updated, newest);
 }
 
+/// A thread that cannot be compacted is tried once a day. The ticks in between, and other threads
+/// that are compacted meanwhile, must not hide it.
+#[test]
+fn a_thread_that_never_compacts_is_noticed() {
+    const HOUR: u64 = 60 * 60;
+    for failed in [true, false] {
+        let mut report = AreaReport::default();
+        for hour in 0..=72 {
+            report.last_pass_at = Some(hour * HOUR);
+            let stuck = u64::from(hour % 24 == 0);
+            let totals = StorageCompaction {
+                threads_compacted: 1,
+                threads_failed: if failed { stuck } else { 0 },
+                threads_skipped: if failed { 0 } else { stuck },
+                ..StorageCompaction::default()
+            };
+            record_cold_tick(&mut report, &ColdTick::Ran(totals));
+            assert_eq!(report.stuck_since, Some(0), "hour {hour}");
+        }
+        report.last_pass_at = Some((72 + 49) * HOUR);
+        record_cold_tick(&mut report, &ColdTick::Ran(StorageCompaction::default()));
+        assert_eq!(report.stuck_since, None);
+    }
+}
+
 #[test]
 fn compaction_that_makes_no_progress_is_counted() {
     let ran = |compacted, remaining| {
@@ -71,9 +96,6 @@ fn compaction_that_makes_no_progress_is_counted() {
     assert_eq!(report.consecutive_skips, 0);
     assert_eq!(report.consecutive_stalls, STALLED_AFTER);
     assert_eq!(report.last_progress_at, None);
-    // The failed thread is left alone for a day; the empty ticks until then change nothing.
-    record_cold_tick(&mut report, &ran(0, 0));
-    assert_eq!(report.consecutive_stalls, STALLED_AFTER);
     record_cold_tick(&mut report, &ran(2, 1));
     assert_eq!(report.consecutive_stalls, 0);
     assert_eq!(report.last_progress_at, Some(7));

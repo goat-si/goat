@@ -142,7 +142,7 @@ pub fn run_cold_pass(
                 add_report(&mut totals, &report);
                 if let Some(reason) = &report.skipped {
                     totals.threads_skipped += 1;
-                    tracing::debug!(thread = %id, %reason, "cold storage left a thread as it was");
+                    tracing::info!(thread = %id, %reason, "cold storage left a thread as it was");
                     backoff.hold(id);
                 } else {
                     totals.threads_compacted += 1;

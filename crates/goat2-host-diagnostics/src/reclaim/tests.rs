@@ -595,7 +595,7 @@ fn an_open_conversation_keeps_the_agents_it_started() {
     home.conversation(LOST, CHILD);
     home.conversation(CHILD, "db");
     // Any of its files counts, not only the first.
-    home.hold_open(&home.path(&format!("{PROFILE}/conversations/{LOST}.db")));
+    home.hold_open(&home.path(&format!("{PROFILE}/brain/{LOST}/notes.md")));
     let report = week_later(&home, &Context::default());
     assert_eq!(report.removed, 0, "{report:?}");
     assert_eq!(report.skipped.get("in_use"), Some(&1));
@@ -696,10 +696,10 @@ fn a_scan_cut_short_removes_nothing() {
     let home = Home::new();
     home.conversation(LOST, "db");
     let profiles = areas::profiles(home.dir.path());
-    let ids = HashSet::from([LOST.to_owned()]);
+    let ids = HashSet::from([(profiles[0].clone(), LOST.to_owned())]);
     assert!(refs::mentioned(home.dir.path(), &profiles, &ids, &|| true).is_err());
     let found = refs::mentioned(home.dir.path(), &profiles, &ids, &|| false).unwrap();
-    assert!(found.is_empty());
+    assert_eq!(found.families, [HashSet::from([LOST.to_owned()])]);
 }
 
 /// Used again, or locked by the provider: neither age nor missing names matter.
@@ -756,9 +756,144 @@ fn an_unfinished_check_is_undone() {
             (gone, home.path("never")),
         ])
         .unwrap();
-    run(&home.start(), Area::AgentTemp, &Context::default(), days(0));
+    // At the start of the next host, before any pass.
+    assert!(home.start().recover());
     assert_eq!(fs::read(path.join("file")).unwrap(), b"x");
     assert!(!aside.exists() && !home.path(MOVES_FILE).exists());
+}
+
+/// While it is not known what was still being checked, nothing aside is deleted and nothing else is
+/// moved, and that becomes a warning.
+#[test]
+fn a_check_that_cannot_be_undone_keeps_everything() {
+    let home = Home::new();
+    let aside = home.put(&format!("{TEMP}/.goat-reclaim-1"), "x");
+    let old = home.put(&format!("{TEMP}/old"), "x");
+    home.put(MOVES_FILE, "");
+    for _ in 0..STALLED_AFTER {
+        run(&home.start(), Area::AgentTemp, &Context::default(), days(9));
+    }
+    assert!(aside.exists() && old.exists());
+    let warning = home.start().report()["agent_temp"].warning.clone().unwrap();
+    assert!(warning.contains("earlier_check_unfinished"), "{warning}");
+    // Its folder is gone: it comes back with the entry.
+    fs::remove_file(home.path(MOVES_FILE)).unwrap();
+    let path = home.path(&format!("{TEMP}/gone/entry"));
+    let moves = Moves(home.path(MOVES_FILE));
+    moves.write(&[(aside.clone(), path.clone())]).unwrap();
+    assert!(moves.write(&[]).is_err(), "an open note is never replaced");
+    assert!(moves.undo());
+    assert!(path.exists() && !aside.exists());
+}
+
+/// Without a note nothing is moved.
+#[test]
+fn nothing_moves_when_the_note_cannot_be_written() {
+    let home = Home::new();
+    let old = home.put(&format!("{TEMP}/old"), "x");
+    let reclaimer = home.start();
+    let (found, _) = reclaimer.find(
+        Area::AgentTemp,
+        &Context::default(),
+        &mut BTreeMap::new(),
+        &|| false,
+    );
+    let moves = Moves(home.path("no-such-folder/moves.json"));
+    assert_eq!(remove_all(&found[0], Reads::Count, &moves), Err("failed"));
+    assert!(old.exists());
+    assert_eq!(fs::read_dir(home.path(TEMP)).unwrap().count(), 1);
+}
+
+/// Opened, or taken up by a restored thread, while the look for names ran: all wait.
+#[test]
+fn a_conversation_used_during_the_look_keeps_all() {
+    for by_thread in [false, true] {
+        let home = Home::new();
+        home.conversation(LOST, CHILD);
+        home.conversation(CHILD, "db");
+        let db = home.path(&format!("{PROFILE}/conversations/{LOST}.db"));
+        let db = db.canonicalize().unwrap();
+        let looks = AtomicU64::new(0);
+        let reclaimer = Reclaimer::with(
+            home.dir.path().to_path_buf(),
+            Arc::new(move || {
+                let first = looks.fetch_add(1, Ordering::SeqCst) == 0;
+                let open = (!first && !by_thread).then(|| db.clone());
+                Some(open.into_iter().collect())
+            }),
+            Area::rules,
+        );
+        if by_thread {
+            reclaimer.set_context(|| Some(thread(LOST, false, SystemTime::UNIX_EPOCH)));
+        }
+        let how = Pass {
+            asked: true,
+            disk_low: false,
+        };
+        let budget = Duration::from_secs(60);
+        let area = Area::AgentConversations;
+        let report = reclaimer.pass(area, &Context::default(), how, budget, days(9), &|| false);
+        assert_eq!(report.removed, 0, "{report:?}");
+        assert_eq!(report.skipped.get("used_meanwhile"), Some(&2));
+        assert_eq!(report.last_reference_scan_at, None, "looked at again soon");
+    }
+}
+
+/// The agent wrote last; its conversation is used again just before the removal: both stay whole.
+#[test]
+fn a_family_goes_together_or_not_at_all() {
+    let home = Home::new();
+    home.conversation(LOST, CHILD);
+    home.conversation(CHILD, "db");
+    let before = contents(home.dir.path());
+    let reclaimer = home.start();
+    let area = Area::AgentConversations;
+    let (due, _) = reclaimer.find(area, &Context::default(), &mut BTreeMap::new(), &|| false);
+    let mut families = reclaimer.unnamed(
+        due,
+        true,
+        &mut BTreeMap::new(),
+        &mut Scan::default(),
+        &mut Some(BTreeSet::new()),
+        days(9),
+        &|| false,
+    );
+    assert_eq!((families.len(), families[0].count), (1, 2));
+    let family = &mut families[0];
+    let at = family
+        .candidate
+        .parts
+        .iter()
+        .position(|(p, _)| p.ends_with(LOST));
+    family.trees[at.unwrap()].last_used = SystemTime::UNIX_EPOCH;
+    let moves = Moves(home.path(MOVES_FILE));
+    let result = remove_all(family, Reads::Ignore, &moves);
+    assert_eq!(result, Err("used_meanwhile"));
+    assert_eq!(contents(home.dir.path()), before);
+}
+
+/// The same id in two accounts: the copy still in use protects the agent it started.
+#[test]
+fn a_copy_in_another_account_protects_what_it_names() {
+    const ADDED: &str = "provider-homes/antigravity-2/antigravity-acp";
+    let home = Home::new();
+    home.conversation(LOST, "old copy");
+    home.conversation(CHILD, "db");
+    let recent = home.put(&format!("{ADDED}/conversations/{LOST}.db"), CHILD);
+    used_at(&recent, days(8));
+    let report = week_later(&home, &Context::default());
+    assert!(
+        home.path(&format!("{PROFILE}/conversations/{CHILD}.db"))
+            .exists()
+    );
+    assert_eq!(report.skipped.get("still_named"), Some(&1), "{report:?}");
+}
+
+/// Every system mounts something in its root folder.
+#[test]
+fn another_file_system_inside_is_noticed() {
+    let tree = tree::inspect_chosen(Path::new("/")).unwrap();
+    assert_eq!(tree.keep, Some(tree::Keep::Mount));
 }
 
 /// What took the name meanwhile is not replaced, and the entry is found again later.
@@ -801,7 +936,8 @@ fn trash_is_recognised_again_after_it_was_moved() {
     let lane = root.join("lane");
     let looks = AtomicU64::new(0);
     let same = |_: &Path| looks.fetch_add(1, Ordering::SeqCst) == 0;
-    assert_eq!(remove_chosen(&lane, &root, same), Err("changed".to_owned()));
+    let removed = home.start().remove_chosen(&lane, &root, same);
+    assert_eq!(removed, Err("changed".to_owned()));
     assert_eq!(fs::read(file).unwrap(), b"x");
 }
 

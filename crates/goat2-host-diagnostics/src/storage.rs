@@ -668,7 +668,11 @@ impl StorageConsentGuard {
                     meta.is_dir() && token_eq(&trash_token(name, &meta), &item.token)
                 })
             };
-            return match crate::reclaim::remove_chosen(&root.join(name), &root, same) {
+            let removed = self
+                .inner
+                .reclaimer
+                .remove_chosen(&root.join(name), &root, same);
+            return match removed {
                 Ok((bytes, files)) => Ok((bytes, files, approved)),
                 Err(why) if why == "changed" => Err(RemoveRefusal::Changed),
                 Err(why) => Err(RemoveRefusal::Io(why)),

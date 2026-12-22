@@ -21,7 +21,8 @@ pub(super) fn record_cold_tick(
     report.bytes_after = totals.log_bytes_after;
     report.bytes_reclaimed = sealed + totals.loose_bytes_removed;
     report.removed = totals.threads_compacted;
-    report.remaining = totals.remaining + totals.threads_failed;
+    let stuck = totals.threads_failed + totals.threads_skipped;
+    report.remaining = totals.remaining + stuck;
     report.skipped = [
         ("skipped", totals.threads_skipped),
         ("failed", totals.threads_failed),
@@ -32,15 +33,21 @@ pub(super) fn record_cold_tick(
     .collect();
     if totals.threads_compacted > 0 {
         report.last_progress_at = report.last_pass_at;
-        report.consecutive_stalls = 0;
-    } else if report.remaining > 0 {
-        report.consecutive_stalls = report.consecutive_stalls.saturating_add(1);
-        report.last_stall_at = report.last_pass_at;
+    }
+    report.consecutive_stalls = if totals.threads_compacted == 0 && report.remaining > 0 {
+        report.consecutive_stalls.saturating_add(1)
     } else {
-        // A thread that failed is left alone for a day: an empty tick in between says nothing.
-        let since = report.last_pass_at.zip(report.last_stall_at);
-        if since.is_none_or(|(now, stall)| now.saturating_sub(stall) > 2 * 24 * 60 * 60) {
-            report.consecutive_stalls = 0;
+        0
+    };
+    // Such a thread is left alone for a day, so the ticks in between, and other threads that are
+    // compacted, say nothing about it.
+    if stuck > 0 {
+        report.stuck_since = report.stuck_since.or(report.last_pass_at);
+        report.last_stuck_at = report.last_pass_at;
+    } else {
+        let since = report.last_pass_at.zip(report.last_stuck_at);
+        if since.is_none_or(|(now, last)| now.saturating_sub(last) > 2 * 24 * 60 * 60) {
+            report.stuck_since = None;
         }
     }
 }

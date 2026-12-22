@@ -387,6 +387,28 @@ impl ThreadStore for FailingCold {
     }
 }
 
+/// A new thread under a finished one's id, at the same head, is not finished, also after a restart.
+#[test]
+fn a_thread_that_takes_a_finished_ones_id_is_compacted() {
+    for restart in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _) = LaneAStore::open(dir.path()).unwrap();
+        let id = ThreadId::new("t");
+        fill(&store, &id, 1, false);
+        let head = store.card(&id).unwrap().applied_seq;
+        ThreadStore::compact_cold_thread(&store, &id, &now_policy()).unwrap();
+        assert!(store.cold_candidates(&now_policy()).is_empty());
+        store.delete(&id).unwrap();
+        fill(&store, &id, 1, false);
+        assert_eq!(store.card(&id).unwrap().applied_seq, head);
+        if restart {
+            drop(store);
+            store = LaneAStore::open(dir.path()).unwrap().0;
+        }
+        assert_eq!(store.cold_candidates(&now_policy()), [id]);
+    }
+}
+
 #[test]
 fn a_failing_thread_is_held_back_and_not_retried_each_tick() {
     let dir = tempfile::tempdir().unwrap();

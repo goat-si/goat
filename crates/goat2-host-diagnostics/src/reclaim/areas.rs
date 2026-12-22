@@ -172,7 +172,7 @@ fn single(path: PathBuf, root: &Path) -> Candidate {
 /// Folders a removal of this area moves entries aside in.
 pub(super) fn aside_roots(area: Area, data_dir: &Path) -> Vec<PathBuf> {
     match area {
-        // Worktree trash a person emptied is moved aside in place as well ([super::remove_chosen]).
+        // Worktree trash a person emptied is moved aside in place as well ([super::Reclaimer::remove_chosen]).
         Area::AgentTemp => {
             let mut roots = temp_roots(data_dir);
             roots.push(data_dir.join("trash").join("worktrees"));
