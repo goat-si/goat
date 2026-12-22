@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
+import si.goat.mobile.core.rpc.LiveGoatCoreClientItemParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.features.threads.ThreadFeedInputIntent
 import si.goat.mobile.features.threads.ThreadFeedItem
@@ -30,6 +31,10 @@ internal data class ThreadLogFact(
     val steerInputIds: List<String> = emptyList(),
     val hasModelOverride: Boolean = false,
     val atMs: Long? = null,
+    /** A person wrote this input. Reports of other agents and automations are not theirs to edit. */
+    val isPerson: Boolean = false,
+    /** The host accepted this input to start a turn, whatever mode it was sent in. */
+    val startsRun: Boolean = false,
 ) {
     val inputId: String? get() = inputIds.firstOrNull()
 }
@@ -44,9 +49,12 @@ internal data class ThreadInputDelivery(
 
 internal object ThreadLogFacts {
     private val TYPES = setOf(
-        "checkpoint", "branch.switched", "input.accepted", "input.changed", "input.steering",
-        "input.delivered", "run.started", "run.finished",
+        "thread.created", "checkpoint", "branch.switched", "input.accepted", "input.changed", "input.steering",
+        "input.delivered", "run.started", "run.finished", ECHO,
     )
+
+    /** The only finished item kept as a fact is a user message: some engines repeat the prompt in place of its input. */
+    const val ECHO = "item.completed"
 
     fun isFactType(type: String): Boolean = type in TYPES
 
@@ -59,6 +67,17 @@ internal object ThreadLogFacts {
         val runId = line.text("runId").ifEmpty { null }
         val inputIds = listOf(line.text("inputId").ifEmpty { line.text("id") }).filter(String::isNotEmpty)
         return when (type) {
+            "thread.created" -> if (seq > 0L) ThreadLogFact(seq, type) else null
+            ECHO -> {
+                val item = line.optJSONObject("item")?.takeIf { seq > 0L && it.text("type").lowercase() == "user_message" } ?: return null
+                val id = item.text("id")
+                val messageId = item.text("messageId").ifEmpty { id }
+                ThreadLogFact(
+                    seq, type, runId, listOf(messageId, id).filter(String::isNotEmpty).distinct(),
+                    mode = if (parseWireInputIntent(item.text("inputIntent")).isSteer) "steer" else "",
+                    isPerson = LiveGoatCoreClientItemParser.isHumanUserMessageItem(item, messageId, id, emptyMap()),
+                )
+            }
             "checkpoint" -> {
                 val fold = line.optJSONObject("fold") ?: return null
                 val branch = fold.optJSONObject("branchState")
@@ -82,6 +101,8 @@ internal object ThreadLogFacts {
                 deliveredAs = line.text("as").ifEmpty { line.text("deliveredAs") }.lowercase(),
                 outcome = line.text("outcome").lowercase(),
                 hasModelOverride = line.optJSONObject("modelOverride") != null,
+                isPerson = type == "input.accepted" && LiveGoatCoreClientItemParser.isHumanInputAccepted(line),
+                startsRun = line.optBoolean("startsRun", false),
             )
         }
     }
@@ -92,7 +113,8 @@ internal object ThreadLogFacts {
 
     /**
      * Each input's run and intent. A steer sent into a running turn is a steer from the moment the host accepts it
-     * (RN `threadProjection.ts:1530-1546`). One the agent declined waits in the queue and starts a turn of its own.
+     * (RN `threadProjection.ts:1530-1546`). One the agent declined waits in the queue and starts a turn of its own, and
+     * one sent in steer mode that the host accepted to start a turn (`startsRun`) never was a steer.
      */
     fun deliveries(facts: Collection<ThreadLogFact>): Map<String, ThreadInputDelivery> {
         val result = HashMap<String, ThreadInputDelivery>()
@@ -113,7 +135,7 @@ internal object ThreadLogFacts {
                     }
                 }
                 "input.accepted" -> if (id != null) {
-                    if (fact.mode != "steer") queuedFirst.add(id) else if (activeRun != null) steer(id, activeRun)
+                    if (fact.mode != "steer") queuedFirst.add(id) else if (activeRun != null && !fact.startsRun) steer(id, activeRun)
                 }
                 "input.changed" -> if (id != null && fact.mode.isNotEmpty()) {
                     if (fact.mode != "steer") result[id] = ThreadInputDelivery() else if (activeRun != null) steer(id, activeRun)
@@ -162,6 +184,9 @@ internal object ThreadLogFactsStore {
         val facts = TreeMap<Long, ThreadLogFact>()
         var deliveries: Map<String, ThreadInputDelivery> = emptyMap()
         var branches: ThreadBranchProjection = ThreadBranchProjection.LINEAR
+        var branchMessages: ThreadBranchMessages = ThreadBranchMessages.EMPTY
+        /** Turns with finished work on the loaded pages. */
+        val runsWithItems = HashSet<String>()
         var modelOverrideRuns: Set<String> = emptySet()
         val resolutions = LinkedHashMap<String, JSONObject>()
         val withdrawn = HashSet<String>()
@@ -171,6 +196,16 @@ internal object ThreadLogFactsStore {
         var steerPlaces: Map<String, ThreadSteerPlace> = emptyMap()
         /** The log line each turn started on. */
         var runStarts: Map<String, Long> = emptyMap()
+
+        fun projectBranches(): Boolean {
+            val tree = ThreadBranchTree.read(facts.values, runsWithItems)
+            val nextBranches = tree.projection()
+            val nextMessages = tree.messages(deliveries)
+            if (nextBranches == branches && nextMessages == branchMessages) return false
+            branches = nextBranches
+            branchMessages = nextMessages
+            return true
+        }
 
         fun noteOutcome(line: JSONObject) {
             fun id(json: JSONObject?, key: String) = json?.takeUnless { it.isNull(key) }?.optString(key)?.trim().orEmpty()
@@ -218,10 +253,13 @@ internal object ThreadLogFactsStore {
         val key = rawThreadId?.trim()?.ifEmpty { null } ?: fresh.firstNotNullOfOrNull { fact -> fact.runId?.let(threadByRunId::get) }
         if (key != null) entries.computeIfAbsent(key) { Entry() }.let { entry -> synchronized(entry) { lines.forEach(entry::noteOutcome) } }
         if (key == null || fresh.any { it.seq <= 0L }) return ThreadLogFacts.deliveries(fresh)
-        if (fresh.isEmpty()) return deliveriesFor(key)
         val entry = entries.computeIfAbsent(key) { Entry() }
         return synchronized(entry) {
-            var changed = false
+            var changed = lines.count { line ->
+                line.optString("type").equals(ThreadLogFacts.ECHO, ignoreCase = true) &&
+                    line.optString("runId").trim().let { it.isNotEmpty() && entry.runsWithItems.add(it) }
+            } > 0
+            if (!changed && fresh.isEmpty()) return entry.deliveries
             for (fact in fresh) {
                 if (entry.facts.put(fact.seq, fact) != fact) changed = true
                 fact.runId?.let { threadByRunId[it] = key }
@@ -231,11 +269,7 @@ internal object ThreadLogFactsStore {
                 entry.modelOverrideRuns = ThreadLogFacts.modelOverrideRuns(entry.facts.values, entry.deliveries)
                 entry.steerPlaces = ThreadSteerOrder.places(entry.facts.values)
                 entry.runStarts = entry.facts.values.filter { it.type == "run.started" && it.runId != null }.associate { it.runId.orEmpty() to it.seq }
-                val branches = ThreadBranchProjection.project(entry.facts.values)
-                if (branches != entry.branches) {
-                    entry.branches = branches
-                    _version.update { it + 1 }
-                }
+                if (entry.projectBranches()) _version.update { it + 1 }
             }
             entry.deliveries
         }
@@ -271,6 +305,9 @@ internal object ThreadLogFactsStore {
 
     fun branchesFor(rawThreadId: String): ThreadBranchProjection =
         entries[rawThreadId]?.let { entry -> synchronized(entry) { entry.branches } } ?: ThreadBranchProjection.LINEAR
+
+    fun branchMessagesFor(rawThreadId: String): ThreadBranchMessages =
+        entries[rawThreadId]?.let { entry -> synchronized(entry) { entry.branchMessages } } ?: ThreadBranchMessages.EMPTY
 
     fun remove(rawThreadId: String) {
         if (entries.remove(rawThreadId) == null) return
