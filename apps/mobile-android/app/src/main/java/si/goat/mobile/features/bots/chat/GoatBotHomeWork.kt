@@ -454,7 +454,7 @@ private fun GoatBotWorkTaskRow(
 ) {
     val task = listed.localized()
     val colors = GoatTheme.colors
-    val label = GoatBotHomeWorkLogic.taskAccessibilityLabel(task)
+    val label = GoatBotHomeWorkLogic.taskAccessibilityLabel(task, task.localizedWords())
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier

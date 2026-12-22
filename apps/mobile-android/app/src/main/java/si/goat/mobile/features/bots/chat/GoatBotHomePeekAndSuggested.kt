@@ -327,7 +327,7 @@ internal fun GoatBotTaskPeekOverlay(
             }
         }
         Text(
-            text = GoatBotHomeWorkLogic.peekMetadataLine(task),
+            text = GoatBotHomeWorkLogic.peekMetadataLine(task.localized(), task.localizedWords()),
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
         )
@@ -373,7 +373,7 @@ internal fun GoatBotTaskPeekOverlay(
         if (threads.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Threads",
+                    text = stringResource(R.string.tab_threads),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.foregroundMuted,
                     modifier = Modifier.semantics { heading() },

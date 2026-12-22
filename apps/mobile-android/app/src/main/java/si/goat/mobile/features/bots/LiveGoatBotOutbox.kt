@@ -1,7 +1,11 @@
 package si.goat.mobile.features.bots
 
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONObject
+import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotEntry
@@ -22,7 +26,12 @@ internal object LiveGoatBotOutbox {
     /** When this phone first saw a waiting message, so its row does not move with every refresh. */
     private val firstSeenMs = ConcurrentHashMap<String, Long>()
 
+    /** Pauses between tries while the computer stays connected. After a disconnect the reconnect sends what waits. */
+    private val RETRY_PAUSES_MS = longArrayOf(2_000L, 4_000L, 8_000L, 16_000L, 30_000L)
+    private val retries = ConcurrentHashMap<String, Job>()
+
     sealed interface Outcome {
+        /** [answer] is empty for a message that went through the outbox, which keeps no answers. */
         data class Delivered(val answer: String) : Outcome
 
         /** The computer did not answer. The message stays in the outbox. */
@@ -30,33 +39,57 @@ internal object LiveGoatBotOutbox {
         data class Refused(val failure: CoreValueResult.Failure) : Outcome
     }
 
-    /** Saves the message first and then sends it, so an app kill in between does not lose it. */
+    /**
+     * Saves the message, then sends it as the outbox sends thread messages. A later message waits for an earlier one, and
+     * the outbox lets go of a message only when it handed that message out itself.
+     */
     suspend fun send(
         runtime: LiveGoatCoreClientRuntime,
         environmentId: String,
         rawThreadId: String,
-        method: String,
         params: JSONObject,
         clientRequestId: String,
     ): Outcome {
         val entryId = "$ENTRY_PREFIX$clientRequestId"
         val bridge = runtime.bridge
-        val saved = bridge.enqueueOutboxMessage(entryId, clientRequestId, environmentId, rawThreadId, params.toString(), runtime.clockMs())
-        val outcome = when (val answer = runtime.performCanonicalRpc(environmentId, method, params, clientRequestId)) {
-            is CoreValueResult.Success -> {
-                if (saved) bridge.ackOutboxDelivered(clientRequestId, runtime.clockMs())
-                Outcome.Delivered(answer.value)
+        if (!bridge.enqueueOutboxMessage(entryId, clientRequestId, environmentId, rawThreadId, params.toString(), runtime.clockMs())) {
+            return Outcome.Refused(CoreValueResult.Failure("Could not save the message."))
+        }
+        runtime.refreshOutboxSnapshots()
+        val attached = runtime.resolveAttachedSocket(environmentId) ?: return Outcome.Kept
+        return when (val result = runtime.dispatchReadyOutbox(attached, clientRequestId, entryId)) {
+            CoreActionResult.Accepted -> Outcome.Delivered("")
+            is CoreActionResult.Rejected -> {
+                // The person still has the text in the message box, so the outbox does not keep a second copy.
+                bridge.cancelOutboxEntry(entryId, runtime.clockMs())
+                runtime.refreshOutboxSnapshots()
+                Outcome.Refused(CoreValueResult.Failure(result.message))
             }
-            is CoreValueResult.Failure -> if (saved && answer.isUnavailable && answer.errorCode != "revoked") {
+            is CoreActionResult.QueuedOffline, is CoreActionResult.Unavailable -> if (isWaiting(runtime, entryId)) {
+                retryWhileConnected(runtime, environmentId)
                 Outcome.Kept
             } else {
-                if (saved) bridge.cancelOutboxEntry(entryId, runtime.clockMs())
-                Outcome.Refused(answer)
+                // Another pass over the outbox delivered it first.
+                Outcome.Delivered("")
             }
         }
-        // Something else may have read the outbox during the call and still show the message as waiting.
-        if (saved) runtime.refreshOutboxSnapshots()
-        return outcome
+    }
+
+    fun isWaiting(runtime: LiveGoatCoreClientRuntime, entryId: String): Boolean = runtime.bridge.listOutboxEntries(null).any { it.entryId == entryId }
+
+    private fun retryWhileConnected(runtime: LiveGoatCoreClientRuntime, environmentId: String) {
+        retries.compute(environmentId) { _, running ->
+            if (running?.isActive == true) return@compute running
+            runtime.scope.launch {
+                for (pause in RETRY_PAUSES_MS) {
+                    delay(pause)
+                    val waits = runtime.bridge.listOutboxEntries(environmentId).any { it.entryId.startsWith(ENTRY_PREFIX) && it.status != OutboxStatus.FAILED }
+                    val attached = runtime.resolveAttachedSocket(environmentId)
+                    if (!waits || attached == null) break
+                    runtime.dispatchReadyOutbox(attached, targetClientRequestId = null, targetEntryId = null)
+                }
+            }
+        }
     }
 
     /** Messages the host holds until the turn ends, then those this phone could not deliver yet. */

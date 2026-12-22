@@ -130,13 +130,7 @@ internal fun GoatBotTranscript(
 
     val trailingOffset = (if (transcript.showsTaskSteps && transcript.activityPlacement.trailing != null) 1 else 0) +
         (if (transcript.hasStreaming) 1 else 0)
-    val anchor = rememberGoatBotScrollAnchor(
-        list = listState,
-        tailKey = transcript.streamingId ?: rows.lastOrNull()?.key,
-        streamingKey = transcript.streamingId,
-        newestRowIndex = trailingOffset,
-        jumpHeld = focusedEntryId != null,
-    )
+    val anchor = remember(listState) { GoatBotScrollAnchor(listState) }
 
     // S1-02: Track bot messages arriving while scrolled up (new-below pill).
     val botIds = remember(settledEntries, transcript.streamingId) {
@@ -191,6 +185,20 @@ internal fun GoatBotTranscript(
         result
     }
     val reversedSlots = remember(keyedChronological) { keyedChronological.asReversed() }
+    val replySlot = remember(reversedSlots) {
+        reversedSlots.indexOfFirst { slot ->
+            val entry = ((slot as? TranscriptRenderSlot.RowSlot)?.row as? GoatBotChatRow.Item)?.entry as? GoatBotEntry.Bot
+            entry?.tone == GoatBotBotTone.REPLY
+        }
+    }
+    GoatBotScrollAnchorEffects(
+        anchor = anchor,
+        list = listState,
+        tailKey = transcript.streamingId ?: rows.lastOrNull()?.key,
+        streamingKey = transcript.streamingId,
+        replyIndex = if (replySlot < 0) -1 else replySlot + trailingOffset,
+        jumpHeld = focusedEntryId != null,
+    )
     val bodyState = remember(transcript, botName) { transcript.toEntryBodyState(botName) }
     val placement = if (transcript.showsTaskSteps) transcript.activityPlacement else GoatBotActivityPlacement.EMPTY
 

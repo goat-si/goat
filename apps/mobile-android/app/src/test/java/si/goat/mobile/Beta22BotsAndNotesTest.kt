@@ -9,6 +9,7 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -50,7 +51,9 @@ import org.robolectric.shadows.ShadowLooper
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientBridge
 import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.NativeOutboxEntryRecord
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
@@ -62,11 +65,14 @@ import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.GoatBotProactiveBriefingItem
+import si.goat.mobile.features.bots.chat.GoatBotScrollAnchor
 import si.goat.mobile.features.bots.chat.GoatBotStepsOpenState
 import si.goat.mobile.features.bots.chat.GoatBotTimeline
 import si.goat.mobile.features.bots.chat.GoatBotTranscript
 import si.goat.mobile.features.bots.chat.GoatBotTranscriptState
+import si.goat.mobile.features.bots.chat.GoatBotUserAttachment
 import si.goat.mobile.features.bots.chat.GoatBotViewModelHolder
+import si.goat.mobile.features.bots.chat.canReturnToComposer
 import si.goat.mobile.features.bots.chat.goatBotRichContentScope
 import si.goat.mobile.features.bots.pool.BotHostStatus
 import si.goat.mobile.features.bots.pool.BotHostStatusStore
@@ -101,6 +107,7 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
 class Beta22BotsAndNotesTest {
     private val previousLocale: Locale = Locale.getDefault()
     private val bridge = FakeNativeClientBridge()
+    private val native = DispatchedAckBridge(bridge)
     private val lines = JSONArray()
     private val workRows = JSONArray()
     private var answers: (FakeNativeClientBridge.SentRpc) -> Pair<Boolean, String>? = { null }
@@ -130,6 +137,18 @@ class Beta22BotsAndNotesTest {
     }
 
     // ---- harness ----
+
+    /** Like the native outbox (outbox_delivery/dispatch.rs), it takes an ack only for a message it handed out to be sent. */
+    private class DispatchedAckBridge(private val fake: FakeNativeClientBridge) : NativeClientBridge by fake {
+        private val dispatched = HashSet<String>()
+
+        override fun takeReadyOutboxEntries(environmentId: String, socketGeneration: Long, nowMs: Long, maxEntries: Int): List<NativeOutboxEntryRecord> =
+            fake.takeReadyOutboxEntries(environmentId, socketGeneration, nowMs, maxEntries).onEach { dispatched += it.clientRequestId }
+
+        override fun ackOutboxDelivered(clientRequestId: String, nowMs: Long) {
+            if (clientRequestId in dispatched) fake.ackOutboxDelivered(clientRequestId, nowMs)
+        }
+    }
 
     private fun idle(count: Int = 12) = repeat(count) { ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS) }
 
@@ -185,7 +204,7 @@ class Beta22BotsAndNotesTest {
 
     private fun connect() {
         bridge.rpcResponder = ::answer
-        client = LiveGoatCoreClient(PenChannel.DEV, bridge, ioDispatcher = Dispatchers.Main.immediate)
+        client = LiveGoatCoreClient(PenChannel.DEV, native, ioDispatcher = Dispatchers.Main.immediate)
         emit(JSONObject().put("type", "phone_hello").put("environmentId", "env-1"))
         emit(
             JSONObject().put("type", "bot_changed").put("subId", "cards-1").put(
@@ -347,6 +366,31 @@ class Beta22BotsAndNotesTest {
         stream.value = null
         idle(20)
         assertEquals("Settling does not move the reader", reading, paragraphTop(), 2f)
+    }
+
+    @Test
+    fun ia103_settlingAboveAWaitingMessageKeepsTheReadersPlace() {
+        val stream = MutableStateFlow<GoatBotEntry.Bot?>(GoatBotEntry.Bot("streaming-t", longReply(), 2L))
+        val transcript = MutableStateFlow(GoatBotTranscriptState(hasStreaming = true, streamingId = "streaming-t"))
+        showTranscript(transcript, stream)
+        gesture(feed(), dy = 700f)
+        idle(80)
+        val reading = paragraphTop()
+        val settled = listOf(
+            GoatBotEntry.Bot("msg-2", stream.value!!.text, 2L),
+            GoatBotEntry.User("outbox-1", "Next one", 3L, GoatBotDelivery.QUEUED),
+        )
+        transcript.value = GoatBotTranscriptState(settledRows = GoatBotTimeline.build(settled, ZoneOffset.UTC, 4L, Locale.US))
+        stream.value = null
+        idle(20)
+        assertEquals(reading, paragraphTop(), 2f)
+    }
+
+    @Test
+    fun ia103_aRestoredPlaceInsideTheChatIsNotTakenForTheEnd() {
+        assertFalse(GoatBotScrollAnchor(LazyListState(0, 400)).followsNewest)
+        assertFalse(GoatBotScrollAnchor(LazyListState(5, 0)).followsNewest)
+        assertTrue(GoatBotScrollAnchor(LazyListState()).followsNewest)
     }
 
     @Test
@@ -654,6 +698,64 @@ class Beta22BotsAndNotesTest {
         idle(20)
         val row = viewModel.uiState.value.snapshot!!.entries.filterIsInstance<GoatBotEntry.User>().single()
         assertEquals("Quick one" to GoatBotDelivery.SENT, row.text to row.delivery)
+    }
+
+    @Test
+    fun ts06_aDeliveredMessageLeavesTheOutbox() {
+        openChat()
+        type("Hello")
+        viewModel.send()
+        idle(20)
+        assertEquals(1, sent("send_input").size)
+        assertTrue("A message left behind is sent again after a reconnect: ${bridge.outbox}", bridge.outbox.isEmpty())
+        assertEquals(GoatBotDelivery.SENT, viewModel.uiState.value.snapshot!!.entries.filterIsInstance<GoatBotEntry.User>().single().delivery)
+    }
+
+    @Test
+    fun ts06_messagesTheConnectedComputerDidNotAnswerAreTriedAgainInOrder() {
+        var answering = false
+        val taken = mutableListOf<String>()
+        answers = { req ->
+            if (req.method == "send_input") {
+                check(answering) { "No answer" }
+                taken += JSONObject(req.paramsJson).getString("text")
+            }
+            null
+        }
+        openChat()
+        for (message in listOf("First", "Second")) {
+            type(message)
+            viewModel.send()
+            idle(10)
+        }
+        assertEquals(2, bridge.outbox.size)
+        assertEquals("", viewModel.uiState.value.composerText)
+        answering = true
+        idle(300)
+        assertEquals(listOf("First", "Second"), taken)
+        assertTrue(bridge.outbox.isEmpty())
+    }
+
+    @Test
+    fun ts06_aRefusedMessageStaysInTheComposerAndLeavesTheOutbox() {
+        answers = { if (it.method == "send_input") false to "No" else null }
+        openChat()
+        type("Hello")
+        viewModel.send()
+        idle(20)
+        assertEquals("Hello", viewModel.uiState.value.composerText)
+        assertNotNull(viewModel.uiState.value.actionErrorMessage)
+        assertTrue(bridge.outbox.isEmpty())
+    }
+
+    @Test
+    fun ts05_editIsNotOfferedWhereItWouldDropFiles() {
+        val file = GoatBotUserAttachment("a1", "photo.png", "image/png", "1 KB", true, 1_024L)
+        fun row(id: String, delivery: GoatBotDelivery, files: List<GoatBotUserAttachment> = emptyList()) =
+            GoatBotEntry.User(id, "Hi", 1L, delivery, attachments = files).canReturnToComposer
+        assertTrue(row("outbox-1", GoatBotDelivery.QUEUED) && row("m1", GoatBotDelivery.FAILED))
+        assertFalse("The phone does not know the files of a message the host holds", row("inp-1", GoatBotDelivery.QUEUED))
+        assertFalse(row("outbox-1", GoatBotDelivery.QUEUED, listOf(file)) || row("m1", GoatBotDelivery.FAILED, listOf(file)))
     }
 
     @Test

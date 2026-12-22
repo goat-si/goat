@@ -25,11 +25,12 @@ private const val EMPTY_VIEWPORT_GRACE_MS = 64L
  */
 @Stable
 internal class GoatBotScrollAnchor(private val list: LazyListState) {
-    var followsNewest by mutableStateOf(true)
-        private set
-
     private val atNewestEnd: Boolean
         get() = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= GOAT_BOT_END_SLOP_PX
+
+    /** Starts from where the list is, because a chat that is opened again gets its old place back. */
+    var followsNewest by mutableStateOf(Snapshot.withoutReadObservation { atNewestEnd })
+        private set
 
     suspend fun jumpToNewest() {
         followsNewest = true
@@ -53,13 +54,13 @@ internal class GoatBotScrollAnchor(private val list: LazyListState) {
     suspend fun takeOver(index: Int, size: Int, offset: Int) {
         list.scrollToItem(index, offset)
         val settled = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.size ?: return
-        if (settled != size) list.scrollToItem(index, (offset + settled - size).coerceAtLeast(0))
+        if (settled != size) list.scrollToItem(index, offset + settled - size)
     }
 
     /** Text added below the reader's place in the growing reply would push that place up the screen. */
     suspend fun holdWhileGrowing(streamingKey: String) {
         var last: Int? = null
-        snapshotFlow { list.layoutInfo.visibleItemsInfo.firstOrNull()?.takeIf { it.key == streamingKey }?.size }
+        snapshotFlow { list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == streamingKey }?.size }
             .distinctUntilChanged()
             .collect { size ->
                 val grown = if (size != null) size - (last ?: size) else 0
@@ -84,39 +85,34 @@ internal class GoatBotScrollAnchor(private val list: LazyListState) {
     }
 }
 
-/**
- * Keeps [list] in place through the transcript's changes. [newestRowIndex] is the list index of the newest settled row.
- */
+/** Keeps the list in place through the transcript's changes. [replyIndex] is the list index of the newest settled reply. */
 @Composable
-internal fun rememberGoatBotScrollAnchor(
+internal fun GoatBotScrollAnchorEffects(
+    anchor: GoatBotScrollAnchor,
     list: LazyListState,
     tailKey: String?,
     streamingKey: String?,
-    newestRowIndex: Int,
+    replyIndex: Int,
     jumpHeld: Boolean,
-): GoatBotScrollAnchor {
-    val anchor = remember(list) { GoatBotScrollAnchor(list) }
+) {
     LaunchedEffect(anchor) { anchor.trackReader() }
     LaunchedEffect(anchor) { anchor.recoverEmptyViewport() }
     LaunchedEffect(anchor, streamingKey) { streamingKey?.let { anchor.holdWhileGrowing(it) } }
-    // Read while composing the change, when the list still has the layout the person saw before it.
-    val seen = remember(tailKey) {
-        Snapshot.withoutReadObservation { list.layoutInfo.visibleItemsInfo.firstOrNull() to list.firstVisibleItemScrollOffset }
-    }
     var previousTail by remember { mutableStateOf<String?>(null) }
     var previousStreaming by remember { mutableStateOf<String?>(null) }
+    // Read while composing the change, when the list still has the layout the person saw before it.
+    val streamed = remember(tailKey) {
+        Snapshot.withoutReadObservation { list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == previousStreaming } }
+    }
     LaunchedEffect(tailKey) {
         val before = previousTail
-        val streamed = previousStreaming
         previousTail = tailKey
         previousStreaming = streamingKey
         if (before == null || before == tailKey || jumpHeld) return@LaunchedEffect
         when {
             anchor.followsNewest -> anchor.jumpToNewest()
             // The finished reply has another key than the streaming one, so the list cannot match them itself.
-            streamingKey == null && streamed != null && seen.first?.key == streamed ->
-                anchor.takeOver(newestRowIndex, seen.first!!.size, seen.second)
+            streamingKey == null && streamed != null && replyIndex >= 0 -> anchor.takeOver(replyIndex, streamed.size, -streamed.offset)
         }
     }
-    return anchor
 }

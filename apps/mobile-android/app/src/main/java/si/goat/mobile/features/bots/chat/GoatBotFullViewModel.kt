@@ -533,7 +533,7 @@ class GoatBotFullViewModel(
     fun editFailedMessage(entryId: String) {
         val state = _uiState.value
         val target = state.snapshot?.entries?.filterIsInstance<GoatBotEntry.User>()
-            ?.firstOrNull { it.id == entryId } ?: return
+            ?.firstOrNull { it.id == entryId && it.canReturnToComposer } ?: return
         if (state.composerText.isNotBlank() || state.attachments.isNotEmpty()) {
             edit { it.copy(draftOccupiedAlertVisible = true) }
             return

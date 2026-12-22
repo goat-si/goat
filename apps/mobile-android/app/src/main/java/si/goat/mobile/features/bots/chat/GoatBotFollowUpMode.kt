@@ -16,11 +16,14 @@ import androidx.compose.ui.unit.dp
 import java.util.concurrent.ConcurrentHashMap
 import si.goat.mobile.R
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.bots.LiveGoatBotOutbox
 import si.goat.mobile.features.settings.bot.AutomationPillButton
 import si.goat.mobile.features.threads.detail.ComposerDispatchMode
+import si.goat.mobile.features.threads.resolveLiveThreadRuntime
 
 /**
  * Carries the chosen mode of the next message to the live service, as [GoatBotSendContextBridge] carries its context.
@@ -40,6 +43,16 @@ internal object GoatBotFollowUpBridge {
         rawThreadId?.let { staged.remove(HostScopedThreadId.format(environmentId, it)) } ?: ComposerDispatchMode.QUEUE
 }
 
+/** The queue calls of [client]. The core keeps a message it is sending right now, so a cancel is checked. */
+internal fun goatBotQueueCalls(client: GoatCoreClient) = GoatBotQueueCalls(
+    cancel = { threadId, entryId ->
+        val result = client.cancelOutboxItem(threadId, entryId)
+        val stillThere = GoatBotQueueCalls.isOnThisPhone(entryId) && resolveLiveThreadRuntime(client)?.let { LiveGoatBotOutbox.isWaiting(it, entryId) } == true
+        if (result == CoreActionResult.Accepted && stillThere) CoreActionResult.Rejected("This message is being sent.") else result
+    },
+    retry = client::retryOutboxItem,
+)
+
 /** Takes back or retries a waiting message through the client the threads use for their own queue. */
 class GoatBotQueueCalls(
     val cancel: suspend (threadId: String, entryId: String) -> CoreActionResult,
@@ -57,6 +70,13 @@ class GoatBotQueueCalls(
         }
     }
 }
+
+/**
+ * Edit moves only the text back. It is not offered for a message with files, nor for one the host holds, whose files this
+ * phone does not know.
+ */
+internal val GoatBotEntry.User.canReturnToComposer: Boolean
+    get() = attachments.isEmpty() && (delivery == GoatBotDelivery.FAILED || GoatBotQueueCalls.isOnThisPhone(id))
 
 /** The mode the next message goes out with, or null while no turn runs or nothing is typed. */
 internal fun GoatBotFullUiState.offeredFollowUpMode(): ComposerDispatchMode? {

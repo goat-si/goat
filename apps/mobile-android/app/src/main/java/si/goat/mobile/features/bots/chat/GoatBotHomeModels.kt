@@ -150,6 +150,9 @@ data class GoatBotTaskPeek(
     val threads: List<GoatBotWorkThreadRef> = emptyList(),
 )
 
+/** The words a task line adds to the task. The screens pass them in the app language. */
+data class GoatBotTaskWords(val unread: String = "Unread", val pinned: String = "Pinned", val kind: String? = null)
+
 /** Partitioned work tasks for Home (`MobileBotTaskList.tsx:208-217,430`). */
 data class GoatBotWorkPartition(
     val running: List<GoatBotWorkTask>,
@@ -399,21 +402,21 @@ object GoatBotHomeWorkLogic {
     }
 
     /** RN `mobileBotTaskLabel` (`MobileBotWorkRow.tsx:38-56`). */
-    fun taskAccessibilityLabel(task: GoatBotWorkTask): String = buildList {
+    fun taskAccessibilityLabel(task: GoatBotWorkTask, words: GoatBotTaskWords = GoatBotTaskWords()): String = buildList {
         add(task.title)
         add(task.statusLabel)
         if (task.lastActivityLabel.isNotBlank()) add(task.lastActivityLabel)
-        if (task.unread) add("Unread")
-        if (task.pinned) add("Pinned")
-        task.workKind?.let { add(it.label) }
+        if (task.unread) add(words.unread)
+        if (task.pinned) add(words.pinned)
+        task.workKind?.let { add(words.kind ?: it.label) }
     }.joinToString(", ")
 
     /** RN `MobileBotPeek.tsx:118-120`. */
-    fun peekMetadataLine(task: GoatBotWorkTask): String = buildList {
+    fun peekMetadataLine(task: GoatBotWorkTask, words: GoatBotTaskWords = GoatBotTaskWords()): String = buildList {
         add(task.statusLabel)
         task.attemptLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
-        if (task.unread) add("Unread")
-        if (task.pinned) add("Pinned")
+        if (task.unread) add(words.unread)
+        if (task.pinned) add(words.pinned)
     }.joinToString(" · ")
 }
 

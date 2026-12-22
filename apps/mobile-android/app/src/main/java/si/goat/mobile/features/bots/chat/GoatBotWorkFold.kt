@@ -79,6 +79,13 @@ internal fun GoatBotWorkTask.localized(): GoatBotWorkTask {
 }
 
 @Composable
+internal fun GoatBotWorkTask.localizedWords() = GoatBotTaskWords(
+    unread = stringResource(R.string.bot_home_task_unread),
+    pinned = stringResource(R.string.threads_pinned),
+    kind = workKind?.localizedLabel(),
+)
+
+@Composable
 internal fun GoatBotWorkKind.localizedLabel(): String =
     stringResource(if (this == GoatBotWorkKind.CODING) R.string.b22_bot_kind_coding else R.string.b22_bot_kind_chore)
 

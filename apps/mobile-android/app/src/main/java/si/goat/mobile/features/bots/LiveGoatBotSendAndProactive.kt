@@ -135,7 +135,7 @@ internal object LiveGoatBotSendAndProactive {
                 .withRoute(route, runtime, includeExpectedPoolOwner = false)
         }
         val outcome = if (rawTid != null) {
-            LiveGoatBotOutbox.send(runtime, transport, rawTid, method, params, cid)
+            LiveGoatBotOutbox.send(runtime, transport, rawTid, params, cid)
         } else {
             when (val res = runtime.performCanonicalRpc(transport, method, params, cid)) {
                 is CoreValueResult.Failure -> LiveGoatBotOutbox.Outcome.Refused(res)

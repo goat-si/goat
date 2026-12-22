@@ -427,19 +427,20 @@ internal object LiveGoatBotFullSupport {
             ?.takeUnless(GoatBotReplySanitizer::couldBeSuppressedStreamingPrefix)
             ?.let { GoatBotReplySanitizer.sanitizeBotAssistantText(it, streaming = true) }
             ?.takeIf { it.isNotBlank() }
+        val waiting = scopedKey?.let { LiveGoatBotOutbox.waiting(it, threadSnap) }.orEmpty()
+        LiveGoatBotOutbox.project(projected, waiting, maxOf(lastTs + 1L, runtime.clockMs()))
+        reconcileOptimisticMessages(projected, optimisticMessages)
+        // Last and newest, so a waiting message never takes the place of the reply that is being written.
         if (streamingDelta != null && rawTid != null) {
             projected.add(
                 GoatBotEntry.Bot(
                     id = "streaming-$rawTid",
                     text = streamingDelta,
-                    createdAtMillis = maxOf(lastTs + 1L, runtime.clockMs()),
+                    createdAtMillis = maxOf(projected.maxOfOrNull { it.createdAtMillis } ?: 0L, runtime.clockMs()) + 1L,
                     tone = GoatBotBotTone.REPLY,
                 ),
             )
         }
-        val waiting = scopedKey?.let { LiveGoatBotOutbox.waiting(it, threadSnap) }.orEmpty()
-        LiveGoatBotOutbox.project(projected, waiting, maxOf(lastTs + 1L, runtime.clockMs()))
-        reconcileOptimisticMessages(projected, optimisticMessages)
         return projected
     }
 

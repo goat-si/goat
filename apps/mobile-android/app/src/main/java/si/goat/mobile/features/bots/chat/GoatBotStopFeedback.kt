@@ -47,7 +47,8 @@ internal fun GoatBotStopFeedback(state: GoatBotFullUiState, onStopAgain: () -> U
         delay(SILENT_MS - QUIET_MS)
         wait = StopWait.SILENT
     }
-    if (runId == null || wait == StopWait.NONE) return
+    // A stop call that failed says so in the error banner.
+    if (runId == null || wait == StopWait.NONE || state.actionErrorMessage != null) return
     val silent = wait == StopWait.SILENT
     val colors = GoatTheme.colors
     Row(
