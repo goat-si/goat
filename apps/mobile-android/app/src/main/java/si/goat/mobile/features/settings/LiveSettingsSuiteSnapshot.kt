@@ -18,6 +18,7 @@ import si.goat.mobile.features.bots.parseBotModelSelectionJson
 import si.goat.mobile.features.inbox.DecisionHistoryParser
 import si.goat.mobile.features.prs.files.PullRequestFileFilterPreferences
 import si.goat.mobile.features.settings.account.PR_ROUTING_CONTROL_PREFIX
+import si.goat.mobile.features.settings.bot.channelsHomeComputer
 import si.goat.mobile.features.settings.bot.SettingsModelChoice
 import si.goat.mobile.features.settings.diagnostics.SettingsThreadStreamDiagnosticsRegistry
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2Parsers
@@ -31,10 +32,13 @@ import java.util.Locale
 
 private const val DEFAULT_CODE_FONT_PT = 12
 
+private fun codeFontPtOf(steps: Map<String, Int>): Int =
+    (steps[SettingsControlIds.APPEARANCE_CODE_SIZE] ?: DEFAULT_CODE_FONT_PT).coerceIn(GoatTextAppearance.CODE_SIZE_RANGE)
+
 private fun textAppearanceOf(toggles: Map<String, Boolean>, steps: Map<String, Int>) = GoatTextAppearance(
-    textSizePt = steps[SettingsControlIds.APPEARANCE_TEXT_SIZE] ?: GoatTextAppearance.DEFAULT_TEXT_SIZE_PT,
+    textSizePt = (steps[SettingsControlIds.APPEARANCE_TEXT_SIZE] ?: GoatTextAppearance.DEFAULT_TEXT_SIZE_PT).coerceIn(GoatTextAppearance.TEXT_SIZE_RANGE),
     codeFontPt = if (toggles[SettingsControlIds.APPEARANCE_CODE_CUSTOM] == true) {
-        steps[SettingsControlIds.APPEARANCE_CODE_SIZE] ?: DEFAULT_CODE_FONT_PT
+        codeFontPtOf(steps)
     } else {
         null
     },
@@ -67,8 +71,11 @@ private object DiffWordBreakSetting {
     }
 }
 
+/** Days without activity before the computer settles a thread. Null turns it off, and a host may leave it out. */
+private const val AUTO_SETTLE_DAYS_KEY = "sidebarAutoSettleAfterDays"
+
 internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<SettingsScheduledTask> = emptyList()): SettingsSuiteSnapshot {
-    val appCacheBytes = computeAppCacheBytesImpl()
+    val cacheSizes = measureCachesImpl()
     val ws = runtime.workspaceFlow.value
     val targetEnvId = targetEnvironmentId()
     val hostSettings = targetEnvId?.let { runtime.frames.hostSettingsFor(it) }
@@ -80,6 +87,7 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
     SettingsThreadStreamDiagnosticsRegistry.recordWorkspaceThreads(ws.threads)
 
     val envs = ws.hosts.map { host ->
+        val access = SettingsHostPermissionStore.current(host.id)
         val connected = host.isOnline || runtime.isConnected(host.id)
         val memoryReachable = runtime.frames.phoneCapabilities.value[host.id]?.supportsHostMemory
             ?: (runtime.frames.hostSupportsCapability(host.id, "host_memory") || runtime.frames.memoryStatusFor(host.id) != null || connected)
@@ -87,8 +95,9 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
             id = host.id, label = host.name, kind = SettingsEnvironmentKind.GOAT2,
             displayUrl = host.endpointSummary.ifBlank { null }, supportsHome = true,
             memoryReachable = memoryReachable, connected = connected, penTarget = host.id,
-            platform = cachedServerMetaByEnv[host.id]?.platform, mobileRoutineCrud = true,
-            settingsWrite = true, canOperateRoutines = true, canToggleRoutines = true, canRunRoutines = true,
+            platform = cachedServerMetaByEnv[host.id]?.platform, mobileRoutineCrud = access.canEditRoutines,
+            settingsWrite = access.canWriteSettings, canOperateRoutines = access.canOperate,
+            canToggleRoutines = access.canOperate, canRunRoutines = access.canOperate,
         )
     }
     val machines = ws.hosts.map { host ->
@@ -133,7 +142,7 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
                 ?: steps[SettingsControlIds.APPEARANCE_TERMINAL_SIZE]?.toDouble()
                 ?: 10.5,
             codeCustomFont = toggles[SettingsControlIds.APPEARANCE_CODE_CUSTOM] ?: false,
-            codeFontPt = steps[SettingsControlIds.APPEARANCE_CODE_SIZE] ?: DEFAULT_CODE_FONT_PT,
+            codeFontPt = codeFontPtOf(steps),
             codeWordBreak = textAppearance.codeWordBreak,
         ),
         locale = SettingsLocale.entries.firstOrNull { it.code.equals(rustPrefs.locale, ignoreCase = true) } ?: SettingsLocale.SYSTEM,
@@ -150,8 +159,10 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
             resumeAfterUsageLimits = hostToggles[SettingsControlIds.THREAD_RESUME_LIMITS] ?: hostSettings?.optBoolean("autoResumeLimitedThreads", false) ?: false,
             snoozeUntilLimitsReset = hostToggles[SettingsControlIds.THREAD_SNOOZE] ?: hostSettings?.optBoolean("snoozeLimitedThreads", false) ?: false,
             autoSettleMerged = hostToggles[SettingsControlIds.THREAD_AUTO_SETTLE_MERGED] ?: hostSettings?.optBoolean("sidebarAutoSettleOnMerge", false) ?: false,
-            autoSettleInactive = toggles[SettingsControlIds.THREAD_AUTO_SETTLE_INACTIVE] ?: false,
-            inactiveDays = steps[SettingsControlIds.THREAD_INACTIVE_DAYS] ?: 7,
+            // The computer settles threads. A value this phone once kept for itself never changed anything (G3-03).
+            autoSettleInactive = (hostSettings?.opt(AUTO_SETTLE_DAYS_KEY) as? Number)?.let { it.toInt() > 0 } ?: false,
+            inactiveDays = (hostSettings?.opt(AUTO_SETTLE_DAYS_KEY) as? Number)?.toInt()?.coerceIn(1, 90) ?: 7,
+            autoSettleInactiveReported = hostSettings?.has(AUTO_SETTLE_DAYS_KEY) == true,
             workingSection = toggles[SettingsControlIds.THREAD_WORKING_SECTION] ?: true,
             toolCalls = choices[SettingsControlIds.THREAD_TOOL_CALLS]?.let(SettingsToolCallVisibility.entries::getOrNull) ?: SettingsToolCallVisibility.SHOW_ALL,
         ),
@@ -159,8 +170,9 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
         archived = buildArchivedThreads(ws),
         memory = cachedMemoryByEnv.values.flatten(),
         memoryConfigByEnvironment = buildMemoryConfigs(ws),
+        memoryFactsByEnvironment = memoryCache.facts(),
         goatBot = buildGoatBotPrefs(ws, targetEnvId, hostSettings, toggles, hostToggles),
-        channels = targetEnvId?.let { cachedChannelsByEnv[it] } ?: cachedChannelsByEnv.values.flatten(),
+        channels = channelsHomeComputer()?.let { cachedChannelsByEnv[it.environmentId].orEmpty() } ?: cachedChannelsByEnv.values.flatten(),
         connectors = targetEnvId?.let { cachedConnectorsByEnv[it] } ?: cachedConnectorsByEnv.values.flatten(),
         connectorApprovals = targetEnvId?.let { cachedApprovalsByEnv[it] } ?: cachedApprovalsByEnv.values.flatten(),
         scheduledTasks = tasks,
@@ -174,7 +186,7 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
             )
             si.goat.mobile.features.settings.pages.ServerControlsWireCodec.decodeFromHostSettings(hostSettings, fallback = fallback)
         },
-        caches = buildCaches(ws, appCacheBytes),
+        caches = cacheRows(ws, cacheSizes),
         about = SettingsAboutState(versionLabel = versionLabelProvider()),
         webSessions = cachedWebSessions,
         webSessionsPendingRevokeNotice = pendingWebSessionRevokeNotice,
@@ -285,7 +297,7 @@ private fun LiveSettingsSuiteService.buildMemoryConfigs(
         val hostSettings = runtime.frames.hostSettingsFor(host.id)
         val status = runtime.frames.memoryStatusFor(host.id)
         val parsed = SettingsMemoryV2Parsers.parseConfigFromHostSettings(hostSettings, status)
-        val confirmedPatch = confirmedMemoryConfigPatchFor(host.id, hostSettings)
+        val confirmedPatch = memoryCache.confirmedPatchFor(host.id, hostSettings)
         host.id to if (confirmedPatch != null) parsed.applyPatch(confirmedPatch) else parsed
     }
 
@@ -381,22 +393,6 @@ private fun LiveSettingsSuiteService.buildDevices(ws: WorkspaceSnapshot): List<S
     return out.values.toList()
 }
 
-internal suspend fun LiveSettingsSuiteService.computeAppCacheBytesImpl(): Long = withContext(diskIoDispatcher) {
-    runCatching {
-        contextProvider()?.cacheDir?.takeIf { it.isDirectory }
-            ?.walkTopDown()
-            ?.filter { it.isFile }
-            ?.sumOf { it.length().coerceAtLeast(0L) }
-            ?: 0L
-    }.getOrDefault(0L)
-}
-
-private fun LiveSettingsSuiteService.buildCaches(ws: WorkspaceSnapshot, appCacheBytes: Long): List<SettingsEnvironmentCache> {
-    val perEnv = if (ws.hosts.isNotEmpty() && appCacheBytes > 0L) (appCacheBytes / ws.hosts.size).coerceAtLeast(1L)
-    else (ws.cacheSummary.cachedThreadsCount.toLong() * 4096L).coerceAtLeast(if (ws.threads.isNotEmpty()) 4096L else 0L)
-    return ws.hosts.map { host -> SettingsEnvironmentCache(host.id, host.name, if (host.id in clearedCacheEnvs) 0L else perEnv) }
-}
-
 private fun LiveSettingsSuiteService.buildGoatBotPrefs(
     ws: WorkspaceSnapshot,
     targetEnvId: String?,
@@ -434,6 +430,7 @@ private fun LiveSettingsSuiteService.buildGoatBotPrefs(
         mainBotPurpose = mainProfile?.entry?.purpose ?: mainSummary?.roleSummary.orEmpty(),
         mainBotInstructions = cachedBotInstructionsByKey[botCacheKey(homeEnvId, mainBotId)].orEmpty(),
         homeEnvironmentId = homeEnvId,
+        channelsHome = channelsHomeComputer(),
         modelProvider = parsedModel?.instanceId ?: mainSummary?.defaultProviderInstanceId.orEmpty(),
         modelChoices = models.map {
             val providerId = it.providerInstanceId ?: it.provider.lowercase(Locale.US)

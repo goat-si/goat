@@ -18,7 +18,7 @@ fn fails_closed_without_roots_and_allows_regular_files_within_root() {
     // Inside root -> allowed & canonicalized
     let verified = validate_upload_file_path(good.to_str().unwrap(), &[root.path().to_path_buf()])
         .expect("regular file inside root should pass");
-    assert_eq!(verified, fs::canonicalize(&good).unwrap());
+    assert_eq!(verified, canonicalize_clean(&good).unwrap());
 
     // Outside root -> rejected
     assert!(
@@ -281,7 +281,7 @@ fn resolve_thread_upload_roots_allows_workspace_scratch_and_downloads_and_blocks
         );
         assert_eq!(
             filtered[0],
-            fs::canonicalize(agent_downloads_dir_for_thread(&data_dir, "thr_alpha")).unwrap()
+            canonicalize_clean(&agent_downloads_dir_for_thread(&data_dir, "thr_alpha")).unwrap()
         );
     }
 
@@ -312,7 +312,7 @@ fn resolve_thread_upload_roots_allows_workspace_scratch_and_downloads_and_blocks
         2,
         "a project inside ~/Downloads is a workspace: {nested:?}"
     );
-    assert_eq!(nested[0], fs::canonicalize(&nested_project).unwrap());
+    assert_eq!(nested[0], canonicalize_clean(&nested_project).unwrap());
 
     // Managed worktree inside data_dir/worktrees IS still admitted as a workspace.
     let wt = data_dir.join("worktrees/repo/feat-1");

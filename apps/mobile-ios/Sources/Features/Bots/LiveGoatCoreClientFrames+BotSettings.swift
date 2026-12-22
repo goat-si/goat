@@ -117,6 +117,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
     let boardEvents = LiveBoardEventBroker()
     let gitProgress = LiveGitProgressBroker()
     let botWork = LiveBotWorkBroker()
+    let botTurns = LiveBotTurnCardStore()
     let runtimeStore = LiveThreadRuntimeStore()
     let sessionStore = RustBotSessionStoreBridge()
     private var byEnv: [String: EnvironmentSnapshot] = [:]
@@ -128,6 +129,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
     private var waiterTimeoutTasks: [UUID: Task<Void, Never>] = [:]
 
     func clearEnvironment(_ environmentID: String) {
+        botTurns.clear(environmentID: environmentID)
         let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
             _ = byEnv.removeValue(forKey: environmentID)
             let hs = hostStatusWaitersByEnv.removeValue(forKey: environmentID) ?? [:]
@@ -661,7 +663,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                     )
                 }
             }
-            return false
+            return botTurns.handle(frameType, root: root, environmentID: environmentID)
 
         case "bot_changed":
             guard let botObj = root["bot"] as? [String: Any],

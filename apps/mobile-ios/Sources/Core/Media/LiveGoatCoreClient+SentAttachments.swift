@@ -185,6 +185,9 @@ extension LiveGoatCoreClient: SentAttachmentLoading {
     public func loadSentAttachment(thread: GoatThreadRef, attachment: ThreadMessageAttachment) async throws -> Data {
         try Task.checkCancellation()
         let target = try resolveSentMediaTarget(thread: thread)
+        if let path = ThreadViewedImageReference.path(fromAttachmentID: attachment.id) {
+            return try Data(contentsOf: try await loadWorkspaceMedia(target: { target }, path: path))
+        }
         let env = target.transportEnvironmentID
         let rawThreadID = target.rawThreadID
         guard !env.isEmpty, !rawThreadID.isEmpty, !attachment.id.isEmpty,

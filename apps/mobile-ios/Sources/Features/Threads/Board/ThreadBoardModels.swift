@@ -150,10 +150,20 @@ public struct ThreadBoardPost: Identifiable, Sendable, Equatable, Hashable {
     public let channel: String
     public let timestampLabel: String
     public let isUrgent: Bool
-    public let isResolved: Bool
-    public let isAuthorDepartedOrDone: Bool
-    public let replyToSeq: Int?
+    public internal(set) var isResolved: Bool
+    /// The author left the board, or reported done after this post.
+    public internal(set) var isAuthorDepartedOrDone: Bool
+    public internal(set) var replyToSeq: Int?
     public let isExternalUntrusted: Bool
+    /// When the board recorded the post.
+    public let createdAt: Date?
+    public let replyToEventID: String?
+    /// First post of the conversation. Nil when the post starts one.
+    public let rootEventID: String?
+    /// An emergency waits for the person even after its author left.
+    public let isEmergency: Bool
+    /// Another open post of the same conversation still has its author.
+    public internal(set) var isConversationLive = false
 
     public init(
         id: String,
@@ -163,12 +173,16 @@ public struct ThreadBoardPost: Identifiable, Sendable, Equatable, Hashable {
         kind: ThreadBoardPostKind,
         body: String,
         channel: String = "main",
-        timestampLabel: String = "Just now",
+        timestampLabel: String = "",
         isUrgent: Bool = false,
         isResolved: Bool = false,
         isAuthorDepartedOrDone: Bool = false,
         replyToSeq: Int? = nil,
-        isExternalUntrusted: Bool = false
+        isExternalUntrusted: Bool = false,
+        createdAt: Date? = nil,
+        replyToEventID: String? = nil,
+        rootEventID: String? = nil,
+        isEmergency: Bool? = nil
     ) {
         self.id = id
         self.seq = seq
@@ -183,6 +197,11 @@ public struct ThreadBoardPost: Identifiable, Sendable, Equatable, Hashable {
         self.isAuthorDepartedOrDone = isAuthorDepartedOrDone
         self.replyToSeq = replyToSeq
         self.isExternalUntrusted = isExternalUntrusted
+        self.createdAt = createdAt
+        self.replyToEventID = replyToEventID
+        self.rootEventID = rootEventID
+        // Blocked and emergency posts are both urgent. When the source did not say which, it counts as an emergency.
+        self.isEmergency = isEmergency ?? (isUrgent || kind == .urgent)
     }
 
     /// True if this post requires human attention and has not yet been resolved.
@@ -190,28 +209,16 @@ public struct ThreadBoardPost: Identifiable, Sendable, Equatable, Hashable {
         !isResolved && (isUrgent || kind == .urgent || kind == .question)
     }
 
-    /// Mirrors RN `mobileAttention`: non-urgent questions whose author departed or finished
-    /// fold into stale attention; urgent/emergency escalations are never downgraded to stale.
+    /// RN `mobileAttention`: an open conversation whose authors all left or finished. An emergency never becomes stale.
+    /// The badge, the filters, the row label and Clear all share this one rule (ThreadBoardAttention keeps its inputs).
     public var isStaleAttention: Bool {
-        needsAttention && !isUrgent && kind != .urgent && isAuthorDepartedOrDone
+        needsAttention && !isEmergency && isAuthorDepartedOrDone && !isConversationLive
     }
 
     public func resolving() -> ThreadBoardPost {
-        ThreadBoardPost(
-            id: id,
-            seq: seq,
-            authorID: authorID,
-            authorName: authorName,
-            kind: kind,
-            body: body,
-            channel: channel,
-            timestampLabel: timestampLabel,
-            isUrgent: isUrgent,
-            isResolved: true,
-            isAuthorDepartedOrDone: isAuthorDepartedOrDone,
-            replyToSeq: replyToSeq,
-            isExternalUntrusted: isExternalUntrusted
-        )
+        var resolved = self
+        resolved.isResolved = true
+        return resolved
     }
 }
 

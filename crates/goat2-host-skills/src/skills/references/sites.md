@@ -118,6 +118,8 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 - `await tab.analyze()` returns page url/origin/title, navigation timing (TTFB, DOMContentLoaded, load), API
   endpoints grouped by host and path (REST, GraphQL, WebSocket), failed requests, console error count, DOM and frame
   counts, localStorage/sessionStorage key names (never values) and the active emulation.
+- An attached Chrome tab records from the agent's first action or read on it, and again after its debugger was
+  detached: `recordedSince` says when (epoch milliseconds). Reload the page to record its load.
 - After a secret fill on a page, network, wsFrames and analyze answer `redaction_refused` until the page navigates
   to a new document or closes.
 
@@ -128,12 +130,20 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   (`tab.locator("form").getByTestId("submit")`) and act with `click`, `type`, `fill`, `press`, `hover`, `select`,
   `text()` and `count()`; `.first()`, `.nth(i)` and `.filter({ hasText })` narrow a match. `getByText` picks the
   innermost element holding the text.
+- `await tab.waitFor({ load: "networkIdle" })` waits until the page has loaded and its main frame and own origin had no
+  open request for half a second. Workers, event streams, media and pings do not count. A page that keeps polling never
+  gets there: wait for its text or an element instead.
 - `await tab.waitForFunction("window.app?.ready === true", { timeoutMs: 5000 })` polls a read-only expression until
   it is truthy. The browser refuses any side effect (`evaluation_failed`), cookie reads are refused before anything
   runs, and the value is masked. Like `evaluate`, it is refused after a secret fill on the page, and a fill on a page
   it read is refused afterwards.
 - `await tab.waitFor({ download: { filename: ".csv" } }, { timeoutMs: 60000 })` after the click that starts a download
-  answers that download (`filename`, `path`, `bytes`, `mimeType`, `state`); each download answers one wait.
+  answers that download (`filename`, `path`, `bytes`, `mimeType`, `state`); each download answers one wait. Only
+  `state: "completed"` has a file. The headless browser never keeps programs (`.exe`, `.sh`, `.dmg`, ...) or files over
+  100 MiB, answers those with `state: "blocked_executable"` or `"too_large"` and removes its files when the tab
+  closes, so copy what you need first. In an attached Chrome tab the file is the person's own and stays where Chrome
+  saved it (a program is answered without its path), and the download is only seen while a wait runs: start the wait
+  together with the click (`Promise.all`).
 - `await screen.openTab({ url, profileId: "work" })` opens the tab in a browser profile the person already set up;
   `{ url, incognito: true }` opens a throwaway in-memory profile of that tab alone: two incognito tabs share no cookie
   or storage, and its data is wiped when it closes. The desktop confirms the profile before the page loads and closes
@@ -150,4 +160,4 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   ends; `tab.unroute(pattern?)` removes routes. The newest route wins and a held request always goes on. Sign-in and
   payment hosts (and their parent domains) are never routed (`blocked_host`); setting or removing cookie, credential,
   Origin, Referer, Sec-* and transport headers, and url rewrites are refused. Every request a route lets go passes the
-  egress checks again.
+  egress checks again. A tab holds at most 32 routes (`route_limit`), and all of them end when a person takes the tab.

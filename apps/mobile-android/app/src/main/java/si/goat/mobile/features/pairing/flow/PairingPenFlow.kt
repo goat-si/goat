@@ -8,6 +8,7 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.features.pairing.pairing.PairingDiagnosis
 import si.goat.mobile.features.pairing.pairing.PairingHost
 import si.goat.mobile.features.pairing.pairing.PenIdentityOutcome
 import si.goat.mobile.features.pairing.pairing.PenIdentityState
@@ -85,7 +86,7 @@ internal class PairingPenFlow(
         val classified = if (resumeNodeId != null) null else PairingInput.classify(trimmed, penChannel)
         if (classified is ClassifiedPairingInput.PenLink && classified.channelMismatch != null) {
             emit(PairingEffect.Haptic(success = false))
-            state.update { it.copy(penView = null, penError = formatPenChannelMismatch(classified.channelMismatch)) }
+            state.update { it.copy(penView = null, diagnosis = null, penError = formatPenChannelMismatch(classified.channelMismatch)) }
             emit(PairingEffect.RevealTop)
             return
         }
@@ -105,6 +106,7 @@ internal class PairingPenFlow(
             it.copy(
                 scanComplete = true,
                 penError = null,
+                diagnosis = null,
                 penCodeInput = "",
                 lastPairingCode = null,
                 networkPathNotice = null,
@@ -143,7 +145,7 @@ internal class PairingPenFlow(
             when (outcome) {
                 is PenPairingOutcome.Failed -> {
                     release()
-                    if (isCurrent()) fail(outcome.message)
+                    if (isCurrent()) fail(outcome.message, outcome.diagnosis)
                 }
                 is PenPairingOutcome.Finished -> finish(outcome.view, resumeNodeId, pastedText, isCurrent, release)
             }
@@ -161,9 +163,9 @@ internal class PairingPenFlow(
         }
     }
 
-    private fun fail(message: String) {
+    private fun fail(message: String, diagnosis: PairingDiagnosis? = null) {
         emit(PairingEffect.Haptic(success = false))
-        state.update { it.copy(penView = null, lastPairingCode = null, penError = message) }
+        state.update { it.copy(penView = null, lastPairingCode = null, penError = message, diagnosis = diagnosis) }
     }
 
     private suspend fun finish(
@@ -249,6 +251,7 @@ internal class PairingPenFlow(
             it.copy(
                 penView = null,
                 penError = null,
+                diagnosis = null,
                 penIdentityState = PenIdentityState.IDLE,
                 penCodeInput = "",
                 lastPairingCode = null,

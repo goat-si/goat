@@ -45,6 +45,7 @@ object DiffReviewCommentDispatcher {
         images: List<ReviewCommentImageAttachment>,
     ): Appended {
         var rejected = 0
+        if (images.isNotEmpty()) ReviewPastedImageCache.noteCarrier(draftStore, threadKey)
         draftStore.mutate(threadKey) { draft ->
             val room = (COMPOSER_MAX_ATTACHMENTS - draft.attachments.size).coerceAtLeast(0)
             rejected = (images.size - room).coerceAtLeast(0)
@@ -66,7 +67,7 @@ object DiffReviewCommentDispatcher {
     /** Whether [comment] still waits in the unsent message. */
     fun isInDraft(comment: PrReviewCommentItem): Boolean = comment.commentId.startsWith(DRAFT_ID_PREFIX)
 
-    private fun ReviewCommentImageAttachment.toComposerAttachment() = ComposerAttachment(
+    fun ReviewCommentImageAttachment.toComposerAttachment() = ComposerAttachment(
         id = id,
         name = filename,
         kind = AttachmentKind.IMAGE,

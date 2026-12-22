@@ -224,6 +224,7 @@ public final class ThreadBranchState {
     public internal(set) var lastBranchError: String?
     public var pendingRewindRunID: String?
     public var rewindEditedText: String = ""
+    @ObservationIgnored var composerMentions = ComposerMentionText()
     var projection = ThreadBranchProjection.empty
     /// The paired host owns this thread, rather than a peer it relays to.
     var isDirectHostThread = false
@@ -315,7 +316,7 @@ extension ThreadDetailViewModel {
         guard canUseBranchControls else { return }
         branchState.lastBranchError = nil
         branchState.pendingRewindRunID = targetRunID
-        branchState.rewindEditedText = originalText
+        branchState.rewindEditedText = ThreadUserMessageText.draft(originalText)
     }
 
     public func cancelRewindEdit() {
@@ -345,7 +346,7 @@ extension ThreadDetailViewModel {
             let result = try await branchClient.rewindThreadBranch(
                 threadID: inlineDiffScopedThreadID,
                 targetRunID: targetRunID,
-                newText: newText
+                newText: newText.map { ComposerContextSerializer.prepareForSend(text: $0).text }
             )
             state.lastBranchResult = result
             state.pendingRewindRunID = nil

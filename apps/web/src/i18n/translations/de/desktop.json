@@ -265,6 +265,7 @@
   "desktop.updateCheckReason": "Konnte nicht nach Updates suchen: {reason}",
   "desktop.updateChecking": "Nach Updates suchen",
   "desktop.updateConfirmFailed": "Das heruntergeladene Update konnte nicht bestätigt werden. Versuchen Sie den Download erneut.",
+  "desktop.updateDeltaRefused": "Das Update wurde gestoppt, weil die Patch-Informationen eine Sicherheitsprüfung nicht bestanden haben ({v1}).",
   "desktop.updateDiagnostic01": "Die Update-URL darf keine eingebetteten Zugangsdaten enthalten.",
   "desktop.updateDiagnostic02": "Die Update-URL muss HTTPS verwenden (erhalten: {v1}).",
   "desktop.updateDiagnostic03": "Der Dateiname des Update-Artefakts ist unsicher.",

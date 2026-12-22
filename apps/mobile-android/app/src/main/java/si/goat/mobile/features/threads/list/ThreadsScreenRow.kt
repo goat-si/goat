@@ -15,6 +15,8 @@ internal class ThreadsScreenRowScope(
     val canStartThreadOnBranch: Boolean,
     /** The live host seam, or null when this client cannot move threads. */
     val hostRpc: LiveViewHostRpc?,
+    val groups: ThreadsGroupsMount?,
+    val canArrange: Boolean,
     val onOpenThreadByRef: (String, String) -> Unit,
     val onOpenPullRequest: (GoatRoute) -> Unit,
     val onDismissWokeById: ((String) -> Unit)?,
@@ -37,6 +39,11 @@ internal fun ThreadsScreenRow(
         listMetadata?.withHostAccess(scope.hostAccess.accessFor(entry.thread.environmentId))
     }
     val snoozePresets = scope.snoozePresetsFor(entry.thread.environmentId)
+    val isMenuOpen = state.rowActions.openMenuRowKey == entry.key
+    // Only an open menu lists the groups.
+    val rowGroups = remember(isMenuOpen, scope.groups, entry.thread, metadata, scope.hostAccess) {
+        if (isMenuOpen) scope.groups?.rowGroups(entry.thread, metadata, scope.hostAccess) ?: ThreadRowGroups() else ThreadRowGroups()
+    }
     val actionContext = remember(
         entry,
         metadata,
@@ -45,6 +52,8 @@ internal fun ThreadsScreenRow(
         state.workingShelfEnabled,
         scope.canStartThreadOnBranch,
         scope.hostRpc,
+        scope.canArrange,
+        rowGroups,
     ) {
         ThreadRowActionContext(
             entry = entry,
@@ -54,8 +63,11 @@ internal fun ThreadsScreenRow(
             workingShelfEnabled = state.workingShelfEnabled,
             canMoveUp = entry.canMoveUp,
             canMoveDown = entry.canMoveDown,
-            canStartThreadOnBranch = scope.canStartThreadOnBranch,
+            // A new thread needs the project this one works in.
+            canStartThreadOnBranch = scope.canStartThreadOnBranch && !metadata?.projectId.isNullOrBlank(),
             canSetParent = scope.hostRpc != null && canHaveDisplayParent(entry.thread, metadata),
+            canArrange = scope.canArrange,
+            groups = rowGroups,
         )
     }
     val swipeModel = remember(actionContext) { ThreadRowActionResolver.resolveSwipe(actionContext) }
@@ -86,7 +98,7 @@ internal fun ThreadsScreenRow(
         resolveMenuEntries = resolveMenuEntries,
         swipeRevealed = state.rowActions.revealedSwipeRowKey == entry.key,
         onSwipeRevealedChange = onSwipeChange,
-        menuExpanded = state.rowActions.openMenuRowKey == entry.key,
+        menuExpanded = isMenuOpen,
         onMenuExpandedChange = onMenuChange,
         onRowAction = onThisRowAction,
         liveTickNowMs = liveTickNowMs,

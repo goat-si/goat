@@ -137,6 +137,10 @@ public struct ThreadInlineApprovalCard: Sendable, Equatable, Hashable {
     public let options: [ThreadApprovalOption]
     /// False when the provider process behind the request is gone (RN `responseCapability !== "live"`).
     public let canRespond: Bool
+    /// True when a decline can carry the person's words to the agent (RN `supportsFeedback`).
+    public let supportsFeedback: Bool
+    /// A code cell approval allows this exact call only (RN `singleCallApprovalOptions`, `threadProjection.ts:249-262`).
+    public let singleCallOnly: Bool
 
     public init(
         decisionID: String,
@@ -145,7 +149,9 @@ public struct ThreadInlineApprovalCard: Sendable, Equatable, Hashable {
         requiresBiometricApproval: Bool,
         resolutionLabel: String? = nil,
         options: [ThreadApprovalOption] = [],
-        canRespond: Bool = true
+        canRespond: Bool = true,
+        supportsFeedback: Bool = false,
+        singleCallOnly: Bool = false
     ) {
         self.decisionID = decisionID
         self.title = title
@@ -154,6 +160,17 @@ public struct ThreadInlineApprovalCard: Sendable, Equatable, Hashable {
         self.resolutionLabel = resolutionLabel
         self.options = options
         self.canRespond = canRespond
+        self.supportsFeedback = supportsFeedback
+        self.singleCallOnly = singleCallOnly
+    }
+
+    /// A copy settled with `label`, keeping what the host offered.
+    public func resolved(_ label: String) -> ThreadInlineApprovalCard {
+        ThreadInlineApprovalCard(
+            decisionID: decisionID, title: title, summary: summary, requiresBiometricApproval: requiresBiometricApproval,
+            resolutionLabel: label, options: options, canRespond: canRespond, supportsFeedback: supportsFeedback,
+            singleCallOnly: singleCallOnly
+        )
     }
 }
 
@@ -163,11 +180,14 @@ public struct ThreadUserInputOption: Sendable, Equatable, Hashable {
     /// What the answer sends; nil sends the trimmed label (RN `option.value ?? option.label.trim()`).
     public let value: String?
     public let description: String?
+    /// Markdown shown under the option (RN `option.preview`, `PendingUserInputBody.tsx:194-204`).
+    public let preview: String?
 
-    public init(label: String, value: String? = nil, description: String? = nil) {
+    public init(label: String, value: String? = nil, description: String? = nil, preview: String? = nil) {
         self.label = label
         self.value = value
         self.description = description
+        self.preview = preview
     }
 
     /// The value a choice of this option submits.
@@ -305,6 +325,8 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
     public let inputAttribution: ThreadInputAttribution?
     /// Owning scheduled task ID when triggered by an automation routine (RN `scheduledTaskId`).
     public let scheduledTaskId: String?
+    /// Whether this message steered a running turn, or a steer cut this reply off; nil for every other message.
+    public let steer: ThreadMessageSteer?
 
     public init(
         id: String,
@@ -327,7 +349,8 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
         attachments: [ThreadMessageAttachment] = [],
         inlineAttachmentIDs: Set<String> = [],
         inputAttribution: ThreadInputAttribution? = nil,
-        scheduledTaskId: String? = nil
+        scheduledTaskId: String? = nil,
+        steer: ThreadMessageSteer? = nil
     ) {
         self.id = id
         self.role = role
@@ -350,6 +373,7 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
         self.localTime = localTime
         self.inputAttribution = inputAttribution
         self.scheduledTaskId = scheduledTaskId
+        self.steer = steer
     }
 
     /// A copy with some fields changed; every other field, the times included, carries over.
@@ -361,7 +385,8 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
         secretRequest: ThreadSecretRequestCard?? = nil,
         humanHandoff: ThreadHumanHandoffCard?? = nil,
         usageLimitRecovery: ThreadUsageLimitRecoveryCard?? = nil,
-        proposedPlan: ThreadProposedPlanCard?? = nil
+        proposedPlan: ThreadProposedPlanCard?? = nil,
+        steer: ThreadMessageSteer?? = nil
     ) -> ThreadMessageItem {
         ThreadMessageItem(
             id: id, role: role, authorLabel: authorLabel, body: body ?? self.body, timestampLabel: timestampLabel,
@@ -374,7 +399,7 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
             usageLimitRecovery: usageLimitRecovery ?? self.usageLimitRecovery,
             proposedPlan: proposedPlan ?? self.proposedPlan,
             attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs,
-            inputAttribution: inputAttribution, scheduledTaskId: scheduledTaskId
+            inputAttribution: inputAttribution, scheduledTaskId: scheduledTaskId, steer: steer ?? self.steer
         )
     }
 }

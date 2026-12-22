@@ -570,6 +570,78 @@ mod tests {
         );
     }
 
+    fn launched(profile: &std::path::Path, harness_path: Option<PathBuf>) -> Antigravity {
+        Antigravity {
+            launch: Some(AntigravityLaunch {
+                installation: AntigravityInstallation {
+                    executable_path: "/opt/agy".into(),
+                    harness_path,
+                    version: None,
+                    managed: true,
+                },
+                profile: AntigravityProfile::new(profile, String::new()),
+                runtime_temp_directory: Some("/data/antigravity-tmp/key".into()),
+                base_env: Some(HashMap::new()),
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// The shells of the native program filled GOAT's private temp folder, which no system cleanup
+    /// reaches. Only the Python runtime unpacks itself there.
+    #[test]
+    fn only_the_python_runtime_gets_the_private_temp_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = SessionSpec::new(
+            "t".into(),
+            serde_json::from_value(json!({
+                "providerInstanceId": "antigravity",
+                "modelSelection": {"instanceId": "antigravity", "model": "default"},
+                "runtimeMode": "full-access",
+                "cwd": "/tmp"
+            }))
+            .unwrap(),
+            goat2_engine_api::McpEndpoint {
+                url: String::new(),
+                bearer_token: String::new(),
+            },
+        );
+        let temp = |harness| {
+            let command = launched(dir.path(), harness).build_launch(&spec).unwrap();
+            let is_temp = |name: &str| matches!(name, "TMPDIR" | "TEMP" | "TMP");
+            assert!(!command.env_remove.iter().any(|name| is_temp(name)));
+            command.env.iter().filter(|(name, _)| is_temp(name)).count()
+        };
+        assert_eq!(temp(None), 0);
+        assert!(temp(Some("/opt/harness".into())) > 0);
+    }
+
+    #[test]
+    fn a_one_off_session_is_marked_beside_the_conversations() {
+        const ID: &str = "11111111-1111-4111-8111-111111111111";
+        let dir = tempfile::tempdir().unwrap();
+        let flavor = launched(dir.path(), None);
+        // No profile yet: none is made for a mark.
+        flavor.session_was_one_off(ID);
+        assert!(!dir.path().join("antigravity-acp").exists());
+        let acp = dir.path().join("antigravity-acp");
+        std::fs::create_dir(&acp).unwrap();
+        for id in [
+            ID,
+            "../../escape",
+            "s1",
+            "",
+            "11111111-1111-4111-8111-11111111111/",
+        ] {
+            flavor.session_was_one_off(id);
+        }
+        let marks: Vec<_> = std::fs::read_dir(acp.join(goat2_engine_api::ONE_OFF_SESSIONS_DIR))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(marks, [ID]);
+    }
+
     /// Round 7 part 5a.6: Debug of the flavor leaves the inherited environment's values out.
     #[test]
     fn debug_leaves_the_base_environment_values_out() {

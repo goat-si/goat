@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settings
 
+import si.goat.mobile.features.settings.bot.ChannelsHomeComputer
 import java.util.Locale
 import kotlin.math.pow
 import si.goat.mobile.features.settings.notifications.SettingsAgentAlertScope
@@ -133,6 +134,8 @@ data class SettingsThreadBehaviorPrefs(
     val autoSettleMerged: Boolean = false,
     val autoSettleInactive: Boolean = false,
     val inactiveDays: Int = 7,
+    /** False when the computer does not say whether, or after how long, it settles inactive threads. */
+    val autoSettleInactiveReported: Boolean = true,
     val workingSection: Boolean = true,
     val toolCalls: SettingsToolCallVisibility = SettingsToolCallVisibility.SHOW_ALL,
 )
@@ -258,6 +261,8 @@ data class SettingsGoatBotPrefs(
     val mainBotPurpose: String = "",
     val mainBotInstructions: String = "",
     val homeEnvironmentId: String? = null,
+    /** The computer the bot itself works from, as the computers report it. Null in the preview. */
+    val channelsHome: ChannelsHomeComputer? = null,
     val modelProvider: String = "",
     val modelChoices: List<SettingsModelChoice> = emptyList(),
     val sessionRouting: Boolean = true,
@@ -623,6 +628,7 @@ data class SettingsSuiteSnapshot(
     val archived: List<SettingsArchivedThread> = emptyList(),
     val memory: List<SettingsMemoryItem> = emptyList(),
     val memoryConfigByEnvironment: Map<String, si.goat.mobile.features.settings.memory.SettingsMemoryV2Config> = emptyMap(),
+    val memoryFactsByEnvironment: Map<String, si.goat.mobile.features.settings.memory.SettingsMemoryFacts> = emptyMap(),
     val goatBot: SettingsGoatBotPrefs = SettingsGoatBotPrefs(),
     val channels: List<SettingsChannel> = emptyList(),
     val connectors: List<SettingsConnector> = emptyList(),

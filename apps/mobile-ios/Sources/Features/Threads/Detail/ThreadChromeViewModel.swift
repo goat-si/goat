@@ -13,6 +13,8 @@ public final class ThreadChromeViewModel {
     /// RN's loading state until the host answers; kept when the load fails, as RN keeps a null git status.
     public private(set) var snapshot: ThreadChromeSnapshot
     public private(set) var lastLoadError: String?
+    /// What the last look at the host said the header controls can use.
+    private(set) var readiness = ThreadChromeReadiness()
     /// Main thread ID when viewing a side chat (from `ThreadDetailSnapshot.summary.sideChatOfThreadID`).
     public private(set) var sideChatParentThreadID: String?
     /// Reconciled side-chat state from `ThreadDetailViewModel.loadState` so live `loadThreadChrome`
@@ -58,16 +60,26 @@ public final class ThreadChromeViewModel {
         applySyncedDetailSideChat()
     }
 
+    /// Looks again at what the header controls depend on.
+    func syncReadiness() {
+        guard let live = ThreadDetailViewModel.readyLiveClient(client) else { return }
+        var next = live.threadChromeReadiness(threadID: threadID)
+        next.retry = readiness.retry + (lastLoadError == nil ? 0 : 1)
+        if readiness != next { readiness = next }
+    }
+
     public func load() async {
         do {
             var loaded = try await client.loadThreadChrome(threadID: threadID)
             if isRemoteMachineThread {
                 loaded.isRemoteMachineThread = true
             }
+            // The Board entry comes from its own request, so a reload keeps it until that answers.
+            if loaded.board == nil { loaded.board = snapshot.board }
             snapshot = loaded
             applySyncedDetailSideChat()
             lastLoadError = nil
-            if !snapshot.isDraft, !snapshot.isRemoteMachineThread, snapshot.board == nil, let boardService {
+            if !snapshot.isDraft, !snapshot.isRemoteMachineThread, let boardService {
                 if let boardEntry = await probeBoardEntry(boardService: boardService), !Task.isCancelled {
                     snapshot.board = boardEntry
                 }

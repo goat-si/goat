@@ -24,6 +24,10 @@ pub const PERSONAL_DATA_RULE: &str = OWNER_PERSONAL_DATA_RULE;
 /// Concise follow-through rule for owner full-access sessions and local workers.
 pub const FOLLOW_THROUGH_RULE: &str = "Follow through: proceed without stopping to ask for anything reversible, read-only, or requested by the person; infer reasonable defaults and complete the task end-to-end.";
 
+/// The person controls the main bot's own messages by talking. Never in a worker's rules: only the
+/// main bot, in its own chat, may make the call.
+pub const PROACTIVE_RULE: &str = "Your own messages (main bot): when the person asks about the messages you send on your own, or to stop, start, pause, mute, reschedule or tune them, call bot.proactive_update before you answer: a promise alone changes nothing.";
+
 /// Concise opt-in final confirmation block injected ONLY when `final_confirm` is enabled (or on an
 /// external trust boundary). Omitted completely when `final_confirm == false` (the default).
 pub const FINAL_CONFIRM_RULE: &str = "<final_confirm>\nFinal confirm is enabled: navigate, read, draft, and fill forms without asking; only before an externally visible send/post, purchase, deletion, or final submit not yet confirmed, ask once via `request.ask` (`goat_ask`) with the draft/summary and wait.\n</final_confirm>";
@@ -57,7 +61,7 @@ const CORE_SESSION_RULES: [&str; 8] = [
 ];
 
 /// Default owner 1:1 session rules (hashed by `rules_fingerprint()`).
-pub const SESSION_RULES: [&str; 10] = [
+pub const SESSION_RULES: [&str; 11] = [
     CORE_SESSION_RULES[0],
     CORE_SESSION_RULES[1],
     CORE_SESSION_RULES[2],
@@ -68,6 +72,7 @@ pub const SESSION_RULES: [&str; 10] = [
     CORE_SESSION_RULES[7],
     OWNER_PERSONAL_DATA_RULE,
     FOLLOW_THROUGH_RULE,
+    PROACTIVE_RULE,
 ];
 
 /// Compose standing session rules for a bot session.
@@ -84,6 +89,7 @@ pub fn session_rules_for(external_boundary: bool, final_confirm: bool) -> String
     } else {
         rules.push(OWNER_PERSONAL_DATA_RULE);
         rules.push(FOLLOW_THROUGH_RULE);
+        rules.push(PROACTIVE_RULE);
         if final_confirm {
             rules.push(FINAL_CONFIRM_RULE);
         }
@@ -144,6 +150,7 @@ mod tests {
         let owner_off = session_rules_for(false, false);
         assert!(owner_off.contains(OWNER_PERSONAL_DATA_RULE));
         assert!(owner_off.contains(FOLLOW_THROUGH_RULE));
+        assert!(owner_off.contains(PROACTIVE_RULE));
         assert!(!owner_off.contains(FINAL_CONFIRM_RULE));
         assert!(!owner_off.contains(EXTERNAL_PERSONAL_DATA_RULE));
 
@@ -157,10 +164,12 @@ mod tests {
         assert!(external_off.contains(EXTERNAL_PERSONAL_DATA_RULE));
         assert!(external_off.contains(FINAL_CONFIRM_RULE));
         assert!(!external_off.contains(FOLLOW_THROUGH_RULE));
+        assert!(!external_off.contains(PROACTIVE_RULE));
 
         let worker_off = worker_rules_for(false, false).join("\n");
         assert!(worker_off.contains(OWNER_PERSONAL_DATA_RULE));
         assert!(worker_off.contains(FOLLOW_THROUGH_RULE));
+        assert!(!worker_off.contains(PROACTIVE_RULE));
         assert!(!worker_off.contains(FINAL_CONFIRM_RULE));
 
         let worker_on = worker_rules_for(false, true).join("\n");

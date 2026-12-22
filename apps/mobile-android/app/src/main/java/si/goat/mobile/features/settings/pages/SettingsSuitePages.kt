@@ -82,6 +82,7 @@ sealed interface SettingsControl {
         val label: String,
         val value: Int,
         val range: IntRange,
+        val enabled: Boolean = true,
     ) : SettingsControl
 
     data class TextInput(

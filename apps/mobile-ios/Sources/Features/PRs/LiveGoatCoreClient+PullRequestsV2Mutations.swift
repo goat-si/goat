@@ -345,7 +345,8 @@ extension LiveGoatCoreClient {
         return Self.parseThreadLinkedPullRequests(
             root,
             environmentID: ctx.logicalEnvID,
-            projectID: frames.threadCardMetadata(environmentID: ctx.logicalEnvID, rawThreadID: ctx.rawThreadID)?.projectID ?? ""
+            projectID: frames.threadCardMetadata(environmentID: ctx.logicalEnvID, rawThreadID: ctx.rawThreadID)?.projectID ?? "",
+            canWatch: frames.botSettings.snapshot(for: ctx.transportEnvID).scopes?.contains("orchestration:operate") ?? false
         )
     }
 

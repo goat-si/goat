@@ -16,10 +16,29 @@ public struct ThreadReviewFileStat: Identifiable, Sendable, Equatable, Hashable,
     public let additions: Int
     public let deletions: Int
 
-    public init(path: String, additions: Int, deletions: Int) {
+    /// The name before a rename. Git needs both names to answer with a rename patch.
+    public let previousPath: String?
+
+    public init(path: String, additions: Int, deletions: Int, previousPath: String? = nil) {
         self.path = path
         self.additions = additions
         self.deletions = deletions
+        self.previousPath = previousPath
+    }
+}
+
+/// One turn the host has a checkpoint entry for.
+public struct ThreadReviewTurnRef: Sendable, Equatable, Hashable {
+    public let turn: Int
+    public let runID: String
+    public let status: String
+    public let fileCount: Int?
+
+    public init(turn: Int, runID: String, status: String, fileCount: Int? = nil) {
+        self.turn = turn
+        self.runID = runID
+        self.status = status
+        self.fileCount = fileCount
     }
 }
 
@@ -28,12 +47,24 @@ public struct ThreadReviewSectionPayload: Identifiable, Sendable, Equatable, Has
     public let kind: ThreadReviewSectionKind
     public let title: String
     public let subtitle: String?
-    public let diff: String?
+    /// Nil until the section's patch was read.
+    public internal(set) var diff: String?
     public let diffHash: String?
     public let files: [ThreadReviewFileStat]?
-    public let truncated: Bool
+    /// True while any change is missing from the diff.
+    public internal(set) var truncated: Bool
     public let baseRef: String?
     public let headRef: String?
+    /// The run of a turn section.
+    public internal(set) var runID: String?
+    /// The files whose patch is in the diff. Nil when that is every file.
+    public internal(set) var loadedPaths: Set<String>?
+    /// The host cut a patch at its size limit.
+    public internal(set) var isPatchCut: Bool
+    /// Files whose own patch is over the host's size limit.
+    public internal(set) var oversizedPaths: Set<String>
+    /// Why there is no diff to read, for a turn that is not ready.
+    public internal(set) var unavailableReason: String?
 
     public init(
         id: String,
@@ -45,7 +76,12 @@ public struct ThreadReviewSectionPayload: Identifiable, Sendable, Equatable, Has
         files: [ThreadReviewFileStat]? = nil,
         truncated: Bool = false,
         baseRef: String? = nil,
-        headRef: String? = nil
+        headRef: String? = nil,
+        runID: String? = nil,
+        loadedPaths: Set<String>? = nil,
+        isPatchCut: Bool = false,
+        oversizedPaths: Set<String> = [],
+        unavailableReason: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -57,6 +93,11 @@ public struct ThreadReviewSectionPayload: Identifiable, Sendable, Equatable, Has
         self.truncated = truncated
         self.baseRef = baseRef
         self.headRef = headRef
+        self.runID = runID
+        self.loadedPaths = loadedPaths
+        self.isPatchCut = isPatchCut
+        self.oversizedPaths = oversizedPaths
+        self.unavailableReason = unavailableReason
     }
 }
 
@@ -88,6 +129,8 @@ public struct ThreadReviewSnapshot: Sendable, Equatable {
     public let isEnvironmentConnected: Bool
     public let environmentLabel: String
     public let gitStatus: ThreadGitStatusSnapshot?
+    /// Turns without a readable diff: still running, or their checkpoint failed.
+    public let pendingTurns: [ThreadReviewTurnRef]
 
     public init(
         thread: GoatThreadRef,
@@ -95,7 +138,8 @@ public struct ThreadReviewSnapshot: Sendable, Equatable {
         pendingReviewCommentCount: Int = 0,
         isEnvironmentConnected: Bool = true,
         environmentLabel: String = "Environment",
-        gitStatus: ThreadGitStatusSnapshot? = nil
+        gitStatus: ThreadGitStatusSnapshot? = nil,
+        pendingTurns: [ThreadReviewTurnRef] = []
     ) {
         self.thread = thread
         self.sections = sections
@@ -103,6 +147,7 @@ public struct ThreadReviewSnapshot: Sendable, Equatable {
         self.isEnvironmentConnected = isEnvironmentConnected
         self.environmentLabel = environmentLabel
         self.gitStatus = gitStatus
+        self.pendingTurns = pendingTurns
     }
 }
 
@@ -185,6 +230,9 @@ public struct ThreadGitLinkedPullRequest: Identifiable, Sendable, Equatable, Has
     public let stackSize: Int?
     public let depth: Int
     public let projectId: String?
+    public let author: PullRequestActor?
+    public let reviewDecision: PullRequestListReviewStatus
+    public let updatedAtMs: UInt64?
 
     public var isOpen: Bool {
         state == nil || state == "open"
@@ -205,7 +253,10 @@ public struct ThreadGitLinkedPullRequest: Identifiable, Sendable, Equatable, Has
         source: String? = nil,
         stackSize: Int? = nil,
         depth: Int = 0,
-        projectId: String? = nil
+        projectId: String? = nil,
+        author: PullRequestActor? = nil,
+        reviewDecision: PullRequestListReviewStatus = .none,
+        updatedAtMs: UInt64? = nil
     ) {
         self.repository = repository
         self.number = number
@@ -222,6 +273,9 @@ public struct ThreadGitLinkedPullRequest: Identifiable, Sendable, Equatable, Has
         self.stackSize = stackSize
         self.depth = depth
         self.projectId = projectId
+        self.author = author
+        self.reviewDecision = reviewDecision
+        self.updatedAtMs = updatedAtMs
     }
 }
 

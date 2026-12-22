@@ -26,13 +26,14 @@ final class SettingsBotProactiveModel {
             if let coreError = error as? GoatCoreError, case .environmentOffline = coreError, let previous = snapshot {
                 snapshot = .init(environmentID: previous.environmentID, computer: previous.computer, connected: false,
                     canWrite: previous.canWrite, canOperate: previous.canOperate,
-                    discordTokenConfigured: previous.discordTokenConfigured, settings: previous.settings, audit: previous.audit)
+                    discordTokenConfigured: previous.discordTokenConfigured, settings: previous.settings, audit: previous.audit,
+                    settingsLoaded: previous.settingsLoaded)
             } else { snapshot = nil }
             self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't load Proactive Bot settings. Try again.")
         }
     }
     func update(_ change: (inout SettingsBotProactiveSettings) -> Void) async {
-        guard let snapshot, snapshot.connected, snapshot.canWrite, !busy else { return }
+        guard let snapshot, snapshot.settingsLoaded, snapshot.connected, snapshot.canWrite, !busy else { return }
         var next = snapshot.settings; change(&next)
         busy = true; error = nil; feedback = nil
         do { try await save(snapshot.environmentID, next); await refresh() }

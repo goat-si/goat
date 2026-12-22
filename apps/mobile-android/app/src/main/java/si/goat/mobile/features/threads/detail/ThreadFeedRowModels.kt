@@ -74,6 +74,8 @@ sealed interface ThreadFeedRow {
         val runId: String,
         val targets: List<TurnThreadCardTarget>,
     ) : ThreadFeedRow
+    /** Sits above a steer whose arrival stopped the work before it. */
+    data class CutOffBySteer(override val key: String) : ThreadFeedRow
     data class Thinking(override val key: String, val label: String) : ThreadFeedRow
     data class ErrorRow(override val key: String, val message: String, val usageLimit: Boolean) : ThreadFeedRow
     data class PendingMessage(

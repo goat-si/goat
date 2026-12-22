@@ -247,3 +247,32 @@ fn approved_loopback_requests_open_their_own_endpoint() {
     // It lets a connection through, not a navigation.
     assert!(!grants.allows("http://localhost:8080/"));
 }
+
+/// The Fetch domain never pauses a WebSocket, so the event that announces it opens its endpoint.
+#[test]
+fn a_socket_of_a_loopback_page_opens_its_own_endpoint() {
+    let grants = LoopbackGrants::default();
+    let blocked = AgentPolicy {
+        blocked_hosts: vec!["localhost".to_owned()],
+        ..open_policy()
+    };
+    let socket = "ws://localhost:8080/feed";
+    for (page, policy) in [
+        ("https://evil.example/", open_policy()),
+        ("about:blank", open_policy()),
+        ("http://localhost:3000/", blocked),
+    ] {
+        note_socket(page, socket, &policy, opts(), &grants);
+        assert!(!grants.allows_endpoint("localhost", 8080), "{page}");
+    }
+    note_socket(
+        "http://localhost:3000/",
+        socket,
+        &open_policy(),
+        opts(),
+        &grants,
+    );
+    assert!(grants.allows_endpoint("localhost", 8080));
+    assert!(!grants.allows_endpoint("localhost", 8081));
+    assert!(!grants.allows("http://localhost:8080/"));
+}

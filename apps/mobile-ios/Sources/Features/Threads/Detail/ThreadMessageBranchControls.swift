@@ -141,7 +141,7 @@ struct ThreadBranchEditSheetView: View {
         let isEmpty = state.rewindEditedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
-                TextEditor(text: $state.rewindEditedText)
+                TextEditor(text: $state.composerText)
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foreground.color)
                     .scrollContentBackground(.hidden)

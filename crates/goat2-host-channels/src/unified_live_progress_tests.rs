@@ -7,10 +7,12 @@ use tokio::sync::broadcast;
 use super::*;
 
 /// [MockSink] with a run whose live events the test sends.
-struct RunSink {
-    inner: Arc<MockSink>,
-    busy: AtomicBool,
-    live: broadcast::Sender<ThreadLive>,
+pub(super) struct RunSink {
+    pub(super) inner: Arc<MockSink>,
+    pub(super) busy: AtomicBool,
+    pub(super) live: broadcast::Sender<ThreadLive>,
+    /// What the last Stop was allowed to interrupt.
+    pub(super) ceiling: Mutex<Option<RuntimeMode>>,
 }
 
 #[async_trait]
@@ -43,14 +45,15 @@ impl UnifiedChannelInboundSink for RunSink {
     async fn interrupt_thread(
         &self,
         _: &ThreadId,
-        _: RuntimeMode,
+        ceiling: RuntimeMode,
         _: String,
     ) -> Result<bool, String> {
+        *self.ceiling.lock().unwrap() = Some(ceiling);
         Ok(self.busy.swap(false, Ordering::SeqCst))
     }
 }
 
-fn line(seq: u64, event: Value) -> ThreadLive {
+pub(super) fn line(seq: u64, event: Value) -> ThreadLive {
     let mut line = json!({"at": "2026-12-22T10:00:00Z", "seq": seq, "v": 1});
     line.as_object_mut()
         .unwrap()
@@ -127,6 +130,7 @@ impl Turn {
             inner,
             busy: AtomicBool::new(true),
             live: broadcast::channel(64).0,
+            ceiling: Mutex::default(),
         });
         let sink: Arc<dyn UnifiedChannelInboundSink> = run.clone();
         if one_click {

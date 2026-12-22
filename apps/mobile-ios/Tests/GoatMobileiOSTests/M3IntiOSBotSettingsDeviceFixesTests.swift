@@ -178,6 +178,8 @@ final class M3IntiOSBotSettingsDeviceFixesTests: XCTestCase {
         ])
         let client = LiveGoatCoreClient(bridge: bridge, machineStore: store, enableNetworkMonitor: false)
         _ = try await client.loadWorkspaceSnapshot()
+        // Only the home machine dials on load (two-socket governor); connecting another one is an explicit user action.
+        _ = try await client.reconnectMachine(id: "env-2")
         client.drainQueue.sync {}
         let sock2 = try XCTUnwrap(bridge.openedSockets.first(where: { $0.nodeID == "env-2" })?.socketID)
 
@@ -223,6 +225,8 @@ final class M3IntiOSBotSettingsDeviceFixesTests: XCTestCase {
             enableNetworkMonitor: false
         )
         _ = try await client.loadWorkspaceSnapshot()
+        // Only the home machine dials on load (two-socket governor); connecting another one is an explicit user action.
+        _ = try await client.reconnectMachine(id: "env-z")
         client.drainQueue.sync {}
         let sockA = try XCTUnwrap(bridge.openedSockets.first(where: { $0.nodeID == "env-a" })?.socketID)
         let sockZ = try XCTUnwrap(bridge.openedSockets.first(where: { $0.nodeID == "env-z" })?.socketID)

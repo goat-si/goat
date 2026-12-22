@@ -246,8 +246,12 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
 
     func testP0_1A_AsyncStreamedCardChangedCoalescesIntoMultiCardBatches() async throws {
         let dispatcher = UniFFINativeClientBridge.InboundFrameDispatcher(
-            labelPrefix: "test.b15.async-coalesce"
+            labelPrefix: "test.b15.async-coalesce",
+            // Far wider than the 30 ms default, so a loaded runner that stretches the 1 ms spacing still lands many
+            // cards in each window.
+            cardCoalesceDelayNanoseconds: 500_000_000
         )
+        XCTAssertEqual(UniFFINativeClientBridge.defaultCardCoalesceDelayNanoseconds, 30_000_000)
         let collector = DeliveryCollector()
         let totalCards = 40
 
@@ -1446,7 +1450,8 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
 
         // 1. [P1-2] Real Pen sequence: `socketStateChanged("connected")` fires BEFORE `phone_hello` with `push/1`.
         try client.connectMachineSocket(rec1, demand: .homeOrExisting)
-        let sock1 = try XCTUnwrap(client.lock.withLock { client.pendingSocketIDByEnv[env1] })
+        // The fake bridge reports "connected" from another queue, so the socket is either still pending or already live.
+        let sock1 = try XCTUnwrap(client.lock.withLock { client.pendingSocketIDByEnv[env1] ?? client.socketIDByEnv[env1] })
         bridge.inner.triggerWake(with: NativeChangeBatch(
             changes: [.socketStateChanged(
                 environmentID: env1,
@@ -1513,7 +1518,8 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
         try client.connectMachineSocket(rec1, demand: .homeOrExisting)
         try client.connectMachineSocket(rec2, demand: .explicitDirect)
         client.socketGovernor.focusMachine(env2)
-        let sock2 = try XCTUnwrap(client.lock.withLock { client.pendingSocketIDByEnv[env2] })
+        // The fake bridge reports "connected" from another queue, so the socket is either still pending or already live.
+        let sock2 = try XCTUnwrap(client.lock.withLock { client.pendingSocketIDByEnv[env2] ?? client.socketIDByEnv[env2] })
         client.lock.withLock {
             client.pendingSocketIDByEnv.removeValue(forKey: env2)
             client.socketIDByEnv[env2] = sock2

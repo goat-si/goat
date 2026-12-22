@@ -281,15 +281,16 @@ internal fun SettingsGoatBotScreen(
                     }
                 }
                 item {
-                    AutomationInsetSection(title = stringResource(R.string.settings_suite_workers)) {
+                    AutomationInsetSection(
+                        title = stringResource(R.string.settings_suite_workers),
+                        footer = stringResource(R.string.b22_host_only_note),
+                    ) {
                         AutomationToggleRow(
                             label = "Automatically choose a worker computer",
                             subtitle = "Use connected SSH computers with the same repository and model, based on quota and active work. Instructions, notes and named skills go to the selected computer.",
                             checked = prefs.autoWorker,
-                            enabled = homeConnected && prefs.canEditModel && !state.isMutating,
-                            onCheckedChange = {
-                                viewModel.apply(SettingsMutation.Toggle(SettingsControlIds.GOAT_BOT_AUTO_WORKER, it))
-                            },
+                            enabled = false,
+                            onCheckedChange = {},
                         )
                     }
                 }

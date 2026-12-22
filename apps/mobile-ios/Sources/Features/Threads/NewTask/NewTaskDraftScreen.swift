@@ -283,7 +283,7 @@ public struct NewTaskDraftScreen: View {
         Group {
             #if os(iOS)
             ComposerTextEditor(
-                text: $viewModel.text,
+                text: $viewModel.composerText,
                 placeholder: "Ask anything",
                 textColor: UIColor(palette.foreground.color),
                 placeholderColor: UIColor(palette.iconMuted.color),
@@ -294,7 +294,7 @@ public struct NewTaskDraftScreen: View {
             #else
             TextField(
                 "",
-                text: $viewModel.text,
+                text: $viewModel.composerText,
                 prompt: Text("Ask anything").foregroundStyle(palette.iconMuted.color),
                 axis: .vertical
             )

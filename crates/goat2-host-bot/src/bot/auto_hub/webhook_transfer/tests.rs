@@ -36,6 +36,7 @@ struct FakeRelayState {
     bindings: BTreeMap<String, RelayBinding>,
     unavailable: bool,
     fail_holds: bool,
+    fail_releases: bool,
     holds: usize,
     published: Vec<WebhookBindUpdate>,
 }
@@ -76,6 +77,10 @@ impl FakeRelay {
         self.state.lock().unwrap().fail_holds = fails;
     }
 
+    fn set_release_fails(&self, fails: bool) {
+        self.state.lock().unwrap().fail_releases = fails;
+    }
+
     /// The relay lifted the hold: the binding is back on `node` at `epoch`, active.
     fn back_on(&self, webhook_id: &str, node: &PenIdentity, epoch: u64) {
         self.set_binding(
@@ -91,7 +96,12 @@ impl FakeRelay {
 }
 
 impl WebhookRelayControl for FakeRelay {
-    fn hold(&self, webhook_id: &str, old_hub: &RelayBinding) -> Result<(), TransferError> {
+    fn hold(
+        &self,
+        webhook_id: &str,
+        _target_node_id: &str,
+        proof: &OldHubWebhookLeaseRevoked,
+    ) -> Result<(), TransferError> {
         let mut state = self.state.lock().unwrap();
         if state.unavailable || state.fail_holds {
             return Err(TransferError::RelayUnavailable);
@@ -100,11 +110,27 @@ impl WebhookRelayControl for FakeRelay {
             .bindings
             .get_mut(webhook_id)
             .ok_or(TransferError::RelayState)?;
-        if binding.hub_epoch != old_hub.hub_epoch {
+        if binding.hub_epoch != proof.hub_epoch {
             return Err(TransferError::RelayState);
         }
         binding.state = PublicWebhookBindingState::Migrating;
         state.holds += 1;
+        Ok(())
+    }
+
+    fn release(&self, webhook_id: &str, hub_epoch: u64) -> Result<(), TransferError> {
+        let mut state = self.state.lock().unwrap();
+        if state.unavailable || state.fail_releases {
+            return Err(TransferError::RelayUnavailable);
+        }
+        let binding = state
+            .bindings
+            .get_mut(webhook_id)
+            .ok_or(TransferError::RelayState)?;
+        if binding.hub_epoch != hub_epoch {
+            return Err(TransferError::RelayState);
+        }
+        binding.state = PublicWebhookBindingState::Active;
         Ok(())
     }
 
@@ -619,6 +645,8 @@ fn consumer_sees_no_staged_rows_until_promotion() {
                 scheme: bundle.scheme.into(),
                 timestamp_in_signed_payload: bundle.timestamp_in_signed_payload,
                 sealed_secret: bundle.sealed_secret.clone(),
+                sealed_url_secret: bundle.sealed_url_secret.clone(),
+                public_route: bundle.public_route.clone(),
                 replay_nonces: bundle.replay_nonces.clone(),
                 outbox: bundle.outbox.clone(),
             },
@@ -723,6 +751,16 @@ fn boot_recovery_rolls_back_old_epoch_and_keeps_quarantine_when_relay_is_unreach
         .unwrap();
     let bundle = rollback.export("transfer-recover-old", true).unwrap();
     rollback.stage(&bundle, true).unwrap();
+    // Held for this move at the old epoch: the move may be under way, so nothing is touched.
+    assert_eq!(rollback.recover().unwrap().deferred, 1);
+    assert_eq!(
+        rollback
+            .target_gateway
+            .staged_webhook_transfer_ids()
+            .unwrap(),
+        vec!["transfer-recover-old"]
+    );
+    rollback.relay.back_on("hook", &rollback.old, 7);
     let report = rollback.recover().unwrap();
     assert_eq!(report.rolled_back, 1);
     assert!(
@@ -791,7 +829,13 @@ fn boot_recovery_covers_post_promotion_and_partial_endpoint_crashes() {
     journal.save(&promoted.target_dir).unwrap();
     promoted
         .target_gateway
-        .activate_staged_webhook("transfer-after-promote", "hook", &promoted.secret)
+        .activate_staged_webhook(
+            "transfer-after-promote",
+            "hook",
+            &promoted.secret,
+            None,
+            None,
+        )
         .unwrap();
     assert_eq!(
         promoted
@@ -825,8 +869,17 @@ fn boot_recovery_covers_post_promotion_and_partial_endpoint_crashes() {
     journal.save(&partial.target_dir).unwrap();
     partial
         .target_gateway
-        .activate_staged_webhook("transfer-partial-endpoint", "hook", &partial.secret)
+        .activate_staged_webhook(
+            "transfer-partial-endpoint",
+            "hook",
+            &partial.secret,
+            None,
+            None,
+        )
         .unwrap();
+    // Still held for this move: recovery waits. Once the source took the webhook back, the import is undone.
+    assert_eq!(partial.recover().unwrap().deferred, 1);
+    partial.relay.back_on("hook", &partial.old, 7);
     assert_eq!(partial.recover().unwrap().rolled_back, 1);
     assert!(
         partial
@@ -1133,7 +1186,8 @@ fn source_fence_blocks_source_consumer_and_ingress_until_abort_or_retire() {
     );
     assert!(world.export("transfer-fence", true).is_ok());
 
-    // While the relay still holds the binding there is no proof the target never activated: the fence stays.
+    // Until the relay confirms the release there is no proof the target can not activate: the fence stays.
+    world.relay.set_release_fails(true);
     assert_eq!(
         abort_portable_export(
             &world.source_dir,
@@ -1143,7 +1197,7 @@ fn source_fence_blocks_source_consumer_and_ingress_until_abort_or_retire() {
             &world.relay,
         )
         .unwrap_err(),
-        TransferError::RelayState
+        TransferError::RelayUnavailable
     );
     assert!(
         world
@@ -1152,7 +1206,7 @@ fn source_fence_blocks_source_consumer_and_ingress_until_abort_or_retire() {
             .unwrap()
             .is_empty()
     );
-    world.relay.back_on("hook", &world.old, 7);
+    world.relay.set_release_fails(false);
     assert!(
         abort_portable_export(
             &world.source_dir,
@@ -1604,3 +1658,42 @@ fn routine_sync_leaves_an_importing_webhook_to_the_transfer() {
 
 #[path = "ownership_tests.rs"]
 mod ownership;
+
+/// A hold whose release the relay can not confirm keeps the export open, and recovery finishes it.
+#[test]
+fn an_abandoned_export_stays_open_until_the_relay_released_its_hold() {
+    let world = World::new();
+    world
+        .source_ingress
+        .register_endpoint(WebhookEndpoint::slack("hook", world.secret.clone()))
+        .unwrap();
+    // The endpoint does not match the routine, so the export gives up after the hold.
+    let relay = &world.relay;
+    let fenced = || {
+        world
+            .source_gateway
+            .webhook_transfer_fence("hook")
+            .unwrap()
+            .is_some()
+    };
+    let journal = || ExportJournal::load(&world.source_dir, "transfer-hold").unwrap();
+    relay.set_release_fails(true);
+    assert_eq!(
+        world.export("transfer-hold", true).unwrap_err(),
+        TransferError::EndpointOutOfSync
+    );
+    assert_eq!(journal().state, ExportJournalState::Fenced);
+    assert!(journal().hold_requested && fenced());
+    assert_eq!(world.recover_source().unwrap().deferred, 1);
+    assert!(fenced());
+    relay.set_release_fails(false);
+    assert_eq!(world.recover_source().unwrap().aborted, 1);
+    assert!(!fenced());
+    assert_eq!(
+        relay.binding("hook").unwrap().state,
+        PublicWebhookBindingState::Active
+    );
+}
+
+#[path = "live_tests.rs"]
+mod live;

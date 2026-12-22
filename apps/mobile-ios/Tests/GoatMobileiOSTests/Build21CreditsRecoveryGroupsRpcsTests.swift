@@ -50,7 +50,7 @@ final class Build21CreditsRecoveryGroupsRpcsTests: XCTestCase {
             socketID: hubSocket,
             rawJSON: LiveGoatCoreClientProjections.encodeJSON([
                 "type": "phone_hello",
-                "host": ["id": Self.hubNodeID, "name": "Studio Hub"],
+                "hello": ["capabilities": ["provider.consumeResetCredit"]], "host": ["id": Self.hubNodeID, "name": "Studio Hub"],
                 "scopes": ["orchestration:read", "orchestration:operate", "diagnostics:read", "settings:write"],
             ])
         )

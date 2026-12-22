@@ -39,18 +39,7 @@ internal object LiveGoatCoreClientCardMetadata {
         val rawStatus = obj.optNonNullString("status").lowercase()
         val needsYouKind = obj.optJSONObject("needsYou")?.optNonNullString("kind")?.lowercase().orEmpty()
         val hasActiveRun = obj.optNonNullString("activeRunId").isNotBlank()
-        val status = when {
-            needsYouKind == "approval" -> ThreadListStatus.APPROVAL
-            needsYouKind == "question" || needsYouKind == "decision" -> ThreadListStatus.INPUT
-            needsYouKind == "handoff" || needsYouKind == "secret" || needsYouKind == "signin" || needsYouKind == "resend" ->
-                ThreadListStatus.REQUEST
-            needsYouKind == "usage_limit" -> ThreadListStatus.LIMITED
-            rawStatus == "needs_you" -> ThreadListStatus.REQUEST
-            hasActiveRun || rawStatus == "running" || rawStatus == "working" -> ThreadListStatus.WORKING
-            rawStatus == "queued" -> ThreadListStatus.WAITING
-            rawStatus == "failed" -> ThreadListStatus.FAILED
-            else -> ThreadListStatus.READY
-        }
+        val status = cardStatus(obj)
 
         val settledAtMs = LiveGoatCoreClientProjections.parseRfc3339Ms(obj.optNonNullString("settledAt"))
         val unsettledAtMs = LiveGoatCoreClientProjections.parseRfc3339Ms(obj.optNonNullString("unsettledAt"))
@@ -254,6 +243,96 @@ internal object LiveGoatCoreClientCardMetadata {
             isWorkerKind = kindRaw == "worker",
         )
     }
+
+    /**
+     * The row status of a host card, by the rule both platforms share (`candidate_from_card` in
+     * `crates/goat2-client-ffi/src/wire_rich_ffi.rs` and `list_status` in `crates/goat2-client-wire/src/priority.rs`).
+     * `wire_resolve_thread_card_status_json` computes the same, but `core/ffi` has no binding for it yet.
+     */
+    internal fun cardStatus(card: JSONObject): ThreadListStatus {
+        if (card.optJSONObject("fenced") != null) return ThreadListStatus.READY
+        val needsYou = card.optJSONObject("needsYou")
+        val openAsks = card.optInt("openAsks", 0)
+        val hasActiveRun = card.word("activeRunId").isNotEmpty()
+        // A failed run with a Retry banner is a failure, never a question.
+        val failedStart = needsYou?.word("kind") == "resend" && needsYou.optNonNullString("summary").trim() == FAILED_START_SUMMARY &&
+            card.word("latestRunOutcome") == "failed" && !hasActiveRun && openAsks == 0 && card.optInt("openResends", 0) <= 1
+        val failedBeforeStart = failedStart || card.optJSONObject("workspace")?.word("preparation") == "failed"
+        val request = needsYou?.takeIf { !failedStart }?.word("kind")
+        val cardStatus = card.word("status")
+        val openResends = card.optInt("openResends", 0)
+        val subagentRequest = card.word("pendingSubagentRequest")
+        val asksForApproval = when (request) {
+            null -> openAsks > 0 || !failedBeforeStart && cardStatus == "needs_you"
+            "usage_limit" -> openAsks > 0
+            // An unknown kind from a newer host still needs an answer.
+            else -> request !in INPUT_REQUESTS && request !in ACTION_REQUESTS
+        }
+        if (asksForApproval || card.optBoolean("hasPendingApprovals") || subagentRequest == "approval") return ThreadListStatus.APPROVAL
+        val asksForInput = request in INPUT_REQUESTS || request == "usage_limit" && openResends > 0
+        if (asksForInput || card.optBoolean("hasPendingUserInput") || subagentRequest == "user_input") return ThreadListStatus.INPUT
+        if (request in ACTION_REQUESTS || card.optInt("pendingGuestMessageCount", 0) > 0) return ThreadListStatus.REQUEST
+        if (request == "usage_limit") return ThreadListStatus.LIMITED
+
+        val runtime = card.optJSONObject("runtime")
+        val reported = when {
+            failedBeforeStart -> "failed"
+            else -> card.runStatus("activityRunStatus") ?: card.runStatus("status")?.takeIf { it != "idle" } ?: runtime?.runStatus("status")
+        }
+        val running = when {
+            reported in EXECUTING_RUNS -> reported
+            hasActiveRun && !failedBeforeStart && reported != "waiting" -> "running"
+            reported != "failed" && backgroundWorkHoldsCompletion(card) -> "idle"
+            else -> reported
+        }
+        val startHold = card.optJSONObject("startHold")?.let { hold ->
+            val held = hold.word("runId")
+            held.isEmpty() || !hasActiveRun || held == card.word("activeRunId")
+        } == true
+        val held = startHold || running == "running" && card.optBoolean("blockedOnThreadWait") ||
+            running == "starting" && card.optBoolean("latestRunStartHeld")
+        val providerWaits = card.optJSONObject("providerWait")?.let { it.word("state") != "exhausted" } == true
+        return when (running) {
+            "preparing", "queued", "starting", "running", "waiting" -> if (held || providerWaits) ThreadListStatus.WAITING else ThreadListStatus.WORKING
+            "idle" -> ThreadListStatus.WAITING
+            "failed" ->
+                if (runtime?.word("lastErrorClass") == "usage_limit" || cardStatus in USAGE_LIMIT_STATUSES) ThreadListStatus.LIMITED
+                else ThreadListStatus.FAILED
+            else -> ThreadListStatus.READY
+        }
+    }
+
+    /** Commands and monitors are often a dev server, so they hold a thread only when the agent awaits them. */
+    private fun backgroundWorkHoldsCompletion(card: JSONObject): Boolean =
+        card.objects("pendingBackgroundTasks").any { it.optBoolean("awaited") || it.word("kind") in COMPLETION_TASKS } ||
+            card.objects("activeBackgroundProcesses").any { it.word("mode") == "completion" } ||
+            (card.optJSONObject("children")?.optInt("running", 0) ?: 0) > 0
+
+    private fun JSONObject.word(key: String): String = optNonNullString(key).trim().lowercase()
+
+    private fun JSONObject.objects(key: String): List<JSONObject> {
+        val array = optJSONArray(key) ?: return emptyList()
+        return (0 until array.length()).mapNotNull(array::optJSONObject)
+    }
+
+    /** A value from a newer host reads as absent. */
+    private fun JSONObject.runStatus(key: String): String? = when (val value = word(key)) {
+        "working" -> "running"
+        "needs_you" -> "waiting"
+        "error", "limited", "usage_limit" -> "failed"
+        in KNOWN_RUNS -> value
+        else -> null
+    }
+
+    private val EXECUTING_RUNS = setOf("preparing", "queued", "starting", "running")
+    private val KNOWN_RUNS = EXECUTING_RUNS + setOf("waiting", "idle", "failed", "completed", "interrupted", "cancelled")
+    private val INPUT_REQUESTS = setOf("question", "decision", "resend")
+    private val ACTION_REQUESTS = setOf("handoff", "secret", "signin")
+    private val USAGE_LIMIT_STATUSES = setOf("limited", "usage_limit")
+    private val COMPLETION_TASKS = setOf("subagent", "background_task")
+
+    /** The only summary the host writes for a run whose engine could not start. */
+    private const val FAILED_START_SUMMARY = "The engine could not start. Retry or drop?"
 
     /**
      * RN `canSnooze` (`packages/client-runtime/src/state/threadSettled.ts:129-157`) over the card's own fields: a

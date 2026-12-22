@@ -11,14 +11,18 @@ use goat2_contracts::{
     ThreadEnvMode, ThreadId, WorktreePreparation,
 };
 
+use goat2_host_mesh::caller_authority;
+
 use crate::api::WsHost;
 use crate::checkpoint::restore_isolation::{
     OtherThreadFolders, RestoreGate, RestoreSubject, check_isolation, refusal,
 };
 use crate::checkpoint::{
     CheckpointPlanError, CheckpointRestoreApplied, CheckpointService, RestoreCheckpointError,
+    stale_plan_refusal,
 };
 
+const ACCESS_ENDED: &str = "Access to this thread ended before its files were changed.";
 const BUSY_MESSAGE: &str =
     "This thread is still working. Stop it or wait until it is idle before restoring files.";
 
@@ -123,11 +127,36 @@ pub async fn restore_gate(
     check_isolation(&subject, &others).await
 }
 
+/// The gate the service runs under its locks and right before the first write. For a remote caller
+/// (a peer or a phone, [caller_authority]) it also reads that caller's access again.
 fn gate_for(host: Arc<dyn WsHost>, thread_id: ThreadId) -> RestoreGate {
+    let caller = caller_authority::current();
     Box::new(move || {
-        let (host, thread_id) = (Arc::clone(&host), thread_id.clone());
-        Box::pin(async move { restore_gate(host.as_ref(), &thread_id).await })
+        let (host, thread_id, caller) = (Arc::clone(&host), thread_id.clone(), caller.clone());
+        Box::pin(async move {
+            restore_gate(host.as_ref(), &thread_id).await?;
+            if caller.is_some_and(|c| !c.is_allowed()) {
+                return Err(refusal(
+                    CheckpointRestoreRefusalReason::Unsupported,
+                    ACCESS_ENDED,
+                ));
+            }
+            Ok(())
+        })
     })
+}
+
+/// A restore the service refused because the caller's access ended is an error, never a refusal the
+/// person could act on.
+fn unless_access_ended(
+    result: Result<CheckpointRestoreAnswer, (&'static str, String)>,
+) -> Result<CheckpointRestoreAnswer, (&'static str, String)> {
+    if matches!(result, Ok(CheckpointRestoreAnswer::Refused { .. }))
+        && !caller_authority::still_allowed()
+    {
+        return Err(("not_allowed", ACCESS_ENDED.into()));
+    }
+    result
 }
 
 /// The `error` frame code and message for a restore that failed (not refused).
@@ -223,10 +252,10 @@ pub async fn serve_checkpoint_restore(
         return Ok(CheckpointRestoreAnswer::Refused { refusal });
     }
     let gate = gate_for(Arc::clone(&host), thread_id.clone());
-    answer(
+    unless_access_ended(answer(
         svc.checkpoint_restore_apply(thread_id, (&cwd, &root), checkpoint_id, expected, &gate)
             .await,
-    )
+    ))
 }
 
 /// `checkpoint_redo`: brings back the files the record `redo_id` holds.
@@ -241,10 +270,70 @@ pub async fn serve_checkpoint_redo(
         return Ok(CheckpointRestoreAnswer::Refused { refusal });
     }
     let gate = gate_for(Arc::clone(&host), thread_id.clone());
-    answer(
+    unless_access_ended(answer(
         svc.checkpoint_redo(thread_id, (&cwd, &root), redo_id, &gate)
             .await,
-    )
+    ))
+}
+
+/// Checks a file-bearing rewind before the session is retired: the plan hash is present, `turn` is the
+/// checkpoint of the rewind parent, the restore gate lets it through and the plan is the one the person
+/// saw. `Ok(Some(_))` is the refusal to answer with. [apply_rewind_checkpoint] checks all of it again
+/// under the restore's locks.
+pub async fn preflight_rewind_checkpoint(
+    host: Arc<dyn WsHost>,
+    svc: &CheckpointService,
+    thread_id: &ThreadId,
+    cwd: &str,
+    parent_run_id: Option<&goat2_contracts::RunId>,
+    turn: u32,
+    expected_plan_hash: Option<&str>,
+) -> Result<Option<CheckpointRestoreAnswer>, (&'static str, String)> {
+    let hash = rewind_plan_hash(turn, expected_plan_hash)?;
+    check_rewind_turn(svc, thread_id, cwd, parent_run_id, turn).await?;
+    let id = format!("turn:{turn}");
+    match serve_checkpoint_restore(host, svc, thread_id, &id, true, None).await? {
+        CheckpointRestoreAnswer::Planned { plan } => Ok(plan
+            .restore_blocked
+            .or_else(|| (plan.plan_hash != hash).then(|| stale_plan_refusal(hash, &plan.plan_hash)))
+            .map(|refusal| CheckpointRestoreAnswer::Refused { refusal })),
+        refused @ CheckpointRestoreAnswer::Refused { .. } => Ok(Some(refused)),
+        _ => Err(("internal", "the restore preview had no plan".into())),
+    }
+}
+
+fn rewind_plan_hash(
+    turn: u32,
+    expected_plan_hash: Option<&str>,
+) -> Result<&str, (&'static str, String)> {
+    crate::core::branch::check_rewind_restore_fields(Some(turn), expected_plan_hash)
+        .map_err(|message| ("invalid_request", message.to_owned()))?;
+    Ok(expected_plan_hash.unwrap_or_default())
+}
+
+async fn check_rewind_turn(
+    svc: &CheckpointService,
+    thread_id: &ThreadId,
+    cwd: &str,
+    parent_run_id: Option<&goat2_contracts::RunId>,
+    turn: u32,
+) -> Result<(), (&'static str, String)> {
+    match parent_run_id {
+        None if turn != 0 => Err((
+            "invalid_request",
+            "rewinding before Turn 1 only pairs with turn:0 checkpoint".into(),
+        )),
+        Some(parent)
+            if turn == 0
+                || svc.turn_run_id(thread_id, cwd, turn).await.as_ref() != Some(parent) =>
+        {
+            Err((
+                "invalid_request",
+                "checkpoint turn does not match the rewind parent turn".into(),
+            ))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Validates that `turn` matches `parent_run_id` and applies the previewed checkpoint restore for
@@ -258,30 +347,8 @@ pub async fn apply_rewind_checkpoint(
     turn: u32,
     expected_plan_hash: Option<&str>,
 ) -> Result<(CheckpointRestoreAnswer, Option<String>), (&'static str, String)> {
-    let Some(hash) = expected_plan_hash else {
-        return Err((
-            "invalid_request",
-            "restoreCheckpointTurn requires expectedPlanHash".into(),
-        ));
-    };
-    match parent_run_id {
-        None if turn != 0 => {
-            return Err((
-                "invalid_request",
-                "rewinding before Turn 1 only pairs with turn:0 checkpoint".into(),
-            ));
-        }
-        Some(parent)
-            if turn == 0
-                || svc.turn_run_id(thread_id, cwd, turn).await.as_ref() != Some(parent) =>
-        {
-            return Err((
-                "invalid_request",
-                "checkpoint turn does not match the rewind parent turn".into(),
-            ));
-        }
-        _ => {}
-    }
+    let hash = rewind_plan_hash(turn, expected_plan_hash)?;
+    check_rewind_turn(svc, thread_id, cwd, parent_run_id, turn).await?;
     let ans = serve_checkpoint_restore(
         host,
         svc,

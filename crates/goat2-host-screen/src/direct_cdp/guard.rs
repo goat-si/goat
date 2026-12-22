@@ -57,7 +57,7 @@ fn endpoint_host(host: &str) -> String {
 
 fn loopback_key(url: &str) -> Option<Endpoint> {
     let parsed = url::Url::parse(url).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") {
+    if !matches!(parsed.scheme(), "http" | "https" | "ws" | "wss") {
         return None;
     }
     let host = parsed.host_str()?;
@@ -182,6 +182,20 @@ pub(crate) fn allow_paused(
         request.frame_url
     };
     allowed_from(initiator, request.url, opts, grants)
+}
+
+/// Judges a WebSocket that the document at page_url opens. The Fetch domain never pauses a handshake, so
+/// the proxy alone stops it: an allowed loopback one is announced there, anything else stays refused.
+pub(crate) fn note_socket(
+    page_url: &str,
+    url: &str,
+    policy: &AgentPolicy,
+    opts: EgressOptions,
+    grants: &LoopbackGrants,
+) {
+    if policy.refusal(url).is_none() {
+        allowed_from(Some(page_url), url, opts, grants);
+    }
 }
 
 /// Whether initiator may make the request; a loopback one it may make is announced to the proxy.

@@ -4,6 +4,7 @@ import SwiftUI
 /// One saved channel connection rendered as a cohesive nested bordered card.
 struct SettingsChannelConnectionRow: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsBotChannelsModel
     let platform: SettingsBotChannelPlatform
     let connection: SettingsBotChannelConnection
@@ -19,6 +20,8 @@ struct SettingsChannelConnectionRow: View {
         default: .neutral
         }
     }
+
+    private var t: SettingsChannelsL10n { SettingsChannelsL10n(locale) }
 
     var body: some View {
         let busy = model.isBusy(platform: platform, connectionID: connection.id)
@@ -38,9 +41,9 @@ struct SettingsChannelConnectionRow: View {
                 Spacer(minLength: 8)
                 HStack(spacing: 6) {
                     if let mode = connection.mode {
-                        SettingsBadgePill(text: mode == "oauthManaged" ? "1-Click OAuth" : "BYOB", tone: .neutral)
+                        SettingsBadgePill(text: t(mode == "oauthManaged" ? "1-Click OAuth" : "BYOB"), tone: .neutral)
                     }
-                    SettingsBadgePill(text: statusText, tone: statusTone)
+                    SettingsBadgePill(text: t(statusText), tone: statusTone)
                 }
             }
 
@@ -49,28 +52,28 @@ struct SettingsChannelConnectionRow: View {
             }
 
             if let authMode = connection.authMode {
-                Text(SettingsChannelPresentation.access(authMode: authMode, runtimeMode: connection.runtimeMode))
+                Text(t(SettingsChannelPresentation.access(authMode: authMode, runtimeMode: connection.runtimeMode)))
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if let note = SettingsChannelPresentation.attachmentDescription(connection) {
-                Text(note)
+                Text(t(note))
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if let error = connection.lastError, !error.isEmpty {
-                Text(SettingsChannelPresentation.errorDescription(error))
+                Text(t(SettingsChannelPresentation.errorDescription(error)))
                     .font(.caption)
                     .foregroundStyle(palette.danger.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if let warning = connection.remoteRevokeWarning, !warning.isEmpty {
-                Text(SettingsChannelPresentation.redact(warning))
+                Text(t(SettingsChannelPresentation.redact(warning)))
                     .font(.caption)
                     .foregroundStyle(palette.warning.color)
                     .fixedSize(horizontal: false, vertical: true)
@@ -80,7 +83,7 @@ struct SettingsChannelConnectionRow: View {
                 Button {
                     Task { await model.run(.testPing(platform: platform, connectionID: connection.id)) }
                 } label: {
-                    SettingsOutlinedPillLabel(title: activeOp == "ping" ? "Testing..." : "Test ping", compact: true)
+                    SettingsOutlinedPillLabel(title: t(activeOp == "ping" ? "Testing..." : "Test ping"), compact: true)
                 }
                 .disabled(busy)
                 .opacity(busy ? 0.55 : 1)
@@ -88,7 +91,7 @@ struct SettingsChannelConnectionRow: View {
                 Button {
                     Task { await model.run(.reconnect(platform: platform, connectionID: connection.id)) }
                 } label: {
-                    SettingsOutlinedPillLabel(title: activeOp == "reconnect" ? "Reconnecting..." : "Reconnect", compact: true)
+                    SettingsOutlinedPillLabel(title: t(activeOp == "reconnect" ? "Reconnecting..." : "Reconnect"), compact: true)
                 }
                 .disabled(busy)
                 .opacity(busy ? 0.55 : 1)
@@ -96,7 +99,7 @@ struct SettingsChannelConnectionRow: View {
                 Button {
                     Task { await model.run(.issueLinkCode(platform: platform, connectionID: connection.id)) }
                 } label: {
-                    SettingsOutlinedPillLabel(title: activeOp == "link" ? "Generating..." : "Make link code", compact: true)
+                    SettingsOutlinedPillLabel(title: t(activeOp == "link" ? "Generating..." : "Make link code"), compact: true)
                 }
                 .disabled(busy)
                 .opacity(busy ? 0.55 : 1)
@@ -113,7 +116,7 @@ struct SettingsChannelConnectionRow: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text(SettingsChannelPresentation.linkedAccounts(connection.linkedUsers.count))
+                Text(t(SettingsChannelPresentation.linkedAccounts(connection.linkedUsers.count)))
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                 ForEach(connection.linkedUsers) { user in
@@ -122,7 +125,7 @@ struct SettingsChannelConnectionRow: View {
                             Text(user.displayName ?? user.id)
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(palette.foreground.color)
-                            Text("GOAT account \(user.goatAccountID)")
+                            Text(t("GOAT account \(user.goatAccountID)"))
                                 .font(.caption)
                                 .foregroundStyle(palette.foregroundMuted.color)
                         }
@@ -130,7 +133,7 @@ struct SettingsChannelConnectionRow: View {
                         Button {
                             Task { await model.run(.unlinkUser(platform: platform, connectionID: connection.id, externalUserID: user.id)) }
                         } label: {
-                            SettingsOutlinedPillLabel(title: "Unlink", compact: true)
+                            SettingsOutlinedPillLabel(title: t("Unlink"), compact: true)
                         }
                         .disabled(busy)
                         .opacity(busy ? 0.55 : 1)
@@ -139,16 +142,26 @@ struct SettingsChannelConnectionRow: View {
             }
 
             if let error = model.actionFailure(platform: platform, connectionID: connection.id) {
-                Text(error)
+                Text(t(error))
                     .font(.caption)
                     .foregroundStyle(palette.danger.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let feedback = model.feedback(platform: platform, connectionID: connection.id) {
-                Text(feedback)
+                Text(t(feedback))
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if platform == .slack, let teamID = connection.externalScopeID, !teamID.isEmpty, let tools = connection.toolOptIns {
+                SettingsSlackToolSection(
+                    model: model, saved: tools, hasUserToken: connection.hasUserToken, isSaving: activeOp == "tools", isNested: true
+                ) { .setToolOptIns(connectionID: connection.id, teamID: teamID, expected: tools, toolOptIns: $0) }
+            }
+
+            if let scope = connection.channelScope {
+                SettingsChannelScopeEditor(model: model, connection: connection, saved: scope)
             }
 
             SettingsChannelBindings(model: model, connection: connection)

@@ -222,10 +222,10 @@ class Wave12F2InterfaceTest {
 
         val textStepper = fullControls.filterIsInstance<SettingsControl.Stepper>()
             .first { it.id == SettingsControlIds.APPEARANCE_TEXT_SIZE }
-        assertEquals(11..22, textStepper.range)
+        assertEquals(12..22, textStepper.range)
         val codeStepper = fullControls.filterIsInstance<SettingsControl.Stepper>()
             .first { it.id == SettingsControlIds.APPEARANCE_CODE_SIZE }
-        assertEquals(8..18, codeStepper.range)
+        assertEquals(12..18, codeStepper.range)
 
         // Separate light & dark theme selection + agent reset host call
         assertTrue(UnconfiguredSettingsSuiteService().resetHostAppearance() is M4CResult.Failure)

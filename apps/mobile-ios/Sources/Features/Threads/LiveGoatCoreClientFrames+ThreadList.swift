@@ -38,6 +38,9 @@ struct LiveHostStatusCapabilities: Sendable, Equatable {
     var remoteDeleteArchive = false
     var remoteMoreThreadCommands = false
     var softDeleteReceipts: Bool? = nil
+    var lanConnections: HostLanConnections? = nil
+    /// From the host's settings, not its status; nil until a `settings` frame arrives.
+    var snoozePresets: [ThreadsSnoozePresetSetting]? = nil
 }
 
 /// Thread-safe side store owned by `LiveGoatCoreClientFrames` holding live `ThreadCard` lifecycle
@@ -50,6 +53,49 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
     private var hostStatusByEnv: [String: LiveHostStatusCapabilities] = [:]
     private var providerDriversByEnv: [String: [String: String]] = [:]
     private var localVisitedAtMsByScopedID: [String: Int64] = [:]
+    private var inboxFeedByEnv: [String: LiveInboxFeedRecord] = [:]
+    private var catchUpByEnv: [String: (socketID: String, finished: Bool)] = [:]
+    private var searchGapsByQuery: [String: [HistorySearchUnavailableHost]] = [:]
+
+    func searchGaps(query: String) -> [HistorySearchUnavailableHost] { lock.withLock { searchGapsByQuery[query] ?? [] } }
+
+    func recordSearchGaps(_ hosts: [HistorySearchUnavailableHost], query: String) {
+        lock.withLock {
+            if searchGapsByQuery.count >= 16 { searchGapsByQuery.removeAll() }
+            searchGapsByQuery[query] = hosts.isEmpty ? nil : hosts
+        }
+    }
+
+    func inboxFeed(for environmentID: String) -> LiveInboxFeedRecord? { lock.withLock { inboxFeedByEnv[environmentID] } }
+
+    @discardableResult
+    func recordInboxFeed(_ record: LiveInboxFeedRecord, environmentID: String) -> Bool {
+        lock.withLock {
+            let changed = inboxFeedByEnv[environmentID] != record
+            inboxFeedByEnv[environmentID] = record
+            return changed
+        }
+    }
+
+    /// A new connection: its thread list and inbox are not complete yet.
+    func beginConnection(environmentID: String, socketID: String) {
+        lock.withLock {
+            guard catchUpByEnv[environmentID]?.socketID != socketID else { return }
+            catchUpByEnv[environmentID] = (socketID, false)
+            inboxFeedByEnv.removeValue(forKey: environmentID)
+        }
+    }
+
+    /// True when this ends a catch-up that was running.
+    func finishCatchUp(environmentID: String) -> Bool {
+        lock.withLock {
+            guard catchUpByEnv[environmentID]?.finished == false else { return false }
+            catchUpByEnv[environmentID]?.finished = true
+            return true
+        }
+    }
+
+    func isCatchingUp(_ environmentID: String) -> Bool { lock.withLock { catchUpByEnv[environmentID]?.finished == false } }
 
     private func adjustRemoteCountLocked(_ rec: LiveThreadCardLifecycleRecord, delta: Int) {
         guard let node = rec.remoteMachineNodeID else { return }
@@ -67,6 +113,8 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             }
             hostStatusByEnv.removeValue(forKey: environmentID)
             providerDriversByEnv.removeValue(forKey: environmentID)
+            inboxFeedByEnv.removeValue(forKey: environmentID)
+            catchUpByEnv.removeValue(forKey: environmentID)
         }
     }
 
@@ -106,14 +154,16 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
 
     @discardableResult
     func updateHostStatus(from root: [String: Any], environmentID: String) -> Bool {
-        let caps = LiveHostStatusCapabilities(
+        var caps = LiveHostStatusCapabilities(
             remoteMarkRead: (root["remoteMarkRead"] as? Bool) ?? false,
             remoteThreadCommands: (root["remoteThreadCommands"] as? Bool) ?? false,
             remoteDeleteArchive: (root["remoteDeleteArchive"] as? Bool) ?? false,
             remoteMoreThreadCommands: (root["remoteMoreThreadCommands"] as? Bool) ?? false,
-            softDeleteReceipts: root["softDeleteReceipts"] as? Bool
+            softDeleteReceipts: root["softDeleteReceipts"] as? Bool,
+            lanConnections: HostLanConnections(hostStatus: root)
         )
         return lock.withLock {
+            caps.snoozePresets = hostStatusByEnv[environmentID]?.snoozePresets
             let changed = hostStatusByEnv[environmentID] != caps
             hostStatusByEnv[environmentID] = caps
             return changed
@@ -121,6 +171,13 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
     }
 
     func hostStatus(for environmentID: String) -> LiveHostStatusCapabilities { lock.withLock { hostStatusByEnv[environmentID] ?? LiveHostStatusCapabilities() } }
+
+    /// Reads the snooze menu from this computer's own `settings` frame; another machine's settings carry `machine`.
+    func updateSettings(from root: [String: Any], environmentID: String) {
+        guard root["machine"] == nil || root["machine"] is NSNull, let settings = root["settings"] as? [String: Any] else { return }
+        let presets = ThreadsSnoozePresetSetting.list(fromSettings: settings)
+        lock.withLock { hostStatusByEnv[environmentID, default: LiveHostStatusCapabilities()].snoozePresets = presets }
+    }
 
     @discardableResult
     func updateProviders(from root: [String: Any], environmentID: String) -> Bool {
@@ -308,16 +365,7 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
     }
 
     static func defaultSnoozePresets(now: Date) -> [ThreadListSnoozePreset] {
-        let cal = Calendar.current
-        let q = Date(timeIntervalSince1970: floor(now.timeIntervalSince1970 / 60.0) * 60.0)
-        let in3H = q.addingTimeInterval(3 * 3600)
-        let tomorrow = cal.date(bySettingHour: 9, minute: 0, second: 0, of: cal.date(byAdding: .day, value: 1, to: q) ?? q.addingTimeInterval(86_400)) ?? q.addingTimeInterval(86_400)
-        let nextWeek = cal.date(bySettingHour: 9, minute: 0, second: 0, of: cal.date(byAdding: .day, value: 7, to: q) ?? q.addingTimeInterval(7 * 86_400)) ?? q.addingTimeInterval(7 * 86_400)
-        return [
-            ThreadListSnoozePreset(id: "in-3-hours", label: "In 3 hours", whenLabel: in3H.formatted(date: .omitted, time: .shortened), until: in3H),
-            ThreadListSnoozePreset(id: "tomorrow", label: "Tomorrow", whenLabel: tomorrow.formatted(date: .omitted, time: .shortened), until: tomorrow),
-            ThreadListSnoozePreset(id: "next-week", label: "Next week", whenLabel: nextWeek.formatted(date: .abbreviated, time: .shortened), until: nextWeek),
-        ]
+        ThreadsSnoozePresets.resolve(ThreadsSnoozePresetSetting.hostDefaults, now: now)
     }
 
     private static func nonEmpty(_ raw: Any?) -> String? {
@@ -381,8 +429,8 @@ extension LiveGoatCoreClientFrames {
         if let ny = obj["needsYou"] as? [String: Any] {
             switch ((ny["kind"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
             case "usage_limit": return .limited
-            case "question": return .input
-            case "decision", "handoff", "secret", "signin", "resend": return .request
+            case "question", "decision", "resend": return .input
+            case "handoff", "secret", "signin": return .request
             default: return .approval
             }
         }

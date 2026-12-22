@@ -53,6 +53,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -449,6 +450,9 @@ fun GoatComposerFieldText(
     resetKey: Any? = null,
     onSelectionChange: ((Int) -> Unit)? = null,
     onPasteImageUris: ((List<Uri>) -> Unit)? = null,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    /** May correct an edit before the field takes it, given the value before and the value after. */
+    reviseEdit: (TextFieldValue, TextFieldValue) -> TextFieldValue = { _, next -> next },
 ) {
     val colors = GoatTheme.colors
     val textColor = if (enabled) colors.foreground else colors.iconMuted
@@ -493,7 +497,8 @@ fun GoatComposerFieldText(
 
     BasicTextField(
         value = currentValue,
-        onValueChange = { next ->
+        onValueChange = { typed ->
+            val next = reviseEdit(sync.value, typed)
             val prevSelectionEnd = sync.value.selection.end
             val changedText = sync.onLocalChange(next)
             if (changedText != null) onValueChange(changedText)
@@ -510,6 +515,7 @@ fun GoatComposerFieldText(
         textStyle = textStyle,
         maxLines = maxLines.coerceAtLeast(1),
         cursorBrush = cursorBrush,
+        visualTransformation = visualTransformation,
         keyboardOptions = keyboardOptions,
         keyboardActions = keyboardActions,
         onTextLayout = onTextLayout,

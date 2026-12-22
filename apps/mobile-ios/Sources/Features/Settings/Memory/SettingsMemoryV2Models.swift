@@ -73,17 +73,20 @@ public struct SettingsMemoryV2FileItem: Identifiable, Equatable, Sendable {
     public let historyEntries: [String]
     public let historyVersionCount: Int
     public let contentLoaded: Bool
+    /// The host's file kind; empty when it is not known.
+    public let kind: String
 
     public init(
         path: String, title: String, group: SettingsMemoryV2FileGroup, botID: String? = nil,
         entityKind: String? = nil, bytes: Int, updatedAt: String, synced: Bool,
         hasConflict: Bool = false, filingOnly: Bool = false, currentFacts: [String] = [],
-        historyEntries: [String] = [], historyVersionCount: Int = 0, contentLoaded: Bool = false
+        historyEntries: [String] = [], historyVersionCount: Int = 0, contentLoaded: Bool = false, kind: String = ""
     ) {
         self.path = path; self.title = title; self.group = group; self.botID = botID; self.entityKind = entityKind
         self.bytes = bytes; self.updatedAt = updatedAt; self.synced = synced; self.hasConflict = hasConflict
         self.filingOnly = filingOnly; self.currentFacts = currentFacts; self.historyEntries = historyEntries
         self.historyVersionCount = historyVersionCount; self.contentLoaded = contentLoaded
+        self.kind = kind
     }
 }
 

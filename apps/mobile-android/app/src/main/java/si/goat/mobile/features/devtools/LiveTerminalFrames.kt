@@ -6,6 +6,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import org.json.JSONObject
@@ -13,6 +14,8 @@ import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.features.devtools.terminal.TerminalAccess
+import si.goat.mobile.features.devtools.terminal.TerminalRawOutput
 import si.goat.mobile.features.threads.ThreadsTerminalSummary
 
 /**
@@ -68,6 +71,14 @@ internal class LiveTerminalFrameState(
 
         /** The host said that a new shell follows. A second such exit means that it gave up. */
         var awaitingNewShell: Boolean = false
+
+        /** The terminal_resume this output follows. What comes after it is a replay until the host names the grid. */
+        var resume: JSONObject? = null
+        var replaying: Boolean = false
+
+        // This phone's connection when the host lost its own to the shell, which runs on and gets a new epoch. If this
+        // phone was away as well, the shell may have been replaced unseen.
+        var hostLostShellOn: String? = null
 
         /**
          * The part of a frame that is not on screen yet. A new subscription without a cursor replays the terminal's whole
@@ -258,6 +269,46 @@ internal class LiveTerminalFrameState(
     private val revisionCounter = AtomicLong(1L)
     private val sessionPublishGen = ConcurrentHashMap<String, Long>()
 
+    /** Unlike a buffer, never replaced: an open terminal screen keeps reading the one it started with. */
+    private val rawOutputs = ConcurrentHashMap<String, TerminalRawOutput>()
+
+    /** The latest terminal_resume of a terminal: the host sends one before each replay (host-ports terminal/ws/output.rs). */
+    @Volatile
+    var resumeFor: (environmentId: String, terminalId: String) -> JSONObject? = { _, _ -> null }
+
+    /** Names this phone's current connection to a machine. Every new connection has another name. */
+    @Volatile
+    var connectionTo: (environmentId: String) -> String = { "" }
+    private val _accessByHost = MutableStateFlow<Map<String, TerminalAccess>>(emptyMap())
+
+    /** What each paired host lets this phone do with terminals, by the id the host names itself with. */
+    val accessByHost: StateFlow<Map<String, TerminalAccess>> = _accessByHost.asStateFlow()
+
+    fun acceptHello(hello: JSONObject) {
+        val hostId = hello.optNonNullString("environmentId") ?: return
+        _accessByHost.update { it + (hostId to TerminalAccess.fromHello(hello)) }
+    }
+
+    /** The terminal's output for an emulator: every byte, where [TerminalSessionItem.outputLines] is a log of lines. */
+    fun rawOutput(sessionId: String): TerminalRawOutput = rawOutputs.computeIfAbsent(sessionId) { TerminalRawOutput() }
+
+    private fun noteReplayLocked(environmentId: String, terminalId: String, buf: TerminalBuffer) {
+        val resume = resumeFor(environmentId, terminalId) ?: return
+        if (resume === buf.resume) return
+        buf.resume = resume
+        buf.replaying = true
+    }
+
+    /** The grid ends the replay of the subscription it belongs to, however many frames that took. */
+    private fun endReplayLocked(environmentId: String, terminalId: String, buf: TerminalBuffer, subId: String?) {
+        val resume = buf.resume?.takeIf { buf.replaying && it.optNonNullString("subId") == subId } ?: return
+        buf.replaying = false
+        val epoch = resume.optJSONObject("cursor")?.optLong("epoch") ?: buf.session.cursor.epoch
+        val sameShell = !buf.hostLostShellOn.isNullOrEmpty() && buf.hostLostShellOn == connectionTo(environmentId)
+        rawOutput(terminalId).attached(epoch, sameShell)
+        buf.hostLostShellOn = null
+    }
+
     /** Diagnostic counter incremented each time a session's scrollback list is rebuilt/copied. */
     internal val scrollbackRebuildCount = AtomicLong(0L)
 
@@ -382,6 +433,7 @@ internal class LiveTerminalFrameState(
             buf.pendingFlushJob?.cancel()
             buf.pendingFlushJob = null
             buf.resetOutput()
+            rawOutput(sessionId).clear()
             buf.session = buf.session.copy(
                 outputLines = emptyList(),
                 metadata = buf.session.metadata.copy(scrollbackLines = 0),
@@ -407,6 +459,7 @@ internal class LiveTerminalFrameState(
     fun removeSession(sessionId: String) {
         val gen = synchronized(lock) {
             buffers.remove(sessionId)?.pendingFlushJob?.cancel()
+            rawOutputs[sessionId]?.clear()
             revisionCounter.incrementAndGet()
         }
         synchronized(publishLock) {
@@ -423,6 +476,7 @@ internal class LiveTerminalFrameState(
         val (updated, gen) = synchronized(lock) {
             val buf = buffers[sessionId] ?: return null
             flushBufferOutputLocked(buf, clockMs())
+            rawOutput(sessionId).detached()
             buf.session = buf.session.copy(
                 status = TerminalStatus.RECONNECTING,
                 reconnectGeneration = buf.session.reconnectGeneration + 1L,
@@ -444,7 +498,7 @@ internal class LiveTerminalFrameState(
     fun clearEnvironment(environmentId: String) {
         val (removedIds, gen) = synchronized(lock) {
             val ids = buffers.values.filter { it.session.environmentId == environmentId }.map { it.session.sessionId }
-            ids.forEach { buffers.remove(it)?.pendingFlushJob?.cancel() }
+            ids.forEach { buffers.remove(it)?.pendingFlushJob?.cancel(); rawOutputs[it]?.clear() }
             ids to revisionCounter.incrementAndGet()
         }
         synchronized(publishLock) {
@@ -468,6 +522,7 @@ internal class LiveTerminalFrameState(
         var immediatePublish: Pair<TerminalSessionItem, Long>? = null
         synchronized(lock) {
             val buf = getOrCreateBufferLocked(environmentId, terminalId, root)
+            noteReplayLocked(environmentId, terminalId, buf)
             val prevCursor = buf.session.cursor
             val frameCursor = if (cursorObj != null) {
                 val position = when {
@@ -493,6 +548,12 @@ internal class LiveTerminalFrameState(
             // A replay starts further back; what is shown already does not go back with it.
             val nextCursor = buf.shownUntil?.takeIf { cursorObj != null && it.byteOffset > frameCursor.byteOffset } ?: frameCursor
             if (cursorObj != null) buf.shownUntil = nextCursor
+            // After a gap the screen's state is unknown, so an emulator starts over with what the host still has.
+            val skippedOutput = root.optBoolean("gap", false) && unseen.isNotEmpty()
+            rawOutput(terminalId).run {
+                write(unseen, startsOver = startsOver || skippedOutput, isReplay = buf.replaying)
+                if (!buf.replaying && cursorObj != null) followEpoch(frameCursor.epoch)
+            }
             val bells = if (unseen.isNotEmpty()) buf.appendChunk(unseen) else 0L
             // New output proves the shell is alive again after a drop. An ended shell stays ended: a subscription to it
             // replays its old output first.
@@ -596,6 +657,8 @@ internal class LiveTerminalFrameState(
                 else -> TerminalStatus.EXITED
             }
             buf.awaitingNewShell = nextStatus == TerminalStatus.RECONNECTING
+            buf.hostLostShellOn = if (reason.equals("core_disconnected", ignoreCase = true)) connectionTo(environmentId) else null
+            if (nextStatus == TerminalStatus.RECONNECTING || nextStatus == TerminalStatus.ERROR) rawOutput(terminalId).detached()
             buf.programMeta = buf.programMeta.copy(hasRunningSubprocess = false, needsYou = false)
             buf.session = buf.session.copy(
                 status = nextStatus,
@@ -614,6 +677,8 @@ internal class LiveTerminalFrameState(
         if (cols <= 0 || rows <= 0) return
         val (updated, gen) = synchronized(lock) {
             val buf = getOrCreateBufferLocked(environmentId, terminalId, root)
+            noteReplayLocked(environmentId, terminalId, buf)
+            endReplayLocked(environmentId, terminalId, buf, root.optNonNullString("subId"))
             flushBufferOutputLocked(buf, clockMs())
             buf.session = buf.session.copy(
                 dimensions = TerminalDimensions(

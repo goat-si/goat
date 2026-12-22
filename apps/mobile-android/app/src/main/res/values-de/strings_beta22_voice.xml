@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b22_voice_privacy_title">Vor deinem ersten Anruf</string>
+    <string name="b22_voice_privacy_thread">Deine Stimme und die letzten Nachrichten dieses Threads gehen an den Sprachdienst. Gesprochenes kann als Nachricht gesendet werden.</string>
+    <string name="b22_voice_privacy_bot">Der Sprachdienst erhält den letzten Chatverlauf. Gesprochenes kann direkt an diesen Chat gesendet werden.</string>
+    <string name="b22_voice_start_call">Anruf starten</string>
+    <string name="b22_voice_not_now">Jetzt nicht</string>
+    <string name="b22_voice_close">Schließen</string>
+    <string name="b22_voice_call_again">Erneut anrufen</string>
+    <string name="b22_voice_call_ended">Anruf beendet · %1$s</string>
+    <string name="b22_voice_nothing_said">In diesem Anruf wurde nichts gesagt.</string>
+    <string name="b22_voice_open_thread">Thread öffnen</string>
+    <string name="b22_voice_open_settings">Einstellungen öffnen</string>
+    <string name="b22_voice_type">Eingeben</string>
+    <string name="b22_voice_type_hint">Text an den Anruf senden</string>
+    <string name="b22_voice_send">Senden</string>
+    <string name="b22_voice_stop_typing">Eingabe schließen</string>
+    <string name="b22_voice_type_failed">Das konnte nicht gesendet werden. Versuche es erneut.</string>
+    <string name="b22_voice_viewing">Du siehst gerade %1$s.</string>
+    <string name="b22_voice_move_here">Anruf hierher holen</string>
+    <string name="b22_voice_headset_lost">Headset getrennt, Mikrofon stummgeschaltet</string>
+    <string name="b22_voice_use_speaker">Lautsprecher verwenden</string>
+    <string name="b22_voice_use_earpiece">Hörer des Telefons verwenden</string>
+    <string name="b22_voice_use_headset">Headset verwenden</string>
+    <string name="b22_voice_dictation_has_mic">Das Diktat verwendet das Mikrofon. Beende es und starte dann den Anruf.</string>
+    <string name="b22_voice_call_has_mic">Ein Sprachanruf verwendet das Mikrofon. Beende ihn, um zu diktieren.</string>
+    <string name="b22_voice_dictation_controls">Diktatsteuerung</string>
+</resources>

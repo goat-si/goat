@@ -852,9 +852,11 @@ final class LiveBlindSpot4WireAndOutboxTests: XCTestCase {
         )
 
         await fulfillment(of: [sendExp, resolveExp], timeout: 3.0)
-        // Synchronize behind the reconnect drain pass so ackOutboxDelivered finishes before asserting.
-        await client.drainPendingOutbox(environmentID: Self.hostEnvID)
-        XCTAssertTrue(bridge.outboxEntries.isEmpty, "Outbox should be empty after automatic reconnect drain")
+        // The drain acknowledges each entry after its RPC returns. Calling drainPendingOutbox here would not wait for
+        // that: it returns at once while the automatic drain is running.
+        await waitUntilPolled("the automatic reconnect drain emptying the outbox") { bridge.outboxEntries.isEmpty }
+        XCTAssertEqual(bridge.recordedRPCs.filter { $0.method == "send_input" }.count, 1)
+        XCTAssertEqual(bridge.recordedRPCs.filter { $0.method == "resolve_request" }.count, 1)
     }
 
     func testColdRestartOutboxDrainFallsBackToCancelOutboxWhenAckThrowsConflict() async throws {

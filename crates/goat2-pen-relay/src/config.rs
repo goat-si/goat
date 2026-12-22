@@ -12,6 +12,7 @@ use crate::room::RoomConfig;
 use crate::serve::ServeConfig;
 use crate::transport::TransportConfig;
 use crate::tunnel::TunnelConfig;
+use crate::webhook_ingress::WebhookListenerConfig;
 
 /// A relay's settings. The default is Go's zero `Server` after `New(Limits{})`: an anonymous relay with every cap
 /// at its default, no tunnel, no metering and no quotas.
@@ -33,6 +34,8 @@ pub struct Config {
     pub accounting: AccountingConfig,
     /// Admin endpoints on the public listener (P3-D).
     pub serve: ServeConfig,
+    /// The public webhook listener; none unless configured.
+    pub webhook_ingress: Option<WebhookListenerConfig>,
 }
 
 #[cfg(test)]
@@ -52,5 +55,6 @@ mod tests {
         assert!(!c.accounting.meter.metering());
         assert!(!c.accounting.quota.enabled());
         assert!(!c.serve.disable_public_admin);
+        assert!(c.webhook_ingress.is_none());
     }
 }

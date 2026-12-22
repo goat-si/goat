@@ -3384,7 +3384,8 @@
             "session",
             "fallback",
             "fixed",
-            "watchdog"
+            "watchdog",
+            "proactive"
           ],
           "type": "string"
         },

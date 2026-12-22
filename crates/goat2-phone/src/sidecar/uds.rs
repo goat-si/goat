@@ -260,6 +260,12 @@ pub(super) fn map_uds_error(err: Option<super::UdsError>) -> PhoneError {
         return PhoneError::Transport("UDS error response missing error details".to_owned());
     };
     let code = err.code.trim().to_ascii_lowercase();
+    if code == "accessibility_busy" && err.dispatched == Some(false) {
+        return PhoneError::Busy {
+            code,
+            reason: err.message,
+        };
+    }
     map_normalized_error(code, err.message)
 }
 
@@ -426,7 +432,8 @@ fn map_normalized_error(code: String, message: String) -> PhoneError {
             code,
             reason: message,
         },
-        // Only a read can establish that accessibility contention had no side effects.
+        // Only a read, or a sidecar that says it never dispatched ([map_uds_error]), can establish
+        // that accessibility contention had no side effects.
         "accessibility_busy" => PhoneError::Transport(format!("{code}: {message}")),
         "launch_rejected" => PhoneError::PolicyDenied {
             code: "launch_rejected".to_owned(),

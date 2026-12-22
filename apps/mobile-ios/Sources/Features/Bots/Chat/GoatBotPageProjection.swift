@@ -39,6 +39,7 @@ enum GoatBotPageProjection {
         var activeRunID: String?
         var sawRunLifecycle = false
         var hiddenCompletedIndices: Set<Int> = []
+        let approvalCardsByItemID = approvalCards(in: rawEntries)
 
         func isRunAnswered(_ runID: String?) -> Bool {
             guard let runID, knownRunIDs.contains(runID), let wm = runWatermarks[runID] else { return false }
@@ -249,10 +250,8 @@ enum GoatBotPageProjection {
         }
 
         func recordOpenApproval(_ obj: [String: Any], isCheckpoint: Bool = false) {
-            guard let approval = parseOpenApproval(obj, isCheckpoint: isCheckpoint, canOperate: canOperate),
-                  !resolvedRequestIDs.contains(approval.requestID) else {
-                return
-            }
+            guard let approval = parseOpenApproval(obj, isCheckpoint: isCheckpoint, canOperate: canOperate, card: nonEmpty(obj["itemId"]).flatMap { approvalCardsByItemID[$0] }),
+                  !resolvedRequestIDs.contains(approval.requestID) else { return }
             if openApprovalsByID[approval.requestID] == nil { approvalOrder.append(approval.requestID) }
             openApprovalsByID[approval.requestID] = approval
         }
@@ -335,6 +334,8 @@ enum GoatBotPageProjection {
             case "request.opened", "request_opened":
                 recordOpenApproval(entry)
                 recordOpenQuestion(entry)
+            case "session.cleared":
+                rows.append(sessionClearedRow(entry, index: index, at: resolvedDate))
             case "request.resolved", "request_resolved":
                 if let reqID = nonEmpty(entry["requestId"]) ?? nonEmpty(entry["id"]) {
                     resolvedRequestIDs.insert(reqID)

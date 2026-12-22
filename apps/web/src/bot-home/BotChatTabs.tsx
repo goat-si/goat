@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { BotProfile, ExpectedPoolOwner, MachineRef } from "@goat2/contracts-rs";
 import { botSessionCard, type BotRowData } from "../host/cardSelectors.ts";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
+import { useHostStatusFlag } from "../host/hostStatusFlag.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { useWebT } from "../i18n/index.ts";
 import { poolMainReaderFor } from "./poolMainBot.ts";
@@ -100,6 +101,7 @@ function PendingHubChat({ id, machine }: { id: string; machine: MachineRef }) {
 
 export function useBotChatSelection(selected: BotRowData | null, localBots: Readonly<Record<string, BotProfile>>) {
   const client = useClient();
+  const servesTabs = useHostStatusFlag(client, (c) => c.botChatTabs()) === true;
   const machine = selected?.card?.machine;
   const profile = selected?.poolProfile ?? (selected && !machine ? localBots[selected.botId] : undefined);
   const active = useActiveBotChat(profile, machine);
@@ -112,7 +114,7 @@ export function useBotChatSelection(selected: BotRowData | null, localBots: Read
   const pending = target && extra && !card ? <PendingHubChat id={threadKey(extra, machine)} machine={target.machine} /> : null;
   const bot = pending || (selected?.poolProfile && !selected.card) ? null
     : selected && card ? { ...selected, threadId: card.id, card, tabThreadId: card.id } : selected;
-  const show = profile && (!machine || target) && !profile.archivedAt && (client.botChatTabs() || (profile.chatTabs?.length ?? 0) > 0);
+  const show = profile && (!machine || target) && !profile.archivedAt && (servesTabs || (profile.chatTabs?.length ?? 0) > 0);
   const tabs = show && profile && active
     ? <BotChatTabs key={JSON.stringify([profile.botId, selected?.poolKey])} bot={profile} target={target} activeThreadId={pending ? active : bot?.threadId ?? profile.sessionThreadId} />
     : null;

@@ -81,6 +81,8 @@ pub(crate) mod side_chat;
 #[cfg(test)]
 mod start_gate_tests;
 mod stop_agents;
+#[cfg(test)]
+mod storage_reclaim_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_hosts;
 pub mod thread_list;

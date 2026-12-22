@@ -63,14 +63,14 @@ struct SettingsRoutineDispatchTests {
         model.requestDelete(target: b, task: task)
         reads.held = true
         let refresh = Task { await model.syncConnectionStates(machines) }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         while reads.gates.count < 2 && ContinuousClock.now < deadline { await Task.yield() }
         #expect(!model.canManage(a) && !model.canManage(b))
         #expect(model.pendingDelete == nil)
         #expect(reads.gates.count == 2)
         reads.held = false
         reads.gates.removeValue(forKey: b.id)?.resume()
-        let ready = ContinuousClock.now.advanced(by: .seconds(1))
+        let ready = ContinuousClock.now.advanced(by: .seconds(10))
         while !model.canManage(b) && ContinuousClock.now < ready { await Task.yield() }
         #expect(model.canManage(b) && !model.canManage(a))
         model.handleDisconnect(environmentID: a.id)

@@ -237,34 +237,6 @@ class TerminalLiveInput {
     }
 }
 
-/** Keys of a hardware keyboard that a text field would swallow or use for its own cursor. Null leaves the key alone. */
-internal fun terminalHardwareKeySequence(key: Key, shift: Boolean, ctrl: Boolean, alt: Boolean): String? {
-    if (ctrl && !alt) {
-        val letter = (key.nativeKeyCodeLetter() ?: return null)
-        return TerminalControlSequence.encodeCtrl(letter)
-    }
-    if (ctrl || alt) return null
-    return when (key) {
-        Key.Enter, Key.NumPadEnter -> "\r"
-        Key.Tab -> if (shift) TerminalQuickKey.SHIFT_TAB.sequence else TerminalQuickKey.TAB.sequence
-        Key.Escape -> TerminalQuickKey.ESCAPE.sequence
-        Key.DirectionUp -> TerminalQuickKey.ARROW_UP.sequence
-        Key.DirectionDown -> TerminalQuickKey.ARROW_DOWN.sequence
-        Key.DirectionLeft -> if (shift) TerminalQuickKey.SHIFT_LEFT.sequence else TerminalQuickKey.ARROW_LEFT.sequence
-        Key.DirectionRight -> TerminalQuickKey.ARROW_RIGHT.sequence
-        Key.MoveHome -> TerminalQuickKey.HOME.sequence
-        Key.MoveEnd -> TerminalQuickKey.END.sequence
-        Key.PageUp -> TerminalQuickKey.PAGE_UP.sequence
-        Key.PageDown -> TerminalQuickKey.PAGE_DOWN.sequence
-        else -> null
-    }
-}
-
-private fun Key.nativeKeyCodeLetter(): Char? {
-    val code = (keyCode shr 32).toInt()
-    return if (code in android.view.KeyEvent.KEYCODE_A..android.view.KeyEvent.KEYCODE_Z) 'a' + (code - android.view.KeyEvent.KEYCODE_A) else null
-}
-
 /** The invisible field that receives the keyboard while keys go straight to the shell. */
 @Composable
 internal fun TerminalLiveInputField(
@@ -293,16 +265,18 @@ internal fun TerminalLiveInputField(
             .alpha(0f)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown || event.isMetaPressed) return@onPreviewKeyEvent false
-                if (event.isCtrlPressed && event.key == Key.V) {
+                // Right Alt types a layout's extra characters, such as @ on a German keyboard: that is text.
+                if (event.nativeKeyEvent.typesLayoutCharacterWithAlt()) return@onPreviewKeyEvent false
+                if (event.isCtrlPressed && !event.isAltPressed && event.key == Key.V) {
                     onPasteShortcut()
                     return@onPreviewKeyEvent true
                 }
-                if (event.key == Key.Backspace && input.isEmpty) {
+                val chord = terminalHardwareKeySequence(event.key, event.isShiftPressed, event.isCtrlPressed, event.isAltPressed)
+                if (chord == null && event.key == Key.Backspace && input.isEmpty) {
                     onKeys(TerminalLiveInput.DEL)
                     return@onPreviewKeyEvent true
                 }
-                val keys = terminalHardwareKeySequence(event.key, event.isShiftPressed, event.isCtrlPressed, event.isAltPressed)
-                    ?: return@onPreviewKeyEvent false
+                val keys = chord ?: return@onPreviewKeyEvent false
                 sendAfterPending(keys)
                 true
             }

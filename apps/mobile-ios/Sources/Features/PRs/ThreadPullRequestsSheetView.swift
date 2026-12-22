@@ -10,20 +10,17 @@ public struct ThreadPullRequestsContentView: View {
     public let isLoading: Bool
     public let onSelectLink: (ThreadLinkedPullRequestRecord) -> Void
     public let onToggleWatch: (ThreadLinkedPullRequestRecord) -> Void
-    public let onUnlink: (ThreadLinkedPullRequestRecord) -> Void
 
     public init(
         links: [ThreadLinkedPullRequestRecord],
         isLoading: Bool = false,
         onSelectLink: @escaping (ThreadLinkedPullRequestRecord) -> Void = { _ in },
-        onToggleWatch: @escaping (ThreadLinkedPullRequestRecord) -> Void = { _ in },
-        onUnlink: @escaping (ThreadLinkedPullRequestRecord) -> Void = { _ in }
+        onToggleWatch: @escaping (ThreadLinkedPullRequestRecord) -> Void = { _ in }
     ) {
         self.links = links
         self.isLoading = isLoading
         self.onSelectLink = onSelectLink
         self.onToggleWatch = onToggleWatch
-        self.onUnlink = onUnlink
     }
 
     private var openCount: Int {
@@ -73,8 +70,7 @@ public struct ThreadPullRequestsContentView: View {
                                     openURL(url)
                                 }
                             },
-                            onToggleWatch: { onToggleWatch(link) },
-                            onUnlink: { onUnlink(link) }
+                            onToggleWatch: { onToggleWatch(link) }
                         )
                         .background(
                             palette.card.color,
@@ -111,7 +107,6 @@ public struct ThreadLinkedPullRequestRowView: View {
     public let onCopyLink: () -> Void
     public let onOpenInBrowser: () -> Void
     public let onToggleWatch: () -> Void
-    public let onUnlink: () -> Void
 
     public init(
         link: ThreadLinkedPullRequestRecord,
@@ -119,8 +114,7 @@ public struct ThreadLinkedPullRequestRowView: View {
         onSelect: @escaping () -> Void,
         onCopyLink: @escaping () -> Void,
         onOpenInBrowser: @escaping () -> Void,
-        onToggleWatch: @escaping () -> Void,
-        onUnlink: @escaping () -> Void
+        onToggleWatch: @escaping () -> Void
     ) {
         self.link = link
         self.showSeparator = showSeparator
@@ -128,7 +122,6 @@ public struct ThreadLinkedPullRequestRowView: View {
         self.onCopyLink = onCopyLink
         self.onOpenInBrowser = onOpenInBrowser
         self.onToggleWatch = onToggleWatch
-        self.onUnlink = onUnlink
     }
 
     private var leadingIndent: CGFloat {
@@ -169,12 +162,24 @@ public struct ThreadLinkedPullRequestRowView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     metaRow
-                    Text(link.title ?? "Waiting for host state")
-                        .font(GoatTokens.Typography.rowTitle)
-                        .foregroundStyle(palette.foreground.color)
-                        .multilineTextAlignment(.leading)
-                        .lineLimit(2)
-                        .truncationMode(.tail)
+                    // The line above is full once a pull request has checks, a review, a stack and a time.
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(link.title ?? "Waiting for host state")
+                            .font(GoatTokens.Typography.rowTitle)
+                            .foregroundStyle(palette.foreground.color)
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(2)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if link.additions > 0 || link.deletions > 0 {
+                            PullRequestDiffStatsView(
+                                additions: link.additions,
+                                deletions: link.deletions,
+                                compact: true
+                            )
+                            .fixedSize()
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -219,15 +224,6 @@ public struct ThreadLinkedPullRequestRowView: View {
                         )
                     }
                 }
-
-                if link.canEdit {
-                    Button(role: .destructive, action: onUnlink) {
-                        Label(
-                            link.source == "stack" ? "Dismiss from thread" : "Unlink from thread",
-                            systemImage: "xmark"
-                        )
-                    }
-                }
             }
         }
         .accessibilityLabel(accessibilitySummary)
@@ -266,6 +262,7 @@ public struct ThreadLinkedPullRequestRowView: View {
                         .foregroundStyle(palette.foregroundMuted.color)
                         .goatTabularDigits()
                 }
+                .fixedSize()
             }
 
             if showsWatchingIndicator {
@@ -284,14 +281,6 @@ public struct ThreadLinkedPullRequestRowView: View {
                 Image(systemName: review.symbolName)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(review.color(in: palette))
-            }
-
-            if link.additions > 0 || link.deletions > 0 {
-                PullRequestDiffStatsView(
-                    additions: link.additions,
-                    deletions: link.deletions,
-                    compact: true
-                )
             }
 
             if let updatedAtMs = link.updatedAtMs, updatedAtMs > 0 {
@@ -313,6 +302,8 @@ public struct ThreadLinkedPullRequestRowView: View {
         if let state = link.state {
             parts.append(link.isDraft ? "Draft" : state.rawValue)
         }
+        if let author = link.author { parts.append("by \(author.login)") }
+        if let stack = link.stack { parts.append("\(stack.position) of \(stack.total) in stack") }
         if showsWatchingIndicator {
             parts.append("watching")
         }
@@ -338,8 +329,6 @@ public struct ThreadPullRequestsSheetView: View {
 
     @State private var links: [ThreadLinkedPullRequestRecord]
     @State private var isLoading: Bool = false
-    @State private var isLinkPromptPresented: Bool = false
-    @State private var linkInputText: String = ""
     @State private var activeAlert: PullRequestListAlert?
     @State private var hasLoadedOnce: Bool
 
@@ -370,18 +359,13 @@ public struct ThreadPullRequestsSheetView: View {
         )
     }
 
-    private var canLink: Bool {
-        links.first?.canLink ?? true
-    }
-
     public var body: some View {
         ScrollView {
             ThreadPullRequestsContentView(
                 links: links,
                 isLoading: isLoading,
                 onSelectLink: handleOpenLink,
-                onToggleWatch: { link in Task { await toggleWatch(link) } },
-                onUnlink: { link in Task { await unlink(link) } }
+                onToggleWatch: { link in Task { await toggleWatch(link) } }
             )
         }
         .background(palette.sheet.color.ignoresSafeArea())
@@ -400,39 +384,11 @@ public struct ThreadPullRequestsSheetView: View {
                 }
                 .accessibilityLabel("Close linked pull requests")
             }
-
-            if canLink {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        linkInputText = ""
-                        isLinkPromptPresented = true
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(palette.icon.color)
-                    }
-                    .accessibilityLabel("Link pull request")
-                }
-            }
         }
         .task(id: thread) {
             if !hasLoadedOnce {
                 await reloadLinks()
             }
-        }
-        .alert("Link pull request", isPresented: $isLinkPromptPresented) {
-            TextField("Pull request URL or #42", text: $linkInputText)
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                #endif
-                .autocorrectionDisabled(true)
-            Button("Cancel", role: .cancel) {}
-            Button("Link") {
-                let candidate = linkInputText.trimmingCharacters(in: .whitespacesAndNewlines)
-                Task { await linkPullRequest(input: candidate) }
-            }
-        } message: {
-            Text("Paste a pull request URL, or enter 123 / #123 for this thread's repository.")
         }
         .alert(
             activeAlert?.title ?? "",
@@ -463,24 +419,6 @@ public struct ThreadPullRequestsSheetView: View {
         }
     }
 
-    private func linkPullRequest(input: String) async {
-        guard !input.isEmpty else {
-            activeAlert = PullRequestListAlert(
-                title: "Couldn't link this pull request",
-                message: "Use a pull request URL, 123, or #123."
-            )
-            return
-        }
-        do {
-            links = try await client.linkThreadPullRequest(thread: thread, input: input)
-        } catch {
-            activeAlert = PullRequestListAlert(
-                title: "Couldn't link this pull request",
-                message: error.localizedDescription
-            )
-        }
-    }
-
     private func toggleWatch(_ link: ThreadLinkedPullRequestRecord) async {
         do {
             links = try await client.setThreadPullRequestWatch(
@@ -491,20 +429,6 @@ public struct ThreadPullRequestsSheetView: View {
         } catch {
             activeAlert = PullRequestListAlert(
                 title: "Couldn't change watching",
-                message: error.localizedDescription
-            )
-        }
-    }
-
-    private func unlink(_ link: ThreadLinkedPullRequestRecord) async {
-        do {
-            links = try await client.unlinkThreadPullRequest(
-                thread: thread,
-                pullRequestURL: link.url
-            )
-        } catch {
-            activeAlert = PullRequestListAlert(
-                title: "Couldn't unlink this pull request",
                 message: error.localizedDescription
             )
         }

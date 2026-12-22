@@ -45,6 +45,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -86,12 +87,14 @@ internal class LiveGoatBotFullService(
     @Volatile private var cachedNotes: List<GoatBotMemoryNote> = emptyList()
     private val work = LiveBotWorkTasks()
     @Volatile private var cachedRoutines: List<GoatBotRoutine> = emptyList()
+    @Volatile private var routinesError: String? = null
     @Volatile private var cachedProposals: List<GoatBotProposal> = emptyList()
     @Volatile private var cachedLibraryFiles: List<GoatBotLibraryFile> = emptyList()
     @Volatile private var cachedLibraryTruncated: Boolean = false
     @Volatile private var cachedLibrarySupported: Boolean = true
     @Volatile private var cachedProactive: GoatBotProactiveState = GoatBotProactiveState()
     @Volatile private var activeChatTabThreadId: String? = null
+    @Volatile private var lastThread: Pair<String?, String>? = null
     @Volatile private var pendingModelOverride: PendingBotModelOverride? = null
     @Volatile private var pendingDeferredSwitch: PendingBotDeferredSwitch? = null
     @Volatile private var lastSnapshot: GoatBotFullSnapshot? = null
@@ -163,7 +166,12 @@ internal class LiveGoatBotFullService(
             ?: route.hostStatus?.poolMain?.botId?.takeIf { it.isNotBlank() }
             ?: "goat"
 
-    private fun activeRawThreadId(route: BotTargetRoute, profile: LiveBotProfile?): String? {
+    /** The computer takes its bot list along when it goes away, but a message written then still needs the thread. */
+    private fun activeRawThreadId(route: BotTargetRoute, profile: LiveBotProfile?): String? =
+        currentRawThreadId(route, profile)?.also { lastThread = route.effectiveEnvId to it }
+            ?: lastThread?.takeIf { profile == null && it.first == route.effectiveEnvId }?.second
+
+    private fun currentRawThreadId(route: BotTargetRoute, profile: LiveBotProfile?): String? {
         activeChatTabThreadId?.takeIf { it.isNotBlank() }?.let { return LiveGoatBotFullSupport.stripRawThreadId(it) }
         profile?.session?.takeIf { it.isNotBlank() }?.let { return LiveGoatBotFullSupport.stripRawThreadId(it) }
         val ws = runtime.workspaceFlow.value
@@ -184,11 +192,13 @@ internal class LiveGoatBotFullService(
     private suspend fun ensureThreadLoaded(route: BotTargetRoute, rawTid: String, forceReadPage: Boolean) {
         val scopedKey = HostScopedThreadId.format(route.effectiveEnvId, rawTid)
         activeScopedThreadFlow.value = scopedKey
+        runtime.threadFlows.getOrPut(scopedKey) { MutableStateFlow(runtime.defaultThreadSnapshot(scopedKey)) }
+        runtime.refreshOutboxSnapshots()
         val transport = route.transportEnvId ?: return
         if (!runtime.isDirectlyConnected(transport)) return
         val socketId = runtime.resolveAttachedSocket(transport)?.socketId ?: return
         if (!route.isRemoteHub) {
-            runtime.ensureThreadSubscribed(HostScopedThreadId(transport, rawTid), loadInitialPage = false)
+            runtime.subscribeForScreen(HostScopedThreadId(transport, rawTid), loadInitialPage = false)
         } else if (subscribedRemoteThreadSockets.put(scopedKey, socketId) != socketId) {
             val subParams = JSONObject().put("threadId", rawTid).withRoute(route, runtime, includeExpectedPoolOwner = false)
             runtime.subscribeOnHost("bot-thread:$scopedKey", transport, LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD, subParams)
@@ -328,6 +338,8 @@ internal class LiveGoatBotFullService(
         if (rawTid != null) {
             activeScopedThreadFlow.value = HostScopedThreadId.format(route.effectiveEnvId, rawTid)
         }
+        // A message kept from an earlier run of the app shows even while the computer is away.
+        if (!connected && rawTid != null) ensureThreadLoaded(route, rawTid, forceReadPage)
         if (connected) {
             coroutineScope {
                 val threadDeferred = rawTid?.let { async { ensureThreadLoaded(route, it, forceReadPage) } }
@@ -335,6 +347,7 @@ internal class LiveGoatBotFullService(
                     cachedNotes = emptyList()
                     work.clear()
                     cachedRoutines = emptyList()
+                    routinesError = null
                     cachedProposals = emptyList()
                     cachedLibraryFiles = emptyList()
                     cachedLibraryTruncated = false
@@ -349,8 +362,12 @@ internal class LiveGoatBotFullService(
                     threadDeferred?.await()
                     (notesDeferred.await() as? CoreValueResult.Success)?.let { cachedNotes = LiveGoatBotFullSupport.parseNotes(it.value) }
                     (workDeferred.await() as? CoreValueResult.Success)?.let { work.listed(it.value, directHubEnv) }
-                    (schedDeferred.await() as? CoreValueResult.Success)?.let {
-                        cachedRoutines = LiveGoatBotFullSupport.parseRoutines(it.value, sessionAdapter, directHubEnv)
+                    when (val listed = schedDeferred.await()) {
+                        is CoreValueResult.Failure -> routinesError = listed.message
+                        is CoreValueResult.Success -> {
+                            cachedRoutines = LiveGoatBotFullSupport.parseRoutines(listed.value, sessionAdapter, directHubEnv)
+                            routinesError = null
+                        }
                     }
                     (proposalsDeferred.await() as? CoreValueResult.Success)?.let { cachedProposals = LiveGoatBotFullSupport.parseProposals(it.value) }
                     (filesDeferred.await() as? M4CResult.Success)?.let { listing ->
@@ -402,11 +419,12 @@ internal class LiveGoatBotFullService(
         )
         val directHubEnv = LiveGoatBotRouting.resolveDirectHubEnvironmentId(route, runtime)
         val hasDirectHub = directHubEnv != null
+        val canRelay = LiveGoatBotRelay.carrier(route, runtime) != null
         val botSummary = LiveGoatBotFullSupport.matchWorkspaceBot(ws.bots, botId, route.effectiveEnvId)
-        val isMember = profile?.entry?.isMain == false || (!botId.isNullOrBlank() && botSummary?.isMain != true)
+        val isMember = profile?.entry?.isMain == false || (!botId.isNullOrBlank() && botId != "goat" && botSummary?.isMain != true)
         val openTabs = buildOpenTabs(profile)
         val activeTabId = openTabs.firstOrNull { it.threadId == rawTid }?.tabId ?: openTabs.firstOrNull()?.tabId
-        val canReopenClosed = hasDirectHub && profile?.chatTabs?.any { !it.closedAt.isNullOrBlank() } == true
+        val canReopenClosed = canRelay && profile?.chatTabs?.any { !it.closedAt.isNullOrBlank() } == true
         val activeRunId = scopedKey?.let { key ->
             val threadRunning = runtime.threadFlows[key]?.value?.isStreaming == true
             val cardRunning = ws.threads.firstOrNull { it.id == key }?.isRunning == true
@@ -431,20 +449,24 @@ internal class LiveGoatBotFullService(
             isOnline = online,
             entries = entries,
             routines = cachedRoutines,
+            routinesKnown = routinesError == null,
+            routinesError = routinesError,
             isMember = isMember,
-            chatTabsSupported = hasDirectHub,
+            chatTabsSupported = canRelay,
             canReopenClosedChat = canReopenClosed,
             libraryFiles = cachedLibraryFiles,
             librarySupported = cachedLibrarySupported,
             libraryTruncated = cachedLibraryTruncated,
             memoryNotes = cachedNotes,
             attachmentsSupported = rawTid != null && hasDirectHub,
-            canResetSession = rawTid != null && hasDirectHub,
-            canResetBotMemory = hasDirectHub,
+            canResetSession = rawTid != null && canRelay,
+            canResetBotMemory = canRelay,
             activeRunId = activeRunId,
             availableModels = availableModels,
             selectedModel = selectedModel,
             deferredModelSwitch = deferredSwitch,
+            canQueueOffline = rawTid != null && transport != null,
+            followUpDefault = LiveGoatBotParityCalls.followUpDefault(settingsService),
             availability = if (online) GoatBotAvailability.READY else GoatBotAvailability.OFFLINE,
             environmentId = route.effectiveEnvId,
             computersCount = ws.hosts.size,
@@ -491,16 +513,14 @@ internal class LiveGoatBotFullService(
 
     override suspend fun resetSession(): M4CResult<GoatBotFullSnapshot> {
         val route = resolveRoute()
-        val targetEnv = when (val resolved = requireDirectHubEnv(route, "Resetting bot session")) {
-            is M4CResult.Failure -> return resolved
-            is M4CResult.Success -> resolved.value
-        }
+        val carrier = LiveGoatBotRelay.carrier(route, runtime) ?: return needsDirectHub("Resetting bot session")
         val profile = resolveProfile(route, refreshRemote = false)
         val rawTid = activeRawThreadId(route, profile)
             ?: return M4CResult.Failure(M4CServiceError.ValidationFailed("Bot session thread is not ready yet."))
         val cid = freshCid()
-        val params = LiveGoatBotFrameBuilders.clearSessionParams(sessionAdapter, cid, rawTid)
-        return when (val res = runtime.performCanonicalRpc(targetEnv, "clear_session", params, cid)) {
+        // The relay checks the Hub thread itself, so this frame carries the machine alone (phone_roster.rs).
+        val params = carrier.address(LiveGoatBotFrameBuilders.clearSessionParams(sessionAdapter, cid, rawTid), withOwner = false)
+        return when (val res = runtime.performCanonicalRpc(carrier.environmentId, "clear_session", params, cid)) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> {
                 val scopedKey = HostScopedThreadId.format(route.effectiveEnvId, rawTid)
@@ -532,23 +552,16 @@ internal class LiveGoatBotFullService(
         return rpcThenSnapshot(route.transportEnvId, LiveGoatCoreClient.METHOD_RESOLVE_REQUEST, params)
     }
 
-    private fun requireDirectHubEnv(route: BotTargetRoute, action: String): M4CResult<String> {
-        val directHubEnv = LiveGoatBotRouting.resolveDirectHubEnvironmentId(route, runtime)
-        if (directHubEnv != null) return M4CResult.Success(directHubEnv)
-        return if (route.isRemoteHub) {
-            val hubName = LiveGoatBotRouting.hubDisplayName(route, runtime)
-            M4CResult.Failure(M4CServiceError.ValidationFailed("$action requires connecting directly to $hubName."))
-        } else {
-            M4CResult.Failure(M4CServiceError.Offline("No host connected."))
-        }
+    private fun directHubEnvOrNull(): String? = LiveGoatBotRouting.resolveDirectHubEnvironmentId(resolveRoute(), runtime)
+
+    private fun needsDirectHub(action: String): M4CResult.Failure {
+        val route = resolveRoute()
+        if (!route.isRemoteHub) return M4CResult.Failure(M4CServiceError.Offline("No host connected."))
+        return M4CResult.Failure(M4CServiceError.ValidationFailed("$action requires connecting directly to ${LiveGoatBotRouting.hubDisplayName(route, runtime)}."))
     }
 
     override suspend fun resolveProposal(proposalId: String, accept: Boolean): M4CResult<GoatBotFullSnapshot> {
-        val route = resolveRoute()
-        val targetEnv = when (val resolved = requireDirectHubEnv(route, "Resolving bot proposals")) {
-            is M4CResult.Failure -> return resolved
-            is M4CResult.Success -> resolved.value
-        }
+        val targetEnv = directHubEnvOrNull() ?: return needsDirectHub("Resolving bot proposals")
         return rpcThenSnapshot(targetEnv, "resolve_bot_proposal", JSONObject().put("proposalId", proposalId).put("accept", accept))
     }
 
@@ -575,40 +588,28 @@ internal class LiveGoatBotFullService(
     }
 
     override suspend fun setRoutineEnabled(routineId: String, enabled: Boolean): M4CResult<GoatBotFullSnapshot> {
-        val targetEnv = when (val resolved = requireDirectHubEnv(resolveRoute(), "Managing routines")) {
-            is M4CResult.Failure -> return resolved
-            is M4CResult.Success -> resolved.value
-        }
+        val targetEnv = directHubEnvOrNull() ?: return needsDirectHub("Managing routines")
         return when (val res = settingsService.setScheduledTaskEnabled(targetEnv, routineId, enabled)) {
             is M4CResult.Failure -> res; is M4CResult.Success -> loadSnapshot()
         }
     }
 
     override suspend fun runRoutineNow(routineId: String): M4CResult<GoatBotFullSnapshot> {
-        val targetEnv = when (val resolved = requireDirectHubEnv(resolveRoute(), "Running routines")) {
-            is M4CResult.Failure -> return resolved
-            is M4CResult.Success -> resolved.value
-        }
+        val targetEnv = directHubEnvOrNull() ?: return needsDirectHub("Running routines")
         return when (val res = settingsService.runScheduledTaskNow(targetEnv, routineId)) {
             is M4CResult.Failure -> res; is M4CResult.Success -> loadSnapshot()
         }
     }
 
     override suspend fun saveCheckIn(context: BotRoutineContext, request: ScheduledTaskUpsertRequest): M4CResult<GoatBotFullSnapshot> {
-        val targetEnv = when (val resolved = requireDirectHubEnv(resolveRoute(), "Managing routines")) {
-            is M4CResult.Failure -> return resolved
-            is M4CResult.Success -> resolved.value
-        }
+        val targetEnv = directHubEnvOrNull() ?: return needsDirectHub("Managing routines")
         return when (val res = settingsService.upsertScheduledTask(targetEnv, request)) {
             is M4CResult.Failure -> res; is M4CResult.Success -> loadSnapshot()
         }
     }
 
     override suspend fun deleteRoutine(context: BotRoutineContext, routineId: String): M4CResult<GoatBotFullSnapshot> {
-        val targetEnv = when (val resolved = requireDirectHubEnv(resolveRoute(), "Managing routines")) {
-            is M4CResult.Failure -> return resolved
-            is M4CResult.Success -> resolved.value
-        }
+        val targetEnv = directHubEnvOrNull() ?: return needsDirectHub("Managing routines")
         return when (val res = settingsService.deleteScheduledTask(targetEnv, routineId)) {
             is M4CResult.Failure -> res; is M4CResult.Success -> loadSnapshot()
         }
@@ -624,10 +625,7 @@ internal class LiveGoatBotFullService(
 
     private suspend fun switchChatTab(op: String, closeThreadId: String? = null): M4CResult<GoatBotFullSnapshot> {
         val route = resolveRoute()
-        val targetEnv = when (val resolved = requireDirectHubEnv(route, "Managing chat tabs")) {
-            is M4CResult.Failure -> return resolved
-            is M4CResult.Success -> resolved.value
-        }
+        val carrier = LiveGoatBotRelay.carrier(route, runtime) ?: return needsDirectHub("Managing chat tabs")
         val profile = resolveProfile(route, refreshRemote = false)
         val cid = freshCid()
         val params = runCatching {
@@ -636,7 +634,7 @@ internal class LiveGoatBotFullService(
                 profile?.session?.let(LiveGoatBotFullSupport::stripRawThreadId),
             )
         }.getOrElse { return M4CResult.Failure(M4CServiceError.ValidationFailed(it.message ?: "Invalid chat tab operation.")) }
-        return when (val res = runtime.performCanonicalRpc(targetEnv, "bot_chat_tab", params, cid)) {
+        return when (val res = runtime.performCanonicalRpc(carrier.environmentId, "bot_chat_tab", carrier.address(params, withOwner = true), cid)) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> {
                 if (op == "close" && activeChatTabThreadId == closeThreadId) {
@@ -654,13 +652,10 @@ internal class LiveGoatBotFullService(
 
     override suspend fun resetBotMemory(): M4CResult<GoatBotFullSnapshot> {
         val route = resolveRoute()
-        val targetEnv = when (val resolved = requireDirectHubEnv(route, "Resetting bot memory")) {
-            is M4CResult.Failure -> return resolved
-            is M4CResult.Success -> resolved.value
-        }
+        val carrier = LiveGoatBotRelay.carrier(route, runtime) ?: return needsDirectHub("Resetting bot memory")
         val profile = resolveProfile(route, refreshRemote = false)
         val params = LiveGoatBotFrameBuilders.resetBotMemoryParams(sessionAdapter, freshCid(), resolvedBotId(route, profile))
-        return rpcThenSnapshot(targetEnv, "reset_bot_memory", params)
+        return rpcThenSnapshot(carrier.environmentId, "reset_bot_memory", carrier.address(params, withOwner = true))
     }
 
     // ---- Proactive Bot (`proactive_action`; S3-08) ----
@@ -695,10 +690,7 @@ internal class LiveGoatBotFullService(
     }
 
     override suspend fun createRoutine(prompt: String): M4CResult<GoatBotFullSnapshot> {
-        val targetEnv = when (val resolved = requireDirectHubEnv(resolveRoute(), "Creating routines")) {
-            is M4CResult.Failure -> return resolved
-            is M4CResult.Success -> resolved.value
-        }
+        val targetEnv = directHubEnvOrNull() ?: return needsDirectHub("Creating routines")
         val params = LiveGoatBotFrameBuilders.createRoutineParams(sessionAdapter, freshCid(), prompt)
         return rpcThenSnapshot(targetEnv, "create_scheduled_task", params)
     }
@@ -781,6 +773,7 @@ internal class LiveGoatBotFullService(
         )
         if (scopedKey != null) {
             base.add(runtime.threadFlows.getOrPut(scopedKey) { MutableStateFlow(runtime.defaultThreadSnapshot(scopedKey)) }.drop(1).map { Unit })
+            base.add(ServerQueueAndHoldStore.observe(scopedKey).drop(1).map { Unit })
             base.add(runtime.streamingDeltaFlows.getOrPut(scopedKey) { MutableStateFlow("") }.drop(1).map { Unit })
         }
         merge(*base.toTypedArray())

@@ -110,14 +110,48 @@ public final class GoatDiagnosticsRustCollector: @unchecked Sendable {
     }
 }
 
+/// The offline copies of opened threads, the scopes of `conversations.sqlite`. The host has every one of them, so all
+/// can go. Drafts, the outbox and notes are not scopes, and this deletes nothing else.
+protocol NativeThreadBaselineStorageBridge: AnyObject, Sendable {
+    /// Bytes of the stored thread copies. SQLite keeps its file size after a delete, so the file size would mislead.
+    func threadBaselineStorageBytes() throws -> Int64
+    func removeAllThreadBaselines() throws
+}
+
+#if canImport(GoatClientCore)
+extension UniFFINativeClientBridge: NativeThreadBaselineStorageBridge {
+    func threadBaselineStorageBytes() throws -> Int64 {
+        let cache = conversationCache
+        let generation = cache.generation()
+        return try cache.listScopes(generation: generation, kind: .required).reduce(0) { total, scope in
+            guard let stored = try cache.loadScope(generation: generation, kind: .required, scope: scope) else { return total }
+            return total + Int64(stored.baseline.count) + stored.deltas.reduce(0) { $0 + Int64($1.payload.count) }
+        }
+    }
+
+    func removeAllThreadBaselines() throws {
+        let cache = conversationCache
+        let generation = cache.generation()
+        let scopes = try cache.listScopes(generation: generation, kind: .required)
+        // One transaction takes at most 1024 operations.
+        for start in stride(from: 0, to: scopes.count, by: 512) {
+            let ops = scopes[start..<min(start + 512, scopes.count)].map { CacheWriteOp.removeScope(scope: $0) }
+            _ = try cache.writeBatch(generation: generation, kind: .essential, ops: ops)
+        }
+    }
+}
+#endif
+
 extension LiveGoatCoreClient {
     // MARK: - Library & Settings
 
     public func loadLibrarySettings(identity: GoatAppIdentity) async throws -> LibrarySettingsSnapshot {
+        try await loadLibrarySettings(identity: identity, cacheStorage: .live)
+    }
+
+    func loadLibrarySettings(identity: GoatAppIdentity, cacheStorage: GoatClientCacheStorage) async throws -> LibrarySettingsSnapshot {
         let metrics = bridge.metricsSnapshot()
-        let (privacy, appearance, cleared, machineCount) = lock.withLock {
-            (notificationPrivacy, appearancePreference, lastClearedLabel, machineOrder.count)
-        }
+        let (privacy, appearance) = lock.withLock { (notificationPrivacy, appearancePreference) }
         let routeSummary = "FFI batches=\(metrics.ffiDrainBatchesTotal) events=\(metrics.rustInternalEventsTotal) rpc=\(metrics.rpcRequestsSentTotal)/\(metrics.rpcResponsesReceivedTotal)"
         let sqliteSummary = "open=\(metrics.activeOpenConnections) quiesces=\(metrics.quiesceCount) surface=\(metrics.activeSurface)"
         GoatDiagnosticsRustCollector.shared.record(
@@ -125,14 +159,6 @@ extension LiveGoatCoreClient {
             component: "library.settings",
             message: routeSummary,
             fields: ["sqlite": sqliteSummary, "channel": identity.penChannel.rawValue]
-        )
-        let storage = StorageCacheBreakdown(
-            volatileRenderCacheBytes: Int64(metrics.ffiDrainBytesTotal),
-            volatileMediaThumbnailBytes: 0,
-            volatileOfflineThreadsBytes: 0,
-            durableMetadataCount: machineCount,
-            pairedMachineCredentialsCount: machineCount,
-            lastClearedLabel: cleared
         )
         let diagnostics = DiagnosticsSnapshot(
             appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0",
@@ -146,8 +172,28 @@ extension LiveGoatCoreClient {
         return LibrarySettingsSnapshot(
             notificationPrivacy: privacy,
             appearance: appearance,
-            storage: storage,
+            storage: measuredStorage(cacheStorage),
             diagnostics: diagnostics
+        )
+    }
+
+    /// What the cache files take on disk now.
+    private func measuredStorage(_ cacheStorage: GoatClientCacheStorage) -> StorageCacheBreakdown {
+        let usage = cacheStorage.measure()
+        var offlineThreadBytes: Int64 = 0
+        do {
+            offlineThreadBytes = try (bridge as? any NativeThreadBaselineStorageBridge)?.threadBaselineStorageBytes() ?? 0
+        } catch {
+            GoatCoreLog.warning("Could not measure offline threads: \(error)")
+        }
+        let (cleared, machineCount) = lock.withLock { (lastClearedLabel, machineOrder.count) }
+        return StorageCacheBreakdown(
+            volatileRenderCacheBytes: usage.renderBytes,
+            volatileMediaThumbnailBytes: usage.mediaBytes,
+            volatileOfflineThreadsBytes: offlineThreadBytes,
+            durableMetadataCount: machineCount,
+            pairedMachineCredentialsCount: machineCount,
+            lastClearedLabel: cleared
         )
     }
 
@@ -162,6 +208,10 @@ extension LiveGoatCoreClient {
     }
 
     public func clearVolatileCache() async throws -> StorageCacheBreakdown {
+        try await clearVolatileCache(cacheStorage: .live)
+    }
+
+    func clearVolatileCache(cacheStorage: GoatClientCacheStorage) async throws -> StorageCacheBreakdown {
         _ = bridge.trimMemory()
         trimVolatileCaches()
         ThreadInlineMarkdownRenderer.trimMemory()
@@ -169,17 +219,14 @@ extension LiveGoatCoreClient {
         MarkdownBlockParser.trimMemory()
         BotStatusLinePlainLineCache.clear()
         GoatDiagnosticsRustCollector.shared.clear()
-        let count = lock.withLock { () -> Int in
-            lastClearedLabel = "Just now"
-            return machineOrder.count
+        do {
+            try (bridge as? any NativeThreadBaselineStorageBridge)?.removeAllThreadBaselines()
+        } catch {
+            GoatCoreLog.warning("Could not clear offline threads: \(error)")
         }
-        return StorageCacheBreakdown(
-            volatileRenderCacheBytes: 0,
-            volatileMediaThumbnailBytes: 0,
-            volatileOfflineThreadsBytes: 0,
-            durableMetadataCount: count,
-            pairedMachineCredentialsCount: count,
-            lastClearedLabel: "Just now"
-        )
+        clearWorkspaceMediaCache(storage: cacheStorage)
+        await cacheStorage.clear()
+        lock.withLock { lastClearedLabel = "Just now" }
+        return measuredStorage(cacheStorage)
     }
 }

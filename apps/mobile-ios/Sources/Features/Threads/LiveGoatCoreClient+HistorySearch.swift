@@ -327,7 +327,8 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
             }
             return HistorySearchResult(
                 hits: projected.hits.map { HistorySearchHit(threadId: $0.threadId, title: $0.title, source: $0.source, snippet: $0.snippet, messageId: $0.messageId, messageCreatedAt: $0.messageCreatedAt, hostName: $0.hostName) },
-                localOnly: projected.localOnly, truncated: projected.truncated, indexComplete: projected.indexComplete
+                localOnly: projected.localOnly, truncated: projected.truncated, indexComplete: projected.indexComplete,
+                unavailableHosts: HistorySearchUnavailableHost.list(fromRawJSON: rawJSON)
             )
         } catch {
             engine.applyHistorySearchError(generation: ticket.generation, message: error.localizedDescription, cancelled: error is CancellationError)
@@ -392,7 +393,7 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
         }
         guard !targets.isEmpty else { return .unavailableFallback }
 
-        struct HostBatch: Sendable { let index: Int; let transportEnvID: String; let projected: LiveProjectedHistoryResult?; let sideChatIDs: Set<String>; let error: (any Error)?; let notAvailable: Bool }
+        struct HostBatch: Sendable { let index: Int; let transportEnvID: String; let projected: LiveProjectedHistoryResult?; let sideChatIDs: Set<String>; let error: (any Error)?; let notAvailable: Bool; var gaps: [HistorySearchUnavailableHost] = [] }
         let isMultiHost = targets.count > 1, offsetVal = isMultiHost ? nil : query.cursor?.trimmedNonEmpty.flatMap(UInt32.init).map(Int.init)
         var batches: [HostBatch] = []
         await withTaskGroup(of: HostBatch.self) { group in
@@ -418,7 +419,7 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
                         let sideChats = Set(((raw.flatMap { LiveDevSurfacesCodec.unwrapObject($0, keys: ["searchThreads"]) }?["matches"] as? [[String: Any]]) ?? [])
                             .compactMap { ($0["sideChat"] as? Bool) == true ? ($0["threadId"] as? String)?.trimmedNonEmpty : nil })
                         if case .applied(_, let res) = try engine.applyHistorySearchResponse(generation: ticket.generation, rawHostJSON: raw ?? "", filter: LiveHistorySearchFilter(includeArchived: true, defaultMachineID: target.transportEnvID)) {
-                            return HostBatch(index: idx, transportEnvID: target.transportEnvID, projected: res, sideChatIDs: sideChats, error: nil, notAvailable: false)
+                            return HostBatch(index: idx, transportEnvID: target.transportEnvID, projected: res, sideChatIDs: sideChats, error: nil, notAvailable: false, gaps: HistorySearchUnavailableHost.list(fromRawJSON: raw))
                         }
                         return HostBatch(index: idx, transportEnvID: target.transportEnvID, projected: nil, sideChatIDs: [], error: nil, notAvailable: false)
                     } catch is CancellationError {
@@ -436,6 +437,15 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
         }
         if Task.isCancelled { return .failed(CancellationError()) }
         batches.sort { $0.index < $1.index }
+        // A computer that answered on its own connection, or that the machine filter leaves out, is not a gap.
+        let answered = Set(batches.filter { $0.projected != nil }.map(\.transportEnvID))
+        var gapHosts = Set<String>()
+        let gaps = batches.flatMap(\.gaps).filter { gap in
+            let environmentID = frames.catalog.transportEnvironmentID(forLocalNodeID: gap.host) ?? gap.host
+            let isWanted = query.machineID?.trimmedNonEmpty.map { $0 == environmentID || $0 == gap.host } ?? true
+            return isWanted && !answered.contains(environmentID) && gapHosts.insert(environmentID).inserted
+        }
+        frames.threadList.recordSearchGaps(gaps, query: trimmed)
 
         let liveByScopedID = Dictionary(frames.liveThreads().map { ($0.id, $0) }, uniquingKeysWith: { f, _ in f })
         let pairedEnvIDs = lock.withLock { Set(pairedMachines.keys) }

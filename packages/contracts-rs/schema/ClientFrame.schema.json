@@ -5716,9 +5716,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "deliveryMode": {
+          "$ref": "#/$defs/ProactiveDeliveryMode",
+          "description": "Where a briefing appears. Left off the wire at its default."
+        },
         "enabled": {
-          "default": false,
-          "description": "Master opt-in switch (default false: zero background work until the person opts in).",
+          "default": true,
+          "description": "Master switch (default true). Off means no background work, no database and no model call.",
           "type": "boolean"
         },
         "morningBriefingEnabled": {
@@ -5825,6 +5829,21 @@
         }
       },
       "type": "object"
+    },
+    "ProactiveDeliveryMode": {
+      "description": "Where a proactive briefing appears.",
+      "oneOf": [
+        {
+          "const": "chat_and_card",
+          "description": "A message in the main bot chat, with the structured card for its sources.",
+          "type": "string"
+        },
+        {
+          "const": "card_only",
+          "description": "The structured card alone.",
+          "type": "string"
+        }
+      ]
     },
     "ProactiveLevel": {
       "description": "Overall proactivity dial controlling briefings and contextual nudges.",
@@ -12027,6 +12046,11 @@
           "maxItems": 128,
           "type": "array"
         },
+        "publicWebhookBaseUrl": {
+          "description": "Sets [crate::HostSettings::public_webhook_base_url]. Absent leaves it, an empty string clears it, null\nand an address that is not canonical are invalid. A person's setting: this frame is the only way to\nchange it.",
+          "maxLength": 2048,
+          "type": "string"
+        },
         "pullRequestWatchPolicy": {
           "$ref": "#/$defs/PullRequestWatchPolicy",
           "description": "Replace the pull request watch policy; absent leaves it unchanged."
@@ -15320,7 +15344,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Plan or apply restoring a thread's files to a checkpoint (part 2-02 §3.1). Answer:\n`checkpoint_restore` with the same `reqId` (a [crate::CheckpointRestoreAnswer]), or\n`error` naming it. `checkpointId` is `turn:<n>`. `dryRun: true` writes nothing and\nanswers the plan; `dryRun: false` needs `expectedPlanHash` and applies a fresh plan,\nrefused `stalePlan` when its hash differs. File restore needs the thread's own isolated\nworktree (host status `checkpointRestorePlan`); this host's threads only.",
+      "description": "Plan or apply restoring a thread's files to a checkpoint (part 2-02 §3.1). Answer:\n`checkpoint_restore` with the same `reqId` (a [crate::CheckpointRestoreAnswer]), or\n`error` naming it. `checkpointId` is `turn:<n>`. `dryRun: true` writes nothing and\nanswers the plan; `dryRun: false` needs `expectedPlanHash` and applies a fresh plan,\nrefused `stalePlan` when its hash differs. File restore needs the thread's own isolated\nworktree (host status `checkpointRestorePlan`).",
       "properties": {
         "checkpointId": {
           "pattern": "^turn:(0|[1-9][0-9]{0,8})$",
@@ -15332,6 +15356,10 @@
         "expectedPlanHash": {
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's other machine (needs host status `remoteConversationBranching`)."
         },
         "reqId": {
           "maxLength": 256,
@@ -15359,6 +15387,10 @@
       "additionalProperties": false,
       "description": "Bring back the files a `checkpoint_restore` replaced (part 2-02 §3.2): `redoId` is the\nid that restore (or the previous redo) answered. Answer: `checkpoint_redo` with the same\n`reqId` (a [crate::CheckpointRestoreAnswer] with a new `redoId`), or `error`.",
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's other machine (needs host status `remoteConversationBranching`)."
+        },
         "redoId": {
           "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
           "type": "string"

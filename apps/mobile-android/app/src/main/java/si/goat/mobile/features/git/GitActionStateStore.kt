@@ -4,12 +4,14 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -52,6 +54,14 @@ object GitActionStateStore {
         val latestStatuses: Map<GoatThreadRef, GitThreadStatusSnapshot> = emptyMap(),
         /** When each running operation started (RN `phaseStartedAtMs`), for "Running for Ns". */
         val operationStartedAtMs: Map<GoatThreadRef, Long> = emptyMap(),
+        /** The phase and hook output of each running operation, once its machine reports them. */
+        val operationProgress: Map<GoatThreadRef, GitOperationProgress> = emptyMap(),
+    )
+
+    private fun Snapshot.withoutOperation(ref: GoatThreadRef) = copy(
+        operationLabels = operationLabels - ref,
+        operationStartedAtMs = operationStartedAtMs - ref,
+        operationProgress = operationProgress - ref,
     )
 
     private val _state = MutableStateFlow(Snapshot())
@@ -89,7 +99,7 @@ object GitActionStateStore {
 
     fun endOperation(ref: GoatThreadRef) {
         operationTokens.remove(ref)
-        _state.update { it.copy(operationLabels = it.operationLabels - ref, operationStartedAtMs = it.operationStartedAtMs - ref) }
+        _state.update { it.withoutOperation(ref) }
     }
 
     internal fun beginTrackedOperation(ref: GoatThreadRef, label: GitText): Long {
@@ -102,6 +112,7 @@ object GitActionStateStore {
                 operationLabels = it.operationLabels + (ref to label),
                 notifications = it.notifications - ref,
                 operationStartedAtMs = it.operationStartedAtMs + (ref to startedAt),
+                operationProgress = it.operationProgress - ref,
             )
         }
         return token
@@ -112,9 +123,26 @@ object GitActionStateStore {
         _state.update { it.copy(operationLabels = it.operationLabels + (ref to label)) }
     }
 
+    /** The folder a thread's git actions run in; the progress of an action names only its folder. */
+    private val folders = ConcurrentHashMap<GoatThreadRef, String>()
+
+    fun noteFolder(ref: GoatThreadRef, cwd: String?) {
+        cwd?.trim()?.takeIf { it.isNotEmpty() }?.let { folders[ref] = it }
+    }
+
+    internal fun recordProgress(ref: GoatThreadRef, token: Long, event: GitActionProgressEvent) {
+        val folder = folders[ref] ?: latestStatusFor(ref)?.cwd ?: return
+        val change = event.eventJson ?: return
+        if (operationTokens[ref] != token || !isProgressOf(event, ref, folder)) return
+        _state.update { cur ->
+            val next = (cur.operationProgress[ref] ?: GitOperationProgress()).after(change)
+            if (ref in cur.operationLabels) cur.copy(operationProgress = cur.operationProgress + (ref to next)) else cur
+        }
+    }
+
     internal fun endTrackedOperation(ref: GoatThreadRef, token: Long) {
         if (!operationTokens.remove(ref, token)) return
-        _state.update { it.copy(operationLabels = it.operationLabels - ref, operationStartedAtMs = it.operationStartedAtMs - ref) }
+        _state.update { it.withoutOperation(ref) }
     }
 
     fun showResult(ref: GoatThreadRef, notification: GitActionNotification) {
@@ -174,6 +202,7 @@ object GitActionStateStore {
         val existing = runners.values.toList()
         runners.clear()
         writeStores.clear()
+        folders.clear()
         existing.forEach { it.cancel() }
         operationTokens.clear()
         timerScope.cancel()
@@ -204,7 +233,9 @@ class GitThreadActionRunner internal constructor(
         gitHostCalls: GitHostCalls,
         request: GitStackedActionRequest,
     ): Deferred<CoreValueResult<GitStackedActionOutcome>> =
-        runTracked(GitText.Res(R.string.a8_git_op_running_source_control)) { executeStackedAction(gitHostCalls, request) }
+        runTracked(GitText.Res(R.string.a8_git_op_running_source_control)) { token ->
+            executeStackedAction(gitHostCalls, request, token)
+        }
 
     fun pullLatest(gitHostCalls: GitHostCalls): Deferred<CoreValueResult<GitPullOutcome>> =
         runStatusMutation(
@@ -290,7 +321,7 @@ class GitThreadActionRunner internal constructor(
                 }
             }
             store.updateTrackedOperation(ref, token, GitText.Res(R.string.a8_git_op_running_source_control))
-            executeStackedAction(gitHostCalls, GitStackedActionRequest(action = action))
+            executeStackedAction(gitHostCalls, GitStackedActionRequest(action = action), token)
         }
     }
 
@@ -326,20 +357,29 @@ class GitThreadActionRunner internal constructor(
     private suspend fun executeStackedAction(
         gitHostCalls: GitHostCalls,
         request: GitStackedActionRequest,
-    ): CoreValueResult<GitStackedActionOutcome> =
-        applyStatusOutcome(
-            gitHostCalls = gitHostCalls,
-            result = gitHostCalls.runGitStackedAction(ref.environmentId, ref.threadId, request),
-            extractStatus = { it.updatedStatus },
-            notificationFor = { out ->
-                GitActionNotification(
-                    isError = false,
-                    title = GitText.Raw(out.toastTitle),
-                    description = out.toastDescription?.let(GitText::Raw),
-                    prUrl = out.prUrl,
-                )
-            },
-        )
+        token: Long,
+    ): CoreValueResult<GitStackedActionOutcome> = coroutineScope {
+        val progress = launch(start = CoroutineStart.UNDISPATCHED) {
+            GitLiveSubscriptionStore.gitActionProgress.collect { store.recordProgress(ref, token, it) }
+        }
+        try {
+            applyStatusOutcome(
+                gitHostCalls = gitHostCalls,
+                result = gitHostCalls.runGitStackedAction(ref.environmentId, ref.threadId, request),
+                extractStatus = { it.updatedStatus },
+                notificationFor = { out ->
+                    GitActionNotification(
+                        isError = false,
+                        title = GitText.Raw(out.toastTitle),
+                        description = out.toastDescription?.let(GitText::Raw),
+                        prUrl = out.prUrl,
+                    )
+                },
+            )
+        } finally {
+            progress.cancel()
+        }
+    }
 
     private fun <T> runStatusMutation(
         label: GitText,

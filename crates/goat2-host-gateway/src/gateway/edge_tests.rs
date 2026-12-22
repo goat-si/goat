@@ -11,7 +11,9 @@ use goat2_contracts::{WebhookIngressDecision, WebhookIngressVerdict};
 
 use super::*;
 use crate::gateway::store::GatewayStore;
-use crate::gateway::webhooks::{WebhookEndpoint, WebhookSecret, compute_github_signature};
+use crate::gateway::webhooks::{
+    WebhookEndpoint, WebhookSecret, WebhookUrlSecret, compute_github_signature,
+};
 
 fn decision(verdict: WebhookIngressVerdict) -> Result<WebhookIngressDecision, WebhookGatewayError> {
     Ok(WebhookIngressDecision {
@@ -173,4 +175,103 @@ fn framed_delivery_is_stored_then_duplicate_and_fenced_by_epoch() {
         handle_edge_delivery(&gw, &with_url_secret, 5).0,
         WebhookEdgeAck::Rejected(404)
     );
+}
+
+const URL_SECRET: &str = "edge-url-secret.0123~";
+
+fn with_url_secret(secret: &WebhookSecret, url_secret: Option<&str>) -> PublicWebhookDelivery {
+    let mut delivery = framed(secret, 5, None);
+    delivery.url_secret = url_secret.map(str::to_owned);
+    delivery
+}
+
+/// Every file under dir that holds needle.
+fn files_holding(dir: &std::path::Path, needle: &str) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_holding(&path, needle));
+        } else if std::fs::read(&path)
+            .unwrap()
+            .windows(needle.len())
+            .any(|w| w == needle.as_bytes())
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[test]
+fn a_declared_url_secret_is_required_and_never_stored_with_the_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = WebhookSecret::new(b"edge".to_vec()).unwrap();
+    let store = Arc::new(GatewayStore::open(dir.path().join("g.sqlite")).unwrap());
+    let gw =
+        WebhookIngressGateway::with_store(Arc::new(|| 1_764_624_000_000), store.clone()).unwrap();
+    gw.register_endpoint(
+        WebhookEndpoint::github("wh-edge", secret.clone())
+            .with_url_secret(Some(WebhookUrlSecret::new(URL_SECRET).unwrap())),
+    )
+    .unwrap();
+    for refused in [
+        None,
+        Some("edge-url-secret.0123-"),
+        Some(crate::gateway::webhooks::UNKNOWN_HOOK_TOKEN),
+    ] {
+        assert_eq!(
+            handle_edge_delivery(&gw, &with_url_secret(&secret, refused), 5),
+            (WebhookEdgeAck::Rejected(404), None)
+        );
+    }
+    assert_eq!(store.pending_webhooks(8).unwrap().len(), 0);
+    let mut delivery = with_url_secret(&secret, Some(URL_SECRET));
+    delivery.path = format!("/v1/hooks/whpub_x/{URL_SECRET}");
+    assert_eq!(
+        handle_edge_delivery(&gw, &delivery, 5).0,
+        WebhookEdgeAck::Stored
+    );
+    let rows = store.pending_webhooks(8).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, "/v1/hooks/wh-edge");
+    assert!(
+        rows[0]
+            .headers
+            .keys()
+            .all(|name| !name.starts_with("x-goat-internal-")),
+        "{:?}",
+        rows[0].headers.keys()
+    );
+    // The value is in the secret store alone: not in SQLite, its WAL or anything else beside it.
+    let holding = files_holding(dir.path(), URL_SECRET);
+    assert!(!holding.is_empty());
+    assert!(
+        holding
+            .iter()
+            .all(|p| p.starts_with(dir.path().join("g.sqlite-secrets"))),
+        "{holding:?}"
+    );
+    let text = format!("calling /v1/hooks/wh-edge/{URL_SECRET} failed");
+    assert!(!goat2_secret_redaction::redact_text(&text).contains(URL_SECRET));
+    assert!(!format!("{gw:?}").contains(URL_SECRET));
+}
+
+#[test]
+fn an_unknown_endpoint_answers_404_with_or_without_a_url_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = WebhookSecret::new(b"edge".to_vec()).unwrap();
+    let gw = gateway(dir.path(), &secret);
+    for sent in [
+        None,
+        Some(URL_SECRET),
+        Some(crate::gateway::webhooks::UNKNOWN_HOOK_TOKEN),
+    ] {
+        let mut delivery = with_url_secret(&secret, sent);
+        delivery.webhook_id = "wh-missing".into();
+        assert_eq!(
+            handle_edge_delivery(&gw, &delivery, 5),
+            (WebhookEdgeAck::Rejected(404), None)
+        );
+    }
 }

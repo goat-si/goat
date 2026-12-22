@@ -289,6 +289,7 @@ object VoiceInputMessages {
     val ALREADY_ACTIVE: Wave11FText = Wave11FText.Res(R.string.w11f_voice_err_already_active)
     val NOT_AVAILABLE: Wave11FText = Wave11FText.Res(R.string.w11f_voice_err_not_available)
     val MIC_REQUIRED: Wave11FText = Wave11FText.Res(R.string.w11f_voice_err_mic_required)
+    val CALL_HAS_MICROPHONE: Wave11FText = Wave11FText.Res(R.string.b22_voice_call_has_mic)
     val BUSY: Wave11FText = Wave11FText.Res(R.string.w11f_voice_err_busy)
     val UNSUPPORTED_LOCALE: Wave11FText = Wave11FText.Res(R.string.w11f_voice_err_unsupported_locale)
     val PREPARE_FAILED: Wave11FText = Wave11FText.Res(R.string.w11f_voice_err_prepare_failed)

@@ -9,7 +9,7 @@ public struct ThreadComposerBarView: View {
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.liveVoiceRootHostID) private var voiceRootHostID
+    @Environment(\.liveVoiceRootHostID) var voiceRootHostID
     @Bindable public var viewModel: ThreadDetailViewModel
     public let onMessageSent: () -> Void
     /// Destinations outside the composer go out as closures until the shell route table lands (coordinator ruling);
@@ -37,7 +37,7 @@ public struct ThreadComposerBarView: View {
     /// Used only without a root voice overlay (see `liveVoiceOverlayMount`): they end with this composer.
     @State private var ownLiveVoiceStore = ThreadLiveVoiceSessionStore()
     @State private var ownDictationStore = GlobalVoiceInputStore()
-    @State private var voiceComposerID = UUID()
+    @State var voiceComposerID = UUID()
     @State private var wrappedCompactLatchLength: Int?
     #if !os(iOS)
     @FocusState private var isMacEditorFocused: Bool
@@ -65,12 +65,12 @@ public struct ThreadComposerBarView: View {
         self.onMessageSent = onMessageSent
     }
 
-    private var liveVoiceStore: ThreadLiveVoiceSessionStore { voiceRootHostID == nil ? ownLiveVoiceStore : .shared }
-    private var dictationStore: GlobalVoiceInputStore { voiceRootHostID == nil ? ownDictationStore : .shared }
+    var liveVoiceStore: ThreadLiveVoiceSessionStore { voiceRootHostID == nil ? ownLiveVoiceStore : .shared }
+    var dictationStore: GlobalVoiceInputStore { voiceRootHostID == nil ? ownDictationStore : .shared }
 
-    private var voice: VoiceInputViewModel { dictationStore.voiceInput(for: viewModel.draftKey) ?? nextVoice }
+    var voice: VoiceInputViewModel { dictationStore.voiceInput(for: viewModel.draftKey) ?? nextVoice }
 
-    private var isThreadLoaded: Bool {
+    var isThreadLoaded: Bool {
         if case .loaded = viewModel.loadState { return true }
         return false
     }
@@ -86,14 +86,14 @@ public struct ThreadComposerBarView: View {
         ComposerMediaStudioEntry.action(explicit: onOpenMediaStudio, navigator: navigator, environmentID: threadEnvironmentID)
     }
 
-    private var capsuleStyle: ComposerCapsuleStyle {
+    var capsuleStyle: ComposerCapsuleStyle {
         ComposerCapsuleStyle.resolved(for: palette)
     }
 
     private var layoutMode: ComposerCapsuleLayoutMode {
         ComposerCapsuleLayoutMode.resolve(
             isMultilineDraft: viewModel.isMultilineDraft,
-            hasStagedAttachments: !viewModel.stagedAttachments.isEmpty,
+            hasStagedAttachments: !viewModel.composerAttachments.isEmpty,
             hasWrappedCompactLine: wrappedCompactLatchLength != nil
         )
     }
@@ -133,6 +133,7 @@ public struct ThreadComposerBarView: View {
         .padding(.top, 8)
         .padding(.bottom, 10)
         .background(ThreadRNFeedStyle.threadCanvas(for: palette).color)
+        .modifier(ComposerModelAvailabilityWatch(viewModel: viewModel))
         .alert(
             viewModel.resumeFailureTitle ?? "",
             isPresented: Binding(
@@ -169,14 +170,14 @@ public struct ThreadComposerBarView: View {
                 ComposerDraftLifecycle.handleScenePhaseChange(phase, store: store)
             }
         }
-        .onChange(of: viewModel.draftText) { _, newDraft in
+        .onChange(of: viewModel.composerText) { _, newDraft in
             updateWrapLatch(draftLength: newDraft.count, editorHeight: measuredEditorHeight)
             if !draftOriginTracker.consumeEditorEmitIfMatching(newDraft) {
                 externalMutationRevision &+= 1
             }
         }
         .onChange(of: viewModel.isSending) { _, isSending in
-            // Covers synchronous Send clear even if SwiftUI coalesces `"" -> typed -> ""` before `.onChange(of: draftText)`.
+            // Covers synchronous Send clear even if SwiftUI coalesces `"" -> typed -> ""` before `.onChange(of: composerText)`.
             if isSending {
                 draftOriginTracker.resetPending()
                 externalMutationRevision &+= 1
@@ -226,9 +227,9 @@ public struct ThreadComposerBarView: View {
     /// The caret for `@` and `/` detection: the UITextView selection on iOS, the end of the draft for macOS TextField.
     private var composerCursor: Int {
         #if os(iOS)
-        min(cursorUTF16, (viewModel.draftText as NSString).length)
+        min(cursorUTF16, (viewModel.composerText as NSString).length)
         #else
-        (viewModel.draftText as NSString).length
+        (viewModel.composerText as NSString).length
         #endif
     }
 
@@ -298,6 +299,11 @@ public struct ThreadComposerBarView: View {
                 connection: viewModel.connection,
                 liveReconnectStartedAt: viewModel.liveReconnectStartedAt
             )
+            if viewModel.isSelectedModelUnavailable {
+                ComposerModelUnavailableNotice {
+                    ComposerPickerNavigation.open(for: viewModel, navigator: navigator)
+                }
+            }
             ComposerDictationStatusRow(voice: voice)
             if voiceRootHostID == nil {
                 ThreadLiveVoicePillView(store: liveVoiceStore)
@@ -329,6 +335,8 @@ public struct ThreadComposerBarView: View {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
                 )
+                ComposerQueuedEditAttachmentsView(viewModel: viewModel)
+                    .id(viewModel.editingQueuedEntry?.id)
             }
             if viewModel.awaitingQuestionAnswer && !viewModel.isComposerSlotHidden && !viewModel.draftText.isEmpty {
                 Text("Answer the question above before sending feedback.")
@@ -352,7 +360,6 @@ public struct ThreadComposerBarView: View {
                 cursorRequest = end
             }
 
-            ThreadContextUsageMeterView(viewModel: viewModel)
             composerCapsule
                 .animation(.snappy(duration: 0.18), value: layoutMode)
         }
@@ -364,10 +371,10 @@ public struct ThreadComposerBarView: View {
                 cursorUTF16: composerCursor
             ) { text, cursor in
                 draftOriginTracker.resetPending()
-                viewModel.draftText = text
+                let caret = viewModel.applyComposerText(text, cursorUTF16: cursor)
                 externalMutationRevision &+= 1
-                cursorUTF16 = cursor
-                cursorRequest = cursor
+                cursorUTF16 = caret
+                cursorRequest = caret
             }
             .id(viewModel.threadID)
 
@@ -377,10 +384,19 @@ public struct ThreadComposerBarView: View {
                 cursorUTF16: composerCursor
             ) { text, cursor in
                 draftOriginTracker.resetPending()
-                viewModel.draftText = text
+                let caret = viewModel.applyComposerText(text, cursorUTF16: cursor)
                 externalMutationRevision &+= 1
-                cursorUTF16 = cursor
-                cursorRequest = cursor
+                cursorUTF16 = caret
+                cursorRequest = caret
+            }
+            .id(viewModel.threadID)
+
+            ComposerPullRequestMenu(viewModel: viewModel, cursorUTF16: composerCursor) { text, cursor in
+                draftOriginTracker.resetPending()
+                let caret = viewModel.applyComposerText(text, cursorUTF16: cursor)
+                externalMutationRevision &+= 1
+                cursorUTF16 = caret
+                cursorRequest = caret
             }
             .id(viewModel.threadID)
 
@@ -421,22 +437,21 @@ public struct ThreadComposerBarView: View {
         return VStack(alignment: .leading, spacing: 0) {
             if !contextChips.isEmpty {
                 ComposerContextChipsStripView(chips: contextChips) { chip in
-                    let next = ComposerContextSerializer.removingChip(chip, from: viewModel.draftText)
                     draftOriginTracker.resetPending()
-                    viewModel.draftText = next
+                    viewModel.removeComposerChip(chip)
                     externalMutationRevision &+= 1
-                    let clamped = min(cursorUTF16, (next as NSString).length)
+                    let clamped = min(cursorUTF16, (viewModel.composerText as NSString).length)
                     cursorUTF16 = clamped
                     cursorRequest = clamped
                 }
             }
-            if !viewModel.stagedAttachments.isEmpty {
+            if !viewModel.composerAttachments.isEmpty {
                 stagedAttachmentsStrip
             }
 
             ComposerCapsuleLayout(
                 isExpanded: isExpanded,
-                hasStagedAttachments: !viewModel.stagedAttachments.isEmpty
+                hasStagedAttachments: !viewModel.composerAttachments.isEmpty
             ) {
                 attachmentButton
                 plainComposerField
@@ -477,7 +492,7 @@ public struct ThreadComposerBarView: View {
         #if os(iOS)
         ComposerTextEditor(
             text: Binding(
-                get: { viewModel.draftText },
+                get: { viewModel.composerText },
                 set: { next in
                     draftOriginTracker.recordEditorEmit(next)
                     if !next.isEmpty && !viewModel.isRestoringDraft {
@@ -486,7 +501,7 @@ public struct ThreadComposerBarView: View {
                             threadID: viewModel.threadID
                         )
                     }
-                    viewModel.draftText = next
+                    viewModel.composerText = next
                 }
             ),
             placeholder: viewModel.composerPlaceholder,
@@ -506,8 +521,9 @@ public struct ThreadComposerBarView: View {
             tracksExternalMutations: true,
             acceptsInput: !viewModel.isComposerSlotHidden,
             onPasteImages: { payloads in
-                viewModel.stagePastedImages(payloads)
+                viewModel.stageComposerPastedImages(payloads)
             },
+            onPasteText: { viewModel.handlePastedText($0, selectionLength: $1) },
             onSubmit: { alternate in
                 guard viewModel.canSendDraft else { return }
                 send(alternate ? .alternate : .primary)
@@ -519,13 +535,13 @@ public struct ThreadComposerBarView: View {
         } action: { _, newHeight in
             guard abs(measuredEditorHeight - newHeight) > 0.5 else { return }
             measuredEditorHeight = newHeight
-            updateWrapLatch(draftLength: viewModel.draftText.count, editorHeight: newHeight)
+            updateWrapLatch(draftLength: viewModel.composerText.count, editorHeight: newHeight)
         }
         #else
         TextField(
             "",
             text: Binding(
-                get: { viewModel.draftText },
+                get: { viewModel.composerText },
                 set: { next in
                     if !next.isEmpty && !viewModel.isRestoringDraft {
                         ThreadPromptSuggestionStore.shared.dismiss(
@@ -533,7 +549,7 @@ public struct ThreadComposerBarView: View {
                             threadID: viewModel.threadID
                         )
                     }
-                    viewModel.draftText = next
+                    viewModel.composerText = next
                 }
             ),
             prompt: Text(viewModel.composerPlaceholder).foregroundStyle(palette.iconMuted.color),
@@ -556,28 +572,28 @@ public struct ThreadComposerBarView: View {
             proxy.size.height
         } action: { _, newHeight in
             measuredEditorHeight = newHeight
-            updateWrapLatch(draftLength: viewModel.draftText.count, editorHeight: newHeight)
+            updateWrapLatch(draftLength: viewModel.composerText.count, editorHeight: newHeight)
         }
         .accessibilityLabel(viewModel.composerPlaceholder)
         #endif
     }
 
     /// Bound to the view model, so the transcript still lands in this draft after the composer is gone. A visible
-    /// editor picks the change up through `onChange(of: viewModel.draftText)`.
+    /// editor picks the change up through `onChange(of: viewModel.composerText)`.
     private var dictationDraft: VoiceDraftEndpoint {
         let viewModel = viewModel
         return VoiceDraftEndpoint(
             read: {
-                let count = viewModel.draftText.count
+                let count = viewModel.composerText.count
                 return VoiceDraftSnapshot(
                     ownerKey: viewModel.draftKey,
-                    text: viewModel.draftText,
+                    text: viewModel.composerText,
                     selectionStart: count,
                     selectionEnd: count,
                     revision: 0
                 )
             },
-            commit: { text, _ in viewModel.draftText = text }
+            commit: { text, _ in viewModel.composerText = text }
         )
     }
 
@@ -595,42 +611,11 @@ public struct ThreadComposerBarView: View {
         Task { await dictationStore.finish() }
     }
 
-    /// While recording the send control becomes arrow.up "Stop and send": transcribe, then send
-    /// (RN `ThreadComposer.tsx:1171-1177`, `controller.ts:420-437`).
-    private var stopAndSendButton: some View {
-        let style = capsuleStyle
-        return Button {
-            Task {
-                let transcript = await dictationStore.finish()
-                guard ComposerDictationButtons.shouldSendAfterStop(
-                    transcript: transcript,
-                    phaseAfter: voice.state.phase,
-                    canSend: viewModel.canSendDraft
-                ) else { return }
-                if await viewModel.sendDraft(action: .primary) { onMessageSent() }
-            }
-        } label: {
-            actionCircle(
-                fill: style.sendEnabledBackground,
-                systemName: "arrow.up",
-                symbolColor: style.sendEnabledForeground
-            )
-        }
-        .buttonStyle(OpaqueComposerActionButtonStyle())
-        .accessibilityLabel("Stop and send")
-    }
-
-    private func send(_ action: ComposerSendAction) {
-        Task {
-            // RN follows the end and closes the keyboard only after a send went out (ThreadDetailScreen.tsx:1295-1333).
-            if await viewModel.sendDraft(action: action) { onMessageSent() }
-        }
-    }
-
     private var attachmentButton: some View {
         ComposerAttachmentMenu(
             items: attachmentMenuItems,
-            isLocked: viewModel.isSending || !isThreadLoaded,
+            // A queued message can take no new files (`edit_queued` replaces its text only).
+            isLocked: viewModel.isSending || !isThreadLoaded || viewModel.editingQueuedEntry != nil,
             onSelect: handleAttachmentAction
         )
     }
@@ -647,123 +632,6 @@ public struct ThreadComposerBarView: View {
         .opacity(isThreadLoaded ? 1 : 0.5)
         .accessibilityLabel(railPhrase.accessibilityLabel)
         .accessibilityHint("Opens model, effort and runtime settings")
-    }
-
-    /// Stop, then Resume, then Send / Steer / Queue (RN `ThreadComposer.tsx:1049-1091`). While a turn runs the
-    /// long-press menu offers the other follow-up (RN `SendActionButton.tsx:6-55`).
-    @ViewBuilder
-    private var trailingActionButton: some View {
-        let style = capsuleStyle
-        switch viewModel.trailingControl {
-        case .stop(let accessibilityLabel):
-            Button {
-                Task { await viewModel.stopActiveRun() }
-            } label: {
-                actionCircle(
-                    fill: viewModel.isStoppingRun ? style.stopPendingBackground : style.stopBackground,
-                    systemName: "stop.fill",
-                    symbolColor: style.stopForeground
-                )
-            }
-            .buttonStyle(OpaqueComposerActionButtonStyle())
-            .disabled(viewModel.isStoppingRun)
-            .accessibilityLabel(accessibilityLabel)
-        case .resume:
-            Button {
-                Task { await viewModel.resumeThread() }
-            } label: {
-                actionCircle(
-                    fill: viewModel.isResuming ? style.sendDisabledBackground : style.sendEnabledBackground,
-                    systemName: "play",
-                    symbolColor: viewModel.isResuming ? style.sendDisabledForeground : style.sendEnabledForeground
-                )
-            }
-            .buttonStyle(OpaqueComposerActionButtonStyle())
-            .disabled(viewModel.isResuming)
-            .accessibilityLabel(ComposerTrailingControl.resumeAccessibilityLabel)
-        case .send(let presentation):
-            let loadedDetail: ThreadDetailSnapshot? = {
-                if case .loaded(let detail) = viewModel.loadState { return detail }
-                return nil
-            }()
-            let liveEntry = ThreadLiveVoiceEntryPolicy.resolve(
-                threadID: viewModel.threadID,
-                machineID: viewModel.machineID,
-                loadedMachineID: loadedDetail?.summary.machineID,
-                threadTitle: loadedDetail?.summary.title,
-                draftText: viewModel.draftText,
-                hasStagedAttachments: !viewModel.stagedAttachments.isEmpty,
-                isEditingQueuedMessage: viewModel.editingQueuedEntry != nil,
-                isThreadLoaded: isThreadLoaded,
-                isSending: viewModel.isSending,
-                isDictationBusy: voice.state.blocksSubmission || dictationStore.isBusy,
-                connection: viewModel.connection,
-                isMachineOffline: viewModel.isMachineOffline,
-                isStagingAttachments: viewModel.isStagingAttachments,
-                awaitingQuestionAnswer: viewModel.awaitingQuestionAnswer,
-                isSessionActive: liveVoiceStore.isSessionActive
-            )
-            switch liveEntry {
-            case .liveVoice(let target, let liveEnabled, let isSessionActive):
-                ThreadLiveVoiceEntryButton(
-                    enabled: liveEnabled,
-                    isSessionActive: isSessionActive
-                ) {
-                    viewModel.requestComposerBlur()
-                    viewModel.requestKeyboardDismissal()
-                    liveVoiceStore.openOrResume(
-                        target: target,
-                        computerName: loadedDetail?.summary.machineName,
-                        client: viewModel.client as? any GoatCoreLiveVoiceProviding,
-                        presenterID: voiceRootHostID ?? voiceComposerID
-                    )
-                }
-            case .standardSend:
-                let enabled = viewModel.canSendDraft
-                Button {
-                    send(.primary)
-                } label: {
-                    actionCircle(
-                        fill: enabled ? style.sendEnabledBackground : style.sendDisabledBackground,
-                        systemName: presentation.icon.rawValue,
-                        symbolColor: enabled ? style.sendEnabledForeground : style.sendDisabledForeground
-                    )
-                }
-                .buttonStyle(OpaqueComposerActionButtonStyle())
-                .disabled(!enabled)
-                .accessibilityLabel(presentation.label)
-                .accessibilityHint(presentation.offersFollowUpChoice && enabled ? (presentation.menuAccessibilityLabel ?? "") : "")
-                .contextMenu {
-                    if presentation.offersFollowUpChoice && enabled {
-                        ForEach(presentation.longPressItems) { item in
-                            Button {
-                                send(.followUp(item.behavior))
-                            } label: {
-                                if item.isCurrent {
-                                    Label(item.title, systemImage: "checkmark")
-                                } else {
-                                    Text(item.title)
-                                }
-                                Text(item.subtitle)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func actionCircle(fill: GoatHexColor, systemName: String, symbolColor: GoatHexColor) -> some View {
-        ZStack {
-            Circle()
-                .fill(fill.color)
-                .frame(width: ComposerCapsuleStyle.actionCircleSize, height: ComposerCapsuleStyle.actionCircleSize)
-            Image(systemName: systemName)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(symbolColor.color)
-        }
-        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-        .contentShape(Rectangle())
     }
 
     @ViewBuilder

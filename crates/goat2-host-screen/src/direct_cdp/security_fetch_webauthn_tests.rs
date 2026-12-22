@@ -18,14 +18,14 @@ use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
-struct RecordingTransport {
+pub(super) struct RecordingTransport {
     calls: Arc<Mutex<Vec<(CdpTarget, String, Value)>>>,
-    fail_methods: Arc<Mutex<Vec<String>>>,
+    pub(super) fail_methods: Arc<Mutex<Vec<String>>>,
     notify: Arc<Notify>,
 }
 
 impl RecordingTransport {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             calls: Arc::new(Mutex::new(Vec::new())),
             fail_methods: Arc::new(Mutex::new(Vec::new())),
@@ -33,7 +33,7 @@ impl RecordingTransport {
         }
     }
 
-    fn recorded(&self) -> Vec<(CdpTarget, String, Value)> {
+    pub(super) fn recorded(&self) -> Vec<(CdpTarget, String, Value)> {
         self.calls.lock().unwrap().clone()
     }
 }
@@ -156,6 +156,9 @@ pub(super) fn insert_tab(browser: &Browser, ctx: &Arc<Context>, main_url: &str) 
             controller: Controller::Agent,
             live: Default::default(),
             logs: Default::default(),
+            network: Default::default(),
+            routes: Default::default(),
+            downloads: Default::default(),
             uploads: Default::default(),
             popup: None,
             seen_secrets: Vec::new(),

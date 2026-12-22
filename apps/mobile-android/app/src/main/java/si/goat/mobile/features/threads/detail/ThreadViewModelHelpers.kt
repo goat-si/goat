@@ -97,12 +97,14 @@ internal fun mergeLiveComposerSuggestions(
         }
     }
     for (m in availableModels.take(10)) {
+        val instanceId = m.providerInstanceId?.ifBlank { null } ?: continue
         out.putIfAbsent(
-            "model:${m.id}",
+            "model:${m.selectionKey}",
             ComposerSuggestion(
-                id = "model:${m.id}",
+                id = "model:${m.selectionKey}",
                 trigger = SuggestionTrigger.MENTION,
-                insertText = "@model:${m.id} ",
+                // Without an @, which the editor would turn into a file chip (composerModelMentions.ts:51-54).
+                insertText = "model:$instanceId/${m.id} ",
                 title = m.label,
                 subtitle = m.provider,
             ),

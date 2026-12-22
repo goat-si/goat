@@ -145,7 +145,8 @@ A frame is a 5-byte header and a payload: `type (u8) || sid (u32 little-endian) 
 | 1 | OPEN | must be empty | relay to node |
 | 2 | DATA | the session message | both |
 | 3 | CLOSE | exactly 2 bytes: close code, u16 little-endian | both |
-| 4 to 7 | reserved | | a receiver treats them as a protocol error |
+| 4 | WEBHOOK | one JSON message (section "Webhook messages on the uplink") | both, only once the relay offered it; otherwise a protocol error |
+| 5 to 7 | reserved | | a receiver treats them as a protocol error |
 
 Any other type, a frame shorter than 5 bytes, an OPEN with a payload or a CLOSE whose payload is not 2 bytes is a protocol error. Examples from `relay.json`: `0101000000` is OPEN sid 1; `03030000003411` is CLOSE sid 3 with code 0x1134 = 4404.
 
@@ -156,6 +157,16 @@ Any other type, a frame shorter than 5 bytes, an OPEN with a payload or a CLOSE 
 **Node to relay.** DATA sends one message to the client of that sid; a DATA for a sid the relay does not know is dropped. CLOSE ends that session: the relay closes the client socket with the node's code when it is 1000 or within 3000..4999, otherwise with 1000. A CLOSE for an unknown sid is ignored. An OPEN from the node, a reserved or unknown type, or a malformed frame closes the uplink with 4402, and then every client session of that node with 4404.
 
 **Node side.** A node that receives an OPEN for a sid it already holds treats it as a protocol error and closes the uplink with 4402. A node holds at most 512 sessions per uplink; one OPEN past that is answered with CLOSE 4429 at once, and an OPEN the node's accept queue (512 entries) cannot take is answered with CLOSE 4429 too. A protocol error in any frame closes the uplink with 4402.
+
+### Webhook messages on the uplink
+
+Only the Rust relay and daemon speak this (`crates/goat2-pen-proto/src/webhook.rs` has every message). A relay without a webhook listener, a Go relay and a Go node never send or see a type 4 frame.
+
+1. After authenticating an uplink, a relay with a webhook listener sends the text `cap:1:webhook-ingress`. A node that does not know it ignores it.
+2. While a host is attached to the node (op `webhook.attach`), the node answers with a type 4 frame `{"t":"ready","ready":true}`, and with `false` when the host leaves. The relay answers `welcome` (account id, public host, largest body) or `not_entitled`. Webhooks need a live entitlement for the node's own uplink, checked again for every request and delivery.
+3. From then on the relay may send `deliver` and the node `ack` and `request`. The frame's sid is the correlation id: the relay numbers deliveries, the node numbers requests, and an answer repeats the number. A node's frame carries at most 16 KiB of JSON, and at most 64 of its requests may be unanswered.
+
+A malformed type 4 frame closes the uplink with 4402. The node acknowledges the uplink's bytes right after every type 4 frame, whatever the 64 KiB step says. The relay has at most one delivery frame unacknowledged per uplink and leaves its bytes out of the client sessions' window.
 
 ### Client sessions
 
@@ -793,6 +804,7 @@ The node also keeps two files for ssh: `known_hosts`, rewritten from every view,
 | `invite.cancel`, `invite.status`, `invite.ack`, bound `invite` | | section "Bound invites" |
 | `join.code`, `join.code.watch`, `join.code.answer` | | section "Code join" (v1.10) |
 | `join.code.relay` | `label` | `{"t":"code-join-relay","open","relays"?,"up"?}`: opens, keeps open or closes the code join rendezvous (section "Code join", through a relay, v1.17) |
+| `webhook.attach` (Rust daemon only) | | `{"t":"webhook.attached"}`, then messages both ways until the connection closes: a u32 little-endian length and that many bytes of JSON. One host at a time. |
 | `direct.set` | `mode`?, `lan`? | `{"direct","directError"?,"directErrorCode"?,"directMode"?}`: puts the direct listeners in mode `off`, `tailnet` or `lan` (v1.16), or opens or closes the listener by `lan` (v1.12) (section "Direct listener", switch and modes) |
 
 A push result is `taken`, `offline`, `refused`, `not taken: the relay is busy (4429); …`, `not taken: its mesh is full (4508)`, `not taken: it runs an older Pen than this mesh needs (4509)`, `not taken: it cannot write its state folder (4507)`, or `error: <text>`. A `leave` signs a revoke of the node's own key, pushes it, and deletes the node's keys only if at least one member took it (a member that refuses the key already holds its revoke and counts as taking it). A `join` is refused when the node is already in a mesh with more than one member.

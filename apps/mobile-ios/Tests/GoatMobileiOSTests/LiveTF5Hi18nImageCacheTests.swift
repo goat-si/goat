@@ -104,13 +104,10 @@ final class LiveTF5Hi18nImageCacheTests: XCTestCase {
         XCTAssertEqual(WorkspaceTab.threads.museComposerPlaceholder, "New thread")
     }
 
-    func testProjectYmlBundlesLocalizableCatalogAndPreservesCurrentProjectVersion7() throws {
+    func testProjectYmlBundlesLocalizableCatalogAndDeclaresOneBuildNumber() throws {
         let projectYmlURL = Self.mobileIOSRoot().appendingPathComponent("project.yml")
         let content = try String(contentsOf: projectYmlURL, encoding: .utf8)
-        XCTAssertTrue(
-            content.contains("CURRENT_PROJECT_VERSION: \"7\""),
-            "project.yml must keep CURRENT_PROJECT_VERSION at 7 for TestFlight build 7"
-        )
+        XCTAssertGreaterThanOrEqual(try declaredProjectBuildNumber(in: content), 7, "TestFlight build numbers never go back")
         let occurrences = content.components(separatedBy: "Resources/Localizable.xcstrings").count - 1
         XCTAssertEqual(
             occurrences,

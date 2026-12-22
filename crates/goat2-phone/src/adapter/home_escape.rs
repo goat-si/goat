@@ -6,14 +6,19 @@
 //! must still refuse then, but a single Home press is the way out of a hung app, so it may go
 //! ahead when every remaining guard still holds:
 //!
-//! - the last observation did not show a locked device or an app the sensitive-app policy denies;
+//! - neither the last observation nor the failed read itself showed a locked device or an app the
+//!   sensitive-app policy denies;
+//! - whatever the failed read still reported ([super::live_evidence]) holds no security finding, and
+//!   its curtain, if up, is up only because the tree could not be read;
 //! - the daemon's own `lock_state` (it does not read the app's accessibility tree) says unlocked
-//!   within [`HOME_ESCAPE_LOCK_TIMEOUT`], over the same daemon the dispatch is bound to.
+//!   within [`HOME_ESCAPE_LOCK_TIMEOUT`], over the same daemon the dispatch is bound to;
+//! - the host curtain is still down after that answer.
 //!
 //! A locked or unknown lock state, a denied app, a batch, or any other button stays refused.
 
 use std::time::{Duration, Instant};
 
+use super::live_evidence::LiveEvidence;
 use super::*;
 
 /// Bound of the daemon `lock_state` query on the home-escape path.
@@ -30,12 +35,32 @@ pub(crate) enum ForegroundUnread {
     Unknown,
 }
 
-/// A foreground read that failed: why, when it started, and the lock state it still reported.
-#[derive(Debug, Clone, Copy)]
+/// A foreground read that failed: why, when it started, and what it still reported.
+#[derive(Debug, Clone)]
 pub(crate) struct FailedRead {
-    pub(crate) live_locked: Option<bool>,
-    pub(crate) unread: ForegroundUnread,
-    pub(crate) started: Instant,
+    evidence: LiveEvidence,
+    unread: ForegroundUnread,
+    started: Instant,
+}
+
+impl FailedRead {
+    /// A read that failed without an answer to screen.
+    pub(super) fn unanswered(unread: ForegroundUnread, started: Instant) -> Self {
+        Self {
+            evidence: LiveEvidence::default(),
+            unread,
+            started,
+        }
+    }
+
+    /// A read whose answer, a probe result or an observation detail, did not identify the app.
+    pub(super) fn answered(detail: &Value, unread: ForegroundUnread, started: Instant) -> Self {
+        Self {
+            evidence: LiveEvidence::from_payload(detail),
+            unread,
+            started,
+        }
+    }
 }
 
 impl ForegroundUnread {
@@ -48,14 +73,24 @@ impl ForegroundUnread {
         let code_slow = code.is_some_and(|c| {
             matches!(
                 c.trim().to_ascii_lowercase().as_str(),
-                "ax_timeout" | "accessibility_busy" | "uiautomation_busy" | "app_unresponsive"
+                "ax_timeout"
+                    | "ax_tree_timeout"
+                    | "ax_tree_too_large"
+                    | "accessibility_busy"
+                    | "uiautomation_busy"
+                    | "app_unresponsive"
             )
         });
         let err_slow = match err {
             Some(PhoneError::Busy { .. }) => true,
             Some(PhoneError::PolicyDenied { code, .. }) => matches!(
                 code.trim().to_ascii_lowercase().as_str(),
-                "ax_timeout" | "accessibility_busy" | "uiautomation_busy" | "app_unresponsive"
+                "ax_timeout"
+                    | "ax_tree_timeout"
+                    | "ax_tree_too_large"
+                    | "accessibility_busy"
+                    | "uiautomation_busy"
+                    | "app_unresponsive"
             ),
             Some(PhoneError::Transport(msg)) => {
                 let msg = msg.to_ascii_lowercase();
@@ -81,6 +116,9 @@ pub(crate) fn is_unreadable_foreground_code(code: Option<&str>) -> bool {
             "foreground_app_unknown"
                 | "foreground_unknown"
                 | "ax_timeout"
+                | "ax_tree_timeout"
+                | "ax_tree_too_large"
+                | "screen_not_readable"
                 | "accessibility_busy"
                 | "uiautomation_busy"
                 | "window_not_ready"
@@ -111,6 +149,9 @@ pub(crate) fn escape_eligible_error(err: &PhoneError) -> bool {
                     matches!(
                         code.trim(),
                         "ax_timeout"
+                            | "ax_tree_timeout"
+                            | "ax_tree_too_large"
+                            | "screen_not_readable"
                             | "accessibility_busy"
                             | "foreground_app_unknown"
                             | "foreground_unknown"
@@ -162,6 +203,65 @@ pub(crate) fn foreground_unread_refusal(
 }
 
 impl Goat2PhoneAdapter {
+    /// The policy's refusal of input to `bundle`, if any.
+    async fn denied_bundle(
+        &self,
+        device_id: &str,
+        method: &str,
+        bundle: &str,
+    ) -> Option<(String, String)> {
+        let platform = self.resolve_device_platform(device_id).await;
+        match self.policy_guard.evaluate(&PolicyContext {
+            device_id: device_id.to_owned(),
+            platform,
+            foreground_bundle: Some(bundle.to_owned()),
+            allow_control: true,
+            method: method.to_owned(),
+            is_mutating: true,
+            secret_handle: None,
+        }) {
+            PolicyDecision::Deny { code, reason } => Some((code, reason)),
+            _ => None,
+        }
+    }
+
+    /// Finds the first denied app among those a live read named and keeps it as the last known
+    /// foreground, so a later read that names no app still refuses the Home escape. The next
+    /// observation replaces it.
+    async fn remember_denied_bundle(
+        &self,
+        device_id: &str,
+        method: &str,
+        bundles: &[String],
+    ) -> Option<(String, String)> {
+        for bundle in bundles {
+            if let Some(denied) = self.denied_bundle(device_id, method, bundle).await {
+                self.note_live_foreground(device_id, bundle);
+                return Some(denied);
+            }
+        }
+        None
+    }
+
+    /// [Self::remember_denied_bundle] for the foreground app of a live answer, called before
+    /// anything else in that answer can refuse the input.
+    pub(super) async fn remember_denied_foreground(
+        &self,
+        device_id: &str,
+        method: &str,
+        detail: &Value,
+    ) {
+        let foreground: Vec<String> = ["foregroundBundle", "foreground_bundle"]
+            .iter()
+            .filter_map(|key| detail.get(*key)?.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        self.remember_denied_bundle(device_id, method, &foreground)
+            .await;
+    }
+
     /// Decides a single Home press whose live foreground read failed (see the module docs).
     /// `last_known_fg` is the foreground known before this read (the read may have cleared the
     /// cache).
@@ -174,13 +274,17 @@ impl Goat2PhoneAdapter {
         read: FailedRead,
     ) -> Result<VerifiedSidecarForeground, CommandReceipt> {
         let FailedRead {
-            live_locked,
+            evidence,
             unread,
             started: read_started,
         } = read;
         let refused =
             |code: &str, reason: &str| refusal(method, code, reason, read_started.elapsed());
-        if live_locked == Some(true) {
+        // First, so that a denied app is remembered whatever refuses this press.
+        let denied = self
+            .remember_denied_bundle(device_id, method, &evidence.bundles)
+            .await;
+        if evidence.locked == Some(true) {
             return Err(refused(
                 "device_locked",
                 "device locked before mutating action",
@@ -198,6 +302,12 @@ impl Goat2PhoneAdapter {
                 "device locked before mutating action",
             ));
         }
+        if let Some((code, reason)) = denied {
+            return Err(refused(&code, &reason));
+        }
+        if let Some((code, reason)) = &evidence.finding {
+            return Err(refused(code, reason));
+        }
         let cached_fg = cached.and_then(|obs| obs.foreground_bundle);
         for fg in [last_known_fg, cached_fg.as_deref()]
             .into_iter()
@@ -205,18 +315,7 @@ impl Goat2PhoneAdapter {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let platform = self.resolve_device_platform(device_id).await;
-            if let PolicyDecision::Deny { code, reason } =
-                self.policy_guard.evaluate(&PolicyContext {
-                    device_id: device_id.to_owned(),
-                    platform,
-                    foreground_bundle: Some(fg.to_owned()),
-                    allow_control: true,
-                    method: method.to_owned(),
-                    is_mutating: true,
-                    secret_handle: None,
-                })
-            {
+            if let Some((code, reason)) = self.denied_bundle(device_id, method, fg).await {
                 return Err(refused(&code, &reason));
             }
         }
@@ -238,6 +337,13 @@ impl Goat2PhoneAdapter {
                         "sidecar daemon identity changed during the lock check; retry",
                     ));
                 }
+                // An emergency stop or a protected step may have begun during the query.
+                if self.privacy_curtain.is_active(device_id) {
+                    return Err(refused(
+                        "privacy_curtain_active",
+                        "privacy curtain active before mutating action",
+                    ));
+                }
                 Ok(VerifiedSidecarForeground {
                     bundle: None,
                     expected_peer: Some(peer),
@@ -253,5 +359,45 @@ impl Goat2PhoneAdapter {
                 read_started.elapsed(),
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn huge_tree_and_unreadable_codes_allow_unlocked_home_escape() {
+        for code in [
+            "ax_timeout",
+            "ax_tree_timeout",
+            "ax_tree_too_large",
+            "screen_not_readable",
+            "foreground_app_unknown",
+        ] {
+            assert!(
+                is_unreadable_foreground_code(Some(code)),
+                "expected {code} to allow unlocked home escape"
+            );
+        }
+        for blocked in [
+            "device_locked",
+            "privacy_curtain_active",
+            "secure_screen_detected",
+            "sensitive_app_blocked",
+        ] {
+            assert!(
+                !is_unreadable_foreground_code(Some(blocked)),
+                "expected {blocked} to stay refused"
+            );
+        }
+        assert_eq!(
+            ForegroundUnread::classify(Some("ax_tree_timeout"), None, Duration::from_millis(50)),
+            ForegroundUnread::Slow
+        );
+        assert_eq!(
+            ForegroundUnread::classify(Some("ax_tree_too_large"), None, Duration::from_millis(50)),
+            ForegroundUnread::Slow
+        );
     }
 }

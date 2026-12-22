@@ -52,6 +52,10 @@ pub struct FfiRemoteCommandGateFlags {
     pub remote_fleet_routing: bool,
     pub remote_bots: bool,
     pub remote_skills_mcp: bool,
+    /// `host_status.remoteConversationBranching`: rewind, branch switch and checkpoint restore of a thread
+    /// on another machine. Defaults to false, so a caller that does not pass it stays refused.
+    #[uniffi(default = false)]
+    pub remote_conversation_branching: bool,
 }
 
 impl From<RemoteCommandGateFlags> for FfiRemoteCommandGateFlags {
@@ -71,6 +75,7 @@ impl From<RemoteCommandGateFlags> for FfiRemoteCommandGateFlags {
             remote_fleet_routing: v.remote_fleet_routing,
             remote_bots: v.remote_bots,
             remote_skills_mcp: v.remote_skills_mcp,
+            remote_conversation_branching: v.remote_conversation_branching,
         }
     }
 }
@@ -92,6 +97,7 @@ impl From<FfiRemoteCommandGateFlags> for RemoteCommandGateFlags {
             remote_fleet_routing: v.remote_fleet_routing,
             remote_bots: v.remote_bots,
             remote_skills_mcp: v.remote_skills_mcp,
+            remote_conversation_branching: v.remote_conversation_branching,
         }
     }
 }
@@ -102,6 +108,7 @@ fn gate_category_label(category: RemoteGateCategory) -> &'static str {
         RemoteGateCategory::Settings => "settings",
         RemoteGateCategory::ProviderFlows => "provider_flows",
         RemoteGateCategory::Storage => "storage",
+        RemoteGateCategory::Branching => "branching",
     }
 }
 

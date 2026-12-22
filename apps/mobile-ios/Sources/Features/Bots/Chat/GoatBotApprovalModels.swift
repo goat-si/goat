@@ -26,8 +26,20 @@ public enum GoatBotApprovalRequestKind: String, Sendable, Equatable, Hashable {
 public enum GoatBotApprovalDecision: String, Sendable, Equatable, Hashable {
     case accept
     case acceptForSession
+    case acceptAlways
     case decline
     case cancel
+
+    /// Used when a request names a choice without words for it.
+    var fallbackLabel: String {
+        switch self {
+        case .accept: return "Allow once"
+        case .acceptForSession: return "Allow session"
+        case .acceptAlways: return "Always allow"
+        case .decline: return "Decline"
+        case .cancel: return "Cancel"
+        }
+    }
 }
 
 public struct GoatBotApprovalOption: Sendable, Equatable, Hashable {
@@ -83,6 +95,10 @@ public struct GoatBotApproval: Identifiable, Sendable, Equatable, Hashable {
     /// RN canOperateThread: this connection holds the operate scope.
     public let canOperate: Bool
     public let fullAccessOverride: GoatBotFullAccessOverride?
+    /// The request named its own choices or its kind allows a session grant. False keeps a fallback from adding one.
+    public let mayOfferSession: Bool
+    /// The computer sent only the start of this request, so nobody can judge it here; its thread shows all of it.
+    public let isCut: Bool
 
     public init(
         requestID: String,
@@ -94,7 +110,9 @@ public struct GoatBotApproval: Identifiable, Sendable, Equatable, Hashable {
         options: [GoatBotApprovalOption] = [],
         responseCapability: GoatBotApprovalResponseCapability = .live,
         canOperate: Bool = true,
-        fullAccessOverride: GoatBotFullAccessOverride? = nil
+        fullAccessOverride: GoatBotFullAccessOverride? = nil,
+        mayOfferSession: Bool = true,
+        isCut: Bool = false
     ) {
         self.requestID = requestID
         self.threadTitle = threadTitle
@@ -106,6 +124,8 @@ public struct GoatBotApproval: Identifiable, Sendable, Equatable, Hashable {
         self.responseCapability = responseCapability
         self.canOperate = canOperate
         self.fullAccessOverride = fullAccessOverride
+        self.mayOfferSession = mayOfferSession
+        self.isCut = isCut
     }
 
     /// RN ChildThreadApprovals heading (ChildThreadApprovals.tsx:38-40); the own chat falls back to "this chat".
@@ -207,7 +227,8 @@ public func goatBotApprovalPresentation(_ approval: GoatBotApproval) -> GoatBotA
                 : GoatBotApprovalFallbackOptions.standard
         )
     }
-    let options = approval.options.isEmpty ? base.fallback : approval.options
+    let fallback = approval.mayOfferSession ? base.fallback : base.fallback.filter { $0.decision != .acceptForSession }
+    let options = approval.options.isEmpty ? fallback : approval.options
     return GoatBotApprovalPresentation(
         badge: base.badge,
         title: base.title,

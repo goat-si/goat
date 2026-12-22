@@ -26,6 +26,7 @@ const FLAGS: { readonly [K in RemoteHostCapabilityFlag]: true } = {
   remoteThreadWorkspace: true,
   remoteRemoveWorktree: true,
   remoteWorktreeScripts: true,
+  remoteConversationBranching: true,
   remoteMergeAndReceipts: true,
   remoteSettings: true,
   remoteProviderSetup: true,

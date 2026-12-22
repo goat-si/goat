@@ -182,7 +182,7 @@ describe("user message actions v2", () => {
     await key(editor()!, { key: "Enter", metaKey: true, isComposing: true });
     expect(rewind).not.toHaveBeenCalled();
     await key(editor()!, { key: "Enter", ctrlKey: true });
-    await vi.waitFor(() => expect(rewind).toHaveBeenCalledWith({ threadId: THREAD, targetRunId: "r-2", newText: "Refactor app.ts with tests" }));
+    await vi.waitFor(() => expect(rewind).toHaveBeenCalledWith({ threadId: THREAD, targetRunId: "r-2", newText: "Refactor app.ts with tests" }, expect.any(String)));
     await vi.waitFor(() => expect(editor()).toBeNull());
   });
 
@@ -196,7 +196,7 @@ describe("user message actions v2", () => {
     expect(q("[data-checkpoint-restore-conflicts]")).not.toBeNull();
     expect(q("[data-user-message-resend]")!.textContent).toBe("Restore files & resend");
     await click(q("[data-user-message-resend]"));
-    await vi.waitFor(() => expect(rewind).toHaveBeenCalledWith({ threadId: THREAD, targetRunId: "r-2", newText: "Refactor app.ts", restoreCheckpointTurn: 1, expectedPlanHash: "sha256:plan-1" }));
+    await vi.waitFor(() => expect(rewind).toHaveBeenCalledWith({ threadId: THREAD, targetRunId: "r-2", newText: "Refactor app.ts", restoreCheckpointTurn: 1, expectedPlanHash: "sha256:plan-1" }, expect.any(String)));
   });
 
   it("restores files only from the editor, keeps the conversation and shows one Undo strip", async () => {
@@ -249,7 +249,7 @@ describe("user message actions v2", () => {
     expect(host.querySelectorAll("[data-user-message-editor]")).toHaveLength(1);
     expect(editor()!.value).toBe("beta");
     await key(editor()!, { key: "Enter", metaKey: true });
-    await vi.waitFor(() => expect(rewind).toHaveBeenCalledWith({ threadId: THREAD, targetRunId: "r-1", newText: "beta" }));
+    await vi.waitFor(() => expect(rewind).toHaveBeenCalledWith({ threadId: THREAD, targetRunId: "r-1", newText: "beta" }, expect.any(String)));
   });
 
   it("offers the file restore once checkpoints finish loading while the editor is open", async () => {

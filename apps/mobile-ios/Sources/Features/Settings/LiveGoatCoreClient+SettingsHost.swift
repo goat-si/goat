@@ -494,14 +494,18 @@ extension LiveGoatCoreClient {
                     ("Pen relay", "cloud", record.isOnline ? "Connected via Pen relay" : "Pen relay offline",
                      directEntries.isEmpty ? "Encrypted relay connection. Add a LAN or Tailnet address for direct transport." : "Relay fallback active while direct addresses are configured.")
                 }
+                let lan = frames.threadList.hostStatus(for: record.id).lanConnections
                 record.directConnection = SettingsDirectConnectionInfo(
                     symbol: symbol, title: title, detail: detail,
                     zeroDirectExplanation: directEntries.isEmpty ? "No direct LAN or Tailnet addresses saved yet." : nil,
                     activePathLabel: pathLabel,
                     relaysSummary: persisted.relays.isEmpty ? nil : persisted.relays.joined(separator: ", "),
                     canTryDirect: true,
-                    directMode: directEntries.isEmpty ? .off : .lanAndTailnet,
-                    directModeUnavailableText: "Direct listener mode is configured on GOAT desktop.",
+                    directMode: lan?.mode,
+                    directModeNotes: lan?.notes(machine: record.label) ?? [],
+                    directModeUnavailableText: lan == nil
+                        ? SettingsL10n.pair(en: "This computer has not reported its direct mode.", ko: "이 컴퓨터가 직접 연결 모드를 아직 알리지 않았습니다.")
+                        : SettingsL10n.pair(en: "Direct mode is not set yet. Choose it in GOAT on this computer.", ko: "직접 연결 모드가 아직 정해지지 않았습니다. 이 컴퓨터의 GOAT에서 선택하세요."),
                     directAddresses: directEntries
                 )
             }
