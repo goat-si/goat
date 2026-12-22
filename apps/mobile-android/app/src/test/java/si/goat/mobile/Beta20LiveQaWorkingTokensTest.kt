@@ -124,13 +124,17 @@ class Beta20LiveQaWorkingTokensTest {
             ComposerInlineTokens.collectComposerInlineTokens(mixed),
         )
 
-        // Digit-prefixed skills & Unicode currency prefixes work.
-        for (prefix in listOf("$", "€")) {
+        // Digit-prefixed skills & Unicode currency prefixes (including supplementary U+11FDD `𑿝`) + Unicode whitespace.
+        for (prefix in listOf("$", "€", "\uD807\uDFDD")) {
             val res = ComposerInlineTokens.collectComposerInlineTokens("Use ${prefix}2spec next")
             assertEquals(1, res.size)
             assertEquals(ComposerInlineTokenType.SKILL, res[0].type)
             assertEquals("2spec", res[0].value)
         }
+        assertEquals(
+            listOf("\$cxc-loop"),
+            ComposerInlineTokens.collectComposerHighlightTokens("Neon\u00A0\$cxc-loop\u3000파견해서").map { it.source },
+        )
 
         // Monetary amounts stay plain text.
         for (money in listOf(
@@ -179,8 +183,37 @@ class Beta20LiveQaWorkingTokensTest {
         )
         assertEquals("/plan", tokens[0].source)
 
-        // Filesystem paths with nested slashes are never highlighted as slash commands.
+        // Filesystem paths & line 2+ `/tmp` lines are never highlighted as slash commands.
         assertTrue(ComposerInlineTokens.collectComposerHighlightTokens("/usr/local/bin/goat").isEmpty())
+        assertTrue(ComposerInlineTokens.collectComposerHighlightTokens("Check this path:\n/tmp").isEmpty())
+
+        // Code spans with `$` / `$$` and inline currency `($50)` never eat preceding `$cxc-loop`.
+        assertEquals(
+            listOf("\$cxc-loop"),
+            ComposerInlineTokens.collectComposerHighlightTokens("Run \$cxc-loop then check `\$PATH`").map { it.source },
+        )
+        assertEquals(
+            listOf("\$cxc-loop"),
+            ComposerInlineTokens.collectComposerHighlightTokens("Use `\$\$` then \$cxc-loop then `\$\$`").map { it.source },
+        )
+        assertEquals(
+            listOf("\$cxc-loop"),
+            ComposerInlineTokens.collectComposerHighlightTokens("Neon \$cxc-loop 파견해서 (\$50)").map { it.source },
+        )
+
+        // Canonical file link `./` handling matches RN `composerFileLinkPath`.
+        assertEquals(
+            "C#/Program.cs",
+            ComposerInlineTokens.collectComposerInlineTokens("fix [Program.cs](./C%23/Program.cs) please").single().value,
+        )
+        assertEquals(
+            "./src/a.ts",
+            ComposerInlineTokens.collectComposerInlineTokens("fix [a.ts](./src/a.ts) please").single().value,
+        )
+        assertEquals(
+            ".//scratch",
+            ComposerInlineTokens.collectComposerInlineTokens("fix [scratch](./%2Fscratch) please").single().value,
+        )
 
         // TeX formulas and inline/fenced code suppress token highlighting, while $ inside file links still works.
         val texSource = """\[\text{use ${'$'}browser and @README.md here}\] then ${'$'}real-skill """
@@ -231,6 +264,31 @@ class Beta20LiveQaWorkingTokensTest {
         assertFalse(
             assistantPres.annotated.spanStyles.any {
                 it.item.color == ComposerInlineTokenPalette.DarkSkillForeground ||
+                    it.item.color == ComposerInlineTokenPalette.DarkMentionForeground
+            },
+        )
+
+        // Mid-line glued fragments after code/bold must NOT trigger `^` token/slash highlights,
+        // external links must keep link styling, and canonical file links highlight as mentions.
+        val edgeBody = "`/usr`/bin **foo**/bar `code`\$cxc-loop [Check \$cxc-loop](https://example.com) [Chat.tsx](src/Chat.tsx)"
+        val edgePres = buildInlineMarkdownPresentation(
+            raw = edgeBody,
+            colors = GoatTokens.DarkColors,
+            highlightComposerTokens = true,
+            allowLeadingSlashCommand = true,
+        )
+        assertFalse(
+            "Glued text after code/bold must not get slash or skill highlights",
+            edgePres.annotated.spanStyles.any {
+                it.item.color == GoatTokens.DarkColors.focus ||
+                    it.item.color == ComposerInlineTokenPalette.DarkSkillForeground
+            },
+        )
+        val chatStart = edgePres.annotated.text.indexOf("Chat.tsx")
+        assertTrue(
+            "Canonical file link in user bubble must highlight as mention",
+            edgePres.annotated.spanStyles.any {
+                it.start == chatStart && it.end == chatStart + "Chat.tsx".length &&
                     it.item.color == ComposerInlineTokenPalette.DarkMentionForeground
             },
         )
@@ -288,7 +346,8 @@ class Beta20LiveQaWorkingTokensTest {
         assertEquals(ThreadListStatus.WORKING, activityParsed.threadStatus)
         assertNotNull(activityParsed.activeRunStartedAtMs)
 
-        // `pendingBackgroundTasks` holding completion (subagent / background_task / awaited command) keeps thread WORKING.
+        // `pendingBackgroundTasks` holding completion (subagent / background_task / awaited command) parks idle thread
+        // at WAITING (`isRunning = false` so detail streaming settles, Priority Rank 1 still lifts it).
         val bgSubagentCard = JSONObject()
             .put("id", "thr_bg_sub")
             .put("title", "Subagent Hold")
@@ -303,8 +362,8 @@ class Beta20LiveQaWorkingTokensTest {
                 ),
             )
         val bgSubagentParsed = LiveThreadCardParser.parseThreadCard("env-1", "Mac", emptyMap(), bgSubagentCard, nowMs)!!.first
-        assertTrue(bgSubagentParsed.isRunning)
-        assertEquals(ThreadListStatus.WORKING, bgSubagentParsed.threadStatus)
+        assertFalse(bgSubagentParsed.isRunning)
+        assertEquals(ThreadListStatus.WAITING, bgSubagentParsed.threadStatus)
         assertNotNull(bgSubagentParsed.activeRunStartedAtMs)
 
         // Non-awaited background command does NOT hold completion (matches orchestrationV2PendingBackgroundWork.ts:87).
@@ -320,7 +379,7 @@ class Beta20LiveQaWorkingTokensTest {
         assertFalse(unawaitedCmdParsed.isRunning)
         assertEquals(ThreadListStatus.READY, unawaitedCmdParsed.threadStatus)
 
-        // `activeBackgroundProcesses` holds thread active while running.
+        // `activeBackgroundProcesses` holds idle thread at WAITING (still lifts to Priority Rank 1).
         val activeProcCard = JSONObject()
             .put("id", "thr_bg_proc")
             .put("title", "Build Process")
@@ -336,33 +395,76 @@ class Beta20LiveQaWorkingTokensTest {
                 ),
             )
         val activeProcParsed = LiveThreadCardParser.parseThreadCard("env-1", "Mac", emptyMap(), activeProcCard, nowMs)!!.first
-        assertTrue(activeProcParsed.isRunning)
-        assertEquals(ThreadListStatus.WORKING, activeProcParsed.threadStatus)
+        assertFalse(activeProcParsed.isRunning)
+        assertEquals(ThreadListStatus.WAITING, activeProcParsed.threadStatus)
 
-        // `startHold` maps to WAITING (or FAILED when failed), `providerWait` maps to WAITING, `fenced` stops active state.
+        // `needsYou.kind == "decision"` maps to INPUT so it stays Priority Rank 0 (matches shellProjection.ts:116).
+        val decisionCard = JSONObject()
+            .put("id", "thr_decision")
+            .put("title", "Pick Strategy")
+            .put("status", "needs_you")
+            .put("needsYou", JSONObject().put("kind", "decision").put("summary", "Choose A or B"))
+        val decisionParsed = LiveThreadCardParser.parseThreadCard("env-1", "Mac", emptyMap(), decisionCard, nowMs)!!.first
+        assertEquals(ThreadListStatus.INPUT, decisionParsed.threadStatus)
+        val decisionPartition = buildThreadListV2Partition(ThreadListV2Input(threads = listOf(decisionParsed), nowEpochMs = nowMs))
+        assertTrue(decisionPartition.entries.any { it is ThreadListV2Entry.PriorityHeader })
+
+        // Real `failedStart.ts` resend-hold maps to FAILED (not REQUEST/INPUT).
+        val failedStartCard = JSONObject()
+            .put("id", "thr_failed_start")
+            .put("status", "needs_you")
+            .put("latestRunOutcome", "failed")
+            .put("openAsks", 0)
+            .put("openResends", 1)
+            .put(
+                "needsYou",
+                JSONObject()
+                    .put("kind", "resend")
+                    .put("summary", LiveThreadCardParser.FAILED_START_SUMMARY),
+            )
+        val failedStartParsed = LiveThreadCardParser.parseThreadCard("env-1", "Mac", emptyMap(), failedStartCard, nowMs)!!.first
+        assertFalse(failedStartParsed.isRunning)
+        assertFalse(failedStartParsed.needsAttention)
+        assertEquals(ThreadListStatus.FAILED, failedStartParsed.threadStatus)
+
+        // `startHold` / `latestRunStartHeld` applies ONLY while starting/queued (never overrides running/idle).
         val heldCard = JSONObject()
             .put("id", "thr_held")
             .put("status", "starting")
-            .put("startHold", JSONObject().put("state", "waiting"))
+            .put("startHold", JSONObject().put("runId", "run-1").put("reason", "unowned_turn"))
         assertEquals(
             ThreadListStatus.WAITING,
             LiveThreadCardParser.parseThreadCard("env-1", "Mac", emptyMap(), heldCard, nowMs)!!.first.threadStatus,
         )
-        val failedHoldCard = JSONObject()
-            .put("id", "thr_held_fail")
-            .put("status", "starting")
-            .put("startHold", JSONObject().put("state", "failed"))
+        val runningIgnoreHold = JSONObject()
+            .put("id", "thr_run_hold")
+            .put("status", "running")
+            .put("latestRunStartHeld", true)
         assertEquals(
-            ThreadListStatus.FAILED,
-            LiveThreadCardParser.parseThreadCard("env-1", "Mac", emptyMap(), failedHoldCard, nowMs)!!.first.threadStatus,
+            ThreadListStatus.WORKING,
+            LiveThreadCardParser.parseThreadCard("env-1", "Mac", emptyMap(), runningIgnoreHold, nowMs)!!.first.threadStatus,
         )
+
+        // `providerWait.state == "exhausted"` does NOT map a running thread to WAITING.
+        val exhaustedWaitCard = JSONObject()
+            .put("id", "thr_wait_exhausted")
+            .put("status", "running")
+            .put("providerWait", JSONObject().put("state", "exhausted"))
+        assertEquals(
+            ThreadListStatus.WORKING,
+            LiveThreadCardParser.parseThreadCard("env-1", "Mac", emptyMap(), exhaustedWaitCard, nowMs)!!.first.threadStatus,
+        )
+
+        // `fenced` suppresses active run, needsYou, and failed status completely.
         val fencedCard = JSONObject()
             .put("id", "thr_fenced")
-            .put("status", "running")
+            .put("status", "needs_you")
             .put("activeRunId", "run-1")
+            .put("needsYou", JSONObject().put("kind", "approval").put("summary", "Run shell"))
             .put("fenced", JSONObject().put("reason", "log_write_failed"))
         val fencedParsed = LiveThreadCardParser.parseThreadCard("env-1", "Mac", emptyMap(), fencedCard, nowMs)!!.first
         assertFalse(fencedParsed.isRunning)
+        assertFalse(fencedParsed.needsAttention)
         assertEquals(ThreadListStatus.READY, fencedParsed.threadStatus)
     }
 
@@ -517,6 +619,35 @@ class Beta20LiveQaWorkingTokensTest {
             wsFlow.value = wsFlow.value.copy(threads = listOf(finishedNewerSnapshot))
             val row3 = vm.uiState.value.listItems.filterIsInstance<ThreadListV2Entry.ThreadRow>().single()
             assertEquals(ThreadListStatus.READY, row3.status)
+
+            // 4. Direct unit proof of `ThreadsLiveWorkingGuard` TTL expiry under phone-vs-host clock skew,
+            // equal-timestamp fenced release, archived/settled exclusion, and offline clear.
+            val guard = ThreadsLiveWorkingGuard(staleMergeHoldTtlMs = 5_000L)
+            guard.reconcile(listOf(workingThread), emptyMap(), nowEpochMs = 100_000L)
+            // Clock-skewed completion within TTL holds briefly, then clears cleanly once TTL elapses.
+            val skewedCompletion = workingThread.copy(isRunning = false, threadStatus = ThreadListStatus.READY, updatedEpochMs = 48_000L)
+            assertEquals(
+                ThreadListStatus.WORKING,
+                guard.reconcile(listOf(skewedCompletion), emptyMap(), nowEpochMs = 102_000L).single().threadStatus,
+            )
+            assertEquals(
+                ThreadListStatus.READY,
+                guard.reconcile(listOf(skewedCompletion), emptyMap(), nowEpochMs = 106_000L).single().threadStatus,
+            )
+            // Equal-timestamp fenced card clears immediately without waiting for TTL.
+            guard.reconcile(listOf(workingThread), emptyMap(), nowEpochMs = 200_000L)
+            val fencedEqualTs = workingThread.copy(isRunning = false, threadStatus = ThreadListStatus.READY, updatedEpochMs = 50_000L)
+            assertEquals(
+                ThreadListStatus.READY,
+                guard.reconcile(listOf(fencedEqualTs), emptyMap(), nowEpochMs = 200_500L).single().threadStatus,
+            )
+            // Archived thread with `isRunning = true` is never pinned.
+            val archivedRunning = workingThread.copy(isArchived = true)
+            guard.reconcile(listOf(archivedRunning), emptyMap(), nowEpochMs = 300_000L)
+            assertEquals(
+                ThreadListStatus.READY,
+                guard.reconcile(listOf(skewedCompletion), emptyMap(), nowEpochMs = 300_100L).single().threadStatus,
+            )
         }
 
     // -------------------------------------------------------------------------
@@ -686,21 +817,34 @@ class Beta20LiveQaWorkingTokensTest {
                 currentBottomKey = "message:a1",
             ),
         )
-        // 5. Reader scrolled up reading older messages is NOT yanked back to bottom when a new row arrives.
+        // 5. Reader scrolled up reading older messages is NOT yanked back to bottom when a new row arrives,
+        // even if `wasPinnedToBottom` was stale on the scroll-end frame (`firstVisibleItemIndex = 8 > 1`).
         assertFalse(
             shouldRecoverFeedScrollAnchor(
                 previousRowCount = 10,
                 currentRowCount = 11,
-                firstVisibleItemIndex = 6,
+                firstVisibleItemIndex = 8,
                 totalItemsCount = 11,
                 visibleItemsCount = 5,
                 isScrollInProgress = false,
-                wasPinnedToBottom = false,
+                wasPinnedToBottom = true,
                 previousBottomKey = "message:u1",
                 currentBottomKey = "message:a1",
             ),
         )
-        // 6. Empty feed never triggers spurious scroll.
+        // 6. Re-entry with an in-bounds scrolled-up position (`previousRowCount == 0`, `firstVisibleItemIndex = 5`,
+        // `visibleItemsCount = 4`) must NOT yank the reader back to index 0.
+        assertFalse(
+            shouldRecoverFeedScrollAnchor(
+                previousRowCount = 0,
+                currentRowCount = 12,
+                firstVisibleItemIndex = 5,
+                totalItemsCount = 12,
+                visibleItemsCount = 4,
+                isScrollInProgress = false,
+            ),
+        )
+        // 7. Empty feed never triggers spurious scroll.
         assertFalse(
             shouldRecoverFeedScrollAnchor(
                 previousRowCount = 0,

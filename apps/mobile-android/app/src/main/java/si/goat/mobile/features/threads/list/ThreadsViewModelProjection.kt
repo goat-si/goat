@@ -341,6 +341,8 @@ internal fun computeThreadsHeavyProjection(
         threads = workspace.threads,
         metadata = seamInputs.metadata,
         workingGuard = liveWorkingGuard,
+        nowEpochMs = nowEpochMs,
+        isOffline = workspace.isOffline,
     )
     val effectiveWorkspace = if (reconciledThreads === workspace.threads) {
         workspace
@@ -546,6 +548,8 @@ internal fun projectThreadsUiState(
     val (reconciledThreads, reconciledMetadata) = ThreadsLiveStatusReconciler.reconcileForProjection(
         threads = workspace.threads,
         metadata = seamInputs.metadata,
+        nowEpochMs = nowEpochMs,
+        isOffline = workspace.isOffline,
     )
     val launchPages = deriveLaunchPagesIndex(reconciledThreads, reconciledMetadata)
     val partition = buildThreadListV2Partition(
@@ -619,7 +623,7 @@ internal fun projectThreadsUiState(
         runningTerminalsCount = runningTerminalsCount,
         terminalRoster = scopedTerminals,
         connectedTerminalMachines = connectedMachines,
-        allThreads = workspace.threads,
+        allThreads = reconciledThreads,
         flatThreads = partition.visibleThreads,
         listItems = partition.entries,
         paging = partition.paging,
@@ -633,7 +637,7 @@ internal fun projectThreadsUiState(
         workingShelfEnabled = filters.shelves.workingShelfEnabled,
         hasPrioritySeam = hasPrioritySeam,
         availableActionCalls = availableActionCalls,
-        metadataByThreadId = seamInputs.metadata,
+        metadataByThreadId = reconciledMetadata,
         rowActions = seamInputs.rowActions,
         shellSummaryCounts = seamInputs.seam.shellSummaryCounts,
         feedbackMessage = localState.feedbackMessage,

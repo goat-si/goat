@@ -88,38 +88,62 @@ internal object LiveThreadCardParser {
         val rawStatus = obj.optNonNullString("status").ifBlank { "idle" }.trim().lowercase()
         val activityRunStatus = obj.optNonNullString("activityRunStatus").trim().lowercase()
         val effectiveStatus = activityRunStatus.ifEmpty { rawStatus }
-        val needsYouObj = obj.optJSONObject("needsYou")
-        val needsYouKind = needsYouObj?.optNonNullString("kind").orEmpty().lowercase()
-        val hasNeedsYou = needsYouObj != null ||
-            obj.optInt("openAsks", 0) > 0 ||
-            rawStatus == "needs_you"
         val isFenced = obj.optJSONObject("fenced") != null
-        val startHoldObj = obj.optJSONObject("startHold")
-        val hasStartHold = !isFenced && (startHoldObj != null || obj.optBoolean("latestRunStartHeld", false))
-        val isFailedStartHold = hasStartHold && isFailedStartHold(startHoldObj)
-        val hasProviderWait = obj.optJSONObject("providerWait") != null
-        val blockedOnThreadWait = obj.optBoolean("blockedOnThreadWait", false)
-        val hasHoldingBackgroundWork = !isFenced &&
-            rawStatus != "failed" &&
-            (hasHoldingPendingBackgroundTasks(obj) || hasActiveBackgroundProcesses(obj))
-        val hasActiveRunStatus = effectiveStatus in ACTIVE_WORKING_STATUSES
-        val isRunning = !isFenced && !isFailedStartHold && (
-            obj.optNonNullString("activeRunId").isNotBlank() ||
-                hasActiveRunStatus ||
-                hasHoldingBackgroundWork
+        val needsYouObj = if (isFenced) null else obj.optJSONObject("needsYou")
+        val needsYouKind = needsYouObj?.optNonNullString("kind").orEmpty().trim().lowercase()
+        val needsYouSummary = needsYouObj?.optNonNullString("summary").orEmpty()
+        val openAsksRaw = obj.optInt("openAsks", 0)
+        val openResends = if (obj.has("openResends") && !obj.isNull("openResends")) obj.optInt("openResends", 1) else 1
+        val latestRunOutcome = obj.optNonNullString("latestRunOutcome").trim().lowercase()
+        val activeRunId = obj.optNonNullString("activeRunId").trim()
+        // Matches `isFailedStartHold` (`packages/goat2-client/src/failedStart.ts:11-28`,
+        // `packages/client-runtime/src/goat2/shellProjection.ts:304-312`).
+        val isFailedStartHold = !isFenced &&
+            needsYouKind == "resend" &&
+            needsYouSummary == FAILED_START_SUMMARY &&
+            latestRunOutcome == "failed" &&
+            activeRunId.isEmpty() &&
+            openAsksRaw == 0 &&
+            openResends <= 1
+        val hasNeedsYou = !isFenced && !isFailedStartHold && (
+            needsYouObj != null ||
+                openAsksRaw > 0 ||
+                rawStatus == "needs_you"
             )
+        val startHoldObj = if (isFenced) null else obj.optJSONObject("startHold")
+        // Matches `isRunStartHeld` (`threadListPriority.ts:28-33`) & `card.rs:699`: only active while starting/queued.
+        val hasStartHold = !isFenced && (
+            (effectiveStatus == "starting" && obj.optBoolean("latestRunStartHeld", false)) ||
+                (startHoldObj != null && effectiveStatus in START_HOLD_ELIGIBLE_STATUSES)
+            )
+        val providerWaitObj = if (isFenced) null else obj.optJSONObject("providerWait")
+        val hasActiveProviderWait = providerWaitObj != null &&
+            !providerWaitObj.optNonNullString("state").trim().equals("exhausted", ignoreCase = true)
+        val blockedOnThreadWait = obj.optBoolean("blockedOnThreadWait", false)
+        val hasActiveRunStatus = effectiveStatus in ACTIVE_WORKING_STATUSES
+        val hasActiveRun = !isFenced && !isFailedStartHold && (activeRunId.isNotEmpty() || hasActiveRunStatus)
+        val hasHoldingBackgroundWork = !isFenced &&
+            !hasActiveRun &&
+            rawStatus != "failed" &&
+            activityRunStatus != "failed" &&
+            (hasHoldingPendingBackgroundTasks(obj) || hasActiveBackgroundProcesses(obj))
+        val isRunning = hasActiveRun
         val threadStatus = when {
-            needsYouKind == "usage_limit" -> ThreadListStatus.LIMITED
-            needsYouKind == "question" -> ThreadListStatus.INPUT
-            needsYouKind in setOf("decision", "handoff", "secret", "signin", "resend") -> ThreadListStatus.REQUEST
-            hasNeedsYou -> ThreadListStatus.APPROVAL
+            isFenced -> ThreadListStatus.READY
             isFailedStartHold -> ThreadListStatus.FAILED
+            needsYouKind == "usage_limit" -> ThreadListStatus.LIMITED
+            needsYouKind in setOf("question", "decision", "resend") -> ThreadListStatus.INPUT
+            needsYouKind == "approval" -> ThreadListStatus.APPROVAL
+            needsYouKind in setOf("handoff", "secret", "signin") -> ThreadListStatus.REQUEST
+            hasNeedsYou -> ThreadListStatus.APPROVAL
             hasStartHold -> ThreadListStatus.WAITING
-            isRunning && (hasProviderWait || (effectiveStatus == "running" && blockedOnThreadWait)) -> ThreadListStatus.WAITING
-            isRunning -> ThreadListStatus.WORKING
+            hasActiveRun && (hasActiveProviderWait || (effectiveStatus == "running" && blockedOnThreadWait)) ->
+                ThreadListStatus.WAITING
+            hasActiveRun -> ThreadListStatus.WORKING
+            hasHoldingBackgroundWork -> ThreadListStatus.WAITING
             rawStatus == "failed" ||
                 activityRunStatus == "failed" ||
-                obj.optNonNullString("latestRunOutcome").equals("failed", ignoreCase = true) ->
+                latestRunOutcome == "failed" ->
                 ThreadListStatus.FAILED
             else -> ThreadListStatus.READY
         }
@@ -270,12 +294,8 @@ internal object LiveThreadCardParser {
         return resolvedThreadCwd != null || resolvedWorkspaceRoot != null
     }
 
-    private fun isFailedStartHold(startHold: JSONObject?): Boolean {
-        if (startHold == null) return false
-        val state = startHold.optNonNullString("state").trim().lowercase()
-        val kind = startHold.optNonNullString("kind").trim().lowercase()
-        return state == "failed" || kind == "failed" || startHold.optBoolean("failed", false)
-    }
+    /** Matches `FAILED_START_SUMMARY` in `packages/goat2-client/src/failedStart.ts:2`. */
+    internal const val FAILED_START_SUMMARY: String = "The engine could not start. Retry or drop?"
 
     /** Matches `backgroundWorkHoldsCompletion` in `packages/shared/src/orchestrationV2PendingBackgroundWork.ts:76-94`. */
     private fun hasHoldingPendingBackgroundTasks(obj: JSONObject): Boolean {
@@ -328,6 +348,12 @@ internal object LiveThreadCardParser {
         "running",
         "working",
         "waiting",
+    )
+
+    private val START_HOLD_ELIGIBLE_STATUSES: Set<String> = setOf(
+        "preparing",
+        "queued",
+        "starting",
     )
 
     private val TERMINAL_CAPABILITY_NAMES: Set<String> = setOf(

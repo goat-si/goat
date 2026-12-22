@@ -241,6 +241,7 @@ class ThreadsViewModel(
                 .distinctUntilChanged()
                 .collectLatest {
                     initialLaunchReadKeys.clear()
+                    liveWorkingGuard.clear()
                     reloadClientSeams()
                 }
         }

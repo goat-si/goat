@@ -87,10 +87,17 @@ internal fun shouldRecoverFeedScrollAnchor(
     if (currentRowCount <= 0) return false
     if (firstVisibleItemIndex >= currentRowCount) return true
     if (totalItemsCount > 0 && visibleItemsCount == 0) return true
-    if (previousRowCount == 0 && !isScrollInProgress) return true
+    // On first mount/open (0 -> N rows), only anchor to 0 if `listState` does not already hold an
+    // active in-bounds scrolled-up position (guards against re-entry yanking after composition exit).
+    if (previousRowCount == 0 && !isScrollInProgress && (firstVisibleItemIndex == 0 || visibleItemsCount == 0)) {
+        return true
+    }
+    // Only keep bottom pinned when Compose key-anchoring shifted index 0 -> 1 on a single tail append;
+    // never yank a user who scrolled deeper into history.
     if (
         wasPinnedToBottom &&
         !isScrollInProgress &&
+        firstVisibleItemIndex <= 1 &&
         previousBottomKey != null &&
         currentBottomKey != null &&
         previousBottomKey != currentBottomKey
@@ -113,7 +120,9 @@ internal fun FeedScrollAnchorGuard(
 ) {
     var prevRowCount by remember(listState) { mutableIntStateOf(0) }
     var prevBottomKey by remember(listState) { mutableStateOf<String?>(null) }
-    var lastSettledAtBottom by remember(listState) { mutableStateOf(true) }
+    var lastSettledAtBottom by remember(listState) {
+        mutableStateOf(listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)
+    }
     val currentlyEmptyViewport by remember(listState) {
         derivedStateOf {
             val info = listState.layoutInfo
@@ -126,7 +135,11 @@ internal fun FeedScrollAnchorGuard(
         }
     }
     LaunchedEffect(listState, currentlyAtBottom, listState.isScrollInProgress, bottomRowKey) {
-        if (!listState.isScrollInProgress && bottomRowKey == prevBottomKey) {
+        if (listState.isScrollInProgress && !currentlyAtBottom) {
+            // Immediately release bottom-pin the moment the user begins scrolling up so a concurrent
+            // streaming tail arrival on the same frame as scroll end can never yank them back.
+            lastSettledAtBottom = false
+        } else if (!listState.isScrollInProgress && bottomRowKey == prevBottomKey) {
             lastSettledAtBottom = currentlyAtBottom
         }
     }

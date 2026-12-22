@@ -35,39 +35,40 @@ data class ComposerInlineToken(
  * - `SKILL_MENTION_PATTERN` & `SKILL_TOKEN_REGEX` (`\p{Sc}` currency prefix, excluding monetary amounts)
  * - `MENTION_TOKEN_REGEX` (`@path` / `@"quoted path"`, excluding scoped npm packages & decorator calls)
  * - `FILE_LINK_TOKEN_REGEX` (`[basename](path)` canonical file mentions)
- * - Leading `/command` highlighting (excluding filesystem paths like `/usr/bin/foo`)
+ * - Leading `/command` highlighting at message start (excluding paths & multiline `/tmp` lines)
  * - TeX math & Markdown code-span/fence masking so literal tokens inside formulas or code stay plain text.
  */
 object ComposerInlineTokens {
     private const val MAX_FILE_LINK_LABEL_LENGTH = 512
 
     private const val SKILL_MENTION_SOURCE =
-        """(^|\s)\p{Sc}(?![0-9][0-9_]*(?:[kKmMbBtT]|[eE][0-9]+)?(?:\s|$))(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9:_-]*)"""
+        """(?U)(^|\s)\p{Sc}(?![0-9][0-9_]*(?:[kKmMbBtT]|[eE][0-9]+)?(?:\s|$))(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9:_-]*)"""
 
-    /** Matches `$skill` followed by whitespace (confirmed composer pill boundary). */
+    /** Matches `$skill` followed by Unicode whitespace (confirmed composer pill boundary). */
     private val SKILL_TOKEN_REGEX = Regex("""$SKILL_MENTION_SOURCE(?=\s)""")
 
-    /** Matches `$skill` followed by whitespace or end of string (`SKILL_MENTION_PATTERN` in TS). */
+    /** Matches `$skill` followed by Unicode whitespace or end of string (`SKILL_MENTION_PATTERN` in TS). */
     val SKILL_MENTION_PATTERN: Regex = Regex("""$SKILL_MENTION_SOURCE(?=\s|$)""")
 
-    /** Matches `@mention` or `@"quoted path"` followed by whitespace (`MENTION_TOKEN_REGEX` in TS). */
-    val MENTION_TOKEN_REGEX: Regex = Regex("""(^|\s)@(?:"((?:\\.|[^"\\])*)"|([^\s@"]+))(?=\s)""")
+    /** Matches `@mention` or `@"quoted path"` followed by Unicode whitespace (`MENTION_TOKEN_REGEX` in TS). */
+    val MENTION_TOKEN_REGEX: Regex = Regex("""(?U)(^|\s)@(?:"((?:\\.|[^"\\])*)"|([^\s@"]+))(?=\s)""")
 
-    /** Matches `@mention` or `@"quoted path"` followed by whitespace or end of string. */
-    private val MENTION_HIGHLIGHT_REGEX = Regex("""(^|\s)@(?:"((?:\\.|[^"\\])*)"|([^\s@"]+))(?=\s|$)""")
+    /** Matches `@mention` or `@"quoted path"` followed by Unicode whitespace or end of string. */
+    private val MENTION_HIGHLIGHT_REGEX = Regex("""(?U)(^|\s)@(?:"((?:\\.|[^"\\])*)"|([^\s@"]+))(?=\s|$)""")
 
     private val FILE_LINK_TOKEN_REGEX = Regex(
-        """(^|\s)\[((?:\\.|&#9[13];|&(?!#9[13];)|[^\[\]\\&]){0,$MAX_FILE_LINK_LABEL_LENGTH})\]\(([^)\s]+)\)(?=\s)""",
+        """(?U)(^|\s)\[((?:\\.|&#9[13];|&(?!#9[13];)|[^\[\]\\&]){0,$MAX_FILE_LINK_LABEL_LENGTH})\]\(([^)\s]+)\)(?=\s)""",
     )
     private val FILE_LINK_HIGHLIGHT_REGEX = Regex(
-        """(^|\s)\[((?:\\.|&#9[13];|&(?!#9[13];)|[^\[\]\\&]){0,$MAX_FILE_LINK_LABEL_LENGTH})\]\(([^)\s]+)\)(?=\s|$)""",
+        """(?U)(^|\s)\[((?:\\.|&#9[13];|&(?!#9[13];)|[^\[\]\\&]){0,$MAX_FILE_LINK_LABEL_LENGTH})\]\(([^)\s]+)\)(?=\s|$)""",
     )
 
-    /** Leading `/command` at line start (never matches paths with a second slash like `/usr/bin`). */
-    val SLASH_COMMAND_REGEX: Regex = Regex("""(^|\n)(/[a-zA-Z][a-zA-Z0-9:_-]*)(?=\s|$)""")
+    /** Leading `/command` strictly at prompt start (never matches line 2+ paths like `/tmp` or `/usr/bin`). */
+    val SLASH_COMMAND_REGEX: Regex = Regex("""(?U)^(/[a-zA-Z][a-zA-Z0-9:_-]*)(?=\s|$)""")
 
     private val URI_SCHEME_REGEX = Regex("""^[A-Za-z][A-Za-z0-9+.-]*:""")
     private val WINDOWS_DRIVE_PATH_REGEX = Regex("""^[A-Za-z]:[\\/]""")
+    private val DRIVE_OR_ROOTED_PATH_REGEX = Regex("""^(?:[A-Za-z]:[\\/]|[\\/])""")
     private val SCOPED_PACKAGE_REFERENCE_REGEX =
         Regex("""^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*(?:/[^\s@"]+)*$""")
     private val DECORATOR_CALL_REFERENCE_REGEX =
@@ -77,10 +78,10 @@ object ComposerInlineTokens {
     private val CONTEXT_LINK_REGEX =
         Regex("""(!?)\[[^\[\]\n]{0,512}\]\((?:goat-context|t3-context)://v1/[^\s)]{1,200}\)""")
 
-    private val DISPLAY_BRACKET_MATH_REGEX = Regex("""\\\[[\s\S]*?\\\]""")
-    private val INLINE_PAREN_MATH_REGEX = Regex("""\\\([\s\S]*?\\\)""")
-    private val DOUBLE_DOLLAR_MATH_REGEX = Regex("""\$\$[\s\S]*?\$\$""")
-    private val SINGLE_DOLLAR_MATH_REGEX = Regex("""(?<!\\)\$(?!\s)([^\n$]+?)(?<!\s)(?<!\\)\$""")
+    private val DISPLAY_BRACKET_MATH_REGEX = Regex("""(?<!\\)\\\[[\s\S]*?(?<!\\)\\\]""")
+    private val INLINE_PAREN_MATH_REGEX = Regex("""(?<!\\)\\\([\s\S]*?(?<!\\)\\\)""")
+    private val DOUBLE_DOLLAR_MATH_REGEX = Regex("""(?<!\\)\$\$[\s\S]*?(?<!\\)\$\$""")
+    private val SINGLE_DOLLAR_MATH_REGEX = Regex("""(?<!\\)\$(?!\s)([^\n$]+?)(?<!\s)(?<!\\)\$(?![0-9])""")
 
     /**
      * Exact Kotlin port of `collectComposerInlineTokens(text, { preserveTrailingFrom })`.
@@ -114,6 +115,25 @@ object ComposerInlineTokens {
         includeSlashCommands = includeSlashCommands,
     )
 
+    /**
+     * Resolves a canonical composer markdown file link (`[basename](path)`), returning the decoded
+     * file path or `null` if it is an external URL, protocol-relative URL, or mismatched label.
+     */
+    fun resolveCanonicalFileLinkPath(rawLabel: String, encodedDestination: String): String? {
+        if (rawLabel.length > MAX_FILE_LINK_LABEL_LENGTH || encodedDestination.startsWith("//")) return null
+        val label = FILE_LINK_ESCAPE_REGEX.replace(rawLabel) { esc ->
+            esc.groupValues[1].ifEmpty { if (esc.groupValues[2] == "1") "[" else "]" }
+        }
+        val decoded = decodePercentSafe(encodedDestination)
+        val hasExternalScheme =
+            URI_SCHEME_REGEX.containsMatchIn(decoded) && !WINDOWS_DRIVE_PATH_REGEX.containsMatchIn(decoded)
+        val path = composerFileLinkPath(encodedDestination, decoded)
+        val separatorIndex = maxOf(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+        val basename = if (separatorIndex >= 0) path.substring(separatorIndex + 1) else path
+        if (path.isEmpty() || hasExternalScheme || label != basename) return null
+        return path
+    }
+
     private fun collectTokensInternal(
         text: String,
         preserveTrailingFrom: List<ComposerInlineToken>,
@@ -143,21 +163,20 @@ object ComposerInlineTokens {
         }
 
         if (includeSlashCommands) {
-            for (match in SLASH_COMMAND_REGEX.findAll(text)) {
-                val prefix = match.groupValues[1]
-                val command = match.groupValues[2]
-                if (command.length < 2) continue
-                val start = match.range.first + prefix.length
-                val end = start + command.length
-                matches.add(
-                    ComposerInlineToken(
-                        type = ComposerInlineTokenType.SLASH_COMMAND,
-                        value = command.substring(1),
-                        source = command,
-                        start = start,
-                        end = end,
-                    ),
-                )
+            val match = SLASH_COMMAND_REGEX.find(text)
+            if (match != null) {
+                val command = match.groupValues[1]
+                if (command.length >= 2) {
+                    matches.add(
+                        ComposerInlineToken(
+                            type = ComposerInlineTokenType.SLASH_COMMAND,
+                            value = command.substring(1),
+                            source = command,
+                            start = 0,
+                            end = command.length,
+                        ),
+                    )
+                }
             }
         }
 
@@ -200,17 +219,7 @@ object ComposerInlineTokens {
                 val prefix = match.groupValues[1]
                 val rawLabel = match.groupValues[2]
                 val encodedPath = match.groupValues[3]
-                if (encodedPath.startsWith("//")) continue
-                val label = FILE_LINK_ESCAPE_REGEX.replace(rawLabel) { esc ->
-                    esc.groupValues[1].ifEmpty { if (esc.groupValues[2] == "1") "[" else "]" }
-                }
-                val decoded = decodePercentSafe(encodedPath)
-                val hasExternalScheme =
-                    URI_SCHEME_REGEX.containsMatchIn(decoded) && !WINDOWS_DRIVE_PATH_REGEX.containsMatchIn(decoded)
-                val path = normalizeFileLinkPath(encodedPath, decoded)
-                val separatorIndex = maxOf(path.lastIndexOf('/'), path.lastIndexOf('\\'))
-                val basename = if (separatorIndex >= 0) path.substring(separatorIndex + 1) else path
-                if (path.isEmpty() || hasExternalScheme || label != basename) continue
+                val path = resolveCanonicalFileLinkPath(rawLabel, encodedPath) ?: continue
                 val start = match.range.first + prefix.length
                 val end = start + fullMatch.length - prefix.length
                 matches.add(
@@ -268,12 +277,52 @@ object ComposerInlineTokens {
         }.getOrDefault(encoded)
     }
 
-    private fun normalizeFileLinkPath(encodedPath: String, decodedPath: String): String {
-        if (!encodedPath.startsWith("./")) return decodedPath
-        val stripped = decodedPath.removePrefix("./")
-        val hasDisallowedScheme =
-            URI_SCHEME_REGEX.containsMatchIn(stripped) && !WINDOWS_DRIVE_PATH_REGEX.containsMatchIn(stripped)
-        return if (hasDisallowedScheme || stripped.startsWith("//")) stripped else decodedPath
+    /**
+     * Exact Kotlin port of `composerFileLinkPath` (`packages/goat2-client/src/shared/composerTrigger.ts:59-65`):
+     * drops `./` ONLY when `serializeComposerFileLink` had to add it (relative path with a URI-scheme
+     * prefix or punctuation requiring `./` encoding) and the encoded tail matches. Never strips an
+     * authored `./` on plain relative paths (`./src/a.ts`) or rooted/protocol-relative paths (`./%2Fscratch`).
+     */
+    internal fun composerFileLinkPath(encodedDestination: String, decodedPath: String): String {
+        if (!encodedDestination.startsWith("./")) return decodedPath
+        val bare = decodedPath.removePrefix("./")
+        return if (needsDotSlashPrefix(bare) && encodeMarkdownLinkDestination(bare) == encodedDestination.removePrefix("./")) {
+            bare
+        } else {
+            decodedPath
+        }
+    }
+
+    private fun needsDotSlashPrefix(path: String): Boolean {
+        if (path.isEmpty() || DRIVE_OR_ROOTED_PATH_REGEX.containsMatchIn(path)) return false
+        if (URI_SCHEME_REGEX.containsMatchIn(path)) return true
+        // Relative paths containing characters that markdown file-link parsers reject unless `./`-prefixed
+        // (mirrors `serializeComposerFileLink` / `parseMarkdownFileLink` on punctuated filenames like `C#/Program.cs`).
+        return path.any { ch -> ch == '#' || ch == '?' || ch == '&' || ch == '%' || ch == '\'' || ch == ',' || ch == '@' }
+    }
+
+    private fun encodeMarkdownLinkDestination(path: String): String {
+        val sb = StringBuilder(path.length + 16)
+        val utf8 = path.toByteArray(Charsets.UTF_8)
+        for (byte in utf8) {
+            val code = byte.toInt() and 0xFF
+            val ch = code.toChar()
+            // Matches JS `encodeURI(path)` with additional escapes for `(`, `)`, `&`, `#`, `?`, `\`.
+            val unescaped = (code in 0x30..0x39) ||
+                (code in 0x41..0x5A) ||
+                (code in 0x61..0x7A) ||
+                ch == '-' || ch == '_' || ch == '.' || ch == '!' || ch == '~' ||
+                ch == '*' || ch == '\'' || ch == ';' || ch == '/' || ch == ':' ||
+                ch == '@' || ch == '=' || ch == '+' || ch == '$' || ch == ','
+            if (unescaped) {
+                sb.append(ch)
+            } else {
+                sb.append('%')
+                sb.append("0123456789ABCDEF"[code ushr 4])
+                sb.append("0123456789ABCDEF"[code and 0x0F])
+            }
+        }
+        return sb.toString()
     }
 
     private fun collectExcludedRanges(
@@ -283,11 +332,15 @@ object ComposerInlineTokens {
         val excluded = mutableListOf<Pair<Int, Int>>()
         collectCodeRanges(text, excluded)
 
-        // Mask file links (`[posts.$postId.tsx](...)`) & context references (`goat-context://`) before math scanning.
+        // Mask code spans/fences, file links (`[posts.$postId.tsx](...)`), and context references
+        // (`goat-context://`) before math scanning so `$` or `\[` inside them never starts a formula.
         val masked = text.toCharArray()
+        for ((start, end) in excluded) {
+            for (i in start until end.coerceAtMost(masked.size)) masked[i] = 'x'
+        }
         for (token in mentions) {
             if (token.type == ComposerInlineTokenType.MENTION && token.source.startsWith("[")) {
-                for (i in token.start until token.end) masked[i] = 'x'
+                for (i in token.start until token.end.coerceAtMost(masked.size)) masked[i] = 'x'
             }
         }
         if (text.contains("://v1/")) {
@@ -295,7 +348,7 @@ object ComposerInlineTokens {
                 val start = ctx.range.first
                 val end = ctx.range.last + 1
                 excluded.add(start to end)
-                for (i in start until end) masked[i] = 'x'
+                for (i in start until end.coerceAtMost(masked.size)) masked[i] = 'x'
             }
         }
         val maskedStr = String(masked)
@@ -314,8 +367,10 @@ object ComposerInlineTokens {
             val ch = text[i]
             if (ch == '\n' || ch == '\r') {
                 opened = false
-            } else if (ch == '$') {
-                if (opened && i > 0 && text[i - 1] != ' ') return true
+            } else if (ch == '$' && (i == 0 || text[i - 1] != '\\')) {
+                val isDouble = (i > 0 && text[i - 1] == '$') || (i + 1 < text.length && text[i + 1] == '$')
+                val followedByDigit = i + 1 < text.length && text[i + 1].isDigit()
+                if (opened && text[i - 1] != ' ' && (isDouble || !followedByDigit)) return true
                 opened = true
             }
         }
@@ -445,25 +500,34 @@ fun buildComposerInlineHighlightedAnnotatedString(
 
 /**
  * Appends [text] into an existing [AnnotatedString.Builder] with inline `$skill`, `@mention`,
- * and `/command` token styles (used by user message bubbles without altering inline code/links).
+ * and optional leading `/command` token styles (used by user message bubbles without altering
+ * inline code, links, or text glued immediately after another inline token).
  */
 fun AnnotatedString.Builder.appendComposerInlineHighlightedText(
     text: String,
     colors: GoatColorTokens,
-    includeSlashCommands: Boolean = true,
+    includeSlashCommands: Boolean = false,
+    precededByBoundary: Boolean = true,
 ) {
     val baseOffset = length
     append(text)
+    if (text.isEmpty()) return
+    val scanText = if (precededByBoundary) text else "a$text"
+    val shift = if (precededByBoundary) 0 else 1
     val tokens = ComposerInlineTokens.collectComposerHighlightTokens(
-        text = text,
-        includeSlashCommands = includeSlashCommands,
+        text = scanText,
+        includeSlashCommands = includeSlashCommands && precededByBoundary,
     )
     for (token in tokens) {
-        addStyle(
-            style = ComposerInlineTokenPalette.spanStyleFor(token.type, colors),
-            start = baseOffset + token.start,
-            end = baseOffset + token.end,
-        )
+        val start = token.start - shift
+        val end = token.end - shift
+        if (start >= 0 && end <= text.length && start < end) {
+            addStyle(
+                style = ComposerInlineTokenPalette.spanStyleFor(token.type, colors),
+                start = baseOffset + start,
+                end = baseOffset + end,
+            )
+        }
     }
 }
 

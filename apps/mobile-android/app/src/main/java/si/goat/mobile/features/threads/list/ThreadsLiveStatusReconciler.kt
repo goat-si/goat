@@ -5,8 +5,8 @@ import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 
 /**
- * Live status reconciliation & stale-merge protection for Threads List / Priority parity with RN
- * (`packages/client-runtime/src/state/threadListPriority.ts:30-63` &
+ * Live status reconciliation & bounded stale-merge protection for Threads List / Priority parity
+ * with RN (`packages/client-runtime/src/state/threadListPriority.ts:30-63` &
  * `packages/shared/src/threadLaunchState.ts:27-46,120-138`).
  *
  * Solves two real-phone desync bugs without touching `ThreadsListV2Partition.kt` or
@@ -15,7 +15,9 @@ import si.goat.mobile.features.threads.ThreadListStatus
  *    [ThreadSummary.threadStatus] / [ThreadSummary.isRunning] even when cached
  *    [ThreadListItemMetadata.status] lags behind as `READY` or `WAITING`.
  * 2. Out-of-order / stale list snapshots carrying an older `updatedEpochMs` and `READY` cannot
- *    silently wipe out an active `WORKING` thread observed at a newer timestamp.
+ *    immediately wipe out an active `WORKING`/`WAITING` thread observed at a newer timestamp,
+ *    while a bounded wall-clock TTL and reconnect/offline resets guarantee a thread can never
+ *    stick in `Working` under clock skew, fenced cards, or host restarts.
  */
 internal object ThreadsLiveStatusReconciler {
     private val NEEDS_YOU_STATUSES: Set<ThreadListStatus> = setOf(
@@ -44,11 +46,12 @@ internal object ThreadsLiveStatusReconciler {
             }
         }
         if (summaryStatus != null) {
-            // Wire-parsed `ThreadSummary` or live thread-event update is authoritative over stale
-            // `meta.status`, while preserving specific needs-you sub-kinds (`INPUT`/`REQUEST`/`LIMITED`)
-            // when both agree the thread needs human attention.
             if (summaryStatus in NEEDS_YOU_STATUSES) {
-                return if (summaryStatus == ThreadListStatus.APPROVAL && meta.status in NEEDS_YOU_STATUSES) {
+                return if (
+                    (summaryStatus == ThreadListStatus.APPROVAL || summaryStatus == ThreadListStatus.REQUEST) &&
+                    meta.status in NEEDS_YOU_STATUSES &&
+                    (meta.status == ThreadListStatus.APPROVAL || meta.status == ThreadListStatus.INPUT)
+                ) {
                     meta.status
                 } else {
                     summaryStatus
@@ -57,15 +60,12 @@ internal object ThreadsLiveStatusReconciler {
             if (summaryStatus in ACTIVE_WORK_STATUSES) return summaryStatus
             if (thread.isRunning) return ThreadListStatus.WORKING
             if (summaryStatus == ThreadListStatus.FAILED) return ThreadListStatus.FAILED
-            // `summaryStatus == READY` and `!thread.isRunning`: live run settled or card is idle.
             return if (thread.needsAttention && meta.status in NEEDS_YOU_STATUSES) {
                 meta.status
             } else {
                 ThreadListStatus.READY
             }
         }
-        // Synthetic fixtures where `ThreadSummary.threadStatus == null`: preserve explicit non-READY
-        // metadata while never letting stale `READY` metadata hide live `isRunning` / `hasActiveRun`.
         if (meta.status == ThreadListStatus.READY) {
             return when {
                 thread.needsAttention -> ThreadListStatus.APPROVAL
@@ -78,21 +78,26 @@ internal object ThreadsLiveStatusReconciler {
 
     /**
      * Produces synchronized `(threads, metadata)` inputs for `buildThreadListV2Partition`, applying
-     * [workingGuard] so stale older-timestamp snapshots never erase active `WORKING` state and
-     * keeping `ThreadListItemMetadata.status` / `hasActiveRun` / `workingDurationLabel` aligned
-     * with live `ThreadSummary` updates.
+     * [workingGuard] so stale older-timestamp snapshots never erase active `WORKING`/`WAITING`
+     * state and keeping `ThreadListItemMetadata.status` / `hasActiveRun` / `workingDurationLabel`
+     * aligned with live `ThreadSummary` updates.
      */
     fun reconcileForProjection(
         threads: List<ThreadSummary>,
         metadata: Map<String, ThreadListItemMetadata>,
         workingGuard: ThreadsLiveWorkingGuard? = null,
+        nowEpochMs: Long = 0L,
+        isOffline: Boolean = false,
     ): Pair<List<ThreadSummary>, Map<String, ThreadListItemMetadata>> {
+        if (isOffline) {
+            workingGuard?.clear()
+        }
         if (threads.isEmpty()) {
             workingGuard?.pruneTo(emptySet())
             return threads to metadata
         }
-        val reconciledThreads = if (workingGuard != null) {
-            workingGuard.reconcile(threads, metadata)
+        val reconciledThreads = if (workingGuard != null && !isOffline) {
+            workingGuard.reconcile(threads, metadata, nowEpochMs)
         } else {
             threads
         }
@@ -133,24 +138,42 @@ internal object ThreadsLiveStatusReconciler {
 }
 
 /**
- * Projection-local monotonic live-working guard preventing stale list merges (carrying an older
- * `updatedEpochMs` and `READY` status) from clobbering an active `Working` thread until a newer
- * snapshot (`updatedEpochMs >= observedWorkingUpdatedMs`) or explicit attention/failure/settlement
- * arrives.
+ * Projection-local bounded monotonic live-working guard preventing out-of-order stale list merges
+ * (carrying an older `updatedEpochMs` and `READY` status) from clobbering an active `Working` or
+ * `Waiting` thread.
+ *
+ * Safety bounds against permanent stickiness:
+ * - Checked ONLY AFTER terminal/closed states (`isArchived`, `isSettled`, `FAILED`, `LIMITED`,
+ *   `APPROVAL`, `INPUT`, `REQUEST`).
+ * - Equal-or-newer timestamps (including `fenced` cards republished at the same `cardSeq`/timestamp)
+ *   clear immediately.
+ * - Bounded by [STALE_MERGE_HOLD_TTL_MS] wall-clock TTL so phone-vs-host clock skew never pins a
+ *   completed or fenced thread indefinitely.
+ * - Cleared on offline / connection-state / host-connectivity transitions in [ThreadsViewModel].
  */
-internal class ThreadsLiveWorkingGuard {
+internal class ThreadsLiveWorkingGuard(
+    private val staleMergeHoldTtlMs: Long = STALE_MERGE_HOLD_TTL_MS,
+) {
     private data class ActiveWorkingRecord(
         val status: ThreadListStatus,
         val updatedEpochMs: Long,
+        val recordedAtClockMs: Long,
         val activeRunStartedAtMs: Long?,
         val workingDurationLabel: String?,
     )
 
     private val activeByThreadId = HashMap<String, ActiveWorkingRecord>()
 
+    @Synchronized
+    fun clear() {
+        activeByThreadId.clear()
+    }
+
+    @Synchronized
     fun reconcile(
         threads: List<ThreadSummary>,
         metadata: Map<String, ThreadListItemMetadata>,
+        nowEpochMs: Long,
     ): List<ThreadSummary> {
         val presentIds = HashSet<String>(threads.size)
         var modified: ArrayList<ThreadSummary>? = null
@@ -167,28 +190,30 @@ internal class ThreadsLiveWorkingGuard {
                 resolved == ThreadListStatus.INPUT ||
                 resolved == ThreadListStatus.REQUEST
 
+            if (isTerminalOrClosed) {
+                activeByThreadId.remove(thread.id)
+                continue
+            }
+
             if (resolved == ThreadListStatus.WORKING || resolved == ThreadListStatus.WAITING) {
                 val prev = activeByThreadId[thread.id]
                 val nextUpdated = if (prev != null) maxOf(prev.updatedEpochMs, thread.updatedEpochMs) else thread.updatedEpochMs
                 activeByThreadId[thread.id] = ActiveWorkingRecord(
                     status = resolved,
                     updatedEpochMs = nextUpdated,
+                    recordedAtClockMs = nowEpochMs,
                     activeRunStartedAtMs = thread.activeRunStartedAtMs ?: prev?.activeRunStartedAtMs,
                     workingDurationLabel = thread.workingDurationLabel ?: prev?.workingDurationLabel,
                 )
                 continue
             }
 
-            if (isTerminalOrClosed) {
-                activeByThreadId.remove(thread.id)
-                continue
-            }
-
             val prev = activeByThreadId[thread.id] ?: continue
-            if (thread.updatedEpochMs < prev.updatedEpochMs) {
-                // Stale older snapshot trying to overwrite an active Working/Waiting thread -> hold live status.
+            val elapsed = nowEpochMs - prev.recordedAtClockMs
+            val withinGraceTtl = nowEpochMs <= 0L || prev.recordedAtClockMs <= 0L || elapsed in 0L..staleMergeHoldTtlMs
+            if (thread.updatedEpochMs < prev.updatedEpochMs && withinGraceTtl) {
                 val preserved = thread.copy(
-                    isRunning = true,
+                    isRunning = prev.status == ThreadListStatus.WORKING,
                     threadStatus = prev.status,
                     updatedEpochMs = prev.updatedEpochMs,
                     activeRunStartedAtMs = thread.activeRunStartedAtMs ?: prev.activeRunStartedAtMs,
@@ -199,7 +224,6 @@ internal class ThreadsLiveWorkingGuard {
                 }
                 modified[index] = preserved
             } else {
-                // Newer or equal snapshot explicitly reported READY -> clear guard cleanly.
                 activeByThreadId.remove(thread.id)
             }
         }
@@ -207,11 +231,16 @@ internal class ThreadsLiveWorkingGuard {
         return modified ?: threads
     }
 
+    @Synchronized
     fun pruneTo(presentIds: Set<String>) {
         if (activeByThreadId.isEmpty()) return
         val iterator = activeByThreadId.entries.iterator()
         while (iterator.hasNext()) {
             if (iterator.next().key !in presentIds) iterator.remove()
         }
+    }
+
+    companion object {
+        const val STALE_MERGE_HOLD_TTL_MS: Long = 8_000L
     }
 }
