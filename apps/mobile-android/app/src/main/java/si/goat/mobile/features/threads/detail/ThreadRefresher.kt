@@ -43,8 +43,9 @@ internal class ThreadRefresher(
         coreClient.workspace.value.hosts.firstOrNull { it.id == hostId }?.isOnline == true
 
     /**
-     * Any answer, a refusal too, proves the connection works. Silence and a send that cannot leave do not. The question names
-     * no other machine: a full request queue counts as silence too, since on a dead connection nothing leaves it. One that is slow must not cost the working connection to the computer in between.
+     * Any answer, a refusal too, proves the connection works. Silence and a send that cannot leave do not. A full request
+     * queue counts as silence: on a dead connection nothing leaves it. The question names no other machine, because one that
+     * is slow must not cost the working connection to the computer in between.
      */
     private suspend fun answers(hostId: String, rawThreadId: String): Boolean {
         val rpc = coreClient as? LiveViewHostRpc ?: return true

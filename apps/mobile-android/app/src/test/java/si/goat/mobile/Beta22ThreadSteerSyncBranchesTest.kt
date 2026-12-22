@@ -1,85 +1,37 @@
 package si.goat.mobile
 
-import android.os.Looper
-import android.view.View
-import android.view.ViewGroup
-import androidx.activity.compose.setContent
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.node.RootForTest
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
-import java.time.Duration
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowChoreographer
-import org.robolectric.shadows.ShadowDialog
-import si.goat.mobile.app.MainActivity
-import si.goat.mobile.core.storage.SecureSecretStore
-import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.core.ffi.NativeChangeKind
-import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.NativeOutboxEntryRecord
-import si.goat.mobile.core.ffi.RustHistoryBackfillApplyResult
-import si.goat.mobile.core.ffi.RustHistoryBackfillCommand
-import si.goat.mobile.core.ffi.RustReplayGap
-import si.goat.mobile.core.ffi.RustThreadBackfillState
-import si.goat.mobile.core.ffi.RustThreadSessionBinding
-import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.core.models.HostScopedThreadId
-import si.goat.mobile.core.models.WorkspaceSnapshot
-import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientItemParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
-import si.goat.mobile.core.storage.CutoverPairedMachineRecord
-import si.goat.mobile.core.storage.CutoverPairedMachineStore
-import si.goat.mobile.core.transport.PenChannel
-import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.liveview.overlay.Wave11FHistoryHitAction
 import si.goat.mobile.features.liveview.overlay.resolveWave11FHistoryHitAction
 import si.goat.mobile.features.settings.SettingsToolCallVisibility
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
-import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.PendingApproval
 import si.goat.mobile.features.threads.ProviderRequestKind
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.ThreadCardState
 import si.goat.mobile.features.threads.ThreadCardStateStore
-import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedActivity
 import si.goat.mobile.features.threads.ThreadFeedActivityOutcome
 import si.goat.mobile.features.threads.ThreadFeedInputIntent
@@ -87,8 +39,6 @@ import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadFeedItemKind
 import si.goat.mobile.features.threads.ThreadFeedLifecycle
 import si.goat.mobile.features.threads.ThreadMessageKind
-import si.goat.mobile.features.threads.ThreadRunBoundary
-import si.goat.mobile.features.threads.openApprovals
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
 import si.goat.mobile.features.threads.agents.SubagentEntry
@@ -103,7 +53,6 @@ import si.goat.mobile.features.threads.detail.ThreadCompactBeforeSend
 import si.goat.mobile.features.threads.detail.ThreadCompactBeforeSendState
 import si.goat.mobile.features.threads.detail.ThreadContextUsage
 import si.goat.mobile.features.threads.detail.ThreadContextUsageReading
-import si.goat.mobile.features.threads.detail.ThreadDetailScreen
 import si.goat.mobile.features.threads.detail.ThreadDraftEntry
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.threads.detail.ThreadFeedController
@@ -118,18 +67,13 @@ import si.goat.mobile.features.threads.detail.ThreadMessageLink
 import si.goat.mobile.features.threads.detail.ThreadMessageLinks
 import si.goat.mobile.features.threads.detail.ThreadOlderHistory
 import si.goat.mobile.features.threads.detail.ThreadPendingJumps
-import si.goat.mobile.features.threads.detail.ThreadRefresher
-import si.goat.mobile.features.threads.detail.ThreadReplayGap
-import si.goat.mobile.features.threads.detail.ThreadReplayGapFiller
 import si.goat.mobile.features.threads.detail.ThreadRunStopPhase
-import si.goat.mobile.features.threads.detail.ThreadSyncStore
 import si.goat.mobile.features.threads.detail.ThreadToolCallVisibility
 import si.goat.mobile.features.threads.detail.ThreadTurnControl
 import si.goat.mobile.features.threads.detail.ThreadViewModel
 import si.goat.mobile.features.threads.detail.ThreadWorktreeGap
 import si.goat.mobile.features.threads.detail.ThreadWorktreeProblem
 import si.goat.mobile.features.threads.detail.grantedApps
-import si.goat.mobile.features.threads.detail.isDeliveryUnconfirmed
 import si.goat.mobile.features.threads.detail.mergeLinkedPrompt
 import si.goat.mobile.features.threads.detail.mergeLiveComposerSuggestions
 import si.goat.mobile.features.threads.detail.shouldRecoverFeedScrollAnchor
@@ -139,40 +83,14 @@ import si.goat.mobile.features.threads.detail.withStartingRow
 import si.goat.mobile.features.threads.find.HistoryHitSource
 import si.goat.mobile.features.threads.find.HistorySearchHit
 import si.goat.mobile.navigation.GoatDeepLink
-import si.goat.mobile.navigation.GoatDestinationRegistry
-import si.goat.mobile.navigation.GoatNavigationState
-import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
-import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /** Android Beta .22 lane B22-A5: steer, sync, branches and the thread screen. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi", instrumentedPackages = ["si.goat.mobile.beta22threadsteer"])
-class Beta22ThreadSteerSyncBranchesTest {
-    private val env = "host-mac-lan"
-    private val rawThread = "thread-m3b"
-    private val key = HostScopedThreadId.format(env, rawThread)
-
-    @Before
-    fun setUp() {
-        Dispatchers.resetMain()
-        ShadowChoreographer.setPaused(true)
-        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
-        ServerQueueAndHoldStore.clearAllForTests()
-        ThreadLogFactsStore.clearAllForTests()
-        ThreadCardStateStore.remove(key)
-    }
-
-    /** Compose keeps one dispatcher per class loader; work left on the looper between tests would leave it stuck. */
-    @After
-    fun drainLooper() {
-        Snapshot.sendApplyNotifications()
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
-    }
-
+class Beta22ThreadSteerSyncBranchesTest : Beta22ThreadSteerSyncHarness() {
     // ---- Steer ----
 
     private val steeredPage = """{"threadId":"t1","hasMore":false,"lines":[
@@ -305,172 +223,6 @@ class Beta22ThreadSteerSyncBranchesTest {
     }
 
     // ---- Sync ----
-
-    @Test
-    fun ts10_theHeaderSaysSyncingOverSavedMessages() {
-        val scope = kotlinx.coroutines.CoroutineScope(Dispatchers.Unconfined)
-        val loading = ThreadSyncStore.launchTracked(scope, key) { awaitCancellation() }
-        try {
-            mounted(HostClient()) { assertNotNull("Syncing messages… never shows in ${shown()}", findContaining("Syncing messages…")) }
-        } finally {
-            scope.cancel()
-        }
-        assertTrue(loading.isCancelled)
-        assertFalse("A load that ended must clear the notice", ThreadSyncStore.isSyncing(key))
-    }
-
-    @Test
-    fun ts11_refreshDialsAgainWhenTheComputerIsSilent() = runTest(UnconfinedTestDispatcher()) {
-        // The computer restarted: the old connection still counts as online and never answers.
-        val dead = HostClient(online = true, answer = { awaitCancellation() })
-        assertEquals(CoreActionResult.Accepted, ThreadRefresher(dead, key).refresh())
-        assertEquals(listOf("disconnect", "reconnect"), dead.connection)
-
-        val offline = HostClient(online = false)
-        assertEquals(CoreActionResult.Accepted, ThreadRefresher(offline, key).refresh())
-        assertEquals(listOf("reconnect"), offline.connection)
-
-        val healthy = HostClient(online = true)
-        assertEquals(CoreActionResult.Accepted, ThreadRefresher(healthy, key).refresh())
-        assertEquals("A working connection is kept", emptyList<String>(), healthy.connection)
-
-        val gone = HostClient(online = false, comesBack = false)
-        assertTrue("A computer that stays away must be told", ThreadRefresher(gone, key).refresh() is CoreActionResult.Unavailable)
-    }
-
-    @Test
-    fun ts11_aRefreshKeepsWhatOtherScreensSubscribedTo() = runTest(UnconfinedTestDispatcher()) {
-        val bridge = FakeNativeClientBridge()
-        val client = liveClient(bridge, UnconfinedTestDispatcher(testScheduler))
-        assertTrue(client.runtime.subscribeOnHost("terminal:t1", HUB, "subscribe_terminal", JSONObject().put("terminalId", "t1")))
-        client.observeThread(HostScopedThreadId.format(HUB, "thr-1"))
-        val before = bridge.openedManagedSockets.count { it.first == HUB }
-
-        // The bridge records requests and never answers, like a computer that restarted under an open connection.
-        val refresher = ThreadRefresher(client, HostScopedThreadId.format(HUB, "thr-1"), answerTimeoutMs = 50, connectTimeoutMs = 50, syncTimeoutMs = 50)
-        assertTrue(refresher.refresh() is CoreActionResult.Unavailable)
-        assertEquals("A new connection must be dialled", before + 1, bridge.openedManagedSockets.count { it.first == HUB })
-
-        bridge.sentSubscriptions.clear()
-        connect(bridge, epoch = 2)
-        val scopes = bridge.sentSubscriptions.map { it.scopeId }
-        assertTrue("The terminal stayed dead: $scopes", "terminal:t1" in scopes)
-        assertTrue("The thread stayed dead: $scopes", scopes.any { it.endsWith("thr-1") })
-    }
-
-    @Test
-    fun ts11_aRefreshWaitsForTheMessages() = runTest(UnconfinedTestDispatcher()) {
-        // The load is counted before it starts, so waiting for the end cannot finish too early.
-        val gate = CompletableDeferred<Unit>()
-        ThreadSyncStore.launchTracked(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)), key) { gate.await() }
-        assertTrue(ThreadSyncStore.isSyncing(key))
-        gate.complete(Unit)
-        testScheduler.advanceUntilIdle()
-        assertFalse(ThreadSyncStore.isSyncing(key))
-    }
-
-    @Test
-    fun ts12_anUnconfirmedMessageOffersCheckResendAndDiscard() {
-        // Every reason outbox_delivery/dispatch.rs and snapshot.rs write when nobody knows whether the message arrived.
-        fun waiting(reason: String) = OutboxMessageItem("e1", key, "Hello there", errorReason = reason, status = OutboxStatus.FAILED)
-        for (reason in listOf(
-            "socket generation advanced before delivery ack", "in-flight delivery lease expired before ack", "process restarted before delivery ack",
-            "in-flight delivery cancelled before ack", "socket disconnected after max delivery attempts exhausted",
-        )) assertTrue(reason, isDeliveryUnconfirmed(waiting(reason)))
-        assertFalse(isDeliveryUnconfirmed(waiting("Attachment upload failed. Retry to send this message.")))
-        val item = waiting("socket reconnected before delivery ack")
-        val client = HostClient(thread = snapshot(outbox = listOf(item)))
-        mounted(client) {
-            assertNull("Internal text must not reach the person", findContaining("before delivery ack"))
-            for (label in listOf("Check", "Resend", "Discard")) assertNotNull(label, find(label))
-        }
-    }
-
-    @Test
-    fun ts13_aLongAbsenceFillsTheGapThroughTheClientThatOwnsIt() = runTest(UnconfinedTestDispatcher()) {
-        val bridge = FakeNativeClientBridge()
-        val client = liveClient(bridge, UnconfinedTestDispatcher(testScheduler))
-        val asked = mutableListOf<String>()
-        var parts = 2
-        // The Rust session: it issues the request ids, takes only answers to those, and closes the gap after two parts.
-        val session = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(RustThreadSessionBinding::class.java)) { _, method, args ->
-            fun state(gap: Boolean) = RustThreadBackfillState(HUB, "thr-1", "e", 500L, if (gap) RustReplayGap(11L, 500L, 490L, "e", 500L) else null, null, null, gap)
-            when (method.name) {
-                "replayGapState", "applyThreadCaughtUpJson" -> state(gap = parts > 0)
-                "beginHistoryBackfill" -> (args[2] as String).let { id ->
-                    asked += id
-                    RustHistoryBackfillCommand(id, "thr-1", null, 11L, 500L, args[4] as Int, null, """{"type":"history_backfill","reqId":"$id"}""")
-                }
-                "applyHistoryBackfillJson" -> {
-                    val id = JSONObject(args[1] as String).optString("reqId")
-                    val applied = id in asked
-                    if (applied) parts -= 1
-                    RustHistoryBackfillApplyResult(applied, "thr-1", id, if (applied) 1 else 0, parts > 0, null, null, parts > 0)
-                }
-                "openThreadSession", "closeThreadSession", "failHistoryBackfill", "clearReplayGap" -> true
-                else -> null
-            }
-        } as RustThreadSessionBinding
-        client.runtime.frames.setThreadSessionForTests(session)
-        val filling = launch {
-            ThreadReplayGapFiller.fill(client.runtime, HostScopedThreadId.format(HUB, "thr-1"), ThreadReplayGap(11, 500))
-        }
-        for (seq in listOf(300, 11)) {
-            val socket = client.runtime.attachedSockets.getValue(HUB).socketId
-            assertTrue("Nothing asked for the next part", bridge.sentRawTextFrames.any { it.second.contains(asked.last()) })
-            client.runtime.frames.handleInboundFrame(HUB, socket, """{"type":"history_backfill","reqId":"${asked.last()}","threadId":"thr-1","hasMore":true,"lines":[
-                {"seq":$seq,"type":"input.accepted","inputId":"in-$seq","mode":"followup","from":{"kind":"user"},"text":"Missed $seq"}]}""")
-        }
-        filling.join()
-        assertEquals(0, parts)
-        val texts = client.observeThread(HostScopedThreadId.format(HUB, "thr-1")).value?.items.orEmpty().map { it.body }
-        assertTrue("The missed messages must show: $texts", texts.containsAll(listOf("Missed 300", "Missed 11")))
-    }
-
-    @Test
-    fun ts13_thePastChangesNothingAboutNow() = runTest(UnconfinedTestDispatcher()) {
-        val client = liveClient(FakeNativeClientBridge(), UnconfinedTestDispatcher(testScheduler))
-        val thread = HostScopedThreadId.format(HUB, "thr-1")
-        client.observeThread(thread)
-        val question = PendingApproval("req-now", ProviderRequestKind.COMMAND, detail = "ls")
-        fun said(id: String, kind: ThreadMessageKind, seq: Long?, run: String, live: Boolean = false) =
-            ThreadFeedItem(id, kind, "", id, "now", runId = run, seq = seq, isStreaming = live, createdAtEpochMs = seq)
-        val flow = client.runtime.threadFlows.getValue(thread)
-        flow.value = snapshot(streaming = true, approvals = listOf(question), more = true).copy(
-            threadId = thread,
-            items = listOf(said("stream-now", ThreadMessageKind.ASSISTANT, null, "r9", live = true), said("now", ThreadMessageKind.USER, 900, "r9"), said("before", ThreadMessageKind.USER, 5, "r1")),
-            runBoundaries = listOf(ThreadRunBoundary("r1", 1_000, 2_000), ThreadRunBoundary("r9", 9_000_000_000_000)),
-        )
-        val delta = client.runtime.streamingDeltaFlows.getOrPut(thread) { MutableStateFlow("") }.apply { value = "Half a sen" }
-        // The answer to req-old is on the newer part, which comes first.
-        ThreadLogFactsStore.record("thr-1", listOf(JSONObject("""{"seq":500,"type":"request.resolved","requestId":"req-old","outcome":"accept"}""")))
-        client.runtime.frames.handleInboundFrame(HUB, client.runtime.attachedSockets.getValue(HUB).socketId, """{"type":"history_backfill","reqId":"x","threadId":"thr-1","hasMore":false,"lines":[
-            {"seq":300,"type":"checkpoint","at":"2026-12-20T09:00:00Z","fold":{"queuedInputs":[],"pendingRequests":[]}},
-            {"seq":301,"type":"input.accepted","inputId":"missed","mode":"followup","from":{"kind":"user"},"text":"Missed"},
-            {"seq":302,"type":"run.started","runId":"r5","inputIds":["missed"],"at":"2026-12-20T09:00:01Z"},
-            {"seq":303,"type":"request.opened","requestId":"req-old","kind":"approval","runId":"r5","summary":"Run it?"},
-            {"seq":304,"type":"item.completed","runId":"r5","item":{"id":"a5","type":"assistant_message","status":"completed","text":"Old answer"}},
-            {"seq":305,"type":"run.finished","runId":"r5","at":"2026-12-20T09:00:09Z"},
-            {"seq":306,"type":"run.started","runId":"r6","inputIds":[],"at":"2026-12-20T09:01:00Z"}]}""")
-        val after = requireNotNull(flow.value)
-        assertTrue("The turn still runs", after.isStreaming)
-        assertEquals("r9", after.runBoundaries.last().runId)
-        assertEquals(listOf("r9"), after.runBoundaries.filter { it.finishedAtEpochMs == null }.map { it.runId })
-        assertEquals("Half a sen", delta.value)
-        assertEquals(listOf("req-now"), after.openApprovals().map { it.requestId })
-        assertTrue("Earlier pages stay reachable", after.hasMoreHistory)
-        val order = after.items.map { it.id }.filter { it in setOf("stream-now", "now", "a5", "missed", "before") }
-        assertEquals("Newest first, the missed part in between", listOf("stream-now", "now", "a5", "missed", "before"), order)
-    }
-
-    @Test
-    fun ts13_aFailedPartIsAskedForAgainAndThenLeftToLoadEarlier() = runTest(UnconfinedTestDispatcher()) {
-        assertNull(ThreadReplayGap.of(JSONObject("{}")))
-        assertEquals(ThreadReplayGap(11, 500), ThreadReplayGap.of(JSONObject("""{"replayGap":{"fromSeq":11,"toSeq":500}}""")))
-        val answers = ArrayDeque(listOf(true, false, true))
-        assertTrue(ThreadReplayGapFiller.fillOwned(key, isOpen = { answers.isNotEmpty() }) { answers.removeFirst() })
-        assertFalse(ThreadReplayGapFiller.fillOwned(key, isOpen = { true }) { false })
-    }
 
     // ---- History, branches, settings ----
 
@@ -699,151 +451,5 @@ class Beta22ThreadSteerSyncBranchesTest {
         compact.tokens = 250_000L
         compact.keepsHistory = true
         assertFalse("Keeping the history sends as is", send("Continue"))
-    }
-
-    // ---- Harness ----
-
-    private fun snapshot(
-        outbox: List<OutboxMessageItem> = emptyList(), models: List<ComposerModelOption> = emptyList(),
-        selection: ComposerSelection = ComposerSelection(), approvals: List<PendingApproval> = emptyList(),
-        more: Boolean = false, streaming: Boolean = false,
-    ) = ThreadDetailSnapshot(
-        threadId = key, title = "Steer", environmentName = "Mac", modelLabel = "", isStreaming = streaming,
-        items = listOf(ThreadFeedItem("m1", ThreadMessageKind.USER, "You", "First", "now", runId = "r0", createdAtEpochMs = 1)).takeIf { outbox.isEmpty() }.orEmpty(),
-        outbox = outbox, availableModels = models, composerSelection = selection, pendingApprovals = approvals, hasMoreHistory = more,
-        hasLoadedHistory = true,
-    )
-
-    /** The real client over a bridge that records what it sends. */
-    private fun liveClient(bridge: FakeNativeClientBridge, dispatcher: kotlinx.coroutines.CoroutineDispatcher): LiveGoatCoreClient {
-        val store = object : SecureSecretStore {
-            private val data = HashMap<String, String>()
-            override fun getString(key: String) = data[key]
-            override fun putString(key: String, value: String): Boolean { data[key] = value; return true }
-            override fun remove(key: String) = data.remove(key) != null
-            override fun contains(key: String) = key in data
-        }
-        CutoverPairedMachineStore(store).savePairedMachines(listOf(CutoverPairedMachineRecord(
-            environmentId = HUB, label = "Mac Studio", nodeId = "pennode".padEnd(26, 'a'), remoteNoisePubB64 = "a".repeat(43), deviceId = "dev-hub",
-            relays = listOf("wss://relay.example.com"), direct = emptyList(), routeKind = ConnectionRouteKind.PEN_RELAY, phoneKeyRef = null,
-        )))
-        val client = LiveGoatCoreClient(penChannel = PenChannel.DEV, bridge = bridge, secretStore = store, ioDispatcher = dispatcher)
-        connect(bridge, epoch = 1)
-        return client
-    }
-
-    private fun connect(bridge: FakeNativeClientBridge, epoch: Long) {
-        val socket = bridge.openedManagedSockets.last { it.first == HUB }.second.socketId
-        bridge.emitChange(NativeClientChange(
-            revision = epoch * 10, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = HUB, socketId = socket, attachmentEpoch = epoch, connected = true,
-        ))
-        bridge.emitInboundFrame(HUB, socket, """{"type":"phone_hello","environmentId":"$HUB","label":"Mac Studio"}""")
-    }
-
-    /** One computer whose connection and answers a test decides. [answer] gives the raw result, or null for a refusal. */
-    private class HostClient(
-        thread: ThreadDetailSnapshot? = null,
-        online: Boolean = true,
-        private val comesBack: Boolean = true,
-        private val older: suspend () -> CoreActionResult = { CoreActionResult.Accepted },
-        private val answer: suspend (method: String) -> String? = { null },
-        private val base: PreviewGoatCoreClient = PreviewGoatCoreClient(),
-    ) : GoatCoreClient by base, LiveViewHostRpc {
-        val connection = mutableListOf<String>()
-        val calls = mutableListOf<Pair<String, JSONObject>>()
-        val sent = mutableListOf<String>()
-        private val threadFlow = thread?.let { MutableStateFlow<ThreadDetailSnapshot?>(it) }
-        private val shell = MutableStateFlow(hosts(base.workspace.value, online))
-        override val workspace: StateFlow<WorkspaceSnapshot> = shell
-
-        private fun hosts(from: WorkspaceSnapshot, online: Boolean) = from.copy(
-            isOffline = !online, hosts = from.hosts.map { if (it.id == "host-mac-lan") it.copy(isOnline = online) else it },
-        )
-
-        /** Names the computer, as the live client does. */
-        override fun threadKey(environmentId: String, threadId: String) = HostScopedThreadId.format(environmentId, threadId)
-        override fun observeThread(threadId: String) = threadFlow ?: base.observeThread("thread-m3b")
-        override suspend fun loadOlderThreadHistory(threadId: String) = older()
-        override suspend fun disconnectHost(hostId: String): CoreActionResult {
-            connection += "disconnect"
-            shell.value = hosts(shell.value, online = false)
-            return CoreActionResult.Accepted
-        }
-        override suspend fun reconnectNewTaskEnvironment(environmentId: String): CoreActionResult {
-            connection += "reconnect"
-            if (comesBack) shell.value = hosts(shell.value, online = true)
-            return CoreActionResult.Accepted
-        }
-        override suspend fun sendMessageWithOptions(
-            threadId: String, text: String, selection: ComposerSelection, attachments: List<si.goat.mobile.features.threads.ComposerAttachment>,
-        ): CoreActionResult { sent += text; return CoreActionResult.Accepted }
-        override suspend fun performLiveViewRpc(
-            environmentId: String?, method: String, params: JSONObject, clientRequestId: String?,
-        ): CoreValueResult<String> {
-            calls += method to params
-            return answer(method)?.let { CoreValueResult.Success(it) } ?: if (method == "stop_computer_use" || method == "resolve_request") {
-                CoreValueResult.Success("{}")
-            } else {
-                CoreValueResult.Failure("Not scripted: $method")
-            }
-        }
-        override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
-    }
-
-    private fun mounted(client: GoatCoreClient, drafts: ThreadDraftStore = ThreadDraftStore(persistence = null), verify: Screen.() -> Unit) {
-        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
-        var root: RootForTest? = null
-        try {
-            controller.get().setContent {
-                root = LocalView.current as RootForTest
-                GoatNativeTheme {
-                    CompositionLocalProvider(LocalGoatNavigator provides GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())) {
-                        ThreadDetailScreen(threadId = rawThread, coreClient = client, onNavigateBack = null, draftStore = drafts, threadRef = GoatThreadRef(env, rawThread))
-                    }
-                }
-            }
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
-            Screen(requireNotNull(root)).apply { idle() }.verify()
-        } finally {
-            controller.pause().stop().destroy()
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
-        }
-    }
-
-    private class Screen(private val root: RootForTest) {
-        fun idle() = repeat(6) {
-            Snapshot.sendApplyNotifications()
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
-        }
-
-        private fun roots(view: View?, out: MutableList<RootForTest>) {
-            if (view is RootForTest) out += view
-            if (view is ViewGroup) for (i in 0 until view.childCount) roots(view.getChildAt(i), out)
-        }
-
-        private fun nodes(): List<SemanticsNode> {
-            fun walk(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::walk)
-            val all = mutableListOf(root)
-            ShadowDialog.getShownDialogs().filter { it.isShowing }.forEach { roots(it.window?.decorView, all) }
-            return all.distinct().flatMap { walk(it.semanticsOwner.rootSemanticsNode) }
-        }
-
-        private fun texts(node: SemanticsNode) = node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
-            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
-
-        fun shown(): List<String> = nodes().flatMap(::texts)
-        fun find(text: String): SemanticsNode? = nodes().firstOrNull { text in texts(it) }
-        fun findContaining(text: String): SemanticsNode? = nodes().firstOrNull { node -> texts(node).any { text in it } }
-
-        fun click(text: String) {
-            var node: SemanticsNode? = requireNotNull(find(text)) { "No '$text'" }
-            while (node != null && node.config.getOrNull(SemanticsActions.OnClick) == null) node = node.parent
-            requireNotNull(node) { "'$text' is not clickable" }.config[SemanticsActions.OnClick].action?.invoke()
-            idle()
-        }
-    }
-
-    private companion object {
-        const val HUB = "env-hub"
     }
 }

@@ -419,11 +419,10 @@ internal class LiveGoatCoreClientThreadFrames(
             (item.approval?.approvalId ?: item.ask?.askId)?.let { recordThreadRequestTarget(it, targetEnv, rawThreadId) }
             item.attachments.forEach { recordAttachmentThread(targetEnv, rawThreadId, it.id) }
         }
-        val resolutions = ThreadLogFactsStore.resolutionsFor(rawThreadId)
-        val deliveries = ThreadLogFactsStore.deliveriesFor(rawThreadId)
+        val known = ThreadLogFactsStore.outcomesFor(rawThreadId)
         val hasOlder = rustApplied?.hasOlder ?: root.optBoolean("hasMore", false)
         threadFlows.getOrPut(scopedId) { MutableStateFlow(defaultThreadSnapshot(scopedId)) }.update { current ->
-            (current ?: defaultThreadSnapshot(scopedId)).withHistory(past.items, past.runBoundaries, resolutions, deliveries, hasOlder)
+            (current ?: defaultThreadSnapshot(scopedId)).withHistory(past.items, past.runBoundaries, known, hasOlder)
         }
         if (reqId.isNotEmpty()) pendingBackfillWaiters.remove(reqId)?.deferred?.complete(minAppliedSeq)
     }
@@ -467,6 +466,7 @@ internal class LiveGoatCoreClientThreadFrames(
         val runId = root.optNonNullString("runId").trim().ifEmpty { itemObj.optNonNullString("runId").trim().ifEmpty { null } }
         val tsMs = LiveGoatCoreClientFeedParser.extractTimestampMs(itemObj) ?: clockMs()
         val startedObj = JSONObject(itemObj.toString()).apply { if (!has("status") || isNull("status")) put("status", "running") }
+        ThreadLogFactsStore.noteShown(rawThreadId, itemObj, latestSeqByThread[scopedId] ?: 0L)
         val parsed = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
             item = startedObj, seq = 0L, index = 0, timestampLabel = "now", runId = runId, tsMs = tsMs,
             hostRequestIdByItemId = emptyMap(), runStartMsById = emptyMap(),
@@ -495,6 +495,7 @@ internal class LiveGoatCoreClientThreadFrames(
         streamScopeByTransportThread["$transportEnvId::$rawThreadId"] = scopedEnv
         val itemId = root.optNonNullString("itemId").trim()
         val streamKind = root.optNonNullString("streamKind").trim().ifEmpty { null }
+        if (itemId.isNotEmpty()) ThreadLogFactsStore.noteShown(rawThreadId, JSONObject().put("id", itemId), latestSeqByThread[scopedId] ?: 0L)
         if (!MobileWireFfi.isAssistantMarkdownStream(streamKind)) {
             if (itemId.isNotEmpty()) {
                 nonAssistantStreamItems.add("$scopedId::$itemId")

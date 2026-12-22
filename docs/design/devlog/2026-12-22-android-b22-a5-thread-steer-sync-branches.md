@@ -29,6 +29,10 @@ Branch `goat2_android_b22_a5_thread_steer_sync_branches`, based on `pr/android-n
   setting is off. The phone sends `/compact` and queues the message behind it. A command such as `/status` never compacts.
 - **"Resume at reset" is gone** because the host refuses that setting from a phone.
 - **A long press on a link** opens the message actions, which list "Copy link" and "Copy path" for each link in the message.
+- **A steer stays where it was sent** (`ThreadSteerOrder.kt`, a port of `packages/contracts-rs/src/steerOrder.ts`). The log writes
+  an item when it finishes, so a command on screen when the steer was sent used to jump below it, and a queued message turned
+  into a steer sat above the whole turn. One difference from the reference: the host's start time of an item comes before the
+  moment the phone first showed it. The order is then the same after the thread is opened again.
 
 ## Review
 
@@ -41,6 +45,17 @@ Round 2 (one P1, one P2) found that the filled gap ran through the code for live
 its text and replaced open requests, and "Load earlier" went away once the gap was closed. A part of the past now has its own
 merge (`ThreadHistoryMerge.kt`), which only adds messages and finished turns. The notice before compacting also stays away after a
 change of provider and after "Don't ask again".
+
+Round 3 (one P1, one P2, two P3) found that this merge treated the missed lines as older than everything on screen. They are newer
+than what showed before the phone went away, so a command stayed "Running", an approval answered on the desktop stayed open, and
+a cancelled message showed as sent. The merge now finishes, answers and removes such rows, and takes the time a steer was read.
+
+## Live QA questions from the iOS lane
+
+- **Steer order.** Android had the fault. See the decision above.
+- **Files, Terminal and Git after a cold link.** The header follows the workspace as it loads, and a mounted test covers that. One
+  link form failed: a thread id that names its machine (`goat2-remote:<machine>:<thread>`) matched no card, so Files and Terminal
+  never showed. `GoatThreadRef.withBareThreadId` now reads the machine out of it.
 
 ## Integration notes
 
@@ -56,8 +71,8 @@ change of provider and after "Don't ask again".
 
 ## Verification
 
-- `Beta22ThreadSteerSyncBranchesTest`: 30 tests pass. With 14 behaviours put back to their old form 14 tests fail, and with the
-  review fixes taken out the tests for them fail.
+- `Beta22ThreadSteerSyncBranchesTest` (22) and `Beta22ThreadSteerSyncBranchesHistoryTest` (11) pass. With 14 behaviours put back to
+  their old form 14 tests fail, and with the review fixes, the steer order or the link fix taken out the tests for them fail.
 - `check-native-mobile-ratchets.ts` 0/0/0 and `check-discipline.ts` 0 findings.
 - Existing tests changed because the contract changed: the 500-message cap (`ThreadPerfE120HzTest`), "Resume at reset"
   (`Beta17DetailP0WorktreeAutoTest`), and a source scan that follows the composer to its new file (`Beta18LiveVoiceV2Test`).

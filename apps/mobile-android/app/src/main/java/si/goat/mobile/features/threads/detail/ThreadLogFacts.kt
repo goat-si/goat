@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
+import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.features.threads.ThreadFeedInputIntent
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
@@ -27,6 +29,7 @@ internal data class ThreadLogFact(
     val activeRunId: String? = null,
     val steerInputIds: List<String> = emptyList(),
     val hasModelOverride: Boolean = false,
+    val atMs: Long? = null,
 ) {
     val inputId: String? get() = inputIds.firstOrNull()
 }
@@ -47,7 +50,9 @@ internal object ThreadLogFacts {
 
     fun isFactType(type: String): Boolean = type in TYPES
 
-    fun of(line: JSONObject): ThreadLogFact? {
+    fun of(line: JSONObject): ThreadLogFact? = parse(line)?.copy(atMs = LiveGoatCoreClientFeedParser.extractTimestampMs(line))
+
+    private fun parse(line: JSONObject): ThreadLogFact? {
         val type = line.text("type").lowercase()
         if (type !in TYPES) return null
         val seq = line.optLong("seq", 0L)
@@ -137,6 +142,16 @@ internal object ThreadLogFacts {
         }
 }
 
+/** What the log says about messages and requests that can be on another part of it than they are themselves. */
+internal data class ThreadKnownOutcomes(
+    /** Answers, for a request whose question loads later than its answer. */
+    val resolutions: List<JSONObject> = emptyList(),
+    val deliveries: Map<String, ThreadInputDelivery> = emptyMap(),
+    /** Messages that were cancelled, dropped or refused and never reached the agent. */
+    val withdrawnInputIds: Set<String> = emptySet(),
+    val readAtMsByInputId: Map<String, Long> = emptyMap(),
+)
+
 /**
  * Delivery and branch facts of the threads that are open, joined across history pages and live lines. An older page can
  * hold a message whose delivery line was read earlier, on the page after it. Keyed by the thread id without its machine:
@@ -149,6 +164,42 @@ internal object ThreadLogFactsStore {
         var branches: ThreadBranchProjection = ThreadBranchProjection.LINEAR
         var modelOverrideRuns: Set<String> = emptySet()
         val resolutions = LinkedHashMap<String, JSONObject>()
+        val withdrawn = HashSet<String>()
+        val sentAsMessage = HashSet<String>()
+        val readAt = HashMap<String, Long>()
+        val itemStarts = HashMap<String, ThreadItemStart>()
+        var steerPlaces: Map<String, ThreadSteerPlace> = emptyMap()
+
+        fun noteOutcome(line: JSONObject) {
+            fun id(json: JSONObject?, key: String) = json?.takeUnless { it.isNull(key) }?.optString(key)?.trim().orEmpty()
+            val inputId = id(line, "inputId").ifEmpty { id(line, "id") }
+            val outcome = id(line, "outcome").lowercase()
+            fun read(inputIds: List<String>) {
+                val at = LiveGoatCoreClientFeedParser.extractTimestampMs(line)?.takeIf { it > 0L } ?: return
+                inputIds.filter(String::isNotEmpty).forEach { readAt.merge(it, at, ::minOf) }
+            }
+            when (id(line, "type").lowercase()) {
+                "request.resolved" -> id(line, "requestId").takeIf(String::isNotEmpty)?.let { resolutions[it] = line }
+                "input.cancelled", "input.dropped" -> withdrawn.add(inputId)
+                "input.changed" -> if (line.optBoolean("cancelled", false)) withdrawn.add(inputId)
+                "input.delivered" -> if (outcome == "refused") withdrawn.add(inputId) else if (outcome == "accepted") read(listOf(inputId))
+                "input.steer_read" -> read(listOf(inputId))
+                "run.started" -> line.optJSONArray("inputIds")?.let { ids -> read((0 until ids.length()).map { ids.optString(it).trim() }) }
+                "item.completed" -> line.optJSONObject("item")?.let { item ->
+                    if (id(item, "type") == "user_message") sentAsMessage += listOf(id(item, "messageId"), id(item, "id"))
+                    noteStart(item, shownAfterSeq = null)
+                }
+            }
+        }
+
+        /** The first word on an item stays, only what it left open is filled in. */
+        fun noteStart(item: JSONObject, shownAfterSeq: Long?) {
+            val itemId = item.optString("id").trim().ifEmpty { return }
+            val startedAt = LiveGoatCoreClientProjections.parseRfc3339Ms(item.optString("startedAt").trim())
+            val known = itemStarts[itemId]
+            if (known == null && startedAt == null && shownAfterSeq == null) return
+            itemStarts[itemId] = ThreadItemStart(known?.startedAtMs ?: startedAt, known?.shownAfterSeq ?: shownAfterSeq)
+        }
     }
 
     private val entries = ConcurrentHashMap<String, Entry>()
@@ -163,10 +214,7 @@ internal object ThreadLogFactsStore {
         lines.forEach(AcceptedRequestIds::record)
         val fresh = lines.mapNotNull(ThreadLogFacts::of)
         val key = rawThreadId?.trim()?.ifEmpty { null } ?: fresh.firstNotNullOfOrNull { fact -> fact.runId?.let(threadByRunId::get) }
-        val resolved = lines.filter { it.optString("type") == "request.resolved" && !it.optString("requestId").isNullOrBlank() }
-        if (key != null && resolved.isNotEmpty()) entries.computeIfAbsent(key) { Entry() }.let { entry ->
-            synchronized(entry) { resolved.forEach { entry.resolutions[it.optString("requestId").trim()] = it } }
-        }
+        if (key != null) entries.computeIfAbsent(key) { Entry() }.let { entry -> synchronized(entry) { lines.forEach(entry::noteOutcome) } }
         if (key == null || fresh.any { it.seq <= 0L }) return ThreadLogFacts.deliveries(fresh)
         if (fresh.isEmpty()) return deliveriesFor(key)
         val entry = entries.computeIfAbsent(key) { Entry() }
@@ -179,6 +227,7 @@ internal object ThreadLogFactsStore {
             if (changed) {
                 entry.deliveries = ThreadLogFacts.deliveries(entry.facts.values)
                 entry.modelOverrideRuns = ThreadLogFacts.modelOverrideRuns(entry.facts.values, entry.deliveries)
+                entry.steerPlaces = ThreadSteerOrder.places(entry.facts.values)
                 val branches = ThreadBranchProjection.project(entry.facts.values)
                 if (branches != entry.branches) {
                     entry.branches = branches
@@ -192,9 +241,23 @@ internal object ThreadLogFactsStore {
     fun deliveriesFor(rawThreadId: String): Map<String, ThreadInputDelivery> =
         entries[rawThreadId]?.let { entry -> synchronized(entry) { entry.deliveries } }.orEmpty()
 
-    /** The answers seen so far, for a request whose question loads later than its answer. */
-    fun resolutionsFor(rawThreadId: String): List<JSONObject> =
-        entries[rawThreadId]?.let { entry -> synchronized(entry) { entry.resolutions.values.toList() } }.orEmpty()
+    fun outcomesFor(rawThreadId: String?): ThreadKnownOutcomes = entries[rawThreadId.orEmpty()]?.let { entry ->
+        synchronized(entry) {
+            ThreadKnownOutcomes(entry.resolutions.values.toList(), entry.deliveries, entry.withdrawn - entry.sentAsMessage, entry.readAt.toMap())
+        }
+    } ?: ThreadKnownOutcomes()
+
+    /** An item of the running turn showed while the phone held the log up to [afterSeq]. Only its first time counts. */
+    fun noteShown(rawThreadId: String, item: JSONObject, afterSeq: Long) {
+        val entry = entries.computeIfAbsent(rawThreadId) { Entry() }
+        synchronized(entry) { entry.noteStart(item, afterSeq) }
+    }
+
+    /** [items], newest first, with each steer where it was sent. */
+    fun arrangeSteers(rawThreadId: String, items: List<ThreadFeedItem>, activeRunId: String?): List<ThreadFeedItem> {
+        val entry = entries[rawThreadId] ?: return items
+        return synchronized(entry) { ThreadSteerOrder.arrange(items, entry.steerPlaces, entry.itemStarts, activeRunId) }
+    }
 
     fun modelOverrideRunsFor(rawThreadId: String): Set<String> =
         entries[rawThreadId]?.let { entry -> synchronized(entry) { entry.modelOverrideRuns } }.orEmpty()

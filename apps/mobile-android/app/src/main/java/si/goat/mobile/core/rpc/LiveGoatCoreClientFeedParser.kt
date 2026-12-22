@@ -133,9 +133,12 @@ internal object LiveGoatCoreClientFeedParser {
             }
         }
 
-        val deliveries = ThreadLogFactsStore.record(
-            ThreadLogFactsStore.threadIdOf(root, array), (0 until array.length()).mapNotNull(array::optJSONObject),
-        )
+        val threadId = ThreadLogFactsStore.threadIdOf(root, array)
+        val deliveries = ThreadLogFactsStore.record(threadId, (0 until array.length()).mapNotNull(array::optJSONObject))
+        ThreadLogFactsStore.outcomesFor(threadId).let { known ->
+            suppressedInputIds += known.withdrawnInputIds
+            known.readAtMsByInputId.forEach(readAtMsByInputId::putIfAbsent)
+        }
         val result = ArrayList<ThreadFeedItem>(array.length())
         var maxSeq = 0L
         var minSeq = Long.MAX_VALUE

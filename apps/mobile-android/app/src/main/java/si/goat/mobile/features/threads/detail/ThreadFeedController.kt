@@ -159,10 +159,13 @@ class ThreadFeedController(
         if (snapshot == null) return ThreadFeedUiState(presentation = presentation, errorMessage = state.errorMessage)
         val branches = ThreadLogFactsStore.branchesFor(HostScopedThreadId.parse(threadId).threadId)
         val branchSnapshot = if (branches.hasBranches) snapshot.copy(items = snapshot.items.filter(branches::isVisible)) else snapshot
-        val mergedSnapshot = DeferredWorkPageHelper.mergeDeferredTurnItemsIntoSnapshot(
+        val merged = DeferredWorkPageHelper.mergeDeferredTurnItemsIntoSnapshot(
             snapshot = branchSnapshot,
             deferredByRunId = state.deferredTurnItemsByRunId,
         )
+        val mergedSnapshot = merged.copy(items = ThreadLogFactsStore.arrangeSteers(
+            HostScopedThreadId.parse(threadId).threadId, merged.items, merged.runBoundaries.lastOrNull { it.finishedAtEpochMs == null }?.runId,
+        ))
         val source = ThreadToolCallVisibility.apply(ThreadFeedSourceResolver.resolve(mergedSnapshot), toolCalls)
         feedState.observeLatestRun(source.latestRun)
         val rows = lazyDetailLoader.attachStates(
