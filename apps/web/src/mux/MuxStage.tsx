@@ -56,6 +56,8 @@ export interface MuxStageProps {
 interface DragFrame {
   readonly overlay: MuxDragOverlay;
   readonly rect: MuxRect | null;
+  /** The hovered composer card's own corners (Appearance has sharp, soft and docked composers). */
+  readonly radius?: string | undefined;
 }
 
 const NO_FRAME: DragFrame = { overlay: NO_DRAG_OVERLAY, rect: null };
@@ -171,7 +173,7 @@ export function MuxStage(props: MuxStageProps) {
         const composer = elementAt(stage, px, py)?.closest<HTMLElement>("[data-chat-composer-drop-target]");
         // The ring outlines the composer card (its own drop surface), not the full-width area around it.
         const card = composer?.querySelector<HTMLElement>("[data-thread-context-drop]") ?? composer;
-        return { overlay, rect: card ? relative(stage, card.getBoundingClientRect()) : null };
+        return { overlay, rect: card ? relative(stage, card.getBoundingClientRect()) : null, radius: card ? getComputedStyle(card).borderRadius : undefined };
       }
       const split = overlay.pendingSplitDrop;
       return { overlay, rect: split ? relative(stage, zonePreviewRect(paneRect(stage, split.paneId), split.zone)) : null };
@@ -192,15 +194,25 @@ export function MuxStage(props: MuxStageProps) {
     if (result.outcome === "open_single") current.props.onShowSingle(entity);
   };
 
-  // v1's pointer thread drag dispatches its drop on the deepest drop target: a composer handles its own, so the stage
-  // only hears drops outside every composer and acts on the split preview it showed.
+  const dropOnComposer = (paneId: string, refs: ReadonlyArray<{ readonly threadId: string; readonly environmentId?: string | undefined }>) => {
+    const pane = paneId === SINGLE_PANE_ID ? stage : stage?.querySelector("[data-mux-pane-id=\"" + attrValue(paneId) + "\"]");
+    const composerTarget = pane?.querySelector("[data-chat-composer-drop-target] [data-thread-context-drop]");
+    composerTarget?.dispatchEvent(new CustomEvent(MUX_THREAD_DROP_EVENT, { detail: refs }));
+  };
+
+  // v1's pointer thread drag dispatches its drop on the deepest drop target: a composer card handles its own, so the
+  // stage hears the rest and acts on what it showed: the ringed composer (released beside its card) or the split preview.
   // ratchet-allow react-effect-hooks -- listens for v1's thread drop CustomEvent on the stage element
   useEffect(() => {
     if (stage === null) return;
     const onDrop = (event: Event) => {
       const refs = (event as CustomEvent<ReadonlyArray<{ threadId: string; environmentId?: string }>>).detail;
-      const split = frameRef.current.overlay.pendingSplitDrop;
+      const { dragOverComposerPaneId, pendingSplitDrop: split } = frameRef.current.overlay;
       setFrame(NO_FRAME);
+      if (dragOverComposerPaneId !== null) {
+        dropOnComposer(dragOverComposerPaneId, refs);
+        return;
+      }
       const first = refs[0];
       const action = dropActionFor(split);
       if (!first || action.kind !== "layout" || split === null) return;
@@ -225,9 +237,7 @@ export function MuxStage(props: MuxStageProps) {
         current.props.insertIntoComposer(paneEntity.threadKey, t("mux.drop.terminalMention", { label: state.payload.label, cwd: entity.cwd }));
         return;
       }
-      const pane = action.paneId === SINGLE_PANE_ID ? stage : stage?.querySelector("[data-mux-pane-id=\"" + attrValue(action.paneId) + "\"]");
-      const composerTarget = pane?.querySelector("[data-chat-composer-drop-target] [data-thread-context-drop]");
-      composerTarget?.dispatchEvent(new CustomEvent(MUX_THREAD_DROP_EVENT, { detail: [refOfThreadKey(entity.threadKey, state.payload.label)] }));
+      dropOnComposer(action.paneId, [refOfThreadKey(entity.threadKey, state.payload.label)]);
       return;
     }
     if (action.kind === "layout" && target?.kind === "split") layoutDrop(entity, sourcePaneId, target);
@@ -303,7 +313,7 @@ export function MuxStage(props: MuxStageProps) {
           style={{ left: frame.rect.left, top: frame.rect.top, width: frame.rect.width, height: frame.rect.height }} />
       ) : null}
       {frame.rect !== null && overlay.dragOverComposerPaneId !== null ? (
-        <div className="goat-mux-composer-ring" data-mux-composer-ring="" style={{ left: frame.rect.left, top: frame.rect.top, width: frame.rect.width, height: frame.rect.height }} />
+        <div className="goat-mux-composer-ring" data-mux-composer-ring="" style={{ left: frame.rect.left, top: frame.rect.top, width: frame.rect.width, height: frame.rect.height, borderRadius: frame.radius }} />
       ) : null}
       <SpacesNotice store={store} notice={notice} onShowSingle={props.onShowSingle} />
     </div>

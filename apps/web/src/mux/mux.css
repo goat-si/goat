@@ -162,13 +162,15 @@
 
 .goat-mux-placeholder strong { color: var(--fg-secondary); font-weight: 500; }
 
+/* The preview lies over a live chat, so its fill is a tint: the messages and the composer stay readable through it.
+   No backdrop-filter here, a pane-sized blur would be redrawn on every drag frame. */
 .goat-mux-drop-preview {
   position: absolute;
   z-index: 40;
   box-sizing: border-box;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--fg-secondary);
   border-radius: 8px;
-  background-color: var(--surface-row-hover);
+  background-color: color-mix(in srgb, var(--fg-primary) 8%, transparent);
   pointer-events: none;
 }
 
@@ -177,11 +179,17 @@
   background-color: transparent;
 }
 
+/* While a split is previewed, every composer on the stage keeps an outline: it takes the drop too. */
+.goat-mux-stage[data-pending-split] [data-chat-composer-drop-target] [data-thread-context-drop] {
+  outline: 1px solid var(--fg-secondary);
+  outline-offset: -1px;
+}
+
 .goat-mux-composer-ring {
   position: absolute;
   z-index: 40;
   box-sizing: border-box;
-  border: 1px solid var(--border-strong);
+  border: 2px solid var(--fg-primary);
   border-radius: 14px;
   pointer-events: none;
 }

@@ -56,8 +56,14 @@ for (const scheme of ["light", "dark"] as const) test(scheme + ": a pinned threa
   await expect(page.locator('[data-testid="sidebar-pinned-header"]')).toBeVisible();
   await expect(page.locator('[data-sidebar-row="' + rowKey + '"]').first()).toBeVisible();
 
-  // Over the open thread's composer: the composer is the target and the ghost follows the pointer.
+  // Over the middle of the chat: the preview covers the whole pane, and the messages and composer show through it.
   await pressRow(page, rowKey);
+  const openBox = (await stage.boundingBox())!;
+  await page.mouse.move(openBox.x + openBox.width / 2, openBox.y + openBox.height / 2, { steps: 12 });
+  await expect.soft(stage).toHaveAttribute("data-pending-split", "single:center");
+  await shot(page, "pinned-center-preview-" + scheme);
+
+  // Over the open thread's composer: the composer is the target and the ghost follows the pointer.
   const composer = stage.locator("[data-chat-composer-drop-target]").first();
   const composerBox = (await composer.boundingBox())!;
   await page.mouse.move(composerBox.x + composerBox.width / 2, composerBox.y + composerBox.height / 2, { steps: 12 });

@@ -250,6 +250,25 @@ describe("pinned sidebar rows drag out of the list as thread context", () => {
     expect(reorders).toEqual([]);
   });
 
+  it("attaches the thread once to the ringed composer when it is released beside the composer's card", () => {
+    const row = rowOf("Pinned two");
+    // The second pane's composer: the drop follows the ring, not the first composer on the stage.
+    const cardB = host.querySelector<HTMLElement>("[data-probe=\"b\"] [data-thread-context-drop]") as HTMLElement;
+    const takenByB: unknown[] = [];
+    cardB.addEventListener("goat-thread-context-drop", (event) => takenByB.push((event as CustomEvent).detail));
+    drag(row, [{ x: 120, y: 60, over: row }, { x: 1110, y: 560, over: cardB.closest("[data-chat-composer-drop-target]") }], { release: false });
+    expect(stageEl().dataset.dragOverComposer).toBe(paneForEntity(space(), chat("b")));
+    expect(host.querySelector("[data-mux-composer-ring]")).not.toBeNull();
+    act(() => {
+      document.dispatchEvent(new PointerEvent("pointerup", { pointerId, buttons: 0, clientX: 1110, clientY: 560, bubbles: true }));
+    });
+    expect(composerDrops).toEqual([[expect.objectContaining({ threadId: "pin-two", environmentId: "goat2-local", title: "Pinned two" })]]);
+    expect(takenByB).toHaveLength(1);
+    expect(host.querySelector("[data-mux-composer-ring]")).toBeNull();
+    expect(spacePanes(space())).toHaveLength(2);
+    expect(reorders).toEqual([]);
+  });
+
   it("keeps a remote pinned thread's machine on both a split and a composer drop", () => {
     const row = rowOf("Pinned remote");
     drag(row, [{ x: 120, y: 100, over: row }, { x: 1890, y: 300, over: timelineB() }]);
