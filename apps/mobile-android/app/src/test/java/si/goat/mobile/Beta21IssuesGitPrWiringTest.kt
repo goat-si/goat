@@ -200,6 +200,7 @@ class Beta21IssuesGitPrWiringTest {
         answer("git_init") { isRepo = true; """{"gitInit":{"cwd":"$CWD"}}""" }
         val nav = navigator()
         mount(nav, { GitOverviewDestination(GoatRoute.GitOverview(ref), client) }) {
+            assertNull("a folder without a repository has no HEAD", find("Detached HEAD"))
             click("Initialize")
             val sent = sent("git_init").single()
             assertEquals(CWD, sent.getString("cwd"))

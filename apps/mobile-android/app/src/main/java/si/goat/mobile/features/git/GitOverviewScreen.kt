@@ -301,7 +301,10 @@ fun GitOverviewDestination(
     val gitPullSupported = caps?.gitPullSupported ?: true
     val behindCount = status?.behindCount ?: 0
 
-    val currentBranchLabel = status?.refName ?: status?.threadBranch ?: stringResource(R.string.a8_git_detached_head)
+    // A folder without a repository has no branch to name, detached or not.
+    val plainFolderName = if (isRepo) null else status?.cwd?.trimEnd('/')?.substringAfterLast('/')?.ifBlank { null }
+    val currentBranchLabel =
+        plainFolderName ?: status?.refName ?: status?.threadBranch ?: stringResource(R.string.a8_git_detached_head)
     val currentStatusSummary = gitStatusSummary(status).resolve()
     val terminology = changeRequestTerminologyFor(status?.sourceControlProviderKind)
     val menuItems = if (isRepo) buildGitMenuItems(status, busy, hasPrimaryRemote) else emptyList()
