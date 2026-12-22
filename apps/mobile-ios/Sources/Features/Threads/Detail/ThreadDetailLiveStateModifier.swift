@@ -35,8 +35,9 @@ struct ThreadDetailLiveStateModifier: ViewModifier {
     @Environment(\.goatPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
 
+    /// Asked again after a reconnect: a thread opened while its socket was down got no answer.
     private var branchSupportKey: String {
-        "\(viewModel.loadTaskKey)|\(viewModel.isDetailLoaded)|\(viewModel.isMachineOffline)"
+        "\(viewModel.loadTaskKey)|\(viewModel.isDetailLoaded)|\(viewModel.isMachineOffline)|\(viewModel.connection.phase)"
     }
 
     private var queueHoldKey: String {
