@@ -207,12 +207,18 @@ class Beta22DevToolsNewTaskBoardTest {
         assertEquals("App.kt" to "text/plain", added.name to added.mimeType)
         assertEquals("fun main()", File(checkNotNull(Uri.parse(added.uriString).path)).readText())
 
+        client.takesFiles = false
+        assertNotNull("this machine takes no files", target.addFile("b.txt", "text/plain", ByteArray(5)))
+        assertNull("but it takes images", target.addFile("img/b.png", "image/png", ByteArray(5)))
+        assertEquals(AttachmentKind.IMAGE, store.get("d1").attachments.last().kind)
+        client.takesFiles = true
+
         client.maxUploadBytes = 4
         assertNotNull("over the limit is refused with a reason", target.addFile("big.txt", "text/plain", ByteArray(5)))
         client.maxUploadBytes = 1_000
         store.update("d1") { it.copy(submitting = true) }
         assertNotNull("a task that is being sent takes nothing more", target.addFile("late.txt", "text/plain", ByteArray(5)))
-        assertEquals(1, store.get("d1").attachments.size)
+        assertEquals(2, store.get("d1").attachments.size)
     }
 
     @Test
@@ -651,6 +657,7 @@ class Beta22DevToolsNewTaskBoardTest {
         val calls = mutableListOf<Pair<String, JSONObject>>()
         val watched = LinkedHashMap<String, List<String>>()
         var maxUploadBytes = 1_000L
+        var takesFiles = true
         var reachable = true
         private var nextId = 1
         override val newTaskCatalog = MutableStateFlow(
@@ -662,7 +669,7 @@ class Beta22DevToolsNewTaskBoardTest {
         )
         override suspend fun loadNewTaskModels(environmentId: String, projectId: String) = CoreValueResult.Success(NewTaskModelCatalog(emptyList(), null))
         override suspend fun getComposerFileAttachmentCapability(environmentId: String) =
-            CoreValueResult.Success(ComposerFileAttachmentCapability(supported = true, maxUploadBytes = maxUploadBytes))
+            CoreValueResult.Success(ComposerFileAttachmentCapability(supported = takesFiles, maxUploadBytes = maxUploadBytes))
 
         override suspend fun performLiveViewRpc(environmentId: String?, method: String, params: JSONObject, clientRequestId: String?): CoreValueResult<String> {
             calls += method to JSONObject(params.toString())

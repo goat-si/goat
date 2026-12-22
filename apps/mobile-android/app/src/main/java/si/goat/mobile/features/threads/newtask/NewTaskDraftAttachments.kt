@@ -21,10 +21,13 @@ import si.goat.mobile.features.richcontent.media.PasteInlineResult
 import si.goat.mobile.features.richcontent.media.canUnwrapPastedTextInline
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.attach.COMPOSER_MAX_FILE_BYTES
+import si.goat.mobile.features.threads.attach.COMPOSER_MAX_IMAGE_BYTES
 import si.goat.mobile.features.threads.attach.CandidateAttachmentInput
+import si.goat.mobile.features.threads.attach.isImageMimeOrExtension
 import si.goat.mobile.features.threads.attach.maxAttachmentsError
 import si.goat.mobile.features.threads.attach.resolve
 import si.goat.mobile.features.threads.attach.validatePickedFileCandidates
+import si.goat.mobile.features.threads.attach.validatePickedMediaCandidates
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatStackEntry
 import si.goat.mobile.navigation.GoatThreadTarget
@@ -139,19 +142,20 @@ internal class NewTaskDraftAttachmentSource(
                 .firstOrNull { it.environmentId == environment }?.fleet?.transportEnvironmentId ?: environment
             val capability = (coreClient.getComposerFileAttachmentCapability(upload) as? CoreValueResult.Success)?.value
             val file = newDraftFile(name)
-            val outcome = validatePickedFileCandidates(
-                existingCount = draft.attachments.size,
-                maxFileBytes = capability?.takeIf { it.supported && it.attachmentUploadsEnabled }?.maxUploadBytes,
-                candidates = listOf(
-                    CandidateAttachmentInput(
-                        id = "att-zip-${UUID.randomUUID()}",
-                        name = draftFileName(name),
-                        uriString = Uri.fromFile(file).toString(),
-                        mimeType = mimeType,
-                        sizeBytes = bytes.size.toLong(),
-                    ),
-                ),
+            val candidate = CandidateAttachmentInput(
+                id = "att-zip-${UUID.randomUUID()}",
+                name = draftFileName(name),
+                uriString = Uri.fromFile(file).toString(),
+                mimeType = mimeType,
+                sizeBytes = bytes.size.toLong(),
             )
+            // A machine that takes no files still takes images, as the photo picker does.
+            val outcome = if (isImageMimeOrExtension(candidate.name, mimeType) && bytes.size in 1..COMPOSER_MAX_IMAGE_BYTES) {
+                validatePickedMediaCandidates(draft.attachments.size, maxVideoBytes = null, listOf(candidate))
+            } else {
+                val maxFileBytes = capability?.takeIf { it.supported && it.attachmentUploadsEnabled }?.maxUploadBytes
+                validatePickedFileCandidates(draft.attachments.size, maxFileBytes, listOf(candidate))
+            }
             outcome.error?.let { return it.resolve(app.resources) }
             var added = false
             try {
