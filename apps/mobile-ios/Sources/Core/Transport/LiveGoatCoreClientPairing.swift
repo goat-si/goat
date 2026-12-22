@@ -181,7 +181,14 @@ enum LiveGoatCoreClientPairing {
             localNoiseKeyB64: phoneIdentity.noiseKeyB64, relays: dialRelays, direct: qr.direct,
             service: "goat2", timeoutMs: pairPostTimeoutMs
         )
-        let opened = try runCancellable(isCurrent) { try bridge.pairOpen(request: dial) }
+        let opened: PenPairingOpenedRecord
+        do {
+            opened = try bridge.pairOpen(request: dial)
+        } catch {
+            try checkCurrent(isCurrent)
+            throw error
+        }
+        // Not `runCancellable`: it would throw for a pairing cancelled during the dial and drop the opened handle.
         if let onHandleOpened, !onHandleOpened(opened.handleID) {
             bridge.pairClose(handleID: opened.handleID)
             throw CancellationError()
