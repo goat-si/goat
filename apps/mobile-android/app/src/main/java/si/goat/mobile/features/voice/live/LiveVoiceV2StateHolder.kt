@@ -59,6 +59,10 @@ class LiveVoiceV2StateHolder(
                 if (playsAloud && !_state.value.isSpeakerMuted) toggleSpeaker()
                 _state.update { it.copy(headsetLost = true) }
             }
+
+            override fun onAudioTaken() {
+                if (_state.value.isActive) setMuted(true)
+            }
         })
     }
 

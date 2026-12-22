@@ -506,6 +506,15 @@ class AndroidLiveVoiceAudioEngine(
 
     override fun setCaptureMuted(muted: Boolean) {
         this.muted.set(muted)
+        if (muted || !focusSuppressed.get()) return
+        // After another app took the audio for good, Android never gives it back by itself.
+        controlScope.launch {
+            synchronized(lock) {
+                if (focusHeld || !capturing.get()) return@launch
+                focusHeld = requestAudioFocusLocked()
+                if (focusHeld) focusSuppressed.set(false)
+            }
+        }
     }
 
     override fun stopCapture() {
@@ -605,6 +614,7 @@ class AndroidLiveVoiceAudioEngine(
                 muted.set(true)
             }
             cutPlayback()
+            if (permanent) routeListener?.onAudioTaken()
         },
         onFocusGained = {
             focusSuppressed.set(false)
