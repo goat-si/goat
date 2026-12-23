@@ -31,6 +31,8 @@ Branch `goat2_ios_b26_i2_git_prs_issues`, based on `goat2` at `2f3c2e15df`. No P
 
 Round 1 (Claude Sonnet 5.6, high) on `88b9bc1dcd` failed with one P1. The phone named a head commit on every merge, and the host refuses that where `expectedHeadMergeMethods` leaves the method out (Bitbucket, Cursor Origin, GitLab rebase). Fixed with tests that failed first. Also fixed: links in the same project keep their thread, so they open on a peer. A computer that goes offline keeps its place in the list. A failed Create PR keeps the typed text. A cleared required workflow input blocks Run. Four English strings in discussions are translated.
 
+Round 2 on `c7749bcba7` failed with one P1 in that fix. The question about the merge head left out the thread, so a peer refused it and the merge still named the commit. Fixed in `00272b8647` with a peer test that failed first. That commit also ties the kept Create PR text to its branch (P3). Both allowed rounds are used, so no reviewer has seen `00272b8647`.
+
 Where the forge cannot compare the commit, a push between the last read and the merge can still slip through. Only the host can close that gap.
 
 ## Open points
@@ -45,8 +47,8 @@ Where the forge cannot compare the commit, a push between the last read and the 
 ## Checks
 
 - Baseline `swift test` before any edit had 3 failures: `Build20FfiWire1CoreSupervisorTests.testCGateR1_P1_3_WatchdogRespectsHealthyExponentialBackoffWithoutClobbering`, `Build24BotsTests.testTheWorkDotStopsWhenTheAppGoesAway`, `Build24IntegrationTests.testTheThreadsTabShowsNoMadeUpFace`.
-- `swift build --build-tests` at `6ec295bdc8`: 0 warnings. Full `swift test`: 5381 XCTest tests with 2 failures, both in the baseline, and 871 Swift Testing tests passed.
-- `GOAT2Native` Debug Simulator build at `6ec295bdc8`: succeeded, 0 warnings.
+- `swift build --build-tests` at `00272b8647`: 0 warnings. Full `swift test`: 5382 XCTest tests with 2 failures, both in the baseline, and 871 Swift Testing tests passed.
+- `GOAT2Native` Debug Simulator build at `00272b8647`: succeeded, 0 warnings.
 - `check-native-mobile-ratchets`: 0 / 0. `check-discipline`: 0 findings.
 - Detail rendered headless in German, Korean and Russian. German and Korean were looked at.
 - NOT RUN: `check:ratchets` for the whole repository, because this worktree has no `node_modules` and the disk was close to the 40 GB limit.
