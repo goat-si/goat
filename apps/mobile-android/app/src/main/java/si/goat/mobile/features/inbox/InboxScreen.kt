@@ -58,6 +58,8 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import si.goat.mobile.features.bots.LocalMarkdownClient
+import androidx.compose.runtime.CompositionLocalProvider
 
 /** RN features/workspace/InboxTabScreen.tsx:329-392, 812-1330. */
 @Composable
@@ -67,6 +69,15 @@ fun InboxScreen(
     onOpenThread: (String) -> Unit,
     viewModel: InboxViewModel? = null,
     modifier: Modifier = Modifier,
+) = CompositionLocalProvider(LocalMarkdownClient provides coreClient) { InboxContent(coreClient, onOpenPairing, onOpenThread, viewModel, modifier) }
+
+@Composable
+private fun InboxContent(
+    coreClient: GoatCoreClient,
+    onOpenPairing: () -> Unit,
+    onOpenThread: (String) -> Unit,
+    viewModel: InboxViewModel?,
+    modifier: Modifier,
 ) {
     val fleet = rememberFleetSelectionStore()
     val fleetState by fleet.stateFlow.collectAsStateWithLifecycle()

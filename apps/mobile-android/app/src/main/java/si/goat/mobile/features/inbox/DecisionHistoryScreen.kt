@@ -59,6 +59,7 @@ import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.prs.review.ReviewAndDecisionsViewModel
+import si.goat.mobile.features.bots.RoutedMarkdown
 
 /** apps/mobile/src/features/settings/SettingsDecisionInboxRouteScreen.tsx:61-117. */
 @Composable
@@ -346,7 +347,7 @@ private fun DecisionRow(record: DecisionRecord) {
             color = colors.foreground,
         )
         if (!record.context.isNullOrBlank()) {
-            Text(record.context, fontSize = 14.sp, lineHeight = 20.sp, color = colors.foregroundMuted)
+            RoutedMarkdown(record.context, record.environmentId)
         }
         Text(DecisionHistoryFormat.metaLine(record), fontSize = 14.sp, color = colors.foregroundMuted)
         if (record.pendingQuestions.isNotEmpty()) {

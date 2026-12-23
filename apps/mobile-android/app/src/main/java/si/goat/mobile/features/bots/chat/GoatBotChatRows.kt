@@ -61,6 +61,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
+import si.goat.mobile.features.bots.RouteWebLinks
+import si.goat.mobile.features.bots.LocalBotLinks
 
 @Composable
 internal fun GoatBotDayStampRow(label: String) {
@@ -272,14 +274,17 @@ internal fun GoatBotProseRow(
                     // sheet (with partial selection in GoatBotSelectTextSheet) while nested links keep taps.
                     CompositionLocalProvider(LocalInsideSelectionContainer provides true) {
                         GoatBotFoldableReply(text = text, isStreaming = isStreaming, surface = colors.card, fold = fold) {
-                            RichMarkdownDocument(
-                                markdown = text,
-                                streaming = isStreaming,
-                                visualScopeId = visualScopeId,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .semantics { contentDescription = "$botName: $text" },
-                            )
+                            val links = LocalBotLinks.current
+                            RouteWebLinks({ url -> links?.openInApp(url) == true }) {
+                                RichMarkdownDocument(
+                                    markdown = text,
+                                    streaming = isStreaming,
+                                    visualScopeId = visualScopeId,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .semantics { contentDescription = "$botName: $text" },
+                                )
+                            }
                         }
                     }
                 }

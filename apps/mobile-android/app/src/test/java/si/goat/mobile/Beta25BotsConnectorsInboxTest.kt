@@ -72,6 +72,7 @@ import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullService
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
+import si.goat.mobile.features.bots.chat.GoatBotTaskSummaryFold
 import si.goat.mobile.features.bots.chat.GoatBotUserText
 import si.goat.mobile.features.bots.chat.GoatBotWorkKind
 import si.goat.mobile.features.bots.chat.GoatBotWorkSection
@@ -92,12 +93,12 @@ import si.goat.mobile.features.inbox.inboxFocusApprovalOptions
 import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
+import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.RustPreferencesStoreAdapter
 import si.goat.mobile.features.settings.RustWave2SettingsAdapter
 import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsConnectorAccess
-import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.SettingsGoatBotPrefs
 import si.goat.mobile.features.settings.SettingsRoute
 import si.goat.mobile.features.settings.SettingsScope
@@ -426,6 +427,52 @@ class Beta25BotsConnectorsInboxTest {
         assertEquals(listOf("https://en.wikipedia.org/wiki/Goat_(animal)"), addresses("https://en.wikipedia.org/wiki/Goat_(animal)!"))
         assertEquals(listOf("https://a.dev/1", "https://a.dev/2"), addresses("https://a.dev/1, https://a.dev/2"))
         assertEquals(emptyList<String>(), addresses("![img](goat-thread://v1/t) and plain words"))
+    }
+
+    @Test
+    fun a04_aPullRequestInABotsReplyOpensInTheApp() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        live.emitProjects()
+        val navigator = navigatorWith(GoatRouteName.PullRequest)
+        val ui = renderChat(live, navigator)
+        live.emitReply("thr-main", 5, "Opened [the fix](https://github.com/Acme/Widgets/pull/42) and [the docs](https://docs.example/a).")
+        ui.await("the reply") { ui.has("Opened") }
+        ui.openLink("the fix")
+        assertEquals(GoatRoute.PullRequest(ENV, "proj-widgets", "Acme/Widgets", 42), navigator.topRoute)
+        ui.openLink("the docs")
+        val browser = shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity
+        assertEquals("https://docs.example/a", browser?.dataString)
+    }
+
+    @Test
+    fun a19_anInboxQuestionReadsAsMarkdownAndItsLinksOpenInTheApp() = runTest {
+        val live = attachLive()
+        live.emitProjects()
+        live.emitCards(JSONObject().put("id", "thr-9").put("title", "Release").put("status", "idle"))
+        val question = JSONObject().put("id", "q1").put("question", "Merge **now**? See [the issue](https://github.com/Acme/Widgets/issues/9)")
+            .put("options", JSONArray().put(JSONObject().put("label", "Yes")).put(JSONObject().put("label", "No")))
+        live.emitRequests(request("r1", "question", "Merge?", "thr-9") { getJSONObject("pending").put("questions", JSONArray().put(question)) })
+        val navigator = navigatorWith(GoatRouteName.IssueDetail)
+        val ui = render {
+            CompositionLocalProvider(LocalGoatNavigator provides navigator) { InboxScreen(live.client, onOpenPairing = {}, onOpenThread = {}) }
+        }
+        ui.await("the question") { ui.has("Focus") }
+        ui.click("Focus")
+        ui.await("the question") { ui.has("Merge") }
+        assertFalse("${ui.texts()}", ui.has("**now**"))
+        ui.openLink("the issue")
+        assertEquals(GoatRoute.IssueDetail(ENV, "proj-widgets", "github.com", "Acme/Widgets", 9), navigator.topRoute)
+    }
+
+    @Test
+    fun a19_aTaskSummaryReadsAsMarkdown() {
+        val ui = render {
+            CompositionLocalProvider(LocalGoatNavigator provides navigatorWith()) {
+                GoatBotTaskSummaryFold("k", "**Done.** Opened [#9](https://github.com/Acme/Widgets/issues/9)")
+            }
+        }
+        assertTrue("${ui.texts()}", ui.has("Done. Opened #9"))
     }
 
     @Test
@@ -1265,6 +1312,12 @@ class Beta25BotsConnectorsInboxTest {
             emit(JSONObject().put("type", "thread_event_batch").put("threadId", threadId).put("lines", JSONArray().put(line)).toString())
         }
 
+        fun emitReply(threadId: String, seq: Long, text: String) {
+            val item = JSONObject().put("id", "a$seq").put("type", "assistant_message").put("text", text)
+            val line = JSONObject().put("seq", seq).put("type", "item.completed").put("at", "2026-12-23T08:00:00Z").put("item", item)
+            emit(JSONObject().put("type", "thread_event_batch").put("threadId", threadId).put("lines", JSONArray().put(line)).toString())
+        }
+
         fun emitProjects() = emit(
             """{"type":"projects","projects":[{"id":"proj-widgets","title":"Widgets","workspaceRoot":"/work/widgets",
                 "repositoryIdentity":{"canonicalKey":"github.com/acme/widgets"}}]}""",
@@ -1410,6 +1463,17 @@ class Beta25BotsConnectorsInboxTest {
             val action = customActions().lastOrNull { it.label == label } ?: throw AssertionError("No action '$label' in ${actions()}")
             action.action()
             settle()
+        }
+
+        /** Opens the link that reads [label] inside a text. */
+        fun openLink(label: String) {
+            for (text in nodes().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }) {
+                val link = text.getLinkAnnotations(0, text.length).firstOrNull { text.substring(it.start, it.end).endsWith(label) }?.item ?: continue
+                requireNotNull(link.linkInteractionListener).onClick(link)
+                settle()
+                return
+            }
+            throw AssertionError("No link '$label' in ${texts()}")
         }
 
         fun longClick(label: String) {
