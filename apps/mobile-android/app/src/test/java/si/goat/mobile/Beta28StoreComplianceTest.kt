@@ -1,5 +1,7 @@
 package si.goat.mobile
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalUriHandler
@@ -38,7 +40,13 @@ import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
 import si.goat.mobile.features.pairing.flow.MobileAccountSignInCard
 import si.goat.mobile.features.pairing.pairing.AccountSessionSnapshot
 import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.features.settings.SettingsSuiteService
+import si.goat.mobile.features.settings.SettingsSuiteViewModel
+import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.about.LegalDocumentUrl
+import si.goat.mobile.features.settings.account.SettingsAccountScreen
 import si.goat.mobile.features.settings.pages.SettingsActionEffect
 import si.goat.mobile.features.settings.pages.SettingsControl
 import si.goat.mobile.features.settings.pages.SettingsPageUi
@@ -56,6 +64,7 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.navigation.title
 import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.preview.SettingsSuiteFixtures
 
 /** Android Beta .28, first slice: what Google Play asks of the app, its name, and the bot sheet below the status bar. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -185,6 +194,32 @@ class Beta28StoreComplianceTest {
         }
         assertEquals(listOf("https://trygoat.ai/account/delete/"), opened)
         screen({ SignInCard(AccountSessionSnapshot()) }) { assertFalse("Nobody is signed in", has("계정 삭제")) }
+    }
+
+    @Test
+    fun accountSettingsWithoutAComputerDeleteTheAccountToo() {
+        val targets = mutableListOf<SettingsTarget>()
+        val service = object : SettingsSuiteService by PreviewGoatCoreClient().settingsSuite {
+            override suspend fun loadSnapshot() = M4CResult.Success(SettingsSuiteFixtures.snapshot().copy(environments = emptyList()))
+        }
+        val viewModel = SettingsSuiteViewModel(service).apply { load() }
+        screen({ SettingsAccountScreen(viewModel, SettingsActions({ true }, targets::add, {})) }) {
+            settleUntil { texts().isNotEmpty() }
+            assertTrue("${texts()}", has("계정 삭제"))
+            assertTrue("${texts()}", texts().any { "컴퓨터 없이도" in it })
+            click("계정 삭제")
+        }
+        assertEquals(listOf<SettingsTarget>(SettingsTarget.Url("https://trygoat.ai/account/delete/")), targets)
+    }
+
+    @Test
+    fun theAppDoesNotOpenItsOwnWebPagesItself() {
+        val app = RuntimeEnvironment.getApplication()
+        fun opensHere(url: String) = app.packageManager.queryIntentActivities(
+            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE).setPackage(app.packageName), 0,
+        ).isNotEmpty()
+        assertTrue("A link to a thread does", opensHere("https://trygoat.ai/threads/a"))
+        for (url in LegalDocumentUrl.ALLOWED_LEGAL_DOCUMENT_URLS + LegalDocumentUrl.ACCOUNT_DELETION_URL) assertFalse(url, opensHere(url))
     }
 
     // ---- P1-7: reporting what an AI wrote ----

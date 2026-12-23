@@ -249,7 +249,10 @@ class Wave12F2SystemTest {
 
     @Test
     fun n305LegalUrlAllowListAndWebViewStateTransitionsMatchRn() {
-        assertEquals("https://trygoat.ai/legal/", LegalDocumentUrl.LEGAL_URL)
+        assertEquals(
+            listOf("legal/", "privacy-policy/", "terms-of-service/", "security-policy/").map { "https://trygoat.ai/$it" },
+            LegalDocumentUrl.ALLOWED_LEGAL_DOCUMENT_URLS,
+        )
         assertTrue(LegalDocumentUrl.isLegalDocumentUrl("https://trygoat.ai/legal"))
         assertTrue(LegalDocumentUrl.isLegalDocumentUrl("https://trygoat.ai/privacy-policy/"))
         assertTrue(LegalDocumentUrl.isLegalDocumentUrl("https://trygoat.ai/terms-of-service?ref=app"))

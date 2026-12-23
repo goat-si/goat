@@ -86,7 +86,7 @@
     <string name="settings_suite_account_unbinding_mesh">Desvinculando malha…</string>
     <string name="settings_suite_account_delete_subtitle">Exclui permanentemente sua conta GOAT Cloud, o acesso ao relay e os vínculos.</string>
     <string name="settings_suite_account_no_machine_title">Nenhuma máquina pareada conectada</string>
-    <string name="settings_suite_account_no_machine_detail">Pareie primeiro um computador GOAT 2 para ver sua conta, gerenciar a malha ou excluir sua conta.</string>
+    <string name="settings_suite_account_no_machine_detail">Pareie primeiro um computador GOAT 2 para ver sua conta ou gerenciar a malha. Você pode excluir sua conta sem um computador.</string>
     <string name="settings_suite_account_pair_machine">Parear uma máquina</string>
     <string name="settings_suite_account_checking">Verificando status da conta…</string>
     <string name="settings_suite_account_load_error">Não foi possível carregar o status da conta.</string>

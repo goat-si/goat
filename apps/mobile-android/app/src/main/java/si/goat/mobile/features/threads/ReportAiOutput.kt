@@ -20,8 +20,9 @@ internal fun openWebPage(context: Context, browser: UriHandler, url: String) {
 }
 
 /**
- * Google Play's AI-Generated Content policy: a person can report what an AI wrote. Says where the report goes and then
- * opens the page with the contact address. The app sends nothing itself.
+ * A way to report what an AI wrote. Says where the report goes and then opens the page with the contact address. The app
+ * sends nothing itself, because no server takes such reports yet. Google Play's AI-Generated Content policy asks for a
+ * report that does not leave the app, so this is a first step (docs/design/devlog/2026-12-24-android-b28-store-compliance.md).
  */
 @Composable
 internal fun ReportAiOutputDialog(onDismiss: () -> Unit) {

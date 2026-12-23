@@ -86,7 +86,7 @@
     <string name="settings_suite_account_unbinding_mesh">Mesh wird getrennt…</string>
     <string name="settings_suite_account_delete_subtitle">Löscht Ihr GOAT-Cloud-Konto, den Relay-Zugriff und alle Bindungen dauerhaft.</string>
     <string name="settings_suite_account_no_machine_title">Kein gekoppelter Rechner verbunden</string>
-    <string name="settings_suite_account_no_machine_detail">Koppeln Sie zuerst einen GOAT-2-Computer, um Ihr Konto anzuzeigen, die Mesh-Bindung zu verwalten oder Ihr Konto zu löschen.</string>
+    <string name="settings_suite_account_no_machine_detail">Koppeln Sie zuerst einen GOAT-2-Computer, um Ihr Konto anzuzeigen oder die Mesh-Bindung zu verwalten. Ihr Konto können Sie auch ohne Computer löschen.</string>
     <string name="settings_suite_account_pair_machine">Gerät koppeln</string>
     <string name="settings_suite_account_checking">Kontostatus wird geprüft…</string>
     <string name="settings_suite_account_load_error">Kontostatus konnte nicht geladen werden.</string>
