@@ -17,12 +17,19 @@ export type SecretRouteTier =
   | "hub_web_relayed"
   | "direct_unpinned_sas"
   | "not_reported"
+  | "hub_unsealed"
   | "unverified";
 
 export type SecretRouteState =
   | { readonly type: "checking" }
   /** The host does not support the check (an older host). */
-  | { readonly type: "unsupported" }
+  | {
+      readonly type: "unsupported";
+      /** Another machine will receive the value, so the connected host passes it on and can read it. */
+      readonly forwarded: boolean;
+      /** This machine supported the check before. Losing it looks like an attack, not an old version. */
+      readonly supportedBefore: boolean;
+    }
   /** The host supports the check, but it failed. */
   | { readonly type: "failed" }
   | { readonly type: "reported"; readonly trust: SecretRouteTrust };
@@ -31,13 +38,20 @@ export interface SecretRouteBadge {
   readonly tier: SecretRouteTier;
   readonly tone: "neutral" | "warning" | "danger";
   readonly inputLocked: boolean;
+  /** Locked until the person reads the warning and chooses to trust the forwarding hub. */
+  readonly canUnlock?: true;
 }
 
 const LOCKED: SecretRouteBadge = { tier: "unverified", tone: "danger", inputLocked: true };
 
 export function secretRouteBadge(state: SecretRouteState): SecretRouteBadge {
   if (state.type === "checking") return { tier: "checking", tone: "neutral", inputLocked: true };
-  if (state.type === "unsupported") return { tier: "not_reported", tone: "neutral", inputLocked: false };
+  if (state.type === "unsupported") {
+    if (state.supportedBefore) return LOCKED;
+    return state.forwarded
+      ? { tier: "hub_unsealed", tone: "warning", inputLocked: true, canUnlock: true }
+      : { tier: "not_reported", tone: "neutral", inputLocked: false };
+  }
   if (state.type === "failed") return LOCKED;
   const { trust } = state;
   if (trust.penLockRequired === true && trust.penLockEnabled !== true) return LOCKED;
@@ -65,6 +79,7 @@ const TIER_STRENGTH: Readonly<Record<SecretRouteTier, number>> = {
   hub_forwarded_sealed: 3,
   not_reported: 2,
   hub_web_relayed: 1,
+  hub_unsealed: 1,
   direct_unpinned_sas: 1,
   checking: 0,
   unverified: 0,

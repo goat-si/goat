@@ -36,9 +36,26 @@ describe("secretRouteBadge", () => {
   });
 
   it("keeps an older host usable and locks a failed check", () => {
-    expect(secretRouteBadge({ type: "unsupported" })).toEqual({ tier: "not_reported", tone: "neutral", inputLocked: false });
+    const older = { type: "unsupported", forwarded: false, supportedBefore: false } as const;
+    expect(secretRouteBadge(older)).toEqual({ tier: "not_reported", tone: "neutral", inputLocked: false });
     expect(secretRouteBadge({ type: "failed" }).inputLocked).toBe(true);
     expect(secretRouteBadge({ type: "checking" }).inputLocked).toBe(true);
+  });
+
+  it("asks before sending through a hub that cannot confirm sealing", () => {
+    expect(secretRouteBadge({ type: "unsupported", forwarded: true, supportedBefore: false })).toEqual({
+      tier: "hub_unsealed",
+      tone: "warning",
+      inputLocked: true,
+      canUnlock: true,
+    });
+  });
+
+  it("locks for good when a machine stops supporting the check", () => {
+    for (const forwarded of [true, false]) {
+      const badge = secretRouteBadge({ type: "unsupported", forwarded, supportedBefore: true });
+      expect(badge).toEqual({ tier: "unverified", tone: "danger", inputLocked: true });
+    }
   });
 
   it("warns without locking when the person must decide", () => {
