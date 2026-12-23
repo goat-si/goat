@@ -203,11 +203,11 @@ extension SettingsBotConnectorsModel {
     /// The computer finishes a sign-in before it sends the person back, so closing the page late can still have worked.
     /// What it says now decides.
     @discardableResult
-    private func finishSignIn(_ attempt: SettingsConnectorSignInAttempt, _ outcome: SignInOutcome, reads: Bool = true) async -> Bool {
+    private func finishSignIn(_ attempt: SettingsConnectorSignInAttempt, _ outcome: SignInOutcome) async -> Bool {
         guard signIn.attempt?.id == attempt.id else { return false }
         signIn.attempt = nil
         guard attempt.computerID == selectedComputerID else { return false }
-        if reads { await refresh(preservingSnapshotOnFailure: true) }
+        await refresh(preservingSnapshotOnFailure: true)
         guard attempt.computerID == selectedComputerID else { return false }
         signIn.activity[attempt.connectorID] = nil
         let signedIn = isSignedIn(attempt.connectorID)
@@ -260,8 +260,17 @@ extension SettingsBotConnectorsModel {
         showGuide(attempt)
     }
 
-    /// The AI can change while the guide is open. Then this try ends, and the question about the new AI takes its place.
-    private func guideMayGoOn(_ attempt: SettingsConnectorSignInAttempt) -> Bool {
+    /// The AI can change while the guide is open, so Google data is checked against what the computer says now. After a
+    /// change this try ends, and the question about the new AI takes its place.
+    private func guideMayGoOn(_ attempt: SettingsConnectorSignInAttempt) async -> Bool {
+        if sendsGoogleData(attempt.connectorID, attempt.address) {
+            await refresh(preservingSnapshotOnFailure: true)
+            guard signIn.attempt?.id == attempt.id, attempt.computerID == selectedComputerID else { return false }
+            if let error {
+                signIn.guideError = error
+                return false
+            }
+        }
         if googleConsentCovers(attempt.connectorID, attempt.address) { return true }
         signIn.attempt = nil
         signIn.activity[attempt.connectorID] = nil
@@ -269,7 +278,7 @@ extension SettingsBotConnectorsModel {
     }
 
     func openGuidePage() async {
-        guard let attempt = signIn.attempt, attempt.isGuided, guideMayGoOn(attempt) else { return }
+        guard let attempt = signIn.attempt, attempt.isGuided, await guideMayGoOn(attempt) else { return }
         do { try await openInBrowser(attempt.address.url) } catch { signIn.guideError = Self.hostRefusal(error) }
     }
 
@@ -281,22 +290,20 @@ extension SettingsBotConnectorsModel {
             signIn.guideError = ConnectAppsText.guideWrongAddress.string()
             return false
         }
-        guard guideMayGoOn(attempt) else { return false }
+        guard await guideMayGoOn(attempt) else { return false }
         signIn.guideError = nil
-        let sent = await performDetail(.completeOAuthCallback(callbackURL: pasted.url))
+        let sent = await sendStep(.completeOAuthCallback(callbackURL: pasted.url))
         guard signIn.attempt?.id == attempt.id else { return false }
         if pasted.hasProviderError {
             signIn.sheet = nil
-            // The notice says how it ended. The computer only repeats the provider's refusal.
-            clearError()
-            return await finishSignIn(attempt, pasted.isDenied ? .cancelled : .failed(nil), reads: false)
+            return await finishSignIn(attempt, pasted.isDenied ? .cancelled : .failed(nil))
         }
-        guard sent || (!attempt.wasSignedIn && isSignedIn(attempt.connectorID)) else {
-            signIn.guideError = error ?? SettingsConnectorText.requestFailed.string()
+        if case .failure(let failure) = sent {
+            signIn.guideError = failure.message ?? SettingsConnectorText.requestFailed.string()
             return false
         }
         signIn.sheet = nil
-        return await finishSignIn(attempt, .ok, reads: false)
+        return await finishSignIn(attempt, .ok)
     }
 
     /// The browser came back through the app's own link. False when no guided sign-in waits for it.

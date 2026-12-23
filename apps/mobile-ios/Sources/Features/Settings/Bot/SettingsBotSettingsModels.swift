@@ -601,7 +601,6 @@ final class SettingsBotConnectorsModel {
     }
     var canOpenChannels: Bool { canOpen(.settingsChannels) }
     func openChannels() { if canOpenChannels { onOpen(SettingsRouteRequest(.settingsChannels)) } }
-    func clearError() { error = nil }
     func canOpenSettingsPage(_ name: SettingsRouteName) -> Bool { canOpen(name) }
     func openSettingsPage(_ name: SettingsRouteName) { if canOpen(name) { onOpen(SettingsRouteRequest(name)) } }
 
@@ -618,11 +617,7 @@ final class SettingsBotConnectorsModel {
         defer { if busyRevision == actionRevision { busyRevision = nil } }
         error = nil
         do {
-            if let detailService, let selectedComputerID {
-                try await detailService.performConnectorDetailAction(environmentID: selectedComputerID, action)
-            } else {
-                try await performDetailAction(action)
-            }
+            try await send(action)
             guard revision == actionRevision else { return false }
             let expectedRevision = revision &+ 1
             await refresh(preservingSnapshotOnFailure: true)
@@ -634,6 +629,25 @@ final class SettingsBotConnectorsModel {
             guard revision == actionRevision else { return false }
             self.error = Self.hostRefusal(error)
             return false
+        }
+    }
+
+    private func send(_ action: SettingsConnectorDetailAction) async throws {
+        guard let detailService, let selectedComputerID else { return try await performDetailAction(action) }
+        try await detailService.performConnectorDetailAction(environmentID: selectedComputerID, action)
+    }
+
+    /// One step of a longer flow: it keeps the page as it is.
+    func sendStep(_ action: SettingsConnectorDetailAction) async -> Result<Void, SettingsConnectorRequestFailure> {
+        guard !busy else { return .failure(.init(message: nil)) }
+        let actionRevision = revision
+        busyRevision = actionRevision
+        defer { if busyRevision == actionRevision { busyRevision = nil } }
+        do {
+            try await send(action)
+            return revision == actionRevision ? .success(()) : .failure(.init(message: nil))
+        } catch {
+            return .failure(.init(message: revision == actionRevision ? Self.hostRefusal(error) : nil))
         }
     }
 
@@ -659,6 +673,13 @@ final class SettingsBotConnectorsModel {
     func submitCallbackURL(_ rawURL: String) async -> Bool {
         guard let callback = SettingsConnectorOAuthReturn.pastedCallbackURL(rawURL) else {
             error = SettingsConnectorL10n.invalidCallback(GoatL10n.activeLocale)
+            return false
+        }
+        // The try it belongs to knows its app, and asks about Google data where that is needed.
+        if signIn.notice?.attempt?.address.accepts(rawURL) == true { finishWithAddress() }
+        if signIn.attempt?.isGuided == true, signIn.attempt?.address.accepts(rawURL) == true { return await submitGuideAddress(rawURL) }
+        guard !callback.isFromGoogle else {
+            error = ConnectAppsText.guideWrongAddress.string()
             return false
         }
         let succeeded = await performDetail(.completeOAuthCallback(callbackURL: callback.url))

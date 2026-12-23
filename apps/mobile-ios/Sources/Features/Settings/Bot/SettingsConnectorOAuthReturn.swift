@@ -7,6 +7,12 @@ enum SettingsConnectorOAuthReturn {
         let hasProviderError: Bool
         /// The person said no on the provider's page.
         var isDenied = false
+        /// Google names itself in its return address.
+        var isFromGoogle: Bool {
+            URLComponents(string: url)?.queryItems?.contains { item in
+                ["iss", "scope"].contains(item.name) && ["accounts.google.com", "googleapis.com", "mail.google.com"].contains { item.value?.contains($0) == true }
+            } == true
+        }
         var description: String { "PastedCallbackURL(providerError: \(hasProviderError))" }
     }
 
