@@ -5,7 +5,9 @@
 //! it may start or stop it. Phones and peers have no route here.
 use super::manage::{reject_if_deleting, remote_self_lockout_response};
 use super::*;
-use goat2_contracts::FleetSnapshot;
+use goat2_contracts::{
+    FleetControlPlane, FleetControlPlaneState, FleetSnapshot, PoolOwner, PoolOwnerPhase,
+};
 use goat2_host_mesh::device_replacement::{self as intent, DeviceReplacementIntent, Phase};
 
 const UNREADABLE: &str = "The saved device replacement can't be read. Start it again.";
@@ -28,46 +30,70 @@ struct ReplaceStatus {
     target_node_id: Option<String>,
     current_hub_node_id: Option<String>,
     replacing_node_id: Option<String>,
-    /// The computer in "replacingNodeId", and no other one, is no longer needed by the Hub.
+    /// The Hub and the bots of the computer in "replacingNodeId", and of no other one, have left it.
     can_retire_previous: bool,
     error: Option<String>,
 }
 
-fn hub_of(fleet: &FleetSnapshot) -> Option<&str> {
-    fleet
-        .control_plane
-        .as_ref()
-        .filter(|cp| !cp.superseded)?
-        .home_node_id
-        .as_deref()
+/// The live record as this computer shows it.
+#[derive(Default)]
+struct Live {
+    fleet: Option<FleetSnapshot>,
+    owner: Option<PoolOwner>,
 }
 
-/// The saved result alone never clears a computer for removal. The live record must show that the
-/// Hub is elsewhere, that the old computer had joined it (its bots are not only on its own disk) and
-/// that the record outlives its vote.
-fn can_retire(request: &DeviceReplacementIntent, fleet: Option<&FleetSnapshot>) -> bool {
-    let (Some(old), Some(fleet)) = (&request.replacing_node_id, fleet) else {
+impl Live {
+    fn of(state: &AccountHttpState) -> Self {
+        let Some(host) = &state.host else {
+            return Self::default();
+        };
+        Self {
+            fleet: host.fleet().and_then(Result::ok),
+            owner: host.host_status().and_then(|status| status.pool_owner),
+        }
+    }
+
+    fn record(&self) -> Option<&FleetControlPlane> {
+        self.fleet
+            .as_ref()?
+            .control_plane
+            .as_ref()
+            .filter(|cp| !cp.superseded)
+    }
+
+    fn hub(&self) -> Option<&str> {
+        self.record()?.home_node_id.as_deref()
+    }
+}
+
+/// The saved result alone never clears a computer for removal, and neither does its place in the
+/// record: a computer can join while its own bots stay on its disk. The record must be current, the
+/// Hub must answer on another computer with the old one's bots in it, and the votes without the old
+/// computer must still be a majority.
+fn can_retire(request: &DeviceReplacementIntent, live: &Live) -> bool {
+    let (Some(old), Some(record), Some(owner)) =
+        (&request.replacing_node_id, live.record(), &live.owner)
+    else {
         return false;
     };
-    let (Some(hub), Some(cp)) = (hub_of(fleet), &fleet.control_plane) else {
-        return false;
-    };
+    let voters = &record.voter_node_ids;
+    let others = voters.iter().filter(|id| *id != old).count();
     request.phase == Phase::Completed
-        && hub != old
-        && cp
-            .voter_node_ids
-            .iter()
-            .chain(&cp.learner_node_ids)
-            .any(|id| id == old)
-        && cp.voter_node_ids.iter().any(|id| id != old)
+        && request.last_error.is_none()
+        && record.state == FleetControlPlaneState::Healthy
+        && owner.phase == PoolOwnerPhase::Ready
+        && owner.node_id != *old
+        && live.hub() == Some(owner.node_id.as_str())
+        && owner.roster.contains_key(&intent::main_bot_key(old))
+        && others > voters.len() / 2
 }
 
 fn describe(
     saved: std::io::Result<Option<DeviceReplacementIntent>>,
-    fleet: Option<&FleetSnapshot>,
+    live: &Live,
     now_ms: u64,
 ) -> ReplaceStatus {
-    let current_hub_node_id = fleet.and_then(hub_of).map(str::to_owned);
+    let current_hub_node_id = live.hub().map(str::to_owned);
     let request = match saved {
         Ok(Some(request)) => request,
         Ok(None) => {
@@ -90,7 +116,7 @@ fn describe(
         !request.phase.is_terminal() && !request.phase.is_moving() && request.is_expired(now_ms);
     ReplaceStatus {
         active: request.is_active(now_ms),
-        can_retire_previous: can_retire(&request, fleet),
+        can_retire_previous: can_retire(&request, live),
         phase: Some(if ran_out {
             Phase::Failed
         } else {
@@ -108,12 +134,7 @@ fn describe(
 }
 
 fn status(state: &AccountHttpState, dir: &Path) -> ReplaceStatus {
-    let fleet = state
-        .host
-        .as_ref()
-        .and_then(|host| host.fleet())
-        .and_then(Result::ok);
-    describe(intent::load(dir), fleet.as_ref(), intent::now_ms())
+    describe(intent::load(dir), &Live::of(state), intent::now_ms())
 }
 
 fn refusal(status: StatusCode, error: &str, message: &str) -> Response {

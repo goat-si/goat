@@ -2,7 +2,8 @@
 //! over the production Fleet Hub RPC with standby copies off, as on every new installation.
 use super::*;
 use goat2_control::state::HubState;
-use goat2_host_ws::{account_http, http_guard::HttpGuard};
+use goat2_host_kit::http_guard::HttpGuard;
+use goat2_host_ws::account_http;
 
 const TOKEN: &str = "replace-token";
 
@@ -98,18 +99,20 @@ fn switchable(desktop: &Desktop, id: &str) -> bool {
         .is_some_and(|ids| ids.iter().any(|other| other == id))
 }
 
-fn online(desktop: &Desktop, id: &str) -> bool {
-    let fleet = desktop.host.fleet().unwrap().unwrap();
-    fleet.machines.iter().any(|m| {
-        m.status.machine.node_id == id && m.status.state == goat2_contracts::MachineState::Online
-    })
+/// Whether this computer hears the leader of the shared record. The simulated Pen daemon always lists
+/// its members as online, so only the record's own streams show a cut network.
+fn hears(desktop: &Desktop, leader: &str) -> bool {
+    let view = desktop.cp.node().unwrap().metrics_view();
+    view.leader.as_deref() == Some(leader)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_laptop_takes_over_the_hub_and_keeps_it_when_the_old_one_returns() {
-    // The old laptop founded the fleet and holds the bots. The new one has no history.
+    // The old laptop founded the fleet and holds the bots. The person already tried the new one, so
+    // its activity is newer. That must not leave the old laptop's bots behind.
     let old = Desktop::upgrade(A).await;
     let new = Desktop::fresh(B).await;
+    talk(&new.host, &new.main, "Trying it out", Some(&new.solo)).await;
     for desktop in [&old, &new] {
         let settings = desktop.host.settings_store().get();
         assert!(!settings.hub_standby_replication);
@@ -133,6 +136,11 @@ async fn a_new_laptop_takes_over_the_hub_and_keeps_it_when_the_old_one_returns()
     assert_eq!(blocked["canRetirePrevious"], false);
     let joined = hub(&old).await;
     assert_eq!(joined.owner, A);
+    assert!(
+        joined.roster.keys().eq(["desktop-a/goat"]),
+        "{:?}",
+        joined.roster
+    );
     assert!(joined.clean.is_none(), "no copy is kept by default");
     holds("an unexpected Hub stays where it is", async || {
         let now = hub(&old).await;
@@ -145,10 +153,34 @@ async fn a_new_laptop_takes_over_the_hub_and_keeps_it_when_the_old_one_returns()
         .arm(json!({"preferMakeHub": true, "replacingNodeId": A}))
         .await;
     assert_eq!(armed["error"], Value::Null);
-    let (phases, done) = window
-        .follow("Hub moved to the new laptop", |s| s["phase"] == "completed")
+    window
+        .follow("the bots are copied", |s| s["phase"] == "switching_hub")
         .await;
-    assert!(phases.iter().any(|p| p == "switching_hub"), "{phases:?}");
+    // The old laptop drops off the network before the Hub has moved. Nothing changes hands.
+    first.online(false);
+    second.online(false);
+    let (_, paused) = window
+        .follow("the move waits for the old laptop", |s| {
+            s["error"].is_string()
+        })
+        .await;
+    assert_eq!(paused["active"], true);
+    assert_eq!(
+        paused["error"],
+        "Waiting for the current Hub computer to come back online."
+    );
+    assert_eq!(paused["canRetirePrevious"], false);
+    for desktop in [&old, &new] {
+        let now = hub(desktop).await;
+        assert_eq!((now.owner.as_str(), now.generation), (A, joined.generation));
+    }
+    first.online(true);
+    second.online(true);
+    let (_, done) = window
+        .follow("Hub moved to the new laptop", |s| {
+            s["phase"] == "completed" && s["canRetirePrevious"] == true
+        })
+        .await;
     assert_eq!(
         done,
         json!({"active": false, "phase": "completed", "targetNodeId": B, "currentHubNodeId": B,
@@ -172,18 +204,17 @@ async fn a_new_laptop_takes_over_the_hub_and_keeps_it_when_the_old_one_returns()
     new.history(&main(&new.host), "Old plan");
     let settings = old.host.settings_store().get();
     assert!(!settings.hub_standby_replication, "copied on demand only");
+    new.history(&new.main, "Trying it out");
 
     // The old laptop drops off the network, the new one works alone, then the old one returns.
     first.online(false);
     second.online(false);
-    wait("the old laptop is offline", || !online(&new, A)).await;
-    talk(&new.host, &main(&new.host), "Plan while alone", None).await;
+    wait("the old laptop is cut off", || !hears(&old, B)).await;
+    let here = owner(&new.host).unwrap();
+    talk(&new.host, &main(&new.host), "Plan while alone", Some(&here)).await;
     first.online(true);
     second.online(true);
-    wait("the old laptop is back", || {
-        online(&new, A) && online(&old, B)
-    })
-    .await;
+    wait("the old laptop is back", || hears(&old, B)).await;
     holds("the Hub stays pinned on the new laptop", async || {
         let (here, there) = (hub(&new).await, hub(&old).await);
         [&here, &there].iter().all(|h| {

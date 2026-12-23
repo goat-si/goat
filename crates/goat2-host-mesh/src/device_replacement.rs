@@ -17,7 +17,7 @@ pub const FILE: &str = "device-replacement-intent.json";
 pub const TTL_MS: u64 = 30 * 60 * 1000;
 pub const EXPIRED: &str = "The device replacement took too long. Start it again.";
 pub const MOVE_CONTINUES: &str =
-    "The Hub had already started moving to this computer. That move still finishes.";
+    "The Hub may already be moving to this computer. That move can still finish.";
 
 const VERSION: u32 = 1;
 const MAX_FILE_BYTES: usize = 16 * 1024;
@@ -108,6 +108,12 @@ pub struct Request {
     pub prefer_make_hub: bool,
     pub replacing_node_id: Option<String>,
     pub expected_previous_hub_node_id: Option<String>,
+}
+
+/// The Hub's name for a computer's own main bot. It stays the same wherever the Hub goes, and a
+/// computer's bots are only in the Hub when this one is.
+pub fn main_bot_key(node_id: &str) -> String {
+    goat2_control::state::pool_member_key(node_id, "goat")
 }
 
 fn id_ok(id: &str) -> bool {

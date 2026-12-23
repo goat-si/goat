@@ -97,7 +97,12 @@ pub(super) async fn describe(host: &Host, mesh: &Mesh) -> Result<Description> {
     let h = state(host).await?;
     let view = n.metrics_view();
     let rank = if h.ready() && h.owner == mesh.me {
-        Some(rank::activity(host, h.roster).await?)
+        // Only a computer that has not joined yet competes with its history.
+        Some(if h.assignment.is_none() {
+            replacement::offered_rank(host, h.roster).await?
+        } else {
+            rank::activity(host, h.roster).await?
+        })
     } else {
         None
     };
@@ -490,7 +495,7 @@ async fn join(host: &Host, mesh: &Mesh, record: &Assignment, leader_id: &str) ->
         {
             return Err("refusing to retire an established Fleet".into());
         }
-        let rank = rank::activity(host, h.roster.clone()).await?;
+        let rank = replacement::offered_rank(host, h.roster.clone()).await?;
         let invite: Invitation = mesh
             .ask(
                 host,
@@ -516,7 +521,7 @@ async fn join(host: &Host, mesh: &Mesh, record: &Assignment, leader_id: &str) ->
         host.bot_services().auto_hub.join_started.get_or_init(|| ());
         barrier::freeze(host).await?;
         if transfer::active_roster(host, &h).is_err()
-            || rank::activity(host, h.roster.clone()).await? != rank
+            || replacement::offered_rank(host, h.roster.clone()).await? != rank
             || state(host).await? != h
         {
             return Err("activity changed during adoption".into());

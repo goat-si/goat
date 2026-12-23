@@ -52,6 +52,7 @@ pub(crate) struct Coordinator {
     /// data folder and holds only a weak reference).
     gates: std::sync::OnceLock<Arc<dyn std::any::Any + Send + Sync>>,
     standby: transfer::Standby,
+    replacement: replacement::Attempts,
     #[cfg(test)]
     test_mesh: std::sync::OnceLock<tests::TestMesh>,
     #[cfg(test)]
@@ -382,7 +383,7 @@ async fn dispatch(host: &Host, mesh: &Mesh, peer: &str, request: Value) -> Resul
             if state(host).await?.generation != generation {
                 return Err("stale Hub selection".into());
             }
-            switch_local(host, &target, takeover).await?;
+            switch_local(host, &target, takeover, generation).await?;
             Ok(Value::Null)
         }
         Request::SetVoters {
@@ -791,20 +792,23 @@ pub(crate) fn start(host: &Host) {
     host.track(&task);
 }
 
-async fn switch_local(host: &Host, target: &str, takeover: bool) -> Result<()> {
+async fn switch_local(host: &Host, target: &str, takeover: bool, generation: u64) -> Result<()> {
     let _lock = host
         .bot_services()
         .auto_hub
         .transitions
         .try_lock()
         .map_err(|_| "Hub reconciliation in progress")?;
-    let snapshot = voters::fleet_snapshot(host).ok_or("Fleet unavailable")?;
+    let snapshot = voters::fleet_snapshot(host)?;
     crate::control_plane::hub_ops::check_machine_eligibility(&snapshot, target)
         .map_err(|e| e.message)?;
     if node(host)?.auto_has_pending_voters().await {
         return Err("Wait for the pending voter change to finish before switching Hub.".into());
     }
     let hub = state(host).await?;
+    if hub.generation != generation {
+        return Err("stale Hub selection".into());
+    }
     if crate::control_plane::hub_ops::is_machine_online(&snapshot, &hub.owner) == takeover {
         return Err("Hub availability changed. Refresh before switching.".into());
     }
@@ -849,10 +853,7 @@ async fn switch_hub_from(
     let coordinator = view.leader.ok_or("No Hub leader")?;
     member(&n, &target, &n.lineage().id)?;
     if view.leading {
-        if state(host).await?.generation != h.generation {
-            return Err("stale Hub selection".into());
-        }
-        switch_local(host, &target, req.confirm_takeover).await?;
+        switch_local(host, &target, req.confirm_takeover, h.generation).await?;
     } else {
         Mesh::current(host)?
             .ask::<()>(

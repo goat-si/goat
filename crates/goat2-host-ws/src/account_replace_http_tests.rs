@@ -53,15 +53,15 @@ impl crate::api::WsHost for Machine {
     fn bots(&self) -> Vec<goat2_contracts::BotProfile> {
         Vec::new()
     }
-    fn watch_cards(&self) -> tokio::sync::broadcast::Receiver<goat2_host_api::CardUpdate> {
+    fn watch_cards(&self) -> tokio::sync::broadcast::Receiver<crate::api::CardUpdate> {
         tokio::sync::broadcast::channel(1).1
     }
     fn watch_thread(
         &self,
         _: &goat2_contracts::ThreadId,
     ) -> (
-        tokio::sync::broadcast::Receiver<goat2_host_api::ThreadLive>,
-        Vec<goat2_contracts::StreamingItem>,
+        tokio::sync::broadcast::Receiver<crate::api::ThreadLive>,
+        Vec<crate::api::StreamingItem>,
     ) {
         (tokio::sync::broadcast::channel(1).1, Vec::new())
     }
@@ -290,8 +290,24 @@ async fn signing_out_withdraws_the_request() {
     task.abort();
 }
 
+fn hub_on(node_id: &str, bots: &[&str], phase: PoolOwnerPhase) -> Option<PoolOwner> {
+    Some(PoolOwner {
+        v: 1,
+        cluster_id: "cluster-1".into(),
+        node_id: node_id.into(),
+        generation: 2,
+        roster_revision: 3,
+        phase,
+        roster: bots
+            .iter()
+            .map(|key| (key.to_string(), "goat".into()))
+            .collect(),
+    })
+}
+
 #[test]
-fn only_the_replaced_computer_is_ever_cleared_for_removal() {
+fn only_a_computer_whose_bots_moved_is_cleared_for_removal() {
+    use PoolOwnerPhase::{Preparing, Ready};
     let dir = tempfile::tempdir().unwrap();
     let asked = intent::Request {
         target_node_id: "laptop-c".into(),
@@ -305,11 +321,17 @@ fn only_the_replaced_computer_is_ever_cleared_for_removal() {
         phase: Phase::Completed,
         ..saved.clone()
     };
-    let show = |request: &DeviceReplacementIntent, fleet: Option<&FleetSnapshot>, at| {
-        describe(Ok(Some(request.clone())), fleet, at)
+    let show = |request: &DeviceReplacementIntent, live: &Live, at| {
+        describe(Ok(Some(request.clone())), live, at)
     };
-    let moved = fleet("laptop-c", &["laptop-c"], &["laptop-a", "studio-b"]);
-    let result = show(&done, Some(&moved), now + intent::TTL_MS);
+    let live = |fleet: FleetSnapshot, owner| Live {
+        fleet: Some(fleet),
+        owner,
+    };
+    let bots = ["laptop-a/goat", "laptop-a/planner"];
+    let record = || fleet("laptop-c", &["laptop-c"], &["laptop-a", "studio-b"]);
+    let moved = live(record(), hub_on("laptop-c", &bots, Ready));
+    let result = show(&done, &moved, now + intent::TTL_MS);
     assert!(
         result.can_retire_previous,
         "a finished request does not run out"
@@ -318,31 +340,60 @@ fn only_the_replaced_computer_is_ever_cleared_for_removal() {
     assert_eq!(result.replacing_node_id.as_deref(), Some("laptop-a"));
     assert!(!result.active);
 
-    let refused = |request, fleet: Option<FleetSnapshot>, why: &str| {
-        assert!(
-            !show(request, fleet.as_ref(), now).can_retire_previous,
-            "{why}"
-        );
+    let refused = |request: &DeviceReplacementIntent, live: Live, why: &str| {
+        assert!(!show(request, &live, now).can_retire_previous, "{why}");
     };
-    refused(&saved, Some(moved), "still running");
-    refused(&done, None, "no live fleet");
-    let hub_on_a = fleet("laptop-a", &["laptop-c"], &["laptop-a"]);
-    refused(&done, Some(hub_on_a), "the Hub went back to it");
-    let apart = fleet("laptop-c", &["laptop-c"], &["studio-b"]);
-    refused(&done, Some(apart), "it never joined this record");
-    let last_vote = fleet("laptop-c", &["laptop-a"], &["laptop-c"]);
-    refused(&done, Some(last_vote), "it holds the only vote");
+    refused(&saved, moved, "still running");
+    refused(&done, Live::default(), "no live record");
+    refused(&done, live(record(), None), "no Hub in sight");
+    let own = hub_on("laptop-c", &["laptop-c/goat", "laptop-a/later"], Ready);
+    refused(
+        &done,
+        live(record(), own),
+        "its own bots stayed on its disk",
+    );
+    let preparing = hub_on("laptop-c", &bots, Preparing);
+    refused(
+        &done,
+        live(record(), preparing),
+        "the new Hub does not answer yet",
+    );
+    let back = fleet("laptop-a", &["laptop-c"], &["laptop-a"]);
+    refused(
+        &done,
+        live(back, hub_on("laptop-a", &bots, Ready)),
+        "the Hub went back to it",
+    );
+    let torn = fleet("studio-b", &["studio-b"], &["laptop-a", "laptop-c"]);
+    refused(
+        &done,
+        live(torn, hub_on("laptop-c", &bots, Ready)),
+        "the two reads disagree",
+    );
+    for voters in [&["laptop-a"][..], &["laptop-a", "laptop-c"]] {
+        let voting = fleet("laptop-c", voters, &["studio-b"]);
+        let owner = hub_on("laptop-c", &bots, Ready);
+        refused(&done, live(voting, owner), "the others are no majority");
+    }
+    for state in ["no_leader", "quorum_lost", "reconnecting", "failed"] {
+        let mut old = record();
+        old.control_plane.as_mut().unwrap().state = serde_json::from_value(json!(state)).unwrap();
+        refused(&done, live(old, hub_on("laptop-c", &bots, Ready)), state);
+    }
+    let warned = DeviceReplacementIntent {
+        last_error: Some("Chat channels still connect through it.".into()),
+        ..done.clone()
+    };
+    let owner = hub_on("laptop-c", &bots, Ready);
+    refused(&warned, live(record(), owner), "something still runs there");
     let nobody = DeviceReplacementIntent {
         replacing_node_id: None,
         ..done
     };
-    refused(
-        &nobody,
-        Some(fleet("laptop-c", &["laptop-c"], &["studio-b"])),
-        "nobody named",
-    );
+    let owner = hub_on("laptop-c", &bots, Ready);
+    refused(&nobody, live(record(), owner), "nobody named");
 
-    let late = show(&saved, None, now + intent::TTL_MS);
+    let late = show(&saved, &Live::default(), now + intent::TTL_MS);
     assert_eq!((late.active, late.phase), (false, Some(Phase::Failed)));
     assert_eq!(late.error.as_deref(), Some(intent::EXPIRED));
 }

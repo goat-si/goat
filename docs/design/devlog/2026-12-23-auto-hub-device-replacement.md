@@ -40,16 +40,29 @@ Baseline `3c7479401e` (`origin/goat2`), 2026-12-23. Read from code at that commi
    from another computer unless the request names that computer. With neither, any owner is accepted.
 6. The phase `replicating_copy` is saved before the switch is asked for. A cancellation is then either first,
    and prevents the move, or it sees that a move may be under way and says so. It never aborts that move.
-7. `completed` needs an installed Hub on this computer that is pinned. One other case counts: the first shared
-   Hub of a fleet can be chosen to be the new computer, and no command pins an owner in place. That is
-   complete once the replaced computer is a member of the same record, because only an outsider can bring
-   a Hub of its own.
-8. `canRetirePrevious` speaks only of `replacingNodeId` and is checked against the live record at every read: the Hub
-   is elsewhere, that computer had joined the record, and it does not hold the only vote.
+7. While a request is active, the new computer offers no history of its own when the first shared Hub is
+   chosen (`replacement::offered_rank`). Otherwise one newer message typed on it makes its empty Hub win, and
+   the old computer joins with its bots left on its disk. Its own first chats stay archived on it, as for any
+   computer that joins a fleet. A computer that already joined keeps its real rank.
+8. `completed` needs an installed Hub on this computer that a move pinned. If it owns the shared Hub without
+   a move, no command can pin or move it there, so the request fails with the reason. A reserved place or a
+   pending adoption does not count as joined.
+   `canRetirePrevious` speaks only of `replacingNodeId` and is checked against the live record at every read:
+   the record is healthy, the Hub answers on another computer, the old computer's main bot
+   (`<computer>/goat`) is in it, and the votes without that computer are a majority. Chat channels that still
+   connect through the old computer keep it false.
 9. The routes are mounted on the local UI router only. Signing out, unbinding or deleting the account
    withdraws the request, because it belongs to the fleet the computer leaves.
 10. After 30 minutes no new move starts and the request fails. A move the Hub already accepted is still
     followed to its end in the control record.
+11. A refused move is asked for again after 4 s, doubling to 5 min. After a move that the Hub called off, the
+    first rest is 64 s, so a target that cannot take the copy does not keep the bots waiting.
+
+## Review
+
+Round 1 (independent, on `ba764faeda`): 0 P0, 1 P1. The P1 was that a new computer with newer activity than
+the old one completed without a move and cleared the old one for removal. Decisions 7, 8 and 11 and the
+generation check under the lock come from that round.
 
 ## Active Branches/SHAs
 
@@ -63,6 +76,10 @@ Filled in below from runs on this branch.
 
 ## Open Gaps
 
+- Routines with a gate script, a webhook or an event trigger stay on the computer that holds them, by
+  design. The new computer cannot see them, so `canRetirePrevious` does not cover them. The window should
+  say so when it offers to remove the old computer.
+- With `preferMakeHub: false` the channel check does not run, because only the Hub's computer knows the routes.
 - The window has no button for this yet. That is a separate slice of #7089.
 - A move whose copy takes longer than the 30 minutes finishes, but its status then reads `active: false` until
   the phase becomes `completed`.

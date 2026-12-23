@@ -74,6 +74,11 @@ fn replacing_one_computer_never_permits_taking_the_hub_from_another() {
 }
 
 #[test]
+fn a_main_bot_is_found_under_its_first_computer() {
+    assert_eq!(main_bot_key("laptop-a"), "laptop-a/goat");
+}
+
+#[test]
 fn a_request_ends_after_thirty_minutes() {
     let dir = tempfile::tempdir().unwrap();
     let saved = arm(dir.path(), replace_a(), NOW).unwrap();
