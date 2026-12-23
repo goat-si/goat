@@ -23,6 +23,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.core.ffi.RustNormalizedHostFrame
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFrames
 import si.goat.mobile.core.rpc.withLiveReasoning
@@ -78,6 +79,36 @@ class Beta27PerfWireTest {
             // Its names do not count for the list after it.
             tabs.tabs("b", sub = "s2"); tabs.listed(complete = true, sub = "s2")
             assertEquals("tabsComplete = $flag, then true", listOf("b"), tabs.open())
+        }
+    }
+
+    @Test
+    fun onlyTheWordTrueOfTheHostRemovesTabs() {
+        for (odd in listOf<Any>("true", 1, JSONObject.NULL)) {
+            val tabs = LiveBrowserTabs()
+            tabs.tabs("a", "b"); tabs.listed(complete = true)
+            tabs.tabs("a")
+            tabs.accept(JSONObject().put("type", "browser_tab_owners_caught_up").put("subId", "s1").put("threadId", "t").put("tabsComplete", odd))
+            assertEquals("tabsComplete = $odd", listOf("a", "b"), tabs.open())
+        }
+    }
+
+    @Test
+    fun aListEndsAsTheSharedCoreReadIt() {
+        for ((read, shown) in listOf(true to listOf("a"), false to listOf("a", "b"), null to listOf("a", "b"))) {
+            val tabs = LiveBrowserTabs()
+            tabs.tabs("a", "b"); tabs.listed(complete = true); tabs.tabs("a")
+            val frames = frames()
+            frames.hostFrameRouterOverride = { raw ->
+                RustNormalizedHostFrame(
+                    kindName = "BROWSER_TAB_OWNERS_CAUGHT_UP", domainName = "BROWSER_OVERLAY", wireType = "browser_tab_owners_caught_up", subId = "s1", reqId = null,
+                    machineNodeId = null, machineName = null, threadId = "t", itemId = null, botId = null, boardId = null, terminalId = null, cwd = null, sequence = null,
+                    epoch = null, ok = null, count = null, errorCode = null, errorMessage = null, hasReplayGap = false, requiresResync = false, rawJson = raw, tabsComplete = read,
+                )
+            }
+            frames.registerBrowserTabOwnerListener { _, root -> tabs.accept(root) }
+            frames.handleInboundFrame("hub", "socket", """{"type":"browser_tab_owners_caught_up","subId":"s1","threadId":"t","tabsComplete":true}""")
+            assertEquals("The core read $read", shown, tabs.open())
         }
     }
 

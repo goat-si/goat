@@ -2,6 +2,7 @@ package si.goat.mobile.features.settings.bot.connectapps
 
 import java.security.MessageDigest
 import org.json.JSONObject
+import si.goat.mobile.features.bots.string
 import si.goat.mobile.features.settings.provideraccounts.ProviderAccountRecord
 
 /** What has to happen before Google data may go to the AI in use. The names are those of the shared policy (owner, 2026-12-23). */
@@ -63,24 +64,25 @@ internal data class HostAiTransfer(
     val fingerprint: String? = null, val canAttestPaidKey: Boolean = false,
 ) {
     companion object {
-        /** A policy this version does not know gets the careful question. */
-        fun parse(state: JSONObject?): HostAiTransfer? {
-            if (state == null) return null
-            fun text(key: String) = if (state.isNull(key)) null else state.optString(key).trim().ifEmpty { null }
-            val branch = AiTransferBranch.entries.firstOrNull { it.wire == text("policy") } ?: AiTransferBranch.PERSONAL_PLAN_CONFIRM
-            val reason = if (branch == AiTransferBranch.BLOCKED) AiBlockReason.of(text("reason")) else null
+        /** Reads GoogleAiTransferState of the shared core, which has already settled policies this version does not know. */
+        fun parse(state: JSONObject): HostAiTransfer {
+            val branch = AiTransferBranch.entries.firstOrNull { it.wire == state.getString("policy") } ?: AiTransferBranch.PERSONAL_PLAN_CONFIRM
+            val reason = if (branch == AiTransferBranch.BLOCKED) AiBlockReason.of(state.string("reason")) else null
+            val fingerprint = state.optJSONObject("fingerprint")
             return HostAiTransfer(
-                branch, reason, text("providerId"), text("providerInstanceId"), text("fingerprint"),
-                canAttestPaidKey = reason == AiBlockReason.GEMINI_KEY_BILLING && state.optBoolean("canAttestPaidGeminiKey", false) && !state.optBoolean("paidGeminiKeyAttested", false),
+                branch, reason, fingerprint?.string("providerId"), state.string("providerInstanceId"), fingerprint?.string("hostFingerprint"),
+                canAttestPaidKey = reason == AiBlockReason.GEMINI_KEY_BILLING && state.getBoolean("canAttestPaidGeminiKey") && !state.getBoolean("paidGeminiKeyAttested"),
             )
         }
     }
 }
 
 /** The computer's ruling for the bot when it sends one, with the names the phone knows. The closest ruling counts: the bot's, then its
- * provider's, then the general one. An older computer leaves the phone's own reading. */
+ * provider's, then the general one. When the computer sent rules for bots that cannot be read, the stricter one for unlisted bots counts for
+ * each of them. An older computer leaves the phone's own reading. */
 internal fun ConnectAppsInput.recipientFor(local: AiRecipient): AiRecipient {
-    val ruling = local.botId?.let(aiTransferPerBot::get) ?: local.providerInstanceId?.let(aiTransferPerProvider::get) ?: aiTransfer ?: return local
+    val ruling = local.botId?.let { bot -> aiTransferPerBot[bot] ?: aiTransferUnlistedBot.takeIf { it != aiTransfer } }
+        ?: local.providerInstanceId?.let(aiTransferPerProvider::get) ?: aiTransfer ?: return local
     val named = ruling.providerId?.let(::knownAi)
     // A provider the phone has no name for is not given the name of another one.
     val same = ruling.providerId == null || (named != null && named.name == local.aiName) ||

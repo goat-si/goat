@@ -136,7 +136,10 @@ internal class ConnectAppsController(
             is ConnectAppsLoad.Ready -> {
                 input = answer.input
                 // The computer finished a sign-in whose return never reached the app.
-                val done = local.connecting.filter { it !in wasConnected && hostView().app(it)?.state in setOf(ConnectAppState.CONNECTED, ConnectAppState.NEEDS_RECONSENT) }.toSet()
+                val host = hostView()
+                val done = local.connecting.filter { id ->
+                    id !in wasConnected && host.app(id).let { it?.needsReauth == false && it.state in setOf(ConnectAppState.CONNECTED, ConnectAppState.NEEDS_RECONSENT) }
+                }.toSet()
                 agreed = agreed - done
                 local = local.copy(connecting = local.connecting - done, failed = local.failed - done, cancelled = local.cancelled - done)
                 show { it.copy(phase = ConnectAppsPhase.READY, failure = null) }
@@ -333,7 +336,7 @@ internal class ConnectAppsController(
             if (current.value.machineId != machine) return@run result
             val added = current.value.view.app(app.id)
             val id = added?.connectorId
-            if (added != null && id != null && added.action in setOf(ConnectAppAction.SIGN_IN, ConnectAppAction.SET_UP, ConnectAppAction.SIGN_IN_AGAIN)) {
+            if (added != null && id != null && !added.needsReauth && added.action in setOf(ConnectAppAction.SIGN_IN, ConnectAppAction.SET_UP, ConnectAppAction.SIGN_IN_AGAIN)) {
                 when (added.signInMode) {
                     ConnectSignInMode.GUIDED_CLIENT -> if (added.hasOwnClient) return@run beginSignIn(machine, added, id, agreementRecorded = connectorId != null) else openSetup(added)
                     ConnectSignInMode.ONE_TAP -> return@run beginSignIn(machine, added, id, agreementRecorded = connectorId != null)
@@ -385,7 +388,7 @@ internal class ConnectAppsController(
             turnAway(app)
             return ConnectAppsResult.NeedsConsent
         }
-        wasConnected = if (app.state == ConnectAppState.CONNECTED) wasConnected + app.id else wasConnected - app.id
+        wasConnected = if (app.state == ConnectAppState.CONNECTED && !app.needsReauth) wasConnected + app.id else wasConnected - app.id
         // One browser, one sign-in: a new one takes the place of another that was left open.
         agreed = agreed - (local.connecting - app.id)
         local = ConnectAppsLocal(connecting = setOf(app.id), failed = local.failed - app.id, cancelled = local.cancelled - app.id)
