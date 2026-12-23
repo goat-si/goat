@@ -22,7 +22,19 @@ const BATCH_DRIVER: &str = r#"
         def act(tool, a):
             if not current(a.get("element_token")):
                 return {"ok": False, "code": "stale_element_token", "message": "element_token is stale", "phase": "action"}
-            return {"ok": True, "effect": "unverifiable" if tool == "press_key" else "confirmed", "message": "did it"}
+            if tool == "set_value" and flag("dropped"):
+                return {"ok": True, "effect": "unverifiable", "message": "did it"}
+            if tool == "set_value" and flag("unread"):
+                open(os.path.join(FLAGS, "value"), "w").write(a["value"])
+                return {"ok": True, "effect": "unverifiable", "message": "did it"}
+            r = {"ok": True, "effect": "unverifiable" if tool == "press_key" else "confirmed", "message": "did it"}
+            if tool == "set_value":
+                r["evidence"] = [{"kind": "value_readback"}]
+            if tool == "click" and flag("close_button"):
+                r["hit"] = {"role": "AXButton", "name": "close button"}
+            if tool == "click" and flag("quiet"):
+                r["effect"] = "suspected_noop"
+            return r
         if name == "get_window_state":
             if flag("read"):
                 following = snap() + 1
@@ -41,6 +53,7 @@ const BATCH_DRIVER: &str = r#"
             ]
             if flag("bob_gone"):
                 rows = rows[:6]
+            typed = open(os.path.join(FLAGS, "value")).read() if flag("value") else "old"
             els = []
             for i, (role, label, _, f, sub) in enumerate(rows):
                 e = {"element_index": i, "element_token": s + str(i), "role": role, "label": label, "actions": ["AXPress"],
@@ -49,6 +62,8 @@ const BATCH_DRIVER: &str = r#"
                     e["parent_index"] = 0
                 if sub:
                     e["subrole"] = sub
+                if label == "Name":
+                    e["value"] = typed
                 els.append(e)
             md = "\n".join(("- " if i == 0 else "  - ") + '[%d] %s "%s"' % (i, r[0], r[1]) for i, r in enumerate(rows))
             send({"jsonrpc": "2.0", "id": req_id, "result": ok_result({
@@ -90,7 +105,7 @@ const BATCH_DRIVER: &str = r#"
             else:
                 r = act(name, args)
                 if r["ok"]:
-                    send({"jsonrpc": "2.0", "id": req_id, "result": ok_result({"effect": r["effect"]})})
+                    send({"jsonrpc": "2.0", "id": req_id, "result": ok_result({k: r[k] for k in ("effect", "evidence", "hit") if k in r})})
                 else:
                     send({"jsonrpc": "2.0", "id": req_id, "result": err_result({"status": "refused", "refusal": {"code": r["code"], "message": r["message"]}}, "refused")})
             handled = True
@@ -258,20 +273,20 @@ async fn a_mixed_batch_goes_out_in_order_with_the_drivers_own_verdicts() {
         (AppMethod::Click, rig.on(5, json!({}))),
     ]);
     let outcomes = rig.engine.call_action_batch(&calls).await.expect("batched");
-    // One of two Delete buttons never rides in run_steps, where the driver looks elements up by name.
+    // Only the run of keys shares a driver call: every other step waits for the one before it.
     assert_eq!(
         rig.sent(),
         [
-            "run_steps(click,set_value)",
+            "click",
+            "set_value",
             "invoke_menu",
             "run_steps(press_key,press_key)",
             "click"
         ]
     );
-    // A set value without a read-back is not proven, and neither is a key.
     assert_eq!(
         tell(&outcomes),
-        ["confirmed", "unverifiable", "confirmed", "unverifiable", "unverifiable", "confirmed"]
+        ["confirmed", "confirmed", "confirmed", "unverifiable", "unverifiable", "confirmed"]
     );
     for (index, outcome) in outcomes.iter().enumerate() {
         assert_eq!(outcome.as_ref().unwrap().value["result"]["stepIndex"], index);
@@ -349,8 +364,8 @@ async fn a_stale_first_step_is_found_again_once() {
     ]);
     let reads = rig.logged("get_window_state").len();
     let outcomes = rig.engine.call_action_batch(&calls).await.expect("batched");
-    assert_eq!(tell(&outcomes), ["confirmed", "unverifiable"]);
-    assert_eq!(rig.sent(), ["run_steps(click,set_value)"; 2]);
+    assert_eq!(tell(&outcomes), ["confirmed", "confirmed"]);
+    assert_eq!(rig.sent(), ["click", "click", "set_value"]);
     assert_eq!(rig.logged("get_window_state").len() - reads, 1);
     let evidence = &outcomes[0].as_ref().unwrap().value["evidence"];
     assert!(
@@ -365,7 +380,7 @@ async fn a_stale_first_step_is_found_again_once() {
         .call(BatchRig::ctx(40), AppMethod::Click, rig.on(1, json!({})))
         .await
         .expect("click");
-    assert_eq!(rig.sent().len(), 3);
+    assert_eq!(rig.sent().len(), 4);
 }
 
 #[cfg(unix)]
@@ -374,22 +389,115 @@ async fn nothing_is_sent_again_after_a_step_ran() {
     for (flag, second) in [
         ("stale_second", "refused"),
         // The code of a dead session, which a single call is resent after, repeated for a batch that
-        // had already clicked.
+        // had already pressed a key.
         ("session_ends", "refused"),
     ] {
         let rig = BatchRig::start().await;
         rig.flag(flag);
         let calls = BatchRig::calls(vec![
-            (AppMethod::Click, rig.on(1, json!({}))),
-            (AppMethod::SetValue, rig.on(2, json!({"value": "Ada"}))),
+            (AppMethod::PressKey, json!({"key": "Tab"})),
+            (AppMethod::PressKey, json!({"key": "End"})),
             (AppMethod::InvokeMenu, json!({"path": ["File", "New"]})),
         ]);
         let outcomes = rig.engine.call_action_batch(&calls).await.expect("batched");
-        assert_eq!(rig.sent(), ["run_steps(click,set_value)"], "{flag}");
+        assert_eq!(rig.sent(), ["run_steps(press_key,press_key)"], "{flag}");
         let told = tell(&outcomes);
-        assert_eq!((told[0].as_str(), told[2].as_str()), ("confirmed", "not_run NotSent"));
+        assert_eq!((told[0].as_str(), told[2].as_str()), ("unverifiable", "not_run NotSent"));
         assert!(told[1].starts_with(second) || told[1].ends_with("Unknown"), "{told:?}");
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_step_that_did_nothing_holds_the_next_one_back() {
+    // The driver says so itself, or the value is still the old one when it is read back.
+    for (flag, first, category) in [
+        ("quiet", (AppMethod::Click, json!({})), "suspected_noop"),
+        ("dropped", (AppMethod::SetValue, json!({"value": "Ada"})), "refused"),
+    ] {
+        let rig = BatchRig::start().await;
+        rig.flag(flag);
+        let calls = BatchRig::calls(vec![
+            (first.0, rig.on(2, first.1)),
+            (AppMethod::Click, rig.on(1, json!({}))),
+        ]);
+        let outcomes = rig.engine.call_action_batch(&calls).await.expect("batched");
+        assert_eq!(tell(&outcomes), [category, "not_run NotSent"], "{flag}");
+        assert_eq!(rig.sent().len(), 1, "{flag}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unproven_value_is_read_back_and_later_steps_follow_the_new_tokens() {
+    let rig = BatchRig::start().await;
+    rig.flag("unread");
+    let reads = rig.logged("get_window_state").len();
+    let calls = BatchRig::calls(vec![
+        (AppMethod::SetValue, rig.on(2, json!({"value": "Ada"}))),
+        (AppMethod::Click, rig.on(1, json!({}))),
+        (AppMethod::Click, rig.on(5, json!({}))),
+    ]);
+    let outcomes = rig.engine.call_action_batch(&calls).await.expect("batched");
+    // Save is found under its new token. One of two Delete buttons is not, so that step is refused.
+    assert_eq!(tell(&outcomes), ["confirmed", "confirmed", "refused"]);
+    assert_eq!(rig.logged("get_window_state").len() - reads, 1);
+    assert_eq!(rig.logged("click")[0]["args"]["element_token"], "s2:1");
+    // The last step of a batch has nothing behind it and is not read back.
+    let last = BatchRig::calls(vec![
+        (AppMethod::Click, rig.on(1, json!({}))),
+        (AppMethod::SetValue, rig.on(2, json!({"value": "Bea"}))),
+    ]);
+    let outcomes = rig.engine.call_action_batch(&last).await.expect("batched");
+    assert_eq!(tell(&outcomes), ["confirmed", "unverifiable"]);
+    assert_eq!(rig.logged("get_window_state").len() - reads, 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_close_button_click_is_not_taken_for_a_closed_window() {
+    let rig = BatchRig::start().await;
+    rig.flag("close_button");
+    let calls = BatchRig::calls(vec![
+        (AppMethod::PressKey, json!({"key": "End"})),
+        (AppMethod::Click, rig.on(1, json!({}))),
+    ]);
+    let outcomes = rig.engine.call_action_batch(&calls).await.expect("batched");
+    assert_eq!(tell(&outcomes), ["unverifiable", "unverifiable"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_foreground_lease_and_a_cut_read_are_judged_before_anything_is_sent() {
+    let rig = BatchRig::start().await;
+    let clicks = || vec![(AppMethod::Click, rig.on(1, json!({}))); 2];
+    let ctx = BatchRig::ctx(70);
+    let key = CuaAppEngine::bound_key(&ctx).unwrap();
+    let lease = (ctx.thread.clone(), ctx.run_id.clone(), 7);
+    let mut inner = rig.engine.inner.lock().await;
+    inner.foreground_window_leases.insert(lease.clone());
+    drop(inner);
+    // A single call may go on in the foreground under a lease, so a plain group goes one by one.
+    let grouped = BatchRig::calls(clicks());
+    assert!(rig.engine.call_action_batch(&grouped).await.is_none());
+    assert!(rig.sent().is_empty());
+    let batch = BatchRig::as_app_batch(clicks());
+    assert!(rig.engine.call_action_batch(&batch).await.is_some());
+
+    // The cell was shown one Delete of two, and not the one beside Bob.
+    let mut inner = rig.engine.inner.lock().await;
+    inner.foreground_window_leases.remove(&lease);
+    inner.bound.get_mut(&key).unwrap().last_read_cut = true;
+    drop(inner);
+    let sent = rig.sent().len();
+    let target = rig.anchored(&[5], "nearLabel", "Bob");
+    let error = rig
+        .engine
+        .call(BatchRig::ctx(71), AppMethod::Click, target)
+        .await
+        .expect_err("a cut read proves nothing");
+    assert_eq!(error.code(), "ambiguous_target");
+    assert_eq!(rig.sent().len(), sent);
 }
 
 #[cfg(unix)]

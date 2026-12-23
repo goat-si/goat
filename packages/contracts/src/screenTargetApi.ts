@@ -94,9 +94,9 @@ const APP = `// App Condition: { role?, name?, value?, enabled?, selected? } | {
 // waitFor({gone: true, role?, name?}) is met only when a complete check of the window finds no match; name matches labels and values too. Otherwise { met: false, reason: "still_present" | "incomplete_read" }; on Windows the check is never complete.
 // Narrow waitFor/verify with { role: "AXStaticText", value: "702" } or { value: "702" } when several elements share a role, or { name, value } when named.
 // Decided steps in one app window: start them together and await once to send one GOAT-side group,
-// in order, with neighbours sharing a driver call where the driver allows it: await Promise.all(["7", "+", "2", "="].map((k) => app.click(k)));
+// in order: await Promise.all(["7", "+", "2", "="].map((k) => app.click(k)));
 // An await on each call, as in a for loop, sends each alone. Each gets its own result;
-// with strict input guards on, later group members are not run after a failed step, so read every result: only a step whose own result says nothingSent went unsent.
+// later group members are not run after a failed step, so read every result: only a step whose own result says nothingSent went unsent.
 // Bind a window an input opened (a chat, a document) from otherWindows to read it: screen.app({ bundle_id, window_id }).
 // A large window keeps its toolbar and visible items first; omitted names what was left out and the next part,
 // which app.observe({ after: n }) reads from the same read. app.observe({ query: { role?, name?, text?, id? } })
@@ -104,15 +104,15 @@ const APP = `// App Condition: { role?, name?, value?, enabled?, selected? } | {
 // app.observe({ depth: 1..10 }) reads the window and shows it to that depth; "(+K)" counts children left out. app.observe({ within: n }) then shows [n]'s subtree from that same read, sending nothing, and keeps its numbers; a newer read or any input ends it.
 interface App extends TargetBase { menu(path: string[], o?: { send?: boolean; verify?: boolean }): Promise<Done>; launch(): Promise<Done>;
   selectText(t: Target, text: string, o?: { occurrence?: number; prefix?: string; suffix?: string; selection?: "text" | "cursor_before" | "cursor_after" }): Promise<Done>;
-  batch(steps: AppStep[], o?: { settle?: boolean; observeDiff?: boolean }): Promise<AppBatch>; // 1..25 decided steps in this window, all checked before the first is sent
+  batch(steps: AppStep[], o?: { settle?: boolean; observeDiff?: boolean }): Promise<AppBatch>; // 1..25 steps
   // selectText (macOS): selects text in a field named by number, id or role and name (never a point) without changing its value; the text must match once
   // unless a zero-based occurrence picks one (prefix and suffix narrow matches); cursor_before or cursor_after places the caret instead.
   windowId?: number; launched: boolean } // launched: screen.app started or reopened it
-type AppStep = { method: "click" | "rightClick" | "type" | "setValue" | "press" | "scroll" | "menu" | "selectText"; target?: Target; text?: string; value?: string; key?: string; path?: string[]; direction?: string; amount?: number; [option: string]: unknown }; // the options of that method, except verify, holdMs, delivery_mode and throwOnRefusal; targets are elements, never points
-type AppBatch = { ok: boolean; verdict: string; completedSteps: number; halted: boolean; nothingSent: boolean; steps: object[]; settle?: object; observation?: Observation; observationError?: { code: string; message: string } };
-// batch stops at the first step that fails; steps holds one result per step, not_run for those it did not reach. A step that may have landed is never sent again: observe first.
-// It throws with nothing sent when a step may not run in a batch: secret fills, copy, cut and paste, password fields, foreground delivery, shortcuts that quit, lock or switch apps. settle waits until the window stops changing; observeDiff adds one observe(). This machine's apps only.
-// Same label twice, apps only: { name: "Delete", rowAnchor: "Bob" } is the control on the row that shows Bob; nearLabel picks the one clearly nearest that text. No single answer: ambiguous_target, nothing sent.`;
+type AppStep = { method: string; target?: Target; [arg: string]: unknown }; // click, rightClick, type, setValue, press, scroll, menu, selectText, plus text, value, key, path, ...; no points
+type AppBatch = { ok: boolean; verdict: string; completedSteps: number; halted: boolean; nothingSent: boolean; steps: object[]; settle?: object; observation?: Observation };
+// batch checks every step before the first is sent and stops at the first that fails; steps has one result each.
+// It throws, nothing sent, on secret fills, copy/cut/paste, password fields, foreground delivery and quit, lock or app-switch keys. This machine only.
+// Repeated labels (apps): { name: "Delete", rowAnchor: "Bob" } or { name, nearLabel }, text beside it; else ambiguous_target, nothing sent.`;
 
 const SCREEN_TAB = `  tab(q: string | { tabId?: string; url?: string; mentionId?: string }): Promise<Tab>; // a string is a tab id or URL; reuse a matching open tab
   openTab(q: { url: string; engine?: "builtin" | "chrome" | "aside" | "ego"; profile?: string; profileId?: string; incognito?: boolean }): Promise<Tab>; // http(s) only; serve local files over http://127.0.0.1; engine: "chrome" strictly pins to the connected Chrome MV3 extension (no silent fallback to builtin)

@@ -1,9 +1,9 @@
 //! Mixed action batches: up to 25 decided steps on one window, checked together, sent in order.
 //!
 //! Every step is prepared on a scratch copy of the bound window before anything is audited or sent.
-//! Neighbouring steps the driver can batch go out as one run_steps call, which holds one key-window
-//! lease across them; invoke_menu, select_text and a control whose name repeats go out as calls of
-//! their own, in order, under the same engine lock.
+//! A run of keys goes out as one run_steps call, which holds one key-window lease across it. Every
+//! other step goes out as a call of its own, in order, under the same engine lock, and the next one
+//! waits for its answer: run_steps keeps going after a step that seemed to do nothing.
 //!
 //! Nothing is sent twice. Only when the very first step comes back as a stale element with nothing
 //! sent is the window read once, every element step found again and checked again, and the batch sent
@@ -259,6 +259,14 @@ impl CuaAppEngine {
             first_ctx.run_id.clone(),
             target.window_id,
         ));
+        // Under a lease a single call may go on in the foreground, which a batch step never does.
+        if lease
+            && calls.iter().any(|(_, method, raw)| {
+                *method != AppMethod::PressKey && !crate::screen::app_port::is_step_batch(raw)
+            })
+        {
+            return None;
+        }
         let driver_version = inner
             .driver
             .as_ref()
@@ -347,35 +355,60 @@ impl CuaAppEngine {
         calls: &[(AppCallCtx, AppMethod, Value)],
         planned: &[PlannedStep],
     ) -> Vec<StepOutcome> {
-        let rides: Vec<plan::Ride> = planned.iter().map(PlannedStep::ride).collect();
         let mut outcomes: Vec<StepOutcome> = Vec::with_capacity(calls.len());
-        for range in plan::dispatch_ranges(&rides) {
-            let start = range.start;
+        // Planned again when a read between two steps gave the window's elements new tokens.
+        let mut again: Option<Vec<PlannedStep>> = None;
+        while outcomes.len() < calls.len() {
+            let start = outcomes.len();
+            let steps = match &again {
+                Some(rest) => &rest[rest.len() - (calls.len() - start)..],
+                None => &planned[start..],
+            };
             if let Err(error) = self.may_send_more(inner, target, &calls[start].0).await {
                 outcomes.push(Err(error));
                 break;
             }
-            self.commit_steps(inner, target, &calls[range.clone()]);
-            if range.len() == 1 {
+            let rides: Vec<plan::Ride> = steps.iter().map(PlannedStep::ride).collect();
+            let end = start + plan::next_call_len(&rides);
+            self.commit_steps(inner, target, &calls[start..end]);
+            let snapshot = Self::window_snapshot(inner, target);
+            if end - start == 1 {
+                let more_follow = end < calls.len();
                 let outcome = self
-                    .send_step_alone(inner, target, &calls[start].0, &planned[start], start)
+                    .send_step_alone(
+                        inner,
+                        target,
+                        &calls[start].0,
+                        &steps[0],
+                        start,
+                        more_follow,
+                    )
                     .await;
                 outcomes.push(outcome);
             } else {
-                let steps = &planned[range];
                 let sent = self
-                    .send_run_steps(inner, target, &calls[start].0, steps, start)
+                    .send_run_steps(inner, target, &calls[start].0, &steps[..end - start], start)
                     .await;
                 outcomes.extend(sent);
             }
             if outcomes[start..].iter().any(stops_batch) {
                 break;
             }
+            if end < calls.len() && Self::window_snapshot(inner, target) != snapshot {
+                let Some(rest) = self.plan_batch(inner, target, &calls[end..]) else {
+                    break;
+                };
+                again = Some(rest);
+            }
         }
         while outcomes.len() < calls.len() {
             outcomes.push(Err(not_run_step()));
         }
         outcomes
+    }
+
+    fn window_snapshot(inner: &Inner, target: &BatchTarget) -> Option<String> {
+        inner.bound.get(&target.key)?.snapshot_id.clone()
     }
 
     /// Asks again, right before each driver call, what a call of its own is asked on its way in: a
@@ -404,8 +437,18 @@ impl CuaAppEngine {
         if let Some(error) = self.linux_input_refusal() {
             return Err(error);
         }
+        if self.pause().is_paused() {
+            return Err(Self::screen_paused_error());
+        }
+        if !self.is_enabled() {
+            return Err(Self::disabled_error());
+        }
         if self.batch_held_back(ctx) || inner.unconfirmed_stop_fence {
-            return Err(not_run_step());
+            return Err(not_sent(
+                "unavailable",
+                "Computer use was held back while this batch ran, so this step was not sent.",
+                "Observe the window, then send the remaining steps in a new cell.",
+            ));
         }
         if self.live_control_state.is_thread_pid_or_app_controlled(
             &ctx.thread,
@@ -521,36 +564,100 @@ impl CuaAppEngine {
         ctx: &AppCallCtx,
         step: &PlannedStep,
         index: usize,
+        more_follow: bool,
     ) -> StepOutcome {
         let started = std::time::Instant::now();
         let args = Value::Object(step.call_args.clone());
+        // What the field held, for a value the driver may not have read back.
+        let written = inner.bound.get(&target.key).and_then(|bound| {
+            Self::capture_pre_write_ax_snapshot(
+                bound,
+                step.tool,
+                step.element.as_ref().map(|(token, _)| token.as_str()),
+                step.call_args.get("value").and_then(Value::as_str),
+            )
+        });
         let mut outcome = if step.tool == "select_text" {
             self.send_select_text(inner, ctx, &target.key, args, &target.app)
                 .await
         } else {
-            self.send_input(
-                inner,
-                ctx,
-                &target.key,
-                step.tool,
-                args,
-                &target.app,
-                step.window_point,
-            )
-            .await
-            .and_then(|dispatch| match dispatch {
-                InputDispatch::Envelope(envelope) => {
-                    Ok(input_reply(step.tool, &envelope, step.window_point))
+            let dispatch = self
+                .send_input(
+                    inner,
+                    ctx,
+                    &target.key,
+                    step.tool,
+                    args,
+                    &target.app,
+                    step.window_point,
+                )
+                .await;
+            match dispatch {
+                Ok(InputDispatch::Envelope(envelope)) => {
+                    self.read_step_answer(
+                        inner,
+                        ctx,
+                        target,
+                        step,
+                        &envelope,
+                        written.filter(|_| more_follow),
+                    )
+                    .await
                 }
-                InputDispatch::PassThroughRefusal(refused) => Ok(refused),
-                InputDispatch::Ambiguous { error, .. } => Err(app_error(&error)),
-            })
+                Ok(InputDispatch::PassThroughRefusal(refused)) => Ok(refused),
+                Ok(InputDispatch::Ambiguous { error, .. }) => Err(app_error(&error)),
+                Err(error) => Err(error),
+            }
         };
         if let Ok(reply) = outcome.as_mut() {
             let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             mark_step(reply, index, Some(ms));
         }
         outcome
+    }
+
+    /// Reads a single call's answer the way a call outside a batch does. A value the driver did not
+    /// prove is read back before the next step, which may depend on it.
+    async fn read_step_answer(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        target: &BatchTarget,
+        step: &PlannedStep,
+        envelope: &Value,
+        written: Option<reliability::PreWriteAxSnapshot>,
+    ) -> StepOutcome {
+        if step.clears_clicked_cell
+            && driver_value(envelope).is_some_and(focus_landed)
+            && let Some(bound) = inner.bound.get_mut(&target.key)
+        {
+            bound.last_clicked_table_cell = None;
+        }
+        let mut result = without_unproven_close(step.tool, driver_result(step.tool, envelope));
+        if let Some(written) = written.filter(|_| {
+            matches!(
+                result.category,
+                DispatchCategory::Unverifiable
+                    | DispatchCategory::Partial
+                    | DispatchCategory::SuspectedNoop
+            )
+        }) && let Some(verdict) = self
+            .read_back_batch_value_locked(inner, ctx, &target.key, &written)
+            .await?
+        {
+            let (updated, dropped) =
+                crate::cua::desktop::ax_text::apply_readback_verdict(result, verdict);
+            if let Some(dropped) = dropped {
+                return Ok(dropped);
+            }
+            result = updated;
+        }
+        Ok(input_reply_from_result(
+            step.tool,
+            envelope,
+            result,
+            step.window_point,
+        ))
     }
 
     /// The one second chance a batch has: its first step was refused as stale and nothing went out.

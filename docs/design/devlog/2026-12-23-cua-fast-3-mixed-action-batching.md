@@ -25,8 +25,11 @@ Baseline `3c7479401e` (2026-12-23).
 ## Decisions
 
 1. **One plan, several driver calls.** All 1 to 25 steps are prepared on a scratch `BoundWindow` before anything is audited or sent.
-   Neighbouring steps the driver can batch go out as one `run_steps`. `invoke_menu`, `select_text`, a step alone between them, and a
-   step whose role and name repeat in the window go out as single driver calls, in order, under the same engine lock.
+   A run of keys goes out as one `run_steps`. Every other step goes out as a driver call of its own, in order, under the same engine lock,
+   and the next step waits for its answer. The first version put clicks, values and scrolls into `run_steps` too. Review and the pinned
+   driver ruled that out: `run_steps` stops only at a failure, so a click still goes out behind a value step that reported `suspected_noop`, and
+   its step reports leave out the `value_readback` evidence that the same `set_value` carries alone. Observed cost of a `set_value` step on the
+   private display: about 230 ms either way, so the shared call saved next to nothing.
 2. **Closed allowlist:** click, right_click, type_text, set_value, press_key, scroll, invoke_menu, select_text. Never batched: secret and
    login fill, copy and paste chords or menu items, `destructive: true` and guarded shortcuts, foreground delivery, modifier clicks under a
    foreground lease, held keys, points, `verify`, and secure fields. In a `Promise.all` group such a step sends the group down the
@@ -63,15 +66,26 @@ An independent plan review found one P0 and nine P1 points. What the code does a
 | A whole run_steps could be resent after a dead session | `gate.rs` resends run_steps only when the answer says `executed: 0` and holds no step report |
 | Relocation could pick another row's control | A target whose role and name repeated is never found by name. `nearLabel` also needs the old offset from the label, within 8 pt |
 | The driver's own lookup knows no anchor | Anchored and repeated targets, and targets of a read that was not whole, go out alone. An anchor on such a read is `ambiguous_target` |
-| run_steps skips checks between steps | A step that goes to the focus never rides behind one that names its element. Browser windows stay out. The window stack is checked for each step |
+| run_steps skips checks between steps | Only runs of keys use run_steps, and a key for the focus never rides behind one that names its element. Browser windows stay out. The window stack is checked for each step |
 | Gates between driver calls | Plan mode, stop, lock, live control, revocations, approval, a pending driver restart and the time left are asked again before each driver call |
 | Covered windows and foreground | The fast path is left before anything is sent. A step of `app.batch` never escalates and never raises its window |
-| Host reads retire tokens | No tree is read between the steps of a batch |
-| One 12 s limit for 25 steps | The limit grows with the steps and the text in them, inside the cell's deadline |
+| Host reads retire tokens | The window is read between two steps only when the driver did not prove a written value. References of rows that are certain follow the new tokens, and the rest of the batch is planned again |
+| One 12 s limit for 25 steps | Each step has the limit of a single call. A run of keys keeps the limit it had |
 | `failed_step` and `executed` | A step is `NotSent` only when the answer proves it. Missing or contradictory reports are `unknown_outcome` |
 | Remote apps | `app.batch` on another machine is refused as `unsupported` before anything is sent |
 
 A press-key group used to answer `confirmed` for a step the driver gave no effect for. It now answers `unverifiable`, as a single key press does.
+
+## Code review
+
+An independent review of the code found no P0 and three P1 points, all fixed with a test each:
+
+1. `nearLabel` trusted a read whose reply was cut, so the cell could offer only the wrong control. Such a read is now `ambiguous_target`.
+2. A batch went on after a step that did nothing. See decision 1. A value the driver did not prove is read back before the next step.
+3. A click on a close button was `confirmed` without proof that the window closed. It is `unverifiable` now, as in a single grouped call.
+
+Also fixed from that review: a window or group title no longer counts as a row label, the clicked table cell is cleared after a batch, a
+mixed `Promise.all` group under a foreground lease goes one by one as before, and a pause in the middle of a batch is reported as a pause.
 
 ## Verification
 
@@ -79,4 +93,6 @@ A press-key group used to answer `confirmed` for a step the driver gave no effec
 - `goat2-host-screen`: all pass except `direct_cdp::ops_wait::function::tests::a_function_wait_is_read_only_bounded_and_masked`, which fails the
   same way with that crate at `3c7479401e` on this machine.
 - Discipline reports 0 findings. The only ratchet over its limit is `host-core-src-lines`, which this change does not touch.
+- `goat2-host-mcp`: three tests that hand `/tmp/x` to the upload guard fail on this machine, because an unrelated file with that name and a
+  credential pattern in it exists here. The other tests pass.
 - NOT RUN: a live app on macOS, Windows or a real Linux desktop, workspace-wide tests and clippy, and CI.

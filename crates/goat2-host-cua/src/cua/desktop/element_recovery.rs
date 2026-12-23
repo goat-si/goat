@@ -41,6 +41,7 @@ pub struct SpatialAnchor {
 #[derive(Debug, Clone, Copy)]
 pub struct AnchorRow<'a> {
     pub token: &'a str,
+    pub role: &'a str,
     pub name: &'a str,
     pub text: Option<&'a str>,
     pub frame: Option<Rect>,
@@ -184,6 +185,27 @@ fn encloses(outer: Rect, inner: Rect) -> bool {
         && inner.y + inner.h <= outer.y + outer.h + SLACK
 }
 
+/// Whether a label of this role may hold the control it names. A window, a group or a table with the
+/// wanted title holds many rows and says nothing about any of them.
+fn is_row_like(role: &str) -> bool {
+    let role: String = norm_role(role)
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    matches!(
+        role.as_str(),
+        "row"
+            | "cell"
+            | "tablerow"
+            | "tablecell"
+            | "outlinerow"
+            | "outlineitem"
+            | "listitem"
+            | "treeitem"
+            | "dataitem"
+    )
+}
+
 /// The one place that shows `wanted`. A label and the text element inside it are one place, the inner
 /// one; two places that show the same text are none. The candidates themselves never count.
 fn label_frame(wanted: &str, rows: &[AnchorRow<'_>], candidates: &[&str]) -> Option<Rect> {
@@ -197,6 +219,12 @@ fn label_frame(wanted: &str, rows: &[AnchorRow<'_>], candidates: &[&str]) -> Opt
             .flatten()
             .any(|shown| shown.trim().to_lowercase() == wanted)
     };
+    let holds_a_candidate = |frame: Rect| {
+        rows.iter()
+            .filter(|row| candidates.contains(&row.token))
+            .filter_map(|row| row.frame)
+            .any(|control| encloses(frame, control))
+    };
     let mut found: Option<Rect> = None;
     for row in rows
         .iter()
@@ -204,6 +232,9 @@ fn label_frame(wanted: &str, rows: &[AnchorRow<'_>], candidates: &[&str]) -> Opt
     {
         // A label that cannot be placed might be a second one, so it proves nothing.
         let frame = row.frame.filter(|frame| usable(*frame))?;
+        if holds_a_candidate(frame) && !is_row_like(row.role) {
+            continue;
+        }
         found = match found {
             None => Some(frame),
             Some(kept) if encloses(kept, frame) => Some(frame),
@@ -302,15 +333,13 @@ pub fn fingerprint_target(
     mut target: ElementFingerprint,
     token: &str,
     rows: &[AnchorRow<'_>],
-    roles: &[&str],
     anchor: Option<SpatialAnchor>,
 ) -> ElementFingerprint {
     let (role, name) = (norm_role(&target.role), norm_text(&target.name));
     let alike: Vec<&str> = rows
         .iter()
-        .zip(roles)
-        .filter(|(row, other)| norm_role(other) == role && norm_text(row.name) == name)
-        .map(|(row, _)| row.token)
+        .filter(|row| norm_role(row.role) == role && norm_text(row.name) == name)
+        .map(|row| row.token)
         .collect();
     target.repeated = alike.iter().any(|other| *other != token);
     target.label_offset = anchor
@@ -381,6 +410,7 @@ pub fn relocate_element(
         .iter()
         .map(|c| AnchorRow {
             token: &c.driver_token,
+            role: &c.fingerprint.role,
             name: &c.fingerprint.name,
             text: c.text.as_deref(),
             frame: c.fingerprint.frame,
@@ -665,6 +695,7 @@ mod tests {
             .iter()
             .map(|c| AnchorRow {
                 token: &c.driver_token,
+                role: &c.fingerprint.role,
                 name: &c.fingerprint.name,
                 text: c.text.as_deref(),
                 frame: c.fingerprint.frame,
@@ -758,6 +789,34 @@ mod tests {
     }
 
     #[test]
+    fn a_window_or_group_with_the_wanted_title_is_no_row() {
+        let holder = |role: &str, frame| cand("holder", role, None, "Bob", &[], frame);
+        let mut rows = list("t", &["Alice"]);
+        rows.insert(0, holder("AXWindow", at(0.0, 0.0, 600.0, 400.0)));
+        for anchor in [row_anchor("Bob"), near_label("Bob")] {
+            assert_eq!(pick(&["t-delete-Alice"], &rows, &anchor), None);
+        }
+        // Beside a real label the title is no second place.
+        let mut both = list("t", &["Alice", "Bob"]);
+        both.insert(0, holder("AXWindow", at(0.0, 0.0, 600.0, 400.0)));
+        assert_eq!(
+            pick(
+                &["t-delete-Alice", "t-delete-Bob"],
+                &both,
+                &row_anchor("Bob")
+            )
+            .as_deref(),
+            Some("t-delete-Bob")
+        );
+        // A row that carries the text itself holds its own controls.
+        rows[0] = holder("table row", at(0.0, 90.0, 600.0, 40.0));
+        assert_eq!(
+            pick(&["t-delete-Alice"], &rows, &row_anchor("Bob")).as_deref(),
+            Some("t-delete-Alice")
+        );
+    }
+
+    #[test]
     fn the_control_left_under_another_label_is_not_the_target() {
         let form = |prefix: &str, names: &[(&str, f64)]| {
             let mut out = Vec::new();
@@ -787,20 +846,14 @@ mod tests {
             .iter()
             .map(|c| AnchorRow {
                 token: &c.driver_token,
+                role: &c.fingerprint.role,
                 name: &c.fingerprint.name,
                 text: None,
                 frame: c.fingerprint.frame,
             })
             .collect();
-        let roles: Vec<&str> = old.iter().map(|c| c.fingerprint.role.as_str()).collect();
         let named = |anchor| {
-            fingerprint_target(
-                old[1].fingerprint.clone(),
-                "old-edit-Email",
-                &rows,
-                &roles,
-                anchor,
-            )
+            fingerprint_target(old[1].fingerprint.clone(), "old-edit-Email", &rows, anchor)
         };
         let target = named(Some(near_label("Email")));
         assert!(target.repeated);

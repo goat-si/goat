@@ -77,7 +77,9 @@ fn envelope_of(report: Value, is_error: bool) -> Value {
 /// A step the driver ran: its own effect decides the verdict, as for a single call.
 fn ran_step(tool: &str, report: Value, index: usize) -> AppReply {
     let ms = step_ms(&report);
-    let mut reply = input_reply(tool, &envelope_of(report, false), None);
+    let envelope = envelope_of(report, false);
+    let result = without_unproven_close(tool, driver_result(tool, &envelope));
+    let mut reply = input_reply_from_result(tool, &envelope, result, None);
     if let Some(body) = reply.value.as_object_mut() {
         // The driver's own words can hold typed text; the verdict and evidence carry what counts.
         body.insert("result".into(), json!({}));

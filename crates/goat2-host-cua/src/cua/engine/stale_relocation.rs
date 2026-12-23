@@ -1,12 +1,13 @@
 //! Relocating stale elements in one fresh read, and finding the control a caller tied to a label.
 //!
-//! A read happens only after a pre-dispatch NotSent stale-token refusal, at most once per input or
-//! batch, and only while nothing of that input or batch has reached the app.
+//! Looking an element up again happens only after a pre-dispatch NotSent stale-token refusal, at most
+//! once per input or batch, and only while nothing of that input or batch has reached the app. The
+//! read-back of a batch value uses the same whole read and sends nothing.
 
 use super::*;
 use crate::cua::desktop::ax_text::is_secure_ax_role_or_subrole;
 use crate::cua::desktop::element_recovery::{
-    AnchorRow, ElementFingerprint, RecoveryCandidate, Relocation, SpatialAnchor,
+    AnchorRow, ElementFingerprint, RecoveryCandidate, Relocation, SpatialAnchor, carried_tokens,
     fingerprint_from_row, fingerprint_target, is_recoverable_stale_refusal, pick_by_anchor,
     relocate_element,
 };
@@ -57,6 +58,7 @@ fn placed_rows<'a>(
     rows.iter()
         .map(|row| AnchorRow {
             token: &row.driver_token,
+            role: &row.role,
             name: &row.name,
             text: row.text.as_deref(),
             frame: bound
@@ -158,12 +160,10 @@ impl CuaAppEngine {
             .frames
             .as_ref()
             .and_then(|f| f.get(token).map(|p| p.frame));
-        let roles: Vec<&str> = rows.iter().map(|row| row.role.as_str()).collect();
         Some(fingerprint_target(
             fingerprint_from_row(row, rows, frame, subrole),
             token,
             &placed_rows(bound, rows),
-            &roles,
             anchor,
         ))
     }
@@ -233,8 +233,9 @@ impl CuaAppEngine {
             })
             .collect::<Option<_>>()
             .ok_or_else(stale_target)?;
-        // A cut, paged or filtered read can leave out a second label or a nearer control.
-        if bound.full_rows.is_none() {
+        // A filtered read can leave out a second label, and the cell of a cut or paged one has not
+        // seen every control that fits.
+        if bound.full_rows.is_none() || bound.last_read_cut {
             return Err(ambiguous_target());
         }
         let placed = placed_rows(bound, bound.rows.as_deref().unwrap_or(&[]));
@@ -376,6 +377,65 @@ impl CuaAppEngine {
             recovered.driver_token,
             recovered.tier.evidence_tag(),
         )))
+    }
+
+    /// Reads a written value back for a batch that goes on. None when no whole read could be made.
+    /// The read gives the window new tokens. The references of rows that are certain follow it, and a
+    /// later step on any other row is refused as stale.
+    pub(super) async fn read_back_batch_value_locked(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        key: &(ThreadId, String),
+        written: &super::reliability::PreWriteAxSnapshot,
+    ) -> Result<Option<crate::cua::desktop::ax_text::AxValueReadbackVerdict>, AppError> {
+        let Some((pid, window_id)) = inner.bound.get(key).map(|b| (b.pid, b.window_id)) else {
+            return Ok(None);
+        };
+        let Some(fresh) = self
+            .read_fresh_tree_locked(inner, ctx, pid, window_id)
+            .await?
+            .filter(|fresh| fresh.whole)
+        else {
+            return Ok(None);
+        };
+        let Some(bound) = inner.bound.get_mut(key) else {
+            return Ok(None);
+        };
+        let found = written.fingerprint.as_ref().and_then(|fingerprint| {
+            match relocate_element(fingerprint, &fresh.candidates(), true) {
+                Relocation::Found(found) => Some(found.driver_token),
+                Relocation::NotFound | Relocation::Ambiguous => None,
+            }
+        });
+        let row = fresh
+            .rows
+            .iter()
+            .find(|row| Some(&row.driver_token) == found.as_ref());
+        let subrole = found
+            .as_ref()
+            .and_then(|token| fresh.guards.get(token))
+            .map(|guard| guard.subrole.as_str())
+            .filter(|subrole| !subrole.is_empty());
+        let before = bound.full_rows.as_deref().unwrap_or(&[]);
+        let unchanged = !before.is_empty()
+            && !fresh.rows.is_empty()
+            && crate::cua::desktop::tree_effect::tree_change(before, &fresh.rows).is_none();
+        let verdict = crate::cua::desktop::ax_text::evaluate_ax_value_readback(
+            written.before_value.as_deref(),
+            &written.requested_value,
+            row.and_then(|row| row.text.as_deref()),
+            row.map_or(written.role.as_str(), |row| row.role.as_str()),
+            subrole.or(written.subrole.as_deref()),
+            unchanged,
+        );
+        let carried = carried_tokens(before, &fresh.rows);
+        fresh.adopt(bound);
+        let target_id = bound.target_id.clone();
+        if let Some(seen) = inner.observations.get_mut(&ctx.thread) {
+            seen.index.carry_tokens(&target_id, &carried);
+        }
+        Ok(Some(verdict))
     }
 
     /// The same single read for a batch whose first step was refused as stale with nothing sent.

@@ -783,7 +783,6 @@ impl CuaAppEngine {
             if total_hold_ms > 0 {
                 cap = cap.saturating_add(Duration::from_millis(total_hold_ms));
             }
-            cap = cap.saturating_add(mixed_steps_allowance(steps));
         }
         now.checked_add(cap)
             .map_or(ctx_deadline, |d| ctx_deadline.min(d))
@@ -812,24 +811,4 @@ impl CuaAppEngine {
         }
         self.publish_activity();
     }
-}
-
-/// Extra time for a run_steps call that does more than press keys: one call's limit is meant for one
-/// input, and a click, a menu or a long text each take their own.
-fn mixed_steps_allowance(steps: &[Value]) -> Duration {
-    const PER_STEP: Duration = Duration::from_secs(1);
-    const PER_CHARACTER: Duration = Duration::from_millis(10);
-    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    let mixed = steps
-        .iter()
-        .filter(|step| step.get("tool").and_then(Value::as_str) != Some("press_key"))
-        .map(|step| {
-            let written = ["text", "value"]
-                .iter()
-                .filter_map(|key| step.get("args")?.get(*key)?.as_str())
-                .map(|text| text.chars().count())
-                .sum();
-            PER_STEP.saturating_add(PER_CHARACTER.saturating_mul(count(written)))
-        });
-    mixed.fold(Duration::ZERO, Duration::saturating_add)
 }

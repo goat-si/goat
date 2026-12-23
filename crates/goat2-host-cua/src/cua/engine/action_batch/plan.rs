@@ -9,17 +9,6 @@ use crate::cua::desktop::guards::{GuardElement, is_copy_action, is_paste_action}
 use crate::cua::desktop::input_plan::is_modifier_click;
 use crate::cua::desktop::selection_extras::select_text_args;
 
-/// Batch tools the pinned driver accepts as run_steps steps. It refuses a whole batch that holds
-/// any other tool (invalid_batch), so invoke_menu and select_text go out as calls of their own.
-const DRIVER_STEP_TOOLS: &[&str] = &[
-    "click",
-    "right_click",
-    "type_text",
-    "set_value",
-    "press_key",
-    "scroll",
-];
-
 /// Arguments a mouse, text or menu step may carry. Any other one sends the group one by one.
 const STEP_ARGS: &[(&str, &[&str])] = &[
     (
@@ -213,6 +202,8 @@ pub(in crate::cua::engine) struct PlannedStep {
     /// The arguments as a call of its own carries them.
     pub(super) call_args: Map<String, Value>,
     pub(super) window_point: Option<(f64, f64)>,
+    /// Whether the table cell clicked before is no longer the target once this step has the focus.
+    pub(super) clears_clicked_cell: bool,
     /// Whether the step may ride in run_steps.
     pub(super) joins_run_steps: bool,
     pub(super) element: Option<(String, Option<ElementFingerprint>)>,
@@ -272,6 +263,7 @@ pub(in crate::cua::engine) fn prepare_step(
                 step_args: Map::new(),
                 call_args,
                 window_point: None,
+                clears_clicked_cell: false,
                 joins_run_steps: false,
                 element: None,
             })
@@ -296,6 +288,7 @@ pub(in crate::cua::engine) fn prepare_step(
                 step_args: Map::new(),
                 call_args,
                 window_point: None,
+                clears_clicked_cell: false,
                 joins_run_steps: false,
                 element: Some((token, fingerprint)),
             })
@@ -348,7 +341,8 @@ pub(in crate::cua::engine) fn prepare_step(
                 step_args: flat(call_args.clone(), bound),
                 call_args,
                 window_point,
-                joins_run_steps: DRIVER_STEP_TOOLS.contains(&tool) && named,
+                clears_clicked_cell: prepared.admission.clear_clicked_table_cell,
+                joins_run_steps: tool == "press_key" && named,
                 element,
             })
         }
@@ -360,39 +354,40 @@ pub(in crate::cua::engine) fn prepare_step(
 pub(super) enum Ride {
     /// Never: it goes out as a call of its own.
     Alone,
-    /// It names its element, so it does not depend on where the step before it left the focus.
-    Aimed,
-    /// It goes wherever the focus is.
-    ToFocus,
+    /// A key for an element it names.
+    AimedKey,
+    /// A key that goes wherever the focus is.
+    FocusKey,
 }
 
 impl PlannedStep {
     pub(super) fn ride(&self) -> Ride {
         match (self.joins_run_steps, &self.element) {
             (false, _) => Ride::Alone,
-            (true, Some(_)) => Ride::Aimed,
-            (true, None) => Ride::ToFocus,
+            (true, Some(_)) => Ride::AimedKey,
+            (true, None) => Ride::FocusKey,
         }
     }
 }
 
-/// Splits a plan into driver calls. Neighbours ride in one run_steps; a step that goes to the focus
-/// never rides behind an aimed one, because the driver keeps going after a step that seemed to do
-/// nothing, and text would then land wherever the focus had stayed.
-pub(super) fn dispatch_ranges(rides: &[Ride]) -> Vec<std::ops::Range<usize>> {
-    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
-    for (at, ride) in rides.iter().enumerate() {
-        let before = at.checked_sub(1).map(|at| rides[at]);
-        let joins = !matches!(
-            (before, ride),
-            (None | Some(Ride::Alone), _) | (_, Ride::Alone) | (Some(Ride::Aimed), Ride::ToFocus)
-        );
-        match ranges.last_mut() {
-            Some(last) if joins => last.end = at + 1,
-            _ => ranges.push(at..at + 1),
-        }
-    }
-    ranges
+/// How many steps from the front of a plan the next driver call carries.
+///
+/// Only runs of keys share a run_steps call. The driver keeps going after a step that seemed to do
+/// nothing, so a click behind a value that was not taken would still land, and its step reports leave
+/// out the read-back that proves a written value. Every other step waits for the answer before it. A
+/// key that goes to the focus does not follow one that had to move the focus first.
+pub(super) fn next_call_len(rides: &[Ride]) -> usize {
+    let joined = rides
+        .windows(2)
+        .take_while(|pair| {
+            matches!(
+                pair,
+                [Ride::FocusKey, Ride::FocusKey | Ride::AimedKey]
+                    | [Ride::AimedKey, Ride::AimedKey]
+            )
+        })
+        .count();
+    (joined + 1).min(rides.len())
 }
 
 #[cfg(test)]
@@ -404,20 +399,16 @@ mod tests {
     }
 
     #[test]
-    fn neighbours_ride_together_and_the_rest_goes_alone() {
-        use Ride::{Aimed, Alone, ToFocus};
-        assert_eq!(dispatch_ranges(&[Aimed, Aimed, Aimed]), vec![0..3]);
-        assert_eq!(dispatch_ranges(&[ToFocus, ToFocus, Aimed]), vec![0..3]);
-        assert_eq!(
-            dispatch_ranges(&[Aimed, Aimed, Alone, Aimed, Alone, Alone, ToFocus, ToFocus]),
-            vec![0..2, 2..3, 3..4, 4..5, 5..6, 6..8]
-        );
-        // Keys after a click wait for the click's own answer.
-        assert_eq!(
-            dispatch_ranges(&[Aimed, ToFocus, ToFocus]),
-            vec![0..1, 1..3]
-        );
-        assert!(dispatch_ranges(&[]).is_empty());
+    fn only_runs_of_keys_share_a_driver_call() {
+        use Ride::{AimedKey, Alone, FocusKey};
+        assert_eq!(next_call_len(&[FocusKey, FocusKey, AimedKey, Alone]), 3);
+        assert_eq!(next_call_len(&[AimedKey, AimedKey]), 2);
+        assert_eq!(next_call_len(&[Alone, Alone, FocusKey]), 1);
+        assert_eq!(next_call_len(&[Alone, FocusKey, FocusKey]), 1);
+        assert_eq!(next_call_len(&[FocusKey, Alone]), 1);
+        // A key that goes to the focus waits for the answer of the one that moved it.
+        assert_eq!(next_call_len(&[AimedKey, FocusKey]), 1);
+        assert_eq!(next_call_len(&[]), 0);
     }
 
     #[test]
