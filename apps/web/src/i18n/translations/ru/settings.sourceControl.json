@@ -9,6 +9,7 @@
   "settings.sourceControl.githubApp.codeExpires": "Код действует до {time}.",
   "settings.sourceControl.githubApp.copied": "Скопировано",
   "settings.sourceControl.githubApp.copyCode": "Скопировать код",
+  "settings.sourceControl.githubApp.copyFailed": "Не удалось скопировать. Выделите код и скопируйте его вручную.",
   "settings.sourceControl.githubApp.enterCode": "Введите этот код на {host}:",
   "settings.sourceControl.githubApp.install": "Установить приложение",
   "settings.sourceControl.githubApp.installHint": "Приложение может читать только репозитории, в которых оно установлено.",

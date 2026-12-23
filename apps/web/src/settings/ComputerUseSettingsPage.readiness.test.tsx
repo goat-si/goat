@@ -370,3 +370,38 @@ describe("ComputerUseSettingsMain readiness, offline, and scope coverage", () =>
     expect(allowedLocalNote?.textContent).toContain("Mac Studio");
   });
 });
+
+describe("ComputerUseSettingsMain copy failures", () => {
+  it.each([
+    ["refused", { writeText: () => Promise.reject(new Error("denied")) }],
+    ["missing", undefined],
+  ])("says so under the checklist when the clipboard is %s, until a copy works", async (_case, clipboard) => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: clipboard });
+    cleanups.push(() => Reflect.deleteProperty(navigator, "clipboard"));
+    Object.defineProperty(window, "goat2Desktop", { configurable: true, value: { platform: "linux" } });
+    const { grantee: _macGrantee, ...noGrantee } = BASE_PERMISSIONS;
+    const permissions: ComputerUsePermissions = {
+      ...noGrantee,
+      platform: "linux",
+      driverState: "installed",
+      linuxSession: { displayServer: "x11", session: "ready", atspi: "action_needed", capture: "ready", input: "ready" },
+    };
+    const { container } = await renderWithHost(
+      makeFakeClient((f) => f.enableComputerUsePermissionsScene(permissions)).client,
+      <ComputerUseSettingsMain />,
+    );
+    const copy = async () => {
+      const button = container.querySelector<HTMLButtonElement>("[data-cua-copy-command]");
+      expect(button).not.toBeNull();
+      await act(async () => button?.click());
+    };
+    await copy();
+    const alert = container.querySelector('#computer-use-permissions [data-cua-copy-failed][role="alert"]');
+    expect(alert?.textContent).toBe("Could not copy. Select the command and copy it yourself.");
+
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: () => Promise.resolve() } });
+    await copy();
+    expect(container.querySelector("[data-cua-copy-failed]")).toBeNull();
+    expect(container.querySelector("[data-cua-copy-command]")?.textContent).toBe("Copied");
+  });
+});

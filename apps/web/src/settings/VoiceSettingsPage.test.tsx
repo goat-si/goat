@@ -630,3 +630,128 @@ describe("VoiceSettingsMain", () => {
     expect(host.textContent).not.toContain("sk_elevenlabs_ui_test");
   });
 });
+
+describe("VoiceSettingsMain recovery", () => {
+  const speech = (extra: Record<string, unknown> = {}) => ({
+    backendAttached: false,
+    state: "unavailable",
+    accelerator: { gpuAvailable: false, activeBackend: { kind: "cpu" }, fallbackActive: false, recentCrashCount: 0 },
+    activeSessions: 0,
+    modelsDir: "/srv/goat/speech/models",
+    models: [],
+    ...extra,
+  });
+  const liveVoice = { consumerOauthProxyingAllowed: false, modes: [], transports: [], activeSessionCount: 0, maxConcurrentSessions: 4 };
+  const byok = {
+    consumerOauthProxyingAllowed: false,
+    providers: [],
+    settings: { hearingProvider: "local", speakingProvider: "auto", voices: {}, models: {} },
+  };
+  /** Answers by path; a number is an HTTP status with no body. */
+  const serve = (routes: { status: unknown; providers?: unknown }) => {
+    window.goat2Host = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-voice" };
+    return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      const body = url.endsWith("/api/speech/status")
+        ? routes.status
+        : url.endsWith("/api/speech/live/providers")
+          ? (routes.providers ?? 404)
+          : 404;
+      return typeof body === "number" ? new Response("{}", { status: body }) : new Response(JSON.stringify(body), { status: 200 });
+    });
+  };
+  const settle = async () => {
+    for (let i = 0; i < 4; i += 1) await flushMicrotasks();
+  };
+  const click = async (host: HTMLElement, selector: string) => {
+    const target = host.querySelector<HTMLButtonElement>(selector);
+    expect(target).not.toBeNull();
+    act(() => target?.click());
+    await settle();
+  };
+
+  it("shows a failed status check as an alert whose Retry reads the status again", async () => {
+    const routes: { status: unknown } = { status: 503 };
+    serve(routes);
+    const host = render(createElement(VoiceSettingsMain));
+    await settle();
+    const alert = host.querySelector('[data-voice-engine-error][role="alert"]');
+    expect(alert?.textContent).toContain("Could not check the speech engine");
+    expect(alert?.textContent).toContain("Speech status request failed (503)");
+    expect(host.querySelector("[data-voice-engine-detail]")).toBeNull();
+
+    routes.status = speech();
+    await click(host, "[data-voice-engine-retry]");
+    expect(host.querySelector("[data-voice-engine-error]")).toBeNull();
+    expect(host.querySelector("[data-voice-engine-detail]")).not.toBeNull();
+    expect(document.activeElement).toBe(host.querySelector("[data-voice-engine-card]"));
+
+    // A later failure is said too, beside the last known status.
+    routes.status = 500;
+    await click(host, "[data-voice-refresh]");
+    expect(host.querySelector("[data-voice-engine-error]")).not.toBeNull();
+    expect(host.querySelector("[data-voice-engine-detail]")).not.toBeNull();
+  });
+
+  it("offers Refresh status in the empty state, and the provider key jump only while that card is on the page", async () => {
+    const routes: { status: unknown; providers?: unknown } = { status: speech({ liveVoice }), providers: byok };
+    serve(routes);
+    const host = render(createElement(VoiceSettingsMain));
+    await settle();
+    const card = host.querySelector<HTMLElement>("[data-voice-live-byok-card]");
+    expect(card).not.toBeNull();
+    if (!card) return;
+    card.scrollIntoView = vi.fn();
+    await click(host, "[data-voice-models-provider-keys]");
+    expect(card.scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(card);
+
+    routes.status = speech({ liveVoice, models: [{ filename: "a.gguf", sizeBytes: 1 }] });
+    await click(host, "[data-voice-models-refresh]");
+    expect(host.querySelector("[data-voice-models-empty]")).toBeNull();
+    expect(host.querySelector('[data-voice-model-row="a.gguf"]')).not.toBeNull();
+  });
+
+  it("leaves the provider key jump out offline and when the key card could not load, then brings it back on refresh", async () => {
+    const offline = render(createElement(VoiceSettingsMain));
+    await settle();
+    expect(offline.querySelector("[data-voice-models-refresh]")).not.toBeNull();
+    expect(offline.querySelector("[data-voice-models-provider-keys]")).toBeNull();
+    unmountRendered();
+
+    resetSpeechStatusForTest();
+    const routes: { status: unknown; providers?: unknown } = { status: speech({ liveVoice }), providers: 500 };
+    serve(routes);
+    const host = render(createElement(VoiceSettingsMain));
+    await settle();
+    expect(host.querySelector("[data-voice-live-byok-card]")).toBeNull();
+    expect(host.querySelector("[data-voice-models-provider-keys]")).toBeNull();
+    routes.providers = byok;
+    await click(host, "[data-voice-models-refresh]");
+    expect(host.querySelector("[data-voice-live-byok-card]")).not.toBeNull();
+    expect(host.querySelector("[data-voice-models-provider-keys]")).not.toBeNull();
+  });
+
+  it("copies the models folder path and says when the clipboard refused or is missing", async () => {
+    serve({ status: speech() });
+    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("denied"));
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      const host = render(createElement(VoiceSettingsMain));
+      await settle();
+      const failed = () => host.querySelector('[data-voice-models-dir-copy-failed][role="alert"]');
+      await click(host, "[data-voice-models-dir-copy]");
+      expect(writeText).toHaveBeenCalledWith("/srv/goat/speech/models");
+      expect(host.querySelector("[data-voice-models-dir-copy]")?.textContent).toBe("Copied");
+      expect(failed()).toBeNull();
+      await click(host, "[data-voice-models-dir-copy]");
+      expect(failed()?.textContent).toBe("Could not copy. Select the path and copy it yourself.");
+      expect(host.querySelector("[data-voice-models-dir-copy]")?.textContent).toBe("Copy path");
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+      await click(host, "[data-voice-models-dir-copy]");
+      expect(failed()).not.toBeNull();
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+});

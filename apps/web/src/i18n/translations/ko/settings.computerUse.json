@@ -165,6 +165,7 @@
   "settings.computerUse.platformAria": "플랫폼 권한",
   "settings.computerUse.readiness.copiedCommand": "복사됨",
   "settings.computerUse.readiness.copyCommand": "명령 복사",
+  "settings.computerUse.readiness.copyFailed": "복사하지 못했어요. 명령을 선택해 직접 복사하세요.",
   "settings.computerUse.readiness.status.actionNeeded": "조치 필요",
   "settings.computerUse.readiness.status.limited": "제한됨",
   "settings.computerUse.readiness.status.ready": "준비됨",

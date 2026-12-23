@@ -21,8 +21,10 @@ import {
   saveLiveVoiceProviderKey,
   updateLiveVoiceHostSettings,
   useLiveVoiceByokConfig,
+  type LiveVoiceByokStoreState,
 } from "../voice/liveVoiceByokApi.ts";
 import { speakModularLiveTts } from "../voice/liveVoiceTts.ts";
+import { InlineConfirmBar } from "./CertTrustSettingsCard.tsx";
 import {
   CARD_STYLE,
   CardHeader,
@@ -34,12 +36,6 @@ import {
   SettingRow,
   StatusPill,
 } from "./projects/styles.tsx";
-
-const REMOVE_BUTTON: CSSProperties = {
-  ...SECONDARY_BUTTON,
-  borderColor: "var(--goat2-danger-border, var(--signal-danger))",
-  color: "var(--signal-danger, var(--goat2-danger))",
-};
 
 const PROVIDER_TRAY_STYLE: CSSProperties = {
   display: "flex",
@@ -100,12 +96,20 @@ function isSpeakingProvider(value: string): value is LiveVoiceSpeakingProvider {
   );
 }
 
+/** Whether LiveVoiceByokCard renders anything: not offline, and it has a config or is reading the first one. */
+export function isLiveVoiceByokCardVisible(state: LiveVoiceByokStoreState): boolean {
+  if (state.phase === "loaded" || state.phase === "loading") return true;
+  return state.phase === "error" && state.previous !== null;
+}
+
 function ProviderKeyRow({
   entry,
   first,
   selectedVoice,
   extraVoices,
   busy,
+  confirmingRemove,
+  onConfirmingRemoveChange,
   onVoiceChange,
   onRefreshVoices,
   onSaveKey,
@@ -116,6 +120,8 @@ function ProviderKeyRow({
   readonly selectedVoice: string;
   readonly extraVoices: readonly LiveVoiceVoiceOption[] | undefined;
   readonly busy: boolean;
+  readonly confirmingRemove: boolean;
+  readonly onConfirmingRemoveChange: (open: boolean) => void;
   readonly onVoiceChange: (provider: LiveVoiceByokProvider, voiceId: string) => void;
   readonly onRefreshVoices: (provider: LiveVoiceByokProvider) => void;
   readonly onSaveKey: (provider: LiveVoiceByokProvider, apiKey: string) => Promise<void>;
@@ -124,7 +130,10 @@ function ProviderKeyRow({
   const webT = useWebT();
   const [editing, setEditing] = useState(false);
   const [rowError, setRowError] = useState<string | null>(null);
+  const [removeError, setRemoveError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const removeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const labelRef = useRef<HTMLSpanElement | null>(null);
 
   const scrubInput = () => {
     if (inputRef.current) {
@@ -188,7 +197,9 @@ function ProviderKeyRow({
       <div style={PROVIDER_HEADER_ROW}>
         <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <span style={text(13, INK, 600)}>{entry.label}</span>
+            <span ref={labelRef} tabIndex={-1} style={{ ...text(13, INK, 600), outline: "none" }}>
+              {entry.label}
+            </span>
             <StatusPill label={statusLabel} tone={statusTone} dot={entry.ready} />
           </div>
           <span style={text(12, FAINT)}>{capabilitiesLabel}</span>
@@ -252,6 +263,7 @@ function ProviderKeyRow({
               disabled={busy}
               onClick={() => {
                 setRowError(null);
+                onConfirmingRemoveChange(false);
                 setEditing(true);
               }}
               style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
@@ -264,24 +276,48 @@ function ProviderKeyRow({
 
           {entry.hasStoredKey && !editing ? (
             <button
+              ref={removeButtonRef}
               type="button"
               data-voice-byok-remove={entry.provider}
               disabled={busy}
               onClick={() => {
                 setRowError(null);
-                void onRemoveKey(entry.provider).catch((err: unknown) => {
-                  setRowError(
-                    err instanceof Error ? err.message : webT("settings.voice.byok.removeFailed"),
-                  );
-                });
+                setRemoveError(null);
+                onConfirmingRemoveChange(!confirmingRemove);
               }}
-              style={{ ...REMOVE_BUTTON, ...disabledStyle(busy) }}
+              style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
             >
               {webT("settings.voice.byok.removeKey")}
             </button>
           ) : null}
         </div>
       </div>
+
+      {confirmingRemove && entry.hasStoredKey && !editing ? (
+        <InlineConfirmBar
+          prompt={webT("settings.voice.byok.removeConfirmPrompt", { provider: entry.label })}
+          confirmLabel={webT("settings.voice.byok.removeConfirm")}
+          cancelLabel={webT("settings.voice.byok.cancel")}
+          busy={busy}
+          error={removeError}
+          onCancel={() => {
+            onConfirmingRemoveChange(false);
+            removeButtonRef.current?.focus();
+          }}
+          onConfirm={() => {
+            setRemoveError(null);
+            void onRemoveKey(entry.provider).then(
+              () => {
+                onConfirmingRemoveChange(false);
+                labelRef.current?.focus();
+              },
+              (err: unknown) => {
+                setRemoveError(err instanceof Error ? err.message : webT("settings.voice.byok.removeFailed"));
+              },
+            );
+          }}
+        />
+      ) : null}
 
       {editing ? (
         <form
@@ -339,6 +375,7 @@ export function LiveVoiceByokCard() {
   const state = useLiveVoiceByokConfig();
   const [busy, setBusy] = useState(false);
   const [cardError, setCardError] = useState<string | null>(null);
+  const [confirmingRemove, setConfirmingRemove] = useState<LiveVoiceByokProvider | null>(null);
   const [liveVoices, setLiveVoices] = useState<
     Partial<Record<LiveVoiceByokProvider, readonly LiveVoiceVoiceOption[]>>
   >({});
@@ -350,9 +387,7 @@ export function LiveVoiceByokCard() {
         ? state.previous
         : null;
 
-  if (state.phase === "offline" || (config === null && state.phase !== "loading")) {
-    return null;
-  }
+  if (!isLiveVoiceByokCardVisible(state)) return null;
 
   const settings: LiveVoiceSettings = config?.settings ?? {
     hearingProvider: "local",
@@ -420,6 +455,7 @@ export function LiveVoiceByokCard() {
     <section
       aria-label={webT("settings.voice.byok.title")}
       data-voice-live-byok-card=""
+      tabIndex={-1}
       style={CARD_STYLE}
     >
       <CardHeader
@@ -520,6 +556,8 @@ export function LiveVoiceByokCard() {
               selectedVoice={settings.voices[entry.provider] ?? entry.defaultVoice}
               extraVoices={liveVoices[entry.provider]}
               busy={busy}
+              confirmingRemove={confirmingRemove === entry.provider}
+              onConfirmingRemoveChange={(open) => setConfirmingRemove(open ? entry.provider : null)}
               onVoiceChange={(provider, voiceId) => {
                 void commitSettings({
                   ...settings,

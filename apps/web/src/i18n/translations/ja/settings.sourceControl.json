@@ -9,6 +9,7 @@
   "settings.sourceControl.githubApp.codeExpires": "コードの有効期限は {time} です。",
   "settings.sourceControl.githubApp.copied": "コピーしました",
   "settings.sourceControl.githubApp.copyCode": "コードをコピー",
+  "settings.sourceControl.githubApp.copyFailed": "コピーできませんでした。コードを選択して手動でコピーしてください。",
   "settings.sourceControl.githubApp.enterCode": "{host} でこのコードを入力してください:",
   "settings.sourceControl.githubApp.install": "アプリをインストール",
   "settings.sourceControl.githubApp.installHint": "アプリはインストールされたリポジトリだけを読み取れます。",
