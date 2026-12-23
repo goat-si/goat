@@ -1104,6 +1104,7 @@ impl SignInFlows {
             interaction: Some(None),
             credential_owner,
             loopback_relay: None,
+            failure: None,
         };
         let key = instance_id.as_str().to_owned();
         self.end(&key);

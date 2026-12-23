@@ -116,6 +116,7 @@ fn base_state(target: &ProviderTarget) -> ProviderAuthState {
         interaction: None,
         credential_owner: Some(CredentialOwner::Provider),
         loopback_relay: None,
+        failure: None,
     }
 }
 

@@ -330,6 +330,24 @@ pub fn is_link_or_reparse_point(meta: &std::fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
+/// Whether the file at path, if there is one, is reached by this path alone: no link, and on Unix no second hard
+/// link. A file whose state cannot be read is not.
+pub fn is_unshared_file(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt as _;
+                if meta.nlink() > 1 {
+                    return false;
+                }
+            }
+            meta.is_file() && !is_link_or_reparse_point(&meta)
+        }
+        Err(err) => err.kind() == io::ErrorKind::NotFound,
+    }
+}
+
 /// True when `a` and `b` name the exact same underlying filesystem object (e.g. the same path or
 /// two hard links to the same inode / NTFS file index), without following symlinks or Windows
 /// reparse points. Returns `Ok(false)` when either path does not exist.

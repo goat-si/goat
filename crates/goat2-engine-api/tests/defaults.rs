@@ -157,6 +157,20 @@ async fn probe_instance_with_defaults_to_probe_instance() {
     }
 }
 
+/// A driver that does not say where its sign-in lives is never signed out by the host itself.
+#[test]
+fn a_driver_does_not_claim_a_credential_home_by_default() {
+    let target = ProviderTarget {
+        instance_id: ProviderInstanceId::from("cursor-2"),
+        launch: None,
+        home: Some("/home/of/cursor-2".into()),
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    assert_eq!(InstanceProbeFactory.credential_home(&target), None);
+}
+
 struct OkProbeFactory;
 
 #[async_trait::async_trait]

@@ -338,6 +338,7 @@ pub async fn logout(
                 interaction: None,
                 credential_owner: Some(CredentialOwner::Provider),
                 loopback_relay: None,
+                failure: None,
             });
         }
     }
@@ -380,6 +381,7 @@ pub async fn logout(
                 interaction: None,
                 credential_owner: Some(CredentialOwner::Provider),
                 loopback_relay: None,
+                failure: None,
             })
         }
         Ok(Some(SignInOutcome::LogoutUnsupported)) => {

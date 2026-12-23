@@ -275,6 +275,7 @@ pub fn logout(
         interaction: None,
         credential_owner: Some(CredentialOwner::Goat2),
         loopback_relay: None,
+        failure: None,
     })
 }
 

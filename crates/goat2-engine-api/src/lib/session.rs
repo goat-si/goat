@@ -27,6 +27,19 @@ pub struct ProviderTarget {
     pub server_password: Option<String>,
 }
 
+impl ProviderTarget {
+    /// Whether the instance's own launch environment sets one of names.
+    pub fn launch_sets(&self, names: &[&str]) -> bool {
+        self.launch.as_ref().is_some_and(|launch| {
+            launch.env.keys().any(|set| {
+                names
+                    .iter()
+                    .any(|name| crate::process::env_name_matches(set, name))
+            })
+        })
+    }
+}
+
 /// What one driver's [EngineFactory::generate_text] launch can reach
 /// ([EngineFactory::text_completion_isolation]). Every field is read off the launch the driver
 /// builds, never assumed.
