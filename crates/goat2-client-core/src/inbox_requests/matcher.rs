@@ -109,6 +109,9 @@ pub struct InboxThreadRequest {
     pub item: Option<Value>,
 }
 
+/// What the host takes for the approval of one script call.
+const ONE_CALL: [&str; 3] = ["accept", "decline", "cancel"];
+
 fn text(object: &Map<String, Value>, key: &str) -> String {
     object
         .get(key)
@@ -214,13 +217,22 @@ fn read(opened: &Value, items: &BTreeMap<String, &Value>) -> Option<InboxThreadR
     } else {
         InboxReadiness::NeedsLoading
     };
+    let mut approval_decisions: Vec<String> =
+        parse_approval_options(item.and_then(|item| item.get("options")))
+            .into_iter()
+            .map(|option| option.decision)
+            .collect();
+    if line.get("codeCellApproval").is_some_and(Value::is_object) {
+        // One call of a script is approved, never the session.
+        approval_decisions.retain(|decision| ONE_CALL.contains(&decision.as_str()));
+        if approval_decisions.is_empty() {
+            approval_decisions = ONE_CALL.map(str::to_owned).to_vec();
+        }
+    }
     Some(InboxThreadRequest {
         facts: InboxRequestFacts {
             kind,
-            approval_decisions: parse_approval_options(item.and_then(|item| item.get("options")))
-                .into_iter()
-                .map(|option| option.decision)
-                .collect(),
+            approval_decisions,
             has_options: !options.is_empty(),
             secret_kind: secret
                 .map(|secret| text(secret, "kind"))

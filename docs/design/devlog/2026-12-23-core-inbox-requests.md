@@ -30,13 +30,23 @@ Baseline `ca14ee31d9258f6f96d235be2ecc35e719cbda02` (`origin/goat2`, 2026-12-23)
   thread, the summary stays, because the hub may know of it first.
 - An answer needs the request id from the row, from the thread, or from an item id that belongs to that one request. The item id of
   a summary is not enough.
-- One request id found on two computers is refused as ambiguous unless the computer or the thread is given.
+- One request id found on two computers is refused as ambiguous unless the computer or the thread is given, also when one of them
+  is disconnected.
 - A listed secret request is read from its thread first, also from the asking computer.
 - An approval that names no choices offers the standard ones, session included, as the contract says.
 - A closed request stays closed while a late list still shows it. Loading it again is possible.
 - Secret values never pass through the shared code. It names the kind of answer only.
-- Web takes the matching rule and the owner-only rule. It now also matches a summary that the host cut with "…". Web has one
-  host, so it does not use the joined list yet. `@goat2/client/inbox-fleet` exists for the shared vectors and later use.
+- Web takes the matching rule and the owner-only rule (`@goat2/client/inbox-requests`). It now also matches a summary that the
+  host cut with "…".
+- Web has one host and its own dock, so nothing there can use the joined list, the answer table or the request state. Shipping
+  them unused fails `check:ratchets`. Their TypeScript twins live in `packages/goat2-client/src/testing/` and run in the shared
+  vectors only. They move out when a TypeScript client takes them.
+- "acceptAlways" is not offered for an approval, because the host refuses it (`resolve.rs`, `RequestKind::Approval`) although
+  the Codex engine names it for some approvals.
+- Review round 1 (independent, read-only, at `92da4f5f16`) returned two P1, three P2 and four P3 findings. An answer that named a
+  closed request could go to the thread's next one, and a request could not leave "resolved" while it was still open (a
+  handoff that was taken over, a queued answer that was refused later). All nine are fixed, each with a shared vector or a
+  test.
 - The `cxc` command is not installed on this machine, so the phases ran by hand and this entry is their record.
 
 ## Active Branches/SHAs
@@ -51,6 +61,8 @@ PROOFS
 
 ## Open Gaps
 
+0. The host refuses "acceptAlways" for an approval that names it. Web still offers it there. When the host takes it, the answer
+   table here has to offer it again.
 1. iOS and Android still use their own rules until PR B.
 2. The iOS secret card relied on the listed kind. With this module it has to load the thread first.
 3. After an answer goes to the asking computer, a hub's older summary can show for a moment once that computer has nothing else

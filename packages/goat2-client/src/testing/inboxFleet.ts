@@ -1,10 +1,14 @@
 // Parity-Pair: crates/goat2-client-core/src/inbox_requests/fleet.rs
+// Reference twin of the phones' rules, run by the shared vectors only: Web has one host, so it has one list. Move it out of
+// testing/ when a TypeScript client pairs with several computers.
+//
 // The Inbox lists of every paired computer, kept apart, and the one list a person sees. The computer that asks lists the
 // whole request, and a hub that follows it lists a summary with the same request id, so records are never keyed by request
 // id alone.
 import type { DecisionItem } from "@goat2/contracts-rs";
-import { inboxRequestKind, isOwnerOnlyRequestId, type InboxReadiness, type InboxRequestFacts, type InboxRequestKind } from "./inboxRequests.ts";
-import { decodeRemoteMachineThreadId } from "./threadIdentity.ts";
+import { inboxRequestKind, isOwnerOnlyRequestId, type InboxRequestKind } from "../inboxRequests.ts";
+import { decodeRemoteMachineThreadId } from "../threadIdentity.ts";
+import type { InboxReadiness, InboxRequestFacts } from "./inboxRequestState.ts";
 
 /** A computer this device is paired with. */
 export interface InboxComputer {
@@ -37,6 +41,8 @@ export interface InboxRow {
   readonly title: string;
   readonly createdAt: string;
   readonly readiness: InboxReadiness;
+  /** Changes when a summary stands for the thread's next request. */
+  readonly revision: string;
   readonly facts: InboxRequestFacts;
   /** Asked of the parent agent first, so it does not count as waiting for the person. */
   readonly routedToParent: boolean;
@@ -102,7 +108,7 @@ function ownRequestId(requestId: string, itemId: string, threadId: string): stri
 }
 
 function kindOf(item: DecisionItem): InboxRequestKind | null {
-  if (item.kind !== undefined) return inboxRequestKind(item.kind);
+  if (item.kind != null) return inboxRequestKind(item.kind);
   if (item.source === "decision") return "decision";
   // A host that predates `kind` still sends what it asks.
   if (item.pending?.questions?.length) return "question";
@@ -148,8 +154,13 @@ function readItem(item: DecisionItem): ListedRecord | null {
   };
 }
 
+const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
 const environmentOf = (fleet: InboxFleet, node: string): string =>
-  fleet.computers.find((computer) => computer.environmentId === node || computer.nodeId === node)?.environmentId ?? node;
+  fleet.computers
+    .filter((computer) => computer.environmentId === node || computer.nodeId === node)
+    .map((computer) => computer.environmentId)
+    .sort(compare)[0] ?? node;
 
 /** A computer that is not in the list counts as connected when its Inbox list came: it came over a connection. */
 const isConnected = (fleet: InboxFleet, environmentId: string): boolean =>
@@ -171,7 +182,6 @@ function viewsOf(fleet: InboxFleet, connected: boolean): readonly View[] {
 
 const isDirect = (view: View): boolean => view.ownerId === view.environmentId;
 const isWhole = (view: View): boolean => view.record.readiness === "ready";
-const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 function keyOf({ ownerId, record }: View): string {
   return [ownerId, record.threadId, ...(record.requestId === null ? ["", record.itemId] : [record.requestId])].join("\u001f");
@@ -215,6 +225,7 @@ function rowOf(fleet: InboxFleet, view: View): InboxRow {
     title: record.title,
     createdAt: record.createdAt,
     readiness: record.readiness,
+    revision: record.createdAt + "\u001f" + record.title,
     facts: record.facts,
     routedToParent: record.routedToParent,
     routeEnvironmentId,
@@ -280,8 +291,15 @@ function findIn(fleet: InboxFleet, all: readonly View[], wanted: InboxRequestRef
 /** The row that a card, a notification or a link means. A hub's summary leads to the record of the computer that asks. A
  * request that only a disconnected computer listed is found too. */
 export function findInboxRow(fleet: InboxFleet, wanted: InboxRequestRef): InboxRow | InboxAnswerRefusal {
-  const found = findIn(fleet, viewsOf(fleet, true), wanted);
-  return found === "notFound" ? findIn(fleet, viewsOf(fleet, false), wanted) : found;
+  const connected = findIn(fleet, viewsOf(fleet, true), wanted);
+  const away = connected === "notFound" || !(wanted.environmentId || wanted.threadId) ? findIn(fleet, viewsOf(fleet, false), wanted) : null;
+  const row = connected === "notFound" && away !== null ? away : connected;
+  if (typeof row === "string") return row;
+  // The id alone may also name a request of a computer that is away.
+  if (away === "ambiguous") return away;
+  if (away !== null && typeof away !== "string" && (away.ownerId !== row.ownerId || away.threadId !== row.threadId)) return "ambiguous";
+  // The summary that named no request leads to another one by now.
+  return wanted.requestId && row.requestId !== null && row.requestId !== wanted.requestId ? "requestChanged" : row;
 }
 
 /**
@@ -292,6 +310,7 @@ export function inboxAnswerTarget(fleet: InboxFleet, wanted: InboxRequestRef, lo
   if ([loadedRequestId, wanted.requestId, wanted.itemId].some((id) => id && isOwnerOnlyRequestId(id))) return "ownerOnly";
   const row = findInboxRow(fleet, wanted);
   if (typeof row === "string") return row;
+  if (loadedRequestId && wanted.requestId && loadedRequestId !== wanted.requestId) return "requestChanged";
   if (row.readiness === "ownerOnly" || row.readiness === "unsupported") return row.readiness;
   if (row.readiness === "needsLoading" && !loadedRequestId) return "needsLoading";
   // The item id of a summary stays the same for the thread's next request, so it never says which one was on screen.

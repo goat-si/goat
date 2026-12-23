@@ -71,7 +71,7 @@ pub(super) fn read(item: &Value) -> Option<Record> {
         .and_then(|pending| pending.get("approval"))
         .and_then(Value::as_object);
     let mut kind = InboxRequestKind::from_wire(projected.kind.as_wire())?;
-    if projected.kind.as_wire() == "unknown" {
+    if projected.kind.as_wire() == "unknown" && trimmed(object, "kind").is_none() {
         // A host that predates `kind` still sends what it asks.
         if has_entries(pending, "questions") {
             kind = InboxRequestKind::Question;

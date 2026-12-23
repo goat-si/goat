@@ -164,7 +164,7 @@ fn an_open_request_is_ready_once_its_content_is_there() {
     let item = |item: Value| json!({"seq": 2, "type": "item.completed", "item": item});
     let approval = line(json!({"kind": "approval", "itemId": "i"}));
     assert_eq!(
-        read(&[approval.clone()]).readiness,
+        read(std::slice::from_ref(&approval)).readiness,
         InboxReadiness::NeedsLoading
     );
     let with_item = read(&[
@@ -227,6 +227,21 @@ fn an_open_request_is_ready_once_its_content_is_there() {
     assert_eq!(secret.facts.secret_kind.as_deref(), Some("login"));
 }
 
+#[test]
+fn one_script_call_is_never_approved_for_the_session() {
+    let decisions = |options: Value| {
+        let line = json!({
+            "type": "request.opened", "requestId": "r", "kind": "approval", "summary": "Run it",
+            "codeCellApproval": {}, "item": {"options": options}
+        });
+        open_requests(&[line]).remove(0).facts.approval_decisions
+    };
+    assert_eq!(decisions(json!([])), ["accept", "decline", "cancel"]);
+    let named =
+        json!([{"decision": "acceptForSession", "label": ""}, {"decision": "accept", "label": ""}]);
+    assert_eq!(decisions(named), ["accept"]);
+}
+
 /// Each answer that is offered has a command, and the host contract reads its outcome or answer type.
 #[test]
 fn every_offered_answer_can_be_sent() {
@@ -273,9 +288,10 @@ fn only_the_last_answered_requests_are_remembered() {
             InboxRequestEvent::Listed {
                 request_id: Some(request_id.clone()),
                 readiness: InboxReadiness::Ready,
+                revision: String::new(),
             },
             InboxRequestEvent::Submit { request_id },
-            InboxRequestEvent::Accepted,
+            InboxRequestEvent::Accepted { keeps_open: false },
         ] {
             let next = transition(&state, &event);
             assert!(next.is_applied);

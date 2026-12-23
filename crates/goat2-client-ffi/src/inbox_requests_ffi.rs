@@ -88,6 +88,7 @@ same_enum!(
 pub enum FfiInboxAction {
     Accept,
     AcceptForSession,
+    /// Only for a sign-in: the host refuses it for an approval.
     AcceptAlways,
     Decline,
     Cancel,
@@ -300,6 +301,8 @@ pub struct FfiInboxRow {
     /// RFC 3339, as the host wrote it.
     pub created_at: String,
     pub readiness: FfiInboxReadiness,
+    /// Changes when a summary stands for the thread's next request. Pass it with `listed`.
+    pub revision: String,
     pub facts: FfiInboxRequestFacts,
     /// Asked of the parent agent first, so it does not count as waiting for the person.
     pub routed_to_parent: bool,
@@ -322,6 +325,7 @@ impl From<core::InboxRow> for FfiInboxRow {
             title: row.title,
             created_at: row.created_at,
             readiness: row.readiness.into(),
+            revision: row.revision,
             facts: row.facts.into(),
             routed_to_parent: row.routed_to_parent,
             route_environment_id: row.route_environment_id,
@@ -566,6 +570,8 @@ pub struct FfiInboxActionCommand {
     pub outcome: Option<String>,
     /// The `answer.type` of an `answer_secret_request`. The app adds the values.
     pub answer_type: Option<String>,
+    /// The request stays open after the host accepted this. Pass it with `accepted`.
+    pub keeps_open: bool,
 }
 
 /// The command for an answer, or `nil` when the host takes no such answer for this kind.
@@ -578,6 +584,7 @@ pub fn inbox_action_command(
         command: command.command,
         outcome: command.outcome,
         answer_type: command.answer_type,
+        keeps_open: command.keeps_open,
     })
 }
 
@@ -589,6 +596,9 @@ pub struct FfiInboxRequestState {
     pub request_id: Option<String>,
     pub listed_request_id: Option<String>,
     pub is_listed: bool,
+    pub listed_revision: String,
+    /// The revision that the request on screen belongs to.
+    pub revision: String,
     /// Requests this device answered here. Pass them to [inbox_match_request].
     pub answered_request_ids: Vec<String>,
     /// The last answer may or may not have arrived. Send the same answer again with the same key.
@@ -602,6 +612,8 @@ impl From<core::InboxRequestState> for FfiInboxRequestState {
             request_id: state.request_id,
             listed_request_id: state.listed_request_id,
             is_listed: state.is_listed,
+            listed_revision: state.listed_revision,
+            revision: state.revision,
             answered_request_ids: state.answered_request_ids,
             is_unconfirmed: state.is_unconfirmed,
         }
@@ -615,6 +627,8 @@ impl From<FfiInboxRequestState> for core::InboxRequestState {
             request_id: state.request_id,
             listed_request_id: state.listed_request_id,
             is_listed: state.is_listed,
+            listed_revision: state.listed_revision,
+            revision: state.revision,
             answered_request_ids: state.answered_request_ids,
             is_unconfirmed: state.is_unconfirmed,
         }
@@ -627,6 +641,7 @@ pub enum FfiInboxRequestEvent {
     Listed {
         request_id: Option<String>,
         readiness: FfiInboxReadiness,
+        revision: String,
     },
     /// No list shows the row any more.
     Unlisted,
@@ -643,7 +658,14 @@ pub enum FfiInboxRequestEvent {
     Submit {
         request_id: String,
     },
-    Accepted,
+    /// The host accepted it. `keeps_open` is the one of its [FfiInboxActionCommand].
+    Accepted {
+        keeps_open: bool,
+    },
+    /// An answer that was taken for accepted was refused after all, for example by an outbox that sent it later.
+    Reopened {
+        request_id: String,
+    },
     /// See [inbox_answer_failure].
     Failed {
         failure: FfiInboxAnswerFailure,
@@ -657,9 +679,11 @@ impl From<FfiInboxRequestEvent> for core::InboxRequestEvent {
             E::Listed {
                 request_id,
                 readiness,
+                revision,
             } => Self::Listed {
                 request_id,
                 readiness: readiness.into(),
+                revision,
             },
             E::Unlisted => Self::Unlisted,
             E::Load => Self::Load,
@@ -673,7 +697,8 @@ impl From<FfiInboxRequestEvent> for core::InboxRequestEvent {
             E::LoadedNothing => Self::LoadedNothing,
             E::LoadFailed => Self::LoadFailed,
             E::Submit { request_id } => Self::Submit { request_id },
-            E::Accepted => Self::Accepted,
+            E::Accepted { keeps_open } => Self::Accepted { keeps_open },
+            E::Reopened { request_id } => Self::Reopened { request_id },
             E::Failed { failure } => Self::Failed {
                 failure: failure.into(),
             },

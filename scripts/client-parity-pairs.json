@@ -606,7 +606,7 @@
       ]
     },
     {
-      "tsPath": "packages/goat2-client/src/inboxFleet.ts",
+      "tsPath": "packages/goat2-client/src/testing/inboxFleet.ts",
       "rustPath": "crates/goat2-client-core/src/inbox_requests/fleet.rs",
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/inbox-requests.json",
       "goldenSections": [
@@ -631,7 +631,7 @@
       ]
     },
     {
-      "tsPath": "packages/goat2-client/src/inboxRequests.ts",
+      "tsPath": "packages/goat2-client/src/testing/inboxRequestState.ts",
       "rustPath": "crates/goat2-client-core/src/inbox_requests/actions.rs",
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/inbox-requests.json",
       "goldenSections": [
@@ -640,7 +640,7 @@
       ]
     },
     {
-      "tsPath": "packages/goat2-client/src/inboxRequests.ts",
+      "tsPath": "packages/goat2-client/src/testing/inboxRequestState.ts",
       "rustPath": "crates/goat2-client-core/src/inbox_requests/state.rs",
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/inbox-requests.json",
       "goldenSections": [

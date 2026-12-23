@@ -159,6 +159,7 @@ fn a_summary_is_read_matched_and_answered() {
         FfiInboxRequestEvent::Listed {
             request_id: row.request_id.clone(),
             readiness: row.readiness,
+            revision: row.revision.clone(),
         },
     );
     state = step(state, FfiInboxRequestEvent::Load);
@@ -204,7 +205,12 @@ fn a_summary_is_read_matched_and_answered() {
     assert_eq!(target.environment_id, "env-hub");
     assert_eq!(target.request_id, "sec-1");
     assert_eq!(target.machine.unwrap().node_id, "node-owner");
-    state = step(state, FfiInboxRequestEvent::Accepted);
+    state = step(
+        state,
+        FfiInboxRequestEvent::Accepted {
+            keeps_open: command.keeps_open,
+        },
+    );
     assert_eq!(state.phase, FfiInboxRequestPhase::Resolved);
     assert!(inbox_available_actions(open[0].facts.clone(), state.phase, true).is_empty());
 }

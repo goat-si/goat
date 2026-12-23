@@ -46,6 +46,10 @@ pub struct InboxRequestState {
     /// The request the list names. None for a summary that does not name one.
     pub listed_request_id: Option<String>,
     pub is_listed: bool,
+    /// The [super::InboxRow::revision] of the newest list.
+    pub listed_revision: String,
+    /// The revision that the request on screen belongs to.
+    pub revision: String,
     /// Requests this device answered here, oldest first. They are never matched again.
     pub answered_request_ids: Vec<String>,
     /// The last answer may or may not have arrived. Send the same answer again with the same key.
@@ -75,6 +79,7 @@ pub enum InboxRequestEvent {
     Listed {
         request_id: Option<String>,
         readiness: InboxReadiness,
+        revision: String,
     },
     /// No list shows the row any more.
     Unlisted,
@@ -91,7 +96,14 @@ pub enum InboxRequestEvent {
     Submit {
         request_id: String,
     },
-    Accepted,
+    /// The host accepted it. `keeps_open` is the one of its [super::InboxActionCommand].
+    Accepted {
+        keeps_open: bool,
+    },
+    /// An answer that was taken for accepted was refused after all, for example by an outbox that sent it later.
+    Reopened {
+        request_id: String,
+    },
     Failed {
         failure: InboxAnswerFailure,
     },
@@ -116,14 +128,33 @@ pub fn classify_answer_failure(reason: Option<&str>) -> InboxAnswerFailure {
     }
 }
 
+/// The list moved on to another request, or dropped the row.
+fn is_gone(state: &InboxRequestState) -> bool {
+    !state.is_listed
+        || state
+            .listed_request_id
+            .as_ref()
+            .is_some_and(|listed| state.request_id.as_ref() != Some(listed))
+}
+
+/// A summary that names no request stands for the thread's next one now. What was on screen is over.
+fn move_on(state: &mut InboxRequestState) {
+    state.revision.clone_from(&state.listed_revision);
+    state.phase = InboxRequestPhase::NeedsLoading;
+    state.request_id = None;
+    state.is_unconfirmed = false;
+}
+
 fn listed(
     state: &mut InboxRequestState,
     request_id: Option<&String>,
     readiness: InboxReadiness,
+    revision: &str,
 ) -> bool {
     use InboxRequestPhase as P;
     let was_listed = std::mem::replace(&mut state.is_listed, true);
     state.listed_request_id = request_id.cloned();
+    state.listed_revision = revision.to_owned();
     // The answer on its way belongs to the request it names, whatever the list says meanwhile.
     if state.phase == P::Submitting {
         return true;
@@ -137,8 +168,19 @@ fn listed(
         }
         state.request_id = Some(id.clone());
         state.is_unconfirmed = false;
-    } else if state.phase == P::Stale && !was_listed {
-        state.phase = P::NeedsLoading;
+    } else if request_id.is_some() {
+        if state.phase == P::Stale && !was_listed {
+            state.phase = P::NeedsLoading;
+        }
+    } else if matches!(
+        state.phase,
+        P::Resolved | P::Stale | P::OwnerOnly | P::Unsupported
+    ) && (!was_listed || state.revision != revision)
+    {
+        move_on(state);
+    }
+    if request_id.is_some() || state.phase == P::NeedsLoading {
+        state.revision = revision.to_owned();
     }
     if request_id.is_some_and(|id| state.answered_request_ids.contains(id)) {
         state.phase = P::Resolved;
@@ -163,9 +205,10 @@ fn apply(state: &mut InboxRequestState, event: &InboxRequestEvent) -> bool {
         E::Listed {
             request_id,
             readiness,
+            revision,
         } => {
             let request_id = request_id.as_ref().filter(|id| !id.is_empty());
-            return listed(state, request_id, *readiness);
+            return listed(state, request_id, *readiness, revision);
         }
         E::Unlisted => {
             state.is_listed = false;
@@ -178,11 +221,14 @@ fn apply(state: &mut InboxRequestState, event: &InboxRequestEvent) -> bool {
         E::Load => match state.phase {
             P::NeedsLoading | P::Unreachable | P::Stale if state.is_listed => {
                 state.phase = P::Loading;
+                state.revision.clone_from(&state.listed_revision);
             }
             // The summary may stand for the thread's next request.
-            P::Resolved | P::OwnerOnly if state.is_listed && state.listed_request_id.is_none() => {
+            P::Resolved | P::OwnerOnly | P::Unsupported
+                if state.is_listed && state.listed_request_id.is_none() =>
+            {
+                move_on(state);
                 state.phase = P::Loading;
-                state.request_id = None;
             }
             _ => return false,
         },
@@ -238,9 +284,14 @@ fn apply(state: &mut InboxRequestState, event: &InboxRequestEvent) -> bool {
             }
             state.phase = P::Submitting;
         }
-        E::Accepted => {
+        E::Accepted { keeps_open } => {
             if state.phase != P::Submitting {
                 return false;
+            }
+            state.is_unconfirmed = false;
+            if *keeps_open {
+                state.phase = if is_gone(state) { P::Stale } else { P::Ready };
+                return true;
             }
             if let Some(id) = state.request_id.clone() {
                 state.answered_request_ids.push(id);
@@ -251,18 +302,28 @@ fn apply(state: &mut InboxRequestState, event: &InboxRequestEvent) -> bool {
                 state.answered_request_ids.drain(..extra);
             }
             state.phase = P::Resolved;
-            state.is_unconfirmed = false;
+            let is_next = state.is_listed
+                && state.listed_request_id.is_none()
+                && state.revision != state.listed_revision;
+            if is_next {
+                move_on(state);
+            }
+        }
+        E::Reopened { request_id } => {
+            let before = state.answered_request_ids.len();
+            state.answered_request_ids.retain(|id| id != request_id);
+            if state.answered_request_ids.len() == before {
+                return false;
+            }
+            if state.phase == P::Resolved && state.request_id.as_ref() == Some(request_id) {
+                state.phase = if is_gone(state) { P::Stale } else { P::Ready };
+            }
         }
         E::Failed { failure } => {
             if state.phase != P::Submitting {
                 return false;
             }
-            // While the answer was on its way the list moved on to another request, or dropped the row.
-            let is_gone = !state.is_listed
-                || state
-                    .listed_request_id
-                    .as_ref()
-                    .is_some_and(|listed| state.request_id.as_ref() != Some(listed));
+            let is_gone = is_gone(state);
             state.is_unconfirmed = *failure == InboxAnswerFailure::Unknown && !is_gone;
             state.phase = if is_gone || *failure == InboxAnswerFailure::Closed {
                 P::Stale

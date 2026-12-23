@@ -3,24 +3,19 @@
 // crates/goat2-client-core/tests/inbox_requests_golden.rs. The pairs are listed in scripts/client-parity-pairs.json.
 import type { DecisionItem } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
-import { inboxAnswerTarget, inboxFleetRows, type InboxComputer, type InboxFleet, type InboxRequestRef } from "./inboxFleet.ts";
+import { inboxAnswerTarget, inboxFleetRows, type InboxComputer, type InboxFleet, type InboxRequestRef } from "./testing/inboxFleet.ts";
+import { inboxRequestKind, isOwnerOnlyRequestId, matchOpenRequest, type InboxListedRequest, type InboxOpenRequest, type InboxRequestKind } from "./inboxRequests.ts";
 import {
   INITIAL_INBOX_REQUEST_STATE,
   availableInboxActions,
   classifyInboxAnswerFailure,
   inboxActionCommand,
-  inboxRequestKind,
   inboxRequestTransition,
-  isOwnerOnlyRequestId,
-  matchOpenRequest,
   type InboxAction,
-  type InboxListedRequest,
-  type InboxOpenRequest,
   type InboxRequestEvent,
   type InboxRequestFacts,
-  type InboxRequestKind,
   type InboxRequestPhase,
-} from "./inboxRequests.ts";
+} from "./testing/inboxRequestState.ts";
 import { replaySharedGolden } from "./testing/sharedGolden.test-utils.ts";
 
 type FleetStep =

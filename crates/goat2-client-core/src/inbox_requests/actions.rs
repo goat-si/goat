@@ -13,6 +13,7 @@ use super::state::InboxRequestPhase;
 pub enum InboxAction {
     Accept,
     AcceptForSession,
+    /// Only for a sign-in.
     AcceptAlways,
     Decline,
     Cancel,
@@ -57,6 +58,8 @@ pub struct InboxActionCommand {
     pub outcome: Option<String>,
     /// The `answer.type` of an `answer_secret_request`.
     pub answer_type: Option<String>,
+    /// The request stays open after the host accepted this.
+    pub keeps_open: bool,
 }
 
 fn approval_actions(decisions: &[String]) -> Vec<InboxAction> {
@@ -65,7 +68,7 @@ fn approval_actions(decisions: &[String]) -> Vec<InboxAction> {
         let action = match decision.as_str() {
             "accept" => InboxAction::Accept,
             "acceptForSession" => InboxAction::AcceptForSession,
-            "acceptAlways" => InboxAction::AcceptAlways,
+            // The host refuses "acceptAlways" for an approval, also when the engine names it.
             "decline" => InboxAction::Decline,
             "cancel" => InboxAction::Cancel,
             _ => continue,
@@ -132,6 +135,7 @@ pub fn action_command(kind: InboxRequestKind, action: InboxAction) -> Option<Inb
             command: "resolve_request".to_owned(),
             outcome: Some(outcome.to_owned()),
             answer_type: None,
+            keeps_open: false,
         })
     };
     let secret = |answer_type: &str| {
@@ -139,12 +143,13 @@ pub fn action_command(kind: InboxRequestKind, action: InboxAction) -> Option<Inb
             command: "answer_secret_request".to_owned(),
             outcome: None,
             answer_type: Some(answer_type.to_owned()),
+            keeps_open: false,
         })
     };
     match (kind, action) {
         (K::Approval | K::Signin, A::Accept) => resolve("accept"),
         (K::Approval | K::Signin, A::AcceptForSession) => resolve("acceptForSession"),
-        (K::Approval | K::Signin, A::AcceptAlways) => resolve("acceptAlways"),
+        (K::Signin, A::AcceptAlways) => resolve("acceptAlways"),
         (K::Approval | K::Signin, A::Decline) => resolve("decline"),
         (K::Approval | K::Signin | K::Question | K::Decision, A::Cancel) => resolve("cancel"),
         (K::Question | K::Decision, A::Answer) => resolve("answered"),
@@ -155,6 +160,7 @@ pub fn action_command(kind: InboxRequestKind, action: InboxAction) -> Option<Inb
             command: "handoff_take_over".to_owned(),
             outcome: None,
             answer_type: None,
+            keeps_open: true,
         }),
         (K::Handoff, A::Accept) => resolve("accept"),
         // A handoff has no "decline": the host takes only accept and cancel.

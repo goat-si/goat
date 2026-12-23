@@ -70,6 +70,8 @@ pub struct InboxRow {
     pub title: String,
     pub created_at: String,
     pub readiness: InboxReadiness,
+    /// Changes when a summary stands for the thread's next request. For [super::InboxRequestEvent::Listed].
+    pub revision: String,
     pub facts: InboxRequestFacts,
     /// Asked of the parent agent first, so it does not count as waiting for the person.
     pub routed_to_parent: bool,
@@ -329,6 +331,7 @@ impl InboxFleet {
             title: record.title.clone(),
             created_at: record.created_at.clone(),
             readiness: record.readiness,
+            revision: format!("{}\u{1f}{}", record.created_at, record.title),
             facts: record.facts.clone(),
             routed_to_parent: record.routed_to_parent,
             is_connected: self.is_connected(route_environment_id),
@@ -364,9 +367,30 @@ impl InboxFleet {
     /// The row that a card, a notification or a link means. A hub's summary leads to the record of the computer that asks. A
     /// request that only a disconnected computer listed is found too.
     pub fn find(&self, wanted: &InboxRequestRef) -> Result<InboxRow, InboxAnswerRefusal> {
-        match self.find_in(&self.views(true), wanted) {
-            Err(InboxAnswerRefusal::NotFound) => self.find_in(&self.views(false), wanted),
-            found => found,
+        use InboxAnswerRefusal::{Ambiguous, NotFound, RequestChanged};
+        let connected = self.find_in(&self.views(true), wanted);
+        let is_given = |id: &Option<String>| id.as_deref().is_some_and(|id| !id.is_empty());
+        let row = match connected {
+            Err(NotFound) => self.find_in(&self.views(false), wanted)?,
+            // The id alone may also name a request of a computer that is away.
+            Ok(row) if !is_given(&wanted.environment_id) && !is_given(&wanted.thread_id) => {
+                match self.find_in(&self.views(false), wanted) {
+                    Err(Ambiguous) => return Err(Ambiguous),
+                    Ok(away)
+                        if (&away.owner_id, &away.thread_id) != (&row.owner_id, &row.thread_id) =>
+                    {
+                        return Err(Ambiguous);
+                    }
+                    _ => row,
+                }
+            }
+            found => found?,
+        };
+        // The summary that named no request leads to another one by now.
+        let asked = wanted.request_id.as_deref().filter(|id| !id.is_empty());
+        match (asked, row.request_id.as_deref()) {
+            (Some(asked), Some(listed)) if asked != listed => Err(RequestChanged),
+            _ => Ok(row),
         }
     }
 
@@ -496,6 +520,12 @@ impl InboxFleet {
             return Err(InboxAnswerRefusal::OwnerOnly);
         }
         let row = self.find(wanted)?;
+        let asked = wanted.request_id.as_deref().filter(|id| !id.is_empty());
+        if let (Some(asked), Some(loaded)) = (asked, loaded)
+            && asked != loaded
+        {
+            return Err(InboxAnswerRefusal::RequestChanged);
+        }
         // The item id of a summary stays the same for the thread's next request, so it never says which one was on screen.
         let item = wanted.item_id.as_deref().filter(|id| !id.is_empty());
         let is_named = loaded.is_some()
