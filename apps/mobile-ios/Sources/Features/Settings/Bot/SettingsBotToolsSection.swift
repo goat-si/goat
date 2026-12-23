@@ -3,11 +3,15 @@ import SwiftUI
 struct SettingsBotToolsHost: View {
     @State private var model: SettingsBotToolsModel
     init(makeModel: () -> SettingsBotToolsModel) { _model = State(initialValue: makeModel()) }
-    var body: some View { SettingsBotToolsSection(model: model).task { await model.refresh() }
-        .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange).receive(on: DispatchQueue.main)) { _ in
-            guard model.snapshot != nil else { return }
-            Task { await model.refresh() }
-        } }
+    var body: some View {
+        SettingsBotToolsSection(model: model)
+            // Runs for every section of the page, so only the first one reads.
+            .task { if model.snapshot == nil { await model.refresh() } }
+            .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange).receive(on: DispatchQueue.main)) { _ in
+                guard model.snapshot != nil else { return }
+                Task { await model.refresh() }
+            }
+    }
 }
 
 /// The tools each bot may use, and its cache time (web ToolsCard.tsx, FastRepliesCacheCard.tsx). A bot without limits is one
@@ -15,13 +19,6 @@ struct SettingsBotToolsHost: View {
 struct SettingsBotToolsSection: View {
     let model: SettingsBotToolsModel
     @Environment(\.locale) private var locale
-    @State private var edited: Target?
-
-    private struct Target: Identifiable {
-        let botID: String
-        let kind: SettingsBotToolKind
-        var id: String { "\(botID)#\(kind)" }
-    }
 
     var body: some View {
         let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
@@ -30,18 +27,15 @@ struct SettingsBotToolsSection: View {
                 if snapshot.supportsTools {
                     ForEach(snapshot.bots) { bot in
                         DisclosureGroup(bot.name) {
-                            ForEach(SettingsBotToolKind.allCases, id: \.self) { row($0, of: bot, locale: locale) }
+                            ForEach(SettingsBotToolKind.allCases, id: \.self) {
+                                SettingsBotToolRow(model: model, bot: bot, kind: $0, supportsExcept: snapshot.supportsExcept)
+                            }
                         }
                     }
                 } else {
                     Text(BotL10n.toolsUpdateNeeded(locale)).font(.footnote)
                 }
-                if let error = model.error { Text(error).font(.footnote) }
-            }
-            .sheet(item: $edited) { target in
-                if let bot = snapshot.bots.first(where: { $0.id == target.botID }) {
-                    SettingsBotToolsEditor(model: model, bot: bot, kind: target.kind, supportsExcept: snapshot.supportsExcept)
-                }
+                if let error = model.saveError ?? model.error { Text(error).font(.footnote) }
             }
             if snapshot.supportsCache {
                 Section {
@@ -65,6 +59,9 @@ struct SettingsBotToolsSection: View {
                 Text(error).font(.footnote)
                 Button(GoatL10n.string(.actionRetry, locale: locale)) { Task { await model.refresh() } }
             }
+        } else {
+            // Something has to be on the page for its task to run.
+            Section(BotL10n.toolsTitle(locale)) { ProgressView() }
         }
     }
 
@@ -74,19 +71,34 @@ struct SettingsBotToolsSection: View {
         guard let saved, !offered.contains(saved) else { return offered }
         return (offered + [saved]).sorted()
     }
+}
 
-    @ViewBuilder
-    private func row(_ kind: SettingsBotToolKind, of bot: SettingsBotToolsSnapshot.Bot, locale: Locale) -> some View {
-        let isKnown = bot.tools.wire != nil
-        Button { edited = Target(botID: bot.id, kind: kind) } label: {
+/// One list of one bot. The sheet belongs to the row that was tapped, which is on screen.
+private struct SettingsBotToolRow: View {
+    let model: SettingsBotToolsModel
+    let bot: SettingsBotToolsSnapshot.Bot
+    let kind: SettingsBotToolKind
+    let supportsExcept: Bool
+    @Environment(\.locale) private var locale
+    @State private var isEditing = false
+
+    var body: some View {
+        let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale), isKnown = bot.tools.wire != nil
+        Button {
+            model.startEditing()
+            isEditing = true
+        } label: {
             VStack(alignment: .leading, spacing: 2) {
                 Text(BotL10n.toolKind(kind, locale))
                 Text(BotL10n.toolSelection(bot.tools[kind], locale: locale)).font(.footnote).lineLimit(2)
+                if bot.tools[kind] == .unknown { Text(BotL10n.toolsUnknownForm(locale)).font(.footnote) }
             }
             .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
         }
-        .disabled(!isKnown || !model.canEdit)
-        if !isKnown, bot.tools[kind] == .unknown { Text(BotL10n.toolsUnknownForm(locale)).font(.footnote) }
+        .disabled(!isKnown || (!model.canEdit && !isEditing))
+        .sheet(isPresented: $isEditing) {
+            SettingsBotToolsEditor(model: model, bot: bot, kind: kind, supportsExcept: supportsExcept)
+        }
     }
 }
 
@@ -153,7 +165,7 @@ struct SettingsBotToolsEditor: View {
                     } footer: { Text(problem ?? BotL10n.toolsOnePerLine(locale)) }
                 }
                 Text(BotL10n.toolsLimitNote(locale)).font(.footnote)
-                if let error = model.error { Text(error).font(.footnote) }
+                if let error = model.saveError { Text(error).font(.footnote) }
             }
             .navigationTitle(bot.name)
             .toolbar {

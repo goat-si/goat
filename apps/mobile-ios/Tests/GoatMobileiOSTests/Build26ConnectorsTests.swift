@@ -69,7 +69,6 @@ final class Build26ConnectorsTests: XCTestCase {
         let first = await model.saveInstructions("Be brief. ", connectorID: "mail", editedFrom: "Reply in Korean.")
         XCTAssertEqual(first, .changedElsewhere("Reply in German."))
         XCTAssertEqual(sent, [])
-        XCTAssertEqual(model.error, SettingsConnectorL10n.instructionsChanged(GoatL10n.activeLocale))
         let second = await model.saveInstructions("Be brief. ", connectorID: "mail", editedFrom: "Reply in German.")
         XCTAssertEqual(second, .saved("Be brief."), "What the computer stored")
         XCTAssertEqual(sent, [.updateConnector(connectorID: "mail", customInstructions: "Be brief. ", accountAction: nil)])

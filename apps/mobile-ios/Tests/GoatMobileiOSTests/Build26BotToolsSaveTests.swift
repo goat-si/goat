@@ -62,11 +62,13 @@ final class Build26BotToolsSaveTests: XCTestCase {
         let first = await model.save(.names(["linear", "slack"]), kind: .mcpServers, botID: "helper", editedFrom: .names(["linear"]))
         XCTAssertFalse(first)
         XCTAssertTrue(hub.calls("update_bot").isEmpty)
-        XCTAssertEqual(model.error, BotL10n.toolsChanged(GoatL10n.activeLocale))
+        await model.refresh()
+        XCTAssertEqual(model.saveError, BotL10n.toolsChanged(GoatL10n.activeLocale), "It stays while the page follows the computer")
         let current = try XCTUnwrap(model.snapshot?.bots.first { $0.id == "helper" }?.tools.mcpServers)
         XCTAssertEqual(current, .names(["linear", "github"]), "The page now has the computer's list")
         let second = await model.save(.names(["linear", "slack"]), kind: .mcpServers, botID: "helper", editedFrom: current)
         XCTAssertTrue(second, "Saving again replaces it knowingly")
+        XCTAssertNil(model.saveError)
         XCTAssertEqual(sent(hub), ["botId": "helper", "tools": ["mcpServers": ["linear", "slack"], "skills": "all"]])
     }
 

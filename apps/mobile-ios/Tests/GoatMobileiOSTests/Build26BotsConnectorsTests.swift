@@ -56,16 +56,14 @@ final class Build26BotsConnectorsTests: XCTestCase {
     }
 
     func testAnEditKeepsTheComputerOfAThreadLink() async {
-        let calls = Build26ChatCalls(), model = model(calls), far = "11111111-2222-4333-8444-555555555555"
+        let calls = Build26ChatCalls(), model = model(calls)
         var row = queuedRow()
-        row.text = "Read [Thread: Far](thread:\(far):thr_9)"
+        row.text = "Read [Thread: Far](thread:env-2:thr_9)"
         model.replaceRows([row])
         await model.editMessageAction(rowID: "in-1")
         XCTAssertEqual(model.shownComposerText, "Read @Far")
-        let wire = ComposerContextSerializer.prepareForSend(
-            text: model.composerText, currentEnvironmentID: "env-1", threadRegistry: ComposerThreadMentionRegistry()
-        ).text
-        XCTAssertEqual(wire, "Read [Thread: Far](thread:\(far):thr_9)")
+        // What the host gets is in Build26AppClientTests.
+        XCTAssertEqual(model.composerText, "Read [Far](goat-thread://v1/env-2::thr_9)")
     }
 
     func testLeavingAnEditChangesNothing() async {
@@ -283,6 +281,7 @@ final class Build26BotsConnectorsTests: XCTestCase {
         let document = GoatBotReplyDocument.document(text, isStreaming: false)
         XCTAssertTrue(String(describing: document).contains("goat-thread://v1/env-2::thr_1"), "\(document)")
         XCTAssertEqual(GoatBotTaskSummaryView.words(text, palette: .light).runs.compactMap(\.link), [try XCTUnwrap(link)])
+        XCTAssertEqual(GoatBotThreadLinks.native("[any label](thread:thr_1)", namingMachine: true), "[any label](goat-thread://v1/thr_1)")
     }
 
     func testAThreadLinkOpensOnTheComputerThatHasIt() {

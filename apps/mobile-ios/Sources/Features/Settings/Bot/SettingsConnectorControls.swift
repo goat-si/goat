@@ -8,6 +8,8 @@ struct SettingsConnectorDetailControls: View {
     @State private var instructions = ""
     /// What the computer had when the text was filled in.
     @State private var savedInstructions = ""
+    /// Next to Save, where the person looks. The page shows its errors at the top.
+    @State private var instructionsNotice: String?
     @State private var accountID = ""
     @State private var accountLabel = ""
     @State private var removing: SettingsConnectorAccount?
@@ -51,8 +53,11 @@ struct SettingsConnectorDetailControls: View {
                         case .saved(let stored):
                             if instructions == text { instructions = stored }
                             savedInstructions = stored
-                        case .changedElsewhere(let current): savedInstructions = current
-                        case .failed: break
+                            instructionsNotice = nil
+                        case .changedElsewhere(let current):
+                            savedInstructions = current
+                            instructionsNotice = SettingsConnectorL10n.instructionsChanged(effectiveLocale)
+                        case .failed: instructionsNotice = model.error
                         }
                     }
                 } label: {
@@ -60,6 +65,12 @@ struct SettingsConnectorDetailControls: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(model.busy)
+            }
+            if let instructionsNotice {
+                Text(instructionsNotice)
+                    .font(.caption)
+                    .foregroundStyle(palette.danger.color)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

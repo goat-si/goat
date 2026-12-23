@@ -37,6 +37,18 @@ final class Build26AppClientTests: XCTestCase {
         model.cancelAllTasks()
     }
 
+    func testAnEditedMessageKeepsThreadLinksAndNamesTheQueueItSaw() async throws {
+        let hub = try await hub(), main = Fixtures.main, chat = Fixtures.chat
+        try await hub.client.goatBotEditQueued(botID: main, chatID: chat, inputID: "in-1", text: "Read [Far](goat-thread://v1/env-2::thr_9)")
+        XCTAssertEqual(hub.calls("edit_queued").last?["text"] as? String, "Read [Thread: Far](thread:env-2:thr_9)")
+        await Fixtures().emit([Fixtures.card(chat, title: "GOAT", status: "ready", extra: ["queueRevision": 7])], hub)
+        try await hub.client.goatBotEditQueued(
+            botID: main, chatID: chat, inputID: "in-1", text: "Read [Near](goat-thread://v1/\(Fixtures.hub)::thr_8)"
+        )
+        XCTAssertEqual(hub.calls("edit_queued").last?["text"] as? String, "Read [Thread: Near](thread:thr_8)", "Its own computer needs no name")
+        XCTAssertEqual(hub.calls("edit_queued").last?["expectedQueueRevision"] as? Int, 7)
+    }
+
     func testEveryNewBotCallReachesTheHostThroughTheAppsClient() async throws {
         let hub = try await hub()
         let client = await gated(hub.client), environment = Fixtures.hub, main = Fixtures.main, chat = Fixtures.chat

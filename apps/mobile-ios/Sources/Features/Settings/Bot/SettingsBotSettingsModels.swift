@@ -608,10 +608,7 @@ final class SettingsBotConnectorsModel {
         guard !busy else { return .failed }
         await refresh(preservingSnapshotOnFailure: true)
         guard error == nil, let current = instructions(of: connectorID) else { return .failed }
-        guard current == original else {
-            error = SettingsConnectorL10n.instructionsChanged(GoatL10n.activeLocale)
-            return .changedElsewhere(current)
-        }
+        guard current == original else { return .changedElsewhere(current) }
         let action = SettingsConnectorDetailAction.updateConnector(connectorID: connectorID, customInstructions: text, accountAction: nil)
         guard await performDetail(action) else { return .failed }
         // The computer may trim what it stores.

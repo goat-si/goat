@@ -295,12 +295,13 @@ struct GoatBotBotReplyView: View {
     @ViewBuilder
     private func prose(ink: Color) -> some View {
         if row.isFailure {
-            let blocks = viewModel.markdownByRowID[row.id] ?? MarkdownBlockParser.parseCached(row.text)
+            let text = GoatBotThreadLinks.native(row.text, namingMachine: true)
+            let blocks = (text == row.text ? viewModel.markdownByRowID[row.id] : nil) ?? MarkdownBlockParser.parseCached(text)
             if !blocks.isEmpty {
                 GoatBotMarkdownBlocksView(blocks: blocks, ink: ink)
             } else {
                 Text(ThreadInlineMarkdownRenderer.attributedString(
-                    for: row.text,
+                    for: text,
                     palette: palette,
                     baseFont: .callout,
                     baseColor: ink

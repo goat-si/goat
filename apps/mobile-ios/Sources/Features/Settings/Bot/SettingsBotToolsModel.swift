@@ -7,7 +7,10 @@ final class SettingsBotToolsModel {
     private let environmentID: String
     private let service: any SettingsBotToolsServing
     private(set) var snapshot: SettingsBotToolsSnapshot?
+    /// Why the page could not be read.
     private(set) var error: String?
+    /// Why the last change was not saved. It stays while the page follows the computer, until the next change.
+    private(set) var saveError: String?
     private(set) var isBusy = false
 
     init(environmentID: String, service: any SettingsBotToolsServing) {
@@ -37,6 +40,9 @@ final class SettingsBotToolsModel {
         return nil
     }
 
+    /// An editor starts without the words of an earlier one.
+    func startEditing() { saveError = nil }
+
     func save(
         _ selection: SettingsBotToolSelection, kind: SettingsBotToolKind, botID: String, editedFrom original: SettingsBotToolSelection
     ) async -> Bool {
@@ -51,6 +57,7 @@ final class SettingsBotToolsModel {
     private func change(_ body: (any SettingsBotToolsServing, String) async throws -> Void) async -> Bool {
         guard canEdit else { return false }
         isBusy = true
+        saveError = nil
         defer { isBusy = false }
         do {
             try await body(service, environmentID)
@@ -58,10 +65,10 @@ final class SettingsBotToolsModel {
             return true
         } catch is SettingsBotToolsChanged {
             await refresh()
-            self.error = BotL10n.toolsChanged(GoatL10n.activeLocale)
+            saveError = BotL10n.toolsChanged(GoatL10n.activeLocale)
             return false
         } catch {
-            self.error = SettingsBotErrorFormatter.message(error, fallback: BotL10n.toolsSaveFailed(GoatL10n.activeLocale))
+            saveError = SettingsBotErrorFormatter.message(error, fallback: BotL10n.toolsSaveFailed(GoatL10n.activeLocale))
             return false
         }
     }

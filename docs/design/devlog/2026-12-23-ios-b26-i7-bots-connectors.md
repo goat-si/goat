@@ -51,12 +51,22 @@ never overwrite what another device changed.
   host, because the app's wrapped client did not pass the call on; Web's `thread:` links were plain text in bot replies; a
   setting for all connectors sat inside one connector. All findings, P2 and P3 included, are fixed in the next commit.
   `Build26AppClientTests` now makes the new calls through the wrapped client.
-- Second red run: six of those fixes removed one by one in a scratch copy, six tests failed, one for each.
+- Second red run: six of those fixes removed one by one in a scratch copy. Five were proven by their tests. The sixth, the
+  computer of a thread link in an edited message, was not: its test also failed on `93ee791df6` itself, because the fix
+  there did not work. The full run of that commit shows it (5,410 tests, 86 skipped, 1 failure).
+- Review round 2 of `93ee791df6`: FAIL with one P0. The tools and cache sections never appeared, because the task that loads
+  them sat on a view with nothing in it. It also found the same cause behind the missing "saved messages" notice, save errors
+  that vanished, a notice far from its button, and thread links with other labels. All are fixed in the commit after it, with
+  the thread link. `Build26ScreenTests` hosts the two views on a real window.
+- Third red run, after all Build 26 tests passed on the real sources: each of the five testable fixes removed, and each one
+  made its test fail.
 - The pulse test alone: 20 of 20 runs passed on a loaded Mac.
 - Ratchets: every row at or under its ceiling. Discipline on the branch: 0 findings.
 
 ## Open Gaps
 
+- The two review rounds this lane may use are spent and both ended in FAIL. The commit that answers round 2 has not been
+  reviewed by anyone else.
 - NOT RUN: the new screens on a Simulator or phone against a paired host. No screenshots were taken.
 - NOT RUN: the pulse test on the Mac where it used to fail.
 - An older Slack host has no connection to list channels from, so its channel picker takes a typed ID only.

@@ -27,7 +27,9 @@ extension LiveGoatCoreClient {
     /// The host changes the words only. The message keeps its files and its place in the queue.
     public func goatBotEditQueued(botID: String, chatID: String, inputID: String, text: String) async throws {
         let target = try confirmedBotTarget(botID, thread: chatID)
-        let wireText = ComposerContextSerializer.prepareForSend(text: text, currentEnvironmentID: target.botEnvironmentID).text
+        let wireText = ComposerContextSerializer.prepareForSend(
+            text: GoatBotThreadLinks.namingOtherMachines(text, botMachineID: target.botEnvironmentID), currentEnvironmentID: target.botEnvironmentID
+        ).text
         var payload: [String: Any] = ["threadId": chatID, "inputId": inputID, "text": wireText]
         // The host refuses the edit when the queue has moved past what this phone last heard.
         let revision = [target.botEnvironmentID, target.transportEnvironmentID].lazy.compactMap {

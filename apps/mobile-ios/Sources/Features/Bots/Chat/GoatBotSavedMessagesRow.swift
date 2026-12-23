@@ -4,10 +4,12 @@ import SwiftUI
 struct GoatBotSavedMessagesRow: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    var delay: Duration = .seconds(2)
     @State private var isLate = false
 
     var body: some View {
-        Group {
+        // The stack keeps the task alive while there is nothing to show: a modifier on an empty view never runs.
+        VStack(spacing: 0) {
             if isLate {
                 Text(BotL10n.savedMessages(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                     .font(.caption)
@@ -18,7 +20,7 @@ struct GoatBotSavedMessagesRow: View {
             }
         }
         .task {
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: delay)
             if !Task.isCancelled { isLate = true }
         }
     }
