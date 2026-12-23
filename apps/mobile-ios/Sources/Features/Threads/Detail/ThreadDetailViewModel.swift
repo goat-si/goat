@@ -19,8 +19,11 @@ public final class ThreadDetailViewModel {
     public let modelAvailability = ComposerModelAvailability()
     /// Folds, groups and rows the reader opened; lives as long as this thread screen (RN `ThreadFeed.tsx:226-232`).
     public let feedState = ThreadFeedState()
+    /// Every live refresh reads the newest page, so a running turn rests this long between two of them.
+    static let liveRefreshRestMs: UInt64 = 500
     /// Coalesces live thread notifications targeting this view model without cancelling in-flight refreshes.
-    @ObservationIgnored private let liveRefreshCoalescer = LiveRefreshCoalescer()
+    @ObservationIgnored private let liveRefreshCoalescer = LiveRefreshCoalescer(minIntervalMs: liveRefreshRestMs)
+    @ObservationIgnored private var lastOpenRequests: OpenRequests?
     /// Where the messages came from and how the connection does (`ThreadDetailViewModel+Open.swift`).
     public let opening = ThreadOpenStatus()
 
@@ -482,16 +485,32 @@ public final class ThreadDetailViewModel {
         }
     }
 
-    /// Schedules a coalesced silent refresh when live thread events arrive for this thread.
-    public func requestLiveRefresh(debounceMs: UInt64 = 100) {
+    /// Schedules a coalesced silent refresh of this thread. The events of a running turn are not `urgent` and share the
+    /// pass after the rest. Everything else (a finished reply, the outbox, a connection that came back, an approval or a
+    /// question) is read at once.
+    public func requestLiveRefresh(debounceMs: UInt64 = 100, urgent: Bool = true) {
         // One page reads everything that arrives while the thread opens, so its events wait for one refresh together.
         if opening.isHolding {
             opening.heldRefresh = true
             return
         }
-        liveRefreshCoalescer.schedule(debounceMs: debounceMs) { [weak self] in
+        liveRefreshCoalescer.schedule(debounceMs: debounceMs, urgent: urgent) { [weak self] in
             await self?.refreshSilently(afterSave: false)
         }
+    }
+
+    private struct OpenRequests: Equatable {
+        var asks = 0, needsInput = false, needsDecision = false
+    }
+
+    /// True when the thread's card began or stopped waiting for an answer since the last live event.
+    private func openRequestsChanged() -> Bool {
+        guard let live = Self.readyLiveClient(client),
+              let target = try? live.resolveReadPageTarget(threadID: threadID, machineID: machineID),
+              let card = live.frames.threadList.lifecycleRecord(forScopedID: target.cacheScopedID) else { return false }
+        let now = OpenRequests(asks: card.openAsks, needsInput: card.needsInput, needsDecision: card.hasOpenApprovalOrOtherRequest)
+        defer { lastOpenRequests = now }
+        return now != lastOpenRequests ?? OpenRequests()
     }
 
     /// Awaits any scheduled live refresh (used by deterministic tests).
@@ -529,7 +548,7 @@ public final class ThreadDetailViewModel {
     public func handleLiveThreadNotification(_ userInfo: [AnyHashable: Any]?) {
         if case .failed = loadState, opening.client != nil, matchesLiveThreadNotification(userInfo) {
             opening.heardSinceFailure = true
-            requestLiveRefresh(debounceMs: 250)
+            requestLiveRefresh(debounceMs: 250, urgent: false)
             return
         }
         guard isDetailLoaded, matchesLiveThreadNotification(userInfo) else { return }
@@ -566,18 +585,9 @@ public final class ThreadDetailViewModel {
                 )
             }
             if !deltaText.isEmpty {
-                let nowMs = UInt64(max(0, (Date().timeIntervalSince1970 * 1000.0).rounded()))
-                _ = try? threadSessionBridge.enqueueSessionDelta(
-                    environmentID: sessionEnvironmentKey,
-                    threadID: sessionRawThreadID,
-                    delta: deltaText,
-                    nowMs: nowMs
-                )
                 applyStreamingDelta(deltaText, offsetUTF16: offsetUTF16, itemID: normalizedItemID)
             }
             if deltaIsFinal {
-                let nowMs = UInt64(max(0, (Date().timeIntervalSince1970 * 1000.0).rounded()))
-                _ = try? threadSessionBridge.flushDueSessionDeltas(nowMs: nowMs)
                 finalizeStreamingTail()
                 lastAppliedDeltaRevision = 0
                 lastAppliedZeroRevDeltaSignature = nil
@@ -586,7 +596,7 @@ public final class ThreadDetailViewModel {
             return
         }
         applyTurnControl()
-        requestLiveRefresh(debounceMs: 100)
+        requestLiveRefresh(debounceMs: 100, urgent: openRequestsChanged())
     }
 
     /// Handles a `.goatPendingOutboxDidChange` notification when the Rust outbox drains, retries,
