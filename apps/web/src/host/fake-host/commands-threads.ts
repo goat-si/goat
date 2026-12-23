@@ -25,7 +25,7 @@ export type ThreadCommandType =
   | "respond_worktree_cleanup_preview" | "workspace_search_entries" | "workspace_search_contents" | "list_worktrees"
   | "remove_worktree" | "clean_worktree_build_artifacts" | "get_thread_workspace_status" | "restore_thread_workspace" | "run_storage_cleanup"
   | "create_phone_invite" | "answer_phone_pairing" | "create_attachment_upload_url" | "list_computer_use_apps"
-  | "list_desktop_apps" | "revoke_computer_use_app" | "device_settings" | "list_bots" | "fleet_routing"
+  | "list_desktop_apps" | "revoke_computer_use_app" | "device_settings" | "list_bots" | "fleet_routing" | "cloud_agent"
   | "computer_use_permissions" | "computer_use_install_driver" | "live_view_take_control" | "live_view_release_control" | "live_view_navigate" | "live_view_close_tab" | "live_view_remote_guard" | "cancel_phone_invite"
   | "remove_phones" | "browse_directory" | "create_directory" | "workspace_create_directory" | "open_machine" | "set_machine_interest" | "set_machine_enabled"
   | "retry_machine" | "terminal_open_tui" | "terminal_list" | "terminal_close" | "terminal_clear" | "terminal_restart"
@@ -197,6 +197,9 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
       case "fleet_routing":
         // Fleet > Routing's Remote MCP Connect on another machine: the demo has none.
         return this.fail("not_available", "another machine's Remote MCP Connect is not available in the demo");
+      case "cloud_agent":
+        // Cloud agents (host_status.cloudAgents, never set here): the demo has none.
+        return this.fail("not_available", "cloud agents are not available in the demo");
       case "computer_use_permissions":
         if (this.computerUsePermissionsFixture !== null) {
           return this.ok({ computerUsePermissions: this.computerUsePermissionsFixture });

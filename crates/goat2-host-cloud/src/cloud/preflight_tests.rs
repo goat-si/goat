@@ -70,6 +70,7 @@ impl Lab {
         let generation = || Some(self.generation.load(Ordering::SeqCst));
         let probe = |asked: Vec<Repository>| async move {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            // discipline-allow: test-fixed-sleep paused test clock, no real wait
             tokio::time::sleep(takes).await;
             answer.map(|access| vec![says(access); asked.len()])
         };
@@ -237,6 +238,7 @@ async fn an_answer_from_before_a_change_is_not_kept() {
         let second = Duration::from_secs(1);
         let asked = lab.ask_slowly(&key, &repos, false, second, Ok(Access::Accessible));
         let changed = async {
+            // discipline-allow: test-fixed-sleep paused test clock, no real wait
             tokio::time::sleep(second / 2).await;
             if change == "sign-in" {
                 lab.generation.store(9, Ordering::SeqCst);

@@ -123,6 +123,7 @@ impl Scripted {
         let note = (what, call.account_id.clone(), call.wake);
         self.calls.lock().unwrap().push(note);
         let takes = *self.takes.lock().unwrap();
+        // discipline-allow: test-fixed-sleep paused test clock, no real wait
         tokio::time::sleep(takes).await;
         self.says
             .lock()
@@ -341,7 +342,9 @@ async fn a_start_whose_caller_goes_away_is_listed_as_unknown() {
     // The file says the same soon after.
     let limit = tokio::time::Instant::now() + Duration::from_secs(10);
     while !lab.file().contains(r#""lifecycle":"unknown""#) {
+        // discipline-allow: test-wall-clock paused test clock, no real wait
         assert!(tokio::time::Instant::now() < limit, "{}", lab.file());
+        // discipline-allow: test-fixed-sleep bounded poll of a condition
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -453,6 +456,7 @@ async fn a_slow_read_does_not_undo_a_later_step() {
     *lab.driver.takes.lock().unwrap() = second * 5;
     let read = lab.session(json!({ "kind": "session", "id": id, "refresh": true }));
     let stop = async {
+        // discipline-allow: test-fixed-sleep paused test clock, no real wait
         tokio::time::sleep(second).await;
         *lab.driver.takes.lock().unwrap() = Duration::ZERO;
         lab.driver.will(Ok(SessionUpdate {
@@ -480,6 +484,7 @@ async fn a_slow_message_does_not_undo_a_later_stop() {
     *lab.driver.takes.lock().unwrap() = second * 5;
     let send = lab.session(control(&id, json!({ "kind": "send", "text": "hi" })));
     let stop = async {
+        // discipline-allow: test-fixed-sleep paused test clock, no real wait
         tokio::time::sleep(second).await;
         *lab.driver.takes.lock().unwrap() = Duration::ZERO;
         let says = |lifecycle| {

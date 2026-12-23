@@ -60,6 +60,7 @@ async fn until(what: &str, done: impl Fn() -> bool) {
         if done() {
             return;
         }
+        // discipline-allow: test-fixed-sleep bounded poll of a condition
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("timed out waiting: {what}");
@@ -249,6 +250,7 @@ async fn a_start_goes_on_when_the_asking_machine_goes_away() {
     mesh.a.host.shutdown().await;
     mesh.ui_server.abort();
     // Long enough for Mac B to see the closed stream.
+    // discipline-allow: test-fixed-sleep lets the peer notice the closed stream; a shorter wait only makes the check weaker
     tokio::time::sleep(Duration::from_millis(300)).await;
     drop(closed);
     until("the start to finish", || runtime.finished.load(SeqCst) == 1).await;

@@ -153,7 +153,7 @@ Host-core budget: 36 lines added, 30 removed, net 6 of 40. The text of an unknow
 | Whether local changes were included | deferred to Cloud-PR-4 with the handoff preview |
 | Separate `succeeded` and `cancelled` states, `progress` and `summary` (`cloudTask.ts:11-14`) | not yet: the spec's states have none. Cloud-PR-2 adds states when a provider reports them, which older clients read |
 | Filtering the run list by provider (`cloudAgents.ts:251`) | deferred to Cloud-PR-4 with the list |
-| The command that repairs a sign-in (`cloudAgents.ts:108`) | the provider settings page already shows it |
+| The command that repairs a sign-in (`cloudAgents.ts:108`) | not here. The answer of a refused account names the reason, and Cloud-PR-4 decides what the page shows |
 | Least-loaded holder and hub default | dropped, the caller names the machine |
 | One automatic retry | dropped, a start costs money |
 
@@ -199,14 +199,19 @@ decision 21. P2 fixed: order of controls, a start without an id, a credential cu
 check, credentials in a remote's address, file writes on async threads, the text of an unknown start, the Devin mark on import. P2 open: Antigravity's
 automatic choice, below.
 
+Round 2 (last, commit `63774614d8f`): PASS, no P0 or P1.
+
 ## Verification Proofs
 
 Pending.
 
 ## Open Gaps
 
-- An Antigravity account with a Gemini key is left out of the automatic choice while its Google sign-in is signed out or at its limit, although the key may
-  work. Naming the account skips a limit but not a sign-in the provider closed. Cloud-PR-3 decides this with the driver.
+- An Antigravity account with a Gemini key is left out of the automatic choice while its Google sign-in is signed out or at its limit, or while the local
+  program is missing or fails its check, although the key may work. Naming the account skips a limit but not a sign-in the provider closed. Cloud-PR-3 decides this
+  with the driver. The change belongs in `goat2-host-engines`, outside the driver files.
+- A session on an account that this host's provider policy forbids can still be woken, messaged or given a higher cost limit. Reading, sleeping and stopping should
+  stay possible. Cloud-PR-2 should refuse the steps that add cost. No driver works before then, so the case cannot happen yet.
 - No test covers `no_proxy`, because it needs a changed process environment.
 - Rows of unknown sessions are never dropped, so the session file has no hard limit. A row whose session id is known settles when it is read again. One without an id stays until a later PR lets a person forget it.
 - The API hosts of Devin and Codex and the `task_` id format are unproven until their drivers use them.
