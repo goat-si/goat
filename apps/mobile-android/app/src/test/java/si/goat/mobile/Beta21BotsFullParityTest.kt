@@ -45,6 +45,7 @@ import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.goatBotRichContentScope
 import si.goat.mobile.features.bots.chat.registerGoatBot
 import si.goat.mobile.features.bots.pool.BotHostStatusStore
+import si.goat.mobile.features.bots.proactive.BotBriefingHiddenItems
 import si.goat.mobile.features.bots.work.approves
 import si.goat.mobile.features.inbox.InboxApprovalOption
 import si.goat.mobile.features.settings.M4CBiometricAuthorizer
@@ -92,6 +93,7 @@ class Beta21BotsFullParityTest {
         controller?.pause()?.stop()?.destroy()
         ThreadHtmlRenderCache.clearForTests()
         BotHostStatusStore.clear("env-1")
+        BotBriefingHiddenItems.resetForTests()
         ShadowLooper.idleMainLooper()
         Locale.setDefault(previousLocale)
     }
@@ -451,7 +453,17 @@ class Beta21BotsFullParityTest {
         .put("draftText", "Tomorrow.").put("status", "pending").put("createdAtMs", 1L)
 
     @Test
-    fun p115_briefingShowsInChatAndSnoozesMutesOpensAndDismisses() {
+    fun p115_aBriefingCanBeDismissed() {
+        briefings.put(briefing())
+        openChat()
+        shows("Two things need you")
+        tap("Dismiss briefing")
+        assertEquals("b1", proactive("dismiss_briefing").single().getString("briefingId"))
+        hides("Two things need you")
+    }
+
+    @Test
+    fun p115_briefingShowsInChatAndSnoozesMutesAndOpens() {
         briefings.put(briefing())
         val opened = ArrayList<String>()
         openChat(opened)
@@ -460,21 +472,20 @@ class Beta21BotsFullParityTest {
         shows("CI is red")
         tap("Why this fired, CI is red")
         shows("The check failed twice")
+        tap("Open thread")
+        assertEquals(listOf("env-1/thr-ci"), opened)
+        assertEquals("b1", proactive("mark_briefing_read").single().getString("briefingId"))
         tap("Snooze, CI is red")
         tap("1 hour")
         val snooze = proactive("snooze_item").single()
         assertEquals("pr:42", snooze.getString("causeKey"))
         assertTrue(snooze.getLong("untilMs") > System.currentTimeMillis())
+        hides("CI is red")
         tap("Mute, Ana asked about the release")
         val mute = proactive("mute_source").single()
         assertEquals("slack", mute.getString("kind"))
         assertEquals("slack:C42", mute.getString("sourceId"))
         assertTrue(mute.getBoolean("muted"))
-        tap("Open thread")
-        assertEquals(listOf("env-1/thr-ci"), opened)
-        assertEquals("b1", proactive("mark_briefing_read").single().getString("briefingId"))
-        tap("Dismiss briefing")
-        assertEquals("b1", proactive("dismiss_briefing").single().getString("briefingId"))
         hides("Two things need you")
     }
 

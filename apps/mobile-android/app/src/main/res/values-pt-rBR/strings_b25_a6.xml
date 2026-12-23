@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="b25_link_failed">Não foi possível abrir o link.</string>
+    <string name="b25_open_issue">Abrir issue</string>
+    <string name="b25_open_link">Abrir link</string>
+    <string name="b25_open_named">Abrir %1$s</string>
+    <string name="b25_bots_search">Pesquisar bots</string>
+    <string name="b25_bots_search_clear">Limpar pesquisa de bots</string>
+    <string name="b25_bots_search_none">Nenhum bot corresponde à pesquisa.</string>
     <string name="b25_bot_mode_direct_only">Conecte-se diretamente a este computador para mudar o modo de permissão.</string>
 </resources>

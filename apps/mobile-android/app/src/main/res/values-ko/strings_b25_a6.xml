@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="b25_link_failed">링크를 열지 못했어요.</string>
+    <string name="b25_open_issue">이슈 열기</string>
+    <string name="b25_open_link">링크 열기</string>
+    <string name="b25_open_named">%1$s 열기</string>
+    <string name="b25_bots_search">봇 검색</string>
+    <string name="b25_bots_search_clear">봇 검색 지우기</string>
+    <string name="b25_bots_search_none">검색과 일치하는 봇이 없어요.</string>
     <string name="b25_bot_mode_direct_only">권한 모드를 바꾸려면 이 컴퓨터에 직접 연결하세요.</string>
 </resources>

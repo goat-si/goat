@@ -34,6 +34,7 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.features.bots.proactive.BotBriefingHiddenItems
 
 // A client without full bot RPCs still exposes the bot's real conversation via BotProfile.sessionThreadId.
 internal val BotSummary.scopedSessionId: String?
@@ -58,9 +59,9 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
         val navigator = LocalGoatNavigator.current
         val appContext = LocalContext.current.applicationContext
         remember(appContext) {
-            GoatBotVisitStore.attachStore(
-                FleetPreferences(appContext.getSharedPreferences("goat2_bot_visits", Context.MODE_PRIVATE)),
-            )
+            val preferences = FleetPreferences(appContext.getSharedPreferences("goat2_bot_visits", Context.MODE_PRIVATE))
+            GoatBotVisitStore.attachStore(preferences)
+            BotBriefingHiddenItems.attachStore(preferences)
             true
         }
         val viewModel = rememberGoatBotViewModel(coreClient, bot.botId, bot.rosterEnvironmentId)
@@ -164,7 +165,7 @@ internal fun goatBotRichContentScope(
         onVisualFollowUp = if (online) { prompt, _ -> viewModel.sendFollowUp(prompt) } else null,
         onGenUiOpenFile = openFile,
         onGenUiFollowUp = if (online) { text -> viewModel.sendFollowUp(text) } else null,
-        onGenUiComposerPrefill = { draft -> viewModel.tryApplyDraft(draft, showOccupiedAlert = false) },
+        onGenUiComposerPrefill = { draft -> viewModel.tryApplyDraft(draft, showOccupiedAlert = true) },
     )
 }
 

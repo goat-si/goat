@@ -3,9 +3,13 @@ package si.goat.mobile
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.compose.material3.Text
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.ComposeView
@@ -16,6 +20,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.AnnotatedString
 import java.io.File
 import java.time.Duration
 import java.util.Locale
@@ -46,11 +51,20 @@ import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
+import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.bots.chat.GoatBotChatScreen
 import si.goat.mobile.features.bots.chat.GoatBotFullService
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
+import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
+import si.goat.mobile.features.bots.chat.GoatBotUserText
+import si.goat.mobile.features.bots.forgeLinkRoute
+import si.goat.mobile.features.bots.chat.goatBotRichContentScope
+import si.goat.mobile.features.bots.proactive.BotBriefingHiddenItems
+import si.goat.mobile.features.bots.tab.BotsScreen
+import si.goat.mobile.features.bots.tab.BotsTabState
 import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
 import si.goat.mobile.features.settings.M4CResult
@@ -58,7 +72,6 @@ import si.goat.mobile.features.settings.RustPreferencesStoreAdapter
 import si.goat.mobile.features.settings.RustWave2SettingsAdapter
 import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsConnectorAccess
-import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.SettingsRoute
 import si.goat.mobile.features.settings.SettingsScope
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
@@ -68,9 +81,17 @@ import si.goat.mobile.features.settings.bot.ConnectorOAuthOutcome
 import si.goat.mobile.features.settings.bot.ConnectorOAuthReturns
 import si.goat.mobile.features.settings.bot.parseConnectorOAuthReturn
 import si.goat.mobile.features.settings.machines.SettingsEnvironmentDetailScreen
+import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.pages.SettingsSubScreen
 import si.goat.mobile.features.threads.list.ThreadListSettingsStore
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatThreadTarget
+import si.goat.mobile.navigation.LocalGoatNavigator
 
 /** Beta .25 lane A6: bots, connectors and Inbox, driven through the real services and pages against a fake computer. */
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
@@ -90,6 +111,7 @@ class Beta25BotsConnectorsInboxTest {
     @After
     fun tearDown() {
         openUi?.close()
+        BotBriefingHiddenItems.resetForTests()
         LiveSettingsSuiteRuntimeBindings.liveViewHttp = null
         LiveSettingsSuiteRuntimeBindings.updateScope(SettingsScope())
         RustPreferencesStoreAdapter.resetForTests()
@@ -212,7 +234,251 @@ class Beta25BotsConnectorsInboxTest {
         assertFalse(live.load().goatBot.keepMemorySeparate)
     }
 
+    // ---- D2-NEW-18: reading a chat reaches the computer ----
+
+    @Test
+    fun d2new18_openingAChatNamesTheLastLineThatWasRead() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        val chat = live.chat()
+        opened(chat)
+        live.emitLines("thr-main", 41, 42)
+        chat.markVisited("thr-main", 1_000L)
+        val sent = live.sent("mark_read").single()
+        assertEquals("thr-main", sent.getString("threadId"))
+        assertEquals("The computer refuses mark_read without seq", 42L, sent.optLong("seq"))
+    }
+
+    @Test
+    fun d2new18_aReadMarkTheComputerDidNotTakeIsSentAgain() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        val chat = live.chat()
+        opened(chat)
+        live.emitLines("thr-main", 7)
+        live.refuse += "mark_read"
+        chat.markVisited("thr-main", 1_000L)
+        assertEquals(1, live.sent("mark_read").size)
+        live.refuse -= "mark_read"
+        opened(chat)
+        assertEquals("Sent again with the next load", 2, live.sent("mark_read").size)
+        opened(chat)
+        assertEquals("And only once", 2, live.sent("mark_read").size)
+    }
+
+    // ---- D2-NEW-10: Snooze and Mute on a briefing ----
+
+    @Test
+    fun d2new10_aSnoozedItemLeavesTheBriefingAndStaysAwayAfterTheChatIsOpenedAgain() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        live.answers["proactive_action"] = { briefingAnswer() }
+        val ui = renderChat(live)
+        ui.await("the briefing") { ui.has("CI is red") }
+        ui.click("Snooze, CI is red")
+        ui.click("1 hour")
+        ui.await("the snoozed item to leave") { !ui.has("CI is red") }
+        assertTrue("The others stay", ui.has("Ana asked"))
+        val again = renderChat(live)
+        again.await("the briefing") { again.has("Ana asked") }
+        assertFalse("The computer sends the same briefing again", again.has("CI is red"))
+    }
+
+    @Test
+    fun d2new10_muteHidesEveryItemOfThatSource() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        live.answers["proactive_action"] = { briefingAnswer() }
+        val ui = renderChat(live)
+        ui.await("the briefing") { ui.has("Ana asked") }
+        ui.click("Mute, Ana asked about the release")
+        ui.await("both items of the channel to leave") { !ui.has("Ana asked") && !ui.has("Bo asked") }
+        assertTrue(ui.has("CI is red"))
+    }
+
+    @Test
+    fun d2new10_aRefusedSnoozeHidesNothing() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        live.answers["proactive_action"] = { action ->
+            if (action.getJSONObject("action").getString("action") == "snooze_item") null else briefingAnswer()
+        }
+        val ui = renderChat(live)
+        ui.await("the briefing") { ui.has("CI is red") }
+        ui.click("Snooze, CI is red")
+        ui.click("1 hour")
+        ui.await("the refusal") { ui.has("Host rejected") }
+        assertTrue(ui.has("CI is red"))
+    }
+
+    // ---- In-app pull request and issue links from a briefing ----
+
+    @Test
+    fun links_aBriefingsPullRequestOpensInTheApp() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        live.emitProjects()
+        live.answers["proactive_action"] = { briefingAnswer("https://github.com/Acme/Widgets/pull/42") }
+        val navigator = navigatorWith(GoatRouteName.PullRequest)
+        val ui = renderChat(live, navigator)
+        ui.await("the briefing") { ui.has("CI is red") }
+        ui.click("Open PR, CI is red")
+        assertEquals(GoatRoute.PullRequest(ENV, "proj-widgets", "Acme/Widgets", 42), navigator.topRoute)
+        assertTrue("No browser", shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity == null)
+    }
+
+    @Test
+    fun links_aPullRequestOfAnUnknownRepositoryOpensInTheBrowser() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        live.emitProjects()
+        live.answers["proactive_action"] = { briefingAnswer("https://github.com/other/repo/pull/7") }
+        val navigator = navigatorWith(GoatRouteName.PullRequest)
+        val ui = renderChat(live, navigator)
+        ui.await("the briefing") { ui.has("CI is red") }
+        ui.click("Open PR, CI is red")
+        assertEquals(null, navigator.topRoute)
+        assertEquals("https://github.com/other/repo/pull/7", shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity?.dataString)
+    }
+
+    // ---- CT-15 and A-09: links in the person's own messages ----
+
+    @Test
+    fun ct15_aThreadLinkInAMessageReadsAsItsTitleAndOpensTheThread() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        val navigator = navigatorWith(GoatRouteName.Thread)
+        val ui = renderChat(live, navigator)
+        live.emitUserMessage("thr-main", 5, "Look at [Fix login](goat-thread://v1/thr-main) please")
+        ui.await("the message") { ui.has("Look at") }
+        assertFalse("No raw link: ${ui.texts()}", ui.has("goat-thread://"))
+        assertTrue(ui.has("Look at Fix login please"))
+        ui.act("Open Fix login")
+        assertEquals("thr-main", ((navigator.topRoute as? GoatRoute.Thread)?.target as? GoatThreadTarget.Existing)?.ref?.threadId)
+    }
+
+    @Test
+    fun ct15_copyGivesTheTitleAndNotTheAddress() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        val ui = renderChat(live)
+        live.emitUserMessage("thr-main", 5, "Look at [Fix login](goat-thread://v1/thr-main)")
+        ui.await("the message") { ui.has("Look at") }
+        ui.act("Copy")
+        val clipboard = RuntimeEnvironment.getApplication().getSystemService(android.content.ClipboardManager::class.java)
+        assertEquals("Look at @Fix login", clipboard.primaryClip?.getItemAt(0)?.text.toString())
+    }
+
+    @Test
+    fun a09_aWebAddressInAMessageOpensInTheAppWhenItCan() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        live.emitProjects()
+        val navigator = navigatorWith(GoatRouteName.IssueDetail)
+        val ui = renderChat(live, navigator)
+        live.emitUserMessage("thr-main", 5, "See https://github.com/Acme/Widgets/issues/9, thanks. `https://github.com/Acme/Widgets/issues/1`")
+        ui.await("the message") { ui.has("See https") }
+        assertFalse("An address in code is not a link", ui.actions().any { it.endsWith("issues/1") })
+        ui.act("Open https://github.com/Acme/Widgets/issues/9")
+        assertEquals(GoatRoute.IssueDetail(ENV, "proj-widgets", "github.com", "Acme/Widgets", 9), navigator.topRoute)
+        assertTrue("The menu of the message stays", "Copy" in ui.actions())
+    }
+
+    @Test
+    fun a09_anAddressEndsWhereTheSentenceGoesOn() {
+        fun addresses(text: String) = GoatBotUserText.linked(text).links.map { it.href }
+        assertEquals(listOf("https://a.dev/x"), addresses("(see https://a.dev/x)."))
+        assertEquals(listOf("https://en.wikipedia.org/wiki/Goat_(animal)"), addresses("https://en.wikipedia.org/wiki/Goat_(animal)!"))
+        assertEquals(listOf("https://a.dev/1", "https://a.dev/2"), addresses("https://a.dev/1, https://a.dev/2"))
+        assertEquals(emptyList<String>(), addresses("![img](goat-thread://v1/t) and plain words"))
+    }
+
+    @Test
+    fun a04_onlyAKnownRepositorysPageOpensInTheApp() {
+        val known = mapOf("github.com/acme/widgets" to "p1", "gitlab.example.com/team/sub/app" to "p2")
+        fun route(url: String) = forgeLinkRoute(url, ENV, known)
+        assertEquals(GoatRoute.PullRequest(ENV, "p1", "Acme/Widgets", 42), route("https://github.com/Acme/Widgets/pull/42/files#diff-1"))
+        assertEquals(GoatRoute.PullRequest(ENV, "p2", "team/sub/app", 7), route("https://gitlab.example.com/team/sub/app/-/merge_requests/7"))
+        assertEquals(GoatRoute.IssueDetail(ENV, "p2", "gitlab.example.com", "team/sub/app", 3), route("https://gitlab.example.com/team/sub/app/-/issues/3"))
+        assertEquals(null, route("https://github.com/Acme/Widgets/issues"))
+        assertEquals(null, route("https://github.com/other/repo/pull/1"))
+        assertEquals("Another host with the same path", null, route("https://evil.example/acme/widgets/pull/42"))
+        assertEquals(null, route("https://github.com@evil.example/acme/widgets/pull/42"))
+    }
+
+    // ---- BO-14: bot search ----
+
+    @Test
+    fun bo14_theSearchFindsABotByNameAndByItsLastLine() = runTest {
+        val live = attachLive()
+        val ui = renderBots(live)
+        ui.await("the roster") { ui.has("Scout") && ui.has("Archivist") }
+        ui.type("Search bots", "sco")
+        ui.await("only Scout") { ui.has("Scout") && !ui.has("Archivist") }
+        ui.type("Search bots", "nobody")
+        ui.await("the empty result") { ui.has("No bots match") }
+    }
+
+    // ---- GP-08: a command card with text in the composer ----
+
+    @Test
+    fun gp08_aCommandCardSaysWhyItCannotFillTheComposer() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        val viewModel = GoatBotFullViewModel(service = live.chat())
+        shadowOf(Looper.getMainLooper()).idle()
+        viewModel.updateComposer("half a thought")
+        val scope = goatBotRichContentScope(live.client, viewModel.uiState.value.snapshot, navigatorWith(), viewModel)
+        assertEquals(false, scope.onGenUiComposerPrefill?.invoke("git status"))
+        assertTrue("The person is told", viewModel.uiState.value.draftOccupiedAlertVisible)
+        assertEquals("half a thought", viewModel.uiState.value.composerText)
+    }
+
     // ---- Harness ----
+
+    private fun briefingAnswer(pullRequest: String = "https://github.com/acme/widgets/pull/42"): String {
+        fun item(cause: String, kind: String, title: String, source: String) = JSONObject().put("causeKey", cause).put("sourceKind", kind)
+            .put("title", title).put("summary", "").put("sourceLabel", source).put("muteSourceId", source).put("whySurfaced", "Because")
+        val items = JSONArray()
+            .put(item("pr:42", "github", "CI is red", "acme/widgets").put("externalUrl", pullRequest))
+            .put(item("slack:1", "slack", "Ana asked about the release", "slack:C42"))
+            .put(item("slack:2", "slack", "Bo asked about the budget", "slack:C42"))
+        val briefing = JSONObject().put("id", "b1").put("botId", "goat").put("kind", "morning_briefing").put("title", "Three things")
+            .put("summary", "").put("status", "unread").put("createdAtMs", 1L).put("items", items)
+        return JSONObject().put("proactive", JSONObject().put("briefings", JSONArray().put(briefing)).put("drafts", JSONArray())).toString()
+    }
+
+    private fun navigatorWith(vararg names: GoatRouteName): GoatNavigator {
+        val registry = GoatDestinationRegistry()
+        names.forEach { name -> registry.register(name) { Text(name.name) } }
+        return GoatNavigator(GoatNavigationState(), registry, onUnregisteredRoute = {})
+    }
+
+    private fun renderChat(live: Live, navigator: GoatNavigator = navigatorWith()): Ui {
+        val viewModel = GoatBotFullViewModel(service = live.chat())
+        return render {
+            CompositionLocalProvider(LocalGoatNavigator provides navigator) {
+                val state by viewModel.uiState.collectAsState()
+                GoatBotChatScreen(
+                    viewModel = viewModel, onBack = {}, onOpenArtifact = null, useAmbientNavigator = true,
+                    richContentScope = goatBotRichContentScope(live.client, state.snapshot, navigator, viewModel),
+                )
+            }
+        }
+    }
+
+    private fun TestScope.renderBots(live: Live): Ui {
+        live.emit("""{"type":"cards_reset","subId":"sub-cards"}""")
+        for ((id, name) in listOf("goat" to "GOAT", "scout" to "Scout", "arch" to "Archivist")) {
+            val bot = JSONObject().put("botId", id).put("role", if (id == "goat") "main" else "member").put("name", name)
+                .put("purpose", "").put("sessionThreadId", "thr-$id")
+                .put("defaultModelSelection", JSONObject().put("instanceId", "claude").put("model", "claude-opus"))
+            live.emit(JSONObject().put("type", "bot_changed").put("subId", "sub-cards").put("bot", bot).toString())
+        }
+        live.emit("""{"type":"cards_caught_up","subId":"sub-cards"}""")
+        val state = BotsTabState(live.client, InMemoryFleetKeyValueStore(), backgroundScope, {}, { _, _ -> }, { true })
+        return render { BotsScreen(live.client, state, onOpenPairing = null, onManageMachines = null) }
+    }
 
     private suspend fun opened(chat: GoatBotFullService): GoatBotFullSnapshot = (chat.loadSnapshot() as M4CResult.Success).value
 
@@ -270,6 +536,8 @@ class Beta25BotsConnectorsInboxTest {
         var snapshotStatus = 200
         var bots: JSONArray? = JSONArray()
         val refuse = mutableSetOf<String>()
+        /** Answers by method; null refuses the request. */
+        val answers = mutableMapOf<String, (JSONObject) -> String?>()
         val requests = java.util.concurrent.CopyOnWriteArrayList<Triple<String, String, String?>>()
         val service get() = client.settingsSuite
 
@@ -299,6 +567,24 @@ class Beta25BotsConnectorsInboxTest {
             emit("""{"type":"cards_caught_up","subId":"sub-cards"}""")
         }
 
+        fun emitLines(threadId: String, vararg seqs: Long) {
+            val lines = seqs.joinToString(",") { seq ->
+                """{"seq":$seq,"type":"item.completed","at":"2026-12-23T08:00:00Z","item":{"id":"i$seq","type":"assistant_message","text":"Line $seq"}}"""
+            }
+            emit("""{"type":"thread_event_batch","threadId":"$threadId","lines":[$lines]}""")
+        }
+
+        fun emitUserMessage(threadId: String, seq: Long, text: String) {
+            val item = JSONObject().put("id", "u$seq").put("messageId", "in$seq").put("type", "user_message").put("text", text)
+            val line = JSONObject().put("seq", seq).put("type", "item.completed").put("at", "2026-12-23T08:00:00Z").put("item", item)
+            emit(JSONObject().put("type", "thread_event_batch").put("threadId", threadId).put("lines", JSONArray().put(line)).toString())
+        }
+
+        fun emitProjects() = emit(
+            """{"type":"projects","projects":[{"id":"proj-widgets","title":"Widgets","workspaceRoot":"/work/widgets",
+                "repositoryIdentity":{"canonicalKey":"github.com/acme/widgets"}}]}""",
+        )
+
         fun chat(): GoatBotFullService = client.goatBotFull(null, ENV)
 
         fun emitMainBot(fastRouting: JSONObject?) {
@@ -323,7 +609,11 @@ class Beta25BotsConnectorsInboxTest {
                     .put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray()),
             ).toString(),
         )
-        live.bridge.rpcResponder = { rpc -> if (rpc.method in live.refuse) false to "refused by the computer" else true to "{}" }
+        live.bridge.rpcResponder = { rpc ->
+            val answer = live.answers[rpc.method]
+            val body = if (answer == null) "{}" else answer(JSONObject(rpc.paramsJson))
+            if (rpc.method in live.refuse || body == null) false to "refused by the computer" else true to body
+        }
         live.client = LiveGoatCoreClient(
             penChannel = PenChannel.DEV, bridge = live.bridge, secretStore = store,
             ioDispatcher = UnconfinedTestDispatcher(testScheduler), applicationContext = context,
@@ -426,6 +716,23 @@ class Beta25BotsConnectorsInboxTest {
         }?.config?.getOrNull(SemanticsProperties.ToggleableState)?.let { it == ToggleableState.On }
 
         fun click(label: String) = clickEnabled(label)
+
+        private fun customActions() = nodes().flatMap { it.config.getOrNull(SemanticsActions.CustomActions).orEmpty() }
+
+        fun actions(): List<String> = customActions().map { it.label }
+
+        fun act(label: String) {
+            val action = customActions().lastOrNull { it.label == label } ?: throw AssertionError("No action '$label' in ${actions()}")
+            action.action()
+            settle()
+        }
+
+        fun type(fieldLabel: String, text: String) {
+            val field = nodes().lastOrNull { node -> textsOf(node).any { it == fieldLabel } && node.config.getOrNull(SemanticsActions.SetText) != null }
+                ?: throw AssertionError("No '$fieldLabel' field in ${texts()}")
+            field.config[SemanticsActions.SetText].action?.invoke(AnnotatedString(text))
+            settle()
+        }
 
         fun clickEnabled(label: String, index: Int = 0) {
             val target = clickable(label).filter { it.enabled() }.getOrNull(index) ?: throw AssertionError("No enabled '$label' in ${texts()}")

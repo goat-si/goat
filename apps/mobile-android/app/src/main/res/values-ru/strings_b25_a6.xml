@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="b25_link_failed">Не удалось открыть ссылку.</string>
+    <string name="b25_open_issue">Открыть задачу</string>
+    <string name="b25_open_link">Открыть ссылку</string>
+    <string name="b25_open_named">Открыть %1$s</string>
+    <string name="b25_bots_search">Поиск ботов</string>
+    <string name="b25_bots_search_clear">Очистить поиск ботов</string>
+    <string name="b25_bots_search_none">Нет ботов, соответствующих запросу.</string>
     <string name="b25_bot_mode_direct_only">Чтобы изменить режим разрешений, подключитесь к этому компьютеру напрямую.</string>
 </resources>

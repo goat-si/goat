@@ -103,6 +103,8 @@ internal class LiveGoatBotFullService(
     @Volatile private var lastSnapshot: GoatBotFullSnapshot? = null
     private val modelSelectGeneration = AtomicLong(0L)
 
+    private val readMarks = LiveGoatBotReadMarks(runtime, ::freshCid)
+
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     private fun resolveRoute(): BotTargetRoute =
@@ -377,6 +379,7 @@ internal class LiveGoatBotFullService(
                 }
             }
         }
+        if (connected && rawTid != null) readMarks.retry(route, rawTid)
         return M4CResult.Success(buildSnapshot(route, profile))
     }
 
@@ -468,6 +471,7 @@ internal class LiveGoatBotFullService(
             followUpDefault = LiveGoatBotParityCalls.followUpDefault(settingsService),
             availability = if (online) GoatBotAvailability.READY else GoatBotAvailability.OFFLINE,
             environmentId = route.effectiveEnvId,
+            repositories = botRepositories(runtime, route.effectiveEnvId),
             computersCount = ws.hosts.size,
             hiddenSuggestions = hiddenSuggestions.toSet(),
             taskSearchSupported = true,
@@ -579,11 +583,8 @@ internal class LiveGoatBotFullService(
     }
 
     override suspend fun markVisited(threadId: String, visitedAtMillis: Long) {
-        val route = resolveRoute(); val rawTid = LiveGoatBotFullSupport.stripRawThreadId(threadId)
-        if (rawTid.isBlank()) return
-        runtime.frames.markThreadVisitedLocally(HostScopedThreadId.format(route.effectiveEnvId, rawTid), visitedAtMillis)
-        val params = JSONObject().put("threadId", rawTid).withRoute(route, runtime, includeExpectedPoolOwner = false)
-        runCatching { runtime.performCanonicalRpc(route.transportEnvId, LiveGoatCoreClient.METHOD_MARK_READ, params, freshCid()) }
+        val rawTid = LiveGoatBotFullSupport.stripRawThreadId(threadId)
+        if (rawTid.isNotBlank()) readMarks.read(resolveRoute(), rawTid, visitedAtMillis)
     }
 
     override suspend fun setRoutineEnabled(routineId: String, enabled: Boolean): M4CResult<GoatBotFullSnapshot> {

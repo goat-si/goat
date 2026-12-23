@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="b25_link_failed">无法打开链接。</string>
+    <string name="b25_open_issue">打开 Issue</string>
+    <string name="b25_open_link">打开链接</string>
+    <string name="b25_open_named">打开 %1$s</string>
+    <string name="b25_bots_search">搜索机器人</string>
+    <string name="b25_bots_search_clear">清除机器人搜索</string>
+    <string name="b25_bots_search_none">没有匹配的机器人。</string>
     <string name="b25_bot_mode_direct_only">要更改权限模式，请直接连接到这台电脑。</string>
 </resources>

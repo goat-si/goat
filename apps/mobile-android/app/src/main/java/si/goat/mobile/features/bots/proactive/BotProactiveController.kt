@@ -47,13 +47,25 @@ data class BotDraftReview(
     val needsCheck: Boolean get() = !preparing && !sending && challenge == null
 }
 
-data class BotProactiveUiState(val busy: Boolean = false, val error: String? = null, val review: BotDraftReview? = null)
+data class BotProactiveUiState(
+    val busy: Boolean = false,
+    val error: String? = null,
+    val review: BotDraftReview? = null,
+    /** Snoozed and muted items by briefing. */
+    val hidden: Map<String, Set<String>> = emptyMap(),
+)
 
-/** The briefing the chat shows: the newest unread one of this bot. The host calls the main bot goat, older clients main. */
-fun unreadBriefing(state: GoatBotProactiveState, botId: String?): GoatBotProactiveBriefing? {
+/**
+ * The briefing the chat shows: the newest unread one of this bot, without its [hidden] items. One whose items are all
+ * hidden is skipped. The host calls the main bot goat, older clients main.
+ */
+fun unreadBriefing(state: GoatBotProactiveState, botId: String?, hidden: Map<String, Set<String>> = emptyMap()): GoatBotProactiveBriefing? {
     val main = setOf("goat", "main")
-    return state.briefings.firstOrNull { briefing ->
-        briefing.unread && (briefing.botId == null || briefing.botId == botId || (briefing.botId in main && botId in main))
+    return state.briefings.firstNotNullOfOrNull { briefing ->
+        val ours = briefing.botId == null || briefing.botId == botId || (briefing.botId in main && botId in main)
+        if (!briefing.unread || !ours) return@firstNotNullOfOrNull null
+        val items = briefing.items.filterNot { it.causeKey in hidden[briefing.id].orEmpty() }
+        briefing.copy(items = items).takeIf { items.isNotEmpty() || briefing.items.isEmpty() }
     }
 }
 
@@ -69,7 +81,7 @@ class BotProactiveController(
     private val zone: ZoneId,
     private val apply: (GoatBotProactiveState) -> Unit,
 ) {
-    private val _state = MutableStateFlow(BotProactiveUiState())
+    private val _state = MutableStateFlow(BotProactiveUiState(hidden = BotBriefingHiddenItems.all()))
     val state: StateFlow<BotProactiveUiState> = _state.asStateFlow()
 
     /** Reads the briefings. An older host does not know them, so a failed read stays silent. */
@@ -83,21 +95,27 @@ class BotProactiveController(
 
     fun dismiss(briefing: GoatBotProactiveBriefing) = act { service.dismissProactiveBriefing(briefing.id) }
 
-    fun snooze(item: GoatBotProactiveBriefingItem, preset: BotSnoozePreset) = act {
+    fun snooze(briefing: GoatBotProactiveBriefing, item: GoatBotProactiveBriefingItem, preset: BotSnoozePreset) = act({ hide(briefing, listOf(item)) }) {
         service.snoozeProactiveItem(item.causeKey, preset.untilMs(clock(), zone))
     }
 
-    fun mute(item: GoatBotProactiveBriefingItem) {
+    /** Mutes the source, so every item of [briefing] that came from it goes. */
+    fun mute(briefing: GoatBotProactiveBriefing, item: GoatBotProactiveBriefingItem) {
         val kind = item.sourceKind ?: return
         val sourceId = item.muteSourceId ?: return
-        act { service.muteProactiveSource(kind, sourceId, muted = true) }
+        act({ hide(briefing, briefing.items.filter { it.muteSourceId == sourceId }) }) { service.muteProactiveSource(kind, sourceId, muted = true) }
+    }
+
+    private fun hide(briefing: GoatBotProactiveBriefing, items: List<GoatBotProactiveBriefingItem>) {
+        val hidden = BotBriefingHiddenItems.hide(briefing.id, items.map { it.causeKey })
+        _state.update { it.copy(hidden = hidden) }
     }
 
     fun markRead(briefing: GoatBotProactiveBriefing) = act { service.markProactiveBriefingRead(briefing.id) }
 
     fun reportError(message: String) = _state.update { it.copy(error = message) }
 
-    private fun act(call: suspend () -> M4CResult<GoatBotProactiveState>) {
+    private fun act(onDone: () -> Unit = {}, call: suspend () -> M4CResult<GoatBotProactiveState>) {
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, error = null) }
         scope.launch {
@@ -105,7 +123,10 @@ class BotProactiveController(
                 when (val result = call()) {
                     is M4CResult.Failure -> _state.update { it.copy(error = result.error.message) }
                     // The answer carries only the status, so the briefings are read again.
-                    is M4CResult.Success -> reload()
+                    is M4CResult.Success -> {
+                        onDone()
+                        reload()
+                    }
                 }
             } finally {
                 _state.update { it.copy(busy = false) }

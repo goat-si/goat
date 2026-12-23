@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="b25_link_failed">Could not open the link.</string>
+    <string name="b25_open_issue">Open issue</string>
+    <string name="b25_open_link">Open link</string>
+    <string name="b25_open_named">Open %1$s</string>
+    <string name="b25_bots_search">Search bots</string>
+    <string name="b25_bots_search_clear">Clear bot search</string>
+    <string name="b25_bots_search_none">No bots match your search.</string>
     <string name="b25_bot_mode_direct_only">Connect to this computer directly to change the permission mode.</string>
 </resources>

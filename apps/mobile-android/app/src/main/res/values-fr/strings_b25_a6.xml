@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="b25_link_failed">Impossible d’ouvrir le lien.</string>
+    <string name="b25_open_issue">Ouvrir le ticket</string>
+    <string name="b25_open_link">Ouvrir le lien</string>
+    <string name="b25_open_named">Ouvrir %1$s</string>
+    <string name="b25_bots_search">Rechercher des bots</string>
+    <string name="b25_bots_search_clear">Effacer la recherche de bots</string>
+    <string name="b25_bots_search_none">Aucun bot ne correspond à votre recherche.</string>
     <string name="b25_bot_mode_direct_only">Connectez-vous directement à cet ordinateur pour changer le mode d’autorisation.</string>
 </resources>
