@@ -276,7 +276,10 @@ enum LiveGoatCoreClientFeedProjection {
             if let rid = latestRunID, finishedRunIDs.contains(rid) { return false }
             return true
         }()
-        let latestRun: ThreadFeedRun? = latestRunID.map { rid in
+        // The setup card waits for this. The run has no ID, so nothing can stop or steer it as one.
+        let preparing = runFacts.isPreparingWorkspace && !hasActiveUnfinishedRun
+            ? ThreadFeedRun(runID: "", status: .preparing, startedAt: nil, completedAt: nil, turnEnded: false) : nil
+        let latestRun: ThreadFeedRun? = preparing ?? latestRunID.map { rid in
             let isRunStillActive = activeRunID == rid || (hasActiveUnfinishedRun && !finishedRunIDs.contains(rid))
             let status: ThreadFeedRunStatus = isRunStillActive ? .running : latestRunStatus
             return ThreadFeedRun(
@@ -401,7 +404,10 @@ enum LiveGoatCoreClientFeedProjection {
             }
         }
         for (rid, checkpoint) in checkpointsByRunID {
-            guard let idx = lastAssistantIndexByRun[rid], case .message(let msg) = entries[idx] else { continue }
+            guard let idx = lastAssistantIndexByRun[rid], case .message(let msg) = entries[idx] else {
+                attachToRunEnd(checkpoint, runID: rid, in: &entries)
+                continue
+            }
             entries[idx] = .message(ThreadFeedMessage(
                 item: msg.item,
                 runID: msg.runID,
@@ -414,6 +420,20 @@ enum LiveGoatCoreClientFeedProjection {
                 attachmentCount: msg.attachmentCount
             ))
         }
+    }
+
+    /// A run that was stopped or failed before any reply keeps its changed files under the row that says how it ended
+    /// (`RunEndChangedFilesRow.tsx`).
+    private static func attachToRunEnd(_ checkpoint: ThreadFeedCheckpoint, runID: String, in entries: inout [ThreadFeedSourceEntry]) {
+        let index = entries.lastIndex { entry in
+            guard case .activity(let activity) = entry, activity.runID == runID else { return false }
+            return activity.id == "run-end:\(runID)" || (activity.kind == .error && activity.lifecycle == .failed)
+        }
+        guard let index, case .activity(var activity) = entries[index] else { return }
+        var extras = activity.extras ?? ThreadFeedActivityExtras()
+        extras.checkpoint = checkpoint
+        activity.extras = extras
+        entries[index] = .activity(activity)
     }
 
     static func appendDeferredFoldMarkers(

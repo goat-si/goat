@@ -6,6 +6,8 @@ public struct ThreadFeedActivityExtras: Sendable, Equatable, Hashable {
     public var preparation: ThreadPreparationFailure?
     /// The GOAT calls a Code Mode cell made.
     public var codeCalls: ThreadCodeModeCalls?
+    /// The files of a run that ended without a reply.
+    public var checkpoint: ThreadFeedCheckpoint?
 
     public init(preparation: ThreadPreparationFailure? = nil, codeCalls: ThreadCodeModeCalls? = nil) {
         self.preparation = preparation

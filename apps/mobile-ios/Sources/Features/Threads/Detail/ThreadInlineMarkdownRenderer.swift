@@ -195,6 +195,7 @@ public enum ThreadInlineMarkdownRenderer {
                 part.font = ThreadRNFeedStyle.inlineCodeFont
                 part.foregroundColor = palette.foreground.color
                 part.backgroundColor = resolvedCodeBg
+                if canOpenFeedFile { part.link = ThreadInlineCodePath.href(value).flatMap(URL.init(string:)) }
                 result.append(part)
 
             case .inlineMath(let value):
@@ -329,8 +330,7 @@ public enum ThreadInlineMarkdownRenderer {
     /// Resolves URL dispatch without silently swallowing taps when no internal handler is injected.
     public static func resolveOpenURL(
         _ url: URL,
-        handler: ((String) -> Void)?,
-        openForgeLink: ((URL) -> Bool)? = nil
+        handler: ((String) -> Void)?
     ) -> ThreadOpenURLResolution {
         guard let scheme = url.scheme?.lowercased() else {
             return .discarded
@@ -351,7 +351,6 @@ public enum ThreadInlineMarkdownRenderer {
             return .fallbackToSystemURL(url)
         }
         if scheme == "http" || scheme == "https" || scheme == "mailto" {
-            if openForgeLink?(url) == true { return .handledForgeLink }
             return .fallbackToSystemURL(url)
         }
         return .discarded
@@ -434,7 +433,6 @@ struct ThreadInlineProseView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.goatOpenThreadReference) private var envOpenThreadReference
     @Environment(\.goatOpenFeedFile) private var openFeedFile
-    @Environment(\.goatOpenForgeLink) private var openForgeLink
     @Environment(\.threadWorkspaceMediaLoader) private var workspaceMediaLoader
     @Environment(\.threadWorkspaceRoot) private var workspaceRoot
     @Environment(\.goatHaptics) private var haptics
@@ -634,11 +632,14 @@ struct ThreadInlineProseView: View {
 
     private enum LinkRoute { case handled, discarded, system }
 
+    /// The screen's own handler takes web links, such as one that opens pull requests in the app. `.systemAction` would skip it.
     private func handleOpenURL(_ url: URL) -> OpenURLAction.Result {
         switch routeLink(url) {
-        case .handled: .handled
-        case .discarded: .discarded
-        case .system: .systemAction
+        case .handled: return .handled
+        case .discarded: return .discarded
+        case .system:
+            parentOpenURL(url)
+            return .handled
         }
     }
 
@@ -674,8 +675,8 @@ struct ThreadInlineProseView: View {
                 break
             }
         }
-        switch ThreadInlineMarkdownRenderer.resolveOpenURL(url, handler: activeThreadHandler, openForgeLink: openForgeLink) {
-        case .handledInternally, .handledForgeLink:
+        switch ThreadInlineMarkdownRenderer.resolveOpenURL(url, handler: activeThreadHandler) {
+        case .handledInternally:
             return .handled
         case .fallbackToSystemURL:
             return .system

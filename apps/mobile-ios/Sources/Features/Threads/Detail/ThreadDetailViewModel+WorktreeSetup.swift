@@ -162,6 +162,7 @@ public final class ThreadWorktreeSetupController {
     public private(set) var isCancelling: Bool = false
     public var cancelErrorMessage: String?
     @ObservationIgnored private var cancelGeneration: UInt64 = 0
+    @ObservationIgnored private var isHeldFromLog = false
 
     public init() {}
 
@@ -171,17 +172,23 @@ public final class ThreadWorktreeSetupController {
             cancelGeneration &+= 1
             activeThreadID = threadID
             heldSnapshot = nil
+            isHeldFromLog = false
             isSheetPresented = false
             isCancelling = false
             cancelErrorMessage = nil
         }
         guard let detail else { return }
         let derived = WorktreeSetupLogic.deriveSnapshot(from: detail)
-        heldSnapshot = WorktreeSetupLogic.resolveSnapshot(
+        // What the log said before is replaced by what it says now: a retry follows a failure, and a finished setup leaves the
+        // screen. Only a streamed snapshot is newer than the log.
+        if isHeldFromLog, detail.feed != nil { heldSnapshot = nil }
+        let resolved = WorktreeSetupLogic.resolveSnapshot(
             threadID: threadID,
             latest: derived,
             held: heldSnapshot
         )
+        isHeldFromLog = resolved != nil && resolved == derived
+        heldSnapshot = resolved
     }
 
     /// Directly applies a streamed/parsed `WorktreeSetupSnapshot` (preserving monotonic sequence ordering).
@@ -189,11 +196,13 @@ public final class ThreadWorktreeSetupController {
         if activeThreadID.isEmpty {
             activeThreadID = snapshot.threadID
         }
-        heldSnapshot = WorktreeSetupLogic.resolveSnapshot(
+        let resolved = WorktreeSetupLogic.resolveSnapshot(
             threadID: activeThreadID,
             latest: snapshot,
             held: heldSnapshot
         )
+        if resolved == snapshot { isHeldFromLog = false }
+        heldSnapshot = resolved
     }
 
     /// Computes the visible inline card snapshot for the current thread detail state.

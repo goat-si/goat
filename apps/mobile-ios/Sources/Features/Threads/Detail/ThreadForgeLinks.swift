@@ -117,19 +117,8 @@ enum ThreadForgeLinkPreference {
     }
 }
 
-private struct GoatOpenForgeLinkKey: EnvironmentKey {
-    static let defaultValue: (@MainActor @Sendable (URL) -> Bool)? = nil
-}
-
-extension EnvironmentValues {
-    /// Opens a pull request or issue link in the app. False leaves the link to the browser.
-    var goatOpenForgeLink: (@MainActor @Sendable (URL) -> Bool)? {
-        get { self[GoatOpenForgeLinkKey.self] }
-        set { self[GoatOpenForgeLinkKey.self] = newValue }
-    }
-}
-
-/// Opens the thread's pull request and issue links in the app: in messages, pull request updates, work rows and cards.
+/// Opens the thread's pull request and issue links in the app, and its `localhost` links on the thread's computer: in messages,
+/// pull request updates, work rows and cards. All of them open links through `openURL`.
 struct ThreadForgeLinksModifier: ViewModifier {
     let viewModel: ThreadDetailViewModel
     let destinations: ThreadChromeDestinations
@@ -140,20 +129,33 @@ struct ThreadForgeLinksModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let open: @MainActor @Sendable (URL) -> Bool = { url in
-            Self.open(
+            if ThreadLoopbackLink.isLoopback(url) { return openLoopback(url) }
+            return Self.open(
                 url, viewModel: viewModel, destinations: destinations, projectID: projectID,
                 openExternal: { openURL($0) }, showIssue: { issue = $0 }
             )
         }
         content
-            .environment(\.goatOpenForgeLink, open)
+            .environment(\.threadMachineName, viewModel.openMachineName)
             .environment(\.openURL, OpenURLAction { url in open(url) ? .handled : .systemAction })
-            // Outside the two above: "Open in browser" on the issue leaves the app.
+            // Outside the handler above: "Open in browser" on the issue leaves the app.
             .sheet(item: $issue) { target in
                 if let client = viewModel.client as? any ForgeIssuesClientProtocol {
                     ThreadForgeIssueSheet(target: target, client: client).environment(\.goatPalette, palette)
                 }
             }
+    }
+
+    /// A server on the thread's computer. Without a direct address the page can open in the computer's own browser.
+    private func openLoopback(_ url: URL) -> Bool {
+        let live = ThreadDetailViewModel.readyLiveClient(viewModel.client)
+        let endpoints = live?.directEndpoints(threadID: viewModel.threadID, machineID: viewModel.machineID) ?? []
+        if let moved = ThreadLoopbackLink.url(url, onDirect: endpoints) {
+            openURL(moved)
+            return true
+        }
+        guard destinations.available.contains(.openBrowser) else { return false }
+        return destinations.perform(.openBrowser)
     }
 
     static func open(

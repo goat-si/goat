@@ -237,6 +237,7 @@ public struct ComposerSpeedMenuModel: Sendable, Equatable {
 public enum ComposerProviderOptions {
     /// Reasoning selects belong to the effort slider, not the options menu (`modelTraits.ts` `role: reasoning`).
     private static let reasoningIDs: Set<String> = [
+        "variant",
         "effort", "reasoningEffort", "reasoning", "thinking", "thinkingLevel", "thought_level", "thoughtLevel",
     ]
 

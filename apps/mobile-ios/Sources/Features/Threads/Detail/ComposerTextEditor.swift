@@ -452,6 +452,7 @@ struct ComposerTextEditor: UIViewRepresentable {
         coordinator.refreshInlineTokenHighlightsIfSafe(in: view)
         view.onPasteImages = onPasteImages
         view.onPasteText = onPasteText
+        view.mentionRanges = mentionRanges
         view.onReturn = { [weak coordinator] modifiers in
             let decision = ComposerReturnKeyDecision.decide(enterBehavior: enterBehavior, modifiers: modifiers)
             switch decision {

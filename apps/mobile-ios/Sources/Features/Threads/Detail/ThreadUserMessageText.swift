@@ -7,12 +7,12 @@ enum ThreadUserMessageText {
     /// The message as its bubble draws it: `@Browser` for a capability or an app, and no instruction block. Links to threads
     /// stay links, so that they open.
     static func display(_ text: String) -> String {
-        replacingApps(in: ComposerMentionText.collapse(draft(text), include: isCapabilityOrApp).text) { "@" + $0 }
+        openingThreads(in: replacingApps(in: ComposerMentionText.collapse(ComposerReviewComments.display(draft(text)), include: isCapabilityOrApp).text) { "@" + $0 })
     }
 
     /// The message where nothing draws markdown (a queued row, Copy, Find): every reference as `@label`.
     static func plain(_ text: String) -> String {
-        replacingApps(in: ComposerMentionText.collapse(draft(text)).text) { "@" + $0 }
+        replacingApps(in: ComposerMentionText.collapse(ComposerReviewComments.plain(draft(text))).text) { "@" + $0 }
     }
 
     /// The message as a composer draft: capabilities, apps and threads as links again, so sending it asks for them again.
@@ -32,6 +32,18 @@ enum ThreadUserMessageText {
             let target = source.substring(with: match.range(at: 2))
             guard !title.contains(where: "[]".contains) else { return nil }
             return "[\(title)](goat-thread://v1/\(target.removingPercentEncoding ?? target))"
+        }
+    }
+
+    private static let sentThreadLinkRegex = try? NSRegularExpression(pattern: #"(?<!!)\[Thread: ([^\[\]\n]{1,512})\]\(thread:(?:([^\s):/]+):)?([^\s):/]+)\)"#)
+
+    /// Every mention that is still in its sent form, as a link the bubble opens. The label keeps its escapes, which markdown reads.
+    private static func openingThreads(in text: String) -> String {
+        guard text.contains("](thread:") else { return text }
+        return replacing(sentThreadLinkRegex, in: text) { source, match in
+            let node = match.range(at: 2).location == NSNotFound ? nil : source.substring(with: match.range(at: 2))
+            let thread = source.substring(with: match.range(at: 3))
+            return "[\(source.substring(with: match.range(at: 1)))](goat-thread://v1/\(node.map { "goat2-remote:\($0):" } ?? "")\(thread))"
         }
     }
 

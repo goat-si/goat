@@ -88,15 +88,4 @@ final class Build26ThreadForgeLinkTests: XCTestCase {
         XCTAssertEqual(opened.count, 1)
         XCTAssertTrue(external.isEmpty)
     }
-
-    /// Every place that draws markdown links asks for the app first. The system opens only what nobody took.
-    func testMarkdownLinksAskTheAppFirst() throws {
-        let pull = try url("https://github.com/goat-si/goat/pull/7086"), page = try url("https://example.com")
-        var asked: [URL] = []
-        let take: (URL) -> Bool = { asked.append($0); return $0 == pull }
-        XCTAssertEqual(ThreadInlineMarkdownRenderer.resolveOpenURL(pull, handler: nil, openForgeLink: take), .handledForgeLink)
-        XCTAssertEqual(ThreadInlineMarkdownRenderer.resolveOpenURL(page, handler: nil, openForgeLink: take), .fallbackToSystemURL(page))
-        XCTAssertEqual(asked, [pull, page])
-        XCTAssertEqual(ThreadInlineMarkdownRenderer.resolveOpenURL(pull, handler: nil), .fallbackToSystemURL(pull))
-    }
 }

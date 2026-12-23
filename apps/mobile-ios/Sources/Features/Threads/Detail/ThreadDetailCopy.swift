@@ -3,7 +3,7 @@ import Foundation
 /// Words of the thread screen that live in `Resources/Localizable.xcstrings` in every language. The English here shows only when
 /// a key is missing there.
 enum ThreadDetailCopy {
-    private static func text(_ key: String, _ english: String, _ locale: Locale?, _ arguments: CVarArg...) -> String {
+    private static func text(_ key: String, _ english: String, _ locale: Locale?, _ arguments: any CVarArg...) -> String {
         let format = GoatL10n.string(forKey: "thread_\(key)", defaultValue: english, locale: locale)
         return arguments.isEmpty ? format : String(format: format, locale: locale ?? GoatL10n.activeLocale, arguments: arguments)
     }

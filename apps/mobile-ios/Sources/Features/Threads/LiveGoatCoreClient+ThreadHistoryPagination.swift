@@ -366,7 +366,7 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         limit: Int = ThreadHistoryPageMerger.defaultPageLimit
     ) async throws -> ThreadHistoryPageResult {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
-        guard lock.withLock({ socketIDByEnv[target.transportEnvironmentID] != nil }) else {
+        guard let socketID = lock.withLock({ socketIDByEnv[target.transportEnvironmentID] }) else {
             throw GoatCoreError.environmentOffline(environmentID: target.transportEnvironmentID)
         }
         let inherited = historyPages.inheritedPaginationState(scopedThreadID: target.cacheScopedID, beforeSeq: beforeSeq)
@@ -374,7 +374,7 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             target: target, before: beforeSeq, limit: max(1, min(limit, 500)),
             includeInherited: inherited.includeInherited, inheritedCursor: inherited.cursor
         )
-        let olderPageJSON = try await performCanonicalRPC(environmentID: target.transportEnvironmentID, method: "read_page", paramsJSON: params)
+        let olderPageJSON = try await readPagePatiently(environmentID: target.transportEnvironmentID, socketID: socketID, paramsJSON: params)
         let merged = historyPages.prependOlderPageParsed(
             scopedThreadID: target.cacheScopedID, requestedBeforeSeq: beforeSeq,
             olderPageJSON: olderPageJSON, includedInherited: inherited.includeInherited
@@ -396,13 +396,13 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
     public func loadDeferredTurnWork(threadID: String, machineID: String?, runID: String) async throws -> ThreadHistoryPageResult? {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
         guard let range = historyPages.deferredTurnRange(scopedThreadID: target.cacheScopedID, runID: runID) else { return nil }
-        guard lock.withLock({ socketIDByEnv[target.transportEnvironmentID] != nil }) else {
+        guard let socketID = lock.withLock({ socketIDByEnv[target.transportEnvironmentID] }) else {
             throw GoatCoreError.environmentOffline(environmentID: target.transportEnvironmentID)
         }
         let span = range.toSeq >= range.fromSeq ? Int(min(500, range.toSeq - range.fromSeq + 1)) : ThreadHistoryPageMerger.defaultPageLimit
         let maxSafe = UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger)
         let params = buildReadPageParamsJSON(target: target, before: range.toSeq < maxSafe ? range.toSeq + 1 : maxSafe, limit: max(1, span))
-        let rangePageJSON = try await performCanonicalRPC(environmentID: target.transportEnvironmentID, method: "read_page", paramsJSON: params)
+        let rangePageJSON = try await readPagePatiently(environmentID: target.transportEnvironmentID, socketID: socketID, paramsJSON: params)
         let merged = historyPages.mergeDeferredTurnPageParsed(scopedThreadID: target.cacheScopedID, runID: runID, rangePageJSON: rangePageJSON)
         return try await buildHistoryPageResult(target: target, threadID: threadID, machineID: machineID, page: merged.page, loadedLineCount: merged.loadedLineCount)
     }

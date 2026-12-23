@@ -433,7 +433,8 @@ public struct ThreadComposerBarView: View {
         let style = capsuleStyle
         let isExpanded = layoutMode == .expandedTwoRow
 
-        let contextChips = ComposerContextSerializer.extractChips(from: viewModel.draftText)
+        // Picked references stand in the text itself. Only what the text leaves out is a chip.
+        let contextChips = ComposerReviewComments.chips(in: viewModel.draftText)
         return VStack(alignment: .leading, spacing: 0) {
             if !contextChips.isEmpty {
                 ComposerContextChipsStripView(chips: contextChips) { chip in

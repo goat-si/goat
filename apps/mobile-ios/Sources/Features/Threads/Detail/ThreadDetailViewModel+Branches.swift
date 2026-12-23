@@ -54,10 +54,32 @@ public protocol GoatThreadBranchClientProtocol: Sendable {
         expectedPlanHash: String?
     ) async throws -> ThreadBranchSwitchResult
 
+    /// The host runs one rewind per request ID and answers it again, so a try after a lost answer names the first one's.
+    func rewindThreadBranch(
+        threadID: String,
+        targetRunID: String,
+        newText: String?,
+        restoreCheckpointTurn: Int?,
+        expectedPlanHash: String?,
+        clientRequestID: String
+    ) async throws -> ThreadBranchSwitchResult
+
     func switchThreadBranch(
         threadID: String,
         targetRunID: String
     ) async throws -> ThreadBranchSwitchResult
+}
+
+extension GoatThreadBranchClientProtocol {
+    public func rewindThreadBranch(
+        threadID: String, targetRunID: String, newText: String?, restoreCheckpointTurn: Int?, expectedPlanHash: String?,
+        clientRequestID _: String
+    ) async throws -> ThreadBranchSwitchResult {
+        try await rewindThreadBranch(
+            threadID: threadID, targetRunID: targetRunID, newText: newText, restoreCheckpointTurn: restoreCheckpointTurn,
+            expectedPlanHash: expectedPlanHash
+        )
+    }
 }
 
 extension LiveGoatCoreClient: GoatThreadBranchClientProtocol {
@@ -69,6 +91,16 @@ extension LiveGoatCoreClient: GoatThreadBranchClientProtocol {
         newText: String? = nil,
         restoreCheckpointTurn: Int? = nil,
         expectedPlanHash: String? = nil
+    ) async throws -> ThreadBranchSwitchResult {
+        try await rewindThreadBranch(
+            threadID: threadID, targetRunID: targetRunID, newText: newText, restoreCheckpointTurn: restoreCheckpointTurn,
+            expectedPlanHash: expectedPlanHash, clientRequestID: UUID().uuidString
+        )
+    }
+
+    public func rewindThreadBranch(
+        threadID: String, targetRunID: String, newText: String?, restoreCheckpointTurn: Int?, expectedPlanHash: String?,
+        clientRequestID: String
     ) async throws -> ThreadBranchSwitchResult {
         let cleanRunID = targetRunID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanRunID.isEmpty else {
@@ -82,7 +114,10 @@ extension LiveGoatCoreClient: GoatThreadBranchClientProtocol {
             fields["restoreCheckpointTurn"] = restoreCheckpointTurn
             if let expectedPlanHash { fields["expectedPlanHash"] = expectedPlanHash }
         }
-        return try await sendBranchFrame("rewind_branch", threadID: threadID, fields: fields)
+        return try await sendBranchFrame(
+            "rewind_branch", threadID: threadID, fields: fields, clientRequestID: clientRequestID,
+            timeoutMs: ThreadBranchResend.timeoutMs(restoresFiles: restoreCheckpointTurn != nil)
+        )
     }
 
     /// Sends ClientFrame::SwitchBranch.
@@ -97,13 +132,17 @@ extension LiveGoatCoreClient: GoatThreadBranchClientProtocol {
         return try await sendBranchFrame("switch_branch", threadID: threadID, fields: ["targetRunId": cleanRunID])
     }
 
-    private func sendBranchFrame(_ method: String, threadID: String, fields: [String: Any]) async throws -> ThreadBranchSwitchResult {
+    private func sendBranchFrame(
+        _ method: String, threadID: String, fields: [String: Any], clientRequestID: String = UUID().uuidString,
+        timeoutMs: UInt64 = LiveGoatCoreClient.defaultRpcTimeoutMs
+    ) async throws -> ThreadBranchSwitchResult {
         let request = try branchRequest(method, threadID: threadID, fields: fields)
         let raw = try await performCanonicalRPCWithStructuredError(
             environmentID: request.environmentID,
             method: method,
             paramsJSON: request.paramsJSON,
-            clientRequestID: UUID().uuidString
+            clientRequestID: clientRequestID,
+            timeoutMs: timeoutMs
         )
         let parsed = try Self.parseBranchSwitchedResult(rawJSON: raw, fallbackThreadID: request.wireThreadID)
         notifyThreadChanged(environmentID: request.environmentID, rawThreadID: request.wireThreadID)
@@ -210,6 +249,16 @@ extension MobileThreadBranchForwarding {
         try await mobileLiveClient(self).switchThreadBranch(
             threadID: threadID,
             targetRunID: targetRunID
+        )
+    }
+
+    public func rewindThreadBranch(
+        threadID: String, targetRunID: String, newText: String?, restoreCheckpointTurn: Int?, expectedPlanHash: String?,
+        clientRequestID: String
+    ) async throws -> ThreadBranchSwitchResult {
+        try await mobileLiveClient(self).rewindThreadBranch(
+            threadID: threadID, targetRunID: targetRunID, newText: newText, restoreCheckpointTurn: restoreCheckpointTurn,
+            expectedPlanHash: expectedPlanHash, clientRequestID: clientRequestID
         )
     }
 }
@@ -439,14 +488,25 @@ extension ThreadDetailViewModel {
         state.lastBranchError = nil
         state.isRestorePlanStale = false
         defer { state.isBranchMutating = false }
+        let edit = ThreadBranchResend.Edit(
+            threadID: inlineDiffScopedThreadID, runID: targetRunID,
+            text: newText.map { ComposerContextSerializer.prepareForSend(text: $0).text }, turn: plan?.turn, planHash: plan?.hash
+        )
+        if await isAnsweredByEarlierTry(edit) {
+            state.lastBranchError = ThreadDetailCopy.resendReplaced()
+            return nil
+        }
+        let requestID = ThreadBranchResend.shared.requestID(for: edit)
         do {
             let result = try await branchClient.rewindThreadBranch(
-                threadID: inlineDiffScopedThreadID,
-                targetRunID: targetRunID,
-                newText: newText.map { ComposerContextSerializer.prepareForSend(text: $0).text },
-                restoreCheckpointTurn: plan?.turn,
-                expectedPlanHash: plan?.hash
+                threadID: edit.threadID,
+                targetRunID: edit.runID,
+                newText: edit.text,
+                restoreCheckpointTurn: edit.turn,
+                expectedPlanHash: edit.planHash,
+                clientRequestID: requestID
             )
+            ThreadBranchResend.shared.settle(edit)
             state.lastBranchResult = result
             state.pendingRewindRunID = nil
             state.rewindEditedText = ""
@@ -455,9 +515,12 @@ extension ThreadDetailViewModel {
             await refreshBranchProjection()
             return result
         } catch {
+            let isUnanswered = ThreadBranchResend.isUnanswered(error)
+            if !isUnanswered { ThreadBranchResend.shared.settle(edit) }
             let isStale = (error as? ThreadBranchRestoreRefusal)?.isStale ?? false
             state.isRestorePlanStale = isStale
-            let msg = isStale ? ThreadBranchL10n.planStale(GoatL10n.activeLocale)
+            let msg = isUnanswered ? ThreadDetailCopy.resendUnconfirmed(by: openMachineName)
+                : isStale ? ThreadBranchL10n.planStale(GoatL10n.activeLocale)
                 : GoatCoreError.userFacingMessage(for: error, fallback: ThreadBranchL10n.rewindFailed(GoatL10n.activeLocale))
             state.lastBranchError = msg
             // The edit sheet shows the error itself. An alert would sit behind it.

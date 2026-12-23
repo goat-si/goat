@@ -399,13 +399,7 @@ extension LiveGoatCoreClientFeedProjection {
 
         case "compaction":
             guard seenEntryIDs.insert(id).inserted else { return }
-            let summary = (item["summary"] as? String)?.feedTrimmedNonEmpty
-            entries.append(.activity(ThreadFeedActivity(
-                id: id, createdAt: fallbackDate, runID: runID,
-                kind: .compaction, lifecycle: isRunning ? .inProgress : .completed, action: .other,
-                label: isRunning ? "Compacting context" : hostTitle.isEmpty ? "Compacted conversation" : hostTitle,
-                detail: summary
-            )))
+            entries.append(.activity(compactionActivity(item, id: id, runID: runID, date: fallbackDate, isRunning: isRunning)))
 
         case "handoff":
             guard seenEntryIDs.insert(id).inserted else { return }

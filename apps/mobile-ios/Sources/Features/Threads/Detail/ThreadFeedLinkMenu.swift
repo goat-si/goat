@@ -90,6 +90,9 @@ struct ThreadFeedLinkMenu: Equatable, Identifiable {
             let link: (label: String, href: String)
             switch span {
             case .link(let label, let href), .boldLink(let label, let href), .threadReference(let label, let href): link = (label, href)
+            case .inlineCode(let code):
+                guard canOpenFile, let href = ThreadInlineCodePath.href(code) else { return nil }
+                link = (code, href)
             default: return nil
             }
             guard seen.insert(link.href).inserted else { return nil }
