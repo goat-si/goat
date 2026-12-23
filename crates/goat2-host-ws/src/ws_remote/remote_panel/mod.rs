@@ -771,6 +771,7 @@ async fn execute_vcs_panel(
                     .map_err(|e| command_error(Reason::NotAvailable, e.to_string()))?
                 } else {
                     Box::pin(crate::checkpoint::serve_diff_in_cwd(
+                        crate::checkpoint::ListCaller::Peer,
                         store.as_ref(),
                         &svc,
                         &thread_id,

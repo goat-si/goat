@@ -25,7 +25,7 @@ enum ThreadRowTrailing: Equatable {
     }
 
     static func isUnread(_ row: ThreadListRowModel) -> Bool {
-        effectiveStatus(row) == .ready && (row.thread.unreadCount > 0 || row.lift == .unseen)
+        effectiveStatus(row) == .ready && (row.thread.unreadCount > 0 || row.lifecycle.isMarkedUnread || row.lift == .unseen)
     }
 
     static func showsWoke(_ row: ThreadListRowModel) -> Bool {

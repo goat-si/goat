@@ -410,7 +410,7 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
                 return
             }
             _ = MultiHostBadgeCoordinator.shared.applyHostDismiss(
-                environmentID: clear.payload.environmentId,
+                environmentID: clear.pairedAs,
                 reportedBadgeCount: clear.payload.badgeCount
             )
             Task { @MainActor in
@@ -610,7 +610,8 @@ extension GoatAppDelegate: UNUserNotificationCenterDelegate {
             identifier: notification.request.identifier,
             userInfo: userInfo,
             isRemotePush: isRemotePush,
-            presence: ForegroundPresenceStore.shared.snapshot
+            presence: ForegroundPresenceStore.shared.snapshot,
+            resolveMachine: { [client = bootstrap.coreClient] in LiveGoatCoreClient.pairedEnvironmentID(forPushMachine: $0, client: client) }
         )
         switch disposition {
         case .suppress:

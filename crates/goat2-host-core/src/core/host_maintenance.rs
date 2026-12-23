@@ -7,7 +7,7 @@ impl Host {
     pub fn dev_import_status(&self) -> Option<goat2_contracts::DevImportStatus> {
         // Fresh hosts auto-create the default main GOAT bot thread at startup; only count
         // user-created threads or a main bot thread with activity as non-fresh.
-        let has_threads = self.inner.store.cards().iter().any(|card| {
+        let has_threads = self.inner.store.any_card(&mut |card| {
             let is_untouched_default_main_bot = card.kind == goat2_contracts::ThreadKind::Bot
                 && card.bot_id.as_ref().map(|b| b.as_str()) == Some("goat")
                 && card.latest_user_message_at.is_none()

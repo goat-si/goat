@@ -336,6 +336,9 @@ final class LiveIOSBlindSpot2Tests: XCTestCase {
         XCTAssertEqual(asks().count, 2)
         XCTAssertEqual(asks().last?["knownKid"] as? String, key.kid)
         XCTAssertEqual(keys.stored[key.kid], key)
+        client.purgeDataAfterRevocation(environmentID: "env-hub")
+        XCTAssertTrue(keys.stored.isEmpty, "the key of a computer that removed this phone is gone")
+        XCTAssertTrue(keys.save(key))
         _ = try await client.removeMachine(id: "env-hub")
         XCTAssertTrue(keys.stored.isEmpty, "an unpaired computer's key is gone")
     }

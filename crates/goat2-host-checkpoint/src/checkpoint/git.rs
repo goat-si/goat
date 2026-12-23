@@ -258,6 +258,8 @@ impl Git {
 
     async fn run_with(self, mut on_chunk: Option<&mut ChunkFn<'_>>) -> Result<GitOutput, GitError> {
         let command = self.command_name();
+        #[cfg(test)]
+        super::git_probe::starting(&self.cwd, &self.args).await;
         let _permit = permits().acquire().await.ok();
         let mut cmd = Command::new("git");
         cmd.args(&self.args)
@@ -279,7 +281,11 @@ impl Git {
         {
             cmd.env("GIT_DIR", git_dir).env("GIT_WORK_TREE", root);
         }
-        cmd.env("LANGUAGE", "C").env("GIT_TERMINAL_PROMPT", "0");
+        // Without optional locks a read never rewrites the person's index just to refresh it. The
+        // commands that must write an index (add, reset, restore, read-tree, update-index) still do.
+        cmd.env("LANGUAGE", "C")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_OPTIONAL_LOCKS", "0");
         for (key, value) in &self.env {
             cmd.env(key, value);
         }

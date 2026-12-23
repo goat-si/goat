@@ -684,7 +684,8 @@ async fn tick(host: &Host, previous: &mut Option<OwnerKey>) -> Result<()> {
         return Ok(());
     }
     if view.leading {
-        if let Some(requests) = n.auto_resume_voters().await.map_err(|e| e.to_string())? {
+        let resumed = n.auto_resume_pending_voters().await;
+        if let Some(requests) = resumed.map_err(|e| e.to_string())? {
             return finish_voters(host, &n, requests).await;
         }
         if hub.ready()

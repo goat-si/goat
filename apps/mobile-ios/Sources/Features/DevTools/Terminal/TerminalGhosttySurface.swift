@@ -15,6 +15,7 @@ struct TerminalGhosttySurface: UIViewRepresentable {
     var captureRequest: Double = 0
     var onCapture: (String) -> Void = { _ in }
     let onInput: (String) -> Void
+    let onQueryReply: (String) -> Void
     let onResize: (TerminalDimensions) -> Void
     let onError: (String) -> Void
     var onLifecycleEvent: (@MainActor (LiveTerminalLifecycleEvent) -> Void)? = nil
@@ -28,11 +29,19 @@ struct TerminalGhosttySurface: UIViewRepresentable {
         context.coordinator.onCompositionHandler = onCompositionHandler
         onCompositionHandler { [weak view] in view?.flushInputComposition(emit: false) ?? "" }
         let lifecycleHandler = onLifecycleEvent
+        let replay = TerminalReplayControl { [weak view] answers in view?.answersQueries = answers }
+        context.coordinator.replay = replay
         context.coordinator.subscription.startResilient(
             sessionID: sessionID,
             client: client,
-            receive: { [weak view] data, reset in view?.writeOutput(data, reset: reset) },
-            onLifecycleEvent: { event in lifecycleHandler?(event) },
+            receive: { [weak view] data, reset in
+                replay.receivedOutput()
+                view?.writeOutput(data, reset: reset)
+            },
+            onLifecycleEvent: { event in
+                replay.received(event)
+                lifecycleHandler?(event)
+            },
             fail: { message in onError(message) }
         )
         return view
@@ -49,6 +58,7 @@ struct TerminalGhosttySurface: UIViewRepresentable {
         view.mutedForegroundColorHex = theme.mutedForeground
         view.themeConfig = theme.ghosttyConfig
         view.onInput = { payload in if let data = payload["data"] as? String { onInput(data) } }
+        view.onQueryReply = onQueryReply
         view.onResize = { payload in
             guard let cols = payload["cols"] as? Int, let rows = payload["rows"] as? Int else { return }
             onResize(TerminalDimensions(cols: cols, rows: rows))
@@ -64,6 +74,9 @@ struct TerminalGhosttySurface: UIViewRepresentable {
 
     static func dismantleUIView(_ view: GoatTerminalCoreView, coordinator: Coordinator) {
         coordinator.subscription.cancel()
+        coordinator.replay?.stop()
+        view.answersQueries = false
+        view.onQueryReply = nil
         coordinator.onCompositionHandler?(nil)
         view.onInput = nil
         view.onResize = nil
@@ -72,6 +85,7 @@ struct TerminalGhosttySurface: UIViewRepresentable {
 
     final class Coordinator {
         let subscription = TerminalOutputSubscription()
+        var replay: TerminalReplayControl?
         var onCompositionHandler: (((() -> String)?) -> Void)?
     }
 }

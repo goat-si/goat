@@ -19,6 +19,8 @@ enum NativeMathDrawing: Equatable, Sendable {
     case rule(CGRect)
     case radical(CGRect, hook: CGFloat, stroke: CGFloat)
     case delimiter(NativeMathDelimiter, CGRect, stroke: CGFloat)
+    /// A brace lying over or under its body.
+    case brace(CGRect, isOver: Bool, stroke: CGFloat)
 
     func moved(_ dx: CGFloat, _ dy: CGFloat) -> NativeMathDrawing {
         switch self {
@@ -27,6 +29,7 @@ enum NativeMathDrawing: Equatable, Sendable {
         case .rule(let rect): .rule(rect.offsetBy(dx: dx, dy: dy))
         case .radical(let rect, let hook, let stroke): .radical(rect.offsetBy(dx: dx, dy: dy), hook: hook, stroke: stroke)
         case .delimiter(let kind, let rect, let stroke): .delimiter(kind, rect.offsetBy(dx: dx, dy: dy), stroke: stroke)
+        case .brace(let rect, let isOver, let stroke): .brace(rect.offsetBy(dx: dx, dy: dy), isOver: isOver, stroke: stroke)
         }
     }
 }
@@ -55,11 +58,30 @@ struct NativeMathLayout {
 
     private let measure: Measure
     private let minimumSize: CGFloat
+    /// False inside a line of text, where limits stand beside their operator and fractions and operators are smaller.
+    private let display: Bool
 
     static func layout(
-        _ node: NativeMathNode, size: CGFloat, measure: @escaping Measure = NativeMathFont.metrics
+        _ node: NativeMathNode, size: CGFloat, display: Bool = true, measure: @escaping Measure = NativeMathFont.metrics
     ) -> NativeMathBox {
-        NativeMathLayout(measure: measure, minimumSize: max(8, size * 0.56)).box(node, size: size, depth: 0)
+        NativeMathLayout(measure: measure, minimumSize: max(8, size * 0.56), display: display).box(node, size: size, depth: 0)
+    }
+
+    /// A formula in a line of text. One wider than the given width is cut after its outer relations and binary operators,
+    /// where TeX lets a line end, so that the text around it can wrap.
+    static func inlinePieces(
+        _ node: NativeMathNode, size: CGFloat, unbrokenWidth: CGFloat, measure: @escaping Measure = NativeMathFont.metrics
+    ) -> [NativeMathBox] {
+        let layout = NativeMathLayout(measure: measure, minimumSize: max(8, size * 0.56), display: false)
+        let whole = layout.box(node, size: size, depth: 0)
+        guard whole.width > unbrokenWidth, case .row(let items) = node else { return [whole] }
+        var pieces = layout.rowPieces(items, size: size, depth: 0, breaks: true)
+        // Space after the last operator, as in "a = {}", is no piece of its own.
+        if pieces.count > 1, let last = pieces.last, last.drawings.isEmpty {
+            pieces.removeLast()
+            pieces[pieces.count - 1].width += last.width
+        }
+        return pieces
     }
 
     /// The height of a fraction bar, which operators and tall delimiters are centered on.
@@ -79,21 +101,31 @@ struct NativeMathLayout {
             fraction(numerator, denominator, size: size, depth: depth)
         case .root(let body, let index):
             root(body, index: index, size: size, depth: depth)
-        case .script(let base, let sub, let sup, let stacked):
-            script(base, sub: sub, sup: sup, stacked: stacked, size: size, depth: depth)
+        case .script(let base, let sub, let sup, let placement):
+            script(
+                base, sub: sub, sup: sup, stacked: placement == .stacked || (placement == .limits && display), size: size, depth: depth
+            )
         case .delimited(let left, let right, let body):
             delimited(box(body, size: size, depth: depth), left: left, right: right, size: size)
         case .accent(let accent, let body):
             accented(accent, body, size: size, depth: depth)
         case .matrix(let kind, let rows):
             matrix(kind, rows, size: size, depth: depth)
+        case .binomial(let top, let bottom):
+            delimited(
+                fraction(top, bottom, size: size, depth: depth, hasBar: false), left: .leftParen, right: .rightParen, size: size
+            )
+        case .boxed(let body):
+            boxed(box(body, size: size, depth: depth + 1), size: size)
+        case .brace(let body, let isOver):
+            braced(box(body, size: size, depth: depth + 1), isOver: isOver, size: size)
         }
     }
 
     private func run(_ text: String, _ style: NativeMathTextStyle, _ role: NativeMathNode.Role, size: CGFloat) -> NativeMathBox {
         let scale: CGFloat = switch role {
-        case .big: 1.35
-        case .integral: 1.7
+        case .big: display ? 1.35 : 1.1
+        case .integral: display ? 1.7 : 1.3
         default: 1
         }
         let metrics = measure(text, size * scale, style)
@@ -116,6 +148,11 @@ struct NativeMathLayout {
     // MARK: Rows
 
     private func row(_ items: [NativeMathNode], size: CGFloat, depth: Int) -> NativeMathBox {
+        rowPieces(items, size: size, depth: depth, breaks: false)[0]
+    }
+
+    private func rowPieces(_ items: [NativeMathNode], size: CGFloat, depth: Int, breaks: Bool) -> [NativeMathBox] {
+        var pieces: [NativeMathBox] = []
         var result = NativeMathBox()
         var x: CGFloat = 0
         for (index, item) in items.enumerated() {
@@ -135,18 +172,34 @@ struct NativeMathLayout {
             } else if Self.isOperatorName(item), !Self.opensGroup(items[index + 1]) {
                 x += size * 0.17
             }
+            if breaks, isBinary {
+                // Half of the space after the operator goes to each side of the cut.
+                result.width = x - size * 0.11
+                pieces.append(result)
+                result = NativeMathBox()
+                x = size * 0.11
+            }
         }
         result.width = max(0, x)
-        return result
+        return pieces + [result]
     }
 
     private static func isSpaced(_ node: NativeMathNode) -> Bool {
-        if case .run(_, _, .spaced) = node { true } else { false }
+        switch node {
+        case .run(_, _, .spaced): true
+        // "\overset{!}{=}" is still a relation.
+        case .script(let base, _, _, .stacked): isSpaced(base)
+        default: false
+        }
     }
 
     /// A relation opens a row in "a &= b", where it keeps its space; a sign there is unary.
     private static func isRelation(_ node: NativeMathNode) -> Bool {
-        if case .run(let text, _, .spaced) = node { !["\u{2212}", "+", "\u{00B1}", "\u{2213}"].contains(text) } else { false }
+        switch node {
+        case .run(let text, _, .spaced): !["\u{2212}", "+", "\u{00B1}", "\u{2213}"].contains(text)
+        case .script(let base, _, _, .stacked): isRelation(base)
+        default: false
+        }
     }
 
     private static func isOpenBracket(_ node: NativeMathNode) -> Bool {
@@ -168,8 +221,10 @@ struct NativeMathLayout {
 
     // MARK: Fractions and roots
 
-    private func fraction(_ numerator: NativeMathNode, _ denominator: NativeMathNode, size: CGFloat, depth: Int) -> NativeMathBox {
-        let childSize = max(minimumSize, size * (depth == 0 ? 0.9 : 0.76))
+    private func fraction(
+        _ numerator: NativeMathNode, _ denominator: NativeMathNode, size: CGFloat, depth: Int, hasBar: Bool = true
+    ) -> NativeMathBox {
+        let childSize = max(minimumSize, size * (depth > 0 ? 0.76 : display ? 0.9 : 0.74))
         let top = box(numerator, size: childSize, depth: depth + 1)
         let bottom = box(denominator, size: childSize, depth: depth + 1)
         let stroke = Self.rule(size)
@@ -179,7 +234,38 @@ struct NativeMathLayout {
         var result = NativeMathBox(width: width)
         result.place(top, x: (width - top.width) / 2, dy: bar - stroke / 2 - gap - top.descent)
         result.place(bottom, x: (width - bottom.width) / 2, dy: bar + stroke / 2 + gap + bottom.ascent)
-        result.drawings.append(.rule(CGRect(x: size * 0.05, y: bar - stroke / 2, width: width - size * 0.1, height: stroke)))
+        if hasBar {
+            result.drawings.append(.rule(CGRect(x: size * 0.05, y: bar - stroke / 2, width: width - size * 0.1, height: stroke)))
+        }
+        return result
+    }
+
+    // MARK: Boxes and braces
+
+    private func boxed(_ body: NativeMathBox, size: CGFloat) -> NativeMathBox {
+        let stroke = Self.rule(size)
+        let edge = size * 0.2 + stroke
+        var result = NativeMathBox()
+        result.place(body, x: edge)
+        result.width = body.width + edge * 2
+        result.ascent = body.ascent + edge
+        result.descent = body.descent + edge
+        let frame = CGRect(x: 0, y: -result.ascent, width: result.width, height: result.height)
+        result.drawings += [
+            .rule(CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: stroke)),
+            .rule(CGRect(x: frame.minX, y: frame.maxY - stroke, width: frame.width, height: stroke)),
+            .rule(CGRect(x: frame.minX, y: frame.minY, width: stroke, height: frame.height)),
+            .rule(CGRect(x: frame.maxX - stroke, y: frame.minY, width: stroke, height: frame.height)),
+        ]
+        return result
+    }
+
+    private func braced(_ body: NativeMathBox, isOver: Bool, size: CGFloat) -> NativeMathBox {
+        let gap = size * 0.08, height = size * 0.3
+        var result = body
+        let y = isOver ? -body.ascent - gap - height : body.descent + gap
+        result.drawings.append(.brace(CGRect(x: 0, y: y, width: body.width, height: height), isOver: isOver, stroke: Self.rule(size)))
+        if isOver { result.ascent += gap + height } else { result.descent += gap + height }
         return result
     }
 

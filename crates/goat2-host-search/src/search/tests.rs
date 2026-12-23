@@ -861,6 +861,15 @@ impl ThreadStore for Counting {
         self.card_lists.fetch_add(1, Ordering::SeqCst);
         self.inner.cards()
     }
+    fn any_card(&self, pred: &mut dyn FnMut(&ThreadCard) -> bool) -> bool {
+        self.inner.any_card(pred)
+    }
+    fn cards_where(&self, pred: &mut dyn FnMut(&ThreadCard) -> bool) -> Vec<ThreadCard> {
+        self.inner.cards_where(pred)
+    }
+    fn local_open_asks_count(&self) -> u32 {
+        self.inner.local_open_asks_count()
+    }
     fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter {
         self.inner.cards_after(after)
     }
@@ -2991,6 +3000,30 @@ fn the_search_wrapper_forwards_card_head_without_reading_cards() {
     let index = SearchIndex::open(dir.path()).unwrap();
     let store = SearchingStore::new(Arc::new(NoReads::default()), index);
     assert_eq!(store.card_head(), 41);
+}
+
+/// Host status, the expiry pass and the push badge ask these on a timer or a wake: the wrapper must
+/// answer from its store's own way, never the trait fallback that copies every card.
+#[test]
+fn the_search_wrapper_forwards_card_questions_without_copying_the_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
+    let counting = Arc::new(Counting::new(Arc::new(lane)));
+    let index = SearchIndex::open(dir.path()).unwrap();
+    let store = SearchingStore::new(counting.clone(), index);
+    for id in ["a", "b", "c"] {
+        store
+            .create(&ThreadId::from(id), created(id, None))
+            .unwrap();
+    }
+    counting.card_lists.store(0, Ordering::SeqCst);
+    assert!(store.any_card(&mut |card| card.id.as_str() == "b"));
+    assert!(!store.any_card(&mut |_| false));
+    let found = store.cards_where(&mut |card| card.id.as_str() != "b");
+    let ids: Vec<&str> = found.iter().map(|card| card.id.as_str()).collect();
+    assert_eq!(ids, ["a", "c"]);
+    assert_eq!(store.local_open_asks_count(), 0);
+    assert_eq!(counting.card_lists.load(Ordering::SeqCst), 0);
 }
 
 /// The host's approval gates keep what they read of a log only for one incarnation of the thread

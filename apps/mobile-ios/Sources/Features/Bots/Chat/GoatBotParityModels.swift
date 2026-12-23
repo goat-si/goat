@@ -251,6 +251,8 @@ public struct GoatBotParityState: Sendable, Equatable {
     public var canEditMember = false
     /// This phone may approve and send draft replies.
     public var canSendDrafts = false
+    /// The bot has a conversation of its own on a computer with boards.
+    var offersBoard = false
 
     public init() {}
 }
@@ -358,11 +360,14 @@ public struct GoatBotMemberProfile: Sendable, Equatable {
     public var finalConfirm: Bool
     /// The machine new work starts on; nil leaves it to the app's default.
     public var workMachineID: String?
+    /// Quick messages may run on a faster model (`fastRouting.enabled`).
+    public var fastReplies: Bool
 
     public init(
         name: String, shape: String = "round", color: String = GoatBotMemberProfile.defaultColor, imagePath: String? = nil,
         imageCrop: String = "circle", purpose: String = "", instructions: String = "",
-        runtimeMode: String = GoatBotMemberProfile.defaultRuntimeMode, finalConfirm: Bool = false, workMachineID: String? = nil
+        runtimeMode: String = GoatBotMemberProfile.defaultRuntimeMode, finalConfirm: Bool = false, workMachineID: String? = nil,
+        fastReplies: Bool = false
     ) {
         self.name = name
         self.shape = shape
@@ -374,6 +379,7 @@ public struct GoatBotMemberProfile: Sendable, Equatable {
         self.runtimeMode = runtimeMode
         self.finalConfirm = finalConfirm
         self.workMachineID = workMachineID
+        self.fastReplies = fastReplies
     }
 
     init(wire profile: [String: Any]) {
@@ -384,7 +390,8 @@ public struct GoatBotMemberProfile: Sendable, Equatable {
             color: text(face?["color"]) ?? Self.defaultColor, imagePath: text(face?["imageUrl"]),
             imageCrop: text(face?["imageCrop"]) ?? "circle", purpose: text(profile["purpose"]) ?? "",
             instructions: text(profile["instructions"]) ?? "", runtimeMode: text(profile["runtimeMode"]) ?? Self.defaultRuntimeMode,
-            finalConfirm: (profile["finalConfirm"] as? Bool) ?? false, workMachineID: text(profile["defaultWorkMachineId"])
+            finalConfirm: (profile["finalConfirm"] as? Bool) ?? false, workMachineID: text(profile["defaultWorkMachineId"]),
+            fastReplies: LiveGoatCoreClient.fastRepliesOn(profile["fastRouting"])
         )
     }
 
@@ -418,12 +425,18 @@ public struct GoatBotMemberEditorSource: Sendable, Equatable {
     public let machines: [GoatBotPoolMachine]
     /// The host keeps a work machine per bot (`host_status.executionMachineDefaults`).
     public let canChooseMachine: Bool
+    /// The host keeps fast replies (`host_status.botTurnEconomy`).
+    public let canSetFastReplies: Bool
 
-    public init(profile: GoatBotMemberProfile, environmentID: String, machines: [GoatBotPoolMachine], canChooseMachine: Bool) {
+    public init(
+        profile: GoatBotMemberProfile, environmentID: String, machines: [GoatBotPoolMachine], canChooseMachine: Bool,
+        canSetFastReplies: Bool = false
+    ) {
         self.profile = profile
         self.environmentID = environmentID
         self.machines = machines
         self.canChooseMachine = canChooseMachine
+        self.canSetFastReplies = canSetFastReplies
     }
 }
 

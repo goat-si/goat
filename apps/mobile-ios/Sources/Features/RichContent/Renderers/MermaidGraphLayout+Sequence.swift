@@ -22,6 +22,9 @@ extension MermaidGraphLayoutEngine {
         }
     }
 
+    private static let maxParticipantBoxWidth: CGFloat = 220
+    static let participantLineHeight: CGFloat = 16
+
     private struct SequenceLayoutStep {
         let order: Int
         let kind: SequenceStepKind
@@ -36,9 +39,15 @@ extension MermaidGraphLayoutEngine {
         let blocks = Array(diagram.sequenceBlocks.prefix(MermaidParser.maxSequenceBlocks))
         let notes = Array(diagram.sequenceNotes.prefix(MermaidParser.maxSequenceNotes))
 
-        let boxHeight: CGFloat = 38
-        let boxWidth = participants.map { name in
-            min(max(estimatedTextWidth(name, fontSize: 12.5) + 28, 92), 172)
+        // A box says the participant's alias and is as wide as it, up to a limit past which the alias wraps.
+        let labelLines = participants.map { id in
+            let label = diagram.participantLabels[id] ?? id
+            let lines = wrapLabel(label, fontSize: 12.5, maxLineWidth: maxParticipantBoxWidth - 28)
+            return lines.isEmpty ? [label] : lines
+        }
+        let boxHeight = max(38, CGFloat(labelLines.map(\.count).max() ?? 1) * participantLineHeight + 14)
+        let boxWidth = labelLines.joined().map { line in
+            min(max(estimatedTextWidth(line, fontSize: 12.5) + 28, 92), maxParticipantBoxWidth)
         }.max() ?? 100
 
         let participantIndex = Dictionary(
@@ -297,7 +306,8 @@ extension MermaidGraphLayoutEngine {
                 name: name,
                 topRect: topRect,
                 bottomRect: bottomRect,
-                lifelineX: topRect.midX
+                lifelineX: topRect.midX,
+                labelLines: labelLines[idx]
             )
         }
 

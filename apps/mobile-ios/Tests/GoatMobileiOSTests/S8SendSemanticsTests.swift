@@ -159,7 +159,8 @@ final class S8SendSemanticsTests: XCTestCase {
                 machineLabel: label,
                 snapshotCapturedAt: captured,
                 now: now,
-                liveReconnectStartedAt: liveStart
+                liveReconnectStartedAt: liveStart,
+                locale: Locale(identifier: "en")
             )
         }
 
@@ -168,47 +169,25 @@ final class S8SendSemanticsTests: XCTestCase {
         XCTAssertNil(notice(phase: .offline, captured: nil, now: base))
 
         let justNow = try XCTUnwrap(notice(phase: .offline, now: base.addingTimeInterval(30)))
-        XCTAssertEqual(justNow.title, "Studio is offline")
-        XCTAssertEqual(justNow.detail, "Showing last state just now")
+        XCTAssertEqual(justNow.rowText, "Studio is offline · Saved just now")
         XCTAssertFalse(justNow.showsSpinner)
+        XCTAssertFalse(justNow.showsRetry)
         XCTAssertEqual(justNow.symbolName, "wifi.slash")
-        XCTAssertEqual(justNow.rowText, "Studio is offline · Showing last state just now")
-        XCTAssertEqual(justNow.accessibilityLabel, "Studio is offline. Showing last state just now")
-
-        let oneMinute = try XCTUnwrap(notice(phase: .offline, now: base.addingTimeInterval(60)))
-        XCTAssertEqual(oneMinute.detail, "Showing last state 1 min ago")
-        let fiftyNine = try XCTUnwrap(notice(phase: .offline, now: base.addingTimeInterval(59 * 60)))
-        XCTAssertEqual(fiftyNine.detail, "Showing last state 59 min ago")
-        let oneHour = try XCTUnwrap(notice(phase: .offline, now: base.addingTimeInterval(60 * 60)))
-        XCTAssertEqual(oneHour.detail, "Showing last state 1 h ago")
-        let fortySevenHours = try XCTUnwrap(notice(phase: .offline, now: base.addingTimeInterval(47 * 60 * 60)))
-        XCTAssertEqual(fortySevenHours.detail, "Showing last state 47 h ago")
-        let twoDays = try XCTUnwrap(notice(phase: .offline, now: base.addingTimeInterval(48 * 60 * 60)))
-        XCTAssertEqual(twoDays.detail, "Showing last state 2 d ago")
+        for (minutes, age) in [(1, "1 min ago"), (59, "59 min ago"), (60, "1 h ago"), (23 * 60, "23 h ago"), (24 * 60, "1 d ago"), (48 * 60, "2 d ago")] {
+            let shown = notice(phase: .offline, now: base.addingTimeInterval(TimeInterval(minutes * 60)))
+            XCTAssertEqual(shown?.rowText, "Studio is offline · Saved \(age)")
+        }
 
         let reconnecting = try XCTUnwrap(notice(phase: .reconnecting, now: base.addingTimeInterval(10 * 60)))
-        XCTAssertEqual(reconnecting.title, "Reconnecting to Studio…")
+        XCTAssertEqual(reconnecting.rowText, "Reconnecting to Studio…")
         XCTAssertTrue(reconnecting.showsSpinner)
         XCTAssertNil(reconnecting.symbolName)
-        XCTAssertEqual(reconnecting.detail, "Showing last state 10 min ago")
-
-        let connecting = try XCTUnwrap(notice(phase: .connecting, label: nil, now: base.addingTimeInterval(10 * 60)))
-        XCTAssertEqual(connecting.title, "Reconnecting to This machine…")
+        XCTAssertEqual(notice(phase: .connecting, label: nil, now: base.addingTimeInterval(10 * 60))?.rowText, "Reconnecting to the computer…")
 
         let liveStart = base
-        XCTAssertNil(notice(
-            phase: .connecting,
-            now: liveStart.addingTimeInterval(4.9),
-            liveStart: liveStart
-        ))
-        let afterGrace = try XCTUnwrap(notice(
-            phase: .reconnecting,
-            now: liveStart.addingTimeInterval(5),
-            liveStart: liveStart
-        ))
-        XCTAssertEqual(afterGrace.detail, "Showing last state just now")
-        let away = try XCTUnwrap(notice(phase: .connecting, now: liveStart.addingTimeInterval(1)))
-        XCTAssertEqual(away.title, "Reconnecting to Studio…")
+        XCTAssertNil(notice(phase: .connecting, now: liveStart.addingTimeInterval(4.9), liveStart: liveStart))
+        XCTAssertNotNil(notice(phase: .reconnecting, now: liveStart.addingTimeInterval(5), liveStart: liveStart))
+        XCTAssertNotNil(notice(phase: .connecting, now: liveStart.addingTimeInterval(1)))
     }
 
     func testReturnKeyDecisionMatrix() {
@@ -366,7 +345,6 @@ final class S8SendSemanticsTests: XCTestCase {
         XCTAssertTrue(source.contains("ComposerCapsuleLayout("))
         XCTAssertTrue(source.contains("OpaqueComposerActionButtonStyle"))
         XCTAssertTrue(source.contains("TimelineView(.everyMinute)"))
-        XCTAssertTrue(source.contains("wifi.slash"))
     }
 
 

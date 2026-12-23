@@ -1,19 +1,15 @@
 import SwiftUI
 
-/// Composer connection notice. RN `ComposerConnectionNotice.tsx:46-72`, `useOfflineSnapshotAge.ts:9-48`,
-/// `ThreadDetailScreen.tsx:284-310,1910-1915` and `threadDetailTiming.ts:2` (65516bca12).
+/// The row above the composer that names a slow, lost or failed connection and how old the messages are.
 public struct ComposerConnectionNotice: Sendable, Equatable {
-    /// RN `threadDetailTiming.ts:2`: the age stays hidden this long after a live connection starts reconnecting.
+    /// RN `threadDetailTiming.ts:2`: the row stays hidden this long after a live connection starts reconnecting.
     public static let reconnectGraceSeconds: TimeInterval = 5
 
-    public let title: String
-    public let detail: String
+    public let rowText: String
     public let showsSpinner: Bool
-    /// `wifi.slash` when offline, nil while the spinner shows.
     public let symbolName: String?
-
-    public var rowText: String { "\(title) · \(detail)" }
-    public var accessibilityLabel: String { "\(title). \(detail)" }
+    public let showsRetry: Bool
+    public let needsSignIn: Bool
 
     /// Hidden while connected, when the connection was refused, without a snapshot, or inside the reconnect grace.
     public static func resolve(
@@ -21,24 +17,27 @@ public struct ComposerConnectionNotice: Sendable, Equatable {
         machineLabel: String?,
         snapshotCapturedAt: Date?,
         now: Date,
-        liveReconnectStartedAt: Date? = nil
+        liveReconnectStartedAt: Date? = nil,
+        locale: Locale = GoatL10n.activeLocale
     ) -> ComposerConnectionNotice? {
         guard phase != .connected, phase != .refused, let capturedAt = snapshotCapturedAt else { return nil }
         let isReconnecting = phase == .connecting || phase == .reconnecting
-        if isReconnecting, let liveStart = liveReconnectStartedAt,
-           now.timeIntervalSince(liveStart) < reconnectGraceSeconds {
-            return nil
-        }
-        let machine = machineLabel?.isEmpty == false ? machineLabel! : "This machine"
-        return ComposerConnectionNotice(
-            title: isReconnecting ? "Reconnecting to \(machine)…" : "\(machine) is offline",
-            detail: "Showing \(ageText(from: capturedAt, now: now))",
-            showsSpinner: isReconnecting,
-            symbolName: isReconnecting ? nil : "wifi.slash"
-        )
+        if isReconnecting, let liveStart = liveReconnectStartedAt, now.timeIntervalSince(liveStart) < reconnectGraceSeconds { return nil }
+        return ComposerConnectionNotice(ThreadOpenPresentation(
+            content: .cached, link: isReconnecting ? .reconnecting : .offline, machine: machineLabel, savedAt: capturedAt, now: now, locale: locale
+        ).row)
     }
 
-    /// When a live connection starts reconnecting the age waits out the grace (RN ThreadDetailScreen.tsx:284-304):
+    init?(_ row: ThreadOpenPresentation.Row?) {
+        guard let row else { return nil }
+        rowText = row.text
+        showsSpinner = row.showsSpinner
+        symbolName = row.symbolName
+        showsRetry = row.showsRetry
+        needsSignIn = row.needsSignIn
+    }
+
+    /// When a live connection starts reconnecting the row waits out the grace (RN ThreadDetailScreen.tsx:284-304):
     /// the start is the moment the phase left connected, kept while it stays connecting or reconnecting.
     public static func liveReconnectStart(
         previous: ComposerConnectionPhase?,
@@ -51,35 +50,42 @@ public struct ComposerConnectionNotice: Sendable, Equatable {
         if previous == .connected { return now }
         return (previous == .connecting || previous == .reconnecting) ? previousStart : nil
     }
-
-    /// RN `useOfflineSnapshotAge.ts:9-22`.
-    static func ageText(from capturedAt: Date, now: Date) -> String {
-        let minutes = Int(max(0, now.timeIntervalSince(capturedAt)) / 60)
-        if minutes < 1 { return "last state just now" }
-        if minutes < 60 { return "last state \(minutes) min ago" }
-        let hours = minutes / 60
-        if hours < 48 { return "last state \(hours) h ago" }
-        return "last state \(hours / 24) d ago"
-    }
 }
 
-/// One quiet row above the composer capsule, refreshed once a minute while visible.
+/// One quiet row above the composer capsule. Its age is refreshed once a minute while it shows.
 struct ComposerConnectionNoticeView: View {
-    @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    @Environment(\.threadOpenModel) private var thread
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let connection: ComposerConnectionState
     let liveReconnectStartedAt: Date?
 
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
     var body: some View {
-        if let start = liveReconnectStartedAt, Date().timeIntervalSince(start) < ComposerConnectionNotice.reconnectGraceSeconds {
+        if let thread, thread.opening.client != nil {
+            // The delays ran before the state changed, so the row follows it at once.
+            Group {
+                if thread.openPresentation(locale: effectiveLocale).row != nil {
+                    TimelineView(.everyMinute) { context in
+                        if let notice = ComposerConnectionNotice(thread.openPresentation(locale: effectiveLocale, now: max(context.date, Date())).row) {
+                            ComposerConnectionNoticeRow(notice: notice, retry: retry(thread))
+                        }
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: thread.linkState)
+        } else if let start = liveReconnectStartedAt, Date().timeIntervalSince(start) < ComposerConnectionNotice.reconnectGraceSeconds {
             // Inside the grace, tick each second so the notice appears when the 5 s run out.
-            TimelineView(.periodic(from: start, by: 1)) { context in
-                row(now: context.date)
-            }
+            TimelineView(.periodic(from: start, by: 1)) { row(now: $0.date) }
         } else {
-            TimelineView(.everyMinute) { context in
-                row(now: context.date)
-            }
+            TimelineView(.everyMinute) { row(now: $0.date) }
         }
+    }
+
+    private func retry(_ thread: ThreadDetailViewModel) -> () -> Void {
+        { Task { await thread.refreshFromPull() } }
     }
 
     @ViewBuilder
@@ -89,23 +95,53 @@ struct ComposerConnectionNoticeView: View {
             machineLabel: connection.machineLabel,
             snapshotCapturedAt: connection.snapshotCapturedAt,
             now: now,
-            liveReconnectStartedAt: liveReconnectStartedAt
+            liveReconnectStartedAt: liveReconnectStartedAt,
+            locale: effectiveLocale
         ) {
+            ComposerConnectionNoticeRow(notice: notice, retry: nil)
+        }
+    }
+}
+
+struct ComposerConnectionNoticeRow: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let notice: ComposerConnectionNotice
+    let retry: (() -> Void)?
+
+    var body: some View {
+        // At accessibility sizes the words take the whole width and Retry gets its own line.
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 8))
+        layout {
             HStack(spacing: 6) {
                 if notice.showsSpinner {
                     ProgressView().controlSize(.mini)
                 } else if let symbol = notice.symbolName {
-                    Image(systemName: symbol)
-                        .font(.system(size: 12, weight: .semibold))
+                    Image(systemName: symbol).goatFont(.caption)
                 }
                 Text(notice.rowText)
                     .font(GoatTokens.Typography.caption)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .foregroundStyle(palette.foregroundMuted.color)
-            .padding(.horizontal, 6)
+            .foregroundStyle(notice.needsSignIn ? palette.danger.color : palette.foregroundMuted.color)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(notice.accessibilityLabel)
+            .accessibilityLabel(notice.rowText)
+            if notice.showsRetry, let retry {
+                let copy = ThreadOpenCopy(machine: nil, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                Button(action: retry) {
+                    Text(copy.retry)
+                        .font(GoatTokens.Typography.caption.weight(.semibold))
+                        .foregroundStyle(palette.foreground.color)
+                        .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(copy.retryLabel)
+            }
         }
+        .padding(.horizontal, 6)
     }
 }

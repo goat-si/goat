@@ -106,6 +106,8 @@ enum SealedPushContent {
 struct SealedPushClear: Equatable, Sendable {
     let payload: SealedPushPayload
     let envelope: SealedPushEnvelope
+    /// The id this app keeps the computer under, which badge counts are filed by.
+    let pairedAs: String
 
     /// Whether it removes a delivered alert: one of its structural key, or of its collapse token when the extension could
     /// not open it. A clear can arrive after an alert that was sent later, and leaves that one alone.

@@ -8,6 +8,7 @@ public struct ThreadAgentsRouteScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
     @State private var selectedPhases: [String: String] = [:]
+    @State private var transcript: ThreadSubagentTranscriptModel?
 
     private var effectiveLocale: Locale {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
@@ -47,6 +48,7 @@ public struct ThreadAgentsRouteScreen: View {
             }
         }
         .task(id: model.retryID) { await model.listen() }
+        .sheet(item: $transcript) { ThreadSubagentTranscriptSheet(model: $0).environment(\.goatPalette, palette) }
         .alert(model.stopFailureTitle, isPresented: Binding(get: { model.stopFailure != nil }, set: { if !$0 { model.stopFailure = nil } })) {
             Button("OK") { model.stopFailure = nil }
         } message: { Text(model.stopFailure ?? "") }
@@ -112,9 +114,11 @@ public struct ThreadAgentsRouteScreen: View {
         let childOpen: (() -> Void)? = resolved.openTarget.flatMap { target in
             navigator.canOpen(.thread) ? { open(target) } : nil
         }
+        let recordOpen: (() -> Void)? = agent.isReadOnlyNative && !agent.isWorkflow ? { transcript = model.transcript(for: agent) } : nil
+        let ownHint = childOpen == nil && recordOpen != nil ? ThreadConversationL10n.agentOpens(effectiveLocale) : resolved.openHint
         return SubagentRowView(row: resolved.model, elapsed: resolved.elapsedLabel, metadata: resolved.metadata,
-            openHint: workflowOpen == nil ? resolved.openHint : (workflowExpanded == true ? "Collapses the workflow" : "Opens the current phase"),
-            onOpen: workflowOpen ?? childOpen, stop: stop, workflowExpanded: workflowExpanded,
+            openHint: workflowOpen == nil ? ownHint : (workflowExpanded == true ? "Collapses the workflow" : "Opens the current phase"),
+            onOpen: workflowOpen ?? childOpen ?? recordOpen, stop: stop, workflowExpanded: workflowExpanded,
             details: model.roster?.rowDetailsByAgentID[agent.id], providerDriver: agent.remoteHost == nil ? agent.driver : nil)
     }
 

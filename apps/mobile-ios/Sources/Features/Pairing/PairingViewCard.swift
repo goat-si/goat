@@ -26,8 +26,8 @@ struct PairingViewCard: View {
             }
         } else if let error = viewModel.penError {
             VStack(alignment: .leading, spacing: 12) {
-                statusRow(symbol: "exclamationmark.circle", tint: palette.danger.color, title: "Pairing failed", detail: error, detailColor: palette.danger.color)
-                PairingPillButton(title: "Scan again") { viewModel.penScanAgain() }
+                statusRow(symbol: "exclamationmark.circle", tint: palette.danger.color, title: PairingCopy.failedTitle(locale: effectiveLocale), detail: error, detailColor: palette.danger.color)
+                PairingPillButton(title: PairingCopy.scanAgain(locale: effectiveLocale)) { viewModel.penScanAgain() }
             }
             .modifier(PairingCardBackground(padding: 16))
         }
@@ -56,16 +56,16 @@ struct PairingViewCard: View {
                 .foregroundStyle(palette.foregroundMuted.color)
             PairingFlowLayout(spacing: 8) {
                 PairingPillButton(title: GoatL10n.string(.pairingCancel, locale: effectiveLocale)) { viewModel.penCancel() }
-                PairingPillButton(title: "Scan again") { viewModel.penScanAgain() }
+                PairingPillButton(title: PairingCopy.scanAgain(locale: effectiveLocale)) { viewModel.penScanAgain() }
             }
         case .paired:
             pairedContent
         case .refused(let reason):
-            statusRow(symbol: "xmark.circle.fill", tint: palette.danger.color, title: "Pairing refused", detail: PairingCopy.refusal(reason))
-            PairingPillButton(title: "Scan again") { viewModel.penScanAgain() }
+            statusRow(symbol: "xmark.circle.fill", tint: palette.danger.color, title: PairingCopy.refusedTitle(locale: effectiveLocale), detail: PairingCopy.refusal(reason, locale: effectiveLocale))
+            PairingPillButton(title: PairingCopy.scanAgain(locale: effectiveLocale)) { viewModel.penScanAgain() }
         case .notPaired(let reason):
-            let formatted = PairingCopy.notPaired(reason: reason, isOffline: viewModel.isOffline)
-            statusRow(symbol: "exclamationmark.circle", tint: palette.danger.color, title: "Not paired", detail: formatted.message)
+            let formatted = PairingCopy.notPaired(reason: reason, isOffline: viewModel.isOffline, locale: effectiveLocale)
+            statusRow(symbol: "exclamationmark.circle", tint: palette.danger.color, title: PairingCopy.notPairedTitle(locale: effectiveLocale), detail: formatted.message)
             PairingFlowLayout(spacing: 8) {
                 if formatted.showLocalNetworkSettings {
                     PairingPillButton(
@@ -74,7 +74,7 @@ struct PairingViewCard: View {
                         action: onOpenSettings
                     )
                 }
-                PairingPillButton(title: "Scan again") { viewModel.penScanAgain() }
+                PairingPillButton(title: PairingCopy.scanAgain(locale: effectiveLocale)) { viewModel.penScanAgain() }
             }
         case .notConfirmed:
             statusRow(symbol: "clock", tint: palette.iconMuted.color, title: "Pairing not confirmed", detail: "Pairing was not confirmed in time.")
@@ -91,7 +91,7 @@ struct PairingViewCard: View {
             infoRow("Connect once with your new phone key before replacing it again.")
         case .discarded:
             infoRow("Pairing attempt was cancelled.")
-            PairingPillButton(title: "Scan again") { viewModel.penScanAgain() }
+            PairingPillButton(title: PairingCopy.scanAgain(locale: effectiveLocale)) { viewModel.penScanAgain() }
         case .superseded:
             EmptyView()
         }
@@ -180,7 +180,7 @@ struct PairingViewCard: View {
                 PairingPillButton(title: "Done", tone: .primary) { viewModel.done() }
             }
             if viewModel.identityState == .refused {
-                PairingPillButton(title: "Scan again") { viewModel.penScanAgain() }
+                PairingPillButton(title: PairingCopy.scanAgain(locale: effectiveLocale)) { viewModel.penScanAgain() }
             }
         }
     }

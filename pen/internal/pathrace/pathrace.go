@@ -249,6 +249,12 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 	if len(paths) == 0 {
 		return nil, "", "", errors.New("relay: no relays")
 	}
+	// absent are the relays that just answered 4404 for this node (offline_memory.go): they fail without a dial.
+	off := offlineDialOf(ctx)
+	absent := map[string]bool{}
+	for _, u := range paths[len(direct):] {
+		absent[u] = off.offline(u)
+	}
 	// directFailed closes once every direct candidate has failed (at once when there are none).
 	directFailed := make(chan struct{})
 	directLeft := len(direct)
@@ -336,6 +342,12 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 	}
 	for _, u := range relays {
 		go func() {
+			if absent[u] {
+				failed(u)
+				emit("remembered offline", u)
+				results <- result{url: u, err: &relay.CloseError{Code: wire.CodeOffline}}
+				return
+			}
 			if isDirect[u] && hasRememberedWait && u != rememberedDirect {
 				// Non-remembered direct candidates give the live remembered candidate a short
 				// head start, waking immediately if it fails or the race decides.
@@ -442,6 +454,9 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 				if isDirect[u] && !wasDecided && setupError(ctx) == nil && dctx.Err() == nil {
 					mem.EvictOnFailure(nodeID, netFP, u)
 				}
+				if !isDirect[u] && !wasDecided && setupError(ctx) == nil {
+					off.ended(u, err)
+				}
 				failed(u)
 				if isDirect[u] {
 					emit(relay.DialEvent(directCtx), u)
@@ -485,6 +500,9 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 				if isDirect[u] && setupError(ctx) == nil && dctx.Err() == nil {
 					mem.EvictOnFailure(nodeID, netFP, u)
 				}
+				if !isDirect[u] && setupError(ctx) == nil {
+					off.ended(u, err)
+				}
 				failed(u)
 				if errors.Is(err, session.ErrBadMessage2) {
 					emit("bad answer", u)
@@ -496,6 +514,9 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 				return
 			}
 			emit("answer", u)
+			if !isDirect[u] {
+				off.answered(u)
+			}
 			mu.Lock()
 			won := decideLocked(u)
 			mu.Unlock()

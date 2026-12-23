@@ -456,9 +456,9 @@ public final class RustThreadBoardProjectorBridge: @unchecked Sendable {
             }
         }
         return ThreadBoardMember(
-            id: m.memberId, alias: m.alias ?? m.memberId, threadTitle: nil,
+            id: m.memberId, alias: m.origin == .owner ? "" : m.alias ?? "",
             hostName: m.hostName, status: status, isActive: m.active,
-            lastReadSeq: Int(clamping: m.lastReadSeq)
+            lastReadSeq: Int(clamping: m.lastReadSeq), threadKey: m.threadKey.isEmpty ? nil : m.threadKey
         )
     }
 
@@ -500,7 +500,7 @@ public final class RustThreadBoardProjectorBridge: @unchecked Sendable {
                 authorName = m.displayName
                 isDeparted = !m.isActive || m.status == .departed
             } else {
-                authorName = memberId
+                authorName = ThreadBoardFormatting.shortBoardID(memberId)
             }
         }
         return ThreadBoardPost(

@@ -83,6 +83,12 @@ public final class NewTaskFlowStore {
     public internal(set) var draftNotices: [String: String] = [:]
     /// A prompt link waiting for the snapshot or a connecting machine (RN waitingForShells).
     public internal(set) var pendingPromptLink: Result<NewThreadLink, PromptLinkError>?
+    /// Keeps a link that arrived during launch until the first machine answered and sent its projects.
+    @ObservationIgnored var promptLinkWait: Task<Void, Never>?
+    /// The wait ended without an answer, so the link opens with what is known.
+    @ObservationIgnored var hasPromptLinkWaitExpired = false
+    @ObservationIgnored var promptLinkWaitLimit: Duration = .seconds(15)
+    @ObservationIgnored var promptLinkWaitInterval: Duration = .milliseconds(500)
     /// The machine Choose project lists when a fleet machine has no single copy of the draft's project (RN
     /// `NewTaskProject { machine }`, `NewTaskContextPickerScreens.tsx:323-334`). The draft keeps its machine until a
     /// project there is picked. The picker takes it once with `takeProjectPickerMachine()`.
@@ -101,6 +107,7 @@ public final class NewTaskFlowStore {
         openedFleetProjects[environmentId] = projects.filter { $0.environmentId == environmentId }
         guard let snapshot = context else { return }
         context = withOpenedFleetProjects(snapshot)
+        applyProjectWorkspaceDefaults()
     }
 
     private func withOpenedFleetProjects(_ snapshot: NewTaskContextSnapshot) -> NewTaskContextSnapshot {
@@ -122,6 +129,8 @@ public final class NewTaskFlowStore {
     /// Shares this run already put into their draft, so a file the person removed does not come back.
     @ObservationIgnored private var receivedShares: Set<String> = []
     @ObservationIgnored private var shareReplay: Task<Void, Never>?
+    /// New drafts whose default machine is still being opened through another one.
+    @ObservationIgnored var defaultMachineMoves: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var imagePastes: [String: (id: UUID, task: Task<Void, Never>)] = [:]
     /// The project a New thread starts in, for a share whose draft has to be made again.
     @ObservationIgnored var defaultProject: (@MainActor () -> NewTaskProjectRef?)?
@@ -152,6 +161,7 @@ public final class NewTaskFlowStore {
     }
 
     deinit {
+        promptLinkWait?.cancel()
         if let hydrationObserver { NotificationCenter.default.removeObserver(hydrationObserver) }
     }
 
@@ -202,6 +212,7 @@ public final class NewTaskFlowStore {
             contextLoadError = nil
             isLoadingContext = false
             needsContextReload = false
+            applyProjectWorkspaceDefaults()
             processPendingPromptLink()
             replayIncomingShares()
         } catch {
@@ -251,6 +262,7 @@ public final class NewTaskFlowStore {
             }
         }
         activeDraftId = draftId
+        applyProjectWorkspaceDefault(draftId)
         return draftId
     }
 
@@ -276,6 +288,7 @@ public final class NewTaskFlowStore {
             record.projectId = projectId
         }
         activeDraftId = draftId
+        applyProjectWorkspaceDefault(draftId)
         var params = extras
         params["draftId"] = draftId
         if let title { params["title"] = title }
@@ -299,7 +312,7 @@ public final class NewTaskFlowStore {
     /// the shell.
     public func chooseProject(environmentId: String, projectId: String, retargeting draftId: String?) -> GoatRoute? {
         if let draftId, store.record(draftId) != nil {
-            store.retarget(draftId, environmentId: environmentId, projectId: projectId)
+            retarget(draftId, environmentId: environmentId, projectId: projectId)
             if let link = pullRequestLinks[draftId], store.record(draftId).map(link.matches) != true {
                 setPullRequestLink(nil, draftId: draftId)
             }
@@ -427,6 +440,7 @@ public final class NewTaskFlowStore {
         setPullRequestLink(nil, draftId: draftId)
         store.update(draftId) { record in
             record.workspace.branch = branch
+            record.workspaceFollowsProject = false
             if record.workspace.mode == .local { record.workspace.worktreePath = branch.worktreePath }
         }
     }
@@ -456,9 +470,10 @@ public final class NewTaskFlowStore {
                 let known = Set(record.attachments.map(\.id))
                 record.attachments += staged.items.filter { !known.contains($0.id) }.map { ComposerDraftRecord.Attachment($0) }
             }
-            if !staged.unreadable.isEmpty {
-                self.setDraftNotice("Could not attach \(staged.unreadable.joined(separator: ", ")).", draftId: draftId)
-            }
+            // What was left out of the share, by the share sheet or the import, and what could not be read now.
+            var notices = share.warnings
+            if !staged.unreadable.isEmpty { notices.append("Could not attach \(staged.unreadable.joined(separator: ", ")).") }
+            if !notices.isEmpty { self.setDraftNotice(notices.joined(separator: "\n"), draftId: draftId) }
             // The share is done when the draft was discarded meanwhile, or when its own copies are on disk.
             let record = self.store.record(draftId)
             if let saved = record?.attachmentItems {
@@ -521,7 +536,7 @@ public final class NewTaskFlowStore {
         shareHandoff.finish(draftId)
     }
 
-    /// Adds pasted images once their files are written; a send waits for them (`isSettingUp`).
+    /// Adds pasted or picked files once they are written; a send waits for them (`isSettingUp`).
     func addPastedImages(draftId: String, _ work: @escaping @MainActor () async -> Void) {
         let id = UUID(), earlier = imagePastes[draftId]?.task
         imagePastes[draftId] = (id, Task { @MainActor in
@@ -547,14 +562,17 @@ public final class NewTaskFlowStore {
     }
 
     func finishAttaching(draftId: String) async {
+        await defaultMachineMoves[draftId]?.value
         await shareReplay?.value
         await incomingShares[draftId]?.value
-        await imagePastes[draftId]?.task.value
+        // Reading a picked photo adds the step that writes it, so wait until none is left.
+        while let step = imagePastes[draftId] { await step.task.value }
     }
 
-    /// Files still being copied into the draft, or a pull request still being looked up: a send waits for both.
+    /// Files still being copied into the draft, a pull request still being looked up, or the default machine still being
+    /// opened: a send waits for each.
     func isSettingUp(_ draftId: String) -> Bool {
-        incomingShares[draftId] != nil || imagePastes[draftId] != nil || isPullRequestPending(draftId)
+        incomingShares[draftId] != nil || imagePastes[draftId] != nil || defaultMachineMoves[draftId] != nil || isPullRequestPending(draftId)
     }
 
     /// Waits until a branch checkout for this draft has ended and its result is saved.

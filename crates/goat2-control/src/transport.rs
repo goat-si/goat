@@ -11,7 +11,7 @@
 //! always fail (Home would wait out a lease to take over); both are carried here
 //! (PRD home.md "전송").
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -287,6 +287,22 @@ pub trait ControlTransport: Send + Sync + 'static {
         addr: &str,
         request: RaftRequest,
     ) -> impl Future<Output = Result<RaftResponse, TransportError>> + Send;
+
+    /// The members of the effective configuration changed. A transport that paces its dials
+    /// forgets what it held against them and lets go of machines that left.
+    fn set_peers(&self, _roles: &PeerRoles) {}
+
+    /// The machine may answer again (it called us, came online, or its route changed): the next
+    /// call to it dials without waiting. Open lines stay.
+    fn retry_now(&self, _target: NodeId) {}
+}
+
+/// Who votes and who only learns, from this node's effective configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PeerRoles {
+    /// Every voter. During a joint change, those of both sets.
+    pub voters: BTreeSet<NodeId>,
+    pub learners: BTreeSet<NodeId>,
 }
 
 /// Type-erased transport stored inside [`crate::ControlNode`] so forwarding and watch helpers
@@ -298,6 +314,10 @@ pub(crate) trait DynTransport: Send + Sync + 'static {
         addr: &'a str,
         request: RaftRequest,
     ) -> Pin<Box<dyn Future<Output = Result<RaftResponse, TransportError>> + Send + 'a>>;
+
+    fn peers_changed(&self, roles: &PeerRoles);
+
+    fn peer_returned(&self, target: NodeId);
 }
 
 impl<T: ControlTransport> DynTransport for T {
@@ -308,6 +328,14 @@ impl<T: ControlTransport> DynTransport for T {
         request: RaftRequest,
     ) -> Pin<Box<dyn Future<Output = Result<RaftResponse, TransportError>> + Send + 'a>> {
         Box::pin(self.call(target, addr, request))
+    }
+
+    fn peers_changed(&self, roles: &PeerRoles) {
+        self.set_peers(roles);
+    }
+
+    fn peer_returned(&self, target: NodeId) {
+        self.retry_now(target);
     }
 }
 

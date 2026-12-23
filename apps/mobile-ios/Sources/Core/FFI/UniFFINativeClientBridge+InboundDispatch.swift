@@ -17,7 +17,9 @@ extension UniFFINativeClientBridge {
             "thread_find_matches", "vcs_commits", "vcs_diff", "vcs_patch",
             "vcs_diff_file_contents", "checkpoint_restore", "checkpoint_redo",
             "card_page", "git_action_progress", "settings", "host_status", "phones",
-            "terminal_output", "terminal_state", "preview_frame",
+            // Every frame of a terminal stream shares one queue: a resize or an exit applies after the output before it.
+            "terminal_output", "terminal_resume", "terminal_resized", "terminal_status", "terminal_exited",
+            "terminal_state", "preview_frame",
             "live_view_control_changed", "computer_use_state",
         ]
 

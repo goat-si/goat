@@ -51,7 +51,7 @@ public struct GoatBotArtifactRef: Sendable, Equatable, Hashable {
     }
 
     /// RN accessibilityLabel "Open {title}" (TurnArtifactChip.tsx:22).
-    public var accessibilityLabel: String { "Open \(title)" }
+    public var accessibilityLabel: String { BotL10n.openItem(title, GoatL10n.activeLocale) }
 }
 
 // MARK: - Chat rows (client-runtime goatBot/rows.ts, GoatBotMessageParts.tsx)
@@ -63,11 +63,11 @@ public enum GoatBotRejection: Sendable, Equatable, Hashable {
     case attachmentExpired
     case other(String)
 
-    public func text(botName: String) -> String {
+    public func text(botName: String, locale: Locale = GoatL10n.activeLocale) -> String {
         switch self {
-        case .notAccepted: return "\(botName) did not accept this message"
-        case .tooLarge: return "Message is larger than 64 KB. Shorten it and send again."
-        case .attachmentExpired: return "Attachment expired. Please re-attach the file."
+        case .notAccepted: return BotL10n.chatRejectionNotAccepted(botName, locale)
+        case .tooLarge: return BotL10n.chatRejectionTooLarge(locale)
+        case .attachmentExpired: return BotL10n.chatRejectionAttachmentExpired(locale)
         case .other(let reason): return reason
         }
     }
@@ -81,13 +81,15 @@ public enum GoatBotFailureReason: Sendable, Equatable, Hashable {
     case rejected
     case unknownDelivery
 
-    public var text: String {
+    public var text: String { localizedText(locale: GoatL10n.activeLocale) }
+
+    public func localizedText(locale: Locale) -> String {
         switch self {
-        case .connection: return "Lost connection to the computer."
-        case .preparing: return "The bot is still getting ready."
-        case .provider: return "The provider is unavailable."
-        case .rejected: return "The computer rejected the message."
-        case .unknownDelivery: return "Could not confirm delivery."
+        case .connection: return BotL10n.chatFailureConnection(locale)
+        case .preparing: return BotL10n.chatFailurePreparing(locale)
+        case .provider: return BotL10n.chatFailureProvider(locale)
+        case .rejected: return BotL10n.chatFailureRejected(locale)
+        case .unknownDelivery: return BotL10n.chatFailureUnknownDelivery(locale)
         }
     }
 }
@@ -283,13 +285,17 @@ public func goatBotChatListItems(
 }
 
 /// RN goatBotReceiptLabel (client-runtime goatBot/labels.ts:25-46) for a sent-side caption.
-public func goatBotReceiptText(_ delivery: GoatBotDelivery, clock: GoatBotClock) -> String? {
+public func goatBotReceiptText(
+    _ delivery: GoatBotDelivery,
+    clock: GoatBotClock,
+    locale: Locale = GoatL10n.activeLocale
+) -> String? {
     switch delivery {
-    case .queued: return "Waiting to send"
-    case .sending: return "Sending…"
-    case .sent: return "Sent"
-    case .delivered: return "Delivered"
-    case .read(let at): return "Read \(clock.time(at))"
+    case .queued: return BotL10n.chatReceiptQueued(locale)
+    case .sending: return BotL10n.chatReceiptSending(locale)
+    case .sent: return BotL10n.chatReceiptSent(locale)
+    case .delivered: return BotL10n.chatReceiptDelivered(locale)
+    case .read(let at): return BotL10n.chatReceiptRead(clock.time(at), locale)
     case .waitingForConnection, .failed: return nil
     }
 }
@@ -386,62 +392,6 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
         self.modelState = modelState
         self.isHubHosted = isHubHosted
     }
-}
-
-public enum GoatBotChatCopy {
-    /// RN unresolved roster with a retry (GoatBotRouteScreen.tsx:270-285).
-    public static let rosterSyncing = "Syncing your bots and recent activity."
-    public static let tryAgain = "Try again"
-
-    public static func localizedRosterSyncing(locale: Locale = GoatL10n.activeLocale) -> String {
-        MobileFeatureL10n.string(.botsSyncingActivity, locale: locale)
-    }
-
-    public static func localizedTryAgain(locale: Locale = GoatL10n.activeLocale) -> String {
-        MobileFeatureL10n.string(.actionTryAgain, locale: locale)
-    }
-    /// RN named member missing from the roster (GoatBotRouteScreen.tsx:272).
-    public static let botUnavailable = "This bot isn't available."
-    /// RN close confirmation (MobileBotChatSwitcher.tsx:177-181).
-    public static let closeTitle = "Close this chat?"
-    public static let closeMessage = "You can reopen it later."
-    public static let closeConfirm = "Close chat"
-    public static let cancel = "Cancel"
-    public static func newChat(_ locale: Locale) -> String { GoatL10n.isKoreanLocale(locale) ? "새 채팅" : "New chat" }
-    public static func reopenChat(_ title: String, _ locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? "“\(title)” 다시 열기" : "Reopen “\(title)”"
-    }
-    public static func closedChats(_ locale: Locale) -> String { GoatL10n.isKoreanLocale(locale) ? "닫은 채팅" : "Closed chats" }
-    public static let sendsWhenBackOnline = "Sends when back online"
-    public static let notDelivered = "Not Delivered"
-
-    public static let addToMessage = "Add to message"
-    public static let addDisabledHint = "Opens once this chat can send messages again."
-    public static let photoLibrary = "Photo Library"
-    public static let takePhoto = "Take Photo"
-    public static let chooseFiles = "Choose Files"
-    public static let resetSession = "Reset session"
-    public static let resetBotMemory = "Reset bot memory"
-    public static let takePhotoFailed = "Could not take photo"
-    /// RN showComposerCameraRefusal, no camera (threads/composerCameraRefusal.ts:31-34).
-    public static let cameraUnavailableTitle = "Camera unavailable"
-    public static let cameraUnavailableMessage =
-        "This device has no camera to take a photo with. Choose one from your Photo Library instead."
-    public static let attachFailed = "Could not attach file"
-    public static let resetSessionFailed = "Could not reset the bot session"
-    public static let resetMemoryDone = "Bot memory reset. Active sessions will start fresh without prior memory."
-    public static let keptOnMemoryReset =
-        "Keeps bot configuration, instructions, routines, shared global memory, other bots' memory, and your chat transcript."
-
-    /// RN confirmResetMobileBotMemory (GoatBotScreen.tsx:1348-1366).
-    public static func resetMemoryTitle(_ name: String) -> String { "Reset \(name)'s memory?" }
-    public static func resetMemoryMessage(_ name: String) -> String {
-        "Wipes \(name)'s MEMORY.md, bot-scoped episodic and semantic memory records, search index entries, and live injected memory.\n\n\(keptOnMemoryReset)"
-    }
-    public static func removeAttachment(_ name: String) -> String { "Remove \(name)" }
-    public static func placeholder(_ title: String) -> String { "Message \(title)" }
-    public static func stop(_ title: String) -> String { "Stop \(title)'s current turn" }
-    public static func stopping(_ title: String) -> String { "Stopping \(title)'s current turn" }
 }
 
 // MARK: - Streaming and service data

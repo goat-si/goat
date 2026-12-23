@@ -138,6 +138,13 @@ Observed on `f3177da422`, on a Mac build machine, unless a line says otherwise.
   Without that second part three `SealedPushTest` cases fail. iOS compares the structural key it stored and needed no change. On the
   merged tree: workspace clippy, discipline, ratchets, layers, parity, vectors, the client-core and client-ffi tests, the push tests of
   host-ports and host-ws, and the Android unit tests (3780, 13 skipped) pass.
+- CI on `a4b6fc2990`: all 42 checks passed. The `mcp_schedule` failure above was fixed in `goat2` by #7083.
+- Merged `goat2` at `cbaa66e8a0` (iOS Build 25). One conflict, in the iOS unpairing code. `goat2` now wipes what the phone saved from a
+  computer that removed it, so the sealed push key goes there too, and a sealed clear counts the badge under the paired id. Workspace
+  clippy, discipline, ratchets, layers, parity, vectors, the client-core, client-ffi and contracts tests, the push tests of host-ports,
+  host-ws and pen-relay, the Go relay tests and the Android unit tests (3780, 13 skipped) pass.
+- Swift tests on that tree: 5355 XCTest, 86 skipped, 2 failed, and 871 Swift Testing passed. `testTheWorkDotStopsWhenTheAppGoesAway` and
+  `testTheThreadsTabShowsNoMadeUpFace` fail the same way on `goat2` at `cbaa66e8a0` without this branch.
 
 NOT RUN: the Android APK and emulator on the merged tree. Packaging now needs NDK 27.1.12297006, which the build machine lacks. The
 screenshots in the PR are from `43af406d5c`.

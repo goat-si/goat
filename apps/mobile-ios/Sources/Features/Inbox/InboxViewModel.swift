@@ -11,6 +11,8 @@ public final class InboxViewModel {
     public var viewMode: InboxViewMode = .grouped
     public var kindFilter: InboxKindFilter = .all
     public var selectedMachineID: String?
+    public var searchQuery = ""
+    public var isSearching: Bool { !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     public var focusIndex: Int = 0
     /// The one open row. A secret form or opened handoff that closes drops transient state: RN unmounts
     /// the card with the row (InboxTabScreen.tsx:1359-1586).

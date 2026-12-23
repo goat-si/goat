@@ -1,6 +1,7 @@
 import Foundation
 
-/// Scrolls to a reply opened from Find or a history search. Zen hides interim replies, so the feed is told to show it first.
+/// Scrolls to a reply opened from Find or a history search. Zen and a folded turn hide interim replies, so the feed is told to
+/// show it first.
 @MainActor
 enum ThreadFeedSearchReveal {
     /// Returns the pending scroll when the row still has to join the feed; a row already there is scrolled to at once.
@@ -9,7 +10,7 @@ enum ThreadFeedSearchReveal {
         _ rowID: String, in feedState: ThreadFeedState, rows: [ThreadFeedRow], scroll: @escaping @MainActor () -> Void
     ) -> Task<Void, Never>? {
         let isShown = rows.contains { $0.id == rowID }
-        if feedState.revealedMessageID != rowID { feedState.revealedMessageID = rowID }
+        feedState.reveal(rowID)
         guard !isShown else {
             scroll()
             return nil

@@ -50,7 +50,8 @@ extension SettingsPageDestinations {
                 load: { try await client.loadBotSettingsConnectors() }, canOpen: context.canOpenExternal,
                 onOpen: open, callbackScheme: context.identity.urlScheme, setEnabled: { try await client.setBotSettingsConnectorEnabled(id: $0, enabled: $1) },
                 perform: { try await client.performSettingsConnectorAction($0) },
-                acceptsScheme: { GoatDeepLink.acceptsScheme($0) }
+                acceptsScheme: { GoatDeepLink.acceptsScheme($0) },
+                computerService: client as? any SettingsConnectorComputersServing
             )) { SettingsBotConnectorsPage(model: $0) }) },
         ]
     }

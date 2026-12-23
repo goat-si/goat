@@ -16,13 +16,16 @@ public enum RustGithubAlertKind: String, Sendable, Equatable, Hashable {
     case warning
     case caution
 
-    public var label: String {
+    public var label: String { label(locale: GoatL10n.activeLocale) }
+
+    public func label(locale: Locale) -> String {
+        let isKorean = GoatL10n.isKoreanLocale(locale)
         switch self {
-        case .note: return "Note"
-        case .tip: return "Tip"
-        case .important: return "Important"
-        case .warning: return "Warning"
-        case .caution: return "Caution"
+        case .note: return isKorean ? "참고" : "Note"
+        case .tip: return isKorean ? "팁" : "Tip"
+        case .important: return isKorean ? "중요" : "Important"
+        case .warning: return isKorean ? "경고" : "Warning"
+        case .caution: return isKorean ? "주의" : "Caution"
         }
     }
 }
@@ -187,23 +190,48 @@ public struct RustRichMarkdownDocumentDTO: Sendable, Equatable {
     }
 }
 
+/// The `RustRichMarkdownStyle` bits a span has beyond what its `MarkdownInlineSpan` case says, by span index: bold and
+/// italic on struck text, code on a link's label. Spans without extra bits have no entry.
+public typealias MarkdownSpanStyles = [Int: UInt8]
+
 /// Pre-parsed table cell spans for zero-reparse SwiftUI table rendering.
 public struct RustRichTableCellSpans: Sendable, Equatable {
     public let headerSpans: [[MarkdownInlineSpan]]
     public let rowSpans: [[[MarkdownInlineSpan]]]
+    public var headerStyles: [MarkdownSpanStyles] = []
+    public var rowStyles: [[MarkdownSpanStyles]] = []
+}
+
+/// Where a block inside a list item starts: under the text of an item at `level`, whose list's widest marker is `marker`.
+public struct MarkdownContentIndent: Sendable, Equatable, Hashable {
+    public let level: Int
+    public let marker: String
+
+    public init(level: Int, marker: String) {
+        self.level = level
+        self.marker = marker
+    }
 }
 
 /// Projected rich Markdown document ready for `ThreadMarkdownRendererView`.
 public struct RustRichMarkdownParsedDocument: Sendable, Equatable {
-    public let blocks: [MarkdownBlock]
-    public let tableAlignmentsByBlockID: [Int: [MarkdownTableAlignment]]
-    public let inlineSpansByBlockID: [Int: [MarkdownInlineSpan]]
-    public let listItemSpansByBlockID: [Int: [[MarkdownInlineSpan]]]
-    public let listItemMarkersByBlockID: [Int: [String]]
-    public let tableCellSpansByBlockID: [Int: RustRichTableCellSpans]
-    public let detailsChildBlocksByBlockID: [Int: [MarkdownBlock]]
-    public let blockquoteAlertByBlockID: [Int: RustGithubAlertKind]
-    public let trailingFenceOpen: Bool
+    public internal(set) var blocks: [MarkdownBlock]
+    public internal(set) var tableAlignmentsByBlockID: [Int: [MarkdownTableAlignment]]
+    public internal(set) var inlineSpansByBlockID: [Int: [MarkdownInlineSpan]]
+    public internal(set) var listItemSpansByBlockID: [Int: [[MarkdownInlineSpan]]]
+    public internal(set) var listItemMarkersByBlockID: [Int: [String]]
+    public internal(set) var tableCellSpansByBlockID: [Int: RustRichTableCellSpans]
+    public internal(set) var detailsChildBlocksByBlockID: [Int: [MarkdownBlock]]
+    public internal(set) var blockquoteAlertByBlockID: [Int: RustGithubAlertKind]
+    public internal(set) var trailingFenceOpen: Bool
+    public internal(set) var inlineStylesByBlockID: [Int: MarkdownSpanStyles] = [:]
+    public internal(set) var listItemStylesByBlockID: [Int: [MarkdownSpanStyles]] = [:]
+    /// The widest marker of each item's list, for a list drawn in pieces: a piece alone does not know the others' markers.
+    public internal(set) var listItemColumnMarkersByBlockID: [Int: [String]] = [:]
+    /// The blocks of a list or quote that holds more than text, in order. Its own block keeps the flattened text.
+    public internal(set) var containerChildBlocksByBlockID: [Int: [MarkdownBlock]] = [:]
+    /// The indent of blocks that belong to a list item.
+    public internal(set) var contentIndentByBlockID: [Int: MarkdownContentIndent] = [:]
 
     public static let empty = RustRichMarkdownParsedDocument(
         blocks: [],

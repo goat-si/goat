@@ -12,6 +12,12 @@ public struct ThreadBranchSiblings: Sendable, Equatable {
     public var nextRunID: String? { index < siblings.count ? siblings[index] : nil }
 }
 
+/// What a run continues from. A run whose parent is on a page that is not loaded has none of these.
+enum ThreadBranchParent: Sendable, Equatable {
+    case threadStart
+    case run(String)
+}
+
 /// The thread's branch tree, read from its raw log lines (web `projectThreadBranches`, `packages/goat2-client/src/branchTree.ts`).
 /// The page projection drops `branch.switched` and shows every branch, so this also names what the active branch leaves out.
 struct ThreadBranchProjection: Sendable, Equatable {
@@ -33,6 +39,8 @@ struct ThreadBranchProjection: Sendable, Equatable {
     /// The loaded page has nothing of the active branch, only turns of the one that was left.
     var isActiveBranchMissing = false
     var steerMessageIDs: Set<String> = []
+    /// What each loaded run continues from. Known for a thread without branches too.
+    var parentByRunID: [String: ThreadBranchParent] = [:]
     /// Inputs seen in the log. The feed can lend a queued input the run before it, so the map above wins over the feed.
     var knownInputIDs: Set<String> = []
 
@@ -140,7 +148,11 @@ private struct ThreadBranchTreeBuilder {
             if let activeHead { touch(activeHead, seq) }
         case "run.started":
             guard let runID else { return }
-            for id in (line["inputIds"] as? [String]) ?? [] { runByInput[id] = runID }
+            for id in (line["inputIds"] as? [String]) ?? [] {
+                runByInput[id] = runID
+                // The host queued a steer the running turn did not take, and it started this turn instead.
+                steers.remove(id)
+            }
             if nodes[runID] == nil { addNode(runID, parent: headParent, seq: seq) } else { touch(runID, seq) }
             activeHead = runID
             headIsKnown = true
@@ -155,7 +167,9 @@ private struct ThreadBranchTreeBuilder {
         case "input.delivered":
             guard let inputID, let runID, (line["outcome"] as? String) == "accepted" else { return }
             runByInput[inputID] = runID
-            if (line["as"] as? String) == "steer" { steers.insert(inputID) }
+            // How the input was delivered decides. Every message is accepted with mode "steer" when it is sent to an idle
+            // thread too, so the mode says nothing about whether it changed a running turn.
+            if (line["as"] as? String) == "steer" { steers.insert(inputID) } else { steers.remove(inputID) }
         case "item.completed":
             guard let runID else { return }
             runsWithItems.insert(runID)
@@ -200,7 +214,7 @@ private struct ThreadBranchTreeBuilder {
               let id = Self.text(item["messageId"]) ?? Self.text(item["id"]), runByInput[id] == nil else { return }
         runByInput[id] = runID
         guard headByInput[id] == nil else { return }
-        if (item["inputIntent"] as? String) == "steer" { steers.insert(id) }
+        if ["steer", "promoted_queued_to_steer"].contains((item["inputIntent"] as? String) ?? "") { steers.insert(id) }
         if LiveGoatCoreClientProjections.resolveInputAttribution(entry: item, inherited: nil).attribution == .human {
             personInputs.insert(id)
         }
@@ -214,6 +228,13 @@ private struct ThreadBranchTreeBuilder {
         result.editableMessageIDs = Set(personInputs.filter { id in
             !steers.contains(id) && runByInput[id].map { nodes[$0] != nil } ?? false
         })
+        result.parentByRunID = nodes.compactMapValues { node in
+            switch node.parent {
+            case .root: .threadStart
+            case .run(let id): .run(id)
+            case .unknown: nil
+            }
+        }
         guard hasBranches else { return result }
         result.hasBranches = true
         result.activeHeadRunID = activeHead

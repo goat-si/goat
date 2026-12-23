@@ -154,8 +154,9 @@ final class SealedPushProvisioner: @unchecked Sendable {
     /// The clear the app was woken for.
     func openClear(_ userInfo: [AnyHashable: Any]) -> SealedPushClear? {
         guard let storage, let envelope = SealedPushEnvelope(userInfo: userInfo), envelope.op == .clear,
+              let key = storage.keys.key(envelope.kid),
               case .clear(let payload) = SealedPushProcessor(storage: storage).process(userInfo) else { return nil }
-        return SealedPushClear(payload: payload, envelope: envelope)
+        return SealedPushClear(payload: payload, envelope: envelope, pairedAs: key.pairedAs)
     }
 
     private func keep(_ count: Int, of pairedAs: String, upTo epoch: UInt32, in storage: SealedPushStorage) {

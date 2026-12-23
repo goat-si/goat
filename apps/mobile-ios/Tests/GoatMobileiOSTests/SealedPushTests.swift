@@ -181,7 +181,7 @@ final class SealedPushTests: XCTestCase {
         XCTAssertEqual(p.process(stale), .notNews)
 
         let token = k.collapseToken(thread), sent = Date(timeIntervalSince1970: 1_797_925_200)
-        let clear = SealedPushClear(payload: cleared, envelope: try XCTUnwrap(SealedPushEnvelope(userInfo: seal(payload("clear", thread), with: k, sequence: 6))))
+        let clear = SealedPushClear(payload: cleared, envelope: try XCTUnwrap(SealedPushEnvelope(userInfo: seal(payload("clear", thread), with: k, sequence: 6))), pairedAs: "mac")
         func sealed(_ key: String, _ sequence: UInt64, kid: String? = nil) -> [String: Any] {
             [SealedPushContent.structuralKeyMember: key, "goat_seal": ["kid": kid ?? k.kid, "seq": sequence, "c": "x"] as [String: Any]]
         }
@@ -203,6 +203,12 @@ final class SealedPushTests: XCTestCase {
         ] as [([String: Any], Bool)] {
             XCTAssertEqual(clear.removes(info, deliveredAt: sent), gone, "\(info)")
         }
+
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let opened = SealedPushProvisioner(storage: s, defaults: defaults).openClear(try seal(payload("clear", thread, ts: now), with: k, sequence: 20))
+        XCTAssertEqual(opened?.pairedAs, "mac", "the badge is counted under the paired id")
+        XCTAssertEqual(opened?.payload.environmentId, "env_1")
     }
 
     func testWithoutAKeyOrLedgerTheNeutralAlertStays() throws {

@@ -48,6 +48,8 @@ final class ThreadHistoryJump {
 /// What a jump reads and drives, so its bounds can be tested without a host.
 struct ThreadHistoryJumpSource {
     var isPresent: @MainActor () -> Bool
+    /// The thread shows its saved messages and the computer has not answered yet.
+    var isOpening: @MainActor () -> Bool = { false }
     var hasMore: @MainActor () -> Bool
     var isBusy: @MainActor () -> Bool
     var loadOlder: @MainActor () async -> Bool
@@ -61,6 +63,7 @@ extension ThreadHistoryJumpSource {
     init(viewModel: ThreadDetailViewModel, messageID: String) {
         self.init(
             isPresent: { viewModel.branchVisibleMessages.contains { $0.id == messageID } },
+            isOpening: { viewModel.awaitsFirstPage },
             hasMore: { viewModel.hasMoreHistory },
             isBusy: { viewModel.isLoadingOlderHistory },
             loadOlder: { await viewModel.loadOlderHistory() },
@@ -98,6 +101,11 @@ enum ThreadHistoryJumpLoader {
         while true {
             if Task.isCancelled { return .cancelled }
             if source.isPresent() { return .found }
+            // The message may be newer than the saved ones. This wait ends with the request, which has its own time limit.
+            if source.isOpening() {
+                try? await Task.sleep(for: pause)
+                continue
+            }
             if source.isBusy() {
                 busyWaits += 1
                 guard busyWaits <= maxBusyWaits else { return .notFound(.busy) }

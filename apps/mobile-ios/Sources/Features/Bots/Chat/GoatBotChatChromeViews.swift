@@ -45,7 +45,7 @@ struct GoatBotToolbarTitleCluster: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(viewModel.bot?.name ?? "GOAT Bot")
-            .accessibilityHint("Opens \(viewModel.bot?.name ?? "GOAT Bot")'s home and routines")
+            .accessibilityHint(BotL10n.opensHome(viewModel.bot?.name ?? "GOAT Bot", GoatL10n.activeLocale))
 
             if viewModel.canOpenNewChat {
                 GoatBotNewChatButton(viewModel: viewModel, fill: pillFill)
@@ -115,7 +115,7 @@ struct GoatBotChatHeader: View {
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("New chat")
+                    .accessibilityLabel(BotL10n.newChat(GoatL10n.activeLocale))
                 }
 
                 Spacer(minLength: 8)
@@ -130,7 +130,7 @@ struct GoatBotChatHeader: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(isFindOpen ? "Close find" : "Find in conversation")
+                .accessibilityLabel(isFindOpen ? BotL10n.closeFind(GoatL10n.activeLocale) : BotL10n.findInConversation(GoatL10n.activeLocale))
             }
         }
         .padding(.horizontal, 12)
@@ -154,14 +154,14 @@ struct GoatBotOlderHistoryHeaderView: View {
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
-                    Text(MobileFeatureL10n.string(.botLoadingEarlierMessages, locale: effectiveLocale))
+                    Text(BotL10n.loadingEarlierMessages(effectiveLocale))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
                 .padding(.vertical, 10)
             } else if viewModel.olderHistoryError != nil {
                 Button(action: onLoadOlder) {
-                    Text(MobileFeatureL10n.string(.botOlderHistoryRetry, locale: effectiveLocale))
+                    Text(BotL10n.earlierMessagesFailed(effectiveLocale))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.danger.color)
                         .padding(.horizontal, 12)
@@ -170,7 +170,7 @@ struct GoatBotOlderHistoryHeaderView: View {
                 .buttonStyle(.plain)
             } else {
                 Button(action: onLoadOlder) {
-                    Text(MobileFeatureL10n.string(.botLoadEarlierMessages, locale: effectiveLocale))
+                    Text(BotL10n.loadEarlierMessages(effectiveLocale))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .padding(.horizontal, 12)
@@ -233,7 +233,7 @@ struct GoatBotBannerView: View {
                     .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss")
+            .accessibilityLabel(BotL10n.dismiss(GoatL10n.activeLocale))
         }
         .padding(.horizontal, GoatBotFullMetrics.feedGutter)
     }
@@ -271,7 +271,7 @@ struct GoatBotChatTabs: View {
         .padding(.vertical, 4)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Chats")
+        .accessibilityLabel(BotL10n.chats(GoatL10n.activeLocale))
     }
 
     @ViewBuilder
@@ -300,7 +300,7 @@ struct GoatBotChatTabs: View {
                 if index > 0 { viewModel.requestCloseChat(chat.id) }
             })
             .accessibilityAddTraits(selected ? [.isSelected] : [])
-            .accessibilityHint(index == 0 ? "" : "Long press to close this chat")
+            .accessibilityHint(index == 0 ? "" : BotL10n.closeChatHint(GoatL10n.activeLocale))
         }
     }
 }

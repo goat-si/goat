@@ -135,15 +135,14 @@ public extension GoatBotRunConfirmation {
         ])
     }
 
-    /// Locale-aware EN/KO alert copy for the Run-now confirmation dialog.
+    /// The Run-now confirmation in the given language.
     func localizedAlert(locale: Locale) -> GoatBotConfirmAlert {
-        guard GoatBotHomeL10n.isKorean(locale) else { return alert }
-        return GoatBotConfirmAlert(
-            title: "\(machineLabel)에서 루틴을 실행할까요?",
-            message: "지금 \(machineLabel)에서 “\(routineTitle)” 루틴을 시작할까요?",
+        GoatBotConfirmAlert(
+            title: BotL10n.chatRunConfirmTitle(machineLabel, locale),
+            message: BotL10n.chatRunConfirmMessage(routineTitle, machineLabel, locale),
             actions: [
                 .init(GoatBotHomeL10n.cancel(locale: locale), role: .cancel),
-                .init("\(machineLabel)에서 실행", role: .standard),
+                .init(BotL10n.chatRunConfirmAction(machineLabel, locale), role: .standard),
             ]
         )
     }
@@ -166,7 +165,7 @@ public struct GoatBotRoutineEditState: Sendable, Equatable {
 
 public enum GoatBotRoutineCrudCopy {
     public static let checkInOnMe = "Check in on me"
-    public static let time = "Time"
+    public static var time: String { BotL10n.chatCheckInTime(GoatL10n.activeLocale) }
     public static let edit = "Edit"
     public static let delete = "Delete"
     public static let cancel = "Cancel"
@@ -182,9 +181,11 @@ public enum GoatBotRoutineCrudCopy {
     }
 
     /// RN MobileBotCheckInForm.tsx:125.
-    public static func timeAccessibilityLabel(_ timeOfDay: String) -> String { "Check-in time, \(timeOfDay)" }
+    public static func timeAccessibilityLabel(_ timeOfDay: String) -> String {
+        BotL10n.chatCheckInTimeValue(timeOfDay, GoatL10n.activeLocale)
+    }
     /// RN MobileBotCheckInForm.tsx:165.
-    public static func saveFailed(_ error: String) -> String { "Couldn't save the check-in: \(error)" }
+    public static func saveFailed(_ error: String) -> String { BotL10n.chatCheckInSaveFailed(error, GoatL10n.activeLocale) }
     /// RN MobileBotRoutines.tsx:397.
     public static func deleteFailed(_ error: String) -> String { GoatL10n.format(.goatBotRoutineDeleteFailed, error) }
     /// RN MobileBotRoutines.tsx:359.

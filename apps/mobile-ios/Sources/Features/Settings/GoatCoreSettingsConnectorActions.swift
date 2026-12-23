@@ -5,6 +5,8 @@ public enum SettingsConnectorAction: Equatable, Sendable {
     case reconsent(id: String, expectedSurfaceHash: String)
     case setBotAccess(botID: String, connectorID: String, access: SettingsConnectorAccess)
     case decideApproval(id: String, hash: String, approve: Bool)
+    /// Approves a held tool call for one of the scopes its card offers.
+    case approveAction(id: String, hash: String, scope: SettingsConnectorApprovalDecisionScope = .once)
     case revokeGrant(id: String)
     case saveSecret(connectorID: String, slotName: String, value: String)
     case startOAuth(server: String, mobileScheme: String)
@@ -64,10 +66,28 @@ public struct SettingsConnectorApprovalOrigin: Equatable, Sendable {
     }
 }
 
+/// A connector tool call the host holds for a person (`ConnectorApprovalPreview::ExternalAction`, connector.rs:517-550).
+public struct SettingsConnectorExternalAction: Equatable, Sendable {
+    public let toolName: String
+    public let accountID: String
+    public let target: String?
+    /// `read_only`, `write`, `external_send` or `high_risk_one_shot`, as the host classified the call.
+    public let actionClass: String
+    public let reason: String
+    public let argumentsPreview: String
+    public let allowedScopes: [SettingsConnectorApprovalDecisionScope]
+    public let expiresAt: Date?
+    public init(toolName: String, accountID: String, target: String?, actionClass: String, reason: String, argumentsPreview: String, allowedScopes: [SettingsConnectorApprovalDecisionScope], expiresAt: Date?) {
+        self.toolName = toolName; self.accountID = accountID; self.target = target; self.actionClass = actionClass
+        self.reason = reason; self.argumentsPreview = argumentsPreview; self.allowedScopes = allowedScopes; self.expiresAt = expiresAt
+    }
+}
+
 public struct SettingsConnectorApproval: Identifiable, Equatable, Sendable {
     public enum Details: Equatable, Sendable {
         case install(displayName: String, serverURL: String?, command: String?, arguments: [String], allowedDomains: [String], scopes: [String], readTools: [String], writeTools: [String], externalSendTools: [String])
         case draft(from: String, to: [String], cc: [String], bcc: [String], subject: String, body: String, attachmentNames: [String])
+        case externalAction(SettingsConnectorExternalAction)
     }
     public let id: String
     public let hash: String

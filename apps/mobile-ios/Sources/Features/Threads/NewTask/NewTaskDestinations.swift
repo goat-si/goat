@@ -42,6 +42,11 @@ final class NewTaskDraftModelCache {
         if let shareId = draft.extras["incomingShareId"] {
             flow.receiveIncomingShare(shareId, draftId: draftId)
         }
+        // RN `draftUsesDefaultMachine`: New thread, never a draft opened for a named project or a share with a destination.
+        let isShareWithDestination = draft.extras["incomingShareId"] != nil && route.environmentId != nil
+        if isNew, route.defaultMachine || route.environmentId == nil, draft.extras["draftId"] == nil, draft.extras["pullRequestNumber"] == nil, !isShareWithDestination {
+            flow.startOnDefaultMachine(draftId)
+        }
         if let existing = models[draftId] {
             existing.syncFromStore()
             return existing
@@ -371,7 +376,8 @@ public enum NewTaskDestinations {
     ) -> GoatRoute {
         guard let context = flow.context else { return .newTaskProject(defaultMachine: true) }
         let projects = context.projects
-        let connected = context.environments.filter { $0.phase == .connected }.map(\.id)
+        let online = context.environments.filter(\.isConnected)
+        let connected = (online.filter(\.isDefault) + online.filter { !$0.isDefault }).map(\.id)
         var scopes: [String: [NewTaskProjectOption]] = [:]
         var order: [String] = []
         for project in projects {

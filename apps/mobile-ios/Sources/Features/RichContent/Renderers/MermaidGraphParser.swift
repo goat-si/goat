@@ -7,6 +7,7 @@ import Foundation
 /// - Inline-labeled arrows (`-- "예" -->`, `-- 예 -->`, `-- "label" ---`, `-. "label" .->`,
 ///   `== "label" ==>`) plus chained edges (`A --> B --> C`) and `&` Cartesian node groups.
 /// - Preserves explicit node shape/label declarations across later bare ID references.
+/// - A statement outside this syntax makes the whole diagram unsupported instead of leaving a part of it out.
 /// - Full `subgraph ... end` parsing (including nested subgraphs & per-subgraph `direction`),
 ///   and cleanly ignores `style`, `classDef`, `linkStyle`, `class`, `click`, comments without
 ///   fabricating bogus nodes.
@@ -39,6 +40,13 @@ enum MermaidGraphParser {
     struct ParsedNodeToken: Sendable {
         let node: MermaidNode
         let isExplicitDeclaration: Bool
+        var hasKnownShape = true
+
+        /// False when the token holds syntax this parser took for a part of the name, like the text of `A--text-->B`.
+        var isDrawable: Bool {
+            hasKnownShape && !node.id.contains(where: { $0.isWhitespace || "<>|[](){}\"@".contains($0) })
+                && !["--", "-.", "==", "~~"].contains(where: node.id.contains)
+        }
     }
 
     static func parseFlowchart(lines: [String]) -> FlowchartParseResult {
@@ -151,7 +159,7 @@ enum MermaidGraphParser {
             }
 
             if !tokenized.ops.isEmpty {
-                guard tokenized.segments.count == tokenized.ops.count + 1 else { continue }
+                guard tokenized.segments.count == tokenized.ops.count + 1 else { return fallbackResult() }
                 for step in 0..<tokenized.ops.count {
                     let remaining = maxFlowEdges - edges.count
                     guard remaining > 0,
@@ -170,7 +178,8 @@ enum MermaidGraphParser {
                     let leftNodes = lhsGroup.map(parseNodeToken)
                     let rightNodes = rhsGroup.map(parseNodeToken)
                     // Preserve encounter order: first left, all rights, then remaining lefts.
-                    guard register(leftNodes[0]),
+                    guard (leftNodes + rightNodes).allSatisfy(\.isDrawable),
+                          register(leftNodes[0]),
                           rightNodes.allSatisfy(register),
                           leftNodes.dropFirst().allSatisfy(register)
                     else {
@@ -197,9 +206,11 @@ enum MermaidGraphParser {
                 }
             } else if isStandaloneNodeStatement(trimmed) {
                 let parsed = parseNodeToken(trimmed)
-                if !parsed.node.id.isEmpty, !register(parsed) {
+                if !parsed.isDrawable || (!parsed.node.id.isEmpty && !register(parsed)) {
                     return fallbackResult()
                 }
+            } else {
+                return fallbackResult()
             }
         }
 
