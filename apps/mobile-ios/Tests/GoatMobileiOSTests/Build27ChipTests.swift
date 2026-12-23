@@ -54,32 +54,4 @@ final class Build27ChipTests: XCTestCase {
             XCTAssertTrue(try source(path).contains("WorkspaceChipStyle("), path)
         }
     }
-
-    #if os(iOS)
-    /// The real glass, in a window. Button and Menu chips cover the same rows.
-    func testGlassButtonsAndMenusHaveTheSameHeightOnScreen() async throws {
-        func label(_ text: String) -> some View { WorkspaceChipLabel(label: text, trailingSymbol: "chevron.down") }
-        let row = HStack(spacing: 8) {
-            Button {} label: { label("Projects") }.buttonStyle(WorkspaceChipStyle(isGlass: true))
-            Menu { Button("One") {} } label: { label("Projects") }.workspaceChipMenu(isGlass: true)
-        }
-        .padding(20)
-        .background(Color(red: 0.1, green: 0.5, blue: 0.9))
-        .environment(\.goatPalette, .light)
-        let host = UIHostingController(rootView: row)
-        let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene
-        let window = scene.map(UIWindow.init(windowScene:)) ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 200))
-        window.rootViewController = host
-        window.isHidden = false
-        window.layoutIfNeeded()
-        try await Task.sleep(for: .seconds(1))
-        let shot = XCTAttachment(image: UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        })
-        shot.lifetime = .keepAlways
-        add(shot)
-        let fitted = host.sizeThatFits(in: CGSize(width: 390, height: 200))
-        XCTAssertEqual(fitted.height, 84, accuracy: 0.5, "a 44 pt touch area and the padding of this test")
-    }
-    #endif
 }

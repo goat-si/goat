@@ -169,6 +169,7 @@ public struct RemoteBrowserScreenView: View {
                     agentCursor: viewModel.agentCursor,
                     isInteractive: viewModel.hasControlLease,
                     interactionEpoch: viewModel.interactionEpoch,
+                    pageLabel: viewModel.surface.title,
                     onIntent: { intent, size in viewModel.handle(intent, containerSize: size) }
                 )
                 .aspectRatio(frame.height > 0 ? CGFloat(frame.width) / CGFloat(frame.height) : 16 / 10, contentMode: .fit)

@@ -421,6 +421,22 @@ extension LiveGoatCoreClient {
         return restartedStored.item
     }
 
+    /// Asks the hub that refused, because another hub can reach the same computer and names its terminals differently.
+    private func hubListsNoMore(_ target: LiveResolvedStoredTerminalTarget) async -> Bool {
+        guard let machine = target.remoteMachine, let thread = target.wireThreadID, !thread.isEmpty,
+              let raw = try? await performCanonicalRPC(
+                  environmentID: target.transportEnvironmentID,
+                  method: "terminal_list",
+                  paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["threadId": thread, "machine": machine.wireObject]),
+                  clientRequestID: UUID().uuidString
+              ),
+              let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
+              let rows = (root["terminals"] as? [[String: Any]]) ?? (root["sessions"] as? [[String: Any]]) else { return false }
+        return !rows.contains { row in
+            ((row["terminalId"] ?? row["id"]) as? String).map(LiveTerminalSessionID.rawTerminalIDValue(from:)) == target.rawTerminalID
+        }
+    }
+
     public func closeTerminalSession(sessionID: String) async throws -> TerminalSnapshot {
         let target = try resolveStoredTerminalTarget(sessionID: sessionID)
         var payload: [String: Any] = ["terminalId": target.rawTerminalID]
@@ -439,9 +455,7 @@ extension LiveGoatCoreClient {
             )
         } catch {
             // A hub refuses to close a terminal that is already gone, which the person asked for anyway.
-            guard target.remoteMachine != nil, target.existing != nil,
-                  let left = try? await loadTerminalSnapshot(threadID: target.fullThreadID),
-                  !left.sessions.contains(where: { $0.sessionID == target.existing?.item.sessionID }) else { throw error }
+            guard await hubListsNoMore(target) else { throw error }
         }
         let oldKey = target.existing?.compositeKey ?? LiveTerminalSessionID.compositeKey(
             environmentID: target.transportEnvironmentID,

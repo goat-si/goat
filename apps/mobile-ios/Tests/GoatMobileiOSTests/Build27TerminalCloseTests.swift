@@ -100,7 +100,7 @@ final class Build27TerminalCloseTests: XCTestCase {
         XCTAssertEqual(shown(model), ["t1"])
     }
 
-    func testAnswersAlreadyOnTheirWayDoNotBringItBack() async {
+    func testATerminalClosedOnItsScreenLeavesTheListAtOnce() async {
         let client = Build27TerminalClient()
         let model = await list([Self.session("t1"), Self.session("t2")], client: client)
         // The list names the thread by its host, the screen may not.
@@ -199,6 +199,67 @@ final class Build27TerminalCloseTests: XCTestCase {
         XCTAssertNil(client.cachedTerminalSession(id: id))
     }
 
+    func testALateListLeavesANewTerminalWithTheSameID() {
+        let store = LiveTerminalSessionStore()
+        store.upsert(stored("t1"))
+        let early = store.beginList()
+        store.close(compositeKey: stored("t1").compositeKey)
+        store.upsert(stored("t1"))
+        store.reconcile(transportEnvironmentID: "mac", remoteNodeID: nil, wireThreadID: "thr", entries: [stored("t1")], ticket: early)
+        XCTAssertEqual(store.allEntries().map(\.rawTerminalID), ["t1"])
+    }
+
+    func testARosterAskedForBeforeTheCloseIsDropped() async {
+        let client = Build27TerminalClient()
+        let model = await list([Self.session("t1", .exited), Self.session("t2")], client: client)
+        client.holdsList = true
+        let late = Task { await model.loadTerminals(client: client) }
+        await waitUntilPolled("the list") { client.isHolding }
+        await model.terminalCloses.requestClose(model.terminalSessions[0], name: "x", machineName: nil, client: client)
+        client.releaseClose()
+        await late.value
+        XCTAssertEqual(client.closed, ["t1"])
+        XCTAssertEqual(shown(model), ["t2"])
+    }
+
+    /// Two hubs reach the same computer and one of them lost it. The other one's list says nothing about the refused close.
+    func testARefusedCloseBehindAHubAsksThatHub() async throws {
+        let stack = try await Build27LiveStack.make(["hub-a", "hub-b"])
+        func fleet(_ hub: String, reaches: Bool) {
+            let own: [String: Any] = ["status": ["machine": ["nodeId": "node-\(hub)", "name": hub], "state": "online", "enabled": true]]
+            let far: [String: Any] = [
+                "penNodeId": "far", "status": ["machine": ["nodeId": "far", "name": "Far"], "state": "online", "enabled": true],
+            ]
+            stack.emit(hub, ["type": "fleet", "homeNodeId": "node-\(hub)", "machines": reaches ? [own, far] : [own]])
+        }
+        let list = LiveGoatCoreClientProjections.encodeJSON(["terminals": [["terminalId": "t1", "threadId": "thr", "cwd": "/", "live": true]]])
+        fleet("hub-a", reaches: true)
+        stack.bridge.rpcResponder = { method, _ in (true, method == "terminal_list" ? list : "{}", nil) }
+        let listed = try await stack.client.loadTerminalSnapshot(threadID: "hub-a::goat2-remote:far:thr")
+        let id = try XCTUnwrap(listed.sessions.first?.sessionID)
+        fleet("hub-a", reaches: false)
+        fleet("hub-b", reaches: true)
+
+        stack.bridge.rpcResponder = { method, _ in
+            if method == "terminal_list" { return (true, list, nil) }
+            return (false, nil, "machine_unreachable")
+        }
+        do {
+            _ = try await stack.client.closeTerminalSession(sessionID: id)
+            XCTFail("the terminal still runs")
+        } catch {}
+        XCTAssertEqual(stack.client.frames.botSettings.terminalSessions.allItems().map(\.sessionID).contains(id), true)
+        XCTAssertEqual(stack.bridge.recordedRPCs.last?.environmentID, "hub-a")
+
+        // The hub that was asked lists it no more, so it is closed as the person wanted.
+        stack.bridge.rpcResponder = { method, _ in
+            if method == "terminal_list" { return (true, #"{"terminals":[]}"#, nil) }
+            return (false, nil, "terminal_not_found")
+        }
+        _ = try await stack.client.closeTerminalSession(sessionID: id)
+        XCTAssertEqual(stack.client.frames.botSettings.terminalSessions.allItems().map(\.sessionID).contains(id), false)
+    }
+
     /// Two computers count their terminals the same way.
     func testTheCloseNamesItsComputerAndThread() async throws {
         let stack = try await Build27LiveStack.make(["mac", "mini"])
@@ -281,6 +342,8 @@ final class Build27TerminalClient: GoatCoreClientForwarding, @unchecked Sendable
     var failing: Set<String> = []
     var canOperate = true
     var holdsClose = false
+    /// The next list is made now and arrives after releaseClose.
+    var holdsList = false
     var onAccess: (@MainActor () -> Void)?
     private var held: CheckedContinuation<Void, Never>?
     var isHolding: Bool { held != nil }
@@ -292,7 +355,14 @@ final class Build27TerminalClient: GoatCoreClientForwarding, @unchecked Sendable
 
     private var snapshot: TerminalSnapshot { TerminalSnapshot(revision: 1, activeSessionID: active, sessions: sessions) }
 
-    func loadTerminalSnapshot(threadID: String?) async throws -> TerminalSnapshot { snapshot }
+    func loadTerminalSnapshot(threadID: String?) async throws -> TerminalSnapshot {
+        let answer = snapshot
+        if holdsList {
+            holdsList = false
+            await withCheckedContinuation { held = $0 }
+        }
+        return answer
+    }
 
     func terminalAccess(environmentID: String) async throws -> TerminalAccess {
         if let onAccess { await onAccess() }

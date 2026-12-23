@@ -54,15 +54,17 @@ Lane `iOS-B27-UseUXChipsAndTerminalClose`, branch `goat2_ios_b27_use_chips_termi
 Run on a Mac with Xcode 27.0, Swift package tests on macOS and the app on an iOS 26.0 simulator.
 
 - swift build --build-tests from an empty build folder: exit 0, 0 warnings.
-- swift test: 5518 XCTest tests with 87 skipped and 0 failures, and 871 Swift Testing tests passed. The base had 5432 with 87 skipped and 0 failures.
+- swift test: 5522 XCTest tests with 87 skipped and 0 failures, and 871 Swift Testing tests passed. The base had 5432 with 87 skipped and 0 failures.
 - GOAT2Native Debug for the simulator: BUILD SUCCEEDED.
 - check-ratchets, check-native-mobile-ratchets and check-discipline: exit 0. The largest changed production file has 799 lines.
-
 - The former expectations changed on purpose are in `S13aRemoteBrowserFloatTests`, `S13aLiveBrowserFloatFeederTests`,
   `S13aRemoteBrowserSurfaceTests`, `Wave11ARemoteBrowserTests`, `Wave11BDevicePreviewTests` (file count), `Build22ThreadDetailWiringTests` and
   `TerminalViewModelTests`.
-- The tests for a second try after a restart, for the signal from the terminal screen and for its effect on the list were seen failing first.
-  The other Build 27 tests use new types, so they do not compile on the base and have no failing run of their own.
+- Failing first: all 9 tests of `Build27UseUXTests` ran on the base code and failed (13 assertions). In `Build27TerminalCloseTests` and
+  `Build27UseControlsTests` the tests for a second try after a restart, the signal from the terminal screen and its effect on the list, a
+  refused close behind a hub, a reused terminal ID and a late device list were seen failing before their fixes. The other Build 27 tests use
+  new types, do not compile on the base and have no failing run.
+- No automated test catches a chip whose glass covers the 44 pt touch area. The simulator measurement below is the evidence.
 - Seen in the simulator with preview data, in Korean: the chips measure 102 px at 3x (34 pt) for Button and Menu in Light and Dark, closing with a
   question, the number leaving the Terminals chip, the swipe, the terminal header, the float cards, the browser and device menus, the pull
   request filters and the artifact filters.
@@ -70,3 +72,14 @@ Run on a Mac with Xcode 27.0, Swift package tests on macOS and the app on an iOS
 NOT RUN: a real paired computer, a relayed or headless browser, and a host that answers 404 for Remove from thread. Tests with fake hosts cover them.
 NOT RUN: an iOS 18 simulator. The build Mac only has the iOS 26.0 runtime.
 NOT RUN: Phone Use. The build Mac is not a device host of this thread, so a throw-away XCUITest drove the app.
+
+## Independent review
+
+Round 1 on `fc5c3b4a01` by claude-opus-5-6 at high effort: PASS, 0 P0/P1, 1 P2, 6 P3.
+
+- Fixed: P2, a close refused by one hub was checked on another hub of the same computer and could be reported as done. P3, a list requested
+  before a close removed a new terminal with the same ID. P3, a device list requested before a removal brought the device back. P3, no test
+  loaded a late terminal roster. P3, two English VoiceOver labels of the live picture. P3, this entry was wrong about the failing runs.
+- Open, P3: behind a hub the phone is not told that agent control was resumed, so the stopped notice stays until the live view is opened again.
+- Open, P3: some texts of the device screen outside the menu are still English, as in Build 26.
+- Remove from thread stays hidden with today's host, which has no `/api/device/close`. The app shows it when a GET on that path answers 405.
