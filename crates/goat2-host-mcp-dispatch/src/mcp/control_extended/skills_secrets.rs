@@ -428,13 +428,10 @@ fn decode_secret_fetch(args: Value) -> Result<(SecretFetchArgs, String), Surface
         serde_json::from_value(args).map_err(|err| invalid_params(err.to_string()))?;
     args.check().map_err(invalid_params)?;
     if !args.method_allowed() {
-        return Err(secret_fetch_error(
-            SecretFetchError::MethodNotAllowed,
-            &args,
-        ));
+        return Err(secret_fetch_error(SecretFetchError::MethodNotAllowed));
     }
     let target = secret_fetch_gate_target(&args)
-        .ok_or_else(|| secret_fetch_error(SecretFetchError::InvalidUrl, &args))?;
+        .ok_or_else(|| secret_fetch_error(SecretFetchError::InvalidUrl))?;
     Ok((args, target))
 }
 
@@ -497,7 +494,7 @@ pub(crate) async fn handle_secret_fetch_when(
     let opened =
         tokio::task::spawn_blocking(move || ManagedSecretsVault::open(dir, system_clock())).await;
     let Ok(Ok(vault)) = opened else {
-        return secret_fetch_error(SecretFetchError::VaultUnavailable, &args);
+        return secret_fetch_error(SecretFetchError::VaultUnavailable);
     };
     let request = SecretFetchRequest {
         secret: args.secret.clone(),
@@ -524,7 +521,7 @@ pub(crate) async fn handle_secret_fetch_when(
     };
     let response = match fetched {
         Ok(response) => response,
-        Err(error) => return secret_fetch_error(error, &args),
+        Err(error) => return secret_fetch_error(error),
     };
     let mut out = json!({
         "status": response.status,
@@ -578,11 +575,10 @@ pub(crate) fn fit_secret_fetch_reply(out: &mut Value) {
     out["body"] = json!(&body[..keep]);
 }
 
-fn secret_fetch_error(error: SecretFetchError, args: &SecretFetchArgs) -> SurfaceResult {
+fn secret_fetch_error(error: SecretFetchError) -> SurfaceResult {
     use SecretFetchError as E;
-    // A request that failed on the way may still have reached the site, so only a read is safe to
-    // send again.
-    let read = matches!(args.method(), "GET" | "HEAD");
+    // retryable means the same call may be repeated. A request that failed on the way may have reached
+    // the site, so its id stays used.
     let (code, retryable) = match error {
         E::InvalidUrl
         | E::PlaceholderRefused
@@ -597,8 +593,8 @@ fn secret_fetch_error(error: SecretFetchError, args: &SecretFetchArgs) -> Surfac
         | E::UnsupportedResponse
         | E::InvalidBody => (ErrorCode::FailedPrecondition, false),
         E::DnsFailed | E::VaultUnavailable => (ErrorCode::Unavailable, true),
-        E::RequestFailed => (ErrorCode::Unavailable, read),
-        E::Timeout => (ErrorCode::Timeout, read),
+        E::RequestFailed => (ErrorCode::Unavailable, false),
+        E::Timeout => (ErrorCode::Timeout, false),
     };
     SurfaceResult::err(code, error.code(), error.to_string(), retryable)
 }

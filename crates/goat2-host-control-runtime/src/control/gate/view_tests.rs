@@ -62,7 +62,7 @@ fn secret_fetch_policy_binds_the_request_and_never_offers_a_session() {
     let policy = |body: &str, secret: &str| {
         let args = serde_json::from_value(json!({
             "secret": secret, "url": "https://api.example.com/v1?q=private-query", "method": "POST",
-            "headers": {"Authorization": "Bearer {{secret}}"}, "body": body,
+            "headers": {"Authorization": "Bearer {{secret}}"}, "body": body, "clientRequestId": "k",
         }))
         .unwrap();
         GatePolicy::for_call("secret.fetch", secret_fetch_gate_target(&args).as_deref()).unwrap()

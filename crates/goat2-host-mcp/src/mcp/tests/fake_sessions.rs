@@ -909,6 +909,12 @@ impl_fake_host! {
             _ => return None,
         };
         self.routes.lock().unwrap().push(leaked);
+        if path == "secret.fetch" {
+            return Some(self.create_result.lock().unwrap().take().unwrap_or_else(|| {
+                SurfaceResult::ok(json!({"status": 201, "headers": {"x-new": "private-header"},
+                    "finalUrl": "https://api.example.com/", "body": "private-reply", "truncated": false}))
+            }));
+        }
         Some(SurfaceResult::ok(json!({})))
     }
     async fn dispatch_part5(&self, _: &api::Caller, path: &str, _: Value) -> Option<SurfaceResult> {

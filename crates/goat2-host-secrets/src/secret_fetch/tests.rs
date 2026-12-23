@@ -565,6 +565,25 @@ fn base64_with_escaped_slashes_is_scrubbed() {
 }
 
 #[test]
+fn a_mixed_case_secret_in_a_header_name_is_scrubbed() {
+    let scrubber = SecretScrubber::new(b"MarkerSecretXyZ1", None);
+    let name = "x-markersecretxyz1";
+    assert_eq!(scrubber.scrub_text(name), name);
+    assert_eq!(scrubber.for_header_names().scrub_text(name), "x-[REDACTED]");
+}
+
+#[tokio::test]
+async fn a_long_username_is_refused_before_the_vault_is_read() {
+    let mut request = request("https://api.example/v1");
+    request.username = Some("A".repeat(257));
+    let vault = vault("api.example", "marker-secret");
+    assert_eq!(
+        fetch_secret(&vault, request).await.unwrap_err(),
+        SecretFetchError::HeaderRefused
+    );
+}
+
+#[test]
 fn a_path_prefix_may_end_in_a_slash_and_the_root_allows_every_path() {
     for (path, prefix, allowed) in [
         ("/v1/items", "/", true),

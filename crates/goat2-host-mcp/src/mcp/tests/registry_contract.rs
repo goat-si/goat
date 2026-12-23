@@ -335,8 +335,6 @@ fn validate(entries: &[Value]) -> Result<(), String> {
             "bot.proactive_update" if mode.is_none() => {}
             // Universal Code Mode cells replay inner steps via lineageId journal (D-2026-12-01-R).
             "code.run" if mode.is_none() => {}
-            // Every call is a new request to a site, and the host cannot replay or reconcile it.
-            "secret.fetch" if mode.is_none() => {}
             _ if matches!(mode, Some("key" | "domain")) && e["keyRequired"] == true => (),
             _ => {
                 return Err(format!(

@@ -21,6 +21,7 @@ fn call_args() -> Value {
         "body": "private-body",
         "timeoutMs": 5000,
         "maxBytes": 1000,
+        "clientRequestId": "fetch-1",
     })
 }
 
@@ -160,6 +161,8 @@ async fn one_approval_covers_one_exact_request_and_shows_no_private_text() {
         ("body", json!("changed-body")),
         ("timeoutMs", json!(6000)),
         ("maxBytes", json!(2000)),
+        // The same request once more is a new send, so a person is asked again.
+        ("clientRequestId", json!("fetch-2")),
     ];
     let expected = changes.len() + 1;
     for (field, value) in changes {

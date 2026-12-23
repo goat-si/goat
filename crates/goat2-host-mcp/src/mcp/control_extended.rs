@@ -596,6 +596,7 @@ mod tests {
             "secret": "SHOP_KEY",
             "url": "https://api.example.com/v1",
             "headers": {"Authorization": "Bearer {{secret}}"},
+            "clientRequestId": "fetch-1",
         });
         assert!(handles("secret.fetch") && is_write_path("secret.fetch"));
         assert!(matches!(validate("secret.fetch", &call), Some(Ok(()))));

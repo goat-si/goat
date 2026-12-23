@@ -29,6 +29,7 @@ const MIN_SECRET_BYTES: usize = 8;
 const MAX_TIMEOUT: Duration = Duration::from_secs(60);
 const MIN_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+const MAX_USERNAME_BYTES: usize = 256;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecretBinding {
@@ -359,8 +360,12 @@ where
         {
             return Err(SecretFetchError::EncodingRefused);
         }
-        let mut scrubber =
-            SecretScrubber::new(secret_bytes.as_slice(), request.username.as_deref());
+        let sends_basic = header_templates
+            .iter()
+            .any(|(_, template)| template.contains("{{basic}}"));
+        let username = request.username.as_deref().filter(|_| sends_basic);
+        let mut scrubber = SecretScrubber::new(secret_bytes.as_slice(), username);
+        let name_scrubber = scrubber.for_header_names();
         let mut body = Zeroizing::new(Vec::new());
         let mut truncated = false;
         let mut remaining = request.max_bytes;
@@ -393,7 +398,7 @@ where
             {
                 continue;
             }
-            let scrubbed_name = scrubber.scrub_text(name.as_str());
+            let scrubbed_name = name_scrubber.scrub_text(name.as_str());
             let scrubbed_value = scrubber.scrub_bytes(value.as_bytes());
             let scrubbed_value = String::from_utf8_lossy(&scrubbed_value);
             // A repeated header is one list, as HTTP defines it.
@@ -429,6 +434,13 @@ fn validate_request(request: &SecretFetchRequest) -> Result<Duration, SecretFetc
         || request.max_bytes > MAX_RESPONSE_BYTES
     {
         return Err(SecretFetchError::InvalidUrl);
+    }
+    if request
+        .username
+        .as_ref()
+        .is_some_and(|name| name.len() > MAX_USERNAME_BYTES)
+    {
+        return Err(SecretFetchError::HeaderRefused);
     }
     let url = Url::parse(&request.url).map_err(|_| SecretFetchError::InvalidUrl)?;
     if url.scheme() != "https"

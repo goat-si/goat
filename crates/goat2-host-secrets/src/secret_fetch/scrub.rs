@@ -64,6 +64,17 @@ impl SecretScrubber {
         }
     }
 
+    /// The same search for header names, which always arrive in lower case.
+    pub fn for_header_names(&self) -> Self {
+        let lower = |list: &[Vec<u8>]| list.iter().map(|item| item.to_ascii_lowercase()).collect();
+        Self {
+            texts: Zeroizing::new(lower(&self.texts)),
+            patterns: Zeroizing::new(lower(&self.patterns)),
+            hold: Zeroizing::new(Vec::new()),
+            hold_limit: self.hold_limit,
+        }
+    }
+
     /// Takes the next part of a response. The end is held back until it cannot be the start of a secret.
     pub fn push(&mut self, bytes: &[u8], output: &mut Vec<u8>) {
         let mut hold = Zeroizing::new(Vec::with_capacity(self.hold.len() + bytes.len()));

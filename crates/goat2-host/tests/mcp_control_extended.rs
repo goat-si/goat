@@ -1131,6 +1131,7 @@ async fn secret_fetch_runs_through_mcp_and_stops_at_a_secret_without_a_site() {
         "secret": "SHOP_KEY",
         "url": "https://api.example.invalid/v1",
         "headers": {"Authorization": "Bearer {{secret}}"},
+        "clientRequestId": "fetch-call-1",
     });
     let refused = goat_call(&env.mcp_url, &token, "secret.fetch", call.clone()).await;
     assert_eq!(refused["status"], "error", "{refused}");
