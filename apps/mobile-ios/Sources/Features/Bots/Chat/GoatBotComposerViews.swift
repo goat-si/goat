@@ -92,6 +92,9 @@ struct GoatBotComposerBar: View {
                 GoatBotTargetChipView(
                     target: viewModel.addressedBotTarget,
                     unknownHandle: viewModel.unknownBotHandle,
+                    bot: viewModel.addressedBot,
+                    refusedCommandTarget: viewModel.refusedBotCommandTarget,
+                    loadAvatar: viewModel.loadAvatar,
                     onClear: { viewModel.clearAddressedBotTarget() }
                 )
                 .padding(.horizontal, 12)

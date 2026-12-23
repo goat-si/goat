@@ -58,7 +58,7 @@ final class SettingsChannelsConnectorsSnapshotTests: XCTestCase {
         let approval = SettingsConnectorApproval(id: "approval", hash: "fixture", connectorID: "mail", origin: .init(threadID: "thread", botName: "Helper", role: "subagent", depth: 1), details: .draft(from: "Owner", to: ["recipient@example.invalid"], cc: [], bcc: [], subject: "Draft", body: "Preview", attachmentNames: []))
         let grant = SettingsConnectorGrant(id: "grant", accountID: "account", connectorID: "mail", action: "send", recipientOrTarget: "recipient@example.invalid")
         let channel = SettingsConnectorBuiltIn(platform: "slack", displayName: "Slack", connected: true)
-        let snapshot = SettingsBotConnectorsSnapshot.detailed(connectors: [.init(id: "mail", displayName: "Mail", enabled: true, onboardingState: "needs_auth", health: "needs_auth", oauthSupported: true)], bots: [.init(id: "bot", name: "GOAT Bot", defaultAccess: .readWrite, connectorAccess: [:])], grants: [grant], approvals: [approval], builtIns: [channel])
+        let snapshot = SettingsBotConnectorsSnapshot.detailed(connectors: [.init(id: "mail", displayName: "Mail", enabled: true, onboardingState: "needs_auth", health: "needs_auth", oauthSupported: true)], bots: [.init(id: "bot", name: "GOAT Bot", defaultAccess: .readWrite, connectorAccess: [:])], grants: [grant], approvals: [approval], builtIns: [channel], catalog: .empty)
         let populatedDetails = SettingsBotConnectorsModel(load: { snapshot }, canOpen: { _ in true }, onOpen: { _ in })
         await populatedDetails.refresh()
         pages.append(("connectors-details", AnyView(NavigationStack { SettingsBotConnectorsPage(model: populatedDetails) })))

@@ -1665,6 +1665,51 @@ async fn a_revision_is_offered_only_for_an_untouched_window() {
     }
 }
 
+/// The driver's text leaves out toggles and tabs, so it cannot tell that one changed unreported.
+#[tokio::test]
+async fn a_window_with_toggles_or_tabs_is_always_read_and_compared_here() {
+    let settings = |snapshot: &str, wifi: &str, general: bool| {
+        state(
+            7,
+            json!({
+                "snapshot_id": snapshot,
+                "ax_revision": "obs.4",
+                "tree_markdown": "- [0] AXWindow \"Untitled\"\n  - [1] AXCheckBox \"Wi-Fi\"\n  - [2] AXRadioButton \"General\"",
+                "elements": [
+                    {"element_index": 0, "element_token": "t0", "role": "AXWindow", "label": "Untitled"},
+                    {"element_index": 1, "element_token": "t1", "role": "AXCheckBox", "label": "Wi-Fi", "value": wifi},
+                    {"element_index": 2, "element_token": "t2", "role": "AXRadioButton", "label": "General", "selected": general},
+                ],
+            }),
+        )
+    };
+    let fake = watched(vec![
+        settings("snap-1", "1", true),
+        settings("snap-2", "0", true),
+        settings("snap-3", "0", false),
+        settings("snap-4", "0", false),
+    ]);
+    let mut d = Delta::new();
+    d.read(&fake, json!({})).await;
+    let toggled = d.delta(&fake).await;
+    assert_eq!(toggled["unchanged"], json!(false), "{toggled}");
+    assert_eq!(toggled["nodeDelta"]["changed"][0]["index"], 1);
+    assert_eq!(toggled["nodeDelta"]["changed"][0]["toggleState"], "off");
+    let tab = d.delta(&fake).await;
+    assert_eq!(tab["nodeDelta"]["changed"][0]["index"], 2, "{tab}");
+    assert_eq!(tab["nodeDelta"]["changed"][0]["selected"], json!(false));
+    let still = d.delta(&fake).await;
+    assert_eq!(
+        (&still["unchanged"], &still["basis"]),
+        (&json!(true), &json!("tree"))
+    );
+    assert!(
+        fake.sent()
+            .iter()
+            .all(|sent| sent["if_ax_revision"] == "none" && sent.get("since").is_none())
+    );
+}
+
 #[tokio::test]
 async fn an_old_tree_is_read_once_in_the_ordinary_way() {
     // The rows are named by nearby text, so a driver diff would need a second, whole read.
@@ -1827,6 +1872,121 @@ async fn without_a_watching_helper_the_host_compares_and_sends_no_parameter() {
         (&json!("full"), &json!(false))
     );
     assert!(first["resetReason"].is_string() && first.get("nodeDelta").is_none());
+}
+
+#[tokio::test]
+async fn a_switch_someone_turned_off_is_shown_off_in_the_next_diff() {
+    let settings = |snapshot: &str, wifi: (&str, bool), general: bool| {
+        let states = if wifi.1 {
+            json!(["checked", "selected"])
+        } else {
+            json!([])
+        };
+        state(
+            7,
+            json!({
+                "snapshot_id": snapshot,
+                // The driver's text names no toggle state and no selected tab.
+                "tree_markdown": "- [0] AXWindow \"Untitled\"\n  - [1] AXCheckBox \"Wi-Fi\"\n  - [2] AXRadioButton \"General\"\n  - [3] AXRadioButton \"Advanced\"",
+                "elements": [
+                    {"element_index": 0, "element_token": "t0", "role": "AXWindow", "label": "Untitled", "title": "Untitled"},
+                    {"element_index": 1, "element_token": "t1", "role": "AXCheckBox", "label": "Wi-Fi", "title": "Wi-Fi", "value": wifi.0, "states": states, "selected": wifi.1, "parent_index": 0},
+                    {"element_index": 2, "element_token": "t2", "role": "AXRadioButton", "subrole": "AXTabButton", "label": "General", "title": "General", "selected": general, "parent_index": 0},
+                    {"element_index": 3, "element_token": "t3", "role": "AXRadioButton", "subrole": "AXTabButton", "label": "Advanced", "title": "Advanced", "selected": !general, "parent_index": 0},
+                ],
+            }),
+        )
+    };
+    let fake = Fake::new(vec![
+        settings("snap-1", ("1", true), true),
+        settings("snap-2", ("0", false), true),
+        settings("snap-3", ("0", false), true),
+        settings("snap-4", ("0", false), false),
+    ]);
+    let mut observations = ScreenObservations::default();
+    let mut bound = BoundWindow::new(target(), 42, 7, "TextEdit".into());
+    let mut epoch = 1;
+    let first = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({}),
+    )
+    .await
+    .unwrap()
+    .value;
+    assert_eq!(
+        first["indexedText"],
+        "- [0] AXWindow \"Untitled\"\n  - [1] AXCheckBox \"Wi-Fi\" [on]\n  - [2] AXRadioButton \"General\" [selected]\n  - [3] AXRadioButton \"Advanced\""
+    );
+    let shown = |bound: &mut BoundWindow, value: &Value| {
+        let cell = json!({"text": value["indexedText"]});
+        if let Some(tree) = bound.shown_tree.as_mut() {
+            tree.note_shown(&cell);
+        }
+    };
+    shown(&mut bound, &first);
+    let base = first["observationId"].clone();
+    let second = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({"mode": "diff", "baseObservationId": base}),
+    )
+    .await
+    .unwrap()
+    .value;
+    // Asked for its diff, the driver would answer "no change" here.
+    assert!(
+        fake.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|sent| !sent.to_string().contains("\"since\""))
+    );
+    assert_eq!(second["mode"], "diff", "{second}");
+    let text = second["indexedText"].as_str().unwrap();
+    assert!(
+        text.starts_with("~ [1] AXCheckBox \"Wi-Fi\" [off]\n"),
+        "{text}"
+    );
+    assert!(!text.contains("[on]"), "{text}");
+
+    let third = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({}),
+    )
+    .await
+    .unwrap()
+    .value;
+    shown(&mut bound, &third);
+    let base = third["observationId"].clone();
+    let fourth = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({"mode": "diff", "baseObservationId": base}),
+    )
+    .await
+    .unwrap()
+    .value;
+    // Most of this small window changed, so it comes back whole, with the mark on the other tab.
+    let text = fourth["indexedText"].as_str().unwrap();
+    assert!(text.contains("AXRadioButton \"General\"\n"), "{text}");
+    assert!(
+        text.contains("AXRadioButton \"Advanced\" [selected]"),
+        "{text}"
+    );
 }
 
 /// A read right after an input waits out the rest of the fixed 60 ms, unless the window's own events

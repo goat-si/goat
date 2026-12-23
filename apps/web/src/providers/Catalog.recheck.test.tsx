@@ -6,9 +6,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { Catalog } from "./Catalog.tsx";
+import { performCatalogItem } from "./catalogActions.ts";
 import { RECHECK_MIN_GAP_MS } from "./catalogRecheck.ts";
 import { ProvidersProvider } from "./context.tsx";
 import type { HostProviderPort } from "./hostProviderPort.ts";
+import type { CatalogItem } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -174,3 +176,82 @@ describe("Add provider: install and find built-in CLIs", () => {
   });
 });
 
+describe("Add provider: copying an install command", () => {
+  const PRESET = "preset:omp";
+  const setClipboard = (value: unknown) => Object.defineProperty(navigator, "clipboard", { value, configurable: true });
+  afterEach(() => { vi.useRealTimers(); setClipboard(undefined); });
+  const open = () => mount(vi.fn(async () => ({})), missingEntries()).container;
+  const copyButton = (container: HTMLElement) => Array.from(row(container, PRESET).querySelectorAll("button")).find((b) => b.textContent === "Copy install" || b.textContent === "Copied")!;
+  const press = async (container: HTMLElement) => { await act(async () => { copyButton(container).click(); await Promise.resolve(); }); await flush(); };
+  const failure = (container: HTMLElement) => row(container, PRESET).querySelector("[data-copy-failed]");
+
+  it.each([
+    ["there is no clipboard", undefined],
+    ["the browser refuses", { writeText: () => Promise.reject(new Error("denied")) }],
+  ])("shows the command to copy by hand when %s", async (_name, clipboard) => {
+    setClipboard(clipboard);
+    const container = open();
+    await press(container);
+    expect(copyButton(container).textContent).toBe("Copy install");
+    expect(failure(container)?.querySelector('[role="alert"]')?.textContent).toBe("Could not copy. Select the text and copy it manually.");
+    expect(failure(container)?.querySelector("code")?.textContent).toBeTruthy();
+    // The next copy that works clears it, and copies what the row had shown.
+    const command = failure(container)!.querySelector("code")!.textContent;
+    const writeText = vi.fn(async () => {});
+    setClipboard({ writeText });
+    await press(container);
+    expect(writeText).toHaveBeenCalledWith(command);
+    expect(copyButton(container).textContent).toBe("Copied");
+    expect(failure(container)).toBeNull();
+  });
+
+  it("says Copied for a moment and leaves no timer when it closes, also when the copy ends later", async () => {
+    vi.useFakeTimers();
+    setClipboard({ writeText: async () => {} });
+    const container = open();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    await press(container);
+    expect(copyButton(container).textContent).toBe("Copied");
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(copyButton(container).textContent).toBe("Copy install");
+
+    const idle = vi.getTimerCount();
+    await press(container);
+    expect(vi.getTimerCount()).toBe(idle + 1);
+    let finish: () => void = () => {};
+    setClipboard({ writeText: () => new Promise<void>((resolve) => { finish = resolve; }) });
+    await press(container);
+    act(() => root!.unmount());
+    root = null;
+    const closed = vi.getTimerCount();
+    expect(closed).toBeLessThanOrEqual(idle);
+    finish();
+    await flush();
+    expect(vi.getTimerCount()).toBe(closed);
+  });
+
+  it("keeps the newest copy's answer when an older one fails late", async () => {
+    let failFirst: () => void = () => {};
+    setClipboard({ writeText: () => new Promise<void>((_resolve, reject) => { failFirst = () => reject(new Error("late")); }) });
+    const container = open();
+    await press(container);
+    setClipboard({ writeText: async () => {} });
+    await press(container);
+    await act(async () => { failFirst(); await Promise.resolve(); });
+    await flush();
+    expect(copyButton(container).textContent).toBe("Copied");
+    expect(failure(container)).toBeNull();
+  });
+
+  it("performCatalogItem reports a copy that failed as failed", async () => {
+    const item: CatalogItem = { key: "tool", name: "Tool", blurb: "", badge: "", added: false, section: "more", icon: { driver: "tool" }, cloud: false, installed: false,
+      action: { kind: "copy", text: "install tool", docsUrl: "https://example.com" } };
+    const onCopy = vi.fn();
+    const perform = () => performCatalogItem(vi.fn() as never, [], item, vi.fn(), onCopy);
+    setClipboard(undefined);
+    expect(await perform()).toBe(false);
+    setClipboard({ writeText: async () => {} });
+    expect(await perform()).toBe(true);
+    expect(onCopy.mock.calls).toEqual([["tool", false], ["tool", true]]);
+  });
+});

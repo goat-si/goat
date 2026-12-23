@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value, json};
 
 use super::super::ax_text::is_secure_ax_role_or_subrole;
-use super::super::observations::clip_middle;
+use super::super::observations::{Toggled, clip_middle};
 use super::super::observe_read::DesktopRow;
 use super::{ObserveError, err};
 use crate::screen::app_basis::BASIS_NOTIFICATIONS;
@@ -71,6 +71,8 @@ struct Node {
     enabled: Option<bool>,
     selected: Option<bool>,
     toggle: Option<Value>,
+    /// The state the read marks on a toggle line. The driver text leaves it out.
+    toggled: Option<Toggled>,
     expanded: Option<Value>,
     focused: bool,
     secure: bool,
@@ -117,6 +119,7 @@ impl Node {
             enabled: row.enabled,
             selected: row.selected,
             toggle,
+            toggled: row.toggled,
             expanded,
             focused: row.focused == Some(true),
             secure,
@@ -133,6 +136,7 @@ impl Node {
             && self.enabled == other.enabled
             && self.selected == other.selected
             && self.toggle == other.toggle
+            && self.toggled == other.toggled
             && self.expanded == other.expanded
             && self.focused == other.focused
             && self.secure == other.secure
@@ -154,7 +158,15 @@ impl Node {
         if let Some(selected) = self.selected {
             out.insert("selected".into(), json!(selected));
         }
-        for (key, state) in [("toggleState", &self.toggle), ("expanded", &self.expanded)] {
+        let marked = match self.toggled {
+            Some(Toggled::On) => Some(json!("on")),
+            Some(Toggled::Off) => Some(json!("off")),
+            Some(Toggled::Unclear) | None => None,
+        };
+        for (key, state) in [
+            ("toggleState", self.toggle.as_ref().or(marked.as_ref())),
+            ("expanded", self.expanded.as_ref()),
+        ] {
             if let Some(state) = state {
                 out.insert(key.into(), state.clone());
             }

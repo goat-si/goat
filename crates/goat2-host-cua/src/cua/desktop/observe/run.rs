@@ -90,6 +90,14 @@ pub async fn run_observe(
     } else {
         None
     };
+    // The driver's diff compares its own text, which does not say whether a toggle is on or which tab is
+    // selected: it reports no change after a click on one. Such a window is read whole and compared here.
+    let compared_here = bound
+        .rows
+        .iter()
+        .flatten()
+        .any(super::super::state_badges::driver_text_leaves_out_state);
+    let since = since.filter(|_| !compared_here);
     let whole_request = !capture
         && query.is_none()
         && !interactive_only
@@ -101,6 +109,8 @@ pub async fn run_observe(
     let offered = ax_revision.filter(|_| {
         watched
             && delta_only
+            // The driver would not report a silent change here, so nothing would end quiet answers.
+            && !compared_here
             && call.notifications_ok
             && !bound.frames_outdated
             && bound.sheet_origin_window_id.is_none()
@@ -378,6 +388,8 @@ pub async fn run_observe(
                 if base_observation_id.is_some() && base_observation_id == bound.observation_id {
                     if bound.last_read_cut {
                         "full read: the last read was cut"
+                    } else if compared_here {
+                        "full read: toggles or tabs"
                     } else {
                         "full read: scope changed"
                     }

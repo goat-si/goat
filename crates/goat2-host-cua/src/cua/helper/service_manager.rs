@@ -458,6 +458,39 @@ impl HelperServiceManager {
         }
     }
 
+    /// Like [Self::call_active_service_rpc] for a request that acts on an app. Another request may hold the
+    /// connection, so the wait for it is limited and may_send is asked only after it: what the caller checked
+    /// before the wait can have changed.
+    pub async fn call_active_service_rpc_checked(
+        &self,
+        bundle_id: &str,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        lock_wait: Duration,
+        may_send: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<Value, ServiceCallError> {
+        let not_sent = |why: &str| ServiceCallError::NotSent(format!("{method}: {why}"));
+        let entry = {
+            let state = self.state.lock().await;
+            state.by_bundle.get(bundle_id).cloned()
+        }
+        .ok_or_else(|| not_sent("no active shared helper service"))?;
+        let mut guard = tokio::time::timeout(lock_wait, entry.client.lock())
+            .await
+            .map_err(|_| not_sent("the helper is busy"))?;
+        let Some(client) = guard.as_mut() else {
+            return Err(not_sent("the shared helper service is not alive"));
+        };
+        if !client.is_alive() {
+            return Err(not_sent("the shared helper service is not alive"));
+        }
+        if !may_send() {
+            return Err(not_sent("the caller withdrew it"));
+        }
+        client.request_checked(method, params, timeout).await
+    }
+
     /// Best-effort abort + unlink of any active `SCRecordingOutput` recordings across every live
     /// shared helper service generation (called on emergency stop, lock, disable, and shutdown).
     pub async fn abort_all_recordings(&self, reason: &str) {

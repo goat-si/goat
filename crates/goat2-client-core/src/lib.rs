@@ -37,6 +37,7 @@ pub mod diagnostics;
 pub mod domains;
 pub mod feed_projection;
 pub mod fleet_projector;
+pub mod inbox_requests;
 pub mod indexes;
 pub mod ingest;
 pub mod internal_delivery;

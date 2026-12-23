@@ -352,3 +352,23 @@ fn lists_that_do_not_fit_leave_the_ordinary_read() {
         json!({"mode": "diff", "indexedText": "x", "unchanged": false, "resetReason": "full read: the change list is too large"})
     );
 }
+
+#[test]
+fn a_toggle_whose_line_and_value_stay_the_same_is_a_change() {
+    let wifi = |state| {
+        [DesktopRow {
+            toggled: Some(state),
+            ..row(1, "AXCheckBox", "", "Wi-Fi", None)
+        }]
+    };
+    let out = described(
+        &base("o1", &wifi(Toggled::On), Some("same")),
+        &base("o2", &wifi(Toggled::Off), Some("same")),
+        None,
+    );
+    assert_eq!(out["unchanged"], false);
+    assert_eq!(
+        out["nodeDelta"]["changed"],
+        json!([{"index": 1, "role": "AXCheckBox", "name": "Wi-Fi", "toggleState": "off"}])
+    );
+}

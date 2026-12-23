@@ -178,7 +178,7 @@ public enum ThreadAutomationMessageClassifier {
     /// and `[GOAT: ...]` internal delivery envelopes which keep their dedicated classifiers) into a left-aligned
     /// neutral recessed `ThreadInternalDeliveryPresentation` matching RN `renderMessageEntry.tsx:236-273`
     /// (`InternalSystemMessageRow` with `kind: "cross_thread"` — NEVER a right-aligned user bubble).
-    public static func classifyAgentDelivery(message: ThreadMessageItem) -> ThreadInternalDeliveryPresentation? {
+    public static func classifyAgentDelivery(message: ThreadMessageItem, senderBot: CrossThreadBot? = nil) -> ThreadInternalDeliveryPresentation? {
         guard message.inputAttribution == .agent,
               message.role == .system || message.role == .user else {
             return nil
@@ -200,7 +200,7 @@ public enum ThreadAutomationMessageClassifier {
             kind: .crossThread,
             summary: summary,
             body: effectiveBody
-        )
+        ).recorded(sender: message.senderThreadID, bot: senderBot)
     }
 
     /// Returns the lifted `ThreadFeedState.disclosure.expandedWorkRowIDs` key matching RN

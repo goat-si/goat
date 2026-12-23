@@ -1,5 +1,6 @@
-// Shared catalog action state, single-flight ID reservation, and ACP registry search for Catalog and ProvidersSidebar.
-import { useEffect, useState, useSyncExternalStore } from "react";
+// Shared catalog action state, single-flight ID reservation, and ACP registry search for Catalog and ProvidersSidebar, and
+// the copy buttons' feedback (Catalog, AccountSection).
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AcpRegistrySearchAgent, AcpRegistrySearchResult, ServerProviderEntry } from "./wire.ts";
 import { useProviderCall } from "./context.tsx";
 import { customAcpInstanceId, enableBody, registryInstanceId, type CatalogItem } from "./view.ts";
@@ -53,11 +54,48 @@ export function isAddableCatalogItem(item: CatalogItem): boolean {
   );
 }
 
+/** Puts text on the clipboard. False when there is none (a page opened over plain http on the network) or it refuses. */
+export async function copyText(value: string): Promise<boolean> {
+  try {
+    if (!navigator.clipboard?.writeText) return false;
+    await navigator.clipboard.writeText(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** How long a copy button reads "Copied". */
+const COPIED_MS = 2_000;
+
+/** What the latest copy did, by the key of what was copied. "Copied" goes back by itself; a failure stays until the next copy. */
+export function useCopyFeedback() {
+  const [last, setLast] = useState<{ readonly key: string; readonly ok: boolean } | null>(null);
+  const attempt = useRef(0);
+  // oxlint-disable-next-line goat/react-effect-budget -- the "Copied" timer lives in its effect, so unmounting clears it and a copy that settles later starts none
+  useEffect(() => {
+    if (!last?.ok) return;
+    const timer = setTimeout(() => setLast(null), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [last]);
+  const report = (key: string, ok: boolean) => {
+    attempt.current += 1;
+    setLast({ key, ok });
+  };
+  const copy = (key: string, value: string) => {
+    attempt.current += 1;
+    const mine = attempt.current;
+    // A slow answer never replaces a newer copy's.
+    void copyText(value).then((ok) => { if (attempt.current === mine) setLast({ key, ok }); });
+  };
+  return { copied: last?.ok === true ? last.key : null, failed: last?.ok === false ? last.key : null, copy, report };
+}
+
 async function performCatalogItemNow(
   call: ProviderCall,
   entries: ReadonlyArray<ServerProviderEntry>,
   item: CatalogItem,
-): Promise<{ addedId?: string; copiedKey?: string }> {
+): Promise<{ addedId?: string; copiedKey?: string; copyFailedKey?: string }> {
   const a = item.action;
   const stored = (id: string, driver: string) => {
     const e = entries.find((x) => x.instanceId === id);
@@ -106,8 +144,7 @@ async function performCatalogItemNow(
     return { addedId: instanceId };
   }
   if (a.kind === "copy") {
-    await navigator.clipboard?.writeText(a.text);
-    return { copiedKey: item.key };
+    return (await copyText(a.text)) ? { copiedKey: item.key } : { copyFailedKey: item.key };
   }
   return {};
 }
@@ -117,7 +154,7 @@ export function performCatalogItem(
   entries: ReadonlyArray<ServerProviderEntry>,
   item: CatalogItem,
   onAdded: (instanceId: string) => void,
-  onCopied?: (key: string) => void,
+  onCopy?: (key: string, ok: boolean) => void,
 ): Promise<boolean> {
   if (action.running !== null) return Promise.resolve(false); // one at a time, across remounts too
   setAction({ running: item.key, error: null });
@@ -125,8 +162,9 @@ export function performCatalogItem(
     (result) => {
       setAction({ running: null, error: null });
       if (result.addedId) onAdded(result.addedId);
-      if (result.copiedKey) onCopied?.(result.copiedKey);
-      return true;
+      if (result.copiedKey) onCopy?.(result.copiedKey, true);
+      if (result.copyFailedKey) onCopy?.(result.copyFailedKey, false);
+      return result.copyFailedKey === undefined;
     },
     (e: unknown) => {
       setAction({ running: null, error: e instanceof Error ? e.message : String(e) });

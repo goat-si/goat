@@ -99,10 +99,18 @@ extension SettingsPageDestinations {
 
     @MainActor
     private static func connectorsModel(_ context: SettingsPageContext, open: @escaping @MainActor (SettingsRouteRequest) -> Void) -> SettingsBotConnectorsModel {
-        let client = context.client
-        return SettingsBotConnectorsModel(
-            load: { try await client.loadBotSettingsConnectors() }, canOpen: context.canOpenExternal,
-            onOpen: open, callbackScheme: context.identity.urlScheme, setEnabled: { try await client.setBotSettingsConnectorEnabled(id: $0, enabled: $1) },
+        connectorsModel(client: context.client, callbackScheme: context.identity.urlScheme, canOpen: context.canOpenExternal, open: open)
+    }
+
+    /// Settings > Connectors and Connect Apps on the Bots tab use the same model, so both reach the same computer calls.
+    @MainActor
+    static func connectorsModel(
+        client: any GoatCoreClientProtocol, callbackScheme: String, canOpen: @escaping @MainActor (SettingsRouteName) -> Bool,
+        open: @escaping @MainActor (SettingsRouteRequest) -> Void, preferredComputerID: String? = nil
+    ) -> SettingsBotConnectorsModel {
+        SettingsBotConnectorsModel(
+            load: { try await client.loadBotSettingsConnectors() }, canOpen: canOpen,
+            onOpen: open, callbackScheme: callbackScheme, setEnabled: { try await client.setBotSettingsConnectorEnabled(id: $0, enabled: $1) },
             perform: { try await client.performSettingsConnectorAction($0) },
             acceptsScheme: { GoatDeepLink.acceptsScheme($0) },
             computerService: client as? any SettingsConnectorComputersServing,
@@ -112,7 +120,8 @@ extension SettingsPageDestinations {
                 }
                 try await service.performSettingsConnectorDetailAction(action)
             },
-            detailService: client as? any SettingsConnectorDetailsServing
+            detailService: client as? any SettingsConnectorDetailsServing,
+            preferredComputerID: preferredComputerID
         )
     }
 }

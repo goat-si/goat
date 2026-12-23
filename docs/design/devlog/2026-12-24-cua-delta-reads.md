@@ -34,6 +34,8 @@ Baseline `f3d262c8` (2026-12-24).
   covered by the idle limit.
 - **A silent change ends quiet answers.** If the driver reports a diff while the count did not move, that window is always read
   for the rest of the session.
+- **A window with toggles or tabs is always read.** The driver's text leaves their state out (#7198), so a silent change there
+  could not end quiet answers. The host reads such a window whole and compares the state itself.
 - **A read waits at most 8 ms for the observer.** Any later frame from the host sends the waiting read first, so input cannot
   overtake it.
 - **The window's privacy check is the settle observer's own.** It runs once per window and is then cancelled.

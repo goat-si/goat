@@ -28,6 +28,8 @@ public struct ThreadFeedTurnThreadCard: Identifiable, Sendable, Equatable, Hasha
 
     /// Unique live scoped thread ID (`env::rawID`) resolved from `WorkspaceViewModel` for `host`-only cards.
     public let resolvedScopedThreadID: String?
+    /// What the turn sent there, and the bot it reached. Nil for a thread it only started.
+    public let sent: CrossThreadSend?
 
     public var id: String { "\(nodeID ?? hostLabel ?? ""):\(threadID)" }
 
@@ -57,7 +59,8 @@ public struct ThreadFeedTurnThreadCard: Identifiable, Sendable, Equatable, Hasha
         excerpt: String? = nil,
         placed: Bool = true,
         pendingSourceItemID: String? = nil,
-        resolvedScopedThreadID: String? = nil
+        resolvedScopedThreadID: String? = nil,
+        sent: CrossThreadSend? = nil
     ) {
         self.threadID = threadID
         self.title = title
@@ -71,6 +74,7 @@ public struct ThreadFeedTurnThreadCard: Identifiable, Sendable, Equatable, Hasha
         self.placed = placed
         self.pendingSourceItemID = pendingSourceItemID
         self.resolvedScopedThreadID = resolvedScopedThreadID
+        self.sent = sent
     }
 
     public func withPlacement(hostLabel: String?, nodeID: String?) -> ThreadFeedTurnThreadCard {
@@ -86,7 +90,8 @@ public struct ThreadFeedTurnThreadCard: Identifiable, Sendable, Equatable, Hasha
             excerpt: excerpt,
             placed: true,
             pendingSourceItemID: nil,
-            resolvedScopedThreadID: resolvedScopedThreadID
+            resolvedScopedThreadID: resolvedScopedThreadID,
+            sent: sent
         )
     }
 
@@ -111,7 +116,8 @@ public struct ThreadFeedTurnThreadCard: Identifiable, Sendable, Equatable, Hasha
             excerpt: liveExcerpt.isEmpty ? excerpt : liveExcerpt,
             placed: placed,
             pendingSourceItemID: pendingSourceItemID,
-            resolvedScopedThreadID: live.id
+            resolvedScopedThreadID: live.id,
+            sent: sent
         )
     }
 }
@@ -286,7 +292,8 @@ public enum TurnThreadCardsExtractor {
                 status: nil,
                 excerpt: nil,
                 placed: placed,
-                pendingSourceItemID: pendingID
+                pendingSourceItemID: pendingID,
+                sent: kind == .send ? CrossThreadSend.read(record: record, args: args) : nil
             ))
         }
         return cards
@@ -383,31 +390,36 @@ public enum TurnThreadCardsExtractor {
         var result: [ThreadFeedTurnThreadCard] = []
         for card in cards {
             if let idx = result.firstIndex(where: { sameTarget($0, card) }) {
-                let existing = result[idx]
-                let placedBy: ThreadFeedTurnThreadCard? = existing.placed ? existing : (card.placed ? card : nil)
-                let mergedVia: ThreadFeedTurnThreadCard.Via =
-                    (existing.via == .launch || card.via == .launch) ? .launch : .send
-                let mergedKind: ThreadChildKind =
-                    (existing.childKind == .subagent || card.childKind == .subagent) ? .subagent : existing.childKind
-                let pending = placedBy == nil ? (existing.pendingSourceItemID ?? card.pendingSourceItemID) : nil
-                result[idx] = ThreadFeedTurnThreadCard(
-                    threadID: existing.threadID,
-                    title: existing.title ?? card.title,
-                    childKind: mergedKind,
-                    via: mergedVia,
-                    hostLabel: (placedBy ?? existing).hostLabel ?? card.hostLabel,
-                    nodeID: (placedBy ?? existing).nodeID ?? card.nodeID,
-                    modelLabel: existing.modelLabel ?? card.modelLabel,
-                    status: card.status ?? existing.status,
-                    excerpt: card.excerpt ?? existing.excerpt,
-                    placed: placedBy != nil,
-                    pendingSourceItemID: pending
-                )
+                result[idx] = merged(result[idx], card)
             } else {
                 result.append(card)
             }
         }
         return result
+    }
+
+    /// Two mentions of one thread as one card.
+    static func merged(_ existing: ThreadFeedTurnThreadCard, _ card: ThreadFeedTurnThreadCard) -> ThreadFeedTurnThreadCard {
+        let placedBy: ThreadFeedTurnThreadCard? = existing.placed ? existing : (card.placed ? card : nil)
+        let mergedVia: ThreadFeedTurnThreadCard.Via =
+            (existing.via == .launch || card.via == .launch) ? .launch : .send
+        let mergedKind: ThreadChildKind =
+            (existing.childKind == .subagent || card.childKind == .subagent) ? .subagent : existing.childKind
+        let pending = placedBy == nil ? (existing.pendingSourceItemID ?? card.pendingSourceItemID) : nil
+        return ThreadFeedTurnThreadCard(
+            threadID: existing.threadID,
+            title: existing.title ?? card.title,
+            childKind: mergedKind,
+            via: mergedVia,
+            hostLabel: (placedBy ?? existing).hostLabel ?? card.hostLabel,
+            nodeID: (placedBy ?? existing).nodeID ?? card.nodeID,
+            modelLabel: existing.modelLabel ?? card.modelLabel,
+            status: card.status ?? existing.status,
+            excerpt: card.excerpt ?? existing.excerpt,
+            placed: placedBy != nil,
+            pendingSourceItemID: pending,
+            sent: CrossThreadSend.merged(existing.sent, card.sent)
+        )
     }
 
     /// Exact port of `packages/shared/src/turnThreadTargets.ts:132-141` `sameThread`.
@@ -544,6 +556,7 @@ public struct TurnThreadCardsStackView: View {
     public let context: TurnThreadCardsContext?
     public let resolveLiveThread: ((ThreadFeedTurnThreadCard) -> ThreadSummary?)?
     public let resolveKeptOutput: (@Sendable (String) async -> String?)?
+    public let bots: TurnThreadCardBots
     @State private var showAll = false
 
     public init(
@@ -551,13 +564,15 @@ public struct TurnThreadCardsStackView: View {
         onOpenThread: ((String) -> Void)?,
         context: TurnThreadCardsContext? = nil,
         resolveLiveThread: ((ThreadFeedTurnThreadCard) -> ThreadSummary?)? = nil,
-        resolveKeptOutput: (@Sendable (String) async -> String?)? = nil
+        resolveKeptOutput: (@Sendable (String) async -> String?)? = nil,
+        bots: TurnThreadCardBots = TurnThreadCardBots()
     ) {
         self.cards = cards
         self.onOpenThread = onOpenThread
         self.context = context
         self.resolveLiveThread = resolveLiveThread
         self.resolveKeptOutput = resolveKeptOutput
+        self.bots = bots
     }
 
     private var effectiveLocale: Locale {
@@ -575,7 +590,8 @@ public struct TurnThreadCardsStackView: View {
                     onOpenThread: onOpenThread,
                     context: context,
                     resolveLiveThread: resolveLiveThread,
-                    resolveKeptOutput: resolveKeptOutput
+                    resolveKeptOutput: resolveKeptOutput,
+                    bots: bots
                 )
             }
             if hidden > 0 {
@@ -592,188 +608,5 @@ public struct TurnThreadCardsStackView: View {
             }
         }
         .padding(.top, 8)
-    }
-}
-
-/// Single inline card for a launched subthread or delegated subagent task in the chat feed.
-public struct TurnThreadCardView: View {
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.locale) private var locale
-    public let card: ThreadFeedTurnThreadCard
-    public let onOpenThread: ((String) -> Void)?
-    public let context: TurnThreadCardsContext?
-    public let resolveLiveThread: ((ThreadFeedTurnThreadCard) -> ThreadSummary?)?
-    public let resolveKeptOutput: (@Sendable (String) async -> String?)?
-    @State private var recoveredPlacement: (hostLabel: String?, nodeID: String?)?
-
-    public init(
-        card: ThreadFeedTurnThreadCard,
-        onOpenThread: ((String) -> Void)?,
-        context: TurnThreadCardsContext? = nil,
-        resolveLiveThread: ((ThreadFeedTurnThreadCard) -> ThreadSummary?)? = nil,
-        resolveKeptOutput: (@Sendable (String) async -> String?)? = nil
-    ) {
-        self.card = card
-        self.onOpenThread = onOpenThread
-        self.context = context
-        self.resolveLiveThread = resolveLiveThread
-        self.resolveKeptOutput = resolveKeptOutput
-    }
-
-    private var effectiveLocale: Locale {
-        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-    }
-
-    private var effectiveCard: ThreadFeedTurnThreadCard {
-        let placed = recoveredPlacement.map { card.withPlacement(hostLabel: $0.hostLabel, nodeID: $0.nodeID) } ?? card
-        return placed.enriched(with: resolveLiveThread?(placed))
-    }
-
-    private func displayTitle(for card: ThreadFeedTurnThreadCard) -> String {
-        if let title = card.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
-            return title
-        }
-        return GoatL10n.isKoreanLocale(effectiveLocale) ? "다른 스레드" : "Another thread"
-    }
-
-    private func subtitleText(for card: ThreadFeedTurnThreadCard) -> String {
-        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
-        if let excerpt = card.excerpt, !excerpt.isEmpty {
-            if let host = card.hostLabel, !host.isEmpty {
-                return "\(host) · \(excerpt)"
-            }
-            return excerpt
-        }
-        var parts: [String] = []
-        if let host = card.hostLabel, !host.isEmpty {
-            parts.append(host)
-        }
-        if let model = card.modelLabel, !model.isEmpty {
-            parts.append(model)
-        }
-        if parts.isEmpty {
-            if card.via == .send {
-                parts.append(isKo ? "이 턴에서 메시지 전송" : "Messaged in this turn")
-            } else {
-                parts.append(isKo ? "이 턴에서 시작됨" : "Started in this turn")
-            }
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    /// RN `TurnThreadCards.tsx:38-44` / Web `TurnThreadCards.tsx:21-27` compact status dot & label.
-    private func statusBadge(for status: ThreadListStatus, isKo: Bool, isDark: Bool) -> (label: String, dot: Color) {
-        switch status {
-        case .working:
-            return (isKo ? "작업 중" : "Working", GoatHexColor(hex: isDark ? 0x38BDF8 : 0x0284C7).color)
-        case .waiting, .approval, .input, .request, .limited:
-            return (isKo ? "대기 중" : "Waiting", GoatHexColor(hex: isDark ? 0xFBBF24 : 0xD97706).color)
-        case .ready:
-            return (isKo ? "완료" : "Done", GoatHexColor(hex: isDark ? 0x34D399 : 0x059669).color)
-        case .failed:
-            return (isKo ? "실패" : "Failed", GoatHexColor(hex: isDark ? 0xFB7185 : 0xE11D48).color)
-        }
-    }
-
-    public var body: some View {
-        let resolved = effectiveCard
-        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
-        let title = displayTitle(for: resolved)
-        let subtitle = subtitleText(for: resolved)
-        let statusInfo = resolved.status.map { statusBadge(for: $0, isKo: isKo, isDark: colorScheme == .dark) }
-        // RN `TurnThreadCards.tsx:180-207` / Web `TurnThreadCards.tsx:151-170`:
-        // Neutral muted icon square + title/subtitle + compact status dot & label (+ subtle chevron).
-        let rowContent = HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(palette.groupedCard.color)
-                Image(systemName: resolved.via == .send ? "bubble.left" : "arrow.up.right.circle")
-                    .font(.system(size: 15, weight: .regular))
-                    .foregroundStyle(palette.iconMuted.color)
-            }
-            .frame(width: 32, height: 32)
-            .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(GoatL10n.font(size: 14, weight: .medium, locale: effectiveLocale))
-                    .foregroundStyle(palette.foreground.color)
-                    .lineLimit(1)
-                Text(subtitle)
-                    .font(GoatL10n.font(size: 12, weight: .regular, locale: effectiveLocale))
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            HStack(spacing: 6) {
-                if let statusInfo {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(statusInfo.dot)
-                            .frame(width: 6, height: 6)
-                        Text(statusInfo.label)
-                            .font(GoatL10n.font(size: 12, weight: .regular, locale: effectiveLocale))
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .lineLimit(1)
-                    }
-                }
-                if onOpenThread != nil {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.iconMuted.color)
-                }
-            }
-            .fixedSize(horizontal: true, vertical: false)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(palette.card.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-        let accessibilitySummary: String = {
-            if let statusInfo {
-                return isKo ? "\(title) 열기, \(statusInfo.label)" : "Open \(title), \(statusInfo.label)"
-            }
-            return isKo ? "\(title) 열기" : "Open \(title)"
-        }()
-
-        Group {
-            if let onOpenThread {
-                Button {
-                    onOpenThread(resolved.openThreadID(in: context))
-                } label: {
-                    rowContent
-                }
-                .buttonStyle(.plain)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(accessibilitySummary)
-                .accessibilityHint(subtitle)
-            } else {
-                rowContent
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("\(title). \(subtitle)")
-            }
-        }
-        .task(id: card.pendingSourceItemID) {
-            guard !card.placed,
-                  recoveredPlacement == nil,
-                  let sourceItemID = card.pendingSourceItemID,
-                  let resolveKeptOutput,
-                  let keptRaw = await resolveKeptOutput(sourceItemID),
-                  let found = TurnThreadCardsExtractor.keptResultPlace(
-                      threadID: card.threadID,
-                      keptOutputRaw: keptRaw,
-                      via: card.via
-                  ) else {
-                return
-            }
-            recoveredPlacement = found
-        }
     }
 }

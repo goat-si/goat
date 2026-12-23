@@ -204,6 +204,7 @@ fn reads_or_leaves(method: TabMethod) -> bool {
         | TabMethod::SelectText
         | TabMethod::VerifyState
         | TabMethod::WaitFor
+        | TabMethod::DomSettle
         | TabMethod::ReadSiteNote
         | TabMethod::WriteSiteNote
         | TabMethod::Emulate

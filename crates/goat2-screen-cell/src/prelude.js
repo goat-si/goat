@@ -2672,6 +2672,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
         reload_tab: 'reload_tab',
         waitFor: 'wait_for',
         wait_for: 'wait_for',
+        domSettle: 'dom_settle',
+        dom_settle: 'dom_settle',
         verify: 'verify_state',
         verifyState: 'verify_state',
         verify_state: 'verify_state',
@@ -2752,6 +2754,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
     ...common,
     ...__tabExtras(tab, call, aim, act, seen, preflight),
     ...extraProps,
+    // On macOS the item normally runs while the menus stay closed. A disabled item comes back as a RefusedResult with
+    // refusalCode 'menu_item_disabled': its nextStep keeps the app in the background, so nothing here retries.
     menu: (path, options = {}) => {
       const opts = __only('menu options', options, ['send', 'verify', 'throwOnRefusal', 'waitForSettle']);
       if (['send', 'verify', 'throwOnRefusal'].some((field) => opts[field] !== undefined && typeof opts[field] !== 'boolean'))

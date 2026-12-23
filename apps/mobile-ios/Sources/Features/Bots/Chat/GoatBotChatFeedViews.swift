@@ -78,6 +78,8 @@ struct GoatBotChatFeedRows: View {
             SessionClearedDividerView(entryID: row.id)
         case .workResult:
             GoatBotWorkResultsView(rows: [row], viewModel: viewModel, onWillToggleDisclosure: onDisclosureToggle)
+        case .peer(let update):
+            GoatBotPeerUpdateRowView(row: row, update: update, viewModel: viewModel)
         case .bot:
             GoatBotBotReplyView(
                 row: row,
