@@ -457,14 +457,22 @@ impl Actor {
         // is gated on its own policy).
         let session_capability_policy = self.session.as_ref().and_then(|s| s.capability_policy);
         let mut withdraw_session = self.session_memory_withdrawn()
+            || self.transfer_account_changed()
             || !capability_policy_current(&self.host, &self.id, session_capability_policy);
         let mut policies: Vec<MemoryPolicy> = Vec::new();
         if turn_memory_allowed && (recall_fence.is_some() || brief.is_some()) {
             policies.push((turn_memory_generation, turn_memory_ceiling));
         }
         policies.extend(session_policy);
+        let transfer_to = self
+            .host
+            .workspace_data_of(&self.id)
+            .map_or(true, |data| !data.is_empty())
+            .then(|| settings.model_selection.clone());
         if session.send_gate_support()
-            && (!policies.is_empty() || session_capability_policy.is_some())
+            && (!policies.is_empty()
+                || session_capability_policy.is_some()
+                || transfer_to.is_some())
             && !withdraw_session
         {
             memory_gate = Some(Arc::new(MemorySendGate {
@@ -472,9 +480,13 @@ impl Actor {
                 thread: self.id.clone(),
                 policies,
                 capability_policy: session_capability_policy,
+                transfer_to,
             }));
         }
         let (current, refusal) = self.turn_start_refusal(&card, &settings);
+        if refusal.is_none() {
+            self.record_transfer_receiver(&settings.model_selection);
+        }
         let result = if let Some(reason) = refusal {
             TurnStartResult::Declined { reason }
         } else if current.is_none() {
@@ -554,6 +566,19 @@ impl Actor {
                         {
                             withdraw_session = true;
                             TurnStartResult::Declined { reason }
+                        }
+                        // The AI-transfer policy changed at the last moment: never resend past it.
+                        TurnStartResult::Declined { reason }
+                            if memory_gate.is_some()
+                                && crate::engine::is_send_refused(&reason)
+                                && self
+                                    .host
+                                    .thread_transfer_refusal(&self.id, &settings.model_selection)
+                                    .is_some() =>
+                        {
+                            TurnStartResult::Declined {
+                                reason: crate::core::google_ai_transfer::REFUSED_AT_SEND.into(),
+                            }
                         }
                         // Only this turn's memory (recall, brief notes) was withdrawn: send the
                         // turn without it, as the check above would have.

@@ -44,7 +44,12 @@ import type { ThreadReport } from "./ThreadReport.ts";
  * is in neither the queue nor a hold, so a UI that lists the queue from the fold can show it as
  * sending.
  */
-export type Fold = { report?: ThreadReport, runningChildRegistrations?: Array<ChildRegistration>,
+export type Fold = {
+/**
+ * Google Workspace connectors whose data this thread holds, sorted. Empty means none; absent
+ * means unknown (the thread is older than this field), so the host looks through its log.
+ */
+googleWorkspaceConnectors?: Array<string>, report?: ThreadReport, runningChildRegistrations?: Array<ChildRegistration>,
 /**
  * The run between `run.started` and `run.finished`, if any.
  */

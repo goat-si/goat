@@ -2,12 +2,14 @@
 //! consent and paid-key records. The host supplies the facts and enforces the decision.
 
 mod classify;
+mod history;
 mod servers;
 mod store;
 #[cfg(test)]
 mod tests;
 
 pub use classify::{Classification, GeminiKeyUse, TransferSubject, classify};
+pub use history::{KnownServers, connectors_in_line};
 pub use servers::{WORKSPACE_CONNECTORS, workspace_connectors_of};
 pub use store::{TransferConsentStore, TransferStoreError};
 

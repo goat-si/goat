@@ -11963,6 +11963,15 @@ export const log_event__goal_updated = {
   "type": "goal.updated"
 } satisfies LogEvent;
 
+export const log_event__google_workspace_data = {
+  "connectors": [
+    "gmail",
+    "google-drive"
+  ],
+  "historyChecked": true,
+  "type": "google_workspace.data"
+} satisfies LogEvent;
+
 export const log_event__input_accepted = {
   "clientRequestId": "example",
   "from": {
@@ -13568,6 +13577,18 @@ export const log_line__goal_updated = {
   "seq": 2,
   "type": "goal.updated",
   "v": 3
+} satisfies LogLine;
+
+export const log_line__google_workspace_data = {
+  "at": "2026-12-23T12:00:00Z",
+  "connectors": [
+    "gmail",
+    "google-drive"
+  ],
+  "historyChecked": true,
+  "seq": 31,
+  "type": "google_workspace.data",
+  "v": 1
 } satisfies LogLine;
 
 export const log_line__input_accepted = {

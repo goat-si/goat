@@ -356,6 +356,7 @@ fn restore(
             host.options().default_cwd.clone(),
         ),
         follow_up_mode: chat.follow.clone(),
+        google_workspace_connectors: None,
     };
     store
         .create_thread_at(Some(id.clone()), created, &chat.at)

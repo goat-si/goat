@@ -1002,6 +1002,8 @@ impl Actor {
                                     vec![]
                                 },
                                 capability_policy: started_caps.policy,
+                                // Thread content goes with a turn, which has its own check.
+                                transfer_to: None,
                             });
                             match factory.start_gated(spec.clone(), Some(gate)).await {
                                 // P0-01.8: memory was turned off after the check above, before the
@@ -1076,6 +1078,8 @@ impl Actor {
                                                 thread: spec.thread_id.clone(),
                                                 policies: vec![],
                                                 capability_policy: started_caps.policy,
+                                                // Thread content goes with a turn, which has its own check.
+                                                transfer_to: None,
                                             });
                                         factory.start_gated(spec, Some(retry_gate)).await
                                     }

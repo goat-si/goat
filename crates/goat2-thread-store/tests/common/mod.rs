@@ -44,6 +44,7 @@ pub fn created(title: &str, cwd: &str) -> ThreadCreated {
             cwd: cwd.into(),
         },
         follow_up_mode: FollowUpMode::Steer,
+        google_workspace_connectors: None,
     }
 }
 

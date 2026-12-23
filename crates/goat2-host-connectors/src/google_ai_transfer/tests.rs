@@ -406,3 +406,98 @@ fn the_record_file_is_private() {
     let mode = std::fs::metadata(path).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
 }
+
+fn tool_line(tool: &str, input: serde_json::Value) -> goat2_contracts::LogLine {
+    serde_json::from_value(serde_json::json!({
+        "v": 1, "seq": 2, "at": "2026-12-23T00:00:00Z", "type": "item.completed", "runId": "run_1",
+        "item": {
+            "id": "item_1", "threadId": "thr_1", "runId": "run_1", "providerThreadId": null,
+            "providerTurnId": null, "nativeItemRef": null, "parentItemId": null, "ordinal": 1,
+            "status": "completed", "title": null, "startedAt": null, "completedAt": null,
+            "updatedAt": "2026-12-23T00:00:00Z", "type": "dynamic_tool", "toolName": tool,
+            "input": input
+        }
+    }))
+    .unwrap()
+}
+
+#[test]
+fn stored_tool_calls_show_their_connector_in_every_engine_spelling() {
+    let known = KnownServers::from([("work".to_owned(), BTreeSet::from(["google-drive"]))]);
+    let of = |tool: &str| connectors_in_line(&tool_line(tool, serde_json::json!({})), &known);
+    for tool in [
+        "mcp__gmail_goat__search_threads",
+        "gmail_goat.search_threads",
+        "gmail_goat/search_threads",
+    ] {
+        assert_eq!(of(tool), set(&["gmail"]), "{tool}");
+    }
+    assert_eq!(
+        of("mcp__google-calendar_goat__list_events"),
+        set(&["google-calendar"])
+    );
+    assert_eq!(of("mcp__work_goat__read_file"), set(&["google-drive"]));
+    for tool in [
+        "mcp__notion_goat__search",
+        "Bash",
+        "mcp__homework_goat__read",
+        "network",
+    ] {
+        assert!(of(tool).is_empty(), "{tool}");
+    }
+    let by_input = tool_line("mcp", serde_json::json!({"server": "gmail"}));
+    assert_eq!(connectors_in_line(&by_input, &known), set(&["gmail"]));
+}
+
+/// The host mounts a server as its id with _goat added (goat_mcp_provider_name), and engines spell
+/// that name in their own ways. A plain gmail. prefix would miss every one of these.
+#[test]
+fn every_connector_is_found_under_its_mounted_name() {
+    let none = KnownServers::new();
+    for id in WORKSPACE_CONNECTORS {
+        let mounted = format!("{id}_goat");
+        let under = mounted.replace('-', "_");
+        for tool in [
+            format!("mcp__{mounted}__search"),
+            format!("mcp__{under}__search"),
+            format!("mcp__{mounted}_1a2b3c4d__search"),
+            format!("mcp::{mounted}::search"),
+            format!("{mounted}.search_messages"),
+            format!("{under}.search_messages"),
+            format!("{mounted}/search"),
+            format!("{under}_search"),
+            format!("search ({mounted} MCP Server)"),
+            mounted.to_uppercase(),
+        ] {
+            assert_eq!(
+                connectors_in_line(&tool_line(&tool, serde_json::json!({})), &none),
+                set(&[id]),
+                "{tool}"
+            );
+        }
+        let by_input = tool_line("call", serde_json::json!({ "server": mounted }));
+        assert_eq!(connectors_in_line(&by_input, &none), set(&[id]));
+    }
+}
+
+#[test]
+fn a_custom_named_server_is_found_under_its_mounted_name() {
+    let known = KnownServers::from([("team-box".to_owned(), BTreeSet::from(["google-drive"]))]);
+    let of = |tool: &str| connectors_in_line(&tool_line(tool, serde_json::json!({})), &known);
+    for tool in [
+        "mcp__team-box_goat__read",
+        "mcp__team_box_goat__read",
+        "mcp__team_box_goat_1a2b3c4d__read",
+        "team-box_goat.read",
+        "Team_Box_goat/read",
+    ] {
+        assert_eq!(of(tool), set(&["google-drive"]), "{tool}");
+    }
+    for tool in [
+        "mcp__team-boxes_goat__read",
+        "mcp__steam-box_goat__read",
+        "read_team",
+    ] {
+        assert!(of(tool).is_empty(), "{tool}");
+    }
+}

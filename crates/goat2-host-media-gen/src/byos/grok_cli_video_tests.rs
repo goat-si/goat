@@ -156,6 +156,7 @@ fn make_service_with_grok_home(
                 engine,
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();

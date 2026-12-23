@@ -555,6 +555,12 @@ impl Actor {
             unsupported_plan_reason_now(&self.host, current)
                 .or_else(|| crate::bot::tools::refusal(&self.host, current))
                 .or_else(|| {
+                    // After the inputs were built: a side chat's parent text is already in them.
+                    self.host
+                        .thread_transfer_refusal(&self.id, &settings.model_selection)
+                        .map(|refusal| refusal.message())
+                })
+                .or_else(|| {
                     let current_plan = effective_card_plan(&self.host, current);
                     let sent_plan = matches!(
                         settings.interaction_mode,

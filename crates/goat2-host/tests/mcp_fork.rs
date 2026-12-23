@@ -82,6 +82,7 @@ async fn harness_with_ceiling(
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -374,6 +375,7 @@ async fn fork_scope_replay_and_caller_key_namespace() {
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -450,6 +452,7 @@ async fn merge_back_scope_and_acceptance() {
                 engine: card.engine.clone(),
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -497,6 +500,7 @@ async fn merge_back_scope_and_acceptance() {
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -570,6 +574,7 @@ async fn merge_back_to_child_refuses_ended_caller() {
         engine: card.engine.clone(),
         follow_up_mode: FollowUpMode::Followup,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
     t.host.store().create(&target, created(None)).unwrap();
     let target_card = t.host.store().card(&target).unwrap();
@@ -667,6 +672,7 @@ async fn fork_caps_runtime_mode_at_callers_mode() {
         engine: engine.clone(),
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
     t.host.store().create(&parent, created).unwrap();
     engine.runtime_mode = RuntimeMode::FullAccess;
@@ -695,6 +701,7 @@ async fn fork_caps_runtime_mode_at_callers_mode() {
                 engine,
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();

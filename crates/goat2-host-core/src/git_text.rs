@@ -339,6 +339,7 @@ mod tests {
                         cwd: "/tmp".into(),
                     },
                     follow_up_mode: FollowUpMode::Steer,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();

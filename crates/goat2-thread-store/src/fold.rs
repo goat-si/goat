@@ -168,6 +168,7 @@ pub fn initial(
     // Native agent history is tracked from the thread's first line.
     let fold = Fold {
         native_agents_from: Some(seq),
+        google_workspace_connectors: created.google_workspace_connectors.clone(),
         ..Fold::default()
     };
     refresh_counts(&mut card, &fold);

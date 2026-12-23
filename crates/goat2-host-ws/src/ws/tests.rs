@@ -424,6 +424,7 @@ pub(super) fn created() -> ThreadCreated {
         },
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     }
 }
 fn host_status_fixture() -> crate::api::HostStatusValue {
@@ -10060,6 +10061,7 @@ async fn branched_fresh_replay_includes_old_active_branch_after_twelve_newer_run
         },
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
     host.store.create(&id, created).unwrap();
     let append_turn = |run: &str, input: &str, text: &str| {
@@ -10233,6 +10235,7 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
         },
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
     host.store.create(&id, created).unwrap();
     let append_turn = |run: &str, input: &str, text: &str, reply: &str| {
@@ -10601,6 +10604,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
                 },
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();

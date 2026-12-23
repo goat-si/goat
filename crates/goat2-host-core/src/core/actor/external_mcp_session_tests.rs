@@ -690,6 +690,7 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Followup,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();

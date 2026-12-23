@@ -1,18 +1,63 @@
 //! The Google Workspace AI-transfer policy of this host's provider sign-ins, and the two commands a
 //! person answers it with. Only digests leave this module, never a key, a token or an email.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use goat2_contracts::{BotRole, GoogleAiTransferPolicyState};
+use goat2_contracts::{BotRole, GoogleAiTransferPolicyState, ModelSelection, ThreadId};
 use goat2_host_ports::api::{TransferCommandError, TransferStates};
 use goat2_host_ports::connectors::google_ai_transfer::{
-    GeminiKeyUse, TransferConsentStore, TransferStoreError, TransferSubject, WORKSPACE_CONNECTORS,
-    classify,
+    GeminiKeyUse, TransferConsentStore, TransferDecision, TransferStoreError, TransferSubject,
+    WORKSPACE_CONNECTORS, classify, decide,
 };
 use serde_json::{Value, json};
 
 use super::Host;
+use super::workspace_taint::WorkspaceSet;
 use crate::providers::transfer_facts::{GeminiKey, TransferFacts};
+
+/// The reason of a turn the policy stopped at the provider write.
+pub(crate) const REFUSED_AT_SEND: &str = "Google Workspace data is no longer allowed for this AI account. Review it in Settings > Connectors, then try again.";
+
+/// Why Google Workspace data may not go to a provider now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransferRefusal {
+    Blocked {
+        reason: Option<String>,
+    },
+    ConsentRequired {
+        connectors: BTreeSet<String>,
+    },
+    /// The host could not check, so it does not send.
+    Unavailable,
+}
+
+impl TransferRefusal {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Blocked { .. } => goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,
+            Self::ConsentRequired { .. } => goat2_contracts::GOOGLE_AI_TRANSFER_CONSENT_REQUIRED,
+            Self::Unavailable => goat2_contracts::GOOGLE_AI_TRANSFER_UNAVAILABLE,
+        }
+    }
+
+    pub fn message(&self) -> String {
+        match self {
+            Self::Blocked { .. } => "This AI account cannot receive Google Workspace data. Choose another provider for this chat.".into(),
+            Self::ConsentRequired { .. } => "Allow Google Workspace data for this AI account in Settings > Connectors, then try again.".into(),
+            Self::Unavailable => "GOAT could not check whether Google Workspace data may go to this AI account. Try again.".into(),
+        }
+    }
+}
+
+/// The provider sign-in a live engine session really uses, recorded when a turn starts. Tool calls are
+/// checked against it, since the thread's card can already name another model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferReceiver {
+    pub process_generation: u64,
+    pub selection: ModelSelection,
+    /// The sign-in's fingerprint when the session started.
+    pub fingerprint: Option<String>,
+}
 
 /// Turns facts into a keyed digest; None when the host has no durable private key store.
 type Digest<'a> = &'a dyn Fn(&Value) -> Option<String>;
@@ -138,6 +183,66 @@ impl Host {
     }
 
     pub(super) fn google_ai_transfer_all(&self) -> TransferStates {
+        self.transfer_states_now()
+    }
+
+    /// Why data of these connectors may not go to the selected provider now. Ordinary content (an
+    /// empty set) is never refused and reads nothing.
+    pub fn transfer_refusal_for(
+        &self,
+        data: &WorkspaceSet,
+        selection: &ModelSelection,
+    ) -> Option<TransferRefusal> {
+        if data.is_empty() {
+            return None;
+        }
+        let instance = selection.instance_id.as_str();
+        let (Some(connectors), Some(state)) = (
+            self.inner.mcp.connectors(),
+            self.google_ai_transfer_state(instance, Some(&selection.model)),
+        ) else {
+            return Some(TransferRefusal::Unavailable);
+        };
+        match decide(&state, data, &connectors.transfer_consents) {
+            TransferDecision::Allowed => None,
+            TransferDecision::Blocked { reason } => Some(TransferRefusal::Blocked { reason }),
+            TransferDecision::ConsentRequired { connectors } => {
+                Some(TransferRefusal::ConsentRequired { connectors })
+            }
+        }
+    }
+
+    /// Why the thread's content may not go to the selected provider now. A side chat also sends its
+    /// parent's text on every turn, so the parent's data counts and is recorded once allowed.
+    pub(crate) fn thread_transfer_refusal(
+        &self,
+        id: &ThreadId,
+        selection: &ModelSelection,
+    ) -> Option<TransferRefusal> {
+        goat2_thread_store::off_async_workers(|| {
+            let Ok(own) = self.workspace_data_of(id) else {
+                return Some(TransferRefusal::Unavailable);
+            };
+            let parent = self.inner.store.card(id).and_then(|card| card.side_chat_of);
+            let Ok(incoming) = self.inherited_workspace_data(&parent) else {
+                return Some(TransferRefusal::Unavailable);
+            };
+            let incoming: WorkspaceSet = incoming.into_iter().collect();
+            let all = own.union(&incoming).cloned().collect();
+            self.transfer_refusal_for(&all, selection).or_else(|| {
+                self.note_workspace_data(id, &incoming)
+                    .is_err()
+                    .then_some(TransferRefusal::Unavailable)
+            })
+        })
+    }
+
+    pub(crate) fn transfer_fingerprint(&self, instance_id: &str) -> Option<String> {
+        self.google_ai_transfer_state(instance_id, None)?
+            .fingerprint
+    }
+
+    fn transfer_states_now(&self) -> TransferStates {
         let per_provider: BTreeMap<_, _> = self
             .inner
             .providers

@@ -104,6 +104,7 @@ async fn provider_list_projects_real_host_state_without_sign_in_secrets() {
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -299,6 +300,7 @@ async fn provider_list_masks_short_stored_secrets_and_redacts_before_truncating(
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -429,6 +431,7 @@ async fn provider_list_exposes_login_state_capabilities_and_disk_cached_catalog(
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();

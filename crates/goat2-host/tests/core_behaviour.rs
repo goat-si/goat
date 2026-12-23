@@ -304,6 +304,7 @@ async fn merge_back_refuses_incomplete_run_and_invalid_lineage() {
                 engine: card.engine.clone(),
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -506,6 +507,7 @@ async fn merge_back_durable_replay_and_busy_target() {
                 engine: card.engine.clone(),
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -691,6 +693,7 @@ async fn merge_back_expired_key_accepts_different_source_and_target() {
                     engine: card.engine.clone(),
                     follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();
@@ -2723,6 +2726,7 @@ async fn a_keyed_retry_finishes_a_half_made_child() {
                 engine: parent_card.engine.clone(),
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();

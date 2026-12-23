@@ -192,6 +192,9 @@ impl Actor {
                         usage_epoch,
                         has_goat_tools: capabilities.has_goat_tools,
                         screen_capable: capabilities.screen_capable,
+                        transfer_fingerprint: self
+                            .host
+                            .transfer_fingerprint(&capabilities.provider_instance_id),
                         provider_instance_id: capabilities.provider_instance_id,
                         mcp_servers_epoch: capabilities.mcp_servers_epoch,
                         mcp_servers_fingerprint: capabilities.mcp_servers_fingerprint,
@@ -411,6 +414,26 @@ impl Actor {
                 return;
             };
             let is_resume = matches!(action, goat2_contracts::GoalControlAction::Resume);
+            if is_resume
+                && let Some(refusal) = self
+                    .host
+                    .thread_transfer_refusal(&self.id, &card.engine.model_selection)
+            {
+                let had_permit = permit.is_some();
+                drop(permit);
+                if had_permit {
+                    self.phase = Phase::Idle;
+                    self.workspace_hold = None;
+                }
+                let _ = reply.send(Err(Refusal::new(Reason::NotAllowed, refusal.message())));
+                if had_permit {
+                    self.maybe_start();
+                }
+                return;
+            }
+            if is_resume {
+                self.record_transfer_receiver(&card.engine.model_selection);
+            }
             let run_id = is_resume.then(|| RunId::new(new_id("run")));
             if let (Some(run_id), Some(permit)) = (run_id.as_ref(), permit.as_ref()) {
                 let slot = permit.slot();
@@ -629,7 +652,54 @@ impl Actor {
     /// when it is one.
     #[inline(never)]
     pub(super) fn turn_model<'a>(&'a self, card: &'a ThreadCard) -> BoxFuture<'a, TurnModelResult> {
-        Box::pin(self.turn_model_inner(card))
+        Box::pin(async move {
+            let plan = self.turn_model_inner(card).await?;
+            if self.batch_from(&self.pending()).is_empty()
+                || (self.held && self.start_only.is_none())
+            {
+                return Ok(plan);
+            }
+            // Before an engine starts, on the model that will really run.
+            let selection = plan
+                .as_ref()
+                .map_or(&card.engine.model_selection, |(selection, _)| selection);
+            match self.host.thread_transfer_refusal(&self.id, selection) {
+                Some(refusal) => Err((refusal.message(), None)),
+                None => Ok(plan),
+            }
+        })
+    }
+
+    /// Remembers which sign-in the live session's turn goes to, for its tool calls.
+    pub(super) fn record_transfer_receiver(&self, selection: &goat2_contracts::ModelSelection) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let receiver = crate::core::google_ai_transfer::TransferReceiver {
+            process_generation: session.pgen,
+            selection: selection.clone(),
+            fingerprint: session.transfer_fingerprint.clone(),
+        };
+        self.host.runtime_update(&self.id, |rt| {
+            rt.transfer_receiver = Some(receiver);
+        });
+    }
+
+    /// The thread holds Google Workspace data and the session was started for another account.
+    pub(super) fn transfer_account_changed(&self) -> bool {
+        let Some(session) = &self.session else {
+            return false;
+        };
+        let holds_data = goat2_thread_store::off_async_workers(|| {
+            self.host
+                .workspace_data_of(&self.id)
+                .is_ok_and(|data| !data.is_empty())
+        });
+        holds_data
+            && self
+                .host
+                .transfer_fingerprint(&session.provider_instance_id)
+                != session.transfer_fingerprint
     }
 
     pub(super) async fn turn_model_inner(&self, card: &ThreadCard) -> TurnModelResult {

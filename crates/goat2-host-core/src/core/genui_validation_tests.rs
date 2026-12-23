@@ -53,6 +53,7 @@ fn new_thread() -> ThreadCreated {
             interaction_mode: None,
         },
         follow_up_mode: FollowUpMode::Followup,
+        google_workspace_connectors: None,
     }
 }
 

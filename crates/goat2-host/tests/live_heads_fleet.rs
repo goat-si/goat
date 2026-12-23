@@ -129,6 +129,7 @@ fn running_thread(host: &Host, id: &str, title: &str) {
                     cwd: "/tmp".into(),
                 },
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();

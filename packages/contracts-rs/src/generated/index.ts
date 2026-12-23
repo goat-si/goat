@@ -552,6 +552,7 @@ export type * from "./GoogleAiTransferConsentRequest.ts";
 export type * from "./GoogleAiTransferPaidKeyRequest.ts";
 export type * from "./GoogleAiTransferPolicy.ts";
 export type * from "./GoogleAiTransferPolicyState.ts";
+export type * from "./GoogleWorkspaceData.ts";
 export type * from "./GuestShareCreateInput.ts";
 export type * from "./GuestShareMessage.ts";
 export type * from "./GuestShareRecord.ts";

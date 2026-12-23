@@ -128,11 +128,26 @@ impl Actor {
                 });
             }
         }
-        let result = match session.steer(&turn_id, inputs).await {
-            SteerResult::RefusedUnowned { reason } if self.steering_watch_wake => {
-                SteerResult::Declined { reason }
+        // The running turn keeps its own model, whatever the card says now.
+        let running = self
+            .host
+            .runtime_of(&self.id)
+            .and_then(|rt| rt.transfer_receiver)
+            .map(|receiver| receiver.selection)
+            .or_else(|| card.as_ref().map(|c| c.engine.model_selection.clone()));
+        let refused =
+            running.and_then(|selection| self.host.thread_transfer_refusal(&self.id, &selection));
+        let result = if let Some(refusal) = refused {
+            SteerResult::Declined {
+                reason: refusal.message(),
             }
-            result => result,
+        } else {
+            match session.steer(&turn_id, inputs).await {
+                SteerResult::RefusedUnowned { reason } if self.steering_watch_wake => {
+                    SteerResult::Declined { reason }
+                }
+                result => result,
+            }
         };
         match result {
             SteerResult::Accepted => {

@@ -24,6 +24,15 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
 fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
     match &line.event {
         LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_) => {}
+        // Only grows. A thread of unknown content stays unknown until its history was checked.
+        LogEvent::GoogleWorkspaceData(e) => {
+            if e.history_checked || fold.google_workspace_connectors.is_some() {
+                let set = fold.google_workspace_connectors.get_or_insert_default();
+                set.extend(e.connectors.iter().cloned());
+                set.sort();
+                set.dedup();
+            }
+        }
         LogEvent::GoalUpdated(e) => card.goal = e.goal.clone(),
         LogEvent::SessionCleared(_) => {
             card.persistence_paused_run_id = None;

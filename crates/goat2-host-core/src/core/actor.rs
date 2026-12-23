@@ -476,6 +476,8 @@ struct Session {
     screen_capable: bool,
     /// Provider instance id this session was launched with.
     provider_instance_id: String,
+    /// The sign-in's AI-transfer fingerprint at the start, to notice another account since.
+    transfer_fingerprint: Option<String>,
     /// Host-local MCP server mutation epoch this session's external server snapshot was built under.
     mcp_servers_epoch: Option<u64>,
     /// Redacted MCP server configuration fingerprint this session's snapshot was built from.
@@ -909,6 +911,9 @@ mod native_subagent_limit_tests;
 
 #[cfg(test)]
 mod fork_guard_tests;
+
+#[cfg(test)]
+mod google_transfer_tests;
 
 #[cfg(test)]
 mod external_mcp_session_tests;

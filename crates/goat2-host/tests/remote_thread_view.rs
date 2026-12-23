@@ -1762,6 +1762,7 @@ async fn workspace_controls_apply_and_replay_on_the_owner() {
                     cwd: "/tmp".into(),
                 },
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();

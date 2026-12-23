@@ -139,6 +139,7 @@ async fn source() -> Source {
         },
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
     host.create(&thread, created).unwrap();
     let source = Source {
