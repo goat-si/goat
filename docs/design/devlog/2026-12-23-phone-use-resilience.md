@@ -25,6 +25,7 @@ Baseline `goat2` at `3a9bd6149d`. Findings come from reading the source (inferre
   - On virtual devices an old picture stayed or came back when snapshots stopped or MJPEG ended. The canvas is now emptied.
   - A curtain covered a final error such as an unplugged phone. The error now replaces it.
   - One P2 fixed too: a fallback scroll reads the screen size wherever it is reported, so rows on an iPad are not missed.
+- Final review round 2 at `59bd6545ad`: GO, no P0 or P1. Its one P3, a snapshot that blanked while an MJPEG attempt failed behind it, is fixed with a test.
 - Camera access goes to the main app only. A host that runs as a launchd service is not covered in this PR, because its need is inferred and untested.
 
 ## macOS camera boundary
@@ -58,7 +59,7 @@ macOS camera part:
 
 Web part:
 - iPad Simulator (iPadOS, expo-device-hub 0.19.1): live frames stayed 2064x2752 in all four orientations, while snapshots came upright (2752x2064 in landscape), so a turned device would have shown them sideways. `snapshotOrientation.ts` now turns them into the live space. Pixel test in Chrome -> 3 passed.
-- Device panel, stream client and ticket tests -> 331 passed, and 19 in Chrome. `pnpm typecheck`, `check:i18n` (9 languages, 0 missing) and `check:frontend` -> exit 0.
+- Device panel, stream client and ticket tests -> 332 passed, and 19 in Chrome. `pnpm typecheck`, `check:i18n` (9 languages, 0 missing) and `check:frontend` -> exit 0.
 
 Rust host part, on the branch after merging `goat2` at `090a479ac6`:
 - `cargo test -p goat2-host-device -p goat2-phone` -> 423 and 253 passed, 0 failed, 1 ignored.

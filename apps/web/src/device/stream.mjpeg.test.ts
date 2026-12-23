@@ -118,6 +118,25 @@ describe("iOS Simulator stalls and MJPEG recovery", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("keeps a current snapshot when an MJPEG attempt behind it breaks before its first picture", async () => {
+    const harness = installStreamHarness();
+    answerFeed(harness, () => "offline");
+    const client = await onMjpeg(harness);
+    await vi.advanceTimersByTimeAsync(7_100);
+    expect(harness.events.at(-1)).toBe("streaming");
+    const [drawn, reported] = [harness.drawn.length, harness.events.length];
+    harness.answers.mjpeg = () => mjpegResponse("broken").response;
+    for (let step = 0; step < 600 && !harness.events.includes("mjpeg", reported); step++) await vi.advanceTimersByTimeAsync(100);
+    // The panel shows a new image element for each MJPEG stream.
+    const image = new FakeMjpegImage(false);
+    client.setMjpegImage(asImage(image));
+    expect(image.sources).toHaveLength(1);
+    image.emit("error");
+    expect(harness.events.at(-1)).toBe("canvas");
+    expect(harness.drawn.slice(drawn)).not.toContain("cleared");
+    client.stop();
+  });
+
   it("empties the canvas from before MJPEG when the stream starts over", async () => {
     const harness = installStreamHarness();
     answerFeed(harness, () => mjpegResponse("one").response);

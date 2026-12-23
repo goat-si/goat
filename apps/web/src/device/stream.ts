@@ -770,7 +770,8 @@ export function createDeviceStreamClient(
     mjpeg = false;
     if (mjpegShown) {
       mjpegShown = false;
-      clearPicture();
+      // While snapshots cover, the canvas holds the newer picture.
+      if (!recovering || snapshotState !== "shown") clearPicture();
       events.onCanvasVideo?.();
     }
   };
