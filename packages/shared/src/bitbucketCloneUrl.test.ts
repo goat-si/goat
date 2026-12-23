@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 import { cloneUrlForProtocol } from "./cloneUrl.ts";
 
 it("converts Bitbucket Cloud transport hosts and preserves self-hosted hosts", () => {

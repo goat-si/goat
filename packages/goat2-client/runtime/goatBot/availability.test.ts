@@ -8,7 +8,6 @@ import {
   goatBotHomeReadBack,
   goatBotRefusedBy,
   goatBotRefusedText,
-  resolveGoatBotRemoval,
   pickGoatBotEnvironment,
   resolveGoatBotAvailability,
   resolveGoatBotHomeSelection,
@@ -148,34 +147,6 @@ describe("environmentSupportsChannelLedger", () => {
     expect(
       environmentSupportsChannelLedger({ repositoryIdentity: true, channelLedger: true }),
     ).toBe(true);
-  });
-});
-
-describe("resolveGoatBotRemoval", () => {
-  const missing = {
-    shell: null,
-    shellSeen: true,
-    archived: false,
-    bootstrapped: true,
-    confirmedHere: true,
-  };
-  it("distinguishes archive membership from a seen shell removed from the active store", () => {
-    expect(resolveGoatBotRemoval({ ...missing, shell: {} })).toBe(null);
-    expect(resolveGoatBotRemoval({ ...missing, archived: true })).toBe("archived");
-    expect(resolveGoatBotRemoval({ ...missing, archived: true, shellSeen: false })).toBe(
-      "archived",
-    );
-    expect(resolveGoatBotRemoval(missing)).toBe("deleted");
-  });
-
-  it("waits for bootstrap, confirmation and the archived snapshot before resolving removal", () => {
-    expect(resolveGoatBotRemoval({ ...missing, bootstrapped: false })).toBe(null);
-    expect(resolveGoatBotRemoval({ ...missing, confirmedHere: false })).toBe(null);
-    expect(resolveGoatBotRemoval({ ...missing, archived: null })).toBe(null);
-  });
-
-  it("never calls a shell deleted before it has appeared in this mount", () => {
-    expect(resolveGoatBotRemoval({ ...missing, shellSeen: false })).toBe(null);
   });
 });
 

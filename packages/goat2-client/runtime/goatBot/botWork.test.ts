@@ -14,10 +14,8 @@ import {
   botTaskAttemptEvidence,
   botHomeWork,
   newestBotTaskSummary,
-  COLLAPSED_FINISHED,
   goatBotTaskOwnThread,
   groupBotWork,
-  workRowCollapsed,
 } from "./botWork.ts";
 
 const row = Schema.decodeUnknownSync(BotThreadRow);
@@ -253,10 +251,10 @@ describe("botHomeWork", () => {
   });
 });
 
-describe("workRowCollapsed", () => {
+describe("botHomeWork with an approval left open", () => {
   // Back from a peek opened Show more for a row Home lists under waiting, not behind Show more.
-  it("does not hold finished work with an open approval behind Show more, since Home lists it as waiting", () => {
-    const finished = Array.from({ length: COLLAPSED_FINISHED + 1 }, (_, index) =>
+  it("lists finished work with an open approval as waiting", () => {
+    const finished = Array.from({ length: 6 }, (_, index) =>
       statusRow(`done-${index}`, "completed", "2026-11-04T05:00:00.000Z"),
     );
     const rows = [...finished, statusRow("approval-left", "completed", "2026-11-04T01:00:00.000Z")];
@@ -277,9 +275,13 @@ describe("workRowCollapsed", () => {
     ]);
     const env = EnvironmentId.make("env");
     const id = ChannelTaskId.make("approval-left");
-    expect(workRowCollapsed(rows, env, [], id, chips)).toBe(false);
-    // Without the chip the row is finished and sits past the collapsed tail.
-    expect(workRowCollapsed(rows, env, [], id)).toBe(true);
+    const ids = (tasks: ReadonlyArray<{ readonly row: { readonly task: { readonly taskId: string } } }>) =>
+      tasks.map((task) => task.row.task.taskId);
+    const home = botHomeWork(rows, [], env, [], chips);
+    expect(ids(home.waiting)).toEqual([id]);
+    expect(ids(home.finished)).not.toContain(id);
+    // Without the chip the row is finished.
+    expect(ids(botHomeWork(rows, [], env).finished)).toContain(id);
   });
 });
 

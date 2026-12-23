@@ -75,13 +75,6 @@ export function getModelSelectionStringOptionValue(
   return getProviderOptionStringSelectionValue(modelSelection?.options, id);
 }
 
-export function getModelSelectionBooleanOptionValue(
-  modelSelection: ModelSelection | null | undefined,
-  id: string,
-): boolean | undefined {
-  return getProviderOptionBooleanSelectionValue(modelSelection?.options, id);
-}
-
 function canonicalModelSelectionOptions(
   modelSelection: ModelSelection,
 ): ReadonlyArray<readonly [id: string, value: string | boolean]> {
@@ -549,48 +542,4 @@ export function createModelSelection(
     model,
   };
   return selections.length > 0 ? { ...base, options: selections } : base;
-}
-
-export function pickModelSelection(
-  current: ModelSelection | null | undefined,
-  instanceId: ProviderInstanceId,
-  model: string,
-  fallback?: ModelSelection | null,
-): ModelSelection {
-  if (current?.instanceId === instanceId && current.model === model) return current;
-  if (fallback?.instanceId === instanceId && fallback.model === model) return fallback;
-  return createModelSelection(instanceId, model);
-}
-
-export function resolvePromptInjectedEffort(
-  caps: ModelCapabilities,
-  rawEffort: string | null | undefined,
-): string | null {
-  const trimmed = trimOrNull(rawEffort);
-  if (!trimmed) return null;
-  const descriptors = getProviderOptionDescriptors({ caps });
-  for (const descriptor of descriptors) {
-    if (descriptor.type === "select" && descriptor.promptInjectedValues?.includes(trimmed)) {
-      return trimmed;
-    }
-  }
-  return null;
-}
-
-export function applyClaudePromptEffortPrefix(
-  text: string,
-  effort: string | null | undefined,
-): string {
-  const trimmed = text.trim();
-  if (!trimmed) {
-    return trimmed;
-  }
-  // Prefixing slash commands prevents Claude invocation; command names allow any token without a second slash.
-  if (effort !== "ultrathink" || /^\/[^\s/]+(?:\s|$)/u.test(trimmed)) {
-    return trimmed;
-  }
-  if (trimmed.startsWith("Ultrathink:")) {
-    return trimmed;
-  }
-  return `Ultrathink:\n${trimmed}`;
 }

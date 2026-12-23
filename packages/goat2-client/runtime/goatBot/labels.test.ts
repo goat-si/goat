@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { formatGoatBotStamp, goatBotReceiptLabel, goatBotStampParts } from "./labels.ts";
+import { goatBotReceiptLabel, goatBotStampParts } from "./labels.ts";
+
+/** The stamp as one line, the way a chat reads it. */
+function formatStamp(
+  iso: string,
+  nowMs: number,
+  formatTime: (iso: string) => string,
+): string {
+  const { lead, time } = goatBotStampParts(iso, nowMs, formatTime);
+  return lead ? `${lead} ${time}` : "";
+}
 
 const time = (iso: string) => iso.slice(11, 16);
 
@@ -37,7 +47,7 @@ describe("goatBotReceiptLabel", () => {
   });
 });
 
-describe("formatGoatBotStamp", () => {
+describe("goatBotStampParts as one line", () => {
   it("uses local calendar days across midnight and names older dates", () => {
     const local = (year: number, month: number, day: number, hour: number, minute: number) => {
       // @effect-diagnostics-next-line globalDate:off - exercise the device's local midnight boundary.
@@ -50,10 +60,10 @@ describe("formatGoatBotStamp", () => {
       const date = new Date(iso);
       return new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(date);
     };
-    expect(formatGoatBotStamp(local(2026, 9, 19, 0, 0), now, displayTime)).toContain(
+    expect(formatStamp(local(2026, 9, 19, 0, 0), now, displayTime)).toContain(
       "Today 12:00 AM",
     );
-    expect(formatGoatBotStamp(local(2026, 9, 18, 23, 59), now, displayTime)).toContain(
+    expect(formatStamp(local(2026, 9, 18, 23, 59), now, displayTime)).toContain(
       "Yesterday 11:59 PM",
     );
     // Weekday and date names follow the device locale; compare with the same formatting.
@@ -67,10 +77,10 @@ describe("formatGoatBotStamp", () => {
       day: "numeric",
       // @effect-diagnostics-next-line globalDate:off - compare against the same local date.
     }).format(new Date(local(2026, 9, 12, 9, 41)));
-    expect(formatGoatBotStamp(local(2026, 9, 16, 9, 41), now, displayTime)).toBe(
+    expect(formatStamp(local(2026, 9, 16, 9, 41), now, displayTime)).toBe(
       `${weekday} 9:41 AM`,
     );
-    expect(formatGoatBotStamp(local(2026, 9, 12, 9, 41), now, displayTime)).toBe(
+    expect(formatStamp(local(2026, 9, 12, 9, 41), now, displayTime)).toBe(
       `${older} at 9:41 AM`,
     );
   });
@@ -106,7 +116,7 @@ describe("formatGoatBotStamp", () => {
       ] as const) {
         const iso = local(day);
         expect(goatBotStampParts(iso, now, formatTime)).toEqual({ lead, time: displayTime });
-        expect(formatGoatBotStamp(iso, now, formatTime)).toBe(`${lead} ${displayTime}`);
+        expect(formatStamp(iso, now, formatTime)).toBe(`${lead} ${displayTime}`);
       }
     },
   );
@@ -116,6 +126,6 @@ describe("formatGoatBotStamp", () => {
       throw new Error("invalid date must not reach time formatter");
     };
     expect(goatBotStampParts("invalid", 0, formatTime)).toEqual({ lead: "", time: "" });
-    expect(formatGoatBotStamp("invalid", 0, formatTime)).toBe("");
+    expect(formatStamp("invalid", 0, formatTime)).toBe("");
   });
 });

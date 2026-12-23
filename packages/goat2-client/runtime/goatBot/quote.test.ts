@@ -1,11 +1,11 @@
 import { expect, it } from "vitest";
-import { buildGoatBotQuote, parseGoatBotQuote } from "./quote.ts";
+import { parseGoatBotQuote } from "./quote.ts";
 
-it("puts the person's words first and the quoted source after, limited and multi-line", () => {
-  const source = `first\n${"x".repeat(250)}`;
-  const result = buildGoatBotQuote(source, "answer");
-  expect(result).toBe(`answer\n\n> first\n> ${"x".repeat(194)}`);
-  expect(parseGoatBotQuote(result)).toEqual({ text: "answer", quote: source.slice(0, 200) });
+it("reads the person's words and a quoted source of several lines", () => {
+  expect(parseGoatBotQuote("answer\n\n> first\n> second")).toEqual({
+    text: "answer",
+    quote: "first\nsecond",
+  });
 });
 
 it("keeps plain text, a typed quote with nothing before it, and a quote mid-message intact", () => {

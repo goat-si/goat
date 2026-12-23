@@ -6,7 +6,6 @@ import {
   type ThreadId,
 } from "@goat2/contracts";
 import { decodeRemoteMachineThreadId } from "@goat2/client/remote-thread-identity";
-import { SESSION_ENDED_STEP } from "../connection/diagnosis.ts";
 import {
   pickGoatBotHomeCandidate,
   resolveGoatBotHome,
@@ -115,15 +114,6 @@ export function goatBotRefusedBy(availability: GoatBotAvailability): string | nu
   return (availability.kind === "offline" || availability.kind === "home_offline") &&
     availability.refused === true
     ? availability.label
-    : null;
-}
-
-/** The way back from a refusal, when this browser can take it itself; otherwise null. */
-export function goatBotRefusalStep(availability: GoatBotAvailability): string | null {
-  return goatBotRefusedBy(availability) !== null &&
-    "sessionEnded" in availability &&
-    availability.sessionEnded === true
-    ? SESSION_ENDED_STEP
     : null;
 }
 
@@ -345,32 +335,4 @@ export function environmentSupportsChannelLedger(
   capabilities: ExecutionEnvironmentCapabilities | undefined,
 ): boolean {
   return capabilities?.channelLedger === true;
-}
-
-/** How the bot thread on screen was taken away, if it was. */
-/** "unchecked" means the archived-thread check failed, so the chat may or may not still be the bot. */
-export type GoatBotRemoval = "archived" | "deleted" | "unchecked" | null;
-
-/**
- * An archived bot is still the bot and comes back by unarchiving it. A deleted one is replaced by
- * the server on the next ensure. Active shells disappear for both removals, so wait for the
- * archived snapshot before distinguishing them. An unseen shell may still be on its way.
- */
-export function resolveGoatBotRemoval(input: {
-  readonly shell: object | null;
-  readonly shellSeen: boolean;
-  /** null until the archived snapshot has loaded successfully. */
-  readonly archived: boolean | null;
-  readonly bootstrapped: boolean;
-  readonly confirmedHere: boolean;
-}): GoatBotRemoval {
-  if (
-    input.shell !== null ||
-    !input.bootstrapped ||
-    !input.confirmedHere ||
-    input.archived === null
-  )
-    return null;
-  if (input.archived) return "archived";
-  return input.shellSeen ? "deleted" : null;
 }

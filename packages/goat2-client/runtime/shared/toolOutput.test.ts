@@ -3,11 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   compactDynamicToolOutput,
   htmlRenderFromToolItem,
-  imageBlockFromDataUrl,
   MAX_TOOL_OUTPUT_IMAGES,
-  mcpToolResultWithRawImages,
   mcpToolResultOutput,
-  omitToolOutputImageData,
   toolOutputImages,
   toolOutputIndicatesFailure,
   toolOutputSettle,
@@ -359,7 +356,6 @@ describe("mcpToolResultOutput", () => {
     });
     expect(toolOutputImages(output)).toEqual([{ mimeType: "image/png", data: "AAAA" }]);
     expect(compactDynamicToolOutput(output)).toEqual({ threadId: "thread-1" });
-    expect(JSON.stringify(omitToolOutputImageData(output))).not.toContain("AAAA");
   });
 
   it("stores only the structured output when content has no image", () => {
@@ -375,39 +371,5 @@ describe("mcpToolResultOutput", () => {
     const text = { type: "text", text: "Done" };
     expect(mcpToolResultOutput({ content: [text], structuredContent: {} })).toEqual([text]);
     expect(mcpToolResultOutput({ content: [text], structuredContent: [] })).toEqual([text]);
-  });
-});
-
-describe("imageBlockFromDataUrl", () => {
-  it("reads base64 raster data URLs and refuses everything else", () => {
-    expect(imageBlockFromDataUrl("data:image/png;base64,AAAA")).toEqual({
-      type: "image",
-      mimeType: "image/png",
-      data: "AAAA",
-    });
-    expect(imageBlockFromDataUrl("data:image/svg+xml;base64,AAAA")).toBeUndefined();
-    expect(imageBlockFromDataUrl("data:image/png,raw")).toBeUndefined();
-    expect(imageBlockFromDataUrl("https://example.com/a.png")).toBeUndefined();
-  });
-});
-
-describe("mcpToolResultWithRawImages", () => {
-  // Claude reports an MCP result with structured output as its text and that output.
-  const claudeResult = { content: "Finder", structuredContent: { app: "Finder" } };
-  const rawContent = [
-    { type: "text", text: "Finder" },
-    { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } },
-  ];
-
-  it("regression: brings back the screenshot only the raw tool result kept", () => {
-    const output = mcpToolResultWithRawImages(claudeResult, rawContent);
-    expect(toolOutputImages(output)).toEqual([{ mimeType: "image/png", data: "AAAA" }]);
-    expect(output).toMatchObject({ structuredContent: { app: "Finder" } });
-  });
-
-  it("leaves a result alone when the raw result has no image", () => {
-    expect(mcpToolResultWithRawImages(claudeResult, [{ type: "text", text: "Finder" }])).toBe(
-      claudeResult,
-    );
   });
 });
