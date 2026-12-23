@@ -4,6 +4,8 @@ import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRouteParams
+import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskControlIds
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRoutes
 import si.goat.mobile.features.settings.pages.SettingsActionEffect
@@ -34,6 +36,8 @@ sealed interface SettingsTarget {
     data class ScheduledTaskEdit(val taskId: String, val environmentId: String? = null) : SettingsTarget
     data object ScheduledTaskBranch : SettingsTarget
     data object ScheduledTaskModel : SettingsTarget
+    /** A thread by its own id on [environmentId], such as the last run of a routine. */
+    data class Thread(val environmentId: String, val threadId: String) : SettingsTarget
 }
 
 /**
@@ -121,6 +125,7 @@ object SettingsSuiteRoutes {
         is SettingsTarget.ScheduledTaskEdit -> ScheduledTaskRoutes.editTaskRoute(target.taskId, target.environmentId)
         SettingsTarget.ScheduledTaskBranch -> ScheduledTaskRoutes.branchPickerRoute()
         SettingsTarget.ScheduledTaskModel -> ScheduledTaskRoutes.modelPickerRoute()
+        is SettingsTarget.Thread -> GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(target.environmentId, target.threadId)))
     }
 
     private fun pairingParams(target: SettingsTarget.PairMachine): GoatRouteParams {

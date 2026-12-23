@@ -13,7 +13,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import { useOptionalHostClient } from "../host/HostProvider";
-import { deriveThread } from "../host/store";
+import { createHandoffCompletionWatch } from "./handoffCompletion.ts";
 import {
   resolveComputerUseCursorSettings,
   type HostSettingsWithCursor,
@@ -70,6 +70,7 @@ import { forwardedPreviewShortcuts } from "./forwardedShortcuts";
 import { BrowserDownloadsTracker } from "./BrowserDownloadPill";
 import { BrowserPermissionDock } from "./BrowserPermissionDock";
 import { BrowserPromptDock } from "./BrowserPromptDock";
+import { watchHostTabLists } from "./hostTabList";
 import { watchRemoteBrowserTabs } from "./remoteBrowserTabs";
 import { useShownBrowserTabs } from "./shownBrowserTabs";
 
@@ -327,32 +328,16 @@ function useBrowserHostLifetime(): void {
   // ratchet-allow react-effect-hooks -- wires app-lifetime browser surface, right-panel close, desktop link/agent-tab, forwarded shortcuts, host card-finish cleanup, and host agent_cursor/settings subscriptions
   useEffect(() => {
     let previousCards = (client?.getSnapshot().state.cards ?? NO_CARDS) as Readonly<Record<string, HostCardLifecycle>>;
-    const openHandoffsByThread = new Map<string, boolean>();
+    // B-P1-7: also releases the takeover of threads evicted or unsubscribed from host state.
+    const noteThreads = createHandoffCompletionWatch((threadId) => {
+      for (const tabId of explicitTakeoverTabIdsForThread(threadId)) {
+        noteExplicitBrowserTakeover(threadId, tabId, false);
+        void clearDesktopExplicitHumanTakeover(tabId);
+      }
+    });
     const syncHandoffCompletion = () => {
-      if (!client) return;
-      const threads = client.getSnapshot().state?.threads;
-      if (!threads) return;
-      const seenThreads = new Set<string>();
-      for (const [tid, threadView] of Object.entries(threads)) {
-        seenThreads.add(tid);
-        const hasOpenHandoff = deriveThread(threadView).openRequests.some((req) => req.kind === "handoff");
-        if (openHandoffsByThread.get(tid) === true && !hasOpenHandoff) {
-          for (const tabId of explicitTakeoverTabIdsForThread(tid)) {
-            noteExplicitBrowserTakeover(tid, tabId, false);
-            void clearDesktopExplicitHumanTakeover(tabId);
-          }
-        }
-        openHandoffsByThread.set(tid, hasOpenHandoff);
-      }
-      // B-P1-7: Release any explicit browser takeover latch for threads evicted/unsubscribed from host state.
-      for (const trackedTid of [...openHandoffsByThread.keys()]) {
-        if (seenThreads.has(trackedTid)) continue;
-        openHandoffsByThread.delete(trackedTid);
-        for (const tabId of explicitTakeoverTabIdsForThread(trackedTid)) {
-          noteExplicitBrowserTakeover(trackedTid, tabId, false);
-          void clearDesktopExplicitHumanTakeover(tabId);
-        }
-      }
+      const threads = client?.getSnapshot().state?.threads;
+      if (threads) noteThreads(threads);
     };
     syncHandoffCompletion();
     const unsubscribeCards = client?.subscribe(() => {
@@ -369,7 +354,11 @@ function useBrowserHostLifetime(): void {
     const unsubscribeRemoteTabs = client
       ? watchRemoteBrowserTabs(client, { includeHostThreads: previewBridge === null })
       : undefined;
+    const onTabList = client
+      ? watchHostTabLists(client, (threadId, tabId) => useAgentBrowserSessions.getState().close(tabId, threadId))
+      : undefined;
     const unsubscribeHoldCursors = client?.subscribeBrowserOwners((event) => {
+      onTabList?.(event);
       if (event.type === "browser_tab_owner" && event.closed) {
         const previous = usePersonHeldBrowserTabs.getState().owners[event.tabId];
         if (!previous || event.sequence > previous.sequence) {

@@ -279,8 +279,9 @@ fun buildLiveVisualPatchScript(
     payload: LiveVisualPatchPayload,
     maxBytes: Int = WIDGET_STREAM_MAX_BYTES,
 ): String {
+    // Only an unfinished visual is cut, its open tail is dropped anyway. A finished one is checked before it gets here.
     val effectiveCap = maxBytes.coerceAtLeast(WIDGET_STREAM_MAX_BYTES)
-    val cappedHtml = if (payload.html.length > effectiveCap) {
+    val cappedHtml = if (!payload.isFinal && payload.html.length > effectiveCap) {
         payload.html.substring(0, effectiveCap)
     } else {
         payload.html

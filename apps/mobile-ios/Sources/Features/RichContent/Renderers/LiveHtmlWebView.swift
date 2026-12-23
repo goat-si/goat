@@ -210,6 +210,8 @@ public struct LiveHtmlWebView: View {
     public let explicitSlotID: String?
     public let minHeight: CGFloat
     public let maxHeight: CGFloat
+    /// A larger fragment is not drawn. The notice in its place leads to the source.
+    public let byteLimit: Int
     public let fullscreen: Bool
     public let allowedFrameDomains: [String]
     public let mcpChannel: LiveHtmlMcpChannel?
@@ -220,6 +222,8 @@ public struct LiveHtmlWebView: View {
     public let onSendPrompt: ((String) -> Void)?
     /// Fix on the error banner; nil hides Fix (RN `onRequestFix`).
     public let onRequestFix: ((String) -> Void)?
+    /// The screen's own source view, for a fragment over `byteLimit`; nil opens the source in a sheet.
+    public let onShowSource: (() -> Void)?
 
     @ObservedObject private var pool: LiveHtmlWebViewPoolCoordinator
     @State private var generatedSlotID: String = UUID().uuidString
@@ -230,6 +234,8 @@ public struct LiveHtmlWebView: View {
     @State private var isReady: Bool = false
     @State private var crashRecovery = LiveHtmlCrashRecovery()
     @State private var runtimeError: String?
+    /// The shared core refused this text as too large.
+    @State private var sizeRefusal: (fragment: String, sizes: RichRustSizeRefusal)?
     @State private var touchGate = LiveHtmlTouchGate()
     @State private var isExpandedSheetPresented = false
     @State private var reloadGeneration: Int = 0
@@ -246,6 +252,7 @@ public struct LiveHtmlWebView: View {
         slotID: String? = nil,
         minHeight: CGFloat = LiveHtmlSecurityPolicy.minContentHeight,
         maxHeight: CGFloat = LiveHtmlSecurityPolicy.defaultMaxContentHeight,
+        byteLimit: Int = LiveHtmlSecurityPolicy.maxFragmentBytes,
         fullscreen: Bool = false,
         allowedFrameDomains: [String] = [],
         pool: LiveHtmlWebViewPoolCoordinator = .shared,
@@ -254,7 +261,8 @@ public struct LiveHtmlWebView: View {
         onExpand: ((LiveHtmlExpandPayload) -> Void)? = nil,
         onMcpAppMessage: ((McpAppBridgeMessage) -> Void)? = nil,
         onSendPrompt: ((String) -> Void)? = nil,
-        onRequestFix: ((String) -> Void)? = nil
+        onRequestFix: ((String) -> Void)? = nil,
+        onShowSource: (() -> Void)? = nil
     ) {
         self.fragment = fragment
         self.sourceURL = sourceURL
@@ -266,7 +274,9 @@ public struct LiveHtmlWebView: View {
         self.explicitSlotID = slotID
         self.minHeight = minHeight
         self.maxHeight = maxHeight
-        self.fullscreen = fullscreen
+        self.byteLimit = byteLimit
+        // A page of its own fills its place and holds no pool slot, as the expanded view does.
+        self.fullscreen = fullscreen || chromeStyle == .document
         self.allowedFrameDomains = allowedFrameDomains
         self._pool = ObservedObject(wrappedValue: pool)
         self.mcpChannel = mcpChannel
@@ -280,6 +290,7 @@ public struct LiveHtmlWebView: View {
         self.onMcpAppMessage = onMcpAppMessage
         self.onSendPrompt = onSendPrompt
         self.onRequestFix = onRequestFix
+        self.onShowSource = onShowSource
     }
 
     private var effectiveSlotID: String {
@@ -299,14 +310,51 @@ public struct LiveHtmlWebView: View {
         }
     }
 
+    private func displayTitle(locale effectiveLocale: Locale) -> String {
+        guard let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return localizedModeTitle(locale: effectiveLocale)
+        }
+        return title
+    }
+
     public var body: some View {
+        if sourceURL == nil, LiveHtmlOversizeNotice.isOversized(fragment, byteLimit: byteLimit) {
+            oversizeNotice()
+        } else if let sizeRefusal, sizeRefusal.fragment == fragment {
+            // Found out by a page that already fills the screen, so the notice brings its own margin.
+            oversizeNotice(sizeRefusal.sizes)
+                .padding(16)
+                .frame(maxHeight: .infinity, alignment: .top)
+        } else {
+            visual
+        }
+    }
+
+    @ViewBuilder
+    private func oversizeNotice(_ refusal: RichRustSizeRefusal? = nil) -> some View {
+        let notice = LiveHtmlOversizeNotice(
+            title: displayTitle(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+            source: fragment, bytes: refusal?.actualBytes, byteLimit: refusal?.maxBytes ?? byteLimit, onShowSource: onShowSource
+        )
+        if chromeStyle == .card, !fullscreen {
+            notice
+                .padding(16)
+                .background(palette.card.color, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                )
+        } else {
+            notice
+        }
+    }
+
+    private var visual: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let ko = GoatL10n.isKoreanLocale(effectiveLocale)
         let slotKey = effectiveSlotID
         let isSlotActive = fullscreen || pool.isActive(slotID: slotKey)
-        let displayTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-            ? title!
-            : localizedModeTitle(locale: effectiveLocale)
+        let displayTitle = displayTitle(locale: effectiveLocale)
         let showCardChrome = !fullscreen && chromeStyle == .card
 
         let frameBody = ZStack {
@@ -324,9 +372,11 @@ public struct LiveHtmlWebView: View {
                     fullscreen: fullscreen,
                     bridgeSecret: bridgeSecret,
                     reloadGeneration: reloadGeneration,
+                    isDocument: chromeStyle == .document,
                     allowedFrameDomains: allowedFrameDomains,
                     mcpChannel: mcpChannel,
                     onHeightChange: { rawHeight in
+                        guard chromeStyle != .document else { return }
                         let clamped = LiveHtmlSecurityPolicy.clampContentHeight(
                             rawHeight,
                             minHeight: minHeight,
@@ -378,7 +428,8 @@ public struct LiveHtmlWebView: View {
                             runtimeError = message
                         }
                     },
-                    onRuntimeError: { runtimeError = $0 }
+                    onRuntimeError: { runtimeError = $0 },
+                    onSizeRefused: { sizeRefusal = (fragment, $0) }
                 )
                 // Recreate WKWebView + WKWebViewConfiguration whenever mode/sourceURL/reloadGeneration changes
                 // so construction-only rules (static SVG vs interactive vs asset URI vs MCP relay) always match.
@@ -406,7 +457,7 @@ public struct LiveHtmlWebView: View {
         .frame(maxHeight: fullscreen ? .infinity : nil)
         .background(showCardChrome ? palette.card.color : Color.clear)
 
-        VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 6) {
             if showCardChrome {
                 // RN `LiveVisualWebView.tsx:1770-1800`: title + circular bordered expand button above the framed visual.
                 VStack(alignment: .leading, spacing: 4) {
@@ -423,6 +474,7 @@ public struct LiveHtmlWebView: View {
             }
             if let runtimeError {
                 LiveHtmlErrorBanner(message: runtimeError, onFix: onRequestFix) { self.runtimeError = nil }
+                    .padding(chromeStyle == .document ? [.horizontal, .bottom] : [], 12)
             }
         }
         .sheet(isPresented: $isExpandedSheetPresented) {
@@ -450,6 +502,12 @@ public struct LiveHtmlWebView: View {
             if !active {
                 isReady = false
             }
+        }
+        .onChange(of: fragment) {
+            // A page is loaded anew, so what the old one reported is over.
+            guard chromeStyle == .document else { return }
+            runtimeError = nil
+            isReady = false
         }
         .onChange(of: isFinal) { _, final in
             if final, let flushed = heightCoalescer.flushPending(now: Date().timeIntervalSinceReferenceDate) {
@@ -537,13 +595,15 @@ public struct LiveHtmlWebView: View {
             isFinal: isFinal,
             chromeStyle: .embedded,
             title: title,
+            byteLimit: byteLimit,
             fullscreen: true,
             allowedFrameDomains: allowedFrameDomains,
             mcpChannel: mcpChannel,
             onOpenExternalURL: onOpenExternalURL,
             onMcpAppMessage: onMcpAppMessage,
             onSendPrompt: onSendPrompt,
-            onRequestFix: onRequestFix
+            onRequestFix: onRequestFix,
+            onShowSource: onShowSource
         )
     }
 

@@ -3,6 +3,8 @@ import SwiftUI
 /// Recessed Precision BYOK Live Voice provider & key management UI (`#6862` parity).
 public struct LiveVoiceByokSettingsView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    @State private var callService = LiveVoiceCallServiceStore.shared
     @Bindable public var viewModel: LiveVoiceByokViewModel
 
     public init(viewModel: LiveVoiceByokViewModel) {
@@ -21,6 +23,7 @@ public struct LiveVoiceByokSettingsView: View {
                         .goatCardStyle(palette, radius: GoatTokens.Radius.card)
                 }
 
+                callServiceSection
                 hearingSection
                 speakingSection
                 providersSection
@@ -31,6 +34,30 @@ public struct LiveVoiceByokSettingsView: View {
         .navigationTitle("Live Voice Providers")
         .task { await viewModel.load() }
         .onDisappear { viewModel.clearAllDraftSecrets() }
+    }
+
+    private var callServiceSection: some View {
+        let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(LiveVoiceCallServiceL10n.string(.title, language))
+                .font(GoatTokens.Typography.sectionTitle)
+                .foregroundStyle(palette.foreground.color)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(LiveVoiceCallService.allCases) { option in
+                        choiceChip(label: option.title(language), selected: callService.service == option, disabled: false) {
+                            callService.service = option
+                        }
+                    }
+                }
+            }
+            Text(LiveVoiceCallServiceL10n.string(.hint, language))
+                .font(GoatTokens.Typography.caption)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(GoatTokens.Layout.cardPadding)
+        .goatCardStyle(palette, radius: GoatTokens.Radius.card)
     }
 
     private var hearingSection: some View {
@@ -44,7 +71,7 @@ public struct LiveVoiceByokSettingsView: View {
                         choiceChip(
                             label: option.displayName,
                             selected: viewModel.settings.hearingProvider == option,
-                            disabled: viewModel.isBusy || !viewModel.isHearingProviderReady(option)
+                            disabled: !viewModel.canChangeSettings || !viewModel.isHearingProviderReady(option)
                         ) { Task { await viewModel.selectHearingProvider(option) } }
                     }
                 }
@@ -65,7 +92,7 @@ public struct LiveVoiceByokSettingsView: View {
                         choiceChip(
                             label: option.displayName,
                             selected: viewModel.settings.speakingProvider == option,
-                            disabled: viewModel.isBusy || !viewModel.isSpeakingProviderReady(option)
+                            disabled: !viewModel.canChangeSettings || !viewModel.isSpeakingProviderReady(option)
                         ) { Task { await viewModel.selectSpeakingProvider(option) } }
                     }
                 }

@@ -19,6 +19,8 @@ struct GoatBotChatFeedRows: View {
             feedItemView(item)
         }
         .environment(\.threadWorkspaceMediaLoader, viewModel.workspaceMediaLoader)
+        .environment(\.goatOpenFeedFile, viewModel.feedFileOpener)
+        .goatBotChatLinks(viewModel)
     }
 
     @ViewBuilder
@@ -38,23 +40,19 @@ struct GoatBotChatFeedRows: View {
                 .onDisappear {
                     onDividerFrameChange?(nil)
                 }
+        case .workResults(let rows, let position):
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(rows) { stepsMark(before: $0.id) }
+                GoatBotWorkResultsView(rows: rows, viewModel: viewModel, onWillToggleDisclosure: onDisclosureToggle)
+            }
+            .padding(.top, position.rowGap)
+            .id(item.id)
         case .row(let row, let position):
             let gap = row.kind == .bot && (position == .middle || position == .last)
                 ? max(position.rowGap, 8)
                 : position.rowGap
             VStack(alignment: .leading, spacing: 4) {
-                if row.kind == .bot, let mark = viewModel.visibleActivityMarkBeforeRow(row.id) {
-                    let key: String = {
-                        if case .steps(let line) = mark { return line.key }
-                        return ""
-                    }()
-                    GoatBotStepsMarkView(
-                        mark: mark,
-                        isOpen: !key.isEmpty && viewModel.isActivityLineOpen(key),
-                        onToggle: { viewModel.toggleActivityLine($0) },
-                        onWillToggleDisclosure: onDisclosureToggle
-                    )
-                }
+                if row.kind == .bot { stepsMark(before: row.id) }
                 rowView(row, position)
             }
             .padding(.top, gap)
@@ -63,10 +61,23 @@ struct GoatBotChatFeedRows: View {
     }
 
     @ViewBuilder
+    private func stepsMark(before rowID: String) -> some View {
+        if let mark = viewModel.visibleActivityMarkBeforeRow(rowID) {
+            let key = if case .steps(let line) = mark { line.key } else { "" }
+            GoatBotStepsMarkView(
+                mark: mark, isOpen: !key.isEmpty && viewModel.isActivityLineOpen(key),
+                onToggle: { viewModel.toggleActivityLine($0) }, onWillToggleDisclosure: onDisclosureToggle
+            )
+        }
+    }
+
+    @ViewBuilder
     private func rowView(_ row: GoatBotChatRow, _ position: GoatBotGroupPosition) -> some View {
         switch row.kind {
         case .sessionCleared:
             SessionClearedDividerView(entryID: row.id)
+        case .workResult:
+            GoatBotWorkResultsView(rows: [row], viewModel: viewModel, onWillToggleDisclosure: onDisclosureToggle)
         case .bot:
             GoatBotBotReplyView(
                 row: row,
@@ -228,12 +239,7 @@ struct GoatBotBotReplyView: View {
                 isStreaming: row.isStreaming,
                 canQuote: viewModel.chatCanSend
             )
-            GoatBotAssistantBubbleCard(
-                position: position,
-                isFailure: row.isFailure,
-                isWide: true,
-                containerWidth: maxWidth
-            ) {
+            GoatBotAssistantBubbleCard(position: position, isFailure: row.isFailure, isWide: true, containerWidth: maxWidth) {
                 GoatBotCardReply(
                     parts: parts,
                     ink: ink,
@@ -274,6 +280,9 @@ struct GoatBotBotReplyView: View {
                                 row.isFailure ? BotL10n.failedReply(row.text, GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : row.text
                             )
                     }
+                    if let detail = row.failureDetail {
+                        GoatBotFailureDetailView(rowID: row.id, detail: detail, viewModel: viewModel, onWillToggleDisclosure: { onReplyToggle?(true) })
+                    }
                     if !row.options.isEmpty {
                         GoatBotInlineQuestionOptionsView(
                             options: row.options,
@@ -293,12 +302,13 @@ struct GoatBotBotReplyView: View {
     @ViewBuilder
     private func prose(ink: Color) -> some View {
         if row.isFailure {
-            let blocks = viewModel.markdownByRowID[row.id] ?? MarkdownBlockParser.parseCached(row.text)
+            let text = GoatBotThreadLinks.native(row.text, namingMachine: true)
+            let blocks = (text == row.text ? viewModel.markdownByRowID[row.id] : nil) ?? MarkdownBlockParser.parseCached(text)
             if !blocks.isEmpty {
                 GoatBotMarkdownBlocksView(blocks: blocks, ink: ink)
             } else {
                 Text(ThreadInlineMarkdownRenderer.attributedString(
-                    for: row.text,
+                    for: text,
                     palette: palette,
                     baseFont: .callout,
                     baseColor: ink
@@ -505,11 +515,6 @@ struct GoatBotUserBubbleView: View {
             .opacity(row.delivery.isPending ? GoatBotFullMetrics.pendingOpacity : 1)
             .frame(maxWidth: max(maxWidth, 80), alignment: .trailing)
             .tint(colors.ink)
-            .environment(\.openURL, OpenURLAction { url in
-                let open = ThreadInlineMarkdownRenderer.resolveOpenURL(url) { viewModel.navigation.openThread($0) }
-                if case .handledInternally = open { return .handled }
-                return .discarded
-            })
             .accessibilityLabel(BotL10n.youSaid(row.plainText, at: viewModel.clock.time(row.createdAt), effectiveLocale))
     }
 

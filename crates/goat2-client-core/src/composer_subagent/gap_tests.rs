@@ -16,6 +16,8 @@ fn thread_record(mention_id: &str, thread_id: &str, title: &str) -> ComposerCont
         browser_instance_id: None,
         machine_node_id: None,
         machine_name: None,
+        bot_id: None,
+        bot_name: None,
         always_attach: false,
     }
 }
@@ -828,4 +830,95 @@ fn latin_marks_fold_to_their_letters() {
     ] {
         assert_eq!(score_composer_fields(query, text, &[], &[]), Some(1.0));
     }
+}
+
+// ---- Bot cross-thread cards ----
+
+#[test]
+fn send_cards_name_the_bot_and_preview_from_the_row_or_the_result() {
+    let row = r#"{"threadId":"thr_b","messageId":"in_1","threads":[{"threadId":"thr_b","messageId":"in_1","title":"GOAT","threadKind":"bot","botId":"bot_1","botName":"GOAT","messagePreview":"Ship it"}]}"#;
+    let result = r#"{"status":"ok","value":{"threadId":"thr_b","inputId":"in_1","title":"GOAT","targetKind":"bot","targetBotId":"bot_1","targetBotName":"GOAT","messagePreview":"Ship it"}}"#;
+    for (output, omitted) in [(row, true), (result, false)] {
+        let mut item = tool_item("goat_call", r#"{"path":"thread.send"}"#, output);
+        item.output_omitted = omitted;
+        let cards = collect_turn_thread_targets(&[item]);
+        assert_eq!(cards.len(), 1, "{output}");
+        assert_eq!(cards[0].via, TurnThreadCardVia::Send);
+        assert_eq!(cards[0].target_bot_id.as_deref(), Some("bot_1"));
+        assert_eq!(cards[0].target_bot_name.as_deref(), Some("GOAT"));
+        assert!(cards[0].target_is_bot);
+        assert_eq!(cards[0].message_preview.as_deref(), Some("Ship it"));
+        assert_eq!(cards[0].placed, !omitted);
+    }
+}
+
+#[test]
+fn a_thread_a_bot_only_started_is_not_a_bot() {
+    let output = r#"{"threadId":"thr_w","threads":[{"threadId":"thr_w","threadKind":"worker","botId":"bot_1","botName":"GOAT"}]}"#;
+    let cards = collect_turn_thread_targets(&[tool_item("thread.send", "{}", output)]);
+    assert!(!cards[0].target_is_bot);
+    assert_eq!(cards[0].target_bot_id, None);
+    assert_eq!(cards[0].target_bot_name, None);
+}
+
+#[test]
+fn send_previews_prefer_the_hosts_and_fall_back_to_the_call() {
+    let preview = |input: &str, output: &str| {
+        collect_turn_thread_targets(&[tool_item("thread.send", input, output)])[0]
+            .message_preview
+            .clone()
+    };
+    let older = r#"{"threadId":"a"}"#;
+    assert_eq!(
+        preview(r#"{"text":"one\n two"}"#, older).as_deref(),
+        Some("one two")
+    );
+    assert_eq!(
+        preview(r#"{"message":"alias"}"#, older).as_deref(),
+        Some("alias")
+    );
+    assert_eq!(preview("{}", older), None);
+    assert_eq!(
+        preview(
+            r#"{"text":"key hunter2"}"#,
+            r#"{"threadId":"a","messagePreview":"key [REDACTED]"}"#
+        )
+        .as_deref(),
+        Some("key [REDACTED]")
+    );
+    let long = format!(r#"{{"text":"{}"}}"#, "한글🐐 ".repeat(200));
+    let cut = preview(&long, older).unwrap();
+    assert!(cut.chars().count() <= goat2_contracts::MESSAGE_PREVIEW_MAX_CHARS);
+    assert!(cut.ends_with('…'));
+
+    // Two messages to one thread are one card with the later text. A launch has no preview.
+    let send = |text: &str| {
+        tool_item(
+            "thread.send",
+            "{}",
+            &format!(r#"{{"threadId":"a","messagePreview":"{text}"}}"#),
+        )
+    };
+    let cards = collect_turn_thread_targets(&[send("first"), send("second")]);
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].message_preview.as_deref(), Some("second"));
+    let launch = tool_item("thread.launch", r#"{"text":"brief"}"#, older);
+    assert_eq!(
+        collect_turn_thread_targets(&[launch])[0].message_preview,
+        None
+    );
+}
+
+#[test]
+fn a_thread_mention_picked_as_a_bot_keeps_the_bot() {
+    let text = "Ask [GOAT](goat-context://v1/thread/thread_1)";
+    let mut record = thread_record("thread_1", "thr_bot", "GOAT");
+    record.bot_id = Some("bot_1".to_owned());
+    record.bot_name = Some("GOAT".to_owned());
+    let wire = records_of(&send(text, &[record]));
+    assert_eq!(wire[0]["kind"], "thread");
+    assert_eq!(wire[0]["botId"], "bot_1");
+    assert_eq!(wire[0]["botName"], "GOAT");
+    let plain = records_of(&send(text, &[thread_record("thread_1", "thr_bot", "GOAT")]));
+    assert_eq!(plain[0].get("botId"), None);
 }

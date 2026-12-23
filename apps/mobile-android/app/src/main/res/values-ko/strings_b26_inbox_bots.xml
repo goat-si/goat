@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b26_inbox_loading">%1$s에서 요청을 불러오는 중…</string>
+    <string name="b26_inbox_failed">%1$s에서 요청을 불러오지 못했어요.</string>
+    <string name="b26_inbox_owner_only">%1$s의 GOAT에서 답변해 주세요.</string>
+    <string name="b26_inbox_open_thread">여기에서는 이 요청에 답변할 수 없어요. 스레드를 열어 계속하세요.</string>
+    <string name="b26_work_count">작업 %1$d개</string>
+    <string name="b26_work_count_done">작업 %1$d개 완료</string>
+    <string name="b26_work_count_ended">작업 %1$d개 종료</string>
+    <string name="b26_work_count_failed">실패 %1$d개</string>
+    <string name="b26_work_ended">종료</string>
+    <string name="b26_work_no_report">작성된 보고가 없어요.</string>
+    <string name="b26_failure_run">실행이 오류로 끝났어요.</string>
+    <string name="b26_failure_step">한 단계가 실패했어요.</string>
+    <string name="b26_failure_usage">사용량 한도에 도달했어요.</string>
+    <string name="b26_failure_details">자세히</string>
+    <string name="b26_bot_update_header">%1$s · 새 소식</string>
+    <string name="b26_conn_newer">다른 기기에서 이 지침이 바뀌었어요. 지금 저장된 내용:</string>
+    <string name="b26_conn_newer_empty">(비어 있음)</string>
+    <string name="b26_conn_newer_hint">다시 저장하면 입력한 내용으로 바뀌어요.</string>
+    <string name="b26_conn_unread">저장된 지침을 읽지 못해 아무것도 바꾸지 않았어요. 다시 시도하세요.</string>
+    <string name="b26_update_app_title">이 휴대폰의 GOAT를 업데이트하세요</string>
+    <string name="b26_update_app_detail">%1$s의 GOAT가 더 최신 버전이어서 이 앱 버전과 통신할 수 없습니다.</string>
+    <string name="b26_update_host_title">%1$s의 GOAT를 업데이트하세요</string>
+    <string name="b26_update_host_detail">%1$s의 GOAT가 이전 버전이어서 이 앱과 통신할 수 없습니다.</string>
+    <string name="b26_machine_title">기본 작업 기기</string>
+    <string name="b26_machine_hint">다른 기기를 말하지 않으면 봇이 이 기기에서 작업을 시작해요.</string>
+    <string name="b26_machine_none">정하지 않음</string>
+    <string name="b26_machine_offline">%1$s · 오프라인</string>
+    <string name="b26_machine_removed">%1$s · 제거됨</string>
+</resources>

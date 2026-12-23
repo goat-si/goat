@@ -202,10 +202,11 @@ internal object LiveGoatCoreClientProjections {
                 val image = file.optString("type") == "image" || mime?.startsWith("image/", ignoreCase = true) == true
                 ComposerAttachment(id = id, name = file.optString("name", id), kind = if (image) AttachmentKind.IMAGE else AttachmentKind.FILE, sizeLabel = "", mimeType = mime, sizeBytes = file.optLong("sizeBytes", -1L).takeIf { it >= 0L })
             }
+            val routedBot = params?.optJSONArray("contextRecords").mapObjectsNotNull { record -> record.takeIf { it.optString("kind") == "bot" } }.firstOrNull()
             OutboxMessageItem(entry.entryId, HostScopedThreadId.format(logicalEnv, entry.threadId), params?.optString("text", "").orEmpty(),
                 selection, attachments, entry.status, entry.lastError, "now",
                 intent = if (params?.trimmed("mode").equals("steer", ignoreCase = true)) ThreadFeedInputIntent.STEER else ThreadFeedInputIntent.NORMAL,
-                clientRequestId = entry.clientRequestId)
+                clientRequestId = entry.clientRequestId, routedBotId = routedBot?.trimmed("botId"), routedBotName = routedBot?.trimmed("name"))
         }
 
     fun mapComposerModeToInputMode(rawMode: String): String = when (rawMode.trim().lowercase()) {

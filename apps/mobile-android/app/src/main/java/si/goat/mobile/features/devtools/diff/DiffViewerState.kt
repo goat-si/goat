@@ -132,6 +132,8 @@ sealed interface DiffVirtualItem {
         val line: DiffLineItem,
         val renderedText: String,
         val chunkIndex: Int = 0,
+        /** Where in the whole line the code of [renderedText] starts. */
+        val textStart: Int = 0,
         val isContinuationChunk: Boolean = false,
         val isLastInHunk: Boolean,
         /** Revealed around the hunk. It is not part of the diff, so it takes no comment. */
@@ -197,6 +199,7 @@ fun buildDiffVirtualItems(
             shown.forEachIndexed { lineIdx, line ->
                 val normalized = normalizeDiffLineText(line.content)
                 val chunks = chunkNormalizedDiffText(normalized, maxDisplayColumns = chunkBudget)
+                var textStart = 0
                 chunks.forEachIndexed { chunkIdx, segment ->
                     val isLastSegmentOfLastLine = lineIdx == shown.lastIndex &&
                         chunkIdx == chunks.lastIndex &&
@@ -214,11 +217,13 @@ fun buildDiffVirtualItems(
                             line = line,
                             renderedText = "$prefix$segment",
                             chunkIndex = chunkIdx,
+                            textStart = textStart,
                             isContinuationChunk = chunkIdx > 0,
                             isLastInHunk = isLastSegmentOfLastLine,
                             isRevealedContext = lineIdx !in hunkLines,
                         ),
                     )
+                    textStart += segment.length
                 }
             }
             comments.forEachIndexed { index, comment ->

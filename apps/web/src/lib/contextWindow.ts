@@ -2,7 +2,7 @@ export {
   deriveLatestContextWindowSnapshot,
   latestProviderTurnTokenUsage,
   type ContextWindowSnapshot,
-} from "@goat2/client-runtime/state/context-window";
+} from "@goat2/client/runtime/state/contextWindow";
 
 export function formatContextWindowTokens(value: number | null): string {
   if (value === null || !Number.isFinite(value)) {

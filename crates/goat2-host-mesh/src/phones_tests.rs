@@ -2063,3 +2063,34 @@ fn the_kept_invite_ends_are_bounded() {
     );
     assert_eq!(state.invite_ends.len(), 1);
 }
+
+/// The listener hears None while the list says nothing about removed phones, and the ids from the first list this host
+/// saves itself. A removal is told before it is reported as done.
+#[tokio::test]
+async fn the_list_listener_hears_every_change() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), &[phone(A, KEY_A)]);
+    type Heard = Arc<Mutex<Vec<Option<Vec<String>>>>>;
+    let listen = |phones: &Phones| {
+        let heard: Heard = Heard::default();
+        let to = heard.clone();
+        phones.on_list_change(Box::new(move |ids| {
+            let ids = ids.map(|ids| ids.iter().cloned().collect());
+            to.lock().unwrap().push(ids);
+        }));
+        heard
+    };
+
+    let phones = Arc::new(Phones::load(dir.path()));
+    let heard = listen(&phones);
+    assert_eq!(*heard.lock().unwrap(), [Some(vec![A.to_owned()])]);
+    let _ = phones.remove(&[A.to_owned()]).await;
+    assert_eq!(heard.lock().unwrap().last(), Some(&Some(vec![])));
+
+    std::fs::write(dir.path().join("mesh/phones.json"), b"{not json").unwrap();
+    let phones = Arc::new(Phones::load(dir.path()));
+    let heard = listen(&phones);
+    assert_eq!(*heard.lock().unwrap(), [None]);
+    phones.save().unwrap();
+    assert_eq!(*heard.lock().unwrap(), [None, Some(vec![])]);
+}

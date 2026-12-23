@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.activity
 
+import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import si.goat.mobile.features.prs.ui.PullRequestToolbarClearance
@@ -93,6 +94,7 @@ internal fun PullRequestGuideTabContent(
     modifier: Modifier = Modifier,
     header: @Composable () -> Unit = {},
 ) {
+    val tr = pullRequestTranslator()
     val navigator = LocalGoatNavigator.current
     val derived = state.derived
     val guide = derived.guide
@@ -112,7 +114,7 @@ internal fun PullRequestGuideTabContent(
         if (!state.enabled) {
             item(key = "guide:disabled") {
                 Text(
-                    text = "Review guides are disabled for this server.",
+                    text = tr("Review guides are disabled for this server."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = GoatTheme.colors.foregroundMuted,
                     modifier = Modifier.padding(vertical = 8.dp),

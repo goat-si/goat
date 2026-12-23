@@ -9,7 +9,7 @@ import {
   type EnvironmentThreadSearchMatch,
   type SettledThreadSearch,
   type ThreadSearchScope,
-} from "@goat2/client-runtime/state/thread-search";
+} from "~/threads/threadSearch.ts";
 import { messageSearchTokens } from "@goat2/shared/paletteSearch";
 import { useEnvironmentQuery } from "./query";
 import { turnItemDetailFamily, turnItemDetailKey } from "../timeline/hostItems";

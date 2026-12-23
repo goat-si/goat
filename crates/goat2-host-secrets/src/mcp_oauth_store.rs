@@ -4,10 +4,11 @@
 //! One record per server lives in the host secret directory (`<dataDir>/secrets`, owner-only
 //! files) under an opaque name (`mcp-oauth-record-<sha256(server)>`). Each record is sealed with
 //! AES-256-GCM; the additional data binds it to its server name, so a record copied onto another
-//! server's name fails to open. The 32-byte sealing key is a separate owner-only file in the same
-//! store (`mcp-oauth-seal-key`). Sealing keeps tokens out of plain-text backups, greps and
-//! accidental file reads; it does not defend against someone who can read the key file as the
-//! same user.
+//! server's name fails to open. The 32-byte sealing key is itself a sealed record of the secret
+//! vault (`mcp-oauth-seal-key.vault`), under a master key from the system keyring or a configured
+//! backend ([crate::keyring]). A key an older version left as a plaintext file keeps its value and
+//! is sealed on the first open. Without a usable backend the store is locked: nothing is saved.
+//! With the ephemeral backend, sign-ins last as long as the process.
 //!
 //! Secret invariants: access tokens, refresh tokens and client secrets never appear in `Debug`
 //! output, in [McpOAuthRecord::connection] (the only shape that leaves the host) or in error
@@ -20,15 +21,25 @@
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use goat2_contracts::{McpOAuthClientKind, McpOAuthConnection, McpOAuthErrorCode, McpOAuthState};
+use goat2_contracts::{
+    McpOAuthClientKind, McpOAuthConnection, McpOAuthErrorCode, McpOAuthState, VaultBackendKind,
+};
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::mcp_oauth_sealed::SealedMcpOAuthStore;
+use crate::keyring::{VaultKeys, default_keys};
+use crate::mcp_oauth_sealed::{SealedMcpOAuthStore, sealing_json};
+use crate::migration::oauth_key_record;
 use crate::store::{FileSecretStore, SecretStore, StoreError};
+use crate::vault::VaultError;
+use crate::vault::records::{RECORD_SUFFIX, VaultCore};
+
+mod injected_key;
+mod older_version;
+use injected_key::take_keychain_master_key_from_env;
 
 /// Store name of the sealing key.
 pub const MCP_OAUTH_KEY_NAME: &str = "mcp-oauth-seal-key";
@@ -46,6 +57,9 @@ const SEAL_VERSION: u8 = 1;
 const AAD_DOMAIN: &[u8] = b"goat2-mcp-oauth-record-v1\0";
 const REVOKE_AAD_DOMAIN: &[u8] = b"goat2-mcp-oauth-revoke-v1\0";
 const INDEX_AAD: &[u8] = b"goat2-mcp-oauth-index-v1\0";
+/// Prefix of every sealed connector secret.
+const CONNECTOR_PREFIX: &str = "sealed-";
+const CONNECTOR_AAD_DOMAIN: &[u8] = b"goat2-connector-vault-v1:";
 
 /// How GOAT authenticates its client at the token endpoint.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,8 +72,10 @@ pub enum TokenEndpointAuth {
     ClientSecretBasic,
 }
 
-/// Everything GOAT keeps for one server's OAuth session.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Everything GOAT keeps for one server's OAuth session. Its tokens are wiped on drop. It has no
+/// `Clone` and no public `Serialize` (checked below); only this crate writes it, sealed
+/// ([RecordBody]).
+#[derive(PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpOAuthRecord {
     pub server: String,
@@ -109,6 +125,83 @@ pub struct McpOAuthRecord {
     pub allow_private_endpoints: bool,
     #[serde(default)]
     pub allow_loopback_endpoints: bool,
+}
+
+impl Drop for McpOAuthRecord {
+    fn drop(&mut self) {
+        self.access_token.zeroize();
+        self.refresh_token.zeroize();
+        self.client_secret.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for McpOAuthRecord {}
+
+goat2_contracts::assert_not_implemented!(
+    McpOAuthRecord: Clone, Copy, serde::Serialize, std::fmt::Display
+);
+
+/// [McpOAuthRecord] as it is written, borrowed: the only way its tokens are serialized.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RecordBody<'a> {
+    server: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_label: Option<&'a str>,
+    server_url: &'a str,
+    resource: &'a str,
+    issuer: &'a str,
+    authorization_endpoint: &'a str,
+    token_endpoint: &'a str,
+    revocation_endpoint: Option<&'a str>,
+    client_id: &'a str,
+    client_secret: Option<&'a str>,
+    token_endpoint_auth: TokenEndpointAuth,
+    client_kind: McpOAuthClientKind,
+    redirect_uri: &'a str,
+    scopes: &'a [String],
+    access_token: &'a str,
+    refresh_token: Option<&'a str>,
+    expires_at_ms: Option<i64>,
+    updated_at_ms: i64,
+    needs_sign_in: bool,
+    spent_refresh: bool,
+    last_error: Option<McpOAuthErrorCode>,
+    allow_private_endpoints: bool,
+    allow_loopback_endpoints: bool,
+}
+
+impl<'a> From<&'a McpOAuthRecord> for RecordBody<'a> {
+    fn from(record: &'a McpOAuthRecord) -> Self {
+        Self {
+            server: &record.server,
+            account_id: record.account_id.as_deref(),
+            account_label: record.account_label.as_deref(),
+            server_url: &record.server_url,
+            resource: &record.resource,
+            issuer: &record.issuer,
+            authorization_endpoint: &record.authorization_endpoint,
+            token_endpoint: &record.token_endpoint,
+            revocation_endpoint: record.revocation_endpoint.as_deref(),
+            client_id: &record.client_id,
+            client_secret: record.client_secret.as_deref(),
+            token_endpoint_auth: record.token_endpoint_auth,
+            client_kind: record.client_kind,
+            redirect_uri: &record.redirect_uri,
+            scopes: &record.scopes,
+            access_token: &record.access_token,
+            refresh_token: record.refresh_token.as_deref(),
+            expires_at_ms: record.expires_at_ms,
+            updated_at_ms: record.updated_at_ms,
+            needs_sign_in: record.needs_sign_in,
+            spent_refresh: record.spent_refresh,
+            last_error: record.last_error,
+            allow_private_endpoints: record.allow_private_endpoints,
+            allow_loopback_endpoints: record.allow_loopback_endpoints,
+        }
+    }
 }
 
 impl std::fmt::Debug for McpOAuthRecord {
@@ -204,6 +297,16 @@ pub struct PendingMcpRevocation {
     pub next_retry_at_ms: i64,
 }
 
+impl Drop for PendingMcpRevocation {
+    fn drop(&mut self) {
+        self.access_token.zeroize();
+        self.refresh_token.zeroize();
+        self.client_secret.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for PendingMcpRevocation {}
+
 impl std::fmt::Debug for PendingMcpRevocation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PendingMcpRevocation")
@@ -273,14 +376,35 @@ pub struct McpOAuthTokenStore {
     secrets: Arc<dyn SecretStore>,
     key: OnceLock<LessSafeKey>,
     /// Optional 32-byte master key injected from OS keychain bridge (`GOAT2_KEYCHAIN_MASTER_KEY_HEX`
-    /// or desktop keychain provider). Falls back to owner-only `0600` file key when absent.
+    /// or desktop keychain provider). When absent the sealing key comes from the vault.
     keychain_master_key: Option<Zeroizing<[u8; 32]>>,
+    sealing_key: SealingKey,
     /// Fail-closed lock flag set if an existing `mcp-oauth.sealed` fails decryption/AAD verification.
     locked: std::sync::atomic::AtomicBool,
     rng: SystemRandom,
     /// Held across each record write or removal together with its index update, and across the sweep of unindexed
     /// records, so the sweep never sees a record whose index entry is still to come.
     index_lock: Mutex<()>,
+}
+
+/// Where the sealing key is kept.
+#[derive(Clone)]
+enum SealingKey {
+    Vault(Arc<VaultCore>),
+    /// No usable vault backend on this host.
+    Unavailable,
+    /// A store without a folder (tests) keeps it beside its records, in memory.
+    InStore,
+}
+
+impl SealingKey {
+    fn of(secrets: &dyn SecretStore, keys: Option<Arc<VaultKeys>>) -> Self {
+        match (secrets.directory(), keys) {
+            (None, _) => Self::InStore,
+            (Some(dir), Some(keys)) => Self::Vault(Arc::new(VaultCore::new(dir, keys))),
+            (Some(_), None) => Self::Unavailable,
+        }
+    }
 }
 
 impl std::fmt::Debug for McpOAuthTokenStore {
@@ -321,6 +445,55 @@ fn revoke_aad_for(id: &str) -> Vec<u8> {
     aad
 }
 
+fn connector_aad_for(slot_key: &str) -> Vec<u8> {
+    let mut aad = CONNECTOR_AAD_DOMAIN.to_vec();
+    aad.extend_from_slice(slot_key.as_bytes());
+    aad
+}
+
+fn seal_item(
+    key: &LessSafeKey,
+    rng: &SystemRandom,
+    aad: Vec<u8>,
+    mut body: Zeroizing<Vec<u8>>,
+) -> Result<Vec<u8>, StoreError> {
+    let mut nonce = [0u8; NONCE_LEN];
+    rng.fill(&mut nonce).map_err(|_| corrupt())?;
+    key.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(nonce),
+        Aad::from(aad),
+        &mut *body,
+    )
+    .map_err(|_| corrupt())?;
+    let mut out = Vec::with_capacity(1 + NONCE_LEN + body.len());
+    out.push(SEAL_VERSION);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&body);
+    Ok(out)
+}
+
+/// Opens what [seal_item] sealed under `aad`.
+fn open_sealed(
+    key: &LessSafeKey,
+    aad: Vec<u8>,
+    sealed: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, StoreError> {
+    if sealed.len() < 1 + NONCE_LEN || sealed[0] != SEAL_VERSION {
+        return Err(corrupt());
+    }
+    let mut nonce = [0u8; NONCE_LEN];
+    nonce.copy_from_slice(&sealed[1..1 + NONCE_LEN]);
+    let mut body = Zeroizing::new(sealed[1 + NONCE_LEN..].to_vec());
+    let plain = key
+        .open_in_place(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(aad),
+            &mut body,
+        )
+        .map_err(|_| corrupt())?;
+    Ok(Zeroizing::new(plain.to_vec()))
+}
+
 /// A record's store name exactly: the prefix and 64 lowercase hex digits.
 fn is_record_name(name: &str) -> bool {
     name.strip_prefix(MCP_OAUTH_RECORD_PREFIX)
@@ -338,7 +511,8 @@ impl McpOAuthTokenStore {
     /// Opens `<data_dir>/secrets` and checks for an injected OS keychain master key env var
     /// (`GOAT2_KEYCHAIN_MASTER_KEY_HEX`, read once and scrubbed immediately). If the env var is
     /// present but malformed (or `GOAT2_REQUIRE_OS_KEYCHAIN=1` is set without a key), the store
-    /// opens fail-closed locked rather than silently falling back to a file key.
+    /// opens fail-closed locked rather than silently using another key. Otherwise the sealing key
+    /// is a record of the secret vault, and a plaintext key file is sealed in the background.
     pub fn open(data_dir: &std::path::Path) -> Result<Self, StoreError> {
         let store = FileSecretStore::open(data_dir.join("secrets"))?;
         let require_keychain = std::env::var("GOAT2_REQUIRE_OS_KEYCHAIN")
@@ -354,7 +528,11 @@ impl McpOAuthTokenStore {
                 s.locked.store(true, std::sync::atomic::Ordering::SeqCst);
                 Ok(s)
             }
-            Ok(None) => Ok(Self::with_secret_store_and_keychain(Arc::new(store), None)),
+            Ok(None) => {
+                let s = Self::with_secret_store_and_keychain(Arc::new(store), None);
+                s.prepare_in_background();
+                Ok(s)
+            }
             Err(()) => {
                 let s = Self::with_secret_store_and_keychain(Arc::new(store), None);
                 s.locked.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -372,13 +550,50 @@ impl McpOAuthTokenStore {
         secrets: Arc<dyn SecretStore>,
         keychain_master_key: Option<[u8; 32]>,
     ) -> Self {
+        Self::with_keys(secrets, keychain_master_key, default_keys())
+    }
+
+    fn with_keys(
+        secrets: Arc<dyn SecretStore>,
+        keychain_master_key: Option<[u8; 32]>,
+        keys: Option<Arc<VaultKeys>>,
+    ) -> Self {
         Self {
+            sealing_key: SealingKey::of(secrets.as_ref(), keys),
             secrets,
             key: OnceLock::new(),
             keychain_master_key: keychain_master_key.map(Zeroizing::new),
             locked: std::sync::atomic::AtomicBool::new(false),
             rng: SystemRandom::new(),
             index_lock: Mutex::new(()),
+        }
+    }
+
+    /// Loads the vault's key, and seals plaintext an older version left, before the first request
+    /// needs it. The host opens this store while it starts, and a keyring may be slow.
+    fn prepare_in_background(&self) {
+        let SealingKey::Vault(vault) = &self.sealing_key else {
+            return;
+        };
+        let has_key = self.secrets.directory().is_some_and(|dir| {
+            vault.has_unfinished_work().unwrap_or(false)
+                || dir
+                    .join(format!("{MCP_OAUTH_KEY_NAME}{RECORD_SUFFIX}"))
+                    .exists()
+        });
+        if !has_key {
+            return;
+        }
+        let vault = vault.clone();
+        let spawned = std::thread::Builder::new()
+            .name("goat2-vault-open".into())
+            .spawn(move || {
+                if let Err(error) = vault.finish_work() {
+                    tracing::warn!(kind = error.kind(), "the secret vault could not be opened");
+                }
+            });
+        if spawned.is_err() {
+            tracing::warn!("the secret vault will open on first use");
         }
     }
 
@@ -422,7 +637,27 @@ impl McpOAuthTokenStore {
         if let Some(key) = &self.keychain_master_key {
             return Ok(Zeroizing::new(key.as_ref().to_vec()));
         }
-        let bytes = Zeroizing::new(self.secrets.get_or_create_random(MCP_OAUTH_KEY_NAME, 32)?);
+        let bytes = match &self.sealing_key {
+            SealingKey::Vault(vault) => {
+                let key = vault
+                    .random_record(&oauth_key_record(), |key| {
+                        older_version::set_aside_what_does_not_open(self.secrets.as_ref(), key)
+                            .map_err(|_| VaultError::Storage)
+                    })
+                    .map_err(|error| {
+                        StoreError::Locked(format!("the MCP OAuth key is {}", error.kind()))
+                    })?;
+                Zeroizing::new(key.expose().clone())
+            }
+            SealingKey::Unavailable => {
+                return Err(StoreError::Locked(
+                    "no usable secret vault backend on this host".to_owned(),
+                ));
+            }
+            SealingKey::InStore => {
+                Zeroizing::new(self.secrets.get_or_create_random(MCP_OAUTH_KEY_NAME, 32)?)
+            }
+        };
         if bytes.len() != 32 {
             return Err(corrupt());
         }
@@ -437,10 +672,9 @@ impl McpOAuthTokenStore {
         plaintext: &[u8],
     ) -> Result<(), StoreError> {
         self.ensure_unlocked()?;
-        let mut aad = b"goat2-connector-vault-v1:".to_vec();
-        aad.extend_from_slice(slot_key.as_bytes());
-        let sealed = self.seal_with(aad, plaintext.to_vec())?;
-        self.secrets.set(&format!("sealed-{slot_key}"), &sealed)
+        let sealed = self.seal_with(connector_aad_for(slot_key), plaintext.to_vec())?;
+        self.secrets
+            .set(&format!("{CONNECTOR_PREFIX}{slot_key}"), &sealed)
     }
 
     /// Opens a sealed connector vault secret (`sealed-<slot_key>`).
@@ -449,12 +683,11 @@ impl McpOAuthTokenStore {
         slot_key: &str,
     ) -> Result<Option<Zeroizing<Vec<u8>>>, StoreError> {
         self.ensure_unlocked()?;
-        let Some(sealed) = self.secrets.get(&format!("sealed-{slot_key}"))? else {
+        let Some(sealed) = self.sealed_item(&format!("{CONNECTOR_PREFIX}{slot_key}"))? else {
             return Ok(None);
         };
-        let mut aad = b"goat2-connector-vault-v1:".to_vec();
-        aad.extend_from_slice(slot_key.as_bytes());
-        self.open_with(aad, &sealed).map(Some)
+        self.open_with(connector_aad_for(slot_key), &sealed)
+            .map(Some)
     }
 
     fn key(&self) -> Result<&LessSafeKey, StoreError> {
@@ -466,7 +699,15 @@ impl McpOAuthTokenStore {
         Ok(self.key.get_or_init(|| LessSafeKey::new(unbound)))
     }
 
+    /// The bundle of every record. None under the ephemeral backend: a bundle that outlives its
+    /// key would lock the store after a restart.
     fn sealed_store(&self) -> Option<SealedMcpOAuthStore> {
+        if self.keychain_master_key.is_none()
+            && let SealingKey::Vault(vault) = &self.sealing_key
+            && vault.kind() == VaultBackendKind::EphemeralMemoryOnly
+        {
+            return None;
+        }
         self.secrets
             .directory()
             .map(SealedMcpOAuthStore::in_secrets_dir)
@@ -474,45 +715,28 @@ impl McpOAuthTokenStore {
 
     /// Seals `body` under the additional data `aad`.
     fn seal_with(&self, aad: Vec<u8>, body: Vec<u8>) -> Result<Vec<u8>, StoreError> {
-        let mut body = Zeroizing::new(body);
-        let key = self.key()?;
-        let mut nonce = [0u8; NONCE_LEN];
-        self.rng.fill(&mut nonce).map_err(|_| corrupt())?;
-        key.seal_in_place_append_tag(
-            Nonce::assume_unique_for_key(nonce),
-            Aad::from(aad),
-            &mut *body,
-        )
-        .map_err(|_| corrupt())?;
-        let mut out = Vec::with_capacity(1 + NONCE_LEN + body.len());
-        out.push(SEAL_VERSION);
-        out.extend_from_slice(&nonce);
-        out.extend_from_slice(&body);
-        Ok(out)
+        let body = Zeroizing::new(body);
+        seal_item(self.key()?, &self.rng, aad, body)
     }
 
     /// Opens what [Self::seal_with] sealed under `aad`.
     fn open_with(&self, aad: Vec<u8>, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, StoreError> {
-        let key = self.key()?;
-        if sealed.len() < 1 + NONCE_LEN || sealed[0] != SEAL_VERSION {
-            return Err(corrupt());
+        open_sealed(self.key()?, aad, sealed)
+    }
+
+    /// A stored item, read once the key is there: getting the key can move the item aside
+    /// ([older_version]). An absent item needs no key.
+    fn sealed_item(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        if self.secrets.get(name)?.is_none() {
+            return Ok(None);
         }
-        let mut nonce = [0u8; NONCE_LEN];
-        nonce.copy_from_slice(&sealed[1..1 + NONCE_LEN]);
-        let mut body = Zeroizing::new(sealed[1 + NONCE_LEN..].to_vec());
-        let plain = key
-            .open_in_place(
-                Nonce::assume_unique_for_key(nonce),
-                Aad::from(aad),
-                &mut body,
-            )
-            .map_err(|_| corrupt())?;
-        Ok(Zeroizing::new(plain.to_vec()))
+        self.key()?;
+        self.secrets.get(name)
     }
 
     /// Seals `record` under its canonical storage key (`server` or `server#account-<id>`).
     fn seal(&self, record: &McpOAuthRecord) -> Result<Vec<u8>, StoreError> {
-        let body = serde_json::to_vec(record).map_err(|_| corrupt())?;
+        let body = sealing_json(&RecordBody::from(record))?;
         self.seal_with(aad_for(&record.storage_key()), body)
     }
 
@@ -531,7 +755,7 @@ impl McpOAuthTokenStore {
 
     /// The index; empty when there is none yet (records saved before it existed are not in it).
     fn read_index(&self) -> Result<BTreeSet<String>, StoreError> {
-        match self.secrets.get(MCP_OAUTH_INDEX_NAME)? {
+        match self.sealed_item(MCP_OAUTH_INDEX_NAME)? {
             None => Ok(BTreeSet::new()),
             Some(sealed) => {
                 let plain = self.open_with(INDEX_AAD.to_vec(), &sealed)?;
@@ -554,7 +778,7 @@ impl McpOAuthTokenStore {
     /// be read (#5822).
     pub fn load(&self, server: &str) -> Result<Option<McpOAuthRecord>, StoreError> {
         let _index = self.lock_index();
-        let Some(sealed) = self.secrets.get(&record_name(server))? else {
+        let Some(sealed) = self.sealed_item(&record_name(server))? else {
             return Ok(None);
         };
         let record = self.unseal(server, &sealed)?;
@@ -717,7 +941,7 @@ impl McpOAuthTokenStore {
         pending: &PendingMcpRevocation,
     ) -> Result<(), StoreError> {
         self.ensure_unlocked()?;
-        let body = serde_json::to_vec(pending).map_err(|_| corrupt())?;
+        let body = sealing_json(pending)?;
         let sealed = self.seal_with(revoke_aad_for(&pending.id), body)?;
         self.secrets.set(&revoke_name(&pending.id), &sealed)
     }
@@ -765,302 +989,5 @@ impl McpOAuthTokenStore {
     }
 }
 
-/// Reads an optional 64-hex-char (32-byte) OS keychain master key from
-/// `GOAT2_KEYCHAIN_MASTER_KEY_HEX` once at host startup and scrubs the variable immediately.
-/// Returns `Ok(None)` when unset, `Ok(Some(key))` when valid, or `Err(())` when present but
-/// malformed so callers can lock fail-closed instead of silently falling back to a file key.
-fn take_keychain_master_key_from_env() -> Result<Option<[u8; 32]>, ()> {
-    let Ok(raw) = std::env::var("GOAT2_KEYCHAIN_MASTER_KEY_HEX") else {
-        return Ok(None);
-    };
-    // SAFETY: called during host bootstrap before spawning child processes; env_scrub also strips it.
-    unsafe {
-        std::env::remove_var("GOAT2_KEYCHAIN_MASTER_KEY_HEX");
-    }
-    let hex = raw.trim();
-    if hex.len() != 64 {
-        return Err(());
-    }
-    let mut out = [0u8; 32];
-    for i in 0..32 {
-        out[i] = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).map_err(|_| ())?;
-    }
-    Ok(Some(out))
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn record(server: &str) -> McpOAuthRecord {
-        McpOAuthRecord {
-            server: server.into(),
-            account_id: None,
-            account_label: None,
-            server_url: "https://mcp.example.com/mcp".into(),
-            resource: "https://mcp.example.com/mcp".into(),
-            issuer: "https://auth.example.com".into(),
-            authorization_endpoint: "https://auth.example.com/authorize".into(),
-            token_endpoint: "https://auth.example.com/token".into(),
-            revocation_endpoint: None,
-            client_id: "client-1".into(),
-            client_secret: Some("CANARY-client-secret-77".into()),
-            token_endpoint_auth: TokenEndpointAuth::ClientSecretPost,
-            client_kind: McpOAuthClientKind::Dynamic,
-            redirect_uri: "http://127.0.0.1:4000/api/mcp/oauth/callback".into(),
-            scopes: vec!["read".into()],
-            access_token: "CANARY-access-token-11".into(),
-            refresh_token: Some("CANARY-refresh-token-22".into()),
-            expires_at_ms: Some(1),
-            updated_at_ms: 1,
-            needs_sign_in: false,
-            spent_refresh: false,
-            last_error: None,
-            allow_private_endpoints: false,
-            allow_loopback_endpoints: false,
-        }
-    }
-
-    #[test]
-    fn locked_sealed_bundle_refuses_writes_without_overwriting_existing_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let secrets_dir = dir.path().join("secrets");
-        let fs_store = Arc::new(FileSecretStore::open(&secrets_dir).unwrap());
-        let store_a = McpOAuthTokenStore::with_secret_store_and_keychain(
-            fs_store.clone(),
-            Some([0x11u8; 32]),
-        );
-        let rec = record("linear");
-        store_a.save(&rec).unwrap();
-
-        let sealed_path = secrets_dir.join(crate::mcp_oauth_sealed::MCP_OAUTH_SEALED_FILENAME);
-        let original_bytes = std::fs::read(&sealed_path).unwrap();
-
-        // Opening with a mismatched keychain master key locks fail-closed and NEVER overwrites!
-        let store_wrong =
-            McpOAuthTokenStore::with_secret_store_and_keychain(fs_store, Some([0x22u8; 32]));
-        let err = store_wrong.save(&record("notion")).unwrap_err();
-        assert_eq!(err.kind(), "locked");
-        assert!(store_wrong.is_locked());
-        assert_eq!(std::fs::read(&sealed_path).unwrap(), original_bytes);
-
-        let rm_err = store_wrong.remove("linear").unwrap_err();
-        assert_eq!(rm_err.kind(), "locked");
-        assert_eq!(std::fs::read(&sealed_path).unwrap(), original_bytes);
-    }
-
-    #[test]
-    fn multi_account_storage_keys_stay_isolated_while_preserving_server_identity() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = McpOAuthTokenStore::open(dir.path()).unwrap();
-        let default_rec = record("gmail");
-        let mut work_rec = record("gmail");
-        work_rec.account_id = Some("work".into());
-        work_rec.account_label = Some("Work Gmail".into());
-        work_rec.access_token = "CANARY-work-token".into();
-
-        store.save(&default_rec).unwrap();
-        store.save(&work_rec).unwrap();
-
-        let loaded_default = store.load_account("gmail", None).unwrap().unwrap();
-        let loaded_work = store.load_account("gmail", Some("work")).unwrap().unwrap();
-        assert_eq!(loaded_default.server, "gmail");
-        assert_eq!(loaded_default.account_id, None);
-        assert_eq!(loaded_work.server, "gmail");
-        assert_eq!(loaded_work.account_id.as_deref(), Some("work"));
-        assert_eq!(loaded_work.access_token, "CANARY-work-token");
-
-        // Removing work account leaves default account intact.
-        assert!(store.remove_account("gmail", Some("work")).unwrap());
-        assert!(store.load_account("gmail", Some("work")).unwrap().is_none());
-        assert!(store.load_account("gmail", None).unwrap().is_some());
-    }
-
-    #[test]
-    fn records_are_sealed_on_disk_and_round_trip() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = McpOAuthTokenStore::open(dir.path()).unwrap();
-        let rec = record("linear");
-        store.save(&rec).unwrap();
-        assert_eq!(store.load("linear").unwrap(), Some(rec.clone()));
-
-        // Nothing on disk holds a token, the client secret or the server name in the clear.
-        for entry in std::fs::read_dir(dir.path().join("secrets")).unwrap() {
-            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
-            let text = String::from_utf8_lossy(&bytes);
-            for canary in ["CANARY-access", "CANARY-refresh", "CANARY-client", "linear"] {
-                assert!(!text.contains(canary), "{canary} written in the clear");
-            }
-        }
-
-        // A fresh store instance (host restart) opens it with the persisted key.
-        let reopened = McpOAuthTokenStore::open(dir.path()).unwrap();
-        assert_eq!(reopened.load("linear").unwrap(), Some(rec));
-        assert!(reopened.remove("linear").unwrap());
-        assert_eq!(reopened.load("linear").unwrap(), None);
-        assert!(!reopened.remove("linear").unwrap());
-    }
-
-    #[test]
-    fn a_record_moved_to_another_server_name_fails_closed() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = McpOAuthTokenStore::open(dir.path()).unwrap();
-        store.save(&record("linear")).unwrap();
-        let secrets = dir.path().join("secrets");
-        std::fs::copy(
-            secrets.join(format!("{}.bin", record_name("linear"))),
-            secrets.join(format!("{}.bin", record_name("github"))),
-        )
-        .unwrap();
-        let err = store.load("github").unwrap_err();
-        assert_eq!(err.to_string(), corrupt().to_string());
-    }
-
-    #[test]
-    fn debug_and_connection_never_show_secrets() {
-        let rec = record("linear");
-        let dbg = format!("{rec:?}");
-        let wire = serde_json::to_string(&rec.connection()).unwrap();
-        for out in [&dbg, &wire] {
-            assert!(!out.contains("CANARY"), "secret leaked: {out}");
-        }
-        assert_eq!(rec.secret_values().count(), 3);
-    }
-
-    fn file_store(dir: &std::path::Path) -> (Arc<FileSecretStore>, McpOAuthTokenStore) {
-        let secrets = Arc::new(FileSecretStore::open(dir.join("secrets")).unwrap());
-        let store = McpOAuthTokenStore::with_secret_store(secrets.clone());
-        (secrets, store)
-    }
-
-    #[test]
-    fn the_index_names_every_saved_server_until_it_is_removed() {
-        let dir = tempfile::tempdir().unwrap();
-        let (_, store) = file_store(dir.path());
-        store.save(&record("linear")).unwrap();
-        store.save(&record("github")).unwrap();
-        store.save(&record("linear")).unwrap();
-        assert_eq!(store.indexed_servers().unwrap(), ["github", "linear"]);
-        assert!(store.remove("linear").unwrap());
-        assert_eq!(store.indexed_servers().unwrap(), ["github"]);
-        // An entry left without its record (a crash between the two writes) is dropped on request.
-        store.ensure_indexed("ghost").unwrap();
-        assert_eq!(
-            store.indexed_servers().unwrap(),
-            ["github"],
-            "no record, no entry"
-        );
-        store.unindex_if_absent("github").unwrap();
-        assert_eq!(
-            store.indexed_servers().unwrap(),
-            ["github"],
-            "a server with a record stays"
-        );
-    }
-
-    #[test]
-    fn only_records_no_index_or_configured_server_names_are_swept() {
-        let dir = tempfile::tempdir().unwrap();
-        let (secrets, store) = file_store(dir.path());
-        // Saved before the index existed: written past it.
-        for server in ["removed-before-upgrade", "configured"] {
-            secrets
-                .set(&record_name(server), &store.seal(&record(server)).unwrap())
-                .unwrap();
-        }
-        store.save(&record("indexed")).unwrap();
-        secrets.set("other-secret", b"not ours").unwrap();
-        secrets
-            .set("mcp-oauth-record-not-a-digest", b"not a record name")
-            .unwrap();
-
-        let keep = BTreeSet::from(["configured".to_owned()]);
-        assert_eq!(store.remove_unindexed_records(&keep).unwrap(), 1);
-        assert!(
-            secrets
-                .get(&record_name("removed-before-upgrade"))
-                .unwrap()
-                .is_none()
-        );
-        assert!(store.load("configured").unwrap().is_some());
-        assert!(store.load("indexed").unwrap().is_some());
-        assert!(secrets.get("other-secret").unwrap().is_some());
-        assert!(
-            secrets
-                .get("mcp-oauth-record-not-a-digest")
-                .unwrap()
-                .is_some()
-        );
-        assert!(secrets.get(MCP_OAUTH_KEY_NAME).unwrap().is_some());
-
-        // The configured server's older record joins the index, so its later removal can revoke it.
-        store.ensure_indexed("configured").unwrap();
-        assert_eq!(store.indexed_servers().unwrap(), ["configured", "indexed"]);
-    }
-
-    #[test]
-    fn an_unreadable_index_deletes_nothing_and_sign_in_still_saves() {
-        let dir = tempfile::tempdir().unwrap();
-        let (secrets, store) = file_store(dir.path());
-        store.save(&record("indexed")).unwrap();
-        secrets
-            .set(
-                &record_name("unindexed"),
-                &store.seal(&record("unindexed")).unwrap(),
-            )
-            .unwrap();
-        secrets
-            .set(MCP_OAUTH_INDEX_NAME, &[SEAL_VERSION; 64])
-            .unwrap();
-
-        assert!(store.indexed_servers().is_err());
-        assert!(store.remove_unindexed_records(&BTreeSet::new()).is_err());
-        assert!(store.load("indexed").unwrap().is_some());
-        assert!(store.load("unindexed").unwrap().is_some());
-        store.save(&record("new")).unwrap();
-        assert!(store.load("new").unwrap().is_some());
-        assert!(store.remove("new").unwrap());
-    }
-
-    #[test]
-    fn sealed_bundle_tracks_saves_and_removals_while_corrupt_bin_fails_closed() {
-        let dir = tempfile::tempdir().unwrap();
-        let (secrets, store) = file_store(dir.path());
-        let rec = record("linear");
-        store.save(&rec).unwrap();
-
-        let sealed_path = dir
-            .path()
-            .join("secrets")
-            .join(crate::mcp_oauth_sealed::MCP_OAUTH_SEALED_FILENAME);
-        assert!(sealed_path.is_file(), "mcp-oauth.sealed must be created");
-
-        let raw_sealed = std::fs::read(&sealed_path).unwrap();
-        let text = String::from_utf8_lossy(&raw_sealed);
-        for canary in ["CANARY-access", "CANARY-refresh", "CANARY-client", "linear"] {
-            assert!(
-                !text.contains(canary),
-                "{canary} leaked into mcp-oauth.sealed"
-            );
-        }
-
-        // Corrupting the per-server .bin record must still fail closed (never fall back to .sealed).
-        secrets
-            .set(&record_name("linear"), &[SEAL_VERSION; 64])
-            .unwrap();
-        assert!(
-            store.load("linear").is_err(),
-            "corrupt .bin record must fail closed rather than falling back to mcp-oauth.sealed"
-        );
-
-        // Removing the record clears it from mcp-oauth.sealed as well.
-        assert!(store.remove("linear").unwrap());
-        let bundle = store.sealed_store().expect("file store has sealed bundle");
-        let master_key = store.master_key_bytes().unwrap();
-        let all = bundle.load_all(&master_key).unwrap();
-        assert!(
-            !all.contains_key("linear"),
-            "removed server must be pruned from mcp-oauth.sealed"
-        );
-    }
-}
+mod tests;

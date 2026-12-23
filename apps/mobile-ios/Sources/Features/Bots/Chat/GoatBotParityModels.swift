@@ -247,12 +247,16 @@ public struct GoatBotParityState: Sendable, Equatable {
     /// The bot's model when its computer no longer offers it.
     public var unavailableModel: String?
     public var isHomeOffline = false
+    /// It is offline and being reached.
+    var isHomeConnecting = false
     public var homeMove: GoatBotHomeMove?
     public var canEditMember = false
     /// This phone may approve and send draft replies.
     public var canSendDrafts = false
     /// The bot has a conversation of its own on a computer with boards.
     var offersBoard = false
+    /// The main bot's briefing as its computer last pushed it, for its own conversation only.
+    var briefing: GoatBotBriefingPush?
 
     public init() {}
 }

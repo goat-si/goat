@@ -13,9 +13,11 @@ final class Build25VoiceComputer: @unchecked Sendable {
     var starts: Int { client.starts.value }
     var microphoneRequests: Int { microphone.requests.value }
 
+    /// A device without WebRTC. On iOS the app has it through the system web view.
     @MainActor func makeController() -> LiveVoiceV2SessionController {
         LiveVoiceV2SessionController(
-            client: client, audioManager: SilentAudio(), permissionAuthorizer: microphone, isMicrophoneTaken: { _ in false }
+            client: client, audioManager: SilentAudio(), permissionAuthorizer: microphone, isMicrophoneTaken: { _ in false },
+            parts: LiveVoiceCallParts(makeRtcPeer: { _ in nil })
         )
     }
 
@@ -161,5 +163,43 @@ final class Build25Screen {
     }
 
     func close() { window.orderOut(nil); window.contentView = nil; window.close() }
+
+    /// Where the elements with this label are, from the top left of the window. A field and its cell count once.
+    func frames(_ label: String) -> [CGRect] {
+        var found: [CGRect] = []
+        for node in elements(label) {
+            guard let frame = (node as AnyObject).accessibilityFrame?(), frame.width > 0 else { continue }
+            let place = CGRect(x: frame.minX - window.frame.minX, y: window.frame.maxY - frame.maxY, width: frame.width, height: frame.height)
+            if !found.contains(place) { found.append(place) }
+        }
+        return found
+    }
+
+    /// Presses a control as VoiceOver does, and lets the screen settle.
+    @discardableResult
+    func press(_ label: String) -> Bool {
+        let pressed = elements(label).contains { ($0 as AnyObject).accessibilityPerformPress?() == true }
+        settled()
+        return pressed
+    }
+
+    @discardableResult
+    func settled() -> Self {
+        for _ in 0..<30 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        host.layoutSubtreeIfNeeded()
+        return self
+    }
+
+    private func elements(_ label: String) -> [NSObject] {
+        _ = labels
+        var found: [NSObject] = []
+        func visit(_ node: Any, _ depth: Int) {
+            guard depth < 90, let element = node as? NSObject else { return }
+            if (element as AnyObject).accessibilityLabel?() == label { found.append(element) }
+            for child in (element as AnyObject).accessibilityChildren?() ?? [] { visit(child, depth + 1) }
+        }
+        visit(host, 0)
+        return found
+    }
 }
 #endif

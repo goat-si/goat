@@ -137,6 +137,19 @@ for (const scheme of ["dark", "light"] as const) {
     await expect(settings.locator("[data-proactive-discord-token-input]")).toHaveAttribute("type", "password");
     await saveShot(page, `web-proactive-settings-on-${scheme}`);
 
+    // Watched channels by name, with who added them; mute and remove have their reverse right there.
+    const slack = settings.locator('[data-proactive-channels="slack"]');
+    await expect(slack.locator('[data-proactive-channel="C08RELEASE"]')).toContainText("#releasesAdded by GOAT");
+    await slack.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await saveShot(page, `web-proactive-channels-${scheme}`);
+    await slack.getByRole("button", { name: "Unmute #customer-support" }).click();
+    await expect(slack.getByRole("button", { name: "Mute #customer-support", exact: true })).toBeVisible();
+    await slack.getByRole("button", { name: "Remove #incidents" }).click();
+    await expect(slack.locator('[data-proactive-channel="C08INCIDENT"]')).toHaveCount(0);
+    await saveShot(page, `web-proactive-channel-removed-${scheme}`);
+    await slack.getByRole("button", { name: "Undo" }).click();
+    await expect(slack.locator('[data-proactive-channel="C08INCIDENT"]')).toBeVisible();
+
     const master = settings.getByRole("switch", { name: "Enable proactive briefings" });
     await master.click();
     await expect(master).toHaveAttribute("aria-checked", "false");

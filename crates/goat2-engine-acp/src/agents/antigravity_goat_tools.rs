@@ -320,6 +320,7 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_provider_sync_read",
     "goat_provider_sync_status",
     "goat_provider_update",
+    "goat_provider_use",
     "goat_pull_request_action",
     "goat_pull_request_activity",
     "goat_pull_request_checks",

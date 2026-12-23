@@ -3,6 +3,7 @@ package si.goat.mobile.features.bots.chat
 import androidx.compose.runtime.Composable
 import si.goat.mobile.features.threads.detail.ThreadFeedRow
 import si.goat.mobile.features.threads.detail.ThreadHtmlRenderRetainedCard
+import si.goat.mobile.features.bots.work.LocalBotChatRequests
 
 @Composable
 internal fun GoatBotEntryBody(
@@ -25,6 +26,8 @@ internal fun GoatBotEntryBody(
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
     replyFold: GoatBotReplyFold? = null,
+    /** Find stands on this entry, so what it folds away opens. */
+    isFound: Boolean = false,
 ) {
     when (entry) {
         is GoatBotEntry.User -> GoatBotUserBubble(
@@ -44,7 +47,8 @@ internal fun GoatBotEntryBody(
             if (entry.text.isNotBlank()) {
                 val snap = state.snapshot
                 GoatBotProseRow(
-                    text = entry.text,
+                    text = entry.failure?.sentence() ?: entry.text,
+                    failureDetail = entry.failure?.detail,
                     botName = botName,
                     tone = entry.tone,
                     proactive = entry.proactive,
@@ -67,7 +71,9 @@ internal fun GoatBotEntryBody(
                     onActionError = onActionError,
                 )
             }
-            if (entry.options.isNotEmpty()) {
+            // An open request is answered in the dock, with all its questions. Its card stays once it is answered.
+            val docked = entry.isQuestionOpen && LocalBotChatRequests.current.any { it.requestId == entry.askId }
+            if (entry.options.isNotEmpty() && !docked) {
                 GoatBotQuestionCard(
                     entry = entry,
                     canAnswer = canAnswer && entry.id !in state.answeringMessageIds,
@@ -77,6 +83,7 @@ internal fun GoatBotEntryBody(
                 )
             }
         }
+        is GoatBotEntry.WorkResult -> GoatBotWorkResultRow(entry, isFound)
         is GoatBotEntry.WorkLog -> if (state.snapshot?.showsTaskSteps == true) GoatBotWorkLogRow(entry = entry)
         is GoatBotEntry.Approval -> GoatBotApprovalCard(
             entry = entry,
@@ -106,8 +113,11 @@ internal fun GoatBotEntryBody(
                 allowProbedNoRender = entry.allowProbedNoRender,
             ),
         )
+        is GoatBotEntry.PeerMessage -> GoatBotPeerMessageRow(entry)
         is GoatBotEntry.Event -> if (GoatBotSessionCleared.isSessionClearedEntryId(entry.id)) {
             GoatBotSessionClearedDividerRow(entryId = entry.id)
+        } else if (entry.isNotice) {
+            GoatBotNoticeRow(entry.text, entry.createdAtMillis)
         } else {
             GoatBotEventRow(entry.text)
         }

@@ -30,13 +30,15 @@ final class InboxOperateStateTests: XCTestCase {
         let body = try source()
         XCTAssertTrue(body.contains("!request.isLive || !item.canOperate || item.isPaused"))
         for line in [
-            "This connection cannot respond to approvals.",
-            "This connection cannot submit answers.",
-            "This connection cannot answer decisions.",
             "Checking this decision before you answer.",
         ] {
             XCTAssertTrue(body.contains(line), line)
         }
-        XCTAssertTrue(body.contains("if !item.canOperate && !item.isPaused {"))
+        // The connection is named as the reason only when the computer said that this phone may not operate.
+        XCTAssertTrue(body.contains("if access.isPermissionMissing && !item.isPaused {"))
+        let english = Locale(identifier: "en")
+        XCTAssertEqual(InboxRequestCopy.noPermission(.approval, english), "This connection cannot respond to approvals.")
+        XCTAssertEqual(InboxRequestCopy.noPermission(.userInput, english), "This connection cannot submit answers.")
+        XCTAssertEqual(InboxRequestCopy.noPermission(.decision, english), "This connection cannot answer decisions.")
     }
 }

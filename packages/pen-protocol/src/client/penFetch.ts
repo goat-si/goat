@@ -1,4 +1,4 @@
-// A fetch function over Pen streams (design 10.1, 10.2), for client-runtime's layerRemoteHttpClient seam.
+// A fetch function over Pen streams (design 10.1, 10.2).
 // One request at a time per stream; reuse only after a cleanly delimited response; no automatic retry.
 import { ByteBuffer, utf8Encode } from "./bytes.ts";
 import { PenError } from "./errors.ts";

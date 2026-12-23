@@ -250,6 +250,7 @@ object SettingsHub {
         }
         val interfaceRows = buildList {
             add(link("SettingsAppearance", "Appearance", SettingsRoute.APPEARANCE))
+            add(link("SettingsKeyboard", "Keyboard", SettingsRoute.KEYBOARD))
             add(link("SettingsLanguage", "Language", SettingsRoute.LANGUAGE, value = hubInputs.languageValue))
             if (hubInputs.registeredTabs.size > 4) {
                 add(link("SettingsNavigation", "Navigation tabs", SettingsRoute.NAVIGATION_TABS))
@@ -453,7 +454,7 @@ sealed interface SettingsConfirmation {
 
     /**
      * Removes a memory file with an undo, or with [permanent] for good (RN MemoryV2Screen.tsx:1582-1598): the computer
-     * then never brings the file back. [environmentId] names the computer that holds a permanently forgotten file.
+     * then never brings the file back. [environmentId] names the computer that holds the file.
      */
     data class ForgetMemory(
         val memoryId: String,

@@ -42,6 +42,8 @@ import si.goat.mobile.designsystem.components.GoatInboxError
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import java.net.URI
+import si.goat.mobile.features.bots.RoutedMarkdown
+import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
 
 /**
  * `S3-05` Two-Step Human Handoff Completion (`HumanHandoffCard.tsx:266-428` & iOS
@@ -58,7 +60,7 @@ fun validatedHandoffSignInUrl(raw: String): String? {
     val scheme = uri.scheme?.lowercase() ?: return null
     if (scheme != "http" && scheme != "https") return null
     val host = uri.host?.trim().orEmpty()
-    if (host.isEmpty()) return null
+    if (host.isEmpty() || isWebLinkNeverFromAMessage(trimmed)) return null
     return trimmed
 }
 
@@ -213,7 +215,7 @@ internal fun InboxHandoffBody(
     var urlError by remember(item.id, item.requestId) { mutableStateOf<String?>(null) }
 
     Text(item.title, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-    item.detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) }
+    item.detail?.let { RoutedMarkdown(it, item.environmentId, threadId = item.threadId) }
     if (item.handoffStateLabel != null) {
         val meta = if (item.desktopHandoff) {
             stringResource(R.string.inbox_queue_desktop_state, item.handoffStateLabel)

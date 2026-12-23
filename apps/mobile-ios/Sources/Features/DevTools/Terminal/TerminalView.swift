@@ -7,6 +7,7 @@ import UIKit
 public struct TerminalView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
     @Environment(\.threadHeaderLayout) private var headerLayout
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @Bindable public var viewModel: TerminalViewModel
@@ -19,14 +20,18 @@ public struct TerminalView: View {
     @State private var showCompose = false
     @State private var keyboardVisible = false
     @State private var focusRequest = 0.0
-    @State private var localGrid: TerminalDimensions?
     @State private var terminalVisible = false
     @State private var captureSequence = 0.0
     @State private var captureRequest = 0.0
     @State private var capturedSelection: TerminalContextSelection?
     @State private var showNoVisibleOutput = false
+    @State private var openedIssue: TerminalOpenedIssue?
+    @Environment(\.openURL) private var openURL
 
     @Environment(\.colorScheme) private var colorScheme
+
+    private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+    private func t(_ key: TerminalL10n.Key) -> String { TerminalL10n.string(key, locale: language) }
 
     /// RN follows the app's appearance (`ThreadTerminalRouteScreen.tsx` `getMobileTerminalTheme`).
     private var theme: TerminalThemeSpec { .make(dark: colorScheme == .dark) }
@@ -54,7 +59,7 @@ public struct TerminalView: View {
         content
             .background(theme.backgroundColor.color.ignoresSafeArea())
             .tint(theme.foregroundColor.color)
-            .navigationTitle("Terminal")
+            .navigationTitle(t(.title))
             .modifier(TerminalHeaderTitleModifier(subtitle: headerSubtitle, theme: theme))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -63,7 +68,7 @@ public struct TerminalView: View {
             .toolbar {
                 ToolbarItem(placement: .navigation) {
                     if showsBackToChat {
-                        Button("Back to chat", systemImage: "chevron.left") { leave() }
+                        Button(t(.backToChat), systemImage: "chevron.left") { leave() }
                     }
                 }
                 // RN `TerminalHeader.tsx` groups `[terminal options | browse mode]` left-to-right in the trailing glass pill.
@@ -74,9 +79,12 @@ public struct TerminalView: View {
                             viewModel.browseMode.toggle()
                             if viewModel.browseMode { keyboardVisible = false }
                         } label: { Image(systemName: viewModel.browseMode ? "keyboard" : "eye") }
-                        .accessibilityLabel(viewModel.browseMode ? "Resume typing" : "Browse mode")
+                        .accessibilityLabel(viewModel.browseMode ? t(.resumeTyping) : t(.browseMode))
                         .tint(palette.foreground.color)
                     }
+                    Button(t(.closeTerminal), systemImage: "xmark", action: requestClose)
+                        .tint(palette.foreground.color)
+                        .disabled(!viewModel.canClose)
                 }
             }
             .task(id: ObjectIdentifier(viewModel)) {
@@ -94,20 +102,20 @@ public struct TerminalView: View {
             .onAppear { terminalVisible = true }
             .onDisappear { terminalVisible = false }
             .alert(closeCopy.title, isPresented: $showClose) {
-                Button("Confirm", role: .destructive) { Task { await viewModel.closeTerminal() } }
-                Button("Cancel", role: .cancel) { }
+                Button(GoatL10n.string(.actionClose, locale: language), role: .destructive) { Task { await viewModel.closeTerminal() } }
+                Button(GoatL10n.string(.actionCancel, locale: language), role: .cancel) { }
             } message: { Text(closeCopy.message) }
             .alert(
-                terminalRestartCopy(label: restartTarget?.metadata.title ?? "Terminal").title,
+                terminalRestartCopy(label: restartTarget?.metadata.title ?? t(.title), locale: language).title,
                 isPresented: Binding(get: { restartTarget != nil }, set: { if !$0 { restartTarget = nil } }),
                 presenting: restartTarget
             ) { target in
-                Button("Restart", role: .destructive) { Task { await viewModel.restartTerminal(id: target.sessionID) } }
-                Button("Cancel", role: .cancel) { }
-            } message: { target in Text(terminalRestartCopy(label: target.metadata.title).message) }
-            .alert("Couldn't close terminal", isPresented: $viewModel.closeFailed) {
-                Button("OK", role: .cancel) { }
-            } message: { Text("Check the connection and try again.") }
+                Button(t(.restart), role: .destructive) { Task { await viewModel.restartTerminal(id: target.sessionID) } }
+                Button(GoatL10n.string(.actionCancel, locale: language), role: .cancel) { }
+            } message: { target in Text(terminalRestartCopy(label: target.metadata.title, locale: language).message) }
+            .alert(t(.closeFailedTitle), isPresented: $viewModel.closeFailed) {
+                Button(t(.ok), role: .cancel) { }
+            } message: { Text(t(.closeFailedMessage)) }
             .sheet(isPresented: $showCompose) { TerminalComposeView(viewModel: viewModel) }
             // RN ThreadTerminalRouteScreen.tsx:799-811, 941-950: the captured visible output opens the line picker.
             .sheet(isPresented: Binding(get: { capturedSelection != nil }, set: { if !$0 { capturedSelection = nil } })) {
@@ -118,9 +126,12 @@ public struct TerminalView: View {
                     }
                 }
             }
-            .alert("No terminal output", isPresented: $showNoVisibleOutput) {
-                Button("OK", role: .cancel) { }
-            } message: { Text("There is no visible output to attach.") }
+            .alert(t(.noOutput), isPresented: $showNoVisibleOutput) {
+                Button(t(.ok), role: .cancel) { }
+            } message: { Text(t(.thereIsNoVisibleOutputToAttach)) }
+            .sheet(item: $openedIssue) { opened in
+                TerminalIssueSheet(opened: opened, threadID: viewModel.threadID)
+            }
             .onChange(of: viewModel.browseMode) { _, browsing in
                 if browsing { keyboardVisible = false }
             }
@@ -141,6 +152,11 @@ public struct TerminalView: View {
         } else {
             dismiss()
         }
+    }
+
+    /// A terminal that already ended closes at once.
+    private func requestClose() {
+        if viewModel.activeSession?.asksBeforeClose == true { showClose = true } else { Task { await viewModel.closeTerminal() } }
     }
 
     private func dismissKeyboard() {
@@ -175,13 +191,66 @@ public struct TerminalView: View {
     }
 
     private var closeCopy: (title: String, message: String) {
-        terminalCloseCopy(labels: [viewModel.activeSession?.metadata.title ?? "Terminal"])
+        terminalCloseCopy(labels: [viewModel.activeSession?.metadata.title ?? t(.title)], locale: language)
+    }
+
+    private func linkActions(for url: URL) async -> [TerminalLinkAction] {
+        let context = await viewModel.linkContext()
+        let live = context.thread.flatMap { thread in navigator.map { LiveSurfaceActions(thread: thread, navigator: $0) } }
+        let issues = viewModel.client as? any ForgeIssuesClientProtocol
+        let destinations = TerminalLinks.destinations(for: url, context: context) { destination in
+            switch destination {
+            case .pullRequest(let route, _): ThreadGitPullRequestRouting.canOpen(route: route, navigator: navigator)
+            case .issue: issues != nil
+            case .computerPage: live?.canOpenBrowserPreview == true
+            case .web, .unreachable: true
+            }
+        }
+        return destinations.map { destination in
+            switch destination {
+            case .pullRequest(let route, let number):
+                TerminalLinkAction(title: TerminalL10n.format(.openPullRequest, locale: language, Int64(number)), symbol: "arrow.triangle.pull") {
+                    navigator?.navigate(route)
+                }
+            case .issue(let issue, let cwd):
+                TerminalLinkAction(title: TerminalL10n.format(.openIssue, locale: language, Int64(issue.number)), symbol: "exclamationmark.circle") {
+                    guard let issues, let environmentID = context.thread?.environmentId else { return }
+                    let opened = navigator?.openIssue(
+                        issue, environmentID: environmentID, projectID: context.projectID, workspaceRoot: cwd,
+                        threadID: context.thread?.threadId, url: url, projects: issues.availableIssueProjects()
+                    )
+                    if opened == true { return }
+                    openedIssue = TerminalOpenedIssue(ref: issue, environmentID: environmentID, cwd: cwd, client: issues)
+                }
+            case .computerPage(let page):
+                TerminalLinkAction(
+                    title: TerminalL10n.format(.openOnMachine, locale: language, TerminalLinks.address(of: page), context.machineName),
+                    symbol: "macwindow"
+                ) { live?.openPage(page.absoluteString) }
+            case .web(let page):
+                TerminalLinkAction(title: TerminalL10n.format(.openLink, locale: language, TerminalLinks.address(of: page)), symbol: "arrow.up.right") {
+                    openURL(page)
+                }
+            case .unreachable(let address):
+                TerminalLinkAction(
+                    title: TerminalL10n.format(.addressUnreachable, locale: language, address, context.machineName),
+                    symbol: "network.slash", isEnabled: false
+                ) {}
+            }
+        }
+    }
+
+    private var newShellSubtitle: String {
+        guard let folder = terminalPathBasename(viewModel.activeSession?.cwd) ?? terminalPathBasename(viewModel.threadWorktreePath) else {
+            return t(.startShellThread)
+        }
+        return TerminalL10n.format(.startShellIn, locale: language, folder)
     }
 
     /// RN TerminalHeader.tsx:63-149: text size, sessions, browse, open and close.
     private var options: some View {
         Menu {
-            Section("Text size") {
+            Section(t(.textSize)) {
                 Button(String(format: "A- %.1f pt", max(6, viewModel.textSize - 0.5))) {
                     viewModel.adjustTextSize(-0.5)
                 }.disabled(viewModel.textSize <= 6)
@@ -193,7 +262,7 @@ public struct TerminalView: View {
                 Button { Task { await viewModel.openSession(session.sessionID) } } label: {
                     Label {
                         Text(session.metadata.title)
-                        Text("\(terminalMenuStatus(session.status)) · \(terminalPathBasename(session.cwd) ?? session.cwd)")
+                        Text("\(terminalMenuStatus(session.status, locale: language)) · \(terminalPathBasename(session.cwd) ?? session.cwd)")
                     } icon: {
                         Image(systemName: session.sessionID == viewModel.activeSession?.sessionID ? "checkmark" : "terminal")
                     }
@@ -203,49 +272,49 @@ public struct TerminalView: View {
                 viewModel.browseMode.toggle()
                 if viewModel.browseMode { keyboardVisible = false }
             } label: {
-                Label { Text(viewModel.browseMode ? "Resume typing" : "Browse mode"); Text("Scroll and inspect without typing") }
+                Label { Text(viewModel.browseMode ? t(.resumeTyping) : t(.browseMode)); Text(t(.scrollAndInspectWithoutTyping)) }
                     icon: { Image(systemName: viewModel.browseMode ? "keyboard" : "eye") }
             }
                 .disabled(!viewModel.access.canOperate || viewModel.isOpeningTui)
             Button { Task { await viewModel.openSession(nextOpenTerminalId(listed: viewModel.sessions.map(\.sessionID), active: viewModel.activeSession?.sessionID)) } } label: {
                 Label {
-                    Text("Open new terminal")
-                    Text("Start another shell in \(terminalPathBasename(viewModel.activeSession?.cwd) ?? terminalPathBasename(viewModel.threadWorktreePath) ?? "this workspace")")
+                    Text(t(.openNewTerminal))
+                    Text(newShellSubtitle)
                 } icon: { Image(systemName: "plus") }
             }.disabled(!viewModel.access.canOperate)
             if viewModel.canOpenTui {
                 Button {
-                    let cols = localGrid?.cols ?? viewModel.activeSession?.dimensions.cols ?? 120
-                    let rows = localGrid?.rows ?? viewModel.activeSession?.dimensions.rows ?? 30
+                    let cols = viewModel.localGrid?.cols ?? viewModel.activeSession?.dimensions.cols ?? 120
+                    let rows = viewModel.localGrid?.rows ?? viewModel.activeSession?.dimensions.rows ?? 30
                     Task { _ = await viewModel.openTuiSession(cols: cols, rows: rows) }
                 } label: {
                     Label {
-                        Text(TerminalTuiL10n.openTuiTitle())
-                        Text(TerminalTuiL10n.openTuiSubtitle())
+                        Text(TerminalTuiL10n.openTuiTitle(locale: language))
+                        Text(TerminalTuiL10n.openTuiSubtitle(locale: language))
                     } icon: { Image(systemName: "rectangle.and.text.magnifyingglass") }
                 }
                 .disabled(!viewModel.access.canOperate || viewModel.isOpeningTui)
             }
             Button { restartTarget = viewModel.activeSession } label: {
-                Label { Text("Restart terminal"); Text("Ends its process and starts it again") }
+                Label { Text(t(.restartTerminal)); Text(t(.restartSubtitle)) }
                     icon: { Image(systemName: "arrow.clockwise") }
             }
                 .disabled(!viewModel.access.canOperate || viewModel.activeSession == nil || viewModel.isReconnecting)
-            Button(role: .destructive) { showClose = true } label: {
-                Label { Text("Close terminal"); Text("Stops its shell and clears its history") }
+            Button(role: .destructive, action: requestClose) {
+                Label { Text(t(.closeTerminal)); Text(t(.stopsItsShellAndClearsItsHistory)) }
                     icon: { Image(systemName: "xmark") }
             }
-                .disabled(!viewModel.access.canOperate || viewModel.activeSession == nil)
+                .disabled(!viewModel.canClose)
         } label: { Image(systemName: "terminal") }
-        .accessibilityLabel("Terminal options")
+        .accessibilityLabel(t(.terminalOptions))
     }
 
     @ViewBuilder private var content: some View {
         switch viewModel.loadState {
         case .idle, .loading:
-            GoatLoadingSkeletonView(label: "Opening terminal…", rowCount: 3)
+            GoatLoadingSkeletonView(label: t(.opening), rowCount: 3)
         case .failed(let message):
-            GoatErrorStateView(title: "Terminal unavailable", message: message, onRetry: { Task { await viewModel.loadRoute() } })
+            GoatErrorStateView(title: t(.unavailable), message: message, onRetry: { Task { await viewModel.loadRoute() } })
         case .loaded:
             if let session = viewModel.activeSession {
                 terminal(session)
@@ -274,7 +343,8 @@ public struct TerminalView: View {
                     onCapture: receiveCapture,
                     onInput: { text in viewModel.enqueueInput { await viewModel.writeTerminal(text) } },
                     onQueryReply: { viewModel.sendQueryReply($0, forSessionID: session.sessionID) },
-                    onResize: { localGrid = $0 }, onError: { viewModel.showOutputError($0) },
+                    onResize: { viewModel.measuredGrid($0, forSessionID: session.sessionID) }, onError: { viewModel.showOutputError($0) },
+                    linkActions: { await linkActions(for: $0) },
                     onLifecycleEvent: { viewModel.applyLiveLifecycleEvent($0, forSessionID: session.sessionID) },
                     onCompositionHandler: { viewModel.flushComposition = $0 })
                     .id(session.sessionID)
@@ -289,7 +359,8 @@ public struct TerminalView: View {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 12))
                             .foregroundStyle(theme.mutedForegroundColor.color)
-                        Text(viewModel.isRestarting ? "Restarting…" : count > 0 ? "Reconnecting… (\(count) queued)" : "Reconnecting…")
+                        Text(viewModel.isRestarting ? t(.restarting)
+                            : count > 0 ? TerminalL10n.format(.reconnectingQueued, locale: language, Int64(count)) : t(.reconnecting))
                             .font(.system(size: 12))
                             .monospacedDigit()
                             .foregroundStyle(theme.foregroundColor.color)
@@ -303,14 +374,14 @@ public struct TerminalView: View {
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if let grid = localGrid, session.dimensions != grid, viewModel.access.canOperate {
+                if viewModel.showsFitButton, let grid = viewModel.localGrid {
                     Button {
                         Task { await viewModel.fitTerminal(cols: grid.cols, rows: grid.rows) }
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "rectangle.and.arrow.up.right.and.arrow.down.left")
                                 .font(.system(size: 13))
-                            Text("Tap to fit (\(grid.cols)×\(grid.rows))")
+                            Text(TerminalL10n.format(.tapToFit, locale: language, Int64(grid.cols), Int64(grid.rows)))
                                 .font(.system(size: 12, weight: .medium))
                                 .monospacedDigit()
                         }
@@ -334,11 +405,11 @@ public struct TerminalView: View {
                         .font(.system(size: 16))
                         .foregroundStyle(theme.mutedForegroundColor.color)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Browse mode")
+                        Text(t(.browseMode))
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(theme.foregroundColor.color)
                             .lineLimit(1)
-                        Text("Scroll and inspect without typing")
+                        Text(t(.scrollAndInspectWithoutTyping))
                             .font(.system(size: 12))
                             .foregroundStyle(theme.mutedForegroundColor.color)
                             .lineLimit(1)
@@ -348,7 +419,7 @@ public struct TerminalView: View {
                     // RN shows Attach output only over the native surface (TerminalOverlayControls.tsx:245-251).
                     if attachOutput != nil {
                         Button(action: requestCapture) {
-                            Text("Attach output")
+                            Text(t(.attachOutput))
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(palette.foreground.color)
                                 .padding(.horizontal, 12)
@@ -365,7 +436,7 @@ public struct TerminalView: View {
                         viewModel.browseMode = false
                         focusRequest += 1
                     } label: {
-                        Text("Type")
+                        Text(t(.type))
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.primaryForeground.color)
                             .padding(.horizontal, 14)
@@ -391,7 +462,7 @@ public struct TerminalView: View {
                     // over the native surface, then Compose while the terminal runs and can be operated.
                     HStack(spacing: 16) {
                         if showsAttachVisibleOutput {
-                            Button("Attach visible output") {
+                            Button(t(.attachVisibleOutput)) {
                                 dismissKeyboard()
                                 requestCapture()
                             }
@@ -405,7 +476,7 @@ public struct TerminalView: View {
                                 HStack(spacing: 6) {
                                     Image(systemName: "square.and.pencil")
                                         .font(.system(size: 14))
-                                    Text("Compose")
+                                    Text(t(.compose))
                                         .font(.system(size: 13))
                                 }
                                 .foregroundStyle(theme.foregroundColor.color)
@@ -432,7 +503,7 @@ public struct TerminalView: View {
                 }
                 .buttonStyle(.plain)
                 .terminalGlassCircle(palette: palette)
-                .accessibilityLabel("Show keyboard")
+                .accessibilityLabel(t(.showKeyboard))
                 .padding(.trailing, 16)
                 .padding(.bottom, 16)
             }
@@ -441,6 +512,10 @@ public struct TerminalView: View {
             if session.status == .reconnecting && !viewModel.isTransportReconnecting {
                 await viewModel.reconnectActiveSession()
             }
+        }
+        // A terminal that was starting or reconnecting takes the measured size once it can.
+        .onChange(of: viewModel.canSendFit) { _, canSend in
+            if canSend { viewModel.scheduleFit() }
         }
         .onChange(of: session.status) { _, status in
             if status == .reconnecting && !viewModel.isTransportReconnecting {

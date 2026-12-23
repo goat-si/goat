@@ -9,7 +9,7 @@ import type {
 } from "@goat2/contracts-rs";
 import { HostCapabilityFeed } from "../host/computerUsePermissions.ts";
 import { createHostForgePort, resolveThreadPullRequests } from "./forgePort.ts";
-import { makeHarness } from "./forgePortTestHarness.ts";
+import { makeHarness } from "./testing/forgePortTestHarness.ts";
 import { getWorkspaceMutationRevision } from "../files/hostFiles.ts";
 
 const SAMPLE_PR: PullRequestSummary = {

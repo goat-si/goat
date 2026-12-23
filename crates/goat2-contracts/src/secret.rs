@@ -14,6 +14,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::ids::{RequestId, ThreadId};
 
@@ -199,6 +200,39 @@ impl std::fmt::Debug for SecretRequestAnswer {
         write!(f, "SecretRequestAnswer::{tag}(<redacted>)")
     }
 }
+
+/// Every copy of an answer wipes its values when it is dropped. The wire traits stay because the
+/// answer is a client command; a holder that needs the text takes it with [std::mem::take].
+impl Drop for SecretRequestAnswer {
+    fn drop(&mut self) {
+        match self {
+            Self::Save { secret } => secret.zeroize(),
+            Self::SaveLogin {
+                username,
+                password,
+                authenticator_setup_key,
+            } => {
+                username.zeroize();
+                password.zeroize();
+                authenticator_setup_key.zeroize();
+            }
+            Self::SaveCard {
+                number,
+                expiry_month,
+                expiry_year,
+                cvc,
+                name,
+            } => {
+                for field in [number, expiry_month, expiry_year, cvc, name] {
+                    field.zeroize();
+                }
+            }
+            Self::Decline | Self::Reference { .. } => {}
+        }
+    }
+}
+
+impl ZeroizeOnDrop for SecretRequestAnswer {}
 
 /// The wire shape before v1's checks.
 #[derive(Deserialize)]
@@ -540,6 +574,15 @@ impl std::fmt::Debug for SecretPlaintext {
     }
 }
 
+/// Every copy wipes its bytes when it is dropped.
+impl Drop for SecretPlaintext {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for SecretPlaintext {}
+
 impl<'de> Deserialize<'de> for SecretPlaintext {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = String::deserialize(deserializer)
@@ -548,9 +591,149 @@ impl<'de> Deserialize<'de> for SecretPlaintext {
     }
 }
 
+/// A secret inside the host. It has no `Clone`, `Copy`, `Serialize` or `Display` (checked at
+/// compile time below), its `Debug` is redacted, and it is wiped on drop. Wire inputs
+/// ([SecretPlaintext], [SecretRequestAnswer]) become one of these at the host's edge.
+pub struct HostSecret<T: Zeroize>(T);
+
+impl<T: Zeroize> HostSecret<T> {
+    pub fn new(value: T) -> Self {
+        Self(value)
+    }
+
+    /// The value, borrowed. Callers never log, store or return it.
+    pub fn expose(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Zeroize> Drop for HostSecret<T> {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl<T: Zeroize> ZeroizeOnDrop for HostSecret<T> {}
+
+impl<T: Zeroize> std::fmt::Debug for HostSecret<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HostSecret(<redacted>)")
+    }
+}
+
+/// Fails to compile when `$ty` implements any of the listed traits: the call below is ambiguous
+/// exactly when the second blanket impl also applies.
+#[macro_export]
+macro_rules! assert_not_implemented {
+    ($ty:ty: $($trait:path),+ $(,)?) => {
+        $(const _: fn() = || {
+            trait AmbiguousIfImplemented<A> {
+                fn check() {}
+            }
+            struct Implemented;
+            impl<T: ?Sized> AmbiguousIfImplemented<()> for T {}
+            impl<T: ?Sized + $trait> AmbiguousIfImplemented<Implemented> for T {}
+            let _ = <$ty as AmbiguousIfImplemented<_>>::check;
+        };)+
+    };
+}
+
+assert_not_implemented!(HostSecret<String>: Clone, Copy, serde::Serialize, std::fmt::Display);
+assert_not_implemented!(HostSecret<Vec<u8>>: Clone, Copy, serde::Serialize, std::fmt::Display);
+
+const _: fn() = || {
+    fn wiped_on_drop<T: ZeroizeOnDrop>() {}
+    wiped_on_drop::<HostSecret<Vec<u8>>>();
+    wiped_on_drop::<SecretPlaintext>();
+    wiped_on_drop::<SecretRequestAnswer>();
+};
+
+/// Where the vault's master key comes from. The names are the `GOAT2_VAULT_BACKEND` values and the
+/// `backend` field of the vault's state file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VaultBackendKind {
+    /// The operating system's keyring.
+    Keyring,
+    /// No local storage; only password manager references work.
+    ExternalProviderOnly,
+    /// A key wrapped by a passphrase (Argon2id).
+    PassphraseKdf,
+    /// A key wrapped by a 32-byte key from the environment.
+    EnvKey,
+    /// Values live in this process only and are gone when it ends.
+    EphemeralMemoryOnly,
+}
+
+impl VaultBackendKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Keyring => "keyring",
+            Self::ExternalProviderOnly => "external-provider-only",
+            Self::PassphraseKdf => "passphrase-kdf",
+            Self::EnvKey => "env-key",
+            Self::EphemeralMemoryOnly => "ephemeral-memory-only",
+        }
+    }
+
+    /// The kind a configured name means; `None` for anything else.
+    pub fn parse(name: &str) -> Option<Self> {
+        [
+            Self::Keyring,
+            Self::ExternalProviderOnly,
+            Self::PassphraseKdf,
+            Self::EnvKey,
+            Self::EphemeralMemoryOnly,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == name)
+    }
+}
+
+/// Which macOS keychain holds the master key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeychainTier {
+    /// Readable only on this device while it is unlocked. Needs a signed keychain entitlement.
+    DataProtection,
+    /// The user's login keychain, used only when the entitlement is missing.
+    LoginKeychain,
+}
+
+impl KeychainTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DataProtection => "data_protection",
+            Self::LoginKeychain => "login_keychain",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_secret_debug_is_redacted_and_backend_names_round_trip() {
+        let secret = HostSecret::new("canary-host-secret".to_owned());
+        assert_eq!(
+            format!("{secret:?} {secret:#?}").matches("canary").count(),
+            0
+        );
+        assert_eq!(secret.expose(), "canary-host-secret");
+        for name in [
+            "keyring",
+            "external-provider-only",
+            "passphrase-kdf",
+            "env-key",
+            "ephemeral-memory-only",
+        ] {
+            let kind = VaultBackendKind::parse(name).unwrap();
+            assert_eq!(serde_json::to_value(kind).unwrap(), name);
+        }
+        assert_eq!(VaultBackendKind::parse("plaintext"), None);
+        assert_eq!(VaultBackendKind::parse("Keyring"), None);
+    }
 
     #[test]
     fn debug_never_prints_values() {

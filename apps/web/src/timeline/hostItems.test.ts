@@ -1,10 +1,30 @@
 import { describe, expect, it, vi } from "vitest";
 // P3-R: the inspector's host read (seam hostItems.ts): a refusal shows a sentence for the person, never the host's note.
 import type { HostClient } from "../host/client.ts";
-import { fetchTurnItemDetail, installHistoryAddresses } from "./hostItems.ts";
+import { fetchTurnItemDetail, installHistoryAddresses, MAX_CACHED_TOOL_IMAGE_CHARS, resolveToolOutputImageSource } from "./hostItems.ts";
 
 const refusing = (reason: string, message: string) =>
   ({ getSnapshot: () => ({ state: { threads: {} } }), command: async () => ({ ok: false, error: { code: "x", reason, message, retryable: false } }) }) as unknown as HostClient;
+
+describe("inline tool images", () => {
+  it("keeps recent images within a total size and reads an older one from the host again", async () => {
+    const data = "A".repeat(MAX_CACHED_TOOL_IMAGE_CHARS / 4);
+    const at = "2026-12-23T00:00:00.000Z";
+    const command = vi.fn(async ({ itemId }: { itemId: string }) => ({ ok: true, value: { turnItem: {
+      id: itemId, type: "dynamic_tool", threadId: "t", runId: null, nodeId: null, providerThreadId: null, providerTurnId: null, nativeItemRef: null,
+      parentItemId: null, ordinal: 0, status: "completed", title: null, startedAt: at, completedAt: at, updatedAt: at,
+      toolName: "shot", input: {}, output: { content: [{ type: "image", mimeType: "image/png", data }] },
+    } } }));
+    const client = { getSnapshot: () => ({ state: { threads: {} } }), command } as unknown as HostClient;
+    const show = (id: string) => resolveToolOutputImageSource(client, "t", id, 0);
+    for (let n = 0; n < 8; n++) expect(await show("i" + n)).toMatchObject({ kind: "data-url" });
+    expect(command).toHaveBeenCalledTimes(8);
+    await show("i7");
+    expect(command).toHaveBeenCalledTimes(8);
+    await show("i0");
+    expect(command).toHaveBeenCalledTimes(9);
+  });
+});
 
 describe("fetchTurnItemDetail", () => {
   it("reads an inherited item's original host address", async () => {

@@ -8,6 +8,7 @@ public struct SettingsMachineDetailPage: View {
     @Bindable private var model: SettingsMachineDetailViewModel
     @State private var showPermissions = false
     @State private var showComputerUseAdvanced = false
+    @State private var worktrees: WorktreeInventoryViewModel?
 
     public init(model: SettingsMachineDetailViewModel) {
         self.model = model
@@ -72,7 +73,11 @@ public struct SettingsMachineDetailPage: View {
                     serverControlsSection
                 }
 
-                if model.canCheckForUpdates {
+                if model.showsWorktrees {
+                    worktreesSection
+                }
+
+                if model.canCheckForUpdates || model.showsGoatVersion {
                     updatesSection
                 }
 
@@ -158,6 +163,7 @@ public struct SettingsMachineDetailPage: View {
         } message: {
             Text(model.setAsHubPrompt?.message ?? "")
         }
+        .sheet(item: $worktrees) { WorktreeInventorySheetView(viewModel: $0) }
         .task(id: model.providerConnected) {
             await model.load()
             if !Task.isCancelled { await model.observeProviders() }
@@ -187,35 +193,75 @@ public struct SettingsMachineDetailPage: View {
         .listRowBackground(palette.card.color)
     }
 
-    private var updatesSection: some View {
+    private var worktreesSection: some View {
         Section {
-            Button {
-                Task { await model.checkForUpdates() }
-            } label: {
+            Button { worktrees = model.makeWorktreeInventory() } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "arrow.triangle.2.circlepath")
+                    Image(systemName: "square.stack.3d.up")
+                        .font(.body)
                         .foregroundStyle(palette.icon.color)
                         .frame(width: 24)
                         .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Check for updates now")
-                            .font(.body)
-                            .foregroundStyle(palette.foreground.color)
-                        if let text = model.updateCheckText {
-                            Text(text)
-                                .font(.caption)
-                                .foregroundStyle(palette.foregroundMuted.color)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
+                    Text(SettingsMachinePageL10n.worktrees)
+                        .font(.body)
+                        .foregroundStyle(palette.foreground.color)
                     Spacer()
-                    if model.isCheckingForUpdates { ProgressView() }
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .accessibilityHidden(true)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(model.isCheckingForUpdates)
             .listRowBackground(palette.card.color)
+        }
+    }
+
+    private var updatesSection: some View {
+        Section {
+            if let version = model.goatVersion {
+                HStack(spacing: 12) {
+                    Text(SettingsMachinePageL10n.goatVersion)
+                        .foregroundStyle(palette.foreground.color)
+                    Spacer(minLength: 8)
+                    Text(version)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .textSelection(.enabled)
+                }
+                .font(.body)
+                .accessibilityElement(children: .combine)
+                .listRowBackground(palette.card.color)
+            }
+            if model.canCheckForUpdates {
+                Button {
+                    Task { await model.checkForUpdates() }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .foregroundStyle(palette.icon.color)
+                            .frame(width: 24)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Check for updates now")
+                                .font(.body)
+                                .foregroundStyle(palette.foreground.color)
+                            if let text = model.updateCheckText {
+                                Text(text)
+                                    .font(.caption)
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Spacer()
+                        if model.isCheckingForUpdates { ProgressView() }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.isCheckingForUpdates)
+                .listRowBackground(palette.card.color)
+            }
         } header: {
             sectionHeader("Updates")
         }

@@ -107,6 +107,7 @@ fn needs(card: &mut ThreadCard, kind: RequestKind) {
     card.needs_you = Some(NeedsYou {
         kind,
         summary: "?".into(),
+        request_id: None,
     });
     card.status = ThreadStatus::NeedsYou;
 }
@@ -945,6 +946,7 @@ fn usage_limit_keeps_snooze_unless_real_asks_or_resends_are_open_and_allows_snoo
     c.needs_you = Some(NeedsYou {
         kind: RequestKind::UsageLimit,
         summary: "Usage limit reached.".into(),
+        request_id: None,
     });
     c.open_asks = 0;
     c.open_resends = None;

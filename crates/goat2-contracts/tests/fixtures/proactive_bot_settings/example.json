@@ -21,7 +21,23 @@
       "C01234567"
     ],
     "discordEnabled": false,
-    "discordChannelIds": []
+    "discordChannelIds": [],
+    "channels": [
+      {
+        "source": "slack",
+        "id": "C01234567",
+        "connectionId": "default",
+        "name": "releases",
+        "addedBy": "bot",
+        "addedAtMs": 1798000000000
+      }
+    ],
+    "removedChannels": [
+      "slack:C07654321"
+    ],
+    "channelsChosen": [
+      "slack"
+    ]
   },
   "mutedRepos": [],
   "mutedChannels": [],

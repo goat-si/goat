@@ -9,7 +9,7 @@ import type {
 } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { sanitizeNewRefName } from "@goat2/shared/git";
-import type { ThreadStructureRuntime } from "@goat2/client-runtime/state/models";
+import type { ThreadStructureRuntime } from "@goat2/client/runtime/state/models";
 import { deriveCanInterruptRunningThread } from "../session-logic";
 import { webT } from "../i18n/index.ts";
 export {

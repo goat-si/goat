@@ -35,7 +35,7 @@ import si.goat.mobile.features.threads.detail.ThreadPendingRequestsState
 @Config(sdk = [35])
 class LiveMessageDeliveryTest {
     @Test
-    fun uploadsBeforeEnqueueAndPreservesRejectedAnswers() = runBlocking {
+    fun aFailedUploadKeepsTheMessageAndPreservesRejectedAnswers() = runBlocking {
         val bridge = FakeNativeClientBridge()
         val host = PersistedPairedHost("a", "A", "node", "public", "device", emptyList(), emptyList(), ConnectionRouteKind.PEN_RELAY)
         val workspace = MutableStateFlow(WorkspaceSnapshot(CoreConnectionState.Disconnected, null, "A", 0,
@@ -79,11 +79,13 @@ class LiveMessageDeliveryTest {
             }
         }
         suspend fun send() = actions.sendMessageWithOptions("a::t", "message", ComposerSelection(), listOf(attachment))
-        assertTrue(send() is CoreActionResult.Rejected)
+        val refused = send()
+        assertTrue("A message is saved before its file goes up: $refused", refused is CoreActionResult.Rejected)
         assertEquals(listOf("create_attachment_upload_url"), bridge.sentRpcs.map { it.method })
         assertEquals(1, transfers)
         assertTrue(bridge.sentRpcs.none { it.method == "send_input" })
-        assertTrue(bridge.listOutboxEntries("a").isEmpty())
+        assertEquals("content://picker/1" in bridge.listOutboxEntries("a").single().payloadJson.replace("\\/", "/"), true)
+        bridge.cancelOutboxEntry(bridge.listOutboxEntries("a").single().entryId, 42L)
         status = 200
         assertEquals(CoreActionResult.Accepted, send())
         val payload = bridge.sentRpcs.single { it.method == "send_input" }.paramsJson

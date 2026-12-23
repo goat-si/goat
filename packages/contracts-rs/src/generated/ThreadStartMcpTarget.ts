@@ -4,7 +4,11 @@ import type { ThreadStartMcpOptions } from "./ThreadStartMcpOptions.ts";
 /**
  * The host accepts only these target fields; v1 also has driverKind and remote host.
  */
-export type ThreadStartMcpTarget = { providerInstanceId?: string | null, model?: string | null,
+export type ThreadStartMcpTarget = { providerInstanceId?: string | null,
+/**
+ * The provider, when the host shall choose the account. Not together with an instance.
+ */
+driver?: string | null, model?: string | null,
 /**
  * Sorted by trimmed ID. Duplicate normalized IDs are refused by serde; JSON Schema
  * cannot express normalized uniqueness for lists or maps.

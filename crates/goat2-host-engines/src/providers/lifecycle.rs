@@ -307,6 +307,7 @@ impl Providers {
         callback_url: &str,
     ) -> Result<ProviderAuthState, ProviderRefusal> {
         let (instance, factory) = self.lookup(instance_id)?;
+        self.refuse_answer_during_check(instance_id, flow_id)?;
         // One credential change of the instance at a time ([Self::auth_gate]).
         let _change = self.auth_gate(instance_id).lock_owned().await;
         let completion_key = (instance_id.to_owned(), flow_id.to_owned());
@@ -392,9 +393,14 @@ impl Providers {
                 "the driver answered for another sign-in flow".into(),
             ));
         }
-        let stored = self.record_auth_if(host, instance_id, state.clone(), |current| {
+        let recorded = self.settle_sign_in(host, instance_id, state.clone(), |current| {
             current.is_some_and(|c| c.flow_id.as_deref() == Some(flow_id) && auth_running(&c.phase))
         })?;
+        // A check owns the flow's barrier and its re-probe from here.
+        if let Some(checking) = recorded.checking {
+            return Ok(checking);
+        }
+        let stored = recorded.stored;
         if recycles && (auth_terminal(&state.phase) || (!stored && acquired_here)) {
             let _ = self
                 .release_flow_auth_barrier(host, instance_id, Some(flow_id))
@@ -410,7 +416,11 @@ impl Providers {
             );
             self.reprobe_after_sign_in(host, instance_id);
         }
-        Ok(state)
+        Ok(if stored {
+            state
+        } else {
+            self.end_shown(instance_id, state)
+        })
     }
 
     /// Run a provider setup command (sign-in start, answer, pasted address, cancel; install, cancel,

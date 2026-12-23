@@ -17,7 +17,12 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate, @preconcur
   static let linkMenuIdentifier = "goat-terminal-link" as NSString
   /// Set by Ghostty while a hover runs (TerminalCoreSupport.swift).
   var hoveredLink: String?
+  var programClipboard = TerminalProgramClipboard()
+  var copyToClipboard: (String) -> Void = { UIPasteboard.general.string = $0 }
   var menuLink: URL?
+  var menuActions: [TerminalLinkAction] = []
+  /// Where the screen can open a link. A localhost address means the thread's computer, so the phone never opens it itself.
+  var linkActions: ((URL) async -> [TerminalLinkAction])?
   var lastViewportSize: CGSize = .zero
   var lastContentScale: CGFloat = 0
   var lastReportedGrid: (cols: Int, rows: Int)?
@@ -365,24 +370,28 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate, @preconcur
     let point = focusTapGesture.location(in: terminalViewport)
     if let url = link(at: point) {
       menuLink = url
-      selectionMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: Self.linkMenuIdentifier, sourcePoint: point))
+      Task { [weak self] in
+        let actions = await self?.linkActions?(url) ?? []
+        guard let self, self.window != nil, self.menuLink == url else { return }
+        self.menuActions = actions
+        self.selectionMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: Self.linkMenuIdentifier, sourcePoint: point))
+      }
       return
     }
     requestKeyboardFocus()
   }
 
   /// The web link at a point, found by hovering it as a Command pointer. Shift keeps the hover out of a program that
-  /// reads the mouse. The pointer then leaves the surface, so no link stays underlined. Ghostty takes points and
-  /// applies the content scale itself.
+  /// reads the mouse. The pointer then leaves the surface, so no link stays underlined.
   func link(at point: CGPoint) -> URL? {
     guard let surface else { return nil }
     let mods = ghostty_surface_mouse_captured(surface)
       ? ghostty_input_mods_e(rawValue: GHOSTTY_MODS_SUPER.rawValue | GHOSTTY_MODS_SHIFT.rawValue)
       : GHOSTTY_MODS_SUPER
     hoveredLink = nil
-    ghostty_surface_mouse_pos(surface, Double(point.x), Double(point.y), mods)
+    movePointer(to: point, mods: mods)
     let found = hoveredLink
-    ghostty_surface_mouse_pos(surface, -1, -1, GHOSTTY_MODS_NONE)
+    movePointer(to: CGPoint(x: -1, y: -1), mods: GHOSTTY_MODS_NONE)
     hoveredLink = nil
     return found.flatMap(terminalOpenableURL)
   }
@@ -391,21 +400,46 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate, @preconcur
   func handleSelection(_ gesture: UILongPressGestureRecognizer) {
     guard let surface else { return }
     let point = gesture.location(in: terminalViewport)
-    ghostty_surface_mouse_pos(surface, Double(point.x * contentScaleFactor),
-                              Double(point.y * contentScaleFactor), GHOSTTY_MODS_SHIFT)
+    select(at: point, state: gesture.state)
     switch gesture.state {
     case .began:
       scrollPanGesture.isEnabled = false
-      _ = ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, GHOSTTY_MODS_SHIFT)
     case .ended, .cancelled, .failed:
-      _ = ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, GHOSTTY_MODS_SHIFT)
       scrollPanGesture.isEnabled = true
       if gesture.state == .ended && ghostty_surface_has_selection(surface) {
         selectionMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
       }
     default: break
     }
+  }
+
+  /// Extends the selection to a touch: the first one presses the pointer, the last one lets it go.
+  func select(at point: CGPoint, state: UIGestureRecognizer.State) {
+    guard let surface else { return }
+    movePointer(to: point, mods: GHOSTTY_MODS_SHIFT)
+    switch state {
+    case .began: _ = ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, GHOSTTY_MODS_SHIFT)
+    case .ended, .cancelled, .failed:
+      _ = ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, GHOSTTY_MODS_SHIFT)
+    default: break
+    }
     redrawSurface()
+  }
+
+  /// Every touch reaches Ghostty here, in points. Ghostty applies the content scale itself, so a scaled point lands on
+  /// another cell.
+  func movePointer(to point: CGPoint, mods: ghostty_input_mods_e) {
+    guard let surface else { return }
+    ghostty_surface_mouse_pos(surface, Double(point.x), Double(point.y), mods)
+  }
+
+  func selectedText() -> String? {
+    guard let surface, ghostty_surface_has_selection(surface) else { return nil }
+    var text = ghostty_text_s()
+    guard ghostty_surface_read_selection(surface, &text) else { return nil }
+    defer { ghostty_surface_free_text(surface, &text) }
+    return text.text.flatMap { String(bytes: UnsafeBufferPointer(
+      start: UnsafeRawPointer($0).assumingMemoryBound(to: UInt8.self), count: Int(text.text_len)), encoding: .utf8) }
   }
 
   public func editMenuInteraction(
@@ -415,25 +449,19 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate, @preconcur
   ) -> UIMenu? {
     if (configuration.identifier as? NSString) == Self.linkMenuIdentifier {
       guard let url = menuLink else { return nil }
-      return UIMenu(children: [
-        UIAction(title: "Open \(url.host() ?? "link")", image: UIImage(systemName: "arrow.up.right")) { _ in
-          UIApplication.shared.open(url)
-        },
-        UIAction(title: "Copy link", image: UIImage(systemName: "doc.on.doc")) { _ in
+      return UIMenu(children: menuActions.map { action in
+        UIAction(
+          title: action.title, image: UIImage(systemName: action.symbol), attributes: action.isEnabled ? [] : .disabled
+        ) { _ in action.perform() }
+      } + [
+        UIAction(title: TerminalL10n.string(.copyLink), image: UIImage(systemName: "doc.on.doc")) { _ in
           UIPasteboard.general.string = url.absoluteString
         },
       ])
     }
     guard let surface, ghostty_surface_has_selection(surface) else { return nil }
-    return UIMenu(children: [UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
-      guard let self, let surface = self.surface else { return }
-      var text = ghostty_text_s()
-      guard ghostty_surface_read_selection(surface, &text) else { return }
-      defer { ghostty_surface_free_text(surface, &text) }
-      if let pointer = text.text {
-        UIPasteboard.general.string = String(bytes: UnsafeBufferPointer(
-          start: UnsafeRawPointer(pointer).assumingMemoryBound(to: UInt8.self), count: Int(text.text_len)), encoding: .utf8)
-      }
+    return UIMenu(children: [UIAction(title: GoatL10n.string(.actionCopy), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+      if let text = self?.selectedText() { UIPasteboard.general.string = text }
     }])
   }
 
@@ -441,13 +469,7 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate, @preconcur
   func handleViewportPan(_ gesture: UIPanGestureRecognizer) {
     guard let surface else { return }
 
-    let location = gesture.location(in: terminalViewport)
-    ghostty_surface_mouse_pos(
-      surface,
-      Double(location.x * contentScaleFactor),
-      Double(location.y * contentScaleFactor),
-      GHOSTTY_MODS_NONE
-    )
+    movePointer(to: gesture.location(in: terminalViewport), mods: GHOSTTY_MODS_NONE)
 
     switch gesture.state {
     case .began:

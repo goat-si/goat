@@ -152,6 +152,8 @@ internal class TerminalVtParser(
     stringEscape = false
     if (!osc) return
     val code = params.substring(0, params.indexOf(";").coerceAtLeast(0)).toIntOrNull() ?: return
+    // OSC 8 ; parameters ; address. An empty address ends the link.
+    if (code == 8) screen.style = screen.style.withLink(params.split(";", limit = 3).getOrNull(2)?.ifEmpty { null })
     if (code in 10..12 && params.endsWith(";?")) {
       val rgb = themeColor(code)
       val channels = listOf(rgb shr 16, rgb shr 8, rgb).joinToString("/") { part ->
@@ -186,7 +188,7 @@ internal class TerminalVtParser(
       intermediate == ' ' && final == 'q' -> setCursorStyle(numbers(body).first())
       intermediate == '!' && final == 'p' -> softReset()
       intermediate != 0.toChar() -> Unit
-      final == 'm' -> screen.style = TerminalVtSgr.apply(body, screen.style)
+      final == 'm' -> screen.style = TerminalVtSgr.apply(body, screen.style).withLink(screen.style.link)
       else -> dispatchPlain(final, numbers(body))
     }
   }
@@ -251,6 +253,13 @@ internal class TerminalVtParser(
 
   private fun setPrivateMode(mode: Int, on: Boolean) {
     when (mode) {
+      1 -> screen.setMode(TerminalModes.CURSOR_KEYS, on)
+      1000, 1002, 1003 -> screen.setMode(TerminalModes.MOUSE, on)
+      1005 -> screen.setMode(TerminalModes.MOUSE_UTF8, on)
+      1006 -> screen.setMode(TerminalModes.MOUSE_SGR, on)
+      1007 -> screen.setMode(TerminalModes.ALTERNATE_SCROLL, on)
+      1015 -> screen.setMode(TerminalModes.MOUSE_URXVT, on)
+      1016 -> screen.setMode(TerminalModes.MOUSE_SGR_PIXELS, on)
       6 -> screen.originMode = on
       7 -> screen.autoWrap = on
       12 -> screen.cursorBlinking = on

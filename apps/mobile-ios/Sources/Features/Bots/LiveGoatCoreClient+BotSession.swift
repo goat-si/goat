@@ -398,27 +398,12 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         throw GoatCoreError.rpcFailure(message: "This bot is no longer available on that computer.")
     }
 
-    public func goatBotLoadChat(botID: String, chatID: String) async throws -> GoatBotChatSnapshot {
+    /// One read of the chat's newest page and what goes with it.
+    func readBotChat(botID: String, chatID: String, feed: LiveBotChatFeed) async throws -> GoatBotChatSnapshot {
         let target = try confirmedBotTarget(botID, thread: chatID)
-        ensureBotThreadSubscribed(target: target)
-        var params: [String: Any] = [
-            "threadId": chatID,
-            "before": UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger),
-            "limit": ThreadHistoryPageMerger.defaultPageLimit,
-        ]
-        if let machine = target.remoteMachine?.wireObject {
-            params["machine"] = machine
-        }
-        let pageJSON = try await performCanonicalRPC(
-            environmentID: target.transportEnvironmentID,
-            method: "read_page",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params)
-        )
+        let pageJSON = try await loadBotPage(target, chatID: chatID, feed: feed)
         let confirmed = try confirmedBotTarget(botID, thread: chatID)
-        let activeMarkdown = bridge.activeMarkdownSnapshot(environmentID: confirmed.transportEnvironmentID, threadID: chatID)
-            ?? (confirmed.botEnvironmentID != confirmed.transportEnvironmentID
-                ? bridge.activeMarkdownSnapshot(environmentID: confirmed.botEnvironmentID, threadID: chatID)
-                : nil)
+        feed.setTarget(confirmed)
         let envSnap = frames.botSettings.snapshot(for: confirmed.transportEnvironmentID)
         let canOperate = envSnap.canOperate(connected: true)
         if let pageJSON {
@@ -431,10 +416,13 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         }
         let projected = GoatBotPageProjection.project(
             pageJSON: pageJSON,
-            activeMarkdownOverride: activeMarkdown,
+            activeMarkdownOverride: feed.replyText(),
             botID: botID,
             chatID: chatID,
-            canOperate: canOperate
+            canOperate: canOperate,
+            runningItems: frames.botSettings.runtimeStore.runningToolItems(environmentID: confirmed.botEnvironmentID, rawThreadID: chatID),
+            cardRun: botCardRun(confirmed, chatID: chatID),
+            earlierLines: savedBotLines(confirmed, chatID: chatID)
         )
         let catalogModels = resolvedBotModels(for: confirmed.transportEnvironmentID)
         let isRemote = confirmed.remoteMachine != nil
@@ -500,7 +488,9 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             activeWork: projected.activeWork,
             lastVisitedAt: readState.lastVisitedAt,
             hasUnreadAtOpen: readState.hasUnreadAtOpen,
-            activityPlacement: projected.activityPlacement
+            activityPlacement: projected.activityPlacement,
+            personRequests: projected.personRequests,
+            hidesLiveReply: projected.hidesLiveReply
         )
     }
 
@@ -532,13 +522,6 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             botID: botID,
             chatID: chatID,
             canOperate: canOperate
-        )
-    }
-
-    private func ensureBotThreadSubscribed(target: ConfirmedBotTarget) {
-        // Registered with the session, so the next socket subscribes again, also for a chat behind a Hub.
-        ensureThreadSubscribed(
-            environmentID: target.transportEnvironmentID, rawThreadID: target.threadID, remoteMachineWire: target.remoteMachine?.wireObject
         )
     }
 

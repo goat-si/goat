@@ -18,6 +18,7 @@ repository = "https://github.com/goat-si/goat"
 # Internal crates.
 goat2-acp-mcp-bridge = { path = "crates/goat2-acp-mcp-bridge" }
 goat2-board = { path = "crates/goat2-board" }
+goat2-bot-face = { path = "crates/goat2-bot-face" }
 goat2-client-core = { path = "crates/goat2-client-core" }
 goat2-client-cache = { path = "crates/goat2-client-cache" }
 goat2-client-markdown = { path = "crates/goat2-client-markdown" }

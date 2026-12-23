@@ -112,3 +112,156 @@ fn claude_credit_exhaustion_finishes_with_billing_guidance() {
         "{events:?}"
     );
 }
+
+/// The account signals of one turn that reads `frames`.
+fn account_signals(frames: &[serde_json::Value]) -> Vec<goat2_engine_api::AccountSignal> {
+    account_signals_after(&[], frames)
+}
+
+/// [account_signals] after a usage check that read windows as (id, percent, reset in ms).
+fn account_signals_after(
+    windows: &[(&str, f64, i64)],
+    frames: &[serde_json::Value],
+) -> Vec<goat2_engine_api::AccountSignal> {
+    let (inner, mut rx) = tool_redaction_tests::test_inner_with_events("fixture", &[]);
+    {
+        let mut cache = inner.usage_cache.lock().unwrap();
+        let entry = cache.entry(inner.provider_instance_id.clone()).or_default();
+        for (id, percent, reset_ms) in windows {
+            entry.windows.push(
+                serde_json::from_value(json!({
+                    "id": id, "kind": "weekly", "label": id, "usedPercent": percent,
+                    "resetsAt": util::rfc3339_ms(*reset_ms),
+                }))
+                .unwrap(),
+            );
+        }
+    }
+    let mut state = inner.state.lock().unwrap();
+    state.turn = Some(Turn::new("turn-account".into(), None, None, None));
+    for frame in frames {
+        inner.on_message(&mut state, frame);
+    }
+    tool_redaction_tests::drain_events(&mut rx)
+        .into_iter()
+        .filter_map(|event| match event {
+            EngineEvent::AccountSignal { signal } => Some(signal),
+            _ => None,
+        })
+        .collect()
+}
+
+fn failed_result(status: Option<u16>, text: &str) -> serde_json::Value {
+    json!({
+        "type": "result", "subtype": "success", "is_error": true,
+        "terminal_reason": "api_error", "api_error_status": status, "result": text
+    })
+}
+
+#[test]
+fn a_rejected_limit_names_its_bucket_once() {
+    let event = json!({"type": "rate_limit_event", "rate_limit_info": {
+        "status": "rejected", "rateLimitType": "seven_day_opus", "resetsAt": 4_000_000_000_u64
+    }});
+    let got = account_signals(&[
+        event,
+        failed_result(Some(429), "API Error: 429 rate_limit_error"),
+    ]);
+    assert_eq!(got.len(), 1, "the bare 429 adds nothing: {got:?}");
+    assert_eq!(got[0].bucket.as_deref(), Some("seven_day_opus"));
+    assert_eq!(got[0].reset_at_ms, Some(4_000_000_000_000));
+}
+
+#[test]
+fn claude_failures_say_what_happened_to_the_account() {
+    use goat2_engine_api::AccountErrorCode as C;
+    let one = |status, text: &str| {
+        let got = account_signals(&[failed_result(status, text)]);
+        assert!(got.len() <= 1, "{got:?}");
+        got.into_iter().next()
+    };
+    let disabled = one(
+        Some(403),
+        r#"API Error: 403 {"error":"oauth_organization_disabled"}"#,
+    )
+    .unwrap();
+    assert_eq!(disabled.code, Some(C::OrgDisabled));
+    let unpaid = one(Some(402), "Gateway fixture billing detail").unwrap();
+    assert_eq!(unpaid.code, Some(C::BillingRequired));
+    let limited = one(Some(429), "API Error: 429 resets after 1h 2m 3s").unwrap();
+    assert!(limited.reset_at_ms.is_some());
+    // A failed turn whose text only quotes a code is not an API refusal.
+    assert_eq!(one(None, "the log says account_deactivated"), None);
+}
+
+/// One model's weekly limit is used up and Claude answers a brief 429: the account pauses, for no stated time.
+#[test]
+fn a_brief_429_never_takes_the_reset_of_one_models_weekly_limit() {
+    use goat2_engine_api::AccountErrorCode as C;
+    let now = util::now_ms();
+    let hour = 3_600_000;
+    let readings = [
+        ("five_hour", 12.0, now + 2 * hour),
+        ("seven_day", 30.0, now + 90 * hour),
+        ("seven_day_opus", 100.0, now + 144 * hour),
+    ];
+    let retry = json!({"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10,
+        "retry_delay_ms": 500, "error_status": 429, "error": "rate_limit_error"});
+    let failed = failed_result(Some(429), "API Error: 429 rate_limit_error");
+    for frame in [retry.clone(), failed] {
+        let got = account_signals_after(&readings, std::slice::from_ref(&frame));
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(
+            (got[0].code, got[0].reset_at_ms),
+            (Some(C::RateLimit), None)
+        );
+        assert_eq!(got[0].bucket, None);
+    }
+    // A used-up limit of the whole account is named, with its own reset.
+    let spent = [("five_hour", 100.0, now + 2 * hour), readings[2]];
+    let got = account_signals_after(&spent, &[retry]);
+    assert_eq!(got[0].code, Some(C::UsageLimit));
+    assert_eq!(got[0].bucket.as_deref(), Some("five_hour"));
+    assert_eq!(got[0].reset_at_ms, Some(now + 2 * hour));
+    // A rejected limit without a reset takes the one of its own window.
+    let event = json!({"type": "rate_limit_event", "rate_limit_info": {
+        "status": "rejected", "rateLimitType": "five_hour"
+    }});
+    let got = account_signals_after(&readings, &[event]);
+    assert_eq!(got[0].bucket.as_deref(), Some("five_hour"));
+    assert_eq!(got[0].reset_at_ms, Some(now + 2 * hour));
+}
+
+/// A limit rejected without a percentage is not reported as free by the next event about another limit.
+#[test]
+fn a_rejected_limit_stays_used_up_in_later_readings() {
+    let (inner, mut rx) = tool_redaction_tests::test_inner_with_events("fixture", &[]);
+    let mut state = inner.state.lock().unwrap();
+    let mut event = |status: &str, kind: &str, used: Option<f64>| {
+        let mut info = json!({"status": status, "rateLimitType": kind});
+        if let Some(used) = used {
+            info["utilization"] = json!(used);
+        }
+        inner.on_message(
+            &mut state,
+            &json!({"type": "rate_limit_event", "rate_limit_info": info}),
+        );
+        tool_redaction_tests::drain_events(&mut rx)
+            .into_iter()
+            .find_map(|event| match event {
+                EngineEvent::ProviderUsage { usage } => Some(usage),
+                _ => None,
+            })
+    };
+    let session = |usage: ProviderUsageSnapshot| {
+        let mut windows = usage.windows.into_iter();
+        windows.find(|w| w.id == "five_hour").unwrap().exhausted
+    };
+    event("allowed", "five_hour", Some(0.12));
+    event("rejected", "five_hour", None);
+    let later = event("allowed", "seven_day", Some(0.3)).unwrap();
+    assert_eq!(session(later), Some(true));
+    event("allowed", "five_hour", None);
+    let freed = event("allowed", "seven_day", Some(0.3)).unwrap();
+    assert_eq!(session(freed), None);
+}

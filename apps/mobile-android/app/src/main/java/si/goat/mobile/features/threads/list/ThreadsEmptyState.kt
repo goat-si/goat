@@ -148,7 +148,15 @@ internal fun toThreadsCatalogEmptyInput(
         isOffline = isOffline,
     )
 
-    is CoreConnectionState.Connected -> if (isOffline) {
+    is CoreConnectionState.Connected -> if (isClientUnsupported) {
+        // The connection is up, and no list will ever come over it.
+        ThreadsCatalogEmptyInput(
+            isLoadingConnections = isLoadingConnections,
+            hasConnections = true,
+            connectionPhase = ThreadsCatalogConnectionPhase.UNSUPPORTED,
+            isOffline = isOffline,
+        )
+    } else if (isOffline) {
         ThreadsCatalogEmptyInput(
             isLoadingConnections = isLoadingConnections,
             hasConnections = true,

@@ -216,6 +216,15 @@ struct LiveStoredTerminalSession: Sendable, Equatable {
 final class LiveTerminalSessionStore: @unchecked Sendable {
     private let lock = NSLock()
     private var sessionsByCompositeKey: [String: LiveStoredTerminalSession] = [:]
+    /// Counts the closes, so a list knows which of them it was asked for before.
+    private var closeCount: UInt64 = 0
+    private var closeIndexByKey: [String: UInt64] = [:]
+    private static let maxRememberedCloses = 256
+
+    /// Take one before asking a host for its terminals and hand it to reconcile with the answer.
+    struct ListTicket: Sendable, Equatable { fileprivate let closeCount: UInt64 }
+
+    func beginList() -> ListTicket { lock.withLock { ListTicket(closeCount: closeCount) } }
 
     func upsert(_ entry: LiveStoredTerminalSession) {
         lock.withLock {
@@ -223,14 +232,20 @@ final class LiveTerminalSessionStore: @unchecked Sendable {
         }
     }
 
+    /// Replaces the thread's terminals with the host's list and returns the ones that are still open. A terminal closed after the
+    /// list was asked for stays closed. The host may give its ID to a new terminal later, which a later list then brings.
+    @discardableResult
     func reconcile(
         transportEnvironmentID: String,
         remoteNodeID: String?,
         wireThreadID: String,
-        entries: [LiveStoredTerminalSession]
-    ) {
+        entries listed: [LiveStoredTerminalSession],
+        ticket: ListTicket
+    ) -> [LiveStoredTerminalSession] {
         lock.withLock {
-            let incomingKeys = Set(entries.map(\.compositeKey))
+            let entries = listed.filter { (closeIndexByKey[$0.compositeKey] ?? 0) <= ticket.closeCount }
+            // An ID closed since then can belong to a new terminal by now, so the early list does not remove it either.
+            let incomingKeys = Set(listed.map(\.compositeKey))
             for (key, existing) in sessionsByCompositeKey
                 where existing.transportEnvironmentID == transportEnvironmentID
                     && existing.remoteMachine?.nodeID == remoteNodeID
@@ -241,6 +256,19 @@ final class LiveTerminalSessionStore: @unchecked Sendable {
             for entry in entries {
                 sessionsByCompositeKey[entry.compositeKey] = entry
             }
+            return entries
+        }
+    }
+
+    /// The host closed this terminal. A list it was asked for earlier may still name it.
+    func close(compositeKey: String) {
+        lock.withLock {
+            sessionsByCompositeKey[compositeKey] = nil
+            closeCount += 1
+            closeIndexByKey[compositeKey] = closeCount
+            if closeIndexByKey.count > Self.maxRememberedCloses {
+                closeIndexByKey = closeIndexByKey.filter { $0.value + UInt64(Self.maxRememberedCloses / 2) > closeCount }
+            }
         }
     }
 
@@ -248,12 +276,6 @@ final class LiveTerminalSessionStore: @unchecked Sendable {
         lock.withLock {
             sessionsByCompositeKey.removeValue(forKey: oldCompositeKey)
             sessionsByCompositeKey[entry.compositeKey] = entry
-        }
-    }
-
-    func remove(compositeKey: String) {
-        lock.withLock {
-            _ = sessionsByCompositeKey.removeValue(forKey: compositeKey)
         }
     }
 

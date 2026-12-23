@@ -1,6 +1,6 @@
-//! Replays the shared golden vectors (`tests/fixtures/card-indexes.json`) through the Rust indexes. The fixture is written
-//! and checked by `packages/client-runtime/src/goat2/threadRegistryGolden.test.ts` through `threadRegistry.ts`, so a pass
-//! here means both runtimes tell the same lists and hold the same cards, in the same order, after every step.
+//! Replays the shared golden vectors (`tests/fixtures/card-indexes.json`) through the Rust indexes. The fixture was
+//! generated from the phone's TypeScript runtime (`threadRegistry.ts`) before that runtime was deleted (2026-12-23), so a
+//! pass here means the indexes still tell the same lists and hold the same cards, in the same order, after every step.
 
 use goat2_client_core::indexes::child_list_key;
 use goat2_client_core::{CardIndexes, ChildCard, LaunchedBy, select_child_cards};

@@ -183,6 +183,7 @@ internal object PreviewPullRequestFixtures {
         edit = PullRequestEditCapabilities(changeRequest = true, comment = true, maintainerEdits = true),
         labels = true,
         mentions = true,
+        expectedHeadMergeMethods = listOf(PullRequestMergeMethod.MERGE, PullRequestMergeMethod.SQUASH, PullRequestMergeMethod.REBASE),
     )
 
     fun bodyFor(number: Int): String = when (number) {

@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectThreadBaselineCacheUniFfi
 import si.goat.mobile.core.auth.CoreActionResult
@@ -109,6 +110,12 @@ internal class LiveGoatCoreClientRuntime(
     internal val presenceLock = Any()
     internal val presenceSequence = AtomicLong()
     internal val activeThreadIdsByEnv = ConcurrentHashMap<String, String>()
+    /** The screens that show each thread now. See [LiveGoatCoreClientRuntimeRouting.leaveThread]. */
+    internal val threadScreens = ConcurrentHashMap<String, Set<Any>>()
+    /** Threads whose inherited history is too large for one frame of their computer. */
+    internal val withoutInherited = ConcurrentHashMap.newKeySet<String>()
+    /** Sockets that were asked for an answer and still have time to give it. */
+    internal val probingSockets = HashMap<String, LiveGoatCoreClientRuntimeRouting.SocketProbe>()
     @Volatile internal var onInboundBinaryFrame: ((environmentId: String, payload: ByteArray) -> Boolean)? = null
 
     internal val reconnect: LiveGoatCoreClientReconnect = LiveGoatCoreClientReconnect(
@@ -146,18 +153,18 @@ internal class LiveGoatCoreClientRuntime(
         latestSeqByThread = latestSeqByThread, defaultThreadSnapshot = ::defaultThreadSnapshot, isConnected = ::isConnected,
         onPhoneHelloConnected = ::handlePhoneHelloConnected,
         onFleetUpdated = { rebuildHostList(); remoteThreads.onFleetUpdated() },
-        onThreadReset = { oldestLoadedSeqByThread.remove(it) }, pairedHostsProvider = allHostsProvider,
+        onThreadReset = { outboxSync.startOver(it) }, pairedHostsProvider = allHostsProvider,
         clockMs = clockMs, coalesceScope = scope, coalesceYieldOnly = isTestDispatcher(ioDispatcher),
     )
 
-    internal val outboxSync = LiveGoatCoreClientOutboxSync(
+    internal val outboxSync: LiveGoatCoreClientOutboxSync = LiveGoatCoreClientOutboxSync(
         bridge = bridge, workspaceFlow = workspaceFlow, threadFlows = threadFlows, streamingDeltaFlows = streamingDeltaFlows,
         latestSeqByThread = latestSeqByThread, oldestLoadedSeqByThread = oldestLoadedSeqByThread, frames = frames,
         isConnected = ::isConnected,
         isAttachedSocketCurrent = { envId, socketId -> attachedSockets[envId]?.socketId == socketId },
         resolveRouteTarget = ::resolveRouteTarget, activeEnvironmentIdProvider = { activeEnvironmentId },
         resolveTransportAndMachine = { resolveTransportAndMachine(it) }, monotonicOutboxGeneration = ::monotonicOutboxGeneration,
-        performCanonicalRpc = { envId, method, params, cid -> performCanonicalRpc(envId, method, params, cid) }, clockMs = clockMs,
+        performCanonicalRpc = { envId, method, params, cid -> performCanonicalRpc(envId, method, params, cid) }, clockMs = clockMs, scope = scope,
     )
 
     @Volatile internal var onPushSealKey: ((String, String, String) -> Unit)? = null
@@ -271,6 +278,7 @@ internal class LiveGoatCoreClientRuntime(
     )
     fun probeConnectedSocketsOnForeground(probeTimeoutMs: Long = DEFAULT_ZOMBIE_PROBE_TIMEOUT_MS) =
         LiveGoatCoreClientRuntimeRouting.probeConnectedSocketsOnForeground(this, probeTimeoutMs)
+    fun probeConnectedSockets() = LiveGoatCoreClientRuntimeRouting.probeConnectedSockets(this, DEFAULT_ZOMBIE_PROBE_TIMEOUT_MS)
     fun loadNextCardPage(environmentId: String? = null, projectKey: String? = null): Boolean =
         LiveGoatCoreClientRuntimeRouting.loadNextCardPage(this, environmentId, projectKey)
     fun loadLaunchChildrenPage(parentKey: String): Boolean = LiveGoatCoreClientRuntimeRouting.loadLaunchChildrenPage(this, parentKey)
@@ -295,7 +303,13 @@ internal class LiveGoatCoreClientRuntime(
     fun reportVisibility(value: Boolean) = LiveGoatCoreClientRuntimeRouting.reportVisibility(this, value)
     fun setActiveThreadPresence(environmentId: String, rawThreadId: String) =
         LiveGoatCoreClientRuntimeRouting.setActiveThreadPresence(this, environmentId, rawThreadId)
-    fun clearActiveThreadPresence(environmentId: String? = null, rawThreadId: String? = null) =
+    fun enterThread(environmentId: String, rawThreadId: String, screen: Any) =
+        LiveGoatCoreClientRuntimeRouting.enterThread(this, environmentId, rawThreadId, screen)
+    fun leaveThread(environmentId: String, rawThreadId: String, screen: Any): Boolean =
+        LiveGoatCoreClientRuntimeRouting.leaveThread(this, environmentId, rawThreadId, screen)
+    fun resubscribeThread(environmentId: String, rawThreadId: String) =
+        LiveGoatCoreClientRuntimeRouting.resubscribeThread(this, environmentId, rawThreadId)
+    fun clearActiveThreadPresence(environmentId: String? = null, rawThreadId: String? = null): Boolean =
         LiveGoatCoreClientRuntimeRouting.clearActiveThreadPresence(this, environmentId, rawThreadId)
     fun reportPresenceForAll() = LiveGoatCoreClientRuntimeRouting.reportPresenceForAll(this)
     fun rebuildHostList() = LiveGoatCoreClientRuntimeRouting.rebuildHostList(this)
@@ -408,6 +422,8 @@ internal class LiveGoatCoreClientRuntime(
         val resolvedEnv = change.machineNodeId?.trim()?.takeIf { it.isNotEmpty() }
             ?: frames.resolveStreamScopeEnv(change.environmentId, change.threadId)
         val scopedId = HostScopedThreadId.format(resolvedEnv, change.threadId)
+        // These come on their own way, so the log can have the whole answer or the end of the turn already.
+        if (frames.threadFrames.live.isFinished(scopedId, change.itemId) || threadFlows[scopedId]?.value?.let { it.forLiveItem() == null } == true) return
         val deltaFlow = streamingDeltaFlows.getOrPut(scopedId) { MutableStateFlow("") }
         if (!change.isFinal) {
             if (change.replace) deltaFlow.value = change.text else if (change.text.isNotEmpty()) deltaFlow.update { it + change.text }
@@ -416,21 +432,19 @@ internal class LiveGoatCoreClientRuntime(
             }
             return
         }
+        val writtenId = listOf(change.itemId, "").firstOrNull { frames.threadFrames.live.answer(scopedId, it) != null }
+        if (rawDriven && writtenId == null) return // Another answer is written now.
+        val held = writtenId?.let { frames.threadFrames.live.answer(scopedId, it) } ?: deltaFlow.value
         val activeStreamCount = streamingDeltaFlows.values.count { it.value.isNotEmpty() }
         val assembled = when {
             change.replace && change.text.isNotBlank() -> change.text
-            deltaFlow.value.isNotBlank() -> deltaFlow.value.let { ex ->
-                if (!rawDriven && change.text.isNotEmpty() && !ex.endsWith(change.text)) ex + change.text else ex
-            }
+            held.isNotBlank() -> if (!rawDriven && change.text.isNotEmpty() && !held.endsWith(change.text)) held + change.text else held
             activeStreamCount <= 1 -> runCatching { bridge.activeMarkdownText() }.getOrNull()?.takeIf { it.isNotBlank() } ?: change.text
             else -> change.text
         }
-        deltaFlow.value = ""
-        frames.clearRawStreamBuffer(scopedId)
-        if (assembled.isBlank() || MobileWireFfi.isNoReplySuppressed(assembled)) {
-            threadFlows[scopedId]?.update { cur -> if (cur == null || !cur.isStreaming) cur else cur.copy(isStreaming = false) }
-            return
-        }
+        if (writtenId == null) deltaFlow.value = "" else frames.threadFrames.live.finishAnswer(scopedId, writtenId)
+        val isHidden = assembled.isBlank() || MobileWireFfi.isNoReplySuppressed(assembled)
+        if (isHidden && threadFlows[scopedId] == null) return
         val flow = threadFlows.getOrPut(scopedId) { MutableStateFlow(defaultThreadSnapshot(scopedId)) }
         flow.update { current ->
             val base = current ?: defaultThreadSnapshot(scopedId)
@@ -438,12 +452,14 @@ internal class LiveGoatCoreClientRuntime(
             val existingIdx = base.items.indexOfLast { it.id == itemId }
             val existing = base.items.getOrNull(existingIdx)
             val nextItems = when {
+                isHidden -> base.withoutRows(setOf(itemId)).items
                 existing != null && existing.seq != null && !existing.isStreaming -> base.items.filterNot { it.id.startsWith("stream-") && it.id != existing.id }
                 existing != null -> base.items.toMutableList().apply { set(existingIdx, existing.copy(body = assembled, isStreaming = false)) }
                 else -> listOf(ThreadFeedItem(itemId, ThreadMessageKind.ASSISTANT, base.modelLabel, assembled, "now", isStreaming = false, createdAtEpochMs = clockMs())) +
                     base.items.filterNot { it.id.startsWith("stream-") }
             }
-            base.copy(isStreaming = false, items = nextItems)
+            // One answer is done. The turn goes on until the log ends it.
+            base.copy(isStreaming = base.runBoundaries.openRun() != null, items = nextItems)
         }
     }
 
@@ -650,7 +666,8 @@ internal class LiveGoatCoreClientRuntime(
         outboxSync.dispatchReadyOutbox(attached, targetClientRequestId, targetEntryId)
     fun refreshOutboxSnapshots() = outboxSync.refreshOutboxSnapshots()
     fun resolveScopedThreadId(rawThreadId: String): HostScopedThreadId = outboxSync.resolveScopedThreadId(rawThreadId)
-    suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult = outboxSync.loadOlderThreadHistory(threadId)
+    /** Reading a page, and waiting for one that is being put in place, is no work for the main thread. */
+    suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult = withContext(ioDispatcher) { outboxSync.loadOlderThreadHistory(threadId) }
     fun defaultThreadSnapshot(scopedThreadId: String): ThreadDetailSnapshot = outboxSync.defaultThreadSnapshot(scopedThreadId)
 
     companion object {

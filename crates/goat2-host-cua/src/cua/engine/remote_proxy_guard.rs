@@ -2,26 +2,18 @@
 //! - Admin tool & system app blocking for remote callers (`is_remote_blocked_app`, `is_remote_blocked_tool`)
 //! - Explicit remote proxy approval gate (`RemoteApprovalGate`)
 //! - Immediate per-thread remote teardown on Stop (`CuaAppEngine::stop_remote_thread`)
-//! - 1568px JPEG screenshot cap + coordinate basis scaling (`cap_screenshot_jpeg`)
+//! - 1568px JPEG screenshot cap (applied in shot_ingest.rs)
 
 use std::collections::{BTreeSet, HashMap};
-use std::io::Cursor;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use goat2_contracts::ThreadId;
-use serde_json::{Value, json};
 
 use super::*;
-use crate::cua::desktop::bound::BoundWindow;
-use crate::cua::desktop::observations::js_number;
-use crate::screen::app_port::AppImage;
 
 /// Maximum longest edge (in pixels) for screenshots returned to remote callers (`G2-DSK-5` 3b).
 pub const REMOTE_SCREENSHOT_MAX_EDGE: u32 = 1568;
-
-/// Default JPEG quality used when transcoding or downscaling remote screenshots.
-const REMOTE_JPEG_QUALITY: u8 = 80;
 
 /// Comma-separated lowercase names/bundle IDs of terminal, shell, admin, and system-config apps
 /// blocked for remote callers.
@@ -119,139 +111,6 @@ impl RemoteApprovalGate {
     pub(super) fn revoke_all(&self) {
         self.grants_lock().clear();
     }
-}
-
-/// Downscales `image` (if `max(width, height) > max_edge`, preserving aspect ratio) and encodes
-/// it as `image/jpeg`, returning `(capped_image, Some((width, height)))` on success.
-pub(super) fn cap_screenshot_jpeg_with_dims(
-    image: AppImage,
-    max_edge: u32,
-) -> (AppImage, Option<(u32, u32)>) {
-    if max_edge == 0 {
-        return (image, None);
-    }
-    if image.mime_type == "image/jpeg"
-        && let Some((w, h)) = crate::cua::driver::image_size(&image.bytes)
-        && w > 0
-        && h > 0
-        && w.max(h) <= max_edge
-    {
-        return (image, Some((w, h)));
-    }
-    let Ok(decoded) = image::load_from_memory(&image.bytes) else {
-        return (image, None);
-    };
-    let rgb = decoded.to_rgb8();
-    let (src_w, src_h) = rgb.dimensions();
-    if src_w == 0 || src_h == 0 {
-        return (image, None);
-    }
-    let resized = if src_w.max(src_h) > max_edge {
-        let scale_other = |num: u32, den: u32| -> u32 {
-            ((u64::from(num) * u64::from(max_edge) + u64::from(den) / 2) / u64::from(den))
-                .clamp(1, u64::from(max_edge)) as u32
-        };
-        let (dst_w, dst_h) = if src_w >= src_h {
-            (max_edge, scale_other(src_h, src_w))
-        } else {
-            (scale_other(src_w, src_h), max_edge)
-        };
-        image::imageops::resize(&rgb, dst_w, dst_h, image::imageops::FilterType::Triangle)
-    } else {
-        rgb
-    };
-    let (out_w, out_h) = resized.dimensions();
-    let mut out_bytes = Vec::new();
-    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(
-        Cursor::new(&mut out_bytes),
-        REMOTE_JPEG_QUALITY,
-    );
-    if enc
-        .encode(
-            resized.as_raw(),
-            out_w,
-            out_h,
-            image::ExtendedColorType::Rgb8,
-        )
-        .is_err()
-    {
-        return (image, None);
-    }
-    (
-        AppImage {
-            image_ref: image.image_ref,
-            mime_type: "image/jpeg",
-            bytes: out_bytes,
-        },
-        Some((out_w, out_h)),
-    )
-}
-
-/// Caps a screenshot to `max_edge` pixels on its longest edge and transcodes it to `image/jpeg`.
-pub fn cap_screenshot_jpeg(image: AppImage, max_edge: u32) -> AppImage {
-    cap_screenshot_jpeg_with_dims(image, max_edge).0
-}
-
-/// Caps a screenshot for remote callers only, leaving local callers untouched.
-pub(super) fn cap_remote_screenshot_if_needed(
-    thread: &ThreadId,
-    bound: Option<&mut BoundWindow>,
-    value: &mut Value,
-    image: Option<AppImage>,
-) -> Option<AppImage> {
-    if !goat2_contracts::is_remote_app_thread(thread) {
-        return image;
-    }
-    image.map(|img| apply_remote_screenshot_cap(bound, value, img))
-}
-
-/// Applies [REMOTE_SCREENSHOT_MAX_EDGE] JPEG capping and updates `ScreenshotBasis` + metadata.
-pub(super) fn apply_remote_screenshot_cap(
-    bound: Option<&mut BoundWindow>,
-    value: &mut Value,
-    image: AppImage,
-) -> AppImage {
-    let (capped, dims) = cap_screenshot_jpeg_with_dims(image, REMOTE_SCREENSHOT_MAX_EDGE);
-    let Some((new_w, new_h)) = dims else {
-        return capped;
-    };
-    let new_w_f = f64::from(new_w);
-    let new_h_f = f64::from(new_h);
-    let mut updated_basis: Option<(f64, f64, f64)> = None;
-    if let Some(b) = bound
-        && let Some(shot) = b.latest_screenshot.as_mut()
-    {
-        shot.pixel_width = new_w_f;
-        shot.pixel_height = new_h_f;
-        if shot.basis.w > 0.0 {
-            shot.scale = new_w_f / shot.basis.w;
-        }
-        updated_basis = Some((shot.basis.w, shot.basis.h, shot.scale));
-        let (region_id, shot_clone) = (shot.region_id.clone(), shot.clone());
-        if let Some(entry) = b.screenshots.get_mut(&region_id) {
-            *entry = shot_clone;
-        }
-    }
-    if let Some(map) = value.as_object_mut() {
-        map.insert("mimeType".into(), json!("image/jpeg"));
-        for (k, v) in [("pixelWidth", new_w_f), ("pixelHeight", new_h_f)] {
-            if map.contains_key(k) {
-                map.insert(k.into(), js_number(v));
-            }
-        }
-        if let Some((rw, rh, scale)) = updated_basis {
-            if map.contains_key("scale") {
-                map.insert("scale".into(), js_number(scale));
-            }
-            if map.contains_key("pointsPerPixel") && new_w_f > 0.0 && new_h_f > 0.0 {
-                map.insert(
-                    "pointsPerPixel".into(),
-                    json!({"x": js_number(rw / new_w_f), "y": js_number(rh / new_h_f)}),
-                );
-            }
-        }
-    }
-    capped
 }
 
 impl CuaAppEngine {

@@ -1,8 +1,9 @@
 // HostClient layer 10: the host frame dispatcher (onFrame / applyFrame). The folds it runs on its maps live in
 // @goat2/client (frameRouter.ts, Part 3 Wave 6A); this layer owns the maps, the listeners and the effects.
-import { apply, isToolOutputFrame } from "../hostStore.ts";
+import { apply, cardsSettled, isToolOutputFrame } from "../hostStore.ts";
 import type { HostFrame, LogLine } from "@goat2/contracts-rs";
-import { agentCursorEvent, cardFrameStep, foldBrowserOwnerFrame, previewUnsupported, foldThreadAgentCursor, isPreviewSubscribeRefusal, isThreadInputStreamFrame, recordCleanupRun, scopeFrameThread, takeRefusedWatch, terminalErrorNotice, vcsBranchEvent, vcsStatusEvent, watchRefusal } from "../frameRouter.ts";
+import { receiveBrowserOwnerFrame } from "../threadCommands.ts";
+import { agentCursorEvent, cardFrameStep, previewUnsupported, foldThreadAgentCursor, isPreviewSubscribeRefusal, isThreadInputStreamFrame, recordCleanupRun, scopeFrameThread, takeRefusedWatch, terminalErrorNotice, vcsBranchEvent, vcsStatusEvent, watchRefusal } from "../frameRouter.ts";
 import { attributeAnonymousRejection } from "../rejectionAttribution.ts";
 import { collectAcceptedClientRequestIds } from "../outbox.ts";
 import { foldComputerUseState } from "../computerUseState.ts";
@@ -27,9 +28,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       return;
     }
     if (frame.type === "browser_tab_owner" || frame.type === "browser_tab_owners_caught_up") {
-      const step = foldBrowserOwnerFrame(this.browserOwners, this.browserOwnersReady, frame, this.snapshot.state.threads[frame.threadId]?.subId);
-      if (step === "clear") this.clearBrowserOwners(frame.threadId);
-      if (step === "notify") for (const listener of [...this.browserOwnerWatchers]) listener(frame);
+      receiveBrowserOwnerFrame(this.browserOwnerRegistry, frame, this.snapshot.state.threads[frame.threadId]?.subId);
       return;
     }
     if ((frame.type === "thread_caught_up" || frame.type === "thread_reset") && this.snapshot.state.threads[frame.threadId]?.subId === frame.subId) this.clearBrowserOwners(frame.threadId);
@@ -525,6 +524,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       return;
     }
     if (frame.type === "cards_reset" && frame.subId === this.snapshot.state.cardsSubId) {
+      this.cardsDropped = true;
       this.pageReads.cancel(true);
       this.projectPages.reset(frame.machine?.nodeId);
       if (!frame.machine) this.pageAnswers.length = 0;
@@ -570,9 +570,13 @@ export abstract class HostClientFrames extends HostClientConnection {
       if (this.projectPages.partial && this.watched.size) void this.lookupProjectCards([...this.watched.keys()]);
       this.replayKnownUnfenced.clear();
       this.set({ fromCache: false });
+      if (cardsSettled(this.snapshot.state)) this.cardsDropped = false;
       const perf = this.platform.perfHook();
       if (perf) perf("cards_caught_up", { cards: Object.keys(this.getSnapshot().state.cards).length });
-      this.saveCache();
+      // The first full sync of a subscription is kept at once; the pushes after it can wait.
+      if (this.cacheSavedFor === frame.subId) this.saveCacheLazily();
+      else this.saveCache();
+      this.cacheSavedFor = frame.subId;
       this.flushOutbox();
       this.subscribeViewsWaitingForTheirMachine();
     }

@@ -859,15 +859,13 @@ async fn an_oversized_message_in_small_fragments_is_refused() {
     .await;
     let rec = Arc::new(Recorder::default());
     let sub = subscribe(&peer.url, &rec, "", RoomTimings::default());
+    // The error follows the state, so waiting for the state alone can be too early.
     rec.until("the size refusal", |e| {
-        e.contains(&Ev::State("connected".into())) && e.contains(&Ev::State("disconnected".into()))
+        e.contains(&Ev::State("connected".into()))
+            && e.contains(&Ev::State("disconnected".into()))
+            && (has_error(e, "too long") || has_error(e, "Space limit"))
     })
     .await;
-    assert!(
-        has_error(&rec.all(), "too long") || has_error(&rec.all(), "Space limit"),
-        "{:?}",
-        rec.all()
-    );
     sub.stop();
 }
 

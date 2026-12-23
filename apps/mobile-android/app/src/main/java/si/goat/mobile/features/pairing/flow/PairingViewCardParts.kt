@@ -325,6 +325,7 @@ internal fun PairingCheckingContent(
     lastPairingCode: String?,
     codeVisible: Boolean,
     networkNotice: String?,
+    showsSpinner: Boolean,
     onCancelPairing: () -> Unit,
     onScanAgain: () -> Unit,
 ) {
@@ -336,7 +337,7 @@ internal fun PairingCheckingContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            CircularProgressIndicator(
+            if (showsSpinner) CircularProgressIndicator(
                 strokeWidth = 2.dp,
                 color = colors.foregroundMuted,
                 modifier = Modifier.size(20.dp),

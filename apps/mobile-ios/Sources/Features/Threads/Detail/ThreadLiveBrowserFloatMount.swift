@@ -16,12 +16,6 @@ struct ThreadLiveBrowserFloatMount: View {
         hasService && canOpen && isLoaded && !isDraft && !isOffline && !LiveSurfaceThreadIds.isRemoteMachineThread(threadID)
     }
 
-    static func hasBrowserWork(_ feed: ThreadFeedSource?) -> Bool {
-        feed?.entries.contains { entry in
-            if case .activity(let activity) = entry { activity.action == .browser } else { false }
-        } ?? false
-    }
-
     var body: some View {
         if let navigator {
             let actions = LiveSurfaceActions(thread: thread, navigator: navigator)
@@ -33,8 +27,7 @@ struct ThreadLiveBrowserFloatMount: View {
                ) {
                 LiveBrowserFloatOverlay(
                     ref: thread, service: service, actions: actions,
-                    isFocused: navigator.presentations.count <= layersAtAppear ?? navigator.presentations.count,
-                    hasBrowserWork: Self.hasBrowserWork(viewModel.feedDetail?.feed)
+                    isFocused: navigator.presentations.count <= layersAtAppear ?? navigator.presentations.count
                 )
                 .id("\(thread.environmentId)|\(thread.threadId)")
                 .padding(.top, 8)

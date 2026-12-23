@@ -8,6 +8,7 @@ public struct InboxTabView: View {
     @Environment(\.workspaceTabActive) private var isTabActive
     @Bindable public var workspace: WorkspaceViewModel
     @State private var viewModel: InboxViewModel
+    @State private var firstAnswer = InboxFirstAnswerModel()
     private let routes: InboxRoutes
 
     public init(workspace: WorkspaceViewModel) {
@@ -33,7 +34,7 @@ public struct InboxTabView: View {
         let machines = active ? workspace.machines : []
         let items = active ? inboxOrderedQueue(inboxLiveItems(workspace.inboxItems, machines: machines)) : []
         let liveNeedsYouCount = inboxNeedsYouCount(items: workspace.inboxItems, machines: workspace.machines)
-        let loading = active ? (workspace.loadPhase == .loading) : false
+        let loading = active ? (workspace.loadPhase == .loading || firstAnswer.isWaiting) : false
         let machineFilter = active ? inboxMachineFilter(routes: routes, localSelection: viewModel.selectedMachineID) : nil
         let machineScopedItems = active ? inboxMachineScopedQueue(
             items: items,
@@ -191,6 +192,7 @@ public struct InboxTabView: View {
                 #endif
             }
         }
+        .modifier(InboxFirstAnswerObserver(model: firstAnswer, workspace: workspace))
         .background(RNWorkspaceSurfaces.listCanvas(for: palette).color.ignoresSafeArea())
         // RN renders the inbox body only while it is visible (`inboxVisible = focused && tabActive`,
         // InboxTabScreen.tsx:337,392-404), so a tab switch or a screen pushed on top unmounts it and flushes
@@ -308,31 +310,12 @@ public struct InboxTabView: View {
                         : items.filter { filter.matches($0.kind) }.count
                     if filter == .all || count > 0 {
                         let active = viewModel.kindFilter == filter
-                        Button {
+                        InboxKindFilterChip(
+                            title: filter.localizedLabel(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+                            count: count, isSelected: active
+                        ) {
                             viewModel.kindFilter = filter
-                        } label: {
-                            let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-                            HStack(spacing: 6) {
-                                Text(filter.localizedLabel(locale: effectiveLocale))
-                                    .goatScaledFont(size: 13, weight: .medium)
-                                    .foregroundStyle(active ? palette.primaryForeground.color : palette.foreground.color)
-                                Text("\(count)")
-                                    .goatScaledFont(size: 13)
-                                    .foregroundStyle(active ? palette.primaryForeground.color : palette.foregroundMuted.color)
-                                    .goatTabularDigits()
-                            }
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                            .background(active ? palette.primary.color : RNWorkspaceSurfaces.rnGroupedCard(for: palette))
-                            .clipShape(Capsule())
-                            .overlay {
-                                if !active {
-                                    Capsule().stroke(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                                }
-                            }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(active ? .isSelected : [])
                     }
                 }
             }
@@ -400,5 +383,19 @@ public struct InboxTabView: View {
         case .resolved(let threadID, let machineID):
             routes.openThread(threadID, machineID)
         }
+    }
+}
+
+/// The shared chip, as the machine chip beside it and the strips of the other tabs.
+struct InboxKindFilterChip: View {
+    let title: String
+    let count: Int
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { WorkspaceChipLabel(label: title, count: count, isSelected: isSelected) }
+            .buttonStyle(WorkspaceChipStyle(isSelected: isSelected, isGlass: true))
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

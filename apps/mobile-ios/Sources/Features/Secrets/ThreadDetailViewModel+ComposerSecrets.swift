@@ -15,6 +15,11 @@ extension ThreadDetailViewModel {
                              "A private key can only go with a normal message. Remove it, or send it separately.")
     }
 
+    static var keyNeedsConnection: String {
+        SecretVaultL10n.pick("컴퓨터가 오프라인이라 비공개 키가 든 메시지는 보내지 않았어요. 연결된 뒤 다시 보내 주세요.",
+                             "The computer is offline, so a message with a private key was not sent. Send it again once connected.")
+    }
+
     /// While a queued message is edited, the chips are the ones it was queued with.
     var composerSecretChips: [PendingComposerSecretChip] {
         editingQueuedEntry == nil ? secretStore.chips(in: draftKey) : []
@@ -31,10 +36,7 @@ extension ThreadDetailViewModel {
         let chips = secretStore.chips(in: draftKey)
         guard !chips.isEmpty else { return text }
         if isMachineOffline, secretStore.hasValueChips(in: draftKey) {
-            sendErrorMessage = SecretVaultL10n.pick(
-                "컴퓨터가 오프라인이라 비공개 키가 든 메시지는 보내지 않았어요. 연결된 뒤 다시 보내 주세요.",
-                "The computer is offline, so a message with a private key was not sent. Send it again once connected."
-            )
+            sendErrorMessage = Self.keyNeedsConnection
             return nil
         }
         return SentSecretReferences.joined(text, trailing: chips.map(\.messageToken).joined(separator: " "))
@@ -43,10 +45,11 @@ extension ThreadDetailViewModel {
     /// Chips that the message being sent names. Chips added later stay in the composer.
     var outgoingSecretIDs: Set<UUID> { Set(composerSecretChips.map(\.id)) }
 
-    /// The host has the message. Its keys may now answer a request that opens from here on.
-    func secretsDispatched(_ ids: Set<UUID>) {
+    /// The host has the message. Its keys may now answer a request that opens from here on, or since `openBefore` when that the
+    /// host has it was learned late.
+    func secretsDispatched(_ ids: Set<UUID>, openBefore: Set<String>? = nil) {
         guard !ids.isEmpty else { return }
-        secretStore.markDispatched(ids, in: draftKey, openRequestIDs: openSecretRequestIDs)
+        secretStore.markDispatched(ids, in: draftKey, openRequestIDs: openBefore ?? openSecretRequestIDs)
     }
 
     /// The message waits on this phone. A key cannot wait with it, so the key is dropped and the person is told.

@@ -85,15 +85,42 @@ pub(super) fn analyze_request(
     })
 }
 
+/// Forgets every picture of a tab whose page is about to be laid out again, whichever binding it
+/// was delivered to. Its pixels are then refused until the next screenshot.
+fn forget_pictures(table: &mut super::super::child::Bindings, tab_ref: &ScreenTabRef) {
+    for stored in table.tabs.values_mut() {
+        if stored.tab.tab_id == tab_ref.tab_id {
+            stored.shots.clear();
+        }
+    }
+}
+
 /// Remembers that this cell emulated the tab (the latest ref wins), so the cell end resets it.
-pub(super) fn note_emulated(tabs: &Mutex<super::super::child::Bindings>, tab_ref: &ScreenTabRef) {
+pub(super) fn note_emulated(
+    tabs: &Mutex<super::super::child::Bindings>,
+    tab_ref: &ScreenTabRef,
+    emulation: &ScreenTabEmulation,
+) {
+    // offline and latencyMs leave the page where it is.
+    let lays_out = emulation.viewport.is_some()
+        || emulation.color_scheme.is_some()
+        || emulation.reduced_motion.is_some();
     let mut table = tabs
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if lays_out {
+        forget_pictures(&mut table, tab_ref);
+    }
+    let before = table
+        .emulated_tabs
+        .iter()
+        .any(|(known, lays_out)| known.tab_id == tab_ref.tab_id && *lays_out);
     table
         .emulated_tabs
-        .retain(|known| known.tab_id != tab_ref.tab_id);
-    table.emulated_tabs.push(tab_ref.clone());
+        .retain(|(known, _)| known.tab_id != tab_ref.tab_id);
+    table
+        .emulated_tabs
+        .push((tab_ref.clone(), lays_out || before));
 }
 
 /// Forgets a tab whose emulation was just cleared by the cell itself.
@@ -101,9 +128,10 @@ pub(super) fn note_reset(tabs: &Mutex<super::super::child::Bindings>, tab_ref: &
     let mut table = tabs
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    forget_pictures(&mut table, tab_ref);
     table
         .emulated_tabs
-        .retain(|known| known.tab_id != tab_ref.tab_id);
+        .retain(|(known, _)| known.tab_id != tab_ref.tab_id);
 }
 
 /// A network or ws_frames reply cut to the cell's return budget: the oldest entries go first and
@@ -131,24 +159,29 @@ pub(super) fn fit_entries(mut value: Value, truncated: bool, max_bytes: usize) -
 /// Clears emulation on every tab the cell emulated. The supervisor calls it after every cell,
 /// stopped cells included. A refusal (closed tab, replaced guest, person in control) needs no
 /// retry here: the desktop then owns the clear and retries it until it lands (a JS dialog
-/// defers it until the dialog closes).
+/// defers it until the dialog closes). A picture taken under an emulated layout does not outlive
+/// it: the agent sees it only after this, when its pixels lie elsewhere on the page.
 pub(in crate::screen) async fn reset_cell_emulation(
     port: Option<&dyn TabPort>,
     thread: &str,
     bindings: &Mutex<super::super::child::Bindings>,
 ) -> usize {
-    let tabs = std::mem::take(
-        &mut bindings
+    let tabs = {
+        let mut table = bindings
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .emulated_tabs,
-    );
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tabs = std::mem::take(&mut table.emulated_tabs);
+        for (tab_ref, _) in tabs.iter().filter(|(_, lays_out)| *lays_out) {
+            forget_pictures(&mut table, tab_ref);
+        }
+        tabs
+    };
     let Some(port) = port else {
         return 0;
     };
     let thread = goat2_contracts::ThreadId::new(thread);
     let mut sent = 0;
-    for tab_ref in tabs {
+    for (tab_ref, _) in tabs {
         let reset = ScreenTabEmulation {
             reset: Some(true),
             ..ScreenTabEmulation::default()

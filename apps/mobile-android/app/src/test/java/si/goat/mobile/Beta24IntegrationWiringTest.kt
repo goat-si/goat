@@ -130,7 +130,7 @@ class Beta24IntegrationWiringTest {
         val rustFields = Regex("pub (\\w+):").findAll(rustRecord)
             .map { field -> field.groupValues[1].replace(Regex("_(\\w)")) { it.groupValues[1].uppercase() } }.toSet()
         val kotlinFields = RustRemoteCommandGateFlags::class.java.declaredFields
-            .map { it.name }.filter { it.startsWith("remote") }.toSet()
+            .map { it.name }.filterNot { "$" in it }.toSet()
         assertEquals("The Kotlin record has the fields of the Rust one", rustFields, kotlinFields)
         for ((direction, body) in listOf(
             "to Rust" to mappers.substringAfter("fun toFfiGateFlags(").substringBefore("\n    )"),

@@ -252,6 +252,8 @@ data class PullRequestCapabilities(
     val mentions: Boolean = false,
     val workflowRuns: Boolean = false,
     val forgeActions: Set<PullRequestForgeActionKind> = emptySet(),
+    /** The merge methods this provider can tie to an expected head; a merge with any other method is refused with one. */
+    val expectedHeadMergeMethods: List<PullRequestMergeMethod> = emptyList(),
 )
 
 /** PullRequestViewerPermissions (pullRequest.ts:328-339). Null means the host did not report it. */

@@ -188,6 +188,8 @@ public protocol ProjectsManagerClient: Sendable {
     /// RN projectEnvironment.createNew: the host creates the folder and repository and reports a commit failure
     /// without failing the create (AddProjectScreen.tsx:768-781).
     func createNewProject(environmentID: String, name: String) async throws -> NewProjectCreation
+    /// The accounts a computer can publish a new project with.
+    func newProjectPublishTargets(environmentID: String) async throws -> [NewProjectPublishTarget]
     /// RN sourceControlEnvironment.publishRepository with visibility "private" (AddProjectScreen.tsx:782-799).
     func publishRepository(environmentID: String, cwd: String, providerID: String, repository: String) async throws
     /// RN waitForProject: the project once its create event reached this device, or nil after the timeout
@@ -197,6 +199,11 @@ public protocol ProjectsManagerClient: Sendable {
     func startProjectClone(environmentID: String, projectID: String, title: String, remoteURL: String, destinationPath: String) async throws -> String
     func lookupRepository(environmentID: String, providerID: String, query: String) async throws -> AddProjectRepositoryRef
     func cloneRepository(environmentID: String, remoteURL: String, destinationPath: String) async throws -> ManagedProjectGroup
+}
+
+public extension ProjectsManagerClient {
+    /// Clients whose computers already carry them (`AddProjectEnvironment.newProjectPublishTargets`).
+    func newProjectPublishTargets(environmentID: String) async throws -> [NewProjectPublishTarget] { [] }
 }
 
 public enum ProjectCopy {

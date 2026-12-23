@@ -80,6 +80,10 @@ impl crate::cua::live_frames::LiveControlProvider for EngineLiveControlProvider 
         self.0.live_frames_signal.clone()
     }
 
+    fn window_closed(&self, thread: &ThreadId, pid: u32, window_id: u64) {
+        self.0.remove_live_target(thread, pid, window_id);
+    }
+
     fn target_viewport_size(
         &self,
         watch: &crate::cua::live_frames::PreviewFrameWatch,

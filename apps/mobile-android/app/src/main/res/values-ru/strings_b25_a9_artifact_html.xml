@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b25_a9_too_large">Слишком большой размер для предпросмотра. Ограничение: %1$s. Весь текст есть в разделе «Исходник».</string>
+    <string name="b25_a9_size_mb">%1$d МБ</string>
+    <string name="b25_a9_size_kb">%1$d КБ</string>
+</resources>

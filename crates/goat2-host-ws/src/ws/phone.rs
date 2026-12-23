@@ -1085,6 +1085,17 @@ impl PhoneSession {
         still_active(&self.gate, &self.phones, &self.temp_web, &self.client)
     }
 
+    /// This session as the sender of a sealed secret frame. A temporary web session has no device key.
+    pub(super) fn sealed_sender(&self) -> crate::api::SealedSender {
+        match self.client.as_ref() {
+            PhoneDeliveryClient::Client(c) => crate::api::SealedSender::Phone {
+                id: c.id.clone(),
+                noise_pub: c.noise_pub.clone(),
+            },
+            PhoneDeliveryClient::TemporaryWeb(_) => crate::api::SealedSender::WebSession,
+        }
+    }
+
     /// The same check as [Self::is_still_active], readable by the command while it runs.
     pub(super) fn authority(&self) -> goat2_host_mesh::caller_authority::CallerAuthority {
         let gate = self.gate.clone();
@@ -1358,10 +1369,12 @@ async fn phone_connection(
         let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
         return;
     }
+    let sender = session.sealed_sender();
     Box::pin(connection(
         socket,
         phone_app(app.host, app.options, app.inbox_wires),
         Some(session),
+        sender,
     ))
     .await;
 }

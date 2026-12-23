@@ -114,6 +114,9 @@ internal class LiveOptimisticAttachmentCache(
     }
 }
 
+/** The [CoreValueResult.Failure.errorCode] of a device request this version of the host has no route for. */
+internal const val DEVICE_ROUTE_MISSING = "device_route_missing"
+
 /**
  * Carries the status and JSON body of a refused `/api/account/` request through [CoreValueResult.Failure], whose
  * message keeps only the HTTP status. The body can name the account, so callers must not log a failure's error code.
@@ -186,7 +189,7 @@ internal class LiveGoatCoreClientLiveViewRpc(
                 404, 405, 501 -> CoreValueResult.Failure(
                     "This paired host does not expose device previews over the phone tunnel yet (HTTP $status).",
                     isUnavailable = true,
-                    errorCode = HostHttpErrorBody.encode(path, status, body),
+                    errorCode = HostHttpErrorBody.encode(path, status, body) ?: DEVICE_ROUTE_MISSING,
                 )
                 else -> CoreValueResult.Failure(
                     "Device request failed (HTTP $status).",
@@ -249,8 +252,8 @@ internal class LiveGoatCoreClientHostDelegates :
     // ThreadExtendedActionsClient
     override suspend fun clearThreadSession(threadId: String) = actions.clearThreadSession(threadId)
     override suspend fun createSideChat(threadId: String, prompt: String?) = actions.createSideChat(threadId, prompt)
-    override suspend fun rewindThreadBranch(threadId: String, targetRunId: String, newText: String?) =
-        actions.rewindThreadBranch(threadId, targetRunId, newText)
+    override suspend fun rewindThreadBranch(threadId: String, targetRunId: String, newText: String?, clientRequestId: String?) =
+        actions.rewindThreadBranch(threadId, targetRunId, newText, clientRequestId)
     override suspend fun switchThreadBranch(threadId: String, targetRunId: String) = actions.switchThreadBranch(threadId, targetRunId)
     override suspend fun preCompactForkThread(threadId: String) = actions.preCompactForkThread(threadId)
     override suspend fun sendChatApproval(threadId: String, text: String, binding: ChatApprovalBinding) =

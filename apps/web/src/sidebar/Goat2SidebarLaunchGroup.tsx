@@ -7,11 +7,11 @@
 import { memo, useState, type ReactNode } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import type { SidebarPartitionResult } from "./sidebarPartitionCache.ts";
-import {
-  type summarizeLaunchGroup,
-  type LaunchChildState,
-  type LaunchFoldThread,
-} from "@goat2/client-runtime/state/launch-fold";
+import type {
+  summarizeLaunchGroup,
+  LaunchFoldThread,
+} from "@goat2/client/runtime/state/launchFold";
+import type { LaunchChildState } from "@goat2/client/runtime/shared/threadLaunchState";
 import { ChevronRightIcon } from "../components/solar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";

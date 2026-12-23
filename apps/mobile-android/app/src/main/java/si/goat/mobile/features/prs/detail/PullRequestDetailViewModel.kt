@@ -23,6 +23,7 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.NewTaskProjectRef
 import si.goat.mobile.features.prs.data.ChangeRequestTerminology
 import si.goat.mobile.features.prs.data.PullRequestAction
+import si.goat.mobile.features.prs.data.PullRequestDetail
 import si.goat.mobile.features.prs.data.PullRequestActionInput
 import si.goat.mobile.features.prs.data.PullRequestMergeMethod
 import si.goat.mobile.features.prs.data.PullRequestReactionContent
@@ -37,9 +38,6 @@ import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
-
-/** The computer accepts the head this phone saw only for these and refuses any other action with one (pr_writes_authorization.rs). */
-private val HEAD_BOUND_ACTIONS = setOf(PullRequestAction.MERGE, PullRequestAction.ENABLE_AUTO_MERGE)
 
 /**
  * State holder for the PullRequest detail route (RN `PullRequestRouteScreen.tsx:1-790`,
@@ -198,7 +196,7 @@ class PullRequestDetailViewModel(
             PullRequestAction.MERGE,
             PullRequestAction.ENABLE_AUTO_MERGE,
             PullRequestAction.DISABLE_AUTO_MERGE,
-            -> performMergeAction(pending.action, pending.mergeMethod)
+            -> performMergeAction(pending.action, pending.mergeMethod, pending.seen ?: return)
             else -> performAction(pending.action)
         }
     }
@@ -213,7 +211,7 @@ class PullRequestDetailViewModel(
                 val curTarget = activeTarget
                 val result = coreClient.runPullRequestAction(
                     PullRequestActionInput(
-                        curTarget.ref, action, headSha = pr.headSha.takeIf { action in HEAD_BOUND_ACTIONS }, updateMethod = updateMethod,
+                        curTarget.ref, action, headSha = mergeHeadSha(pr, action, method = null), updateMethod = updateMethod,
                     ),
                 )
                 _state.update { it.copy(actionBusy = false) }
@@ -234,19 +232,21 @@ class PullRequestDetailViewModel(
         }
     }
 
-    private fun performMergeAction(action: PullRequestAction, method: PullRequestMergeMethod?) {
-        val current = _state.value
-        val pr = current.detail ?: return
-        if (current.mergeBusy) return
+    /** [pr] is what the person saw when they asked for it, which the page may no longer show. */
+    private fun performMergeAction(action: PullRequestAction, method: PullRequestMergeMethod?, pr: PullRequestDetail) {
+        if (_state.value.mergeBusy) return
         _state.update { it.copy(mergeBusy = true) }
         scope.launch(dispatcher) {
             try {
                 val curTarget = activeTarget
+                newCommitProblem(coreClient, curTarget, pr, action, method)?.let { problem ->
+                    return@launch fetchAll(isRefresh = true).also { _state.update { it.copy(alert = problem) } }
+                }
                 val result = coreClient.runPullRequestAction(
                     PullRequestActionInput(
                         ref = curTarget.ref,
                         action = action,
-                        headSha = pr.headSha.takeIf { action in HEAD_BOUND_ACTIONS },
+                        headSha = mergeHeadSha(pr, action, method),
                         mergeMethod = if (action == PullRequestAction.DISABLE_AUTO_MERGE) null else method,
                     ),
                 )

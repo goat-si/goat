@@ -4,10 +4,11 @@ import XCTest
 
 /// A machine on a slow link: `read_page` is answered only when the test says so, saved pages live in a store that outlives the
 /// client, and every frame that leaves the phone is kept in order.
-final class SlowNetBridge: NativeClientBridgeProtocol, NativeThreadBaselineCacheBridge, @unchecked Sendable {
+final class SlowNetBridge: NativeClientBridgeProtocol, NativeThreadBaselineCacheBridge, NativeTopicSubscriptionIDBridge, @unchecked Sendable {
     struct Sent: Equatable {
         let kind: String
         let params: String
+        var cursor: String?
         func value(_ key: String) -> Any? { LiveGoatCoreClientProjections.parseJSONObject(params)?[key] }
     }
 
@@ -16,10 +17,37 @@ final class SlowNetBridge: NativeClientBridgeProtocol, NativeThreadBaselineCache
     private var storedSent: [Sent] = []
     private var storedPages: [String: NativeThreadBaselineRecord] = [:]
     private var storedAnswersPages = true
+    private var storedHoldsOlder = false
     private var storedLines: [[String: Any]] = []
     private var storedHeld: [(requestID: String, params: String)] = []
     private var storedUnsubscribed: [String] = []
 
+    private var storedRaw: [String] = []
+    private var storedOrder: [String] = []
+    private var storedFeeds: [String] = []
+    private var storedLiveText: String?
+    private var storedNamesFeeds = false
+
+    /// Surface claims and thread feeds in the order they left the phone.
+    var order: [String] { lock.withLock { storedOrder } }
+    func clearOrder() { lock.withLock { storedOrder = [] } }
+    /// The thread feeds the machine still sends, by the text they were opened with. The Rust client ends all feeds of one text.
+    var openThreadFeeds: [String] { lock.withLock { storedFeeds } }
+    /// The machine ended every feed on its own.
+    func endFeedsOnTheMachine() { lock.withLock { storedFeeds = [] } }
+    /// The reply text the Rust client holds for the thread on screen.
+    var liveText: String? {
+        get { lock.withLock { storedLiveText } }
+        set { lock.withLock { storedLiveText = newValue } }
+    }
+    /// The Rust client says which subscription a feed got: "feed-1" for the first thread feed.
+    var namesFeeds: Bool {
+        get { lock.withLock { storedNamesFeeds } }
+        set { lock.withLock { storedNamesFeeds = newValue } }
+    }
+
+    /// Frames sent as they are, such as `resync_item`.
+    var rawTexts: [String] { lock.withLock { storedRaw } }
     var sent: [Sent] { lock.withLock { storedSent } }
     var pages: [Sent] { sent.filter { $0.kind == "read_page" } }
     /// The newest pages asked for, without older ones and the one-line probe.
@@ -33,6 +61,12 @@ final class SlowNetBridge: NativeClientBridgeProtocol, NativeThreadBaselineCache
     var answersPages: Bool {
         get { lock.withLock { storedAnswersPages } }
         set { lock.withLock { storedAnswersPages = newValue } }
+    }
+
+    /// Leaves requests for older lines waiting while the newest page is answered.
+    var holdsOlderPages: Bool {
+        get { lock.withLock { storedHoldsOlder } }
+        set { lock.withLock { storedHoldsOlder = newValue } }
     }
 
     /// The thread's whole log on the machine.
@@ -74,20 +108,35 @@ final class SlowNetBridge: NativeClientBridgeProtocol, NativeThreadBaselineCache
             )
         }
         let requestID = "page-\(UUID().uuidString)"
-        if answersPages { answer(requestID, paramsJSON) } else { lock.withLock { storedHeld.append((requestID, paramsJSON)) } }
+        let before = (LiveGoatCoreClientProjections.parseJSONObject(paramsJSON)?["before"] as? NSNumber)?.int64Value
+        let holds = holdsOlderPages && before != LiveGoatCoreClientProjections.maxSafeWireInteger
+        if answersPages, !holds { answer(requestID, paramsJSON) } else { lock.withLock { storedHeld.append((requestID, paramsJSON)) } }
         return requestID
     }
 
     func subscribeTopic(socketID: String, environmentID: String, topic: String, paramsJSON: String?, cursor: String?) throws {
-        lock.withLock { storedSent.append(Sent(kind: topic, params: paramsJSON ?? "{}")) }
+        lock.withLock {
+            storedSent.append(Sent(kind: topic, params: paramsJSON ?? "{}", cursor: cursor))
+            guard topic == "subscribe_thread" else { return }
+            storedOrder.append(topic)
+            storedFeeds.append(paramsJSON ?? "{}")
+        }
         try inner.subscribeTopic(socketID: socketID, environmentID: environmentID, topic: topic, paramsJSON: paramsJSON, cursor: cursor)
     }
 
     func recordUnsubscribe(topic: String, paramsJSON: String?) {
-        lock.withLock { storedUnsubscribed.append("\(topic) \(paramsJSON ?? "")") }
+        lock.withLock {
+            storedUnsubscribed.append("\(topic) \(paramsJSON ?? "")")
+            storedOrder.append("un\(topic)")
+            storedFeeds.removeAll { $0 == paramsJSON }
+        }
     }
 
     // MARK: Saved pages
+
+    func subscriptionID(environmentID: String, topic: String, paramsJSON: String?) -> String? {
+        lock.withLock { storedNamesFeeds ? "feed-\(storedSent.filter { $0.kind == "subscribe_thread" }.count)" : nil }
+    }
 
     func threadBaselineScopeKey(environmentID: String, threadID: String) -> String { "\(environmentID):\(threadID)" }
     func loadThreadBaseline(environmentID: String, threadID: String) throws -> NativeThreadBaselineRecord? {
@@ -106,14 +155,20 @@ final class SlowNetBridge: NativeClientBridgeProtocol, NativeThreadBaselineCache
     func subscribeWake(_ onWake: @escaping @Sendable () -> Void) throws -> UInt64 { try inner.subscribeWake(onWake) }
     func unsubscribeWake(token: UInt64) { inner.unsubscribeWake(token: token) }
     func drainChanges(maxItems: UInt32) -> NativeChangeBatch { inner.drainChanges(maxItems: maxItems) }
-    func setActiveSurface(_ surface: NativeClientSurface) { inner.setActiveSurface(surface) }
+    func setActiveSurface(_ surface: NativeClientSurface) {
+        lock.withLock { storedOrder.append("surface") }
+        inner.setActiveSurface(surface)
+    }
     func metricsSnapshot() -> FfiBoundaryMetricsSnapshot { inner.metricsSnapshot() }
     func canonicalMethodName(_ method: String) -> String { method }
     func openManagedSocket(environmentID: String, request: PenOpenSocketRequest) throws {
         try inner.openManagedSocket(environmentID: environmentID, request: request)
     }
     func closeManagedSocket(socketID: String, reason: String) { inner.closeManagedSocket(socketID: socketID, reason: reason) }
-    func sendRawText(socketID: String, text: String) throws { try inner.sendRawText(socketID: socketID, text: text) }
+    func sendRawText(socketID: String, text: String) throws {
+        lock.withLock { storedRaw.append(text) }
+        try inner.sendRawText(socketID: socketID, text: text)
+    }
     func newPhoneIdentity() throws -> PenPhoneIdentityRecord { try inner.newPhoneIdentity() }
     func phoneIdentity(fromNoiseKeyB64 key: String) throws -> PenPhoneIdentityRecord { try inner.phoneIdentity(fromNoiseKeyB64: key) }
     func pairOpen(request: PenPairingDialRequest) throws -> PenPairingOpenedRecord { try inner.pairOpen(request: request) }
@@ -125,7 +180,7 @@ final class SlowNetBridge: NativeClientBridgeProtocol, NativeThreadBaselineCache
         try inner.queryShellCards(environmentID: environmentID, limit: limit)
     }
     func listActivityItems(environmentID: String?) throws -> [NativeActivityItemRecord] { try inner.listActivityItems(environmentID: environmentID) }
-    func activeMarkdownSnapshot(environmentID: String, threadID: String) -> String? { nil }
+    func activeMarkdownSnapshot(environmentID: String, threadID: String) -> String? { liveText }
     func enqueueOutbox(
         entryID: String, clientRequestID: String, environmentID: String, scopeID: String, kind: NativeOutboxKind, payloadJSON: String,
         attachmentPaths: [String]
@@ -148,6 +203,11 @@ final class SlowNetBridge: NativeClientBridgeProtocol, NativeThreadBaselineCache
     func willEnterForeground() -> NativeLifecycleReport { inner.willEnterForeground() }
     func didBecomeActive() -> NativeLifecycleReport { inner.didBecomeActive() }
     func trimMemory() -> NativeTrimReport { inner.trimMemory() }
+    func penHttpUpload(
+        request: PenHttpUploadRequest, progress: @escaping @Sendable (_ bytesSent: UInt64, _ totalBytes: UInt64) -> Void
+    ) async throws -> PenHttpUploadResponse {
+        try await inner.penHttpUpload(request: request, progress: progress)
+    }
     func setInboundFrameHandler(_ handler: (@Sendable (String, String, String) -> Void)?) { inner.setInboundFrameHandler(handler) }
     func setSocketCloseDetailHandler(_ handler: (@Sendable (String, String, UInt16, String, String?) -> Void)?) {
         inner.setSocketCloseDetailHandler(handler)

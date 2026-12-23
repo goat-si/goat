@@ -88,6 +88,8 @@ struct FakeState {
     input_orientations: Vec<Orientation>,
     stop_media_delay: Duration,
     stop_media_error: Option<PhysicalIosError>,
+    revoke_error: Option<PhysicalIosError>,
+    close_tunnel_error: Option<PhysicalIosError>,
     next_obs_counter: u32,
     apps: Vec<InstalledAppInfo>,
     stream_ws_url: String,
@@ -162,6 +164,8 @@ impl Default for FakeState {
             input_orientations: Vec::new(),
             stop_media_delay: Duration::ZERO,
             stop_media_error: None,
+            revoke_error: None,
+            close_tunnel_error: None,
             next_obs_counter: 0,
             apps: vec![
                 InstalledAppInfo {
@@ -483,15 +487,12 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
     }
 
     async fn revoke_control(&self, udid: &str, epoch: u64) -> Result<(), PhysicalIosError> {
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .push(BackendCall::RevokeControl {
-                udid: udid.into(),
-                epoch,
-            });
-        Ok(())
+        let mut s = self.state.lock().unwrap();
+        s.calls.push(BackendCall::RevokeControl {
+            udid: udid.into(),
+            epoch,
+        });
+        s.revoke_error.clone().map_or(Ok(()), Err)
     }
 
     async fn ax_elements(&self, _udid: &str) -> Result<Value, PhysicalIosError> {
@@ -529,12 +530,9 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
     }
 
     async fn close_tunnel(&self, udid: &str) -> Result<(), PhysicalIosError> {
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .push(BackendCall::CloseTunnel(udid.into()));
-        Ok(())
+        let mut s = self.state.lock().unwrap();
+        s.calls.push(BackendCall::CloseTunnel(udid.into()));
+        s.close_tunnel_error.clone().map_or(Ok(()), Err)
     }
 
     async fn stop_sidecar(&self) -> Result<(), PhysicalIosError> {
@@ -670,13 +668,22 @@ fn device_class_scale_ios_version_and_lan_wifi_host_rules() {
         (2.0, false)
     );
 
-    // R5 iOS >= 27.0 live video gate
-    assert!(ensure_live_video_ios_version("27.0").is_ok());
-    assert!(ensure_live_video_ios_version("27.2.1").is_ok());
-    assert_eq!(
-        ensure_live_video_ios_version("26.4"),
-        Err(PhysicalIosError::UnsupportedIosVersion)
-    );
+    // Discovery reports the version with or without the OS name.
+    for (raw, major) in [
+        ("18.6.2", Some(18)),
+        ("iOS 18.6.2", Some(18)),
+        ("iPadOS 18.6.2", Some(18)),
+        (" ios 26.1 ", Some(26)),
+        ("iOS 27.0", Some(27)),
+        ("27", Some(27)),
+        ("", None),
+        ("iOS", None),
+        ("iOS x.1", None),
+        ("18..6", None),
+        ("Android 15", None),
+    ] {
+        assert_eq!(parse_ios_major_version(raw), major, "{raw:?}");
+    }
 
     // LAN Ethernet wifi_host allowed; Tailscale CGNAT & public VPN/remote blocked
     assert!(validate_lan_wifi_host("192.168.1.42").is_ok());
@@ -1147,7 +1154,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         PhysicalIosError::ControlLockHeld
     );
     // Disabling control mode revokes control lock + signals revocations + releases HID
-    let rev_rx = service.subscribe_revocations();
+    let rev_rx = service.subscribe_device_revocations(UDID);
     service.set_control_mode(UDID, false).await.unwrap();
     assert!(rev_rx.has_changed().unwrap());
     assert!(
@@ -2878,7 +2885,7 @@ fn sidecar_normalizes_dom_special_keys_modifiers_buttons_and_stream_formats() {
 }
 
 #[tokio::test]
-async fn untrusted_device_stream_reports_pairing_before_version_check() {
+async fn untrusted_device_stream_reports_pairing_and_an_older_ios_is_not_refused_by_version() {
     let Some(python) = find_python310_for_test().await else {
         return;
     };
@@ -2915,7 +2922,10 @@ async fn untrusted_device_stream_reports_pairing_before_version_check() {
     backend.stop_sidecar().await.unwrap();
     assert_eq!(devices.len(), 2);
     assert_eq!(untrusted, Some(PhysicalIosError::PairingRequired));
-    assert_eq!(older, Some(PhysicalIosError::UnsupportedIosVersion));
+    assert_eq!(
+        older, None,
+        "the iOS version alone never refuses live video"
+    );
 }
 
 #[tokio::test]
@@ -4433,3 +4443,6 @@ fn upstream_detail_is_a_code_and_fixed_diagnostics_only() {
         None
     );
 }
+
+#[path = "device_presence_tests.rs"]
+mod device_presence_tests;

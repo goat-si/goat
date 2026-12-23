@@ -6,7 +6,6 @@ import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   analyzePerfGuardsInFile,
-  analyzeRpcProtocolRaceFirst,
   analyzeSortComparatorDateParse,
   analyzeSqliteGuards,
   analyzeSyncCallbackCardsScan,
@@ -287,7 +286,7 @@ describe("perf-guards: Guard 4 (sort-comparator-date-parse)", () => {
         return rows.toSorted(compareByAt);
       }
     `;
-    assert.equal(analyzeSortComparatorDateParse("packages/client-runtime/src/state/order.ts", bad).length, 3);
+    assert.equal(analyzeSortComparatorDateParse("packages/goat2-client/runtime/state/order.ts", bad).length, 3);
 
     // Lexical scoping: inner clean `compare` must not collide with an outer Date.parse `compare`.
     const scoped = `
@@ -300,7 +299,7 @@ describe("perf-guards: Guard 4 (sort-comparator-date-parse)", () => {
         return rows.toSorted(compare);
       }
     `;
-    assert.equal(analyzeSortComparatorDateParse("packages/client-runtime/src/state/order.ts", scoped).length, 0);
+    assert.equal(analyzeSortComparatorDateParse("packages/goat2-client/runtime/state/order.ts", scoped).length, 0);
   });
 });
 
@@ -410,52 +409,6 @@ describe("perf-guards: the UniFFI guard reads the native bridges", () => {
   });
 });
 
-describe("perf-guards: Guard 7 (rpc-protocol-racefirst-pull)", () => {
-  test("flags direct, standalone, piped, and aliased reader.pull raceFirst while ignoring unrelated handshake races", () => {
-    const badDirect = `
-      import * as Effect from "effect/Effect";
-      export const wrap = (reader: any, expired: any) => ({
-        ...reader,
-        pull: reader.pull.pipe(Effect.raceFirst(Deferred.await(expired))),
-      });
-    `;
-    assert.equal(
-      analyzeRpcProtocolRaceFirst("packages/client-runtime/src/rpc/protocol.ts", badDirect).length,
-      1,
-    );
-
-    const badStandaloneAndAliased = `
-      import { raceFirst as race } from "effect/Effect";
-      export const wrap = (reader: any, expired: any) => {
-        const nextFrame = reader.pull;
-        const a = Effect.raceFirst(reader.pull, expired);
-        const b = race(nextFrame, expired);
-        return [a, b];
-      };
-    `;
-    assert.equal(
-      analyzeRpcProtocolRaceFirst("packages/client-runtime/src/rpc/protocol.ts", badStandaloneAndAliased).length,
-      2,
-    );
-
-    // Unrelated raceFirst inside Effect.gen beside a compliant reader.pull must NOT be flagged.
-    const unrelatedInReaderGen = `
-      import * as Effect from "effect/Effect";
-      export const socket = {
-        reader: Effect.gen(function* () {
-          const reader = yield* base.reader;
-          yield* Effect.raceFirst(handshake, timeout);
-          return { ...reader, pull: reader.pull };
-        }),
-      };
-    `;
-    assert.equal(
-      analyzeRpcProtocolRaceFirst("packages/client-runtime/src/rpc/protocol.ts", unrelatedInReaderGen).length,
-      0,
-    );
-  });
-});
-
 describe("perf-guards: site-keyed shrink-only allowlist and CLI protection", () => {
   test("fails on same-file site replacement (1 -> 1 swap), fails on stale site, refuses to raise, and --init refuses overwrite", () => {
     const repoA = makeVirtualRepo({
@@ -553,7 +506,7 @@ describe("perf-guards: site-keyed shrink-only allowlist and CLI protection", () 
       },
       {
         id: "sort-comparator-date-parse",
-        file: "packages/client-runtime/src/state/syntheticSort.ts",
+        file: "packages/goat2-client/runtime/state/syntheticSort.ts",
         content: `export const s = (xs: Array<{ t: string }>) => xs.sort((a, b) => Date.parse(a.t) - Date.parse(b.t));`,
       },
       {
@@ -565,11 +518,6 @@ describe("perf-guards: site-keyed shrink-only allowlist and CLI protection", () 
         id: "uniffi-strong-self-listener",
         file: "native/ios/Packages/GoatMobileKit/Sources/GoatPenCore/SyntheticBridge.swift",
         content: `class B { func s() throws { _ = try engine.subscribe(listener: self) } }`,
-      },
-      {
-        id: "rpc-protocol-racefirst-pull",
-        file: "packages/client-runtime/src/rpc/protocol.ts",
-        content: `export const extraWrap = (reader: any, d: any) => { const next = reader.pull; return next.pipe(Effect.raceFirst(d)); };`,
       },
     ];
 

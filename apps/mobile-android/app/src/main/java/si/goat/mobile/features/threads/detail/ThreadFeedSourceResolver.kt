@@ -159,12 +159,14 @@ object ThreadFeedSourceResolver {
                     lifecycle = lifecycle, action = action, label = call.summary.ifBlank { call.toolName },
                     callText = effectiveCallText, detail = detail, exitCode = call.exitCode,
                     lineCounts = lineCounts,
+                    commandActions = if (kind == ThreadFeedItemKind.COMMAND_EXECUTION) ThreadItemFactsStore.of(item.id)?.commandActions.orEmpty() else emptyList(),
                     indicatesFailure = call.status == ToolCallStatus.FAILED,
                     isUsageLimit = call.isUsageLimit,
                     inlineAppItemId = item.id.takeIf { item.hasInlineApp },
                     inlineAppRevision = item.revision,
                     threadCardTargets = item.threadCardTargets,
                     wasInterrupted = item.wasInterrupted,
+                    isStreaming = kind == ThreadFeedItemKind.REASONING && lifecycle == ThreadFeedLifecycle.IN_PROGRESS,
                 )))
             }
             if (item.diff != null || item.kind == ThreadMessageKind.DIFF) {
@@ -222,6 +224,7 @@ object ThreadFeedSourceResolver {
         return ThreadFeedSource(
             entries, latestRun = run,
             activeWorkStartedAt = if (run?.isUnsettled == true || isStreaming) run?.startedAt ?: lastPrompt else null,
+            isWorking = run?.isUnsettled == true || isStreaming,
             runlessWorkActive = isStreaming && run == null,
             timingKnown = boundaries.isNotEmpty() || items.all { it.createdAtEpochMs != null },
             runBoundaries = boundaries,

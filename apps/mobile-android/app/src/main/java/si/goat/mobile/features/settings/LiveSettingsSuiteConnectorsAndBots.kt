@@ -2,35 +2,41 @@ package si.goat.mobile.features.settings
 
 import android.content.Intent
 import android.net.Uri
+import java.lang.ref.WeakReference
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 import si.goat.mobile.BuildConfig
-import si.goat.mobile.core.models.HostScopedThreadId
-import si.goat.mobile.features.bots.parseBotModelSelectionJson
-import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.persistence.HotShellOverlayGoatCoreClient
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
-import si.goat.mobile.R
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.features.bots.GoatBotRosterClient
+import si.goat.mobile.features.bots.parseBotModelSelectionJson
+import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.settings.bot.BotChannelOutcome
-import si.goat.mobile.features.settings.bot.ChannelSupport
-import si.goat.mobile.features.settings.bot.channelsHomeComputer
 import si.goat.mobile.features.settings.bot.BotConnectorBindings
 import si.goat.mobile.features.settings.bot.BotProfileDraft
 import si.goat.mobile.features.settings.bot.CONNECTOR_MOBILE_SCHEMES
+import si.goat.mobile.features.settings.bot.ChannelSupport
 import si.goat.mobile.features.settings.bot.ConnectorOAuthReturns
 import si.goat.mobile.features.settings.bot.FAST_REPLIES_UNKNOWN
 import si.goat.mobile.features.settings.bot.SettingsApprovalScope
 import si.goat.mobile.features.settings.bot.SettingsBotAlerts
-import si.goat.mobile.features.settings.bot.connectorAccessOf
+import si.goat.mobile.features.settings.bot.addBackupModelCall
 import si.goat.mobile.features.settings.bot.botHasPatch
-import kotlinx.coroutines.delay
+import si.goat.mobile.features.settings.bot.channelsHomeComputer
+import si.goat.mobile.features.settings.bot.connectorAccessOf
+import si.goat.mobile.features.settings.bot.keepBackupModels
+import si.goat.mobile.features.settings.bot.removeBackupModelCall
+import si.goat.mobile.features.settings.bot.syncLiveBotSettings
 import si.goat.mobile.features.settings.pages.ComputerThemeChoice
 import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsMutation
-import java.lang.ref.WeakReference
-import java.util.concurrent.ConcurrentHashMap
+import si.goat.mobile.features.settings.bot.ConnectorDetailsStore
+import si.goat.mobile.features.settings.bot.ConnectorDetails
 
 /**
  * The live service of the client the app shows now. Preview and demo clients resolve to null, so a settings screen
@@ -121,7 +127,9 @@ internal fun LiveSettingsSuiteService.buildUpdateBotProfileCallImpl(
 /** The computer whose bot and alert settings the GOAT Bot page shows and changes. */
 internal fun LiveSettingsSuiteService.botPageEnvironmentImpl(targetEnvId: String?): String? {
     val hosts = runtime.workspaceFlow.value.hosts
-    return chosenHomeEnvId ?: targetEnvId ?: hosts.firstOrNull { it.isOnline || runtime.isConnected(it.id) }?.id ?: hosts.firstOrNull()?.id
+    val home = chosenHomeEnvId ?: targetEnvId ?: hosts.firstOrNull { it.isOnline || runtime.isConnected(it.id) }?.id ?: hosts.firstOrNull()?.id
+    home?.let(::syncLiveBotSettings)
+    return home
 }
 
 /**
@@ -150,6 +158,10 @@ internal suspend fun LiveSettingsSuiteService.applyFastRepliesImpl(envId: String
         loadSnapshot()
     }
 }
+
+/** Replaces the main bot's cache settings as a whole, so [policy] carries the parts the person did not touch. */
+internal suspend fun LiveSettingsSuiteService.saveCachePolicyImpl(envId: String, policy: JSONObject): M4CResult<Unit> =
+    translated(envId, rpcOrFail(envId, "update_bot", JSONObject().put("botId", resolvedMainBotId(envId)).put("cachePolicy", policy)) { M4CResult.Success(Unit) })
 
 internal fun LiveSettingsSuiteService.botAlertsImpl(envId: String?): SettingsBotAlerts? {
     val settings = envId?.let { runtime.frames.hostSettingsFor(it) }
@@ -211,9 +223,7 @@ internal suspend fun LiveSettingsSuiteService.hydrateBotsFromHostImpl(envId: Str
 internal fun LiveSettingsSuiteService.ingestBotObjectImpl(envId: String?, botObj: JSONObject) {
     val botId = botObj.optNonBlank("botId", "id").ifBlank { return }
     val key = botCacheKey(envId, botId)
-    if (botObj.has("approvedFallbacks")) {
-        cachedFallbacksByBot[key] = LiveSettingsSuiteParsers.parseBotFallbackEntries(botObj.optJSONArray("approvedFallbacks"))
-    }
+    botObj.optJSONArray("approvedFallbacks")?.let { keepBackupModels(key, it) }
     if (botObj.has("excludeSharedMemory")) {
         cachedBotExcludeSharedMemoryByKey[key] = botObj.optBoolean("excludeSharedMemory", false)
     }
@@ -223,7 +233,7 @@ internal fun LiveSettingsSuiteService.ingestBotObjectImpl(envId: String?, botObj
     botObj.optNullableString("sessionThreadId")?.let { cachedBotSessionThreadByKey[key] = it }
 }
 
-private fun LiveSettingsSuiteService.text(id: Int, fallback: String): String = contextProvider()?.getString(id) ?: fallback
+internal fun LiveSettingsSuiteService.text(id: Int, fallback: String): String = contextProvider()?.getString(id) ?: fallback
 
 /** The client's own words for an unreachable computer are English only, so the translated text replaces them. */
 private fun <T> LiveSettingsSuiteService.translated(envId: String, result: M4CResult<T>): M4CResult<T> =
@@ -242,7 +252,8 @@ internal fun LiveSettingsSuiteService.mainBotDraftImpl(envId: String, prefs: Set
         name = prefs.mainBotName, purpose = prefs.mainBotPurpose, instructions = full?.instructions, faceKnown = entry != null,
         avatar = entry?.avatar?.ifBlank { null } ?: "goat", color = entry?.avatarColor,
         imageUrl = entry?.avatarImageUrl, imageCrop = entry?.avatarCrop,
-        runtimeMode = full?.runtimeMode, finalConfirm = full?.finalConfirm,
+        runtimeMode = full?.runtimeMode, finalConfirm = full?.finalConfirm, tools = full?.tools,
+        workMachineId = full?.defaultWorkMachineId,
     )
 }
 
@@ -330,60 +341,16 @@ internal fun LiveSettingsSuiteService.currentBotProviderImpl(envId: String?, bot
     return runtime.workspaceFlow.value.bots.firstOrNull { it.id == botId }?.defaultProviderInstanceId.orEmpty()
 }
 
-internal suspend fun LiveSettingsSuiteService.buildAddBackupModelCallImpl(
+internal fun LiveSettingsSuiteService.buildAddBackupModelCallImpl(
     envId: String?,
     id: String,
     model: String,
     provider: String,
     explicitFromProvider: String? = null,
-): LiveSettingsSuiteService.PlannedHostRpc {
-    if (envId != null && envId !in hydratedBotEnvs && runtime.isConnected(envId)) hydrateBotsFromHostImpl(envId)
-    val botId = resolvedMainBotId(envId)
-    val cacheKey = botCacheKey(envId, botId)
-    val fromProvider = explicitFromProvider?.takeIf { it.isNotBlank() } ?: currentBotProviderImpl(envId, botId)
-    val deduped = cachedFallbacksByBot[cacheKey].orEmpty().filterNot {
-        it.id == id || (it.provider.equals(provider, ignoreCase = true) && it.model == model)
-    }
-    val entry = BotFallbackEntry(
-        id = id.ifBlank { "$provider:$model" },
-        model = model,
-        provider = provider,
-        fromProvider = fromProvider.takeIf { it.isNotBlank() && !it.equals(provider, ignoreCase = true) },
-        consentedAt = si.goat.mobile.core.rpc.LiveGoatCoreClientProjections.formatRfc3339Utc(runtime.clockMs()),
-    )
-    val updated = deduped + entry
-    return LiveSettingsSuiteService.PlannedHostRpc(
-        method = "update_bot",
-        params = JSONObject().put("botId", botId).put("approvedFallbacks", LiveSettingsSuiteParsers.encodeApprovedFallbacks(updated, runtime.clockMs())),
-        onSuccess = { raw -> commitFallbacksAfterUpdateImpl(envId, cacheKey, updated, raw) },
-    )
-}
+): LiveSettingsSuiteService.PlannedHostRpc = addBackupModelCall(envId, model.ifBlank { id.substringAfter(':') }, provider, explicitFromProvider)
 
-internal suspend fun LiveSettingsSuiteService.buildRemoveBackupModelCallImpl(
-    envId: String?,
-    idOrModel: String,
-): LiveSettingsSuiteService.PlannedHostRpc {
-    if (envId != null && envId !in hydratedBotEnvs && runtime.isConnected(envId)) hydrateBotsFromHostImpl(envId)
-    val botId = resolvedMainBotId(envId)
-    val cacheKey = botCacheKey(envId, botId)
-    val remaining = cachedFallbacksByBot[cacheKey].orEmpty().filterNot { it.id == idOrModel || it.model == idOrModel }
-    return LiveSettingsSuiteService.PlannedHostRpc(
-        method = "update_bot",
-        params = JSONObject().put("botId", botId).put("approvedFallbacks", LiveSettingsSuiteParsers.encodeApprovedFallbacks(remaining, runtime.clockMs())),
-        onSuccess = { raw -> commitFallbacksAfterUpdateImpl(envId, cacheKey, remaining, raw) },
-    )
-}
-
-private fun LiveSettingsSuiteService.commitFallbacksAfterUpdateImpl(
-    envId: String?,
-    cacheKey: String,
-    fallbackExpected: List<BotFallbackEntry>,
-    rawResponse: String,
-) {
-    val botObj = runCatching { JSONObject(rawResponse) }.getOrNull()?.optJSONObject("bot")
-    if (botObj != null && botObj.has("approvedFallbacks")) ingestBotObjectImpl(envId, botObj)
-    else cachedFallbacksByBot[cacheKey] = fallbackExpected
-}
+internal fun LiveSettingsSuiteService.buildRemoveBackupModelCallImpl(envId: String?, idOrModel: String): LiveSettingsSuiteService.PlannedHostRpc =
+    removeBackupModelCall(envId, idOrModel)
 
 /**
  * True for a computer this phone reaches through another one. The connector routes name no machine, so a request for it
@@ -396,6 +363,7 @@ internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: Strin
         cachedConnectorsByEnv.remove(envId)
         cachedApprovalsByEnv.remove(envId)
         cachedConnectorGrantsByEnv.remove(envId)
+        ConnectorDetailsStore.of(this).remove(envId)
         return
     }
     val snapPair = performHostHttp(envId, "GET", "/api/connectors/snapshot")
@@ -406,6 +374,7 @@ internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: Strin
             cachedConnectorsByEnv[envId] = parsed.connectors
             cachedApprovalsByEnv[envId] = parsed.approvals
             cachedConnectorGrantsByEnv[envId] = parsed.grants
+            ConnectorDetailsStore.of(this).put(envId, ConnectorDetails.parse(root))
             val hashMap = cachedConnectorSurfaceHashByEnv.computeIfAbsent(envId) { ConcurrentHashMap() }
             hashMap.clear()
             hashMap.putAll(parsed.surfaceHashes)
@@ -651,6 +620,21 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorVaultSecretImpl(
         JSONObject().put("connectorId", connectorId).put("slotName", trimmedSlot).put("value", value),
         "Could not save connector secret to host vault.",
     ) { loadSnapshot() }
+}
+
+/** One change to a connector's details, then the connectors as the computer has them now. */
+internal suspend fun LiveSettingsSuiteService.changeConnectorImpl(envId: String, path: String, body: JSONObject): M4CResult<SettingsSuiteSnapshot> =
+    postConnectorHttp(envId, path, body, text(R.string.b25_conn_refused, "The host refused this change.")) {
+        refreshConnectorsImpl(envId)
+        loadSnapshot()
+    }
+
+/** The instructions the computer has for a connector right now. Null when it cannot be read. */
+internal suspend fun LiveSettingsSuiteService.storedConnectorInstructionsImpl(envId: String, connectorId: String): String? {
+    val (status, body) = performHostHttp(envId, "GET", "/api/connectors/snapshot") ?: return null
+    if (status !in 200..299) return null
+    val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
+    return ConnectorDetails.parse(root).instructions[connectorId]
 }
 
 private suspend fun LiveSettingsSuiteService.postConnectorHttp(

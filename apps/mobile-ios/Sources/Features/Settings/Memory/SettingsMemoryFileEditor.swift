@@ -54,11 +54,14 @@ public final class SettingsMemoryFileEditorModel: Identifiable {
     public private(set) var errorMessage: String?
     public var confirmsShrink = false
     public var confirmsDiscard = false
+    /// The first text of a page that is not saved yet.
+    @ObservationIgnored private let template: String?
     @ObservationIgnored private let loadText: Load
     @ObservationIgnored private let saveText: Save
 
-    public init(path: String, load: @escaping Load, save: @escaping Save) {
+    public init(path: String, template: String? = nil, load: @escaping Load, save: @escaping Save) {
         self.path = path
+        self.template = template
         loadText = load
         saveText = save
     }
@@ -67,6 +70,8 @@ public final class SettingsMemoryFileEditorModel: Identifiable {
     public var capBytes: Int { SettingsMemoryFileLimits.capBytes(path: path, kind: base?.kind ?? "") }
     public var isOverCap: Bool { bytes > capBytes }
     public var isDirty: Bool { base.map { $0.content != draft } ?? false }
+    /// The person changed something. A new page's own template can be closed without asking.
+    public var hasEdits: Bool { isDirty && draft != template }
     public var canSave: Bool { isDirty && !isSaving && !isOverCap && conflict == nil }
     public var conflictIsRemoval: Bool { conflict?.revision.isEmpty == true }
 
@@ -77,7 +82,7 @@ public final class SettingsMemoryFileEditorModel: Identifiable {
             let text = try await loadText(path)
             guard base == nil else { return }
             base = text
-            draft = text.content
+            draft = template ?? text.content
         } catch is CancellationError {
         } catch {
             errorMessage = error.localizedDescription
@@ -121,7 +126,7 @@ public final class SettingsMemoryFileEditorModel: Identifiable {
 
     public func requestClose() {
         guard !isSaving else { return }
-        if isDirty { confirmsDiscard = true } else { isFinished = true }
+        if hasEdits { confirmsDiscard = true } else { isFinished = true }
     }
 
     public func discard() { isFinished = true }
@@ -186,7 +191,7 @@ struct SettingsMemoryFileEditorSheet: View {
                     .disabled(!model.canSave)
             }
         }
-        .interactiveDismissDisabled(model.isDirty || model.isSaving)
+        .interactiveDismissDisabled(model.hasEdits || model.isSaving)
         .task { await model.load() }
         .onChange(of: model.isFinished) { _, finished in if finished { onFinish() } }
         .alert(pair("Save a much shorter file?", "훨씬 짧은 파일로 저장할까요?"), isPresented: $model.confirmsShrink) {

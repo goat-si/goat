@@ -71,7 +71,8 @@ public struct PullRequestStackExpectedHead: Sendable, Equatable, Hashable, Codab
 }
 
 public enum PullRequestMutationAction: Sendable, Equatable, Hashable {
-    case merge(method: PrMergeMethod)
+    /// headSha is the commit the person looked at. The host refuses the merge when the pull request has moved on.
+    case merge(method: PrMergeMethod, headSha: String? = nil)
     case mergeStack(stackNumber: Int, method: PrMergeMethod, expectedHeads: [PullRequestStackExpectedHead])
     case enableAutoMerge(method: PrMergeMethod)
     case disableAutoMerge
@@ -123,6 +124,8 @@ public struct PullRequestCapabilities: Sendable, Equatable {
     public let waitingWorkflowsCount: Int
     public let canToggleFilesViewed: Bool
     public let reviewPermissions: PRReviewPermissions
+    /// Allowed by the host, the viewer and this phone.
+    public let forgeActions: Set<PullRequestForgeActionKind>
 
     public init(
         diff: Bool = true,
@@ -149,7 +152,8 @@ public struct PullRequestCapabilities: Sendable, Equatable {
         canApproveWorkflows: Bool = false,
         waitingWorkflowsCount: Int = 0,
         canToggleFilesViewed: Bool = true,
-        reviewPermissions: PRReviewPermissions = PRReviewPermissions()
+        reviewPermissions: PRReviewPermissions = PRReviewPermissions(),
+        forgeActions: Set<PullRequestForgeActionKind> = []
     ) {
         self.diff = diff
         self.comment = comment
@@ -176,6 +180,7 @@ public struct PullRequestCapabilities: Sendable, Equatable {
         self.waitingWorkflowsCount = waitingWorkflowsCount
         self.canToggleFilesViewed = canToggleFilesViewed
         self.reviewPermissions = reviewPermissions
+        self.forgeActions = forgeActions
     }
 }
 
@@ -220,6 +225,20 @@ public struct PullRequestReviewerInput: Sendable, Equatable, Hashable, Codable {
     }
 }
 
+/// The merge queue of the base branch (PullRequestMergeQueue in forge.rs). entryState is nil while the pull request
+/// is not in the queue.
+public struct PullRequestMergeQueueState: Sendable, Equatable, Hashable {
+    public let enabled: Bool
+    public let autoMergeAllowed: Bool
+    public let entryState: String?
+
+    public init(enabled: Bool, autoMergeAllowed: Bool = false, entryState: String? = nil) {
+        self.enabled = enabled
+        self.autoMergeAllowed = autoMergeAllowed
+        self.entryState = entryState
+    }
+}
+
 public struct PullRequestDetailRecord: Sendable, Equatable {
     public let entry: PullRequestListEntry
     public let body: String
@@ -233,6 +252,7 @@ public struct PullRequestDetailRecord: Sendable, Equatable {
     public let reactions: [PullRequestReactionSummary]
     public let capabilities: PullRequestCapabilities
     public let isConnected: Bool
+    public let mergeQueue: PullRequestMergeQueueState?
 
     public init(
         entry: PullRequestListEntry,
@@ -246,7 +266,8 @@ public struct PullRequestDetailRecord: Sendable, Equatable {
         behindBy: Int = 0,
         reactions: [PullRequestReactionSummary] = [],
         capabilities: PullRequestCapabilities = PullRequestCapabilities(),
-        isConnected: Bool = true
+        isConnected: Bool = true,
+        mergeQueue: PullRequestMergeQueueState? = nil
     ) {
         self.entry = entry
         self.body = body
@@ -260,6 +281,21 @@ public struct PullRequestDetailRecord: Sendable, Equatable {
         self.reactions = reactions
         self.capabilities = capabilities
         self.isConnected = isConnected
+        self.mergeQueue = mergeQueue
+    }
+}
+
+extension PullRequestDetailRecord {
+    /// Whether the pull request itself differs. What this person may do and auto-merge can come from other answers, the state of
+    /// all checks is derived from them, and the update time can be the time a machine looked last.
+    func differsInContent(from other: PullRequestDetailRecord) -> Bool {
+        let a = entry, b = other.entry
+        return a.title != b.title || a.state != b.state || a.isDraft != b.isDraft || a.mergeability != b.mergeability
+            || a.headSha != b.headSha || a.headBranch != b.headBranch || a.baseBranch != b.baseBranch || a.labels != b.labels
+            || a.reviewDecision != b.reviewDecision || a.additions != b.additions || a.deletions != b.deletions
+            || a.changedFiles != b.changedFiles || body != other.body || checks != other.checks || reviewers != other.reviewers
+            || mergeBlockedReason != other.mergeBlockedReason || behindBy != other.behindBy || reactions != other.reactions
+            || mergeQueue != other.mergeQueue
     }
 }
 

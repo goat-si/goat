@@ -6,16 +6,18 @@
 // and for demo mode, which has no inbox items.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { installGoat2InboxPort, setGoat2InboxSource } from "../surfaces.shell.ts";
-import type { InboxFeed } from "@goat2/client";
+import { isUnknownOutcome, type InboxFeed } from "@goat2/client";
 import { deriveThreadCached, useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { useHostConnectionEpoch } from "../host/useHostConnectionEpoch.ts";
-import { threadKey } from "../host/threadIdentity.ts";
+import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import type { ThreadView } from "../host/store.ts";
+import { selectInboxCards } from "./inboxCards.ts";
 import { useWebT } from "../i18n/index.ts";
+import { answerCommandKey, clearUncertainAnswers, forgetClosedAnswers, settleAnswer } from "./uncertainAnswers.ts";
 
 /** Oldest local and remote waiting threads watched per group, in the fallback only. */
 export const INBOX_WATCH_LIMIT = 200;
@@ -32,7 +34,6 @@ type Derived = ReturnType<typeof deriveThreadCached>;
 type InboxThread = { readonly open: Derived["openRequests"]; readonly items: Derived["requestItems"]; readonly caughtUp: boolean };
 // One entry per thread view, so an unchanged thread keeps its object (the seam caches v1's request lists by it).
 const entries = new WeakMap<ThreadView, InboxThread>();
-const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
 const EMPTY_VIEWS: Readonly<Record<string, ThreadView | undefined>> = {};
 
 function shallowRecordEqual<T>(a: Readonly<Record<string, T>>, b: Readonly<Record<string, T>>): boolean {
@@ -44,22 +45,6 @@ function shallowRecordEqual<T>(a: Readonly<Record<string, T>>, b: Readonly<Recor
     if (!Object.prototype.hasOwnProperty.call(b, k) || !Object.is(a[k], b[k])) return false;
   }
   return true;
-}
-
-/** Extracts the waiting cards (local and remote, keyed by threadKey) and their launcher parent chain, so unrelated card
- * churn never invalidates InboxBridge. */
-function selectInboxCards(allCards: Readonly<Record<string, ThreadCard>>): Readonly<Record<string, ThreadCard>> {
-  let out: Record<string, ThreadCard> | null = null;
-  for (const card of Object.values(allCards)) {
-    if (!waitsOnPerson(card)) continue;
-    for (let at: ThreadCard | undefined = card; at; at = at.parent ? allCards[threadKey(at.parent.threadId, at.machine)] : undefined) {
-      if (out === null) out = {};
-      const key = threadKey(at.id, at.machine);
-      if (out[key] !== undefined) break;
-      out[key] = at;
-    }
-  }
-  return out ?? EMPTY_CARDS;
 }
 
 const oldestFirst = (a: ThreadCard, b: ThreadCard) =>
@@ -175,7 +160,7 @@ export function InboxBridge(): null {
       localNodeId,
     });
   }, [connected, cards, views, waiting, unwatched, hostInbox, localNodeId]);
-  useLayoutEffect(() => () => setGoat2InboxSource(null), []);
+  useLayoutEffect(() => () => { setGoat2InboxSource(null); clearUncertainAnswers(); }, []);
   useLayoutEffect(() => installGoat2InboxPort({
     resolve: async (body) => {
       const now = client.getSnapshot();
@@ -193,7 +178,15 @@ export function InboxBridge(): null {
           !current) {
         return { ok: false, message: t("inbox.error.notConnected") };
       }
-      const r = await client.command({ type: "resolve_request", ...body } as Parameters<typeof client.command>[0]);
+      const command = { type: "resolve_request", ...body } as Parameters<typeof client.command>[0];
+      const { threadId, requestId } = body;
+      const remote = threadKeyParts(threadId) !== null;
+      const fingerprint = JSON.stringify(body);
+      if (view?.caughtUp) forgetClosedAnswers(threadId, new Set(deriveThreadCached(view).openRequests.map((item) => item.requestId)));
+      const key = remote ? answerCommandKey(threadId, requestId, fingerprint) : undefined;
+      if (key === null) return { ok: false, message: t("inbox.error.previousAnswerUncertain") };
+      const r = await (key === undefined ? client.command(command) : client.command(command, key));
+      if (key !== undefined) settleAnswer(threadId, requestId, fingerprint, key, isUnknownOutcome(r));
       if (r.ok) return { ok: true };
       const machine = client.getSnapshot().state.cards[body.threadId]?.machine;
       const message = r.error?.reason === "remote_outdated" && machine

@@ -3,7 +3,7 @@
 // members and plan), the last one ends it after a short grace. A reconnect resumes after the last seq shown; resync,
 // cursor_expired, epoch_mismatch and cursor_ahead start over. Drafts, the hold switch and the plan draft live here
 // too, so closing the board or its popover never loses what the person typed.
-import { holdThreadPriorityRank } from "@goat2/client-runtime/state/thread-list-priority";
+import { holdThreadPriorityRank } from "@goat2/client/runtime/state/threadListPriority";
 import type { BoardEvent, BoardGoal, BoardMembersResult, BoardMembership, BoardOutcome, BoardUpdate, MachineRef } from "@goat2/contracts-rs";
 import {
   BOARD_CATCH_UP_PAGE,

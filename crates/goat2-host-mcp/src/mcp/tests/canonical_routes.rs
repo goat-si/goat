@@ -174,6 +174,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "provider.set_enabled"
                 | "provider.update"
                 | "provider.set_default"
+                | "provider.use"
                 | "provider.check"
                 | "provider.add"
                 | "provider.remove"

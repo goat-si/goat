@@ -5,6 +5,8 @@ import Observation
 @Observable
 @MainActor
 public final class ThreadTurnControlViewState {
+    /// A model of another provider that waits for the end of the turn.
+    var heldModel: ComposerConfiguration?
     public internal(set) var control = ThreadTurnControlState()
     /// The run started, but its provider has not taken the message yet.
     public internal(set) var isProviderStarting = false
@@ -40,6 +42,7 @@ extension ThreadDetailViewModel {
 
     /// Reads what the newest card and log say about the turn. Runs after every load and every live change.
     func applyTurnControl() {
+        defer { releaseHeldModel() }
         let state = turnControl
         if let live = Self.readyLiveClient(client) {
             let control = live.threadTurnControl(threadID: threadID, machineID: machineID) ?? ThreadTurnControlState()

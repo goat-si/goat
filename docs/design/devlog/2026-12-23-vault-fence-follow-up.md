@@ -1,0 +1,97 @@
+# Vault fence follow-up (SV-6)
+
+## Goal
+
+A full-access agent cannot reach GOAT's saved secrets, settings or host port. Only then may GOAT use a saved secret
+without asking a person. Until every item below is closed, no session may report `FenceStatus::Enforced`.
+
+Baseline: `55e680687c`. Paths are below `crates/`, and `dispatch` means `goat2-host-mcp-dispatch/src`. All of it comes from
+reading code, unless it says otherwise.
+
+## 1. Open findings in the fence itself
+
+From the second security review of `9c2ac23346`.
+
+- [ ] **High.** A link planted as another data folder, for example `~/.goat2-release` to `~/.goat2/claude-home`, gets the
+  allowlist, so parts of a hidden folder are shown again (`goat2-sandbox/src/vault_fence_plan.rs:77,210`). Hide the link and
+  allow nothing below it when it leads into another data folder.
+- [ ] **High.** GOAT's terminal socket can appear during a session, when `herdr-core` did not exist at the start or when
+  the agent sets another path in `~/.config/herdr-core/config.toml`. Make both folders first, refuse without them, and
+  start the terminal server with a fixed path.
+- [ ] **High.** An update adds a new version folder that a running agent can change. Protect the whole install prefix and
+  end fenced sessions before links are switched.
+- [ ] A planted link or file can make every later session refuse.
+- [ ] The launcher trusts `LD_*`, `DYLD_*` and `GLIBC_TUNABLES`. The host has to remove them.
+- [ ] A hard link to the launcher or host stays writable.
+- [ ] macOS: also deny `mach-task-read` and `mach-task-inspect` for other processes, and test a real read.
+- [ ] No CI job starts a fenced program on Linux. One with `GOAT2_REQUIRE_USERNS=1` is needed.
+- [ ] `resolve_launcher_binary` does not resolve links, so a host started through `~/.local/bin` may not find the launcher.
+
+## 2. Ways to make the host act for a fenced agent
+
+| # | Tool | Where | What it reaches | Fix |
+|---|---|---|---|---|
+| 1 | `process.run` | `goat2-host-terminal/src/bg_process.rs:383,754` | any command | start through the fence |
+| 2 | `worktree.handoff`, `worktree.restore` | `goat2-host-worktree/src/worktree/setup_script/run.rs:161` | setup script from the agent's own `goat.json` | start through the fence |
+| 3 | `schedule.*` with `gateScript` | `goat2-host-scheduler/src/gate_script.rs:117,243` | any command, later | start through the fence, and store the fence state with the task |
+| 4 | `terminal.open`, `.write`, `.restart` | `goat2-host-core/src/core/mcp_terminal.rs` | a shell | refuse in a fenced session |
+| 5 | `thread.launch`, `task.create`, `thread.start`, `thread.set_model`, `ssh.thread_launch`, `bot.*` | `dispatch/core/mcp_ops/thread_start.rs:448` | a child on another provider or in a lower mode, without a fence | decide, suggested: refuse a child without a fence |
+| 6 | `screen.run` with `screen.app()` | `goat2-host-cua/src/cua/desktop/launch.rs:21` | typing into a terminal window | refuse, or allow a list of apps |
+| 7 | `worktree.status` and other worktree tools | `goat2-host-worktree/src/worktree/git.rs:339` | git hooks, filters and fsmonitor from the repository | start git through the fence |
+| 8 | checkpoints, without a tool call | `goat2-host-checkpoint/src/checkpoint/capture.rs:390` | git clean filter | start git through the fence |
+| 9 | `ssh.host_add`, `ssh.host_prepare` | `goat2-host-service/src/ssh/host_key.rs:354,493` | `Match exec` and `ProxyCommand` from `~/.ssh/config` | refuse |
+| 10 | the managed browser | `goat2-host-screen/src/direct_cdp/process.rs:98` | its debugging port on loopback | use the debugging pipe |
+| 11 | program lookup at many places | `goat2-host/src/main.rs:214` and others | `PATH`, shell and git settings the agent can write | decide |
+| 12 | `slack.upload`, `discord.upload`, `telegram.upload` | `goat2-host-channels/src/slack/tools_exec.rs:415` | any file | refuse data folders |
+| 13 | `ssh.host_prepare` with a file | `goat2-host-service/src/ssh/host_prepare.rs:410` | copies a local file away (suspected) | refuse |
+| 14 | `workspace.*`, `docs.read` | `dispatch/core/mcp_ops/workspace_files.rs:48` | other data folders, the install folder | refuse those paths |
+| 15 | `media.*` with `outputPath` | `goat2-host-media-gen/src/save_path.rs:69` | writes there | refuse those paths |
+| 16 | attachments, `artifact.push` | `goat2-host-ports/src/mcp/agent_attachments.rs:104` | `~/.goat2-release` | refuse those paths |
+| 17 | `project.*` with `scripts` | `goat2-host-projects/src/projects/scripts/runner.rs:141` | a stored command | decide |
+| 18 | `provider.add` with a home or address | `dispatch/mcp/provider_lifecycle/instances.rs:46` | a CLI with the agent's settings (suspected) | refuse |
+| 19 | external MCP servers | `goat2-host-mcp/src/mcp/stdio_pool/transport.rs:34` | an approved server runs without a fence (suspected) | decide |
+| 20 | `workflow.run` with `loopback_only` | `goat2-host-projects/src/workflow_access.rs:18` | the host's port | refuse the host's ports |
+| 21 | `html.render`, `html.preview` with `path` | `goat2-host-assets/src/html_render/mod.rs:460` | HTML and images in other data folders | refuse those paths |
+
+Places where several fixes fit:
+
+- Refuse by session in `Service::call_inner` (`goat2-host-mcp/src/mcp/call_pipeline.rs`), which sees every MCP call.
+- One function in `goat2-engine-api` that starts a process behind the fence, for 1, 2, 3 and 17.
+- `PrivateData` (`goat2-host-ports/src/mcp/workspace_path.rs:103`) with all data folders and read-only paths, for 12, 14, 15, 16
+  and 21.
+
+Not checked: Windows, the desktop app's own browser, helper ports of `device.*`, git and `gh` calls of `pull_request.*` and
+`project.clone`, and what a remote machine can do back to this one.
+
+## 3. What the host has to do
+
+- [ ] At its start: make missing default data folders and both `herdr-core` folders, refuse default folders that are links
+  into another data folder, record all of them once with `FenceDataDir::record_all`, and ask the launcher once whether this
+  machine can fence. Keep only an answer about the machine, never one about a path.
+- [ ] Before each session: make `artifacts` in the thread folder, `agent-downloads` and the provider home.
+- [ ] Give agents a loopback listener that serves only MCP, and deny the main port. Attachment upload addresses need a place
+  there too.
+- [ ] Keep the host's memory out of crash dumps.
+- [ ] Restart a session whose access mode changes.
+- [ ] macOS: Claude signs in through the Keychain, which the fence blocks. Report such sessions as unavailable.
+- [ ] Move `cache/mcp-lazy/key`, so that `cache` can be shown.
+- [ ] Let people pick a saved item for a request. No host sends the list or resolves `local_vault` yet.
+
+Shipping the launcher also makes `workflow.run` work in packaged builds. It failed before, unless a launcher was on the
+`PATH`. On macOS a run with `loopback_only` and no port list can reach the host's port (route 20). A list of ports may name
+it too. Outside full access a person approves each run. In full access, the default, it runs without asking unless it asks
+for paths outside the workspace. Such an agent is not fenced and can reach that port without `workflow.run` as well. Linux
+and Windows refuse `loopback_only`.
+
+Unfinished code for the engine start, the agent listener and the crash dump protection is on the branch
+`feat/secret-vault-6-agent-fence`. It is not reviewed.
+
+## 4. Proofs so far
+
+- macOS 27.2 arm64, live at `6947ee7881` (reported by the coordinator): 9 of 9 tests passed with
+  `cargo test -p goat2-sandbox --test vault_fence_macos`. They cover `launchctl`, `open`, `ps`, `lsof`, the Keychain, the
+  host port and the hidden files. An earlier run at `55e680687c` failed the `lsof` test because the fence was too strict.
+- Linux: port, process and seccomp rules ran live.
+
+NOT RUN: a fenced start on Linux with its mounts. The machine used for this work blocks user namespaces
+(`kernel.apparmor_restrict_unprivileged_userns=1`).

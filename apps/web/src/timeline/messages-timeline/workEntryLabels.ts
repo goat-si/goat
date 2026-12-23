@@ -1,17 +1,17 @@
 import { webT, type WebLocale } from "~/timeline/webI18n";
 import { parseCommandRowLabel } from "@goat2/client/work-log";
-import {
-  commandProgramName,
-} from "@goat2/client-runtime/work-log/command-label";
+import { commandProgramName } from "@goat2/client/work-log";
 import {
   commandlessCommandLabel,
-  formatCommandActionsLabel,
   liveActivityToolStatus,
   normalizeCompactToolLabel,
+} from "@goat2/client/work-log";
+import {
+  formatCommandActionsLabel,
   resolveWorkEntryToolPresentation,
   toolGroupAction,
   workEntryCommandActions,
-} from "@goat2/client-runtime/work-log/presentation";
+} from "@goat2/client/runtime/work-log/presentation";
 import type { RunId } from "@goat2/contracts";
 import { resolveGoatMcpItemCall } from "@goat2/client/runtime/shared/goatMcpToolPresentation";
 import { isHostPath } from "@goat2/client/path";

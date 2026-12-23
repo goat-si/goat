@@ -32,7 +32,7 @@ export const LATTICE_DESCRIPTIONS: Readonly<Record<LatticeRatchetId, string>> = 
   "web-runtime-overrides": "Production files in apps/web/src/runtime-overrides (tests, .d.ts and generated files excluded): Part 13 countdown",
   "web-components-dir-files": "Production files in apps/web/src/components (tests, .d.ts and generated files excluded): Part 13 countdown",
   "client-runtime-nonshim-prod-files":
-    "Production files in packages/client-runtime that are not re-export shims (every statement export ... from another package): Part 13 countdown",
+    "Production files in packages/client-runtime, deleted at the end of the Part 13 countdown (forwarders included): the web core is @goat2/client, so none may come back",
   "deep-relative-package":
     "Relative import sites in production app and package code whose path lands in another package or app (use the package name): Part 13 countdown",
   "lifted-v1-package-stale-files":
@@ -45,35 +45,13 @@ export function isProductionSource(filePath: string): boolean {
   return CODE_FILE_PATTERN.test(file) && !DECLARATION_FILE_PATTERN.test(file) && !isTestCode(file) && !GENERATED_PATTERN.test(file) && !IGNORED_DIRS_PATTERN.test(file);
 }
 
-/**
- * A file whose every statement re-exports another package (export ... from "<package>", type-only included); a
- * re-export of its own package (ownPackage or a subpath of it) does not make a shim.
- */
-export function isReexportShim(text: string, ownPackage = "@goat2/client-runtime"): boolean {
-  const source = ts.createSourceFile("shim.ts", text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
-  return (
-    source.statements.length > 0 &&
-    source.statements.every(
-      (statement) =>
-        ts.isExportDeclaration(statement) &&
-        statement.moduleSpecifier !== undefined &&
-        ts.isStringLiteral(statement.moduleSpecifier) &&
-        !statement.moduleSpecifier.text.startsWith(".") &&
-        statement.moduleSpecifier.text !== ownPackage &&
-        !statement.moduleSpecifier.text.startsWith(`${ownPackage}/`),
-    )
-  );
-}
-
-export function structuralCountFindings(files: readonly string[], read: (file: string) => string): RatchetFinding[] {
+export function structuralCountFindings(files: readonly string[]): RatchetFinding[] {
   const findings: RatchetFinding[] = [];
   for (const file of files) {
     if (!isProductionSource(file)) continue;
     if (file.startsWith("apps/web/src/runtime-overrides/")) findings.push({ ratchet: "web-runtime-overrides", file, line: 1, detail: "production file" });
     if (file.startsWith("apps/web/src/components/")) findings.push({ ratchet: "web-components-dir-files", file, line: 1, detail: "production file" });
-    if (file.startsWith("packages/client-runtime/") && !isReexportShim(read(file))) {
-      findings.push({ ratchet: "client-runtime-nonshim-prod-files", file, line: 1, detail: "not a re-export shim" });
-    }
+    if (file.startsWith("packages/client-runtime/")) findings.push({ ratchet: "client-runtime-nonshim-prod-files", file, line: 1, detail: "the package is deleted: use @goat2/client or apps/web" });
   }
   return findings;
 }
@@ -194,7 +172,7 @@ export function measureLatticeRatchets(repoRoot: string): Record<LatticeRatchetI
   const read = (file: string) => NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8");
   const present = new Set(files);
   const layers = measureFrontendLayers(repoRoot);
-  const structural = structuralCountFindings(files, read);
+  const structural = structuralCountFindings(files);
   const byRatchet = (id: LatticeRatchetId) => structural.filter((finding) => finding.ratchet === id);
   return {
     "frontend-layer-violations": layers.violations,

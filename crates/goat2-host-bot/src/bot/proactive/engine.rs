@@ -170,10 +170,11 @@ fn is_item_muted(settings: &ProactiveBotSettings, item: &ProactiveBriefingItem) 
             .muted_repos
             .iter()
             .any(|m| m.eq_ignore_ascii_case(&item.mute_source_id)),
-        ProactiveSourceKind::Slack | ProactiveSourceKind::Discord => settings
-            .muted_channels
-            .iter()
-            .any(|m| m == &item.mute_source_id),
+        // Also one that was removed, or whose source was turned off, after the item was collected.
+        ProactiveSourceKind::Slack | ProactiveSourceKind::Discord => {
+            let id = item.mute_source_id.split_once(':').map_or("", |(_, id)| id);
+            !settings.reads_channel(item.source_kind, id)
+        }
     }
 }
 
@@ -208,6 +209,7 @@ mod actions;
 pub(crate) mod cycle;
 mod run_loop;
 pub use actions::handle_action;
+pub(super) use run_loop::main_busy;
 pub use run_loop::run_background_loop;
 #[cfg(test)]
 pub(super) use run_loop::{run_background_loop_with_clock, sweep_every_ms};

@@ -182,6 +182,9 @@ describe("Web motion renderer (Chromium)", () => {
   });
 
   it("runs each running indicator only while observed, rests it at 20s, and never lets its loop hold the rest off", () => {
+    // The test page runs in an iframe that may not hold the focus; the app here is the window in use.
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    cleanups.push(() => focus.mockRestore());
     const fake = createFakeScheduler();
     const controller = createMotionController({
       doc: document,

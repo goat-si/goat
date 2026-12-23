@@ -1,21 +1,10 @@
-// GOAT 2 seam (lane F, face engine): v1's face hooks (apps/web/src/components/goatBot/useGoatBotFace.ts @916b5ccc1b2),
-// copied: the face state with its hold (useGoatBotFaceState, :31-46) and the page's one moving face
-// (useGoatBotFaceMotion, :110-170: a face moves only while reading or working, on screen, in a visible tab, without
-// reduced motion, and only if it holds the page's one motion, header first, then list, then rail). v1's file also reads
-// a conversation's turn items for its session faces, which GOAT 2 passes in as the face input instead.
+// The face hooks: the state a face shows, with its hold (v1 apps/web/src/components/goatBot/useGoatBotFace.ts:31-46
+// @916b5ccc1b2), and the face's seat on the page's stage, which decides whether it moves.
 import { advanceGoatBotFace, goatBotFaceKey, type GoatBotFaceInput } from "@goat2/client/runtime/goatBot/face";
-import {
-  createFaceMotionArbiter,
-  faceMotionEligible,
-  faceMotionStatePriority,
-  goatBotFaceMotion,
-  type FaceMotion,
-} from "@goat2/client/bot-face-motion";
 import { type GoatBotFaceState } from "@goat2/client/bot-face-head";
-import { useEffect, useState, useSyncExternalStore } from "react";
-import { useStableCallback } from "../hooks/useStableCallback";
-import { useReducedMotion } from "../hooks/useAppearancePrefs.ts";
+import { useEffect, useState } from "react";
 import { useDeadlinePassed } from "../hooks/useDeadline.ts";
+import { FaceSeat, type FaceSubject } from "./faceStage.ts";
 
 /**
  * The face to show. It re-reads the clock only when the inputs change or a hold, the finished
@@ -32,77 +21,10 @@ export function useGoatBotFaceState(input: GoatBotFaceInput): GoatBotFaceState {
   return track.hold.shown;
 }
 
-// One page is one screen: at most one face on it moves.
-const faceMotionArbiter = createFaceMotionArbiter();
-let lastFaceLabel = 0;
-const nextFaceLabel = () => ++lastFaceLabel;
-
-function subscribePageVisibility(onChange: () => void) {
-  document.addEventListener("visibilitychange", onChange);
-  return () => document.removeEventListener("visibilitychange", onChange);
-}
-const readPageVisible = () => document.visibilityState === "visible";
-
-const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
-function subscribeReducedMotion(onChange: () => void) {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return () => {};
-  }
-  const query = window.matchMedia(REDUCED_MOTION_QUERY);
-  query.addEventListener("change", onChange);
-  return () => query.removeEventListener("change", onChange);
-}
-const readReducedMotion = () =>
-  typeof window !== "undefined" && typeof window.matchMedia === "function"
-    ? window.matchMedia(REDUCED_MOTION_QUERY).matches
-    : false;
-
-export function useGoatBotFaceMotion(
-  state: GoatBotFaceState | undefined,
-  place: { readonly rank: number; readonly since: number | null } | undefined,
-  options?: { readonly seed?: string | null | undefined; readonly alwaysAnimate?: boolean | undefined },
-): {
-  readonly watch: (element: HTMLElement | null) => (() => void) | undefined;
-  readonly motion: FaceMotion | null;
-} {
-  const [label] = useState(nextFaceLabel);
-  const [onScreen, setOnScreen] = useState(false);
-  // One identity for the life of the face, so re-renders never re-attach the observer.
-  const watch = useStableCallback((element: HTMLElement | null) => {
-    if (element === null || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver((entries) => {
-      const entry = entries.at(-1);
-      if (entry) setOnScreen(entry.isIntersecting);
-    });
-    observer.observe(element);
-    return () => {
-      observer.disconnect();
-      setOnScreen(false);
-    };
-  });
-  const pageVisible = useSyncExternalStore(subscribePageVisibility, readPageVisible);
-  // v1 reads only the OS setting (useGoatBotFace.ts:120-126,156); GOAT 2's Settings > Appearance "Reduce motion"
-  // stills faces too (PRD part6 appearance: motion "reduce" applies to bot face motion).
-  const osReducedMotion = useSyncExternalStore(subscribeReducedMotion, readReducedMotion);
-  const settingReducedMotion = useReducedMotion();
-  const reducedMotion = osReducedMotion || settingReducedMotion;
-  const alwaysAnimate = options?.alwaysAnimate === true;
-  const eligible =
-    state !== undefined &&
-    place !== undefined &&
-    faceMotionEligible({ state, visible: onScreen, active: pageVisible, reducedMotion });
-  const priority = state !== undefined ? faceMotionStatePriority(state) : 0;
-  const rank = priority * 10 + (place?.rank ?? 0);
-  const since = place?.since ?? null;
-  useEffect(() => {
-    if (!eligible || alwaysAnimate) return;
-    faceMotionArbiter.claim(label, rank, since);
-    return () => faceMotionArbiter.release(label);
-  }, [eligible, alwaysAnimate, label, rank, since]);
-  const owner = useSyncExternalStore(faceMotionArbiter.subscribe, faceMotionArbiter.owner);
-  const active = eligible && (alwaysAnimate || owner === label) && state !== undefined;
-  return {
-    watch,
-    motion: active ? goatBotFaceMotion(state, options?.seed, { oneShot: true }) : null,
-  };
+/** Gives a face its seat on the page's stage (faceStage.ts). null never moves. Returns the ref of the face's box. */
+export function useFaceSeat(subject: FaceSubject | null): FaceSeat["attach"] {
+  const [seat] = useState(() => new FaceSeat());
+  // ratchet-allow react-effect-hooks -- hands the face's state to the stage outside React, which draws without renders.
+  useEffect(() => seat.update(subject));
+  return seat.attach;
 }

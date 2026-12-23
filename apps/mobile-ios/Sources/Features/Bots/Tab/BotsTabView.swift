@@ -5,6 +5,7 @@ public struct BotsTabView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Environment(\.workspaceTabActive) private var isTabActive
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Bindable public var workspace: WorkspaceViewModel
     @State private var viewModel: BotsViewModel
     @State private var routes: BotsTabRoutes
@@ -12,6 +13,7 @@ public struct BotsTabView: View {
     @State private var scheduler = TaskBotsRecoveryScheduler()
     @State private var tabMounted = false
     @State private var searchText = ""
+    @State private var isSearchOpen = false
 
     public init(workspace: WorkspaceViewModel) {
         self.workspace = workspace
@@ -38,8 +40,8 @@ public struct BotsTabView: View {
     public var body: some View {
         VStack(spacing: 0) {
             header
-            if searchable {
-                WorkspaceSearchField(BotL10n.searchBots(effectiveLocale), text: $searchText)
+            if searchable, isSearchOpen {
+                WorkspaceSearchField(BotL10n.searchBots(effectiveLocale), text: $searchText, autoFocus: true, onClear: closeSearch)
             }
             ScrollView {
                 content
@@ -85,8 +87,14 @@ public struct BotsTabView: View {
             }
             armRecovery()
         }
+        .onChange(of: workspace.fleetUI.selectedEnvironmentId) { _, selectedMachineID in
+            viewModel.computerID = selectedMachineID ?? workspace.snapshot?.activeMachine?.id ?? ""
+        }
         .onChange(of: recoveryOffer) { _, _ in
             armRecovery()
+        }
+        .onChange(of: searchable) { _, isSearchable in
+            if !isSearchable { closeSearch() }
         }
         .sheet(item: $sheet) { model in
             NewBotSheet(model: model, onCancel: { sheet = nil }) {
@@ -115,6 +123,11 @@ public struct BotsTabView: View {
             trailingAccessibilityLabel: GoatL10n.string(.botsNew, locale: effectiveLocale),
             // P5A2-03: with no machine the plus leads only to Add Environment; hidden until that route is registered.
             trailingVisible: BotsNewBotGate.plusVisible(newBotContext, addEnvironmentAvailable: routes.addEnvironmentAvailable()),
+            secondaryAction: searchable ? WorkspaceTabHeaderAction(
+                symbol: isSearchOpen ? "xmark" : "magnifyingglass",
+                accessibilityLabel: isSearchOpen ? GoatL10n.string(.actionCancel, locale: effectiveLocale) : BotL10n.searchBots(effectiveLocale),
+                action: { if isSearchOpen { closeSearch() } else { withAnimation(.snappy(duration: 0.2)) { isSearchOpen = true } } }
+            ) : nil,
             onAccountTap: { workspace.presentAccountMenu() },
             onTrailingTap: openNewBot
         ) {
@@ -180,6 +193,7 @@ public struct BotsTabView: View {
                         showAll: viewModel.showAllUnpinned,
                         now: context.date,
                         machines: machines,
+                        showMachineName: workspace.fleetUI.selectedEnvironmentId == nil,
                         precomputedMachineNamesByID: machineNamesByID,
                         loadAvatar: avatarLoader,
                         onOpen: { open($0, in: effectiveBots) },
@@ -222,7 +236,15 @@ public struct BotsTabView: View {
         }
     }
 
-    /// One bot needs no search. The field shows only over a roster (web BotSidebar.tsx).
+    /// Closing the search shows the whole roster again, as on the Threads tab.
+    private func closeSearch() {
+        withAnimation(.snappy(duration: 0.2)) {
+            isSearchOpen = false
+            searchText = ""
+        }
+    }
+
+    /// One bot needs no search. The button shows only over a roster (web BotSidebar.tsx).
     private var searchable: Bool {
         guard case .roster = bodyState else { return false }
         return resolvedEffectiveBots(machines: workspace.snapshot?.machines ?? []).count > 1
@@ -246,9 +268,14 @@ public struct BotsTabView: View {
 
     private func resolvedEffectiveBots(machines: [MachineSummary]) -> [BotRosterItem] {
         let liveBots = workspace.snapshot?.bots ?? []
-        guard liveBots.isEmpty else { return liveBots }
-        let pairedIDs = Set(machines.map(\.id))
-        return viewModel.preloadedOfflineBots.filter { pairedIDs.contains($0.machineID) }
+        let candidates: [BotRosterItem]
+        if liveBots.isEmpty {
+            let pairedIDs = Set(machines.map(\.id))
+            candidates = viewModel.preloadedOfflineBots.filter { pairedIDs.contains($0.machineID) }
+        } else {
+            candidates = liveBots
+        }
+        return BotsRosterScope.filtered(candidates, selectedMachineID: workspace.fleetUI.selectedEnvironmentId)
     }
 
     var bodyState: BotsBodyState {
@@ -298,7 +325,7 @@ public struct BotsTabView: View {
     }
 
     private func syncComputer() {
-        viewModel.computerID = workspace.snapshot?.activeMachine?.id ?? ""
+        viewModel.computerID = workspace.fleetUI.selectedEnvironmentId ?? workspace.snapshot?.activeMachine?.id ?? ""
     }
 
     private var newBotContext: BotsNewBotContext {
@@ -405,6 +432,8 @@ public struct BotsTabView: View {
         // the roster's machine (BotsTabScreen.tsx:495-510).
         guard let item = bots.first(where: { entry.matches($0) }) else { return }
         routes.openGoatBotRoute(BotsOpenRouting.goatBotRoute(kind: entry.kind, bot: item))
+        // The chat covers the list on a phone. On iPad the list stays beside it, and so does the search.
+        if isSearchOpen, horizontalSizeClass != .regular { closeSearch() }
     }
 
     /// Executes a Bots tab recovery control. `.retry` (`Try again`) ALWAYS refreshes in place on the

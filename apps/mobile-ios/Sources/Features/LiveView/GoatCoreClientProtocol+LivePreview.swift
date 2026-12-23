@@ -92,8 +92,8 @@ protocol EnvironmentScopingDevicePreviewClient: DevicePreviewClientProtocol {
 /// Live `RemoteBrowserServiceProtocol` adapter delegating every frame, tab, control, input,
 /// navigation, and emergency-stop call through `GoatCoreLivePreviewCalling` (cutover-gated).
 public final class LiveRemoteBrowserService: EnvironmentScopingRemoteBrowserService, @unchecked Sendable {
-    private let client: any GoatCoreLivePreviewCalling
-    private let environmentID: String?
+    let client: any GoatCoreLivePreviewCalling
+    let environmentID: String?
 
     public init(client: any GoatCoreLivePreviewCalling, environmentID: String? = nil) {
         self.client = client
@@ -265,6 +265,22 @@ public final class LiveDevicePreviewClient: EnvironmentScopingDevicePreviewClien
 
     public func shutdown(deviceKey: String) async throws {
         try await client.devicePreviewShutdown(environmentID: environmentID, deviceKey: deviceKey)
+    }
+
+    public func canRemoveDevices() async -> Bool {
+        await live?.devicePreviewCanRemove(environmentID: environmentID) ?? false
+    }
+
+    public func removeFromThread(threadId: String, deviceKey: String) async throws {
+        guard let live = await live else { throw DevicePreviewError.unsupported }
+        try await live.devicePreviewRemove(environmentID: environmentID, threadID: threadId, deviceKey: deviceKey)
+    }
+
+    private var live: LiveGoatCoreClient? {
+        get async {
+            guard let core = client as? any GoatCoreClientProtocol else { return nil }
+            return await LiveGoatCoreClient.resolveLiveClient(from: core)
+        }
     }
 
     public func retryHost(hostId: String) async throws {

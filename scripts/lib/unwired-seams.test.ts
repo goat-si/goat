@@ -21,8 +21,9 @@ import {
   baselineFrom,
   evaluateSeams,
   macroPartVariants,
+  NATIVE_ONLY_FRAMES,
   PEER_ONLY_HOST_FRAMES,
-  isShippedClientCode,
+  isNativeClientCode,
   updateBaseline,
   variantTag,
   type SeamRepo,
@@ -136,13 +137,15 @@ test("builtin-skill-core-wiring reads the BUILT_IN_SKILL_REGISTRY slugs through 
 
 // ---------- Seam C ----------
 
+const NATIVE_SOURCE = "apps/mobile-ios/Sources/Core/RPC/Frames.swift";
 const frameFiles = (rust: string, ts: string): Record<string, string> => ({
+  [NATIVE_SOURCE]: "let topic = \"subscribe_fleet_summary\"; let frame = \"phone_alert\"",
   [DEVICE_TYPES]: "#[serde(tag = \"type\", rename_all = \"camelCase\")]\npub enum DeviceActionInput {\n    #[serde(rename_all = \"camelCase\")]\n    SetAppearance { device_id: String },\n    Shake { device_id: String },\n}\nimpl DeviceActionInput { pub fn device_id(&self) -> &str { match self { Self::SetAppearance { device_id } | Self::Shake { device_id } => device_id } } }",
-  [SUBSCRIBE_DIR + "client_frame_a.rs"]: "macro_rules! client_frame_a {\n    ($($variants:tt)*) => {\n        client_frame_enum! {\n            $($variants)*\n            /// Ping the host.\n            Ping { req_id: String },\n            #[serde(rename = \"hello_there\")]\n            Hello {},\n        }\n    };\n}",
-  [SUBSCRIBE_DIR + "host_frame_a.rs"]: "macro_rules! host_frame_a {\n    ($($variants:tt)*) => {\n        host_frame_enum! {\n            $($variants)*\n            Pong {},\n            CardsChanged { cards: Vec<u8> },\n            Built { at: (u8, u8) },\n            MeshHello { hello: u8 },\n        }\n    };\n}",
+  [SUBSCRIBE_DIR + "client_frame_a.rs"]: "macro_rules! client_frame_a {\n    ($($variants:tt)*) => {\n        client_frame_enum! {\n            $($variants)*\n            /// Ping the host.\n            Ping { req_id: String },\n            SubscribeFleetSummary {},\n            #[serde(rename = \"hello_there\")]\n            Hello {},\n        }\n    };\n}",
+  [SUBSCRIBE_DIR + "host_frame_a.rs"]: "macro_rules! host_frame_a {\n    ($($variants:tt)*) => {\n        host_frame_enum! {\n            $($variants)*\n            Pong {},\n            CardsChanged { cards: Vec<u8> },\n            Built { at: (u8, u8) },\n            MeshHello { hello: u8 },\n            PhoneAlert {},\n        }\n    };\n}",
   [SUBSCRIBE_FILE]: "impl HostFrame { pub fn built() -> Self { Self::Built { at: (0, 0) } } }",
   "crates/x/src/peer.rs": "fn hello() -> HostFrame { HostFrame::MeshHello { hello: 1 } }",
-  "crates/x/src/lib.rs": "fn h(f: ClientFrame) { match f { ClientFrame::Ping { .. } => send(HostFrame::Pong {}), _ => {} } let _ = HostFrame::built(); let a = DeviceActionInput::SetAppearance { device_id: d }; push(\"{\\\"type\\\":\\\"cards_changed\\\"}\"); }" + rust,
+  "crates/x/src/lib.rs": "fn h(f: ClientFrame) { match f { ClientFrame::Ping { .. } => send(HostFrame::Pong {}), ClientFrame::SubscribeFleetSummary {} => send(HostFrame::PhoneAlert {}), _ => {} } let _ = HostFrame::built(); let a = DeviceActionInput::SetAppearance { device_id: d }; push(\"{\\\"type\\\":\\\"cards_changed\\\"}\"); }" + rust,
   "crates/x/src/lib_tests.rs": "fn t() { let _ = ClientFrame::Hello {}; let _ = DeviceActionInput::Shake { device_id: d }; }",
   "apps/web/src/client.ts": "send({ type: \"ping\" }); if (f.type === 'pong' || f.type === \"cards_changed\" || f.type === \"built\") {} act({ type: \"setAppearance\" });" + ts,
   "apps/web/src/client.test.ts": "send({ type: \"hello_there\" }); act({ type: \"shake\" });",
@@ -151,7 +154,7 @@ const frameFiles = (rust: string, ts: string): Record<string, string> => ({
 
 test("frame parts list the variants they append and honor serde renames", () => {
   const variants = macroPartVariants(frameFiles("", "")[SUBSCRIBE_DIR + "client_frame_a.rs"] ?? "");
-  assert.deepEqual(variants.map((v) => [v.name, variantTag(v, "snake")]), [["Ping", "ping"], ["Hello", "hello_there"]]);
+  assert.deepEqual(variants.map((v) => [v.name, variantTag(v, "snake")]), [["Ping", "ping"], ["SubscribeFleetSummary", "subscribe_fleet_summary"], ["Hello", "hello_there"]]);
 });
 
 test("device-action-and-frame-parity reports variants no production Rust or shipped TS uses", () => {
@@ -165,17 +168,25 @@ test("device-action-and-frame-parity reports variants no production Rust or ship
   assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(wired)), []);
 });
 
-test("the GOAT 2 runtime under packages/client-runtime/src/goat2 counts as shipped client code, its testing doubles do not", () => {
-  assert.equal(isShippedClientCode("packages/client-runtime/src/goat2/fleetFeed.ts"), true);
-  assert.equal(isShippedClientCode("packages/client-runtime/src/goat2/testing/hostDouble.ts"), false);
-  assert.equal(isShippedClientCode("packages/client-runtime/src/goat2/fleetFeed.test.ts"), false);
-  assert.equal(isShippedClientCode("packages/client-runtime/src/state/launchFold.ts"), false);
-  const files = frameFiles(" fn s() { let _ = DeviceActionInput::Shake { device_id: d }; let _ = ClientFrame::Hello {}; }", " act({ type: \"shake\" });");
-  files["packages/client-runtime/src/goat2/session.ts"] = "wire.subscribe({ type: \"hello_there\" });";
+test("a native-only frame needs a native production source instead of shipped TS, and a stale entry is reported", () => {
+  for (const kind of ["client_frame", "host_frame"] as const) for (const reason of Object.values(NATIVE_ONLY_FRAMES[kind])) assert.ok(reason.length > 0);
+  assert.equal(isNativeClientCode("apps/mobile-ios/Sources/Core/RPC/Frames.swift"), true);
+  assert.equal(isNativeClientCode("apps/mobile-ios/Tests/GoatMobileiOSTests/FramesTests.swift"), false);
+  assert.equal(isNativeClientCode("apps/mobile-android/app/src/test/java/si/goat/mobile/FramesTest.kt"), false);
+  assert.equal(isNativeClientCode("crates/goat2-client-core/src/rpc/remote_gates_tables.rs"), false);
+  const wiredTs = " act({ type: \"shake\" }); send({ type: \"hello_there\" });";
+  const wiredRust = " fn s() { let _ = DeviceActionInput::Shake { device_id: d }; let _ = ClientFrame::Hello {}; }";
+  const files = frameFiles(wiredRust, wiredTs);
   assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(files)), []);
-  delete files["packages/client-runtime/src/goat2/session.ts"];
-  files["packages/client-runtime/src/goat2/testing/hostDouble.ts"] = "send({ type: \"hello_there\" });";
-  assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(files)), ["ts:client_frame:hello_there"]);
+  // A test, or a mention outside a string literal, does not count as native use.
+  const swift = files[NATIVE_SOURCE] ?? "";
+  files[NATIVE_SOURCE] = "// phone_alert and subscribe_fleet_summary";
+  files["apps/mobile-ios/Tests/FramesTests.swift"] = swift;
+  assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(files)), ["native:client_frame:subscribe_fleet_summary", "native:host_frame:phone_alert"]);
+  files[NATIVE_SOURCE] = swift;
+  files[SUBSCRIBE_DIR + "host_frame_a.rs"] = (files[SUBSCRIBE_DIR + "host_frame_a.rs"] ?? "").replace("PhoneAlert {},", "");
+  files[SUBSCRIBE_DIR + "client_frame_a.rs"] = (files[SUBSCRIBE_DIR + "client_frame_a.rs"] ?? "").replace("SubscribeFleetSummary {},", "");
+  assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(files)), ["stale:host_frame:phone_alert", "stale:client_frame:subscribe_fleet_summary"]);
 });
 
 test("a peer-only host frame needs no shipped TS use but still needs production Rust, and a stale exemption is reported", () => {

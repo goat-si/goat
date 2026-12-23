@@ -66,3 +66,15 @@ internal fun List<String>.toggled(name: String): List<String> = when {
     size >= IssueEditorState.MAX_NAMES -> this
     else -> this + name
 }
+
+/** The labels and people a new issue starts with. It exists only when the account may set them. */
+data class NewIssueMetadata(
+    val labels: List<String> = emptyList(),
+    val assignees: List<String> = emptyList(),
+    val query: String = "",
+    val labelOptions: List<String> = emptyList(),
+    val assigneeOptions: List<String> = emptyList(),
+    val optionsTruncated: Boolean = false,
+    val isLoadingOptions: Boolean = false,
+    val error: String? = null,
+)

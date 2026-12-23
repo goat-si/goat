@@ -37,7 +37,8 @@ public final class GoatBotFullViewModel {
     /// A recoverable failure while rows stay on screen.
     public internal(set) var banner: String?
     public internal(set) var liveStatus: GoatBotLivePhase?
-    public internal(set) var turnRunning = false
+    public internal(set) var turnRunning = false { didSet { if oldValue, !turnRunning { face.turnEndedAt = Date() } } }
+    @ObservationIgnored let face = GoatBotChatFace()
     public internal(set) var stopPending = false
     public var composerText = "" {
         didSet { syncDismissedTrigger() }
@@ -45,6 +46,8 @@ public final class GoatBotFullViewModel {
     public internal(set) var presentedArtifact: GoatBotArtifactRef?
     public internal(set) var pendingCloseChatID: String?
     public internal(set) var attachments: [ComposerAttachmentItem] = []
+    /// Photos being made small enough to send. They are part of the draft.
+    var attachmentsBeingFitted = 0
     public internal(set) var attachmentAlert: GoatBotAlertMessage?
     public internal(set) var alert: GoatBotAlertMessage?
     public internal(set) var pendingMemoryReset = false
@@ -60,6 +63,11 @@ public final class GoatBotFullViewModel {
     // MARK: Approvals
 
     public internal(set) var approvals: [GoatBotApproval] = []
+    let requestState = GoatBotPersonRequestState()
+    var queuedEdit: GoatBotQueuedEdit?
+    /// The messages on screen are the phone's own copy; the computer has not answered yet.
+    var isShowingSavedMessages = false
+    @ObservationIgnored var composerMentions = ComposerMentionText()
     public internal(set) var approvalsInFlight: Set<String> = []
     public internal(set) var closedApprovalIDs: Set<String> = []
     public internal(set) var approvalErrors: [String: String] = [:]
@@ -121,6 +129,9 @@ public final class GoatBotFullViewModel {
     // MARK: Proactive briefing
 
     public internal(set) var briefing: GoatBotBriefing?
+    let hiddenBriefingItems: GoatBriefingHiddenItems
+    /// Marked read by opening one of its items. It stays, so the other items can still be opened.
+    @ObservationIgnored var openedBriefing: GoatBotBriefing?
     public internal(set) var briefingBusy = false
     public internal(set) var briefingError: String?
     public var briefingShowsAllItems = false
@@ -208,6 +219,7 @@ public final class GoatBotFullViewModel {
     var syncRetryTimeoutNanoseconds: UInt64 = 12_000_000_000
     /// Loads the chat again after a load or its live stream failed.
     @ObservationIgnored let recovery = GoatBotChatRecovery()
+    @ObservationIgnored let chatSurface = GoatBotChatSurface()
     /// The route hands over the app's own outbox; any other model keeps its messages to itself.
     @ObservationIgnored var outbox: GoatBotOutbox
     @ObservationIgnored var outboxObservation: GoatBotOutboxObservation?
@@ -234,11 +246,13 @@ public final class GoatBotFullViewModel {
         now: @escaping @Sendable () -> Date = { Date() },
         attachmentStagingDirectory: URL = FileManager.default.temporaryDirectory
             .appendingPathComponent("goat-bot-attachments", isDirectory: true),
-        localReadStore: GoatBotLocalReadStore = .shared
+        localReadStore: GoatBotLocalReadStore = .shared,
+        briefingHiddenItems: GoatBriefingHiddenItems = GoatBriefingHiddenItems()
     ) {
         outbox = GoatBotOutbox()
         self.attachmentStagingDirectory = attachmentStagingDirectory
         self.localReadStore = localReadStore
+        self.hiddenBriefingItems = briefingHiddenItems
         self.service = service
         self.clock = clock
         self.navigation = navigation
@@ -284,7 +298,7 @@ public final class GoatBotFullViewModel {
         await start(allowAlreadyLoading: false)
     }
 
-    private func start(allowAlreadyLoading: Bool) async {
+    func start(allowAlreadyLoading: Bool) async {
         guard loadPhase == .idle || (allowAlreadyLoading && loadPhase == .loading) else { return }
         loadPhase = .loading
         let seededBot = bot
@@ -321,6 +335,7 @@ public final class GoatBotFullViewModel {
                 bot = nil
                 chats = []
                 chatID = nil
+                claimSurface()
                 loadTask?.cancel()
                 streamTask?.cancel()
                 if syncing {
@@ -427,6 +442,7 @@ public final class GoatBotFullViewModel {
         loadTask = nil
         streamTask = nil
         chatID = id
+        claimSurface()
         if clearRows {
             replaceRows([])
         }
@@ -439,6 +455,9 @@ public final class GoatBotFullViewModel {
         approvalsInFlight = []
         closedApprovalIDs = []
         approvalErrors = [:]
+        requestState.reset()
+        queuedEdit = nil
+        isShowingSavedMessages = false
         questions = []
         questionDrafts = [:]
         questionsInFlight = []
@@ -457,10 +476,12 @@ public final class GoatBotFullViewModel {
         resetUnreadStateForChatSwitch()
         liveStatus = nil
         turnRunning = false
+        face.turnEndedAt = nil
         stopPending = false
         snapshotActiveWork = []
         banner = nil
         briefing = nil
+        openedBriefing = nil
         briefingError = nil
         briefingBusy = false
         expandedWhyKeys = []
@@ -471,6 +492,7 @@ public final class GoatBotFullViewModel {
         composerText = ""
         takeDictatedDraft()
         discardStagedAttachments()
+        attachmentsBeingFitted = 0
         sentAttachmentsByKey = [:]
         optimisticBaselineUserCountByKey = [:]
         attachmentAlert = nil
@@ -486,45 +508,6 @@ public final class GoatBotFullViewModel {
         let captured = generation
         loadTask = Task { [weak self] in await self?.loadChat(generation: captured) }
     }
-
-    /// Retries after a failed first load or a banner. With no bot open the first bot list failed, so the retry lists
-    /// the bots again (RN Try again re-runs the roster or ensure step, GoatBotRouteScreen.tsx:266-283,
-    /// GoatBotScreen.tsx:1113); reloading a chat there would wait for a bot that never arrives.
-    public func retry() {
-        banner = nil
-        // The person asked, so a failure is news again.
-        recovery.reset()
-        guard bot != nil else {
-            clearSyncRecovery()
-            startTask?.cancel()
-            loadTask?.cancel()
-            // Keep `.loading` visible across `refreshWorkspace()` so the feed shows a spinner
-            // instead of a blank screen and never sticks at `.idle` if cancelled mid-refresh.
-            loadPhase = .loading
-            let refreshWorkspace = onRetryWorkspaceRefresh
-            startTask = Task { [weak self] in
-                if let refreshWorkspace {
-                    await refreshWorkspace()
-                }
-                guard let self else { return }
-                guard !Task.isCancelled else {
-                    if self.bot == nil && self.rows.isEmpty && self.loadPhase == .loading {
-                        self.loadPhase = .failed(GoatBotChatCopy.rosterSyncing)
-                    }
-                    return
-                }
-                await self.start(allowAlreadyLoading: true)
-            }
-            return
-        }
-        let captured = generation
-        streamTask?.cancel()
-        loadTask?.cancel()
-        if rows.isEmpty { loadPhase = .loading }
-        loadTask = Task { [weak self] in await self?.loadChat(generation: captured) }
-    }
-
-    public func dismissBanner() { banner = nil }
 
     func apply(snapshot: GoatBotChatSnapshot, startedModelSwitchSeq: UInt64? = nil) {
         let mergedRows = Self.reconcileSnapshotRows(
@@ -567,6 +550,7 @@ public final class GoatBotFullViewModel {
         if closedApprovalIDs != nextClosed { closedApprovalIDs = nextClosed }
         let nextErrors = approvalErrors.filter { id, _ in snapshot.approvals.contains { $0.requestID == id } }
         if approvalErrors != nextErrors { approvalErrors = nextErrors }
+        requestState.apply(snapshot.personRequests)
         applyQuestions(snapshot.questions)
         if canResolveProposals != snapshot.canResolveProposals {
             canResolveProposals = snapshot.canResolveProposals
@@ -580,8 +564,7 @@ public final class GoatBotFullViewModel {
         syncRunningProviderState(turnRunning: snapshot.turnRunning, snapshotProviderInstanceID: snapshot.activeTurnProviderInstanceID)
         if !snapshot.turnRunning, stopPending { stopPending = false }
         if snapshotActiveWork != snapshot.activeWork { snapshotActiveWork = snapshot.activeWork }
-        let nextBriefing = (bot?.isMain == true && chatID == chats.first?.id) ? snapshot.briefing : nil
-        if briefing != nextBriefing { briefing = nextBriefing }
+        showBriefing((bot?.isMain == true && chatID == chats.first?.id) ? snapshot.briefing ?? openedBriefing : nil)
         if loadPhase == .loaded {
             syncUnreadStateAfterRowChange(
                 snapshotLastVisitedAt: snapshot.lastVisitedAt,

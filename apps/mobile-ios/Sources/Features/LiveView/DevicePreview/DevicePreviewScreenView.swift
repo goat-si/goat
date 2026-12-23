@@ -65,6 +65,9 @@ public struct DevicePreviewScreenView: View {
             default: break
             }
         }
+        .task(id: scenePhase == .active) {
+            if scenePhase == .active { await viewModel.watchDevices() }
+        }
         .onChange(of: viewModel.shouldClose) { _, close in
             if close { onClose() }
         }
@@ -110,7 +113,7 @@ public struct DevicePreviewScreenView: View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
                 DevicePreviewBarButton(symbol: "xmark", label: "Close device preview", isEnabled: true, action: onClose)
-                Text(viewModel.selectedPreview?.name ?? "Devices")
+                Text(viewModel.selectedPreview?.name ?? DevicePreviewL10n.string(.devices))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
@@ -233,7 +236,7 @@ public struct DevicePreviewScreenView: View {
                 }
                 HStack(spacing: 4) {
                     DevicePreviewBarButton(symbol: "xmark", label: "Close device preview", isEnabled: true, action: onClose)
-                    Text(viewModel.selectedPreview?.name ?? "Devices")
+                    Text(viewModel.selectedPreview?.name ?? DevicePreviewL10n.string(.devices))
                         .font(.body.weight(.medium))
                         .foregroundStyle(palette.foreground.color)
                         .lineLimit(1)

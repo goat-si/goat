@@ -318,6 +318,7 @@ fun FileTreeRowCard(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        LocalFileGitStatus.current.mark(entry)?.let { FileGitMarkText(it) }
 
         if (isDir && onNavigateIntoDirectory != null && entry.expanded) {
             IconButton(
@@ -387,7 +388,7 @@ fun FileEntryTypeGlyph(
  * and zero nested bordered sub-cards (PHIL-01, PHIL-04 invariant pagination silhouette).
  */
 @Composable
-fun FilePreviewPanelCard(
+internal fun FilePreviewPanelCard(
     preview: FilePreviewResult,
     onClose: () -> Unit,
     onLoadPrevious: (() -> Unit)?,
@@ -398,11 +399,13 @@ fun FilePreviewPanelCard(
     onRetryRichMedia: (() -> Unit)? = null,
     /** The whole file, when the host sent it; [preview] holds one page of its lines. */
     fileText: WorkspaceFileText? = null,
+    /** Edit, find and go to line; null where the whole text is not here. */
+    tools: FilePreviewTools? = null,
 ) {
     val colors = GoatTheme.colors
     var wordWrap by rememberSaveable { mutableStateOf(false) }
     val richKind = remember(preview.meta.path) { WorkspaceFileRichSupport.classify(preview.meta.path) }
-    val rendersText = WorkspaceFileRichSupport.supportsRichTextRender(richKind) && highlightedLine == null
+    val rendersText = WorkspaceFileRichSupport.supportsRichTextRender(richKind) && highlightedLine == null && tools?.find == null
     Surface(
         shape = RoundedCornerShape(GoatTokens.CardRadius),
         color = colors.card,
@@ -438,6 +441,7 @@ fun FilePreviewPanelCard(
                     truncated = fileText?.truncated == true,
                     wordWrap = wordWrap,
                     onToggleWordWrap = if (preview.slice != null) { { wordWrap = !wordWrap } } else null,
+                    tools = tools,
                 )
                 IconButton(onClick = onClose, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close preview", tint = colors.foregroundMuted)
@@ -485,7 +489,7 @@ fun FilePreviewPanelCard(
                             }
                             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
                         }
-                        FileSourceLines(preview.meta.path, slice.lines, highlightedLine, wordWrap)
+                        FileSourceLines(preview.meta.path, slice.lines, highlightedLine, wordWrap, tools?.find?.match)
                         if (showPagination) {
                             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
                             val canPrev = slice.startLine > 1 && onLoadPrevious != null

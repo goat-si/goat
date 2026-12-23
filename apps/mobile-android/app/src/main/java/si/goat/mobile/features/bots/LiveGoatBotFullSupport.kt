@@ -13,6 +13,7 @@ import si.goat.mobile.features.bots.chat.GoatBotMemoryNote
 import si.goat.mobile.features.bots.chat.GoatBotPeekActivityItem
 import si.goat.mobile.features.bots.chat.GoatBotPeekStep
 import si.goat.mobile.features.bots.chat.GoatBotPeekStepKind
+import si.goat.mobile.features.bots.chat.GoatBotPeerMessages
 import si.goat.mobile.features.bots.chat.GoatBotProactiveBriefing
 import si.goat.mobile.features.bots.chat.GoatBotProactiveBriefingItem
 import si.goat.mobile.features.bots.chat.GoatBotProactiveDraft
@@ -25,6 +26,7 @@ import si.goat.mobile.features.bots.chat.GoatBotRoutine
 import si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule
 import si.goat.mobile.features.bots.chat.GoatBotSessionCleared
 import si.goat.mobile.features.bots.chat.GoatBotUserAttachment
+import si.goat.mobile.features.bots.chat.GoatBotWorkKind
 import si.goat.mobile.features.bots.chat.GoatBotWorkSection
 import si.goat.mobile.features.bots.chat.GoatBotUserText
 import si.goat.mobile.features.bots.chat.GoatBotWorkTask
@@ -45,12 +47,14 @@ import si.goat.mobile.features.threads.InlineDecisionState
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.features.threads.PendingApproval
 import si.goat.mobile.core.rpc.PoolOwnerRecord
+import si.goat.mobile.core.rpc.ThreadLogNotes
 import si.goat.mobile.features.threads.ProviderApprovalDecision
 import si.goat.mobile.features.threads.ProviderApprovalOption
 import si.goat.mobile.features.threads.ProviderRequestKind
 import si.goat.mobile.features.threads.SubagentRunStatus
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ToolCallStatus
+import si.goat.mobile.features.threads.resolveApprovalPresentation
 
 internal data class BotTargetRoute(
     val transportEnvId: String?,
@@ -148,7 +152,7 @@ internal object LiveGoatBotFullSupport {
             appName = payload.title,
             detail = payload.command.ifBlank { payload.riskLabel },
             reason = payload.reason.orEmpty(),
-            options = approvalChoices(payload.request?.options),
+            options = approvalChoices(payload.request?.let(::offeredOptions)),
             requiresBiometric = true,
         )
     }
@@ -169,6 +173,10 @@ internal object LiveGoatBotFullSupport {
         return mapPendingApproval(pending)
     }
 
+    /** The host's own answers, or for an app the bot wants to control those the thread's card offers (GP-11). */
+    private fun offeredOptions(pending: PendingApproval): List<ProviderApprovalOption>? =
+        pending.options?.takeIf { it.isNotEmpty() } ?: pending.takeIf { it.computerUseApp != null }?.let { resolveApprovalPresentation(it).options }
+
     private fun mapPendingApproval(pending: PendingApproval): GoatBotApprovalRequest {
         val mappedKind = when (pending.kind) {
             ProviderRequestKind.COMMAND -> GoatBotApprovalKind.COMMAND
@@ -187,7 +195,7 @@ internal object LiveGoatBotFullSupport {
             appName = pending.appName?.takeIf { it.isNotBlank() } ?: summary,
             detail = summary,
             reason = pending.reason.orEmpty(),
-            options = approvalChoices(pending.options),
+            options = approvalChoices(offeredOptions(pending)),
             requiresBiometric = true,
         )
     }
@@ -225,6 +233,10 @@ internal object LiveGoatBotFullSupport {
         val projected = ArrayList<GoatBotEntry>(hostItems.size + proposals.size + 4)
         val seenApprovalIds = HashSet<String>()
         val seenArtifactIds = HashSet<String>()
+        val workResults = LiveGoatBotWorkResults(rawTid?.let(ThreadLogNotes::childReports).orEmpty()) { childId ->
+            runtime.workspaceFlow.value.threads.firstOrNull { HostScopedThreadId.parse(it.id).threadId == childId }?.title
+        }
+        val chatEnvironmentId = scopedKey?.let { HostScopedThreadId.parse(it).environmentId }
         var lastTs = 0L
         for (item in hostItems) {
             val ts = item.createdAtEpochMs ?: (lastTs + 1L)
@@ -248,10 +260,13 @@ internal object LiveGoatBotFullSupport {
                     }
                 }
                 ThreadMessageKind.ASSISTANT -> {
-                    if (!GoatBotReplySanitizer.isSuppressedBotReply(item.body)) {
+                    val result = workResults.of(item, ts)
+                    if (result != null) {
+                        projected.add(GoatBotEntry.WorkResult(item.id, ts, listOf(result)))
+                    } else if (!GoatBotReplySanitizer.isSuppressedBotReply(item.body)) {
                         val sanitized = GoatBotReplySanitizer.sanitizeBotAssistantText(item.body, streaming = false)
                         if (sanitized.isNotBlank()) {
-                            projected.add(GoatBotEntry.Bot(item.id, sanitized, ts, tone = GoatBotBotTone.REPLY))
+                            projected.add(GoatBotEntry.Bot(item.id, sanitized, ts, tone = GoatBotBotTone.REPLY, proactive = item.source == "proactive"))
                         }
                     }
                     for (art in item.artifacts) {
@@ -305,7 +320,11 @@ internal object LiveGoatBotFullSupport {
                     }
                 }
                 ThreadMessageKind.SYSTEM -> {
-                    if (GoatBotSessionCleared.isSessionClearedEntryId(item.id)) {
+                    if (item.source == "fixed" && item.stallNotice == null && item.body.isNotBlank()) {
+                        // A webhook post or another line the computer wrote for the person. It exists nowhere else.
+                        projected.add(GoatBotEntry.Event(item.id, item.body, ts, isNotice = true))
+                        continue
+                    } else if (GoatBotSessionCleared.isSessionClearedEntryId(item.id)) {
                         projected.add(
                             GoatBotEntry.Event(
                                 id = item.id,
@@ -313,6 +332,13 @@ internal object LiveGoatBotFullSupport {
                                 createdAtMillis = ts,
                             ),
                         )
+                        continue
+                    }
+                    val peer = GoatBotPeerMessages.entryOf(
+                        item, ts, scopedKey, runtime.workspaceFlow.value, runtime.frames.threadsListMetadata.value, chatEnvironmentId,
+                    )
+                    if (peer != null) {
+                        projected.add(peer)
                     } else if (item.body.isNotBlank()) {
                         val classified = ThreadInternalDeliveryClassifier.classify(item)
                         val hidden = ThreadRemoteReportsParser.parse(item.body) != null ||
@@ -333,11 +359,11 @@ internal object LiveGoatBotFullSupport {
                     val tool = item.toolCall
                     if (tool != null) {
                         if (tool.isSevereError) {
-                            val errText = tool.outputPreview.ifBlank { tool.summary }
-                            if (errText.isNotBlank()) {
-                                projected.add(GoatBotEntry.Bot(item.id, errText, ts, tone = GoatBotBotTone.FAILURE))
-                            }
-                        } else if (tool.additions != null || tool.deletions != null || tool.commandOrPath.isNotBlank()) {
+                            projected.add(LiveGoatBotFailures.entry(item, tool, ts))
+                        } else if (tool.additions != null || tool.deletions != null || tool.commandOrPath.isNotBlank() ||
+                            // Whatever runs is work, also without a path. Reasoning is not a tool (mobileBotLiveStatus.ts NON_TOOL_ITEM_TYPES).
+                            (tool.status == ToolCallStatus.RUNNING && !item.isReasoning)
+                        ) {
                             projected.add(
                                 GoatBotEntry.WorkLog(
                                     id = "tool-${item.id}",
@@ -565,6 +591,11 @@ internal object LiveGoatBotFullSupport {
                         pinned = t.optBoolean("pinned", false),
                         done = done,
                         attemptLabel = attemptLabel,
+                        workKind = when (t.string("workKind")) {
+                            "coding" -> GoatBotWorkKind.CODING
+                            "general", "chore" -> GoatBotWorkKind.CHORE
+                            else -> null
+                        },
                         remoteHosts = remoteHosts,
                         threads = threads,
                         ownThread = threads.firstOrNull(),

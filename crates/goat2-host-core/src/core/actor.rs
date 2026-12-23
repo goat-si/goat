@@ -243,6 +243,8 @@ mod checkpoint_stop_tests;
 struct ActiveRun {
     run_id: RunId,
     turn_id: String,
+    /// When the engine took the turn (ms since the epoch).
+    started_ms: i64,
     permit: RunPermit,
     /// The actual settings of the turn. Changes to the card apply to subsequent turns.
     settings: Box<TurnSettings>,
@@ -857,6 +859,7 @@ pub use turn_prep::*;
 
 // The rest of the actor's methods, by topic: one more impl Actor block in each module.
 mod accept;
+mod account_events;
 mod begin_run;
 pub(crate) mod board_wake;
 mod clear_session;

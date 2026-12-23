@@ -332,6 +332,7 @@ Routing: shell/API (data, plumbing) > screen.tab() (web) > screen.app() (desktop
 const found = await screen.discover();                         // { apps, windows, tabs, unavailable }
 const tab = await screen.tab(found.tabs[0]);                   // accepts listTabs() entry, { tabId }, { url }, { mentionId }
 const tObs = await tab.observe({ interactiveOnly: true });     // subsequent observe() defaults to diff: true ({ diff: false } for full)
+const over = await tab.screenshot({ scale: 0.5 });             // also { crop: { x, y, width, height } }; click its pixels as [x, y], unconverted
 await tab.type("query", tObs.ref(3));                          // TRAP 1: tab/app.type(text, target) -> TEXT FIRST
 await tab.select(tObs.ref(4), { label: "Option" });            // TRAP 2: setValue/select/upload(target, val) -> TARGET FIRST
 const app = await screen.app({ bundleId, windowId });          // camelCase bundleId/windowId (bundle_id/window_id aliases ok)
@@ -355,12 +356,35 @@ The computer-use, browser, and phone-use skills installed next to this one descr
 
 - Web pages and web apps, in any browser the person names (Chrome, Safari, Edge, Brave, Arc, Firefox, Chromium): `screen.tab()` or `screen.openTab({url})`, which reach GOAT's browser. Reuse a matching tab from `screen.discover()` before opening one. Never bind a browser with `screen.app()` to type an address, enter Korean/CJK text or click page elements: its background accessibility input can drop IME composition and the Return that loads an address, and GOAT refuses web targets with `browser_surface_required`.
 - Native desktop apps (admitted windows listed by `screen.discover()`) and a browser's own native OS windows and dialogs, such as a permission prompt or native save sheet: `screen.app({bundleId, windowId})` (or `{name, windowId}`; snake_case `bundle_id` / `window_id` aliases are also accepted). Never target excluded apps (such as OS settings/security panels, password managers, or GOAT itself).
-- Mobile devices (physical iPhone USB/Wi-Fi, iOS Simulator, Android / foldable multi-display via `agent-iphone`): `screen.phone()` (or `screen.phone({deviceId, displayId?})`). Read-only by default until device support and operator control are enabled; see `references/phone.md`.
+- Mobile devices (physical iPhone USB/Wi-Fi, iOS Simulator, Android / foldable multi-display via `agent-iphone`): `screen.phone()` (or `screen.phone({deviceId?, host?})`, where `host` names another trusted machine). Simulators, emulators and USB phones start ready for agent control, and Wi-Fi phones stay read-only until the person enables control; see `references/phone.md`.
 - With the Computer capability attached, use `goat_screen_run` first; use another computer-use tool only when the person names one.
 
 Call `goat_describe` with `{path:"screen.run",detail:"full"}` (or pass `topic:"tab"|"app"|"phone"|"errors"`) when you need detailed input/result schemas or error recovery. A cell receives the host-provided `screen` API. `await screen.discover()` lists apps, windows and tabs plus unavailable surfaces. `await screen.tab({mentionId})` binds one referenced tab, `await screen.tab({tabId})` (or a `listTabs()` summary entry directly) binds one live tab, `await screen.app({bundleId, windowId})` binds an admitted app window, and `await screen.phone()` binds a mobile device; without `windowId`, `screen.app({bundleId})` binds a running app's only on-screen window, or launches a closed app in the background and binds its first window in the same call (a running app with no window fails with `target_missing`; for windowless macOS apps like `TextEdit`, `Preview`, or `Finder`, `app.menu(["File", "New"])` opens a document window cleanly). `await screen.launch({bundleId})` only starts an app, and `await screen.menuBarExtras()` lists menu bar extras (macOS, read-only; never clicks them). An available tab surface with no tab listed yet starts with `await screen.openTab({url})`; `no_host` means no browser here can open one. Then use `await target.observe()`, which returns text without a screenshot, and await each target action; pass `{screenshot:true}` only when the text cannot answer. Note that `screen.screenshot()` via `goat_call` returns an `imageRef`, while `goat_screen_run` (`tab.observe({screenshot:true})` / `app.screenshot()`) returns visible image blocks directly in the tool result **when the cell returns the screenshot object or its `imageRef`** (e.g. `const shot = await app.screenshot(); return { shot };`). The host checks browser, desktop, and device authority on each effect; a visible mention does not authorize any surface.
 
 Observe before using numeric element indices in the same cell, whenever you need fresh element refs, or after the screen state changed; named app actions such as `app.click("7")` perform one implicit read when needed, and while refs from the latest `observe()` remain valid you do not need to call `observe()` again before every action (calling `observe()` replaces earlier refs). For a minimized or hidden app window, call `await screen.discover()` to inspect the app's `windowId` and `title` and pass `windowId` to `screen.app({bundleId, windowId})` rather than opening a new window. A window an input opens, such as a chat, is listed in `res.note` (`"windows opened [...]"`), the cell outcome's `windowsOpened`, and the next observe's `otherWindows` (`Done` has NO `windows` property); bind it the same way to read it. For a referenced tab, use its mention id; title and URL are display snapshots, and a URL-only lookup can be ambiguous. Inspect the returned journal, availability, image metadata, and any image content blocks. A cell may return partial availability when only one surface is attached. After Stop, a deadline, or an unknown outcome, observe again rather than replaying input. Keep cells short, and pass a one-line `title` saying what each does ("KakaoTalk: search a chat"): it titles the cell's timeline row, so never put typed text, passwords or secrets in it. Top-level `const`, `let`, `function` and `class` declarations, `screen.state` and `screen.values` carry into later cells, in later turns too, until `reset:true`. A result whose `truncated` lists `context_reset` lost them (a cut cell, or ten idle minutes). Targets survive cells of one turn, including in `screen.state`; bind them again in each turn, and after one closes or becomes unavailable. Rebinding the same window in a turn returns the same target unless it moved or resized. A refused stale target names why and the call to bind it again. Use `await screen.cursor.state()` and `await screen.cursor.setEnabled(true | false)` to inspect or toggle GOAT's agent cursor overlay.
+
+## Look cheaply first
+
+1. A shell command, CLI or API that answers the question.
+2. Text of the target: `tab.read()`, `tab.observe({interactiveOnly: true})`, `app.observe()`. Repeat reads return only what changed.
+3. A picture, when layout, color, a canvas or an image is the question. A screenshot is at most 1280 px on its long edge. Take `{scale: 0.5}` for an overview, `{crop: {x, y, width, height}}` for one part (viewport pixels in a tab, window points in an app), and `{detail: "high"}` (up to 2048 px) only for detail a crop cannot give.
+
+Decide several looks in advance and take them in one cell. To compare states or widths, return one sheet: `const s = await screen.contactSheet({ phone: a, desktop: b }); return s;` (screenshots of this cell, up to 16). When you look again at something that may not have changed, pass `{dedupe: true}`: a picture you already have comes back as `unchanged (hash=...)` without its bytes.
+
+## Which point is which
+
+| Target | Counts in | Use it for |
+|---|---|---|
+| `obs.ref(n)` | an element | anything the text lists; prefer it |
+| `[x, y]` | pixels of your latest screenshot, from its top-left corner | what you see in that picture |
+| `{x, y}` (tabs) | CSS pixels of the viewport | positions the page reports |
+| `{window: [x, y]}` (macOS apps) | window points | element frames |
+
+Give `[x, y]` exactly as you read it off the picture, also when it was scaled or cropped: GOAT maps it back to the page or window. Never multiply by `scale` or add the crop's origin yourself. After a crop, `[x, y]` counts inside the crop, so do not reuse numbers from an earlier, whole screenshot. A contact sheet and a `cached_zoom` picture have no clickable pixels. A `stale_reference` means that picture no longer matches: take a new one.
+
+## Long results
+
+A returned text over 16 KiB keeps its beginning and end, and `shortened` lists what was left out. With a `path` there, search or slice that file for the part you need; without one, narrow the read (`scope`, `query`, `text.slice(...)`).
 
 ## Browser
 
@@ -380,7 +404,7 @@ Batch an action and its observation in one cell when the next step does not depe
 
 ## Phone (`screen.phone()`)
 
-Use `await screen.phone()` inside `goat_screen_run` for physical iPhone (USB/Wi-Fi), iOS Simulator, and Android / foldable multi-display devices (`agent-iphone`). Device support and agent device access are on by default, so simulators and emulators are ready at once; physical phones stay read-only until the person enables control for that phone; call `await phone.claimControl()` with zero arguments (never pass guest `preempt`/`owner`). Watch the arg-order trap: `phone.type(target, text)` is target-first (opposite of `tab.type(text, target)` and `app.type(text, target)`). Always `await phone.observe()` before tapping `@eN` / `@eN-sK` snapshot-pinned refs, respect fail-closed guards (lock screen, privacy curtain, incoming calls, `AXSecureTextField`, `FLAG_SECURE`), re-observe after uncatchable `taint_abort` (`tainted_session`), and fill agreed credentials only via `phone.fillSecret(handle, mode?, target?)` (pass the secure field as target for a text fill). See `references/phone.md` for all 13 phone refusal codes, edge swipes, Korean/CJK IME readback, and failure recovery playbooks.
+Use `await screen.phone()` inside `goat_screen_run` for physical iPhone (USB/Wi-Fi), iOS Simulator, and Android / foldable multi-display devices (`agent-iphone`). Device support and agent device access are on by default, so simulators, emulators and physical phones on USB are ready at once unless the person turned that phone off; Wi-Fi phones stay read-only until the person enables control for that phone. Call `await phone.claimControl()` with zero arguments (never pass guest `preempt`/`owner`). Watch the arg-order trap: `phone.type(target, text)` is target-first (opposite of `tab.type(text, target)` and `app.type(text, target)`). Always `await phone.observe()` before tapping snapshot-pinned `@eN` refs, respect fail-closed guards (lock screen, privacy curtain, incoming calls, `AXSecureTextField`, `FLAG_SECURE`), re-observe after uncatchable `taint_abort` (`tainted_session`), and fill agreed credentials only via `phone.fillSecret(handle, mode?, target?)` (pass the secure field as target for a text fill). See `references/phone.md` for every method and option, scrolling, batches, edge swipes, Korean/CJK IME readback, and failure recovery playbooks.
 
 ## Desktop apps
 
@@ -437,6 +461,14 @@ if (vis.dialog) await tab.dialog(\"accept\", \"ok\");              // alert/conf
 See references/sites.md for browser site notes, homepage-first anti-WAF, and Korean 5 hard handoff boundaries (BrowserGuide).\n\
 See references/errors.md for screen error codes, receipts, and recovery.\n\
 See references/workflows.md for common screen-code workflows.\n\n\
+## Look cheaply first\n\
+1. An API, CLI or `tab.fetch` that answers the question.\n\
+2. Structured text: `tab.read()`, then `tab.observe({{ interactiveOnly: true }})`; repeat reads return only the changes.\n\
+3. A picture, when layout, color or a canvas is the question: `tab.screenshot({{ scale: 0.5 }})` for an overview, `{{ crop: {{ x, y, width, height }} }}` (viewport CSS pixels) for a detail, `{{ detail: \"high\" }}` (long edge 2048 instead of 1280) when a crop is not enough. `tab.observe({{ screenshot: {{ scale: 0.5 }} }})` takes the same options.\n\
+- Check responsive layouts in one cell: `tab.emulate` each viewport, screenshot, then `return await screen.contactSheet({{ mobile: a, desktop: b }})`. `{{ dedupe: true }}` answers `unchanged (hash=...)` for a picture you already have.\n\
+- Points: `[x, y]` are pixels of your latest screenshot, exactly as you read them off it, also when it was scaled or cropped (GOAT maps them back; never convert them yourself). `{{ x, y }}` are CSS pixels of the viewport. After a crop, `[x, y]` counts inside the crop. `obs.ref(n)` beats both when the element is listed.\n\
+- A returned text over 16 KiB keeps its beginning and end; `shortened` names a file with the whole when you can read this machine's files.\n\
+\n\
 ## Method signatures\n\
 - `await tab.observe(opts?)` returns `{{ text, mode, ... }}`: `text` lists elements as `[n] role [states] name` (states such as `[disabled]` come before the name) and `obs.ref(n)` is the handle for `[n]`; there is no `obs.elements`. An empty text field shows its prompt as `placeholder=\"...\"` after its name. The next observe defaults to `diff: true` (`{{ diff: false }}` for a full list). A reply on a sign-in, bot-challenge or payment page carries `authWall` with a `nextStep`: that step is the person's.\n\
 - `await tab.type(text, target?)`: the text comes first, then the field.\n\

@@ -173,4 +173,12 @@ describe("readMemoryStatusDetail", () => {
     const v2 = { dream_enabled: true, semantic: { state: "ready_warm", download_percent: 99.6 } } as unknown as MemoryStatusSnapshot;
     expect(readMemoryStatusDetail(v2)).toMatchObject({ hasV2Fields: true, dreamEnabled: true, semantic: { state: "ready_warm", downloadPercent: 100 } });
   });
+
+  it("reads how many vectors a build kept, and leaves the field out for an older host", () => {
+    const build = { reason: "changed_files", provider: "CPU", outcome: "committed", items: 1, chunks: 3 };
+    const read = (vectorBuild: object) =>
+      readMemoryStatusDetail({ semantic: { state: "ready_warm", vectorBuild } } as unknown as MemoryStatusSnapshot).semantic.vectorBuild;
+    expect(read({ ...build, reusedChunks: 1271 })).toEqual({ ...build, reusedChunks: 1271 });
+    expect(read(build)).toEqual(build);
+  });
 });

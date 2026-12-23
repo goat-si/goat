@@ -1,3 +1,4 @@
+import "../i18n/groups/providers.ts";
 import { useWebT, getWebLocale } from "../i18n/index";
 // GOAT 2 seam: PR detail header pieces lifted from GOAT 1 (origin/dev, apps/web/src/components/pullRequest):
 // PullRequestDetailLayout.tsx:9-57 (header body: author, updated, base <- head, files, diff stat),

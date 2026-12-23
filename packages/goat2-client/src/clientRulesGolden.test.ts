@@ -3,7 +3,6 @@
 // crates/goat2-client-core/tests/client_rules_golden.rs. The pairs are listed in scripts/client-parity-pairs.json.
 import type { InputModeKnown, LogLine, MachineRef, ReplayGap } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
-import { HISTORY_CONTEXT_MESSAGES, HISTORY_HITS_PER_THREAD, HISTORY_PAGE_SIZE } from "./appState/historySearch.ts";
 import { approvalRequestKind } from "./approvalKind.ts";
 import { ARTIFACT_MAX_PINNED_VERSIONS, artifactPinToggle } from "./artifactPins.ts";
 import {
@@ -35,9 +34,7 @@ import { codexArtifactTemplatePresentationLabel, resolveCodexArtifactTemplate } 
 import { detectComposerTrigger, serializeComposerFileLink } from "./shared/composerTrigger.ts";
 import { maskMarkdownFrontmatter } from "./shared/markdownFrontmatter.ts";
 import { parseMarkdownFileLink } from "./shared/markdownLinks.ts";
-import { parsePullRequestQuery } from "./shared/pullRequestQuery.ts";
 import { parseRemoteReports } from "./shared/remoteReports.ts";
-import { runStatusPresentation } from "./shared/scheduledTaskRun.ts";
 import { findThreadSearchOccurrences } from "./shared/threadSearch.ts";
 import { decodeTerminalBinaryFrame } from "./terminalBinaryFrame.ts";
 import { replaySharedGolden, type Json } from "./testing/sharedGolden.test-utils.ts";
@@ -48,9 +45,6 @@ import { usageLimitRecovery } from "./usageLimitRecovery.ts";
 
 const CONSTANTS: Readonly<Record<string, number>> = {
   compactionSuggestionMinTokens: COMPACTION_SUGGESTION_MIN_TOKENS,
-  historyPageSize: HISTORY_PAGE_SIZE,
-  historyHitsPerThread: HISTORY_HITS_PER_THREAD,
-  historyContextMessages: HISTORY_CONTEXT_MESSAGES,
   finishedOutputsKept: FINISHED_OUTPUTS_KEPT,
   artifactMaxPinnedVersions: ARTIFACT_MAX_PINNED_VERSIONS,
   reconnectBaseDelayMs: RECONNECT_BASE_DELAY_MS,
@@ -149,19 +143,6 @@ function prWatchWake(text: string): Json {
   }));
 }
 
-function pullRequestQuery(query: string): Json {
-  const { text, filters } = parsePullRequestQuery(query);
-  return {
-    text,
-    draft: filters.draft ?? null,
-    review: filters.review ?? null,
-    checks: filters.checks ?? null,
-    labels: filters.labels ?? [],
-    excludedLabels: filters.excludedLabels ?? [],
-    author: filters.author ?? null,
-  };
-}
-
 function codexTemplate(attributes: Readonly<Record<string, string>>): Json {
   const template = resolveCodexArtifactTemplate(attributes);
   if (template === null) return null;
@@ -189,8 +170,6 @@ const RULES: Readonly<Record<string, (input: never) => Json>> = {
   approvalKind: (input: { readonly kind: string }) => approvalRequestKind(input.kind),
   artifactPin: (input: { readonly versions: readonly { readonly version: number; readonly pinned: boolean }[]; readonly version: number; readonly connected: boolean }) =>
     optional(artifactPinToggle(input.versions, input.version, input.connected)),
-  runStatus: (input: { readonly status: string; readonly dispatchFailed: boolean }) =>
-    optional(runStatusPresentation(input.status, input.dispatchFailed)),
   threadSearch: (input: { readonly text: string; readonly query: string }) => findThreadSearchOccurrences(input.text, input.query),
   composerTrigger: (input: { readonly text: string; readonly cursor: number }) => optional(detectComposerTrigger(input.text, input.cursor)),
   composerFileLink: (input: { readonly path: string }) => serializeComposerFileLink(input.path),
@@ -206,7 +185,6 @@ const RULES: Readonly<Record<string, (input: never) => Json>> = {
   usageLimitRecovery: (input: { readonly lines: readonly LogLine[] }) =>
     optional(usageLimitRecovery(input.lines.reduce(applyQueueFoldLine, emptyFold()).openRequests, input.lines)),
   usageLedgerScope: (input: { readonly value: unknown }) => usageLedgerScope(input.value),
-  pullRequestQuery: (input: { readonly query: string }) => pullRequestQuery(input.query),
   remoteCommandTypes: (input: { readonly table: string }) => [...(COMMAND_TABLES[input.table] ?? [])].sort(),
   remoteOutdatedError: (input: { readonly kind: string; readonly machine: MachineRef }) => optional(OUTDATED_ERRORS[input.kind]?.(input.machine) ?? null),
   markdownFrontmatter: (input: { readonly markdown: string }) => maskMarkdownFrontmatter(input.markdown),

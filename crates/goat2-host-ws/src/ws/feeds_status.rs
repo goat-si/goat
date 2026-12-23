@@ -393,6 +393,7 @@ pub(super) async fn host_status(
                         // R2 remote parity S1: provider install, cancel and sign-out for another machine.
                         remote_provider_setup: true,
                         remote_provider_flows: true,
+                        secret_intake: false,
                         // R2 remote parity S2: Settings > Skills & MCP for another machine.
                         remote_skills_mcp: true,
                         remote_mcp_edit: true,
@@ -540,6 +541,8 @@ pub(super) async fn host_status(
                         machine_identity: host.serves_machine_identity(),
                         // Host-side single-thread Cmd+F scan (find_in_thread -> thread_find_matches).
                         thread_find: true,
+                        // patch_provider_accounts, here and on another machine (multi_account_settings/1).
+                        multi_account_settings: true,
                         // In-thread conversation rewind and < 1/2 > turn branching.
                         conversation_branching: true,
                         // N10 Dev-to-Nightly/Release import offer (owner sessions: local UI + owner-paired Pen).

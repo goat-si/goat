@@ -1,5 +1,8 @@
 mod common;
 
+#[path = "common/secret_envelope.rs"]
+mod secret_envelope;
+
 use goat2_contracts::*;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -481,7 +484,7 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "bot_waits_snapshot" => roundtrip::<BotWaitsSnapshot>(value),
         "bot_wait_cancel_result" => roundtrip::<BotWaitCancelResult>(value),
         "team_routines_list_result" => roundtrip::<TeamRoutinesListResult>(value),
-        _ => panic!("unknown root {root}"),
+        _ => secret_envelope::decode(root, value),
     }
 }
 
@@ -925,7 +928,7 @@ fn schema(root: &str) -> Value {
         "bot_waits_snapshot" => s!(BotWaitsSnapshot),
         "bot_wait_cancel_result" => s!(BotWaitCancelResult),
         "team_routines_list_result" => s!(TeamRoutinesListResult),
-        _ => panic!("unknown root {root}"),
+        _ => secret_envelope::schema(root),
     }
 }
 fn validator(root: &str) -> jsonschema::Validator {

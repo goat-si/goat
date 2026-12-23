@@ -97,33 +97,13 @@ internal suspend fun LiveSettingsSuiteService.writeMemoryFileV2Impl(
     path: String,
     content: String,
     baseRevision: String?,
-): M4CResult<Pair<SettingsSuiteSnapshot, SettingsMemoryV2FileDraft>> {
-    val cleanPath = path.trim()
-    if (cleanPath.isEmpty()) return desktopOnlyFailure("Memory file path is required.")
-    val params = JSONObject().put("path", cleanPath).put("content", content).apply {
-        baseRevision?.trim()?.takeIf { it.isNotEmpty() }?.let { put("baseRevision", it) }
+): M4CResult<Pair<SettingsSuiteSnapshot, SettingsMemoryV2FileDraft>> =
+    when (val outcome = saveMemoryFileV2Impl(environmentId, path, content, baseRevision, allowShrink = false)) {
+        is MemoryWriteOutcome.Saved -> M4CResult.Success(outcome.snapshot to outcome.draft)
+        is MemoryWriteOutcome.Conflict -> desktopOnlyFailure(outcome.message)
+        is MemoryWriteOutcome.ShrinkRefused -> desktopOnlyFailure(outcome.message)
+        is MemoryWriteOutcome.Failed -> M4CResult.Failure(outcome.error)
     }
-    return performDirectMemoryRpc(environmentId, "memory_write_file", params) { raw ->
-        val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
-        val newRev = root.optJSONObject("memoryEdit")?.optString("revision").orEmpty()
-            .ifBlank { root.optJSONObject("value")?.optJSONObject("memoryEdit")?.optString("revision").orEmpty() }
-            .ifBlank { root.optString("revision") }
-            .ifBlank { baseRevision.orEmpty() }
-            .ifBlank { null }
-        val draft = SettingsMemoryV2FileDraft(
-            environmentId = environmentId,
-            path = cleanPath,
-            content = content,
-            originalContent = content,
-            baseRevision = newRev,
-        )
-        val snap = when (val loaded = loadMemoryFilesV2Impl(environmentId)) {
-            is M4CResult.Success -> loaded.value
-            is M4CResult.Failure -> buildSnapshotImpl()
-        }
-        M4CResult.Success(snap to draft)
-    }
-}
 
 internal suspend fun LiveSettingsSuiteService.searchMemoryV2Impl(
     environmentId: String,
@@ -226,14 +206,17 @@ internal suspend fun LiveSettingsSuiteService.undoRemoveMemoryV2Impl(
     return M4CResult.Success(snapshot to outcome)
 }
 
-/** Direct-only `memory_forget` confirmation handler (`S1-P1-15`). */
+/**
+ * Direct-only `memory_forget` confirmation handler (`S1-P1-15`). Without [environmentId] the one computer that is known
+ * to hold the file is meant, else [fallbackEnvironmentId]; a file of several computers is left alone.
+ */
 internal suspend fun LiveSettingsSuiteService.forgetMemoryV2Impl(
     environmentId: String?,
+    fallbackEnvironmentId: String?,
     memoryId: String,
-): M4CResult<SettingsSuiteSnapshot> = performDirectMemoryRpc(
-    environmentId = environmentId.orEmpty(),
-    method = "memory_forget",
-    params = JSONObject().put("path", memoryId),
-) {
-    loadMemoryFilesV2Impl(environmentId.orEmpty())
+): M4CResult<SettingsSuiteSnapshot> {
+    val holders = cachedMemoryByEnv.filterValues { files -> files.any { it.id == memoryId } }.keys
+    if (environmentId == null && holders.size > 1) return desktopOnlyFailure(SettingsMemoryPresentation.WHICH_COMPUTER)
+    val target = environmentId ?: holders.singleOrNull() ?: fallbackEnvironmentId.orEmpty()
+    return performDirectMemoryRpc(target, "memory_forget", JSONObject().put("path", memoryId)) { loadMemoryFilesV2Impl(target) }
 }

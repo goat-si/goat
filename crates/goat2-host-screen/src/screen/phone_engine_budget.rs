@@ -53,13 +53,21 @@ impl Goat2PhoneEngine {
         ctx: &PhoneCallCtx,
         device_id: &str,
     ) -> Result<(), PhoneError> {
-        let left = ctx
-            .deadline
-            .saturating_duration_since(tokio::time::Instant::now());
-        if left < self.input_budget(device_id) {
-            return Err(refusal("deadline_exceeded"));
-        }
-        Ok(())
+        require_time_left(ctx, self.input_budget(device_id))
+    }
+
+    /// Runs `phone.tap` when the cell has time for the input and for the hold it asks for: a hold
+    /// cut off by the cell's deadline would end with an unknown outcome.
+    pub(super) async fn tap_within_budget(
+        &self,
+        ctx: &PhoneCallCtx,
+        binding: &PhoneBinding,
+        args: &Value,
+    ) -> Result<PhoneReply, PhoneError> {
+        let hold = super::handlers::tap_hold(args)?.unwrap_or_default();
+        let needed = self.input_budget(&binding.device_id) + hold;
+        require_time_left(ctx, needed)?;
+        scoped(ctx, needed, self.handle_tap(binding, args)).await
     }
 
     /// Scopes the active cell input budget around an adapter write so the adapter re-checks the
@@ -72,12 +80,30 @@ impl Goat2PhoneEngine {
         device_id: &str,
         fut: F,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send + 'a>> {
-        let budget = goat2_phone::InputBudget {
-            deadline: ctx.deadline,
-            min_remaining: self.input_budget(device_id),
-        };
-        Box::pin(goat2_phone::scope_input_budget(budget, fut))
+        scoped(ctx, self.input_budget(device_id), fut)
     }
+}
+
+fn require_time_left(ctx: &PhoneCallCtx, needed: Duration) -> Result<(), PhoneError> {
+    let left = ctx
+        .deadline
+        .saturating_duration_since(tokio::time::Instant::now());
+    if left < needed {
+        return Err(refusal("deadline_exceeded"));
+    }
+    Ok(())
+}
+
+fn scoped<'a, F: std::future::Future + Send + 'a>(
+    ctx: &PhoneCallCtx,
+    min_remaining: Duration,
+    fut: F,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send + 'a>> {
+    let budget = goat2_phone::InputBudget {
+        deadline: ctx.deadline,
+        min_remaining,
+    };
+    Box::pin(goat2_phone::scope_input_budget(budget, fut))
 }
 
 #[async_trait]

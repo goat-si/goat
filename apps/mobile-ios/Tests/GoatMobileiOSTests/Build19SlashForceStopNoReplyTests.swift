@@ -34,7 +34,7 @@ private final class Build19TestClient: GoatCoreClientForwarding, ThreadSessionAc
         text: String,
         attachments: [ComposerAttachmentItem],
         configuration: ComposerConfiguration?,
-        dispatchMode: ComposerDispatchMode
+        dispatchMode: ComposerDispatchMode, clientRequestID: String
     ) async throws -> ComposerDispatchResult {
         lock.withLock { dispatchedTexts.append(text) }
         return ComposerDispatchResult(

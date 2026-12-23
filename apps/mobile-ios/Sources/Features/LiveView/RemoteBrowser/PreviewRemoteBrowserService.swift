@@ -10,6 +10,7 @@ public struct RemoteBrowserRecordedInput: Equatable, Sendable {
 public struct RemoteBrowserRecordedNavigation: Equatable, Sendable {
     public let tabId: String?
     public let url: String
+    public var openedNewTab = false
 }
 
 /// Deterministic in-memory host for previews, snapshots and tests: three tabs (two agent, one person),
@@ -17,19 +18,24 @@ public struct RemoteBrowserRecordedNavigation: Equatable, Sendable {
 private final class PreviewSessionEvents: @unchecked Sendable {
     private let lock = NSLock()
     private var subscribers: [UUID: AsyncStream<RemoteBrowserSessionState>.Continuation] = [:]
+    private var latest: RemoteBrowserSessionState?
 
+    /// A new subscriber hears the current state at once, as from the live broker (LivePreviewRelayBroker.subscribeSessionStates).
     func stream() -> AsyncStream<RemoteBrowserSessionState> {
         AsyncStream { continuation in
             let id = UUID()
             lock.lock()
             subscribers[id] = continuation
+            let latest = latest
             lock.unlock()
+            if let latest { continuation.yield(latest) }
             continuation.onTermination = { [weak self] _ in self?.remove(id) }
         }
     }
 
     func send(_ state: RemoteBrowserSessionState) {
         lock.lock()
+        latest = state
         let current = Array(subscribers.values)
         lock.unlock()
         current.forEach { $0.yield(state) }
@@ -79,6 +85,8 @@ public actor PreviewRemoteBrowserService: RemoteBrowserServiceProtocol {
     private var frameSubscribers: [UUID: (tabId: String?, continuation: AsyncStream<RemoteBrowserFrameEvent>.Continuation)] = [:]
     private var controlSubscribers: [UUID: (tabId: String?, continuation: AsyncStream<RemoteBrowserControlState?>.Continuation)] = [:]
     private var tabSubscribers: [UUID: AsyncStream<[RemoteBrowserTab]>.Continuation] = [:]
+    private var activity = RemoteBrowserAgentActivity(stepRunning: true, emergencyStopped: false)
+    private var activitySubscribers: [UUID: AsyncStream<RemoteBrowserAgentActivity>.Continuation] = [:]
     private var inputs: [RemoteBrowserRecordedInput] = []
     private var pausesInput = false
     private var pausedInputContinuations: [CheckedContinuation<Void, Never>] = []
@@ -203,6 +211,12 @@ public actor PreviewRemoteBrowserService: RemoteBrowserServiceProtocol {
         broadcastControl(tabId: tabId)
     }
 
+    /// The host reports tabs it had not listed yet.
+    public func hostListsTabs(_ listed: [RemoteBrowserTab]) {
+        tabs = listed
+        for continuation in tabSubscribers.values { continuation.yield(tabs) }
+    }
+
     /// The host closed a tab: the owners stream drops it and its frame stream reports windowGone.
     public func hostClosedTab(_ tabId: String) {
         tabs.removeAll { $0.id == tabId }
@@ -212,6 +226,27 @@ public actor PreviewRemoteBrowserService: RemoteBrowserServiceProtocol {
     }
 
     // MARK: Contract
+
+    /// The agent starts or ends a step, or the computer stops or resumes agent control.
+    public func setAgentActivity(_ next: RemoteBrowserAgentActivity) {
+        activity = next
+        for continuation in activitySubscribers.values { continuation.yield(next) }
+    }
+
+    public nonisolated func agentActivity(threadId: String) -> AsyncStream<RemoteBrowserAgentActivity> {
+        AsyncStream { continuation in
+            let id = UUID()
+            continuation.onTermination = { _ in Task { await self.removeActivitySubscriber(id) } }
+            Task { await self.addActivitySubscriber(id, continuation) }
+        }
+    }
+
+    private func addActivitySubscriber(_ id: UUID, _ continuation: AsyncStream<RemoteBrowserAgentActivity>.Continuation) {
+        activitySubscribers[id] = continuation
+        continuation.yield(activity)
+    }
+
+    private func removeActivitySubscriber(_ id: UUID) { activitySubscribers[id] = nil }
 
     public func capabilities() async throws -> RemoteBrowserCapabilities {
         capabilityCalls += 1
@@ -321,18 +356,30 @@ public actor PreviewRemoteBrowserService: RemoteBrowserServiceProtocol {
         if pausesNavigation {
             await withCheckedContinuation { pausedNavigationContinuations.append($0); signalTestEvent() }
         }
-        if navigationOpensNewTab {
-            nextTabNumber += 1
-            let newTab = RemoteBrowserTab(id: "tab-agent-\(nextTabNumber)", owner: .agent)
-            tabs.append(newTab)
-            controllerByTab[newTab.id] = .agent
-            openedTabId = newTab.id
-            for continuation in tabSubscribers.values { continuation.yield(tabs) }
-            return controlState(tabId: newTab.id)
-        }
+        if navigationOpensNewTab { return addTab(controller: .agent) }
         guard let tab = resolve(tabId) else { return nil }
         controllerByTab[tab] = .you
         return controlState(tabId: tab)
+    }
+
+    public func openTab(threadId: String, url: String) async throws -> RemoteBrowserControlState? {
+        try requireOnline()
+        navigationLog.append(RemoteBrowserRecordedNavigation(tabId: nil, url: url, openedNewTab: true))
+        if pausesNavigation {
+            await withCheckedContinuation { pausedNavigationContinuations.append($0); signalTestEvent() }
+        }
+        // The host opens the tab without giving anyone its lease (live_control/navigate.rs).
+        return addTab(controller: .none)
+    }
+
+    private func addTab(controller: RemoteBrowserController) -> RemoteBrowserControlState {
+        nextTabNumber += 1
+        let newTab = RemoteBrowserTab(id: "tab-agent-\(nextTabNumber)", owner: .agent)
+        tabs.append(newTab)
+        controllerByTab[newTab.id] = controller
+        openedTabId = newTab.id
+        for continuation in tabSubscribers.values { continuation.yield(tabs) }
+        return controlState(tabId: newTab.id)
     }
 
     public func stopBrowserControl(surface: RemoteBrowserSurface, reason: String) async throws {

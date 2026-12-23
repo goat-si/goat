@@ -17,9 +17,11 @@ pub mod conpty;
 pub mod fs_gate;
 pub mod headless_auth;
 pub mod home;
+pub mod image_tokens;
 pub mod install_lock;
 pub mod loopback_callback;
 pub mod node_inspector;
+pub mod output_cap;
 pub mod owned_groups;
 #[cfg(windows)]
 pub mod owner_acl;
@@ -70,6 +72,9 @@ use tokio::sync::mpsc;
 #[path = "lib/session_spec.rs"]
 mod session_spec;
 pub use session_spec::*;
+#[path = "lib/account_signal.rs"]
+mod account_signal;
+pub use account_signal::*;
 #[path = "lib/events.rs"]
 mod events;
 pub use events::*;

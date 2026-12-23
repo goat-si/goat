@@ -223,7 +223,13 @@ struct NewBotSheet: View {
                 let machineID = model.machineID
                 BotPicture(path: path, size: 80) { try await look.loadPicture(machineID, $0) }
             } else {
-                BotPresetFace(preset: model.preset, colorHex: model.colorHex, size: 80)
+                // It works while a picture is made, so no spinner is needed beside it.
+                BotDrawnFace(
+                    drawing: .preset(model.preset, colorHex: model.colorHex), size: 80, seed: model.preset.id,
+                    request: .init(state: model.isPreparingPicture ? .working : .idle, place: .sheet), isTouchable: true
+                )
+                // VoiceOver says what the working face shows.
+                .accessibilityRepresentation { if model.isPreparingPicture { ProgressView() } }
             }
             NewBotPictureActions(model: model, locale: effectiveLocale)
             if model.imagePath == nil { faceChoices(effectiveLocale) }
@@ -249,7 +255,7 @@ struct NewBotSheet: View {
                     Button {
                         model.selectShape(index)
                     } label: {
-                        BotPresetFace(preset: preset, colorHex: model.colorHex, size: 40)
+                        BotDrawnFace(drawing: .preset(preset, colorHex: model.colorHex), size: 40)
                             .frame(width: 48, height: 48)
                             .overlay(
                                 Circle().strokeBorder(
@@ -265,38 +271,5 @@ struct NewBotSheet: View {
             }
             NewBotColorRow(model: model, locale: effectiveLocale)
         }
-    }
-}
-
-struct BotPresetFace: View {
-    @Environment(\.goatPalette) private var palette
-    let preset: BotFacePreset
-    let colorHex: String
-    let size: CGFloat
-    var eyeColor: Color? = nil
-
-    var body: some View {
-        let rgb = BotFacePresets.rgb(hex: colorHex)
-        let scale = size / 40
-        ZStack(alignment: .topLeading) {
-            BotFaceShape(svg: preset.body)
-                .fill(Color(red: rgb.red, green: rgb.green, blue: rgb.blue))
-                .frame(width: size, height: size)
-            eye(x: preset.leftEyeX, y: preset.leftEyeY, scale: scale)
-            eye(x: preset.rightEyeX, y: preset.rightEyeY, scale: scale)
-        }
-        .frame(width: size, height: size, alignment: .topLeading)
-        .accessibilityHidden(true)
-    }
-
-    private func eye(x: Double, y: Double, scale: CGFloat) -> some View {
-        let width = 3.2 * scale
-        let height = 6.6 * scale
-        let centerX = (x + 1.6) * scale
-        let centerY = (y + 3.3) * scale
-        return Capsule()
-            .fill(eyeColor ?? palette.screen.color)
-            .frame(width: width, height: height)
-            .offset(x: centerX - width / 2, y: centerY - height / 2)
     }
 }

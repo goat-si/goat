@@ -188,6 +188,7 @@ pub(super) fn validate_decoding(path: &str, args: Value, e: &Value) -> Option<Su
         "provider.set_default" => {
             serde_json::from_value::<api::ProviderSetDefaultArgs>(args.clone()).map(|_| ())
         }
+        "provider.use" => serde_json::from_value::<api::ProviderUseArgs>(args.clone()).map(|_| ()),
         "provider.check" => {
             serde_json::from_value::<api::ProviderCheckArgs>(args.clone()).map(|_| ())
         }

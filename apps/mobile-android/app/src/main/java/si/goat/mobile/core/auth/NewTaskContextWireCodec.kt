@@ -4,6 +4,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
+import si.goat.mobile.features.threads.detail.ComposerContextWireRecord
 
 /**
  * Canonical Rust `ComposerContextRecord` wire representations matching
@@ -24,6 +26,8 @@ sealed interface NewTaskContextWireRecord {
         val title: String? = null,
         val machineNodeId: String? = null,
         val machineName: String? = null,
+        val botId: String? = null,
+        val botName: String? = null,
     ) : NewTaskContextWireRecord
 
     data class Tab(
@@ -240,7 +244,8 @@ object NewTaskContextWireCodec {
 
     /**
      * Consumes staged records for [requestKey], prunes any staged `App` or `Thread` record no
-     * longer referenced in [text], merges inline `goat-thread://` mentions, and encodes to wire JSONArray.
+     * longer referenced in [text], merges inline `goat-thread://` mentions and the `thread:` and `app:` links a thread's
+     * composer writes, which arrive here by pasting, and encodes to wire JSONArray.
      */
     fun resolveStartThreadContextRecords(requestKey: String, text: String): JSONArray {
         val staged = NewTaskContextRecordsBridge.take(requestKey)
@@ -255,6 +260,17 @@ object NewTaskContextWireCodec {
         }
         for (threadRec in inlineThreads) {
             if (seenThreadIds.add(threadRec.threadId)) merged += threadRec
+        }
+        val seenApps = merged.mapNotNullTo(HashSet()) { (it as? NewTaskContextWireRecord.App)?.appBundleId }
+        for (record in ComposerContextWireCodec.collectReferencedContextRecords(text)) {
+            when (record) {
+                is ComposerContextWireRecord.App ->
+                    if (seenApps.add(record.appBundleId)) merged += NewTaskContextWireRecord.App(record.mentionId, record.appBundleId, record.name)
+                is ComposerContextWireRecord.Thread -> if (seenThreadIds.add(record.threadId)) {
+                    merged += NewTaskContextWireRecord.Thread(record.mentionId, record.threadId, record.title, record.machine?.nodeId, record.machine?.name, record.botId, record.botName)
+                }
+                else -> Unit
+            }
         }
         return encodeContextRecordsJson(merged)
     }
@@ -297,7 +313,7 @@ object NewTaskContextWireCodec {
                 "app" -> field("appBundleId")?.let { add(NewTaskContextWireRecord.App(mentionId, it, field("name"))) }
                 "thread" -> field("threadId")?.let {
                     val machine = row.optJSONObject("machine")
-                    add(NewTaskContextWireRecord.Thread(mentionId, it, field("title"), machine?.optString("nodeId"), machine?.optString("name")))
+                    add(NewTaskContextWireRecord.Thread(mentionId, it, field("title"), machine?.optString("nodeId"), machine?.optString("name"), field("botId"), field("botName")))
                 }
             }
         }
@@ -325,6 +341,8 @@ object NewTaskContextWireCodec {
                     if (nodeId.isNotEmpty() && validMachineIdRegex.matches(nodeId) && !mName.isNullOrBlank()) {
                         put("machine", JSONObject().put("nodeId", nodeId).put("name", mName))
                     }
+                    cleanRequiredField(record.botId.orEmpty())?.let { put("botId", it) }
+                    cleanOptionalLabel(record.botName)?.let { put("botName", it) }
                 }
         }
         is NewTaskContextWireRecord.Tab -> {

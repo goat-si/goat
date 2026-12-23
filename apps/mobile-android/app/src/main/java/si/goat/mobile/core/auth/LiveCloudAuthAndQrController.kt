@@ -57,6 +57,7 @@ internal class LiveCloudAuthAndQrController(
     private val penHttp: LivePenHttp,
     private val workspaceFlow: StateFlow<WorkspaceSnapshot>,
     private val onReconnectHost: suspend (String) -> CoreActionResult,
+    private val onRemoveHost: suspend (String) -> CoreActionResult = { CoreActionResult.Unavailable("Removing computers is not attached.") },
     private val applicationContext: Context? = null,
     private val loginBaseUrl: String = MobileOAuthContract.DEFAULT_LOGIN_URL,
     private val allowLoopbackHttp: Boolean = false,
@@ -88,6 +89,10 @@ internal class LiveCloudAuthAndQrController(
     private var cachedEntitlement: String? = null
     private var cachedAssertionJson: String? = null
     private val memberMetaByNodeId = LinkedHashMap<String, CloudMemberMeta>()
+    private val accountComputers = LiveAccountComputers(secretStore)
+
+    /** The computer was paired by QR code or removed, so signing out leaves it alone. */
+    fun forgetAccountComputer(environmentId: String) = accountComputers.remove(environmentId)
 
     private val _accountSession = MutableStateFlow(AccountSessionSnapshot())
     val accountSession: StateFlow<AccountSessionSnapshot> = _accountSession.asStateFlow()
@@ -381,7 +386,11 @@ internal class LiveCloudAuthAndQrController(
                 val envId = parsed.optString("environmentId", "").trim().ifEmpty { existingHost?.environmentId ?: memberMeta.nodeId }
                 val deviceId = parsed.optString("deviceId", "").trim().ifEmpty { existingHost?.deviceId.orEmpty() }
                 val label = parsed.optString("label", "").trim().ifEmpty { machineName }
+                // A computer whose node id is new is still the one saved under its environment id.
+                val saved = existingHost ?: pairing.getHost(envId)
+                val addedByAccount = saved == null || saved.environmentId in accountComputers.ids()
                 val upserted = pairing.upsertCloudAdmittedHost(envId, memberMeta.nodeId, label, memberMeta.noisePub, deviceId, relays, memberMeta.direct)
+                if (addedByAccount) accountComputers.add(upserted.environmentId)
                 _accountSession.update { it.copy(status = AccountSessionStatus.SIGNED_IN, pendingApproval = null, busyMachineId = null, error = null) }
                 return onReconnectHost(upserted.environmentId)
             }
@@ -408,7 +417,18 @@ internal class LiveCloudAuthAndQrController(
                 .forEach { key -> runCatching { secretStore?.remove(key) } }
             _accountSession.value = AccountSessionSnapshot()
         }
-        return CoreActionResult.Accepted
+        return removeAccountComputers()
+    }
+
+    /** Computers this account added go with it; those paired by QR code stay. One that cannot be removed is tried again at the next sign-out. */
+    private suspend fun removeAccountComputers(): CoreActionResult {
+        val pairing = pairingControllerProvider()
+        var problem: CoreActionResult = CoreActionResult.Accepted
+        for (id in accountComputers.ids()) {
+            val result = if (pairing.getHost(id) == null) CoreActionResult.Accepted else onRemoveHost(id)
+            if (result == CoreActionResult.Accepted) accountComputers.remove(id) else problem = result
+        }
+        return problem
     }
 
     suspend fun inspectMeshJoinQr(payload: ApproveQrPayload.MeshJoin): CoreValueResult<MeshInspect> = qrCalls.inspectMeshJoinQr(payload)
@@ -464,5 +484,34 @@ internal class LiveCloudAuthAndQrController(
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             true
         }.getOrDefault(false)
+    }
+}
+
+/**
+ * The computers the signed-in account added to this phone, by environment id. The pairing list does not say how a
+ * computer got there, and only these leave with the account. A list that cannot be read is empty, so nothing is removed.
+ */
+private class LiveAccountComputers(private val secretStore: SecureSecretStore?) {
+    @Synchronized
+    fun ids(): Set<String> = runCatching {
+        val saved = JSONArray(secretStore?.getString(KEY)?.ifBlank { null } ?: return emptySet())
+        (0 until saved.length()).mapNotNullTo(LinkedHashSet()) { saved.optString(it).ifBlank { null } }
+    }.getOrDefault(emptySet())
+
+    @Synchronized
+    fun add(environmentId: String) = save(ids() + environmentId)
+
+    @Synchronized
+    fun remove(environmentId: String) {
+        val known = ids()
+        if (environmentId in known) save(known - environmentId)
+    }
+
+    private fun save(ids: Set<String>) {
+        runCatching { if (ids.isEmpty()) secretStore?.remove(KEY) else secretStore?.putString(KEY, JSONArray(ids.toList()).toString()) }
+    }
+
+    private companion object {
+        const val KEY = "goat.cloud.account.computers.v1"
     }
 }

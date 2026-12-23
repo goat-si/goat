@@ -3,23 +3,6 @@ import Foundation
 import GoatClientCore
 #endif
 
-// MARK: - Bot Chat D3 Clean-View DTOs (R-19C `evaluate_bot_chat_clean_view`)
-
-public enum BotChatCleanViewItemKind: Sendable, Equatable {
-    case userMessage, assistantMessage, turnMemory, toolCall, systemRow
-}
-
-public enum BotChatCleanViewSuppressionReason: Sendable, Equatable {
-    case internalDelivery, silentOrNoReply, emptyAfterProtocolSanitize
-    case botChatRecalledMemoryHidden, botChatWorkTraceHidden
-}
-
-public struct BotChatCleanViewDecision: Sendable, Equatable {
-    public let hidden: Bool
-    public let reason: BotChatCleanViewSuppressionReason?
-    public let sanitizedText: String?
-}
-
 extension GoatBotPageProjection {
     /// A request inside a run names its card, and the card's line can come after the request.
     static func approvalCards(in entries: [[String: Any]]) -> [String: [String: Any]] {
@@ -60,10 +43,6 @@ extension GoatBotPageProjection {
         "[goat: the agent in goat thread", "[goat: this message came through goat's tools",
     ]
     private static let plaintextFenceInfos: [String] = ["text", "txt", "plain", "plaintext", "markdown", "md"]
-    private static let memoryToolNames: Set<String> = [
-        "memory_search", "memory_read", "memory_read_file", "memory_write", "memory_write_file",
-        "memory_forget", "memory_turn_receipt", "memory_recall", "memory.search", "memory.read", "memory.write", "memory.forget",
-    ]
     #endif
 
     struct UserNotifiedEntry {
@@ -76,95 +55,6 @@ extension GoatBotPageProjection {
 
     struct PreparedPage {
         let entries: [[String: Any]], dates: [Date], hasMoreHistory: Bool, oldestSeq: UInt64?, fallbackNow: Date
-    }
-
-    /// Canonical Bot Chat D3 clean-view evaluator delegating directly to Rust R-19C
-    /// `evaluate_bot_chat_clean_view` when `GoatClientCore` is linked, with 1:1 SwiftPM fallback.
-    static func evaluateCleanView(
-        isBotChat: Bool,
-        itemKind: BotChatCleanViewItemKind,
-        text: String,
-        streaming: Bool = false,
-        hasAttachments: Bool = false,
-        toolName: String? = nil,
-        messageID: String? = nil,
-        createdBy: String? = nil,
-        senderThreadID: String? = nil,
-        creationSource: String? = nil,
-        scheduledTaskID: String? = nil,
-        hasGuest: Bool = false
-    ) -> BotChatCleanViewDecision {
-        #if canImport(GoatClientCore)
-        let ffiKind: FfiBotChatItemKind = switch itemKind {
-        case .userMessage: .userMessage; case .assistantMessage: .assistantMessage
-        case .turnMemory: .turnMemory; case .toolCall: .toolCall; case .systemRow: .systemRow
-        }
-        let d = GoatClientCore.evaluateBotChatCleanView(input: FfiBotChatCleanViewInput(
-            isBotChat: isBotChat, itemKind: ffiKind, text: text, streaming: streaming, hasAttachments: hasAttachments,
-            toolName: toolName, messageId: messageID, createdBy: createdBy, senderThreadId: senderThreadID,
-            creationSource: creationSource, scheduledTaskId: scheduledTaskID, hasGuest: hasGuest
-        ))
-        let reason: BotChatCleanViewSuppressionReason? = d.reason.map {
-            switch $0 {
-            case .internalDelivery: .internalDelivery; case .silentOrNoReply: .silentOrNoReply
-            case .emptyAfterProtocolSanitize: .emptyAfterProtocolSanitize
-            case .botChatRecalledMemoryHidden: .botChatRecalledMemoryHidden
-            case .botChatWorkTraceHidden: .botChatWorkTraceHidden
-            }
-        }
-        return BotChatCleanViewDecision(hidden: d.hidden, reason: reason, sanitizedText: d.sanitizedText)
-        #else
-        switch itemKind {
-        case .turnMemory:
-            return BotChatCleanViewDecision(hidden: isBotChat, reason: isBotChat ? .botChatRecalledMemoryHidden : nil, sanitizedText: nil)
-        case .toolCall:
-            guard isBotChat else { return BotChatCleanViewDecision(hidden: false, reason: nil, sanitizedText: nil) }
-            let isMem = toolName.map { memoryToolNames.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) } == true || isRecalledMemorySummary(text)
-            return BotChatCleanViewDecision(hidden: true, reason: isMem ? .botChatRecalledMemoryHidden : .botChatWorkTraceHidden, sanitizedText: nil)
-        case .assistantMessage:
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !hasAttachments && !trimmed.isEmpty && (!streaming || isBotChat) && (streaming ? isSuppressedStreamingBotText(text) : isPlaceholder(text)) {
-                return BotChatCleanViewDecision(hidden: true, reason: .silentOrNoReply, sanitizedText: nil)
-            }
-            let sanitized = sanitizeBotReplyText(text)
-            if !streaming && sanitized.isEmpty && !hasAttachments {
-                return BotChatCleanViewDecision(hidden: true, reason: .emptyAfterProtocolSanitize, sanitizedText: nil)
-            }
-            return BotChatCleanViewDecision(hidden: false, reason: nil, sanitizedText: sanitized != text ? sanitized : nil)
-        case .userMessage, .systemRow:
-            if itemKind == .systemRow && isBotChat && isRecalledMemorySummary(text) {
-                return BotChatCleanViewDecision(hidden: true, reason: .botChatRecalledMemoryHidden, sanitizedText: nil)
-            }
-            guard !hasGuest else { return BotChatCleanViewDecision(hidden: false, reason: nil, sanitizedText: nil) }
-            let createdNorm = createdBy?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let sourceNorm = creationSource?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let hasScheduledTask = !(scheduledTaskID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            let hasLegacyAutomationMsgID = messageID.map { isLegacyAutomationMessageID($0) } == true
-            if hasScheduledTask || (text.hasPrefix("[Triggered by schedule task: ") && (hasLegacyAutomationMsgID || createdNorm == "agent")) {
-                return BotChatCleanViewDecision(hidden: isBotChat, reason: isBotChat ? .internalDelivery : nil, sanitizedText: nil)
-            }
-            let isSys = itemKind == .systemRow || createdNorm.map { ["system", "agent", "t3code", "automation"].contains($0) } == true
-                || !(senderThreadID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) || sourceNorm == "mcp"
-            let humanTyped = createdNorm == "user" && sourceNorm != "provider"
-            if humanTyped && !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<remote_reports>") {
-                return BotChatCleanViewDecision(hidden: false, reason: nil, sanitizedText: nil)
-            }
-            if ThreadInternalDeliveryClassifier.parseGateScriptOutput(text) != nil {
-                return BotChatCleanViewDecision(hidden: isBotChat, reason: isBotChat ? .internalDelivery : nil, sanitizedText: nil)
-            }
-            guard let classified = ThreadInternalDeliveryClassifier.classify(rawText: text, isSystemRole: isSys) else {
-                return BotChatCleanViewDecision(hidden: false, reason: nil, sanitizedText: nil)
-            }
-            if isBotChat {
-                if classified.kind == .decision {
-                    let cleaned = ThreadInternalDeliveryClassifier.stripLeadingRuntimeNotes(text.trimmingCharacters(in: .whitespacesAndNewlines))
-                    return BotChatCleanViewDecision(hidden: false, reason: nil, sanitizedText: cleaned != text ? cleaned : nil)
-                }
-                return BotChatCleanViewDecision(hidden: true, reason: .internalDelivery, sanitizedText: nil)
-            }
-            return BotChatCleanViewDecision(hidden: false, reason: nil, sanitizedText: nil)
-        }
-        #endif
     }
 
     static func selectUserNotifiedIndices(
@@ -273,10 +163,19 @@ extension GoatBotPageProjection {
         return GoatBotArtifactRef(artifactID: artifactID, title: title, version: version, machineLabel: label, machineID: machineID)
     }
 
+    /// The names of documents sent without a word. A photo's name is an internal one, so it gives no text.
     static func attachmentFallbackText(_ attachments: [ThreadMessageAttachment]) -> String {
-        guard !attachments.isEmpty else { return "" }
-        let names = attachments.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        return names.isEmpty ? (attachments.count == 1 ? "1 attachment" : "\(attachments.count) attachments") : names.joined(separator: ", ")
+        attachments.filter { !isMedia($0) }.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    static func isMedia(_ attachment: ThreadMessageAttachment) -> Bool {
+        attachment.kind == .image || attachment.mimeType.hasPrefix("image/") || attachment.mimeType.hasPrefix("video/")
+    }
+
+    /// The raw words of an error, whichever line carries them.
+    static func failureText(_ entry: [String: Any]) -> String? {
+        let raw = nonEmpty(entry["message"]) ?? nonEmpty(entry["error"]) ?? nonEmpty((entry["error"] as? [String: Any])?["message"]) ?? nonEmpty(entry["text"])
+        return raw.flatMap { isPlaceholder($0) ? nil : $0 }
     }
 
     static func isPlaceholder(_ text: String) -> Bool {
@@ -361,7 +260,9 @@ extension GoatBotPageProjection {
         _ obj: [String: Any], isCheckpoint: Bool, canOperate: Bool, card: [String: Any]? = nil
     ) -> GoatBotApproval? {
         let kind = ((obj["kind"] as? String) ?? "").lowercased()
-        if isCheckpoint { guard !["question", "decision", "usage_limit"].contains(kind) else { return nil } }
+        if isCheckpoint {
+            guard !["question", "decision", "usage_limit"].contains(kind), !GoatBotPersonRequest.isPersonKind(kind) else { return nil }
+        }
         else { guard kind == "approval" || kind == "signin" else { return nil } }
         guard let reqID = nonEmpty(obj["requestId"]) ?? nonEmpty(obj["id"]) else { return nil }
         let itemObj = obj["item"] as? [String: Any], approvalObj = obj["approval"] as? [String: Any]
@@ -378,35 +279,17 @@ extension GoatBotPageProjection {
         let detail = nonEmpty(itemObj?["prompt"]) ?? nonEmpty(approvalObj?["command"]) ?? nonEmpty(approvalObj?["prompt"]) ?? nonEmpty(obj["context"]) ?? nonEmpty(obj["summary"]) ?? nonEmpty(obj["text"])
         let reason = nonEmpty(itemObj?["reason"]) ?? nonEmpty(approvalObj?["reason"]) ?? nonEmpty(obj["reason"])
         let title = nonEmpty(obj["summary"]) ?? nonEmpty(obj["title"]) ?? nonEmpty(itemObj?["title"]) ?? nonEmpty(approvalObj?["title"]) ?? ""
+        // Access to one app is the only request without choices of its own that may last for the conversation. A code
+        // cell's request stays a single call (dock/requests.ts:449-470).
+        let grantedApp = obj["codeCellApproval"] is [String: Any] ? nil : nonEmpty((obj["computerUseApp"] as? [String: Any])?["app"])
         return GoatBotApproval(
-            requestID: reqID, threadTitle: title, requestKind: requestKind, detail: detail, reason: reason,
-            options: kind == "signin" ? [] : approvalOptions(obj, card: card), canOperate: canOperate, mayOfferSession: false
+            requestID: reqID, threadTitle: title, requestKind: requestKind, appName: grantedApp.map { "Computer use: \($0)" },
+            detail: detail, reason: reason, options: kind == "signin" ? [] : approvalOptions(obj, card: card), canOperate: canOperate,
+            mayOfferSession: grantedApp != nil, isAppGrant: grantedApp != nil
         )
     }
 
     #if !canImport(GoatClientCore)
-    private static func isLegacyAutomationMessageID(_ messageID: String) -> Bool {
-        guard let rest = messageID.hasPrefix("scheduled-task-message:") ? String(messageID.dropFirst("scheduled-task-message:".count)) : nil,
-              let lastColon = rest.lastIndex(of: ":") else { return false }
-        let kind = rest[rest.index(after: lastColon)...]
-        guard kind == "scheduled" || kind == "manual" else { return false }
-        let beforeKind = rest[..<lastColon]
-        guard let tsColon = beforeKind.lastIndex(of: ":") else { return false }
-        let ts = beforeKind[beforeKind.index(after: tsColon)...]
-        return !beforeKind[..<tsColon].isEmpty && !ts.isEmpty && ts.allSatisfy { $0.isASCII && $0.isNumber }
-    }
-
-    private static func isRecalledMemorySummary(_ text: String) -> Bool {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if ["recalled memories", "recalling memories", "recalling memories…", "recalling memories..."].contains(t) { return true }
-        guard t.hasPrefix("recalled ") else { return false }
-        let rest = t.dropFirst("recalled ".count)
-        let digits = rest.prefix(while: { $0.isASCII && $0.isNumber })
-        guard !digits.isEmpty else { return false }
-        let after = rest.dropFirst(digits.count).trimmingCharacters(in: .whitespaces)
-        return after == "memory" || after == "memories"
-    }
-
     private static func stripStandaloneRoleHeaderBeforeProtocolTag(_ text: String) -> String {
         guard text.range(of: "<user_request", options: .caseInsensitive) != nil || text.range(of: "<additional_metadata", options: .caseInsensitive) != nil else { return text }
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)

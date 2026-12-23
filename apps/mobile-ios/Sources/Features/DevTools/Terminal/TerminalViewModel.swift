@@ -26,6 +26,7 @@ public final class TerminalViewModel {
     public var browseMode = false
     public var pendingModifier = TerminalPendingModifier()
     public var closeFailed = false
+    public private(set) var isClosing = false
     /// The one terminal text size, shared with Settings > Appearance.
     public var textSize: Double { preferences.document.resolvedTerminalFontSize }
     @ObservationIgnored private let preferences: SettingsPreferences
@@ -48,6 +49,12 @@ public final class TerminalViewModel {
     public private(set) var threadProjectTitle: String?
     public private(set) var threadBranch: String?
     public private(set) var threadWorktreePath: String?
+    /// The cells that fit on this phone, as the surface last measured them (TerminalViewModel+AutoFit.swift).
+    var localGrid: TerminalDimensions?
+    /// The terminal `localGrid` was measured for.
+    @ObservationIgnored var measuredSessionID: String?
+    var pendingFit: TerminalPendingFit?
+    @ObservationIgnored var fitTask: Task<Void, Never>?
     public func showOutputError(_ message: String) { bannerMessage = message }
 
     private var loadGeneration: UInt64 = 0
@@ -124,7 +131,7 @@ public final class TerminalViewModel {
     public func requestExit() { exitRequested = true }
 
     private func leave(exited id: String) async {
-        if let next = previousLiveTerminalId(sessions: sessions, exited: id) {
+        if let next = previousLiveTerminalId(sessions: siblings(of: id), exited: id) {
             await openSession(next)
         } else {
             exitRequested = true
@@ -189,12 +196,12 @@ public final class TerminalViewModel {
         loadState = .loading
         do {
             access = try await client.terminalAccess(environmentID: environmentID)
-            guard access.canRead || access.canOperate else { loadState = .failed("Terminal access unavailable"); return }
+            guard access.canRead || access.canOperate else { loadState = .failed(TerminalL10n.string(.accessUnavailable)); return }
             let listed = access.canRead ? try await client.loadTerminalSnapshot(threadID: clientThreadID)
                 : TerminalSnapshot(revision: 0, activeSessionID: nil, sessions: [])
             let result: TerminalSnapshot
             if case .projectScript(let id) = target {
-                guard access.canOperate else { loadState = .failed("Terminal operation unavailable"); return }
+                guard access.canOperate else { loadState = .failed(TerminalL10n.string(.operationUnavailable)); return }
                 result = try await client.runTerminalProjectScript(threadID: clientThreadID, scriptID: id)
             } else if let id = terminalRouteID(target: target, sessions: listed.sessions, canOperate: access.canOperate) {
                 if access.canOperate {
@@ -241,10 +248,10 @@ public final class TerminalViewModel {
                     result = TerminalSnapshot(revision: listed.revision, activeSessionID: id,
                                               resizeDebounceMs: listed.resizeDebounceMs, sessions: listed.sessions)
                 } else {
-                    loadState = .failed("Terminal access unavailable")
+                    loadState = .failed(TerminalL10n.string(.accessUnavailable))
                     return
                 }
-            } else { loadState = .failed("Terminal unavailable"); return }
+            } else { loadState = .failed(TerminalL10n.string(.unavailable)); return }
             let clamped = Self.clampedSnapshot(result)
             terminalStore.syncSnapshot(clamped)
             loadState = .loaded(clamped)
@@ -288,7 +295,7 @@ public final class TerminalViewModel {
         _ work: @escaping @MainActor () async -> Void
     ) {
         guard queuedInputCount < Self.inputQueueLimit else {
-            bannerMessage = "Terminal input queue is full."
+            bannerMessage = TerminalL10n.string(.inputQueueFull)
             onDropped?()
             return
         }
@@ -325,11 +332,11 @@ public final class TerminalViewModel {
     func writeTerminal(_ text: String, applyingModifier: Bool) async -> Bool {
         guard !text.isEmpty else { return false }
         guard access.canOperate, let session = activeSession else {
-            bannerMessage = "Terminal input is unavailable while the session is disconnected."
+            bannerMessage = TerminalL10n.string(.inputUnavailable)
             return false
         }
         guard !isRestarting || reconnectingSessionID != session.sessionID else {
-            bannerMessage = "The terminal is restarting. Type again when it is ready."
+            bannerMessage = TerminalL10n.string(.restartingWait)
             return false
         }
         let payload: String
@@ -350,14 +357,14 @@ public final class TerminalViewModel {
             !(reconnectingInputs[session.sessionID]?.isEmpty ?? true) {
             let count = reconnectingInputs[session.sessionID, default: []].reduce(0) { $0 + $1.utf8.count }
             guard count + payload.utf8.count <= 65536 else {
-                bannerMessage = "Terminal input queue is full."
+                bannerMessage = TerminalL10n.string(.inputQueueFull)
                 return false
             }
             reconnectingInputs[session.sessionID, default: []].append(payload)
             return true
         }
         guard session.status.isInteractive else {
-            bannerMessage = "Terminal input is unavailable while the session is disconnected."
+            bannerMessage = TerminalL10n.string(.inputUnavailable)
             return false
         }
         await enqueueSessionOperation(sessionID: session.sessionID, kind: .input(payload: payload))
@@ -399,6 +406,7 @@ public final class TerminalViewModel {
     /// RN ThreadTerminalRouteScreen.tsx:600 fits the shared PTY to the phone.
     public func fitTerminal(cols: Int, rows: Int) async {
         guard access.canOperate, let id = activeSession?.sessionID else { return }
+        pendingFit = nil
         let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000))
         _ = terminalStore.requestResize(sessionID: id, cols: cols, rows: rows, nowMs: nowMs)
         _ = terminalStore.flushDueResizes(nowMs: nowMs &+ 1_000)
@@ -408,9 +416,19 @@ public final class TerminalViewModel {
 
     /// RN terminalClose.ts:38-57 reports close failures separately from input errors.
     public func closeTerminal() async {
-        guard access.canOperate, let id = activeSession?.sessionID else { return }
+        guard access.canOperate, !isClosing, let session = activeSession else { return }
+        let id = session.sessionID
+        isClosing = true
+        defer { isClosing = false }
+        // The answer lists every terminal of every computer. Only this thread's on this computer belong here.
+        let kept = siblings(of: id).filter { $0.sessionID != id }
+        let next = previousLiveTerminalId(sessions: kept, exited: id)
         do {
-            let closed = Self.clampedSnapshot(try await client.closeTerminalSession(sessionID: id))
+            let answer = try await client.closeTerminalSession(sessionID: id)
+            let closed = Self.clampedSnapshot(TerminalSnapshot(
+                revision: answer.revision, activeSessionID: next ?? kept.first?.sessionID,
+                resizeDebounceMs: snapshot?.resizeDebounceMs ?? answer.resizeDebounceMs, sessions: kept
+            ))
             _ = terminalStore.closeSession(sessionID: id)
             terminalStore.syncSnapshot(closed)
             loadState = .loaded(closed)
@@ -421,8 +439,10 @@ public final class TerminalViewModel {
             }
         }
         catch { closeFailed = true; return }
+        // The Threads list behind this screen drops the row now.
+        NotificationCenter.default.post(name: .goatLiveTerminalsDidChange, object: session)
         // RN `onClosed: exitNavigation.exited` (ThreadTerminalRouteScreen.tsx:681).
-        await leave(exited: id)
+        if let next { await openSession(next) } else { exitRequested = true }
     }
 
     /// Serializes scrollback clears with input writes per session so a late clear never erases subsequent output
@@ -619,7 +639,7 @@ public final class TerminalViewModel {
                 let updated = try await client.clearTerminalScrollback(sessionID: sessionID)
                 replaceSession(updated)
                 if activeSession?.sessionID == sessionID {
-                    bannerMessage = "Cleared scrollback for \(updated.metadata.title)."
+                    bannerMessage = TerminalL10n.format(.clearedScrollback, updated.metadata.title)
                 }
             } catch {
                 if activeSession?.sessionID == sessionID {
@@ -647,7 +667,7 @@ public final class TerminalViewModel {
                 }
                 reconnectingInputs.removeValue(forKey: activeID)
                 if activeSession?.sessionID == activeID {
-                    bannerMessage = "Reconnected \(updated.metadata.title) (gen \(updated.reconnectGeneration))."
+                    bannerMessage = TerminalL10n.format(.reconnected, updated.metadata.title, Int64(clamping: updated.reconnectGeneration))
                 }
             } catch {
                 if activeSession?.sessionID == sessionID {
@@ -661,7 +681,7 @@ public final class TerminalViewModel {
                 let updated = try await client.reconnectTerminalSession(sessionID: sessionID)
                 replaceSession(updated, replacingSessionID: sessionID)
                 if activeSession?.sessionID == updated.sessionID {
-                    bannerMessage = "Restarted \(updated.metadata.title)."
+                    bannerMessage = TerminalL10n.format(.restarted, updated.metadata.title)
                 }
             } catch {
                 await showFailedRestart(of: sessionID, held: held, message: error.localizedDescription)
@@ -744,41 +764,5 @@ public final class TerminalViewModel {
         }
         didCommitStagedLaunch = true
         staged.launch.onOpened?()
-    }
-
-    private static func clampedSnapshot(_ snap: TerminalSnapshot) -> TerminalSnapshot {
-        TerminalSnapshot(
-            revision: snap.revision,
-            activeSessionID: snap.activeSessionID,
-            resizeDebounceMs: snap.resizeDebounceMs,
-            sessions: snap.sessions.map(clampedSession)
-        )
-    }
-
-    private static func clampedSession(_ session: TerminalSessionItem) -> TerminalSessionItem {
-        let cap = max(1, session.metadata.scrollbackLimit)
-        guard session.outputLines.count > cap else { return session }
-        let bounded = Array(session.outputLines.suffix(cap))
-        return TerminalSessionItem(
-            sessionID: session.sessionID,
-            environmentID: session.environmentID,
-            threadID: session.threadID,
-            cwd: session.cwd,
-            worktreePath: session.worktreePath,
-            status: session.status,
-            exitCode: session.exitCode,
-            dimensions: session.dimensions,
-            metadata: TerminalMetadata(
-                title: session.metadata.title,
-                scrollbackLines: bounded.count,
-                scrollbackLimit: session.metadata.scrollbackLimit,
-                altScreen: session.metadata.altScreen,
-                bellCount: session.metadata.bellCount,
-                lastOutputAtMs: session.metadata.lastOutputAtMs
-            ),
-            reconnectGeneration: session.reconnectGeneration,
-            cursor: session.cursor,
-            outputLines: bounded
-        )
     }
 }

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b26_terminal_close_row_a11y">ターミナル「%1$s」を閉じる</string>
+    <string name="b26_terminal_close_title">ターミナル「%1$s」を閉じますか？</string>
+    <string name="b26_terminal_close_body">実行中のプロセスが停止し、履歴が消去されます。</string>
+    <string name="b26_terminal_close_exited">終了したターミナルをすべて閉じる (%1$d)</string>
+    <string name="b26_terminal_close_exited_title">終了したターミナルをすべて閉じますか？ (%1$d)</string>
+    <string name="b26_terminal_close_exited_body">履歴が消去されます。</string>
+    <string name="b26_terminal_close_exited_body_machines">%1$s 上の履歴が消去されます。</string>
+    <string name="b26_terminal_close_not_allowed">このスマートフォンは %1$s のターミナルを表示できるだけです。閉じるには、そのコンピューターでターミナルの操作を許可してください。</string>
+    <string name="b26_terminal_close_not_allowed_here">このスマートフォンは、このコンピューターのターミナルを表示できるだけです。閉じるには、そこでターミナルの操作を許可してください。</string>
+    <string name="b26_terminal_close_failed">「%1$s」を閉じられませんでした。%2$s</string>
+    <string name="b26_terminal_close_some_failed">閉じられなかったターミナル: %1$d</string>
+    <string name="b26_terminal_link_refused">ターミナルに表示されたペアリングや承認のリンクは開きません。</string>
+    <string name="b26_that_computer">そのコンピューター</string>
+    <string name="b26_live_no_tabs">開いているタブはありません</string>
+    <string name="b26_live_no_window">開いているウインドウはありません</string>
+    <string name="b26_live_no_window_detail">エージェントがウインドウを開くと、ここに表示されます。</string>
+    <string name="b26_live_finished">エージェントの作業は終わりました。</string>
+    <string name="b26_live_controls_browser">ブラウザを操作中</string>
+    <string name="b26_live_controls_desktop">画面を操作中</string>
+    <string name="b26_live_controls_phone">デバイスを操作中</string>
+    <string name="b26_live_unreachable">現在、コンピューターに接続できません。</string>
+    <string name="b26_device_remove_from_thread">スレッドから外す</string>
+    <string name="b26_device_remove_unsupported">このコンピューターの GOAT は、まだスレッドからデバイスを外せません。更新するか、そのコンピューターで外してください。</string>
+    <string name="b26_device_remove_failed">デバイスをこのスレッドから外せませんでした。</string>
+    <string name="b26_task_app_event">アプリのイベント</string>
+    <string name="b26_task_unknown_trigger">このアプリが対応していないトリガー</string>
+    <string name="b26_task_read_only">コンピューターで設定されています。ここでは一時停止と再開だけができます。</string>
+    <string name="b26_task_bot">ボット</string>
+    <string name="b26_task_no_bot">ボットなし</string>
+    <string name="b26_task_bot_footer">ボットに任せると、ボット自身のチャットで返答します。</string>
+    <string name="b26_live_no_history">このスレッドにはまだコンピューター操作の記録がありません。</string>
+    <string name="b26_device_input_needs_stream">現在、タッチとボタン操作はこのデバイスに届きません。</string>
+    <string name="b26_device_no_picture">デバイスの画面をまだ受信していません。</string>
+    <string name="b26_device_unsupported">このコンピューターの GOAT は、スマートフォンからのこの操作にまだ対応していません。更新するか、そのコンピューターでデバイスを使ってください。</string>
+    <string name="b26_device_list_failed">デバイスを読み込めませんでした。</string>
+</resources>

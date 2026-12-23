@@ -1,4 +1,5 @@
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
+import { trimOldest } from "../lib/boundedMap.ts";
 // Seam (lane F, wp8 / thread sidebar; wired to GOAT 2 Forge): replaces v1 apps/web/src/state/pullRequests.ts @916b5cc.
 // Bridges linkedPullRequestDetailAtom, useSharedPullRequestSummary, and pullRequestEnvironment.detail to live HostClient / ForgePort
 // (`pull_request_get` and `subscribe_pull_request`) with clean degradation when forge is unavailable or disconnected.
@@ -297,12 +298,15 @@ interface ObservationEntry {
 }
 
 const observations = new Map<string, ObservationEntry>();
+/** Pull requests whose last answer stays after nothing shows them; each holds the whole description and its checks. */
+export const MAX_KEPT_OBSERVATIONS = 64;
 
 function getOrCreateObservation(key: string): ObservationEntry {
   let entry = observations.get(key);
   if (entry === undefined) {
     entry = { summary: null, detail: null, listeners: new Set() };
     observations.set(key, entry);
+    trimOldest(observations, { max: MAX_KEPT_OBSERVATIONS, inUse: (_key, held) => held.listeners.size > 0 });
   }
   return entry;
 }

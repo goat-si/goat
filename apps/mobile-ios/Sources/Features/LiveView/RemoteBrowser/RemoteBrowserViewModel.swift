@@ -40,10 +40,13 @@ public final class RemoteBrowserViewModel {
     public internal(set) var frame: RemoteBrowserFrame?
     public internal(set) var frameImage: CGImage?
     public internal(set) var control: RemoteBrowserControlState?
+    public internal(set) var agentActivity = RemoteBrowserAgentActivity()
     public internal(set) var isControlBusy = false
     public internal(set) var isStopping = false
     public internal(set) var isResuming = false
     public internal(set) var isClosingTab = false
+    /// This phone closed the last tab, so the screen returns to the thread.
+    public internal(set) var closedLastTab = false
     public internal(set) var isNavigating = false
     public internal(set) var isForeground = true
     public internal(set) var browserStoppedNotice: String?
@@ -65,6 +68,13 @@ public final class RemoteBrowserViewModel {
     public internal(set) var interactionEpoch = 0
 
     var tabsLoaded = false
+    var newTabRequested = false
+    /// Counts the times a person picked a tab or gave up a new one, so a tab the host selects is never taken for their choice.
+    @ObservationIgnored var tabChoices = 0
+    /// The address this screen was opened for. It is opened once, by the first load that finishes.
+    @ObservationIgnored var initialPage: String?
+    /// A tab this phone opened that the host's tab list does not name yet (RemoteBrowserViewModel+Tabs.swift).
+    @ObservationIgnored var openedTabId: String?
     var streamUnavailableReason: RemoteBrowserUnavailableReason?
     var inputLatchedOff = false
     var pendingReleases: [String: String] = [:]
@@ -85,6 +95,7 @@ public final class RemoteBrowserViewModel {
     @ObservationIgnored var frameTask: Task<Void, Never>?
     @ObservationIgnored var controlTask: Task<Void, Never>?
     @ObservationIgnored var tabsTask: Task<Void, Never>?
+    @ObservationIgnored var activityTask: Task<Void, Never>?
     @ObservationIgnored var reconcileTask: Task<Void, Never>?
     @ObservationIgnored var inputTail: Task<Void, Never>?
     @ObservationIgnored var controlTail: Task<Void, Never>?
@@ -98,6 +109,7 @@ public final class RemoteBrowserViewModel {
         threadId: String,
         surface: RemoteBrowserSurface = .browser,
         initialTabId: String? = nil,
+        initialPage: String? = nil,
         remoteMachineName: String? = nil,
         sleep: @escaping @Sendable (UInt64) async -> Void = { milliseconds in
             try? await Task.sleep(nanoseconds: milliseconds * 1_000_000)
@@ -108,6 +120,7 @@ public final class RemoteBrowserViewModel {
         self.threadId = threadId
         self.surface = surface
         self.activeTabId = initialTabId
+        self.initialPage = initialPage
         self.remoteMachineName = remoteMachineName
         self.sleep = sleep
     }
@@ -120,8 +133,12 @@ public final class RemoteBrowserViewModel {
         if surface == .desktop, browserStoppedNotice != nil { return .stopped }
         if liveAccess == .off { return .liveAccessOff }
         if !capabilities.previewFrames { return .hostUnsupported }
+        if frame == nil, agentActivity.emergencyStopped == true { return .stopped }
+        // The host says "stopped" when a run ends (goat2-host-cua live_frames). An emergency stop is reported on its own.
+        if streamUnavailableReason == .stopped { return .finished }
         if let streamUnavailableReason { return streamUnavailableReason }
-        if surface == .browser, tabsLoaded, tabs.isEmpty, frame == nil { return .tabClosed }
+        // The list leaves out headless and relayed tabs. While the agent browses, its picture is still to come.
+        if surface == .browser, tabsLoaded, tabs.isEmpty, frame == nil, !agentActivity.stepRunning { return .tabClosed }
         return nil
     }
 
@@ -163,18 +180,8 @@ public final class RemoteBrowserViewModel {
         surface == .browser && loadState == .live && capabilities.liveControl && capabilities.canOperate && liveAccess == .watchAndControl
     }
 
-    /// The Tabs menu appears with two or more tabs.
-    public var showsTabMenu: Bool { surface == .browser && tabs.count > 1 }
-
-    public var showsStop: Bool {
-        loadState == .live && capabilities.computerUseStop && capabilities.canOperate && unavailableReason != .disconnected
-            && browserStoppedNotice == nil && streamUnavailableReason != .stopped
-    }
-
-    /// True whenever the browser or desktop live view is currently stopped and eligible for in-sheet Resume (`U-P2-2`).
-    public var isStopped: Bool {
-        browserStoppedNotice != nil || streamUnavailableReason == .stopped || unavailableReason == .stopped
-    }
+    /// The Tabs menu holds New tab and Close tab, so it is there from the first tab on.
+    public var showsTabMenu: Bool { surface == .browser && !tabs.isEmpty }
 
     /// In-sheet Resume button visibility when stopped and this phone can operate (`U-P2-2`).
     public var showsResume: Bool {
@@ -220,10 +227,11 @@ public final class RemoteBrowserViewModel {
 
     public var statusNotice: String? {
         // BrowserPreviewRouteScreen.tsx:163-166,501-507.
-        if loadState == .live, !capabilities.canOperate { return "This device does not have permission to take control." }
-        if control?.controller == .anotherViewer { return "Another viewer is in control." }
+        guard showsDockControls else { return nil }
+        if loadState == .live, !capabilities.canOperate { return RemoteBrowserL10n.string(.noPermission) }
+        if control?.controller == .anotherViewer { return RemoteBrowserL10n.string(.otherViewer) }
         if loadState == .live, !capabilities.liveControl, unavailableReason == nil {
-            return "Live control is not enabled on this host."
+            return RemoteBrowserL10n.string(.controlUnavailable)
         }
         if loadState == .live, liveAccess == .viewOnly { return RemoteBrowserUnavailableReason.liveAccessViewOnly.message(for: surface) }
         return nil
@@ -242,7 +250,9 @@ public final class RemoteBrowserViewModel {
         return cursor
     }
 
-    public func tabLabel(at index: Int) -> String { "Browser \(index + 1)" }
+    public func tabLabel(at index: Int) -> String {
+        String(format: RemoteBrowserL10n.string(.tabLabel), Int64(index + 1))
+    }
 
     // MARK: Lifecycle
 
@@ -258,6 +268,7 @@ public final class RemoteBrowserViewModel {
         }
         sessionEpoch += 1
         await loadForSession(epoch: sessionEpoch)
+        await openInitialPage()
     }
 
     private func loadForSession(epoch: Int) async {
@@ -271,11 +282,12 @@ public final class RemoteBrowserViewModel {
             guard epoch == sessionEpoch, !Task.isCancelled else { return }
             capabilities = nextCapabilities
             liveAccess = nextLiveAccess
-            tabs = RemoteBrowserTabs.sorted(initial)
+            tabs = listed(initial)
             tabsLoaded = true
             activeTabId = RemoteBrowserTabs.resolveActive(tabs, selected: activeTabId)
             loadState = .live
             if surface == .browser { startTabUpdates() }
+            startAgentActivity()
             retarget()
         } catch {
             guard epoch == sessionEpoch, !Task.isCancelled else { return }
@@ -299,7 +311,11 @@ public final class RemoteBrowserViewModel {
             let epoch = sessionEpoch
             sessionLoadTask?.cancel()
             if !pendingReleases.isEmpty { scheduleReconcile() }
-            sessionLoadTask = Task { [weak self] in await self?.loadForSession(epoch: epoch) }
+            sessionLoadTask = Task { [weak self] in
+                await self?.loadForSession(epoch: epoch)
+                guard !Task.isCancelled else { return }
+                await self?.openInitialPage()
+            }
         }
     }
 
@@ -327,6 +343,7 @@ public final class RemoteBrowserViewModel {
     }
 
     public func selectTab(_ tabId: String) {
+        tabChoices += 1
         guard tabId != activeTabId else { return }
         changeActiveTab(to: tabId)
     }
@@ -335,6 +352,7 @@ public final class RemoteBrowserViewModel {
 
     func changeActiveTab(to tabId: String?) {
         activeTabId = tabId
+        newTabRequested = false
         // RN remounts the address field per tab (BrowserPreviewRouteScreen.tsx key), so its draft starts empty.
         addressDraft = ""
         addressError = nil
@@ -404,9 +422,13 @@ public final class RemoteBrowserViewModel {
     }
 
     private func applyTabs(_ next: [RemoteBrowserTab]) {
-        tabs = RemoteBrowserTabs.sorted(next)
+        tabs = listed(next)
         let resolved = RemoteBrowserTabs.resolveActive(tabs, selected: activeTabId)
         if resolved != activeTabId { changeActiveTab(to: resolved) }
+    }
+
+    private func listed(_ next: [RemoteBrowserTab]) -> [RemoteBrowserTab] {
+        RemoteBrowserTabs.sorted(RemoteBrowserTabs.shown(includingOpenedTab(next), keeping: activeTabId))
     }
 
     private func apply(_ event: RemoteBrowserFrameEvent, generation: Int) async {
@@ -442,6 +464,7 @@ public final class RemoteBrowserViewModel {
             frame = nil
             frameImage = nil
             streamUnavailableReason = RemoteBrowserUnavailableReason(wireReason: reason)
+            if streamUnavailableReason == .tabClosed, activeTabId == openedTabId { openedTabId = nil }
             if let sid = rustSessionID {
                 liveViewStore.setPrivacyCurtain(sessionID: sid, engagedReason: .unknown)
             }
@@ -480,9 +503,12 @@ public final class RemoteBrowserViewModel {
         frameTask?.cancel()
         controlTask?.cancel()
         tabsTask?.cancel()
+        activityTask?.cancel()
         frameTask = nil
         controlTask = nil
         tabsTask = nil
+        activityTask = nil
+        agentActivity.stepRunning = false
         targetEpoch += 1
         controlEpoch += 1
         frameGeneration += 1

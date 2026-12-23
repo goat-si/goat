@@ -163,6 +163,8 @@ internal fun ActiveWebSessionsCard(
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.foregroundMuted)
                         Text(localizedSettingsText("Checking active web sessions\u2026"), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                     }
+                    // After a failed load the list is unknown, which is not the same as empty.
+                    sessions.isEmpty() && snapshot.webSessionsError != null -> Unit
                     sessions.isEmpty() -> Text(
                         stringResource(R.string.settings_suite_account_no_web_sessions),
                         style = MaterialTheme.typography.bodySmall,

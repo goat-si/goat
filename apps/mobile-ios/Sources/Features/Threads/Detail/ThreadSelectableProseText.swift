@@ -131,11 +131,13 @@ extension ThreadInlineMarkdownRenderer {
             case .strikethrough(let value):
                 append(value, [.font: body, .foregroundColor: UIColor(palette.foregroundMuted.color), .strikethroughStyle: NSUnderlineStyle.single.rawValue])
             case .inlineCode(let value):
-                append(value, [
+                var code: [NSAttributedString.Key: Any] = [
                     .font: UIFont.monospacedSystemFont(ofSize: ThreadRNFeedStyle.inlineCodeFontSize, weight: .regular),
                     .foregroundColor: UIColor(palette.foreground.color),
                     .backgroundColor: UIColor(inlineCodeBackground),
-                ])
+                ]
+                if canOpenFeedFile { code[.link] = ThreadInlineCodePath.href(value).flatMap(URL.init(string:)) }
+                append(value, code)
             case .inlineMath(let value):
                 result.append(NativeInlineMathAttachment.attributedString(
                     for: value, font: body, color: base,

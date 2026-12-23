@@ -255,6 +255,8 @@ public struct ThreadsTabView: View {
             sessions: viewModel.scopedTerminalSessions(connectedMachineIDs: onlineIDs),
             machines: connected,
             threadTitles: titles,
+            closes: viewModel.terminalCloses,
+            client: workspace.client,
             onNewTerminal: destinations.newTerminal,
             onOpenTerminal: destinations.openTerminal
         )
@@ -553,7 +555,7 @@ public struct ThreadsTabView: View {
 
     @ViewBuilder
     private var emptyState: some View {
-        let state = ThreadsEmptyState.derive(loadState: workspace.loadState, locale: effectiveLocale)
+        let state = workspace.protocolMismatch.map { ThreadsEmptyState.mismatch(computer: $0.computer, side: $0.side, locale: effectiveLocale) } ?? .derive(loadState: workspace.loadState, locale: effectiveLocale)
         if state.showsSkeleton {
             GoatLoadingSkeletonView(label: state.title, rowCount: 6)
         } else {
@@ -625,7 +627,7 @@ public struct ThreadsTabView: View {
     /// Quiet connection subtitle shown only when connectivity is not healthy (`PHIL-02`).
     var quietConnectionSubtitle: String? {
         guard workspace.loadPhase == .loaded else { return nil }
-        return ThreadsConnectionStatus.subtitle(active: workspace.activeMachine, isSyncing: syncStatus.isSyncing)
+        return workspace.protocolMismatch.map { $0.side.title(computer: $0.computer, locale: effectiveLocale) } ?? ThreadsConnectionStatus.subtitle(active: workspace.activeMachine, isSyncing: syncStatus.isSyncing)
     }
 }
 
@@ -686,8 +688,8 @@ private struct ThreadsLiveObservers: ViewModifier {
             .onReceive(
                 NotificationCenter.default.publisher(for: .goatLiveTerminalsDidChange)
                     .receive(on: DispatchQueue.main)
-            ) { _ in
-                viewModel.noteTerminalsChanged()
+            ) { signal in
+                viewModel.noteTerminalsChanged(signal)
             }
             .onReceive(
                 NotificationCenter.default.publisher(for: .goatVolatileCachesShouldTrim)

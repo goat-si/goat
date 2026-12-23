@@ -141,6 +141,8 @@ public struct ThreadInlineApprovalCard: Sendable, Equatable, Hashable {
     public let supportsFeedback: Bool
     /// A code cell approval allows this exact call only (RN `singleCallApprovalOptions`, `threadProjection.ts:249-262`).
     public let singleCallOnly: Bool
+    /// The call inside a script that waits, when a script asks.
+    var codeCell: ThreadCodeCellApproval?
 
     public init(
         decisionID: String,
@@ -166,11 +168,13 @@ public struct ThreadInlineApprovalCard: Sendable, Equatable, Hashable {
 
     /// A copy settled with `label`, keeping what the host offered.
     public func resolved(_ label: String) -> ThreadInlineApprovalCard {
-        ThreadInlineApprovalCard(
+        var card = ThreadInlineApprovalCard(
             decisionID: decisionID, title: title, summary: summary, requiresBiometricApproval: requiresBiometricApproval,
             resolutionLabel: label, options: options, canRespond: canRespond, supportsFeedback: supportsFeedback,
             singleCallOnly: singleCallOnly
         )
+        card.codeCell = codeCell
+        return card
     }
 }
 
@@ -313,12 +317,12 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
     public let usageLimitRecovery: ThreadUsageLimitRecoveryCard?
     public let proposedPlan: ThreadProposedPlanCard?
     /// Sent attachments on the message (RN `ChatAttachment[]`, `packages/contracts/src/chatAttachment.ts:148-206`).
-    public let attachments: [ThreadMessageAttachment]
+    public internal(set) var attachments: [ThreadMessageAttachment]
     public let inlineAttachmentIDs: Set<String>
     /// When the host created the message (live client: the item's `created_at_ms`). RN's user footer shows it.
-    public let createdAt: Date?
+    public internal(set) var createdAt: Date?
     /// When the host last updated the message (live client: `updated_at_ms`). RN's assistant footer shows it.
-    public let updatedAt: Date?
+    public internal(set) var updatedAt: Date?
     /// A message the phone made itself shows its state in place of a time ("Sending…", "Now"); never a host value.
     public let localTime: ThreadMessageLocalTime?
     /// Origin attribution for input messages (`.human`, `.automation`, `.agent`); nil when unset/non-input.
@@ -327,6 +331,11 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
     public let scheduledTaskId: String?
     /// Whether this message steered a running turn, or a steer cut this reply off; nil for every other message.
     public let steer: ThreadMessageSteer?
+    /// The ID the message left its phone or computer with. The host's log line carries it back, so a message this phone sent is
+    /// found again whatever ID the host gave it.
+    public internal(set) var clientRequestID: String?
+    /// The feed row a message sent from this screen got at first. It keeps that row when the host's copy takes its place.
+    var sentRowID: String?
 
     public init(
         id: String,
@@ -388,7 +397,7 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
         proposedPlan: ThreadProposedPlanCard?? = nil,
         steer: ThreadMessageSteer?? = nil
     ) -> ThreadMessageItem {
-        ThreadMessageItem(
+        var copy = ThreadMessageItem(
             id: id, role: role, authorLabel: authorLabel, body: body ?? self.body, timestampLabel: timestampLabel,
             isStreaming: isStreaming ?? self.isStreaming, createdAt: createdAt, updatedAt: updatedAt, localTime: localTime,
             toolCalls: toolCalls, diffPreview: diffPreview,
@@ -401,6 +410,9 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
             attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs,
             inputAttribution: inputAttribution, scheduledTaskId: scheduledTaskId, steer: steer ?? self.steer
         )
+        copy.clientRequestID = clientRequestID
+        copy.sentRowID = sentRowID
+        return copy
     }
 }
 
@@ -413,10 +425,13 @@ public enum ThreadMessageLocalTime: Sendable, Equatable, Hashable {
     /// A message waiting in the outbox (RN renderMessageEntry.tsx:550-551, 584-585): "Pending" or its time.
     case queued(OutboxMessageEntry)
 
+    /// The host does not have the message's files yet.
+    var isOnPhone: Bool { if case .now = self { false } else { true } }
+
     public var label: String {
         switch self {
-        case .sending: "Sending…"
-        case .now: "Now"
+        case .sending: ThreadDetailCopy.sending()
+        case .now: ThreadDetailCopy.now()
         case .queued(let entry): QueuedMessagePresentation.statusLabel(for: entry, acknowledged: false)
         }
     }

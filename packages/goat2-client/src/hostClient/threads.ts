@@ -1,7 +1,7 @@
 // HostClient layer 3: thread views and history pages, VCS reads, terminal opens, remote capability getters, agent cursors and browser tab owners.
 // The thread operations themselves live in @goat2/client threadCommands; this layer hands them its state and socket.
 import { acquireThreadWatch, attachmentUploadUrlAnswer, attachmentUploadUrlCommand, clearAllAgentCursors, clearBrowserOwners, clearThreadAgentCursors, closeThreadView, notifyThreadAgentCursor, planReadOlder, releaseThreadWatch, requestHistoryPage, requestVcs, subscribeAgentCursor, subscribeAgentCursorReset, subscribeBrowserOwners, subscribeThreadAgentCursor, threadAgentCursor, threadAgentCursors, uploadHttpBase, vcsAnswerValue, vcsRequestFrame, withThreadTarget, type AgentCursorRegistry, type BrowserOwnerRegistry, type ThreadTarget, type VcsAnswerValue, type VcsRequestInput, type VcsRequestType } from "../threadCommands.ts";
-import { dropToolOutput, emptyThread, expandFoldedTurn, foldedTurnsToLoad } from "../hostStore.ts";
+import { dropToolOutput, emptyThread, expandFoldedTurn, foldedTurnsToLoad, releaseOlderLines } from "../hostStore.ts";
 import type { CommandBody, FrameOf } from "../wire.ts";
 import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, CheckpointRestoreAnswer, DiffFileContents, DiffList, DiffPatch, HostFrame, MachineRef, ThreadId } from "@goat2/contracts-rs";
@@ -55,6 +55,13 @@ export abstract class HostClientThreads extends HostClientCommands {
       }
       this.setState({ ...state, threads });
     };
+  }
+
+  /** The reader left the thread at its live end: older lines it had loaded are dropped again (hostStore.ts). */
+  releaseOlderLines(threadId: string): void {
+    this.flushStreamDrafts();
+    const next = releaseOlderLines(this.snapshot.state, threadId);
+    if (next !== this.snapshot.state) this.setState(next);
   }
 
   retryThreadView(threadId: string): void {
@@ -270,6 +277,9 @@ export abstract class HostClientThreads extends HostClientCommands {
   botChatTabs(): boolean { return this.hostFlags.botChatTabs; }
   /** host_status.conversationBranching: in-thread conversation rewind and < 1/2 > turn branching. */
   conversationBranching(): boolean | null { return this.hostFlags.conversationBranchingSupported; }
+  /** host_status.multiAccountSettings: the host keeps each provider's default account, order and pauses and takes
+   * patch_provider_accounts; null before a status, false from an older host. */
+  multiAccountSettings(): boolean | null { return this.hostFlags.multiAccountSettingsSupported; }
 
   /** host_status.remoteConversationBranching: rewind, branch switch and file restore of a thread on another machine. */
   remoteConversationBranching(): boolean | null { return this.hostFlags.remoteConversationBranchingSupported; }
@@ -293,8 +303,8 @@ export abstract class HostClientThreads extends HostClientCommands {
     };
   }
 
-  private get browserOwnerRegistry(): BrowserOwnerRegistry {
-    return { watchers: this.browserOwnerWatchers, owners: this.browserOwners, ready: this.browserOwnersReady };
+  protected get browserOwnerRegistry(): BrowserOwnerRegistry {
+    return { watchers: this.browserOwnerWatchers, owners: this.browserOwners, ready: this.browserOwnersReady, unreadable: this.browserOwnersUnreadable };
   }
 
   /** Subscribes to live agent_cursor frames without causing HostSnapshot re-renders. */

@@ -86,6 +86,43 @@ fn frozen_provider_schema_accepts_remote_loopback_relay_and_terminal_callback() 
 }
 
 #[test]
+fn a_refused_sign_in_names_its_reason_and_older_schemas_accept_it() {
+    let mut entry = provider_entry_with_inventories();
+    let flow = json!({
+        "instanceId": "claude-work", "phase": "failed", "flowId": "flow-1", "authorizationUrl": null,
+        "expiresAt": null, "message": "This account is already signed in as Personal.",
+    });
+    let plain: goat2_contracts::ProviderAuthState = serde_json::from_value(flow.clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&plain).unwrap(),
+        flow,
+        "absent costs nothing"
+    );
+    entry["authFlow"] = flow;
+    entry["authFlow"]["failure"] = json!({"reason": "duplicate_account", "instanceId": "claude-personal", "alias": "Personal"});
+    let parsed: ServerProviderEntry = serde_json::from_value(entry.clone()).unwrap();
+    let failure = parsed.auth_flow.as_ref().unwrap().failure.clone().unwrap();
+    assert_eq!(
+        failure.reason,
+        goat2_contracts::ProviderAuthFailureReason::DuplicateAccount
+    );
+    let sent = serde_json::to_value(&parsed).unwrap();
+    assert_eq!(sent["authFlow"]["failure"], entry["authFlow"]["failure"]);
+    let baseline: Value = serde_json::from_str(include_str!(
+        "fixtures/baseline_provider_schemas/ServerProviderEntry.schema.json"
+    ))
+    .unwrap();
+    assert!(
+        jsonschema::validator_for(&baseline)
+            .unwrap()
+            .is_valid(&sent)
+    );
+    // A reason of a newer host still decodes.
+    entry["authFlow"]["failure"]["reason"] = json!("a_later_reason");
+    assert!(serde_json::from_value::<ServerProviderEntry>(entry).is_ok());
+}
+
+#[test]
 fn refresh_providers_accepts_bounded_nonempty_cwd() {
     let mut frame = json!({"type":"refresh_providers","reqId":"r","clientRequestId":"c","instanceId":"codex","cwd":"/work"});
     let parsed: ClientFrame = serde_json::from_value(frame.clone()).unwrap();

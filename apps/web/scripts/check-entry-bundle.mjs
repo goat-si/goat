@@ -48,7 +48,8 @@ export const ENTRY_BUDGET = Object.freeze({ raw: 4_877_000, gzip: 1_428_000 });
 export const FIRST_FRAME_BUDGETS = Object.freeze({
   bots: Object.freeze({ raw: 8_450_000, gzip: 2_590_000 }),
   "bots with a split thread": Object.freeze({ raw: 9_455_000, gzip: 2_919_000 }),
-  "bots with a worker panel": Object.freeze({ raw: 8_476_000, gzip: 2_599_000 }),
+  // Raised by 2,000 B on 2026-12-23 (devlog 2026-12-23-desktop-renderer-leak-idle-cpu-watchdog, "Bundle ceiling").
+  "bots with a worker panel": Object.freeze({ raw: 8_476_000, gzip: 2_601_000 }),
   threads: Object.freeze({ raw: 9_500_000, gzip: 2_934_000 }),
   "threads with a terminal drawer": Object.freeze({ raw: 9_636_000, gzip: 2_960_000 }),
 });

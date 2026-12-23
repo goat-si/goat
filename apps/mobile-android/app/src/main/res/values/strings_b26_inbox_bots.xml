@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b26_inbox_loading">Loading the request from %1$s…</string>
+    <string name="b26_inbox_failed">Couldn\'t load the request from %1$s.</string>
+    <string name="b26_inbox_owner_only">Answer this in GOAT on %1$s.</string>
+    <string name="b26_inbox_open_thread">This request can\'t be answered here. Open its thread to continue.</string>
+    <string name="b26_work_count">%1$d tasks</string>
+    <string name="b26_work_count_done">%1$d tasks finished</string>
+    <string name="b26_work_count_ended">%1$d tasks ended</string>
+    <string name="b26_work_count_failed">%1$d failed</string>
+    <string name="b26_work_ended">Ended</string>
+    <string name="b26_work_no_report">No report was written.</string>
+    <string name="b26_failure_run">The run ended with an error.</string>
+    <string name="b26_failure_step">A step failed.</string>
+    <string name="b26_failure_usage">The usage limit is reached.</string>
+    <string name="b26_failure_details">Details</string>
+    <string name="b26_bot_update_header">%1$s · Update</string>
+    <string name="b26_conn_newer">These instructions changed on another device. Saved now:</string>
+    <string name="b26_conn_newer_empty">(empty)</string>
+    <string name="b26_conn_newer_hint">Save again to replace it with your text.</string>
+    <string name="b26_conn_unread">Couldn\'t read the saved instructions, so nothing was changed. Try again.</string>
+    <string name="b26_update_app_title">Update GOAT on this phone</string>
+    <string name="b26_update_app_detail">%1$s runs a newer GOAT that this version of the app cannot talk to.</string>
+    <string name="b26_update_host_title">Update GOAT on %1$s</string>
+    <string name="b26_update_host_detail">%1$s runs an older GOAT that this app cannot talk to.</string>
+    <string name="b26_machine_title">Default work machine</string>
+    <string name="b26_machine_hint">The bot starts its work on this machine unless you name another one.</string>
+    <string name="b26_machine_none">Not set</string>
+    <string name="b26_machine_offline">%1$s · Offline</string>
+    <string name="b26_machine_removed">%1$s · Removed</string>
+</resources>

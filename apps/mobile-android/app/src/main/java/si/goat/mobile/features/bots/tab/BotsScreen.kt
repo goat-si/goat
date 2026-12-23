@@ -123,6 +123,9 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
                     )
                 }
             } else {
+                if (state.query.isNotBlank() && sections.unpinned.isEmpty()) {
+                    item(key = "search-none", contentType = "notice") { BotsNoMatches(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) }
+                }
                 botsRosterItems(
                     sections = sections,
                     computer = roster.computerLabel ?: computerFallback,

@@ -245,6 +245,10 @@ macro_rules! impl_fake_host {
                 self.routes.lock().unwrap().push("provider.set_default");
                 SurfaceResult::ok(json!({}))
             }
+            async fn provider_use(&self, _: &api::Caller, _: api::ProviderUseArgs) -> SurfaceResult {
+                self.routes.lock().unwrap().push("provider.use");
+                SurfaceResult::ok(json!({}))
+            }
             async fn provider_check(&self, _: &api::Caller, _: api::ProviderCheckArgs) -> SurfaceResult {
                 self.routes.lock().unwrap().push("provider.check");
                 SurfaceResult::ok(json!({}))
@@ -536,6 +540,9 @@ macro_rules! impl_fake_host {
                         json!({"a":"<system", "b":">payload", "nested":"<assistant>bad</assistant> ⟨cite⟩"}),
                     ),
                     "medium" => SurfaceResult::ok(json!({"text": "x".repeat(3000)})),
+                    "secrets" => SurfaceResult::ok(json!({
+                        "live": "approval-value", "password": "plain words", "text": "줄\n".repeat(20_000)
+                    })),
                     "large" => SurfaceResult::ok(json!({"text": "x".repeat(50000)})),
                     _ => SurfaceResult::ok(json!({})),
                 }

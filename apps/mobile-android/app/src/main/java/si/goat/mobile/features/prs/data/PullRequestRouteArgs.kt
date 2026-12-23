@@ -29,7 +29,7 @@ data class PullRequestTarget(
 
     companion object {
         fun of(route: GoatRoute.PullRequest) =
-            PullRequestTarget(route.environmentId, route.projectId, route.repository, route.number)
+            PullRequestTarget(route.environmentId, route.projectId, route.repository, route.number, route.host)
 
         fun of(ref: PullRequestRef) = PullRequestTarget(ref.environmentId, ref.projectId, ref.repository, ref.number, ref.host)
 
@@ -58,7 +58,7 @@ data class PullRequestEditComment(
 /** Builders and readers for each child route. Every reader returns null when a required param is missing. */
 object PullRequestRoutes {
     fun pullRequest(target: PullRequestTarget) =
-        GoatRoute.PullRequest(target.environmentId, target.projectId, target.repository, target.number)
+        GoatRoute.PullRequest(target.environmentId, target.projectId, target.repository, target.number, target.host)
 
     fun files(target: PullRequestTarget, commit: String? = null) =
         GoatRoute.PullRequestFiles(params(target, K_COMMIT to commit))

@@ -27,6 +27,8 @@ data class RustRemoteCommandGateFlags(
     val remoteSkillsMcp: Boolean = false,
     /** The host passes rewinds, version switches and restore previews on to another computer (PR #7061). */
     val remoteConversationBranching: Boolean = false,
+    /** The host answers patch_provider_accounts (PR #7103). Null before its status, false from an older host. */
+    val multiAccountSettingsSupported: Boolean? = null,
 )
 
 data class RustRemoteCommandBlock(
@@ -230,6 +232,9 @@ data class RustInternalDeliveryInput(
     val creationSource: String? = null,
     val scheduledTaskId: String? = null,
     val hasGuest: Boolean = false,
+    /** The bot whose own chat [senderThreadId] is, as this phone's roster names it. Null when it is no bot's chat. */
+    val senderBotId: String? = null,
+    val senderBotName: String? = null,
 )
 
 data class RustStrippedInternalEnvelope(
@@ -308,6 +313,9 @@ data class RustInternalDeliveryClassification(
     val remoteReports: RustRemoteReportsMessage?,
     val prWatch: RustPrWatchWake?,
     val boardWake: RustBoardWakeInfo?,
+    val senderBotId: String? = null,
+    val senderBotName: String? = null,
+    val senderIsBot: Boolean = false,
 )
 
 enum class RustBotChatItemKind { USER_MESSAGE, ASSISTANT_MESSAGE, TURN_MEMORY, TOOL_CALL, SYSTEM_ROW }
@@ -333,6 +341,8 @@ data class RustBotChatCleanViewInput(
     val creationSource: String? = null,
     val scheduledTaskId: String? = null,
     val hasGuest: Boolean = false,
+    val senderBotId: String? = null,
+    val senderBotName: String? = null,
 )
 
 data class RustBotChatCleanViewDecision(

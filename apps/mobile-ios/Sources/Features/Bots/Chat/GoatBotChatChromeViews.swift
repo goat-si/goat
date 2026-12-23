@@ -28,6 +28,7 @@ struct GoatBotToolbarTitleCluster: View {
                         loadAvatar: viewModel.loadAvatar
                     )
                     .moving(viewModel.faceMotion)
+                    .hearing(viewModel.face.cues)
                     Text(viewModel.bot?.name ?? "")
                         .font(.headline)
                         .foregroundStyle(palette.foreground.color)
@@ -84,6 +85,7 @@ struct GoatBotChatHeader: View {
                             loadAvatar: viewModel.loadAvatar
                         )
                         .moving(viewModel.faceMotion)
+                        .hearing(viewModel.face.cues)
                         Text(viewModel.bot?.name ?? "")
                             .font(.headline)
                             .foregroundStyle(palette.foreground.color)
@@ -245,6 +247,7 @@ struct GoatBotChatTabs: View {
     @Environment(\.goatPalette) private var palette
     let viewModel: GoatBotFullViewModel
     let staticLayout: Bool
+    @State private var renameChat: GoatBotChat?
 
     var body: some View {
         Group {
@@ -272,6 +275,13 @@ struct GoatBotChatTabs: View {
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(BotL10n.chats(GoatL10n.activeLocale))
+        .sheet(item: $renameChat) { chat in
+            GoatBotRenameChatTabSheet(chat: chat) { title in
+                let renamed = await viewModel.renameChatTab(chat.id, title: title)
+                return renamed ? nil : (viewModel.banner ?? GoatBotHomeL10n.chatTabRenameFailed("The host refused the change.", GoatL10n.activeLocale))
+            }
+            .environment(\.goatPalette, palette)
+        }
     }
 
     @ViewBuilder
@@ -299,8 +309,74 @@ struct GoatBotChatTabs: View {
             .simultaneousGesture(LongPressGesture().onEnded { _ in
                 if index > 0 { viewModel.requestCloseChat(chat.id) }
             })
+            .simultaneousGesture(TapGesture(count: 2).onEnded { renameChat = chat })
             .accessibilityAddTraits(selected ? [.isSelected] : [])
             .accessibilityHint(index == 0 ? "" : BotL10n.closeChatHint(GoatL10n.activeLocale))
+            .accessibilityAction(named: GoatBotHomeL10n.chatTabRename(GoatL10n.activeLocale)) { renameChat = chat }
         }
+    }
+}
+
+private struct GoatBotRenameChatTabSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
+    @Environment(\.goatPalette) private var palette
+    let chat: GoatBotChat
+    let onSave: @MainActor (String) async -> String?
+    @State private var title: String
+    @State private var error: String?
+    @State private var saving = false
+
+    init(chat: GoatBotChat, onSave: @escaping @MainActor (String) async -> String?) {
+        self.chat = chat
+        self.onSave = onSave
+        _title = State(initialValue: chat.title)
+    }
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField(GoatBotHomeL10n.chatTabNamePlaceholder(effectiveLocale), text: $title)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.sentences)
+                        #endif
+                        .autocorrectionDisabled()
+                        .accessibilityLabel(GoatBotHomeL10n.chatTabNamePlaceholder(effectiveLocale))
+                } footer: {
+                    Text("\(title.count)/\(GoatBotChatTabRename.maxTitleCharacters)")
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
+                if let error {
+                    Text(error)
+                        .foregroundStyle(palette.danger.color)
+                        .accessibilityLabel(error)
+                }
+            }
+            .navigationTitle(GoatBotHomeL10n.chatTabRename(effectiveLocale))
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(BotL10n.chatApprovalCancel(effectiveLocale)) { dismiss() }
+                        .disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(GoatBotHomeL10n.save(locale: effectiveLocale)) {
+                        saving = true
+                        Task {
+                            let failure = await onSave(title)
+                            saving = false
+                            if let failure { error = failure } else { dismiss() }
+                        }
+                    }
+                    .disabled(saving)
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }

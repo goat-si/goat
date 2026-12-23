@@ -266,9 +266,13 @@ fn registry_schema_fields_match_structs() {
             "provider.update" => {
                 let mut full = e.clone();
                 full["examples"][0]["args"]["enabled"] = json!(true);
+                full["examples"][0]["args"]["displayName"] = json!("Work");
+                full["examples"][0]["args"]["paused"] = json!(true);
+                full["examples"][0]["args"]["accountOrder"] = json!(["codex"]);
                 fields::<api::ProviderUpdateArgs>(&full);
             }
             "provider.set_default" => fields::<api::ProviderSetDefaultArgs>(e),
+            "provider.use" => fields::<api::ProviderUseArgs>(e),
             "provider.check" => fields::<api::ProviderCheckArgs>(e),
             "provider.add" => {
                 fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderAddArgs>(e)

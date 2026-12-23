@@ -331,9 +331,10 @@ final class Build22LiveFeedMediaGenToolsTests: XCTestCase {
     }
 
     private func waitUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
-        for _ in 0..<10_000 {
+        for _ in 0..<2_000 {
             if condition() { return }
-            await Task.yield()
+            // discipline-allow: test-fixed-sleep bounded poll, a stream's end is handled on a queue, no child process
+            try? await Task.sleep(for: .milliseconds(5))
         }
         XCTFail("condition not reached", file: file, line: line)
     }

@@ -54,8 +54,9 @@ impl Embedder for PrecomputedQueryEmbedder {
     }
 }
 
-/// Embeds the search text of each query (as the search lanes normalise it) within `budget`, waiting
-/// for a busy embedder no longer than that. Returns the vectors (None: Exact + FTS5 only) and the
+/// Embeds the search text of each query (as the search lanes normalise it) within half of `budget`,
+/// waiting for a busy embedder no longer than that, so the Exact + FTS5 lanes keep the other half.
+/// Returns the vectors (None: Exact + FTS5 only) and the
 /// time spent, which the caller takes out of the search budget.
 pub fn precompute_query_vectors(
     mm: &BekkoModelManager,
@@ -73,9 +74,10 @@ pub fn precompute_query_vectors(
     if texts.is_empty() {
         return (None, started.elapsed());
     }
-    let precomputed = mm.with_ready_embedder_within(budget, |embedder, _waited| {
+    let share = budget / 2;
+    let precomputed = mm.with_ready_embedder_within(share, |embedder, _waited| {
         let embedder = embedder?;
-        let vectors = with_embed_deadline(started + budget, || embedder.embed(&texts)).ok()?;
+        let vectors = with_embed_deadline(started + share, || embedder.embed(&texts)).ok()?;
         (vectors.len() == texts.len()).then(|| PrecomputedQueryEmbedder {
             model_id: embedder.model_id().to_owned(),
             model_sha256: embedder.model_sha256().to_owned(),

@@ -36,7 +36,10 @@ public final class ThreadDetailViewModel {
     public internal(set) var composerBlurRequests = 0
     public var isModelPickerPresented: Bool = false
     public var stagedAttachments: [ComposerAttachmentItem] = [] {
-        didSet { persistDraft() }
+        didSet {
+            persistDraft()
+            PhonePhotoThumbnails.shared.prepare(stagedAttachments)
+        }
     }
     public var inlineAskDrafts: [String: String] = [:]
     /// Drafts of the pending question cards: request id, then question id (RN parent drafts, kept while paging).
@@ -50,6 +53,7 @@ public final class ThreadDetailViewModel {
     public internal(set) var isStagingAttachments: Bool = false
     public internal(set) var isLoadingOlderHistory: Bool = false
     public internal(set) var olderHistoryError: String?
+    @ObservationIgnored var olderPages = ThreadOlderPagesState()
     public internal(set) var inFlightOutboxIDs: Set<String> = []
     public internal(set) var inFlightDecisionIDs: Set<String> = []
     /// Approval requests the host reported as no longer open (settled on another device or closed by the agent).
@@ -75,9 +79,14 @@ public final class ThreadDetailViewModel {
         didSet {
             cachedFeedDetail = nil
             syncOutboxAttachmentPins()
+            followWaitingMessages()
         }
     }
     @ObservationIgnored private var cachedFeedDetail: ThreadDetailSnapshot?
+    /// Changes when the small copies of waiting photos are ready.
+    var waitingPicturesRevision = 0 {
+        didSet { cachedFeedDetail = nil }
+    }
     @ObservationIgnored internal var perfLoadStateMutationCount: Int = 0
     /// Attachment ids the outbox entries read, pinned in the draft store so a draft save never prunes them.
     var outboxPinnedAttachmentIDs: Set<String> = []
@@ -161,6 +170,8 @@ public final class ThreadDetailViewModel {
     public var isCheckpointRevertSheetPresented: Bool = false
     var pendingOptimisticMessages: [ThreadMessageItem] = []
     var recentlyConfirmedMessages: [ThreadMessageItem] = []
+    /// What was sent from this screen, until the host's copies are shown.
+    @ObservationIgnored var sentMessages = ThreadSentMessages()
     /// Bounded local preview retention across server refreshes (including remote-forwarded sends
     /// whose host-minted `att_*` IDs differ from hub draft upload IDs, and 4+ Retina screenshots).
     @ObservationIgnored var sentAttachmentPreviewByID: [String: Data] = [:]
@@ -173,6 +184,8 @@ public final class ThreadDetailViewModel {
     var pendingStagingTasks: [Task<Void, Never>] = []
     var pendingCleanupTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var lastAppliedDeltaRevision: UInt64 = 0
+    /// The item whose text was asked for again after a gap in its stream.
+    @ObservationIgnored var streamResync: (itemID: String, at: ContinuousClock.Instant)?
     @ObservationIgnored var lastAppliedZeroRevDeltaSignature: (itemID: String?, offsetUTF16: UInt64?, text: String, isFinal: Bool)?
     var activeDeltaItemID: String?
     private final class SessionOpenedFlag: @unchecked Sendable {
@@ -231,8 +244,9 @@ public final class ThreadDetailViewModel {
         self.biometricAuthorizer = biometricAuthorizer
         self.resolveLinkedThread = resolveLinkedThread
         self.resolveDeliveryThread = resolveDeliveryThread
-        restoreDraft()
+        // Listening first: the saved drafts load in the background and can arrive between the two.
         observeDraftStoreErrors()
+        restoreDraft()
     }
 
     deinit {
@@ -267,8 +281,9 @@ public final class ThreadDetailViewModel {
     public var feedDetail: ThreadDetailSnapshot? {
         guard case .loaded(let detail) = loadState else { return nil }
         if outboxEntries.isEmpty { return detail }
+        _ = waitingPicturesRevision
         if let cachedFeedDetail { return cachedFeedDetail }
-        let built = ThreadQueuedMessages.feedDetail(detail, outbox: outboxEntries)
+        let built = ThreadQueuedMessages.feedDetail(detail, outbox: outboxEntries, sent: sentMessages)
         cachedFeedDetail = built
         return built
     }
@@ -348,52 +363,15 @@ public final class ThreadDetailViewModel {
         }
     }
 
-    /// Loads the next older page of log lines (`read_page` with `before: oldestHistorySeq`) and prepends
-    /// them into `loadState` without resetting `feedState.disclosure`. Returns `true` when older lines loaded.
-    @discardableResult
-    public func loadOlderHistory(limit: Int = ThreadHistoryPageMerger.defaultPageLimit) async -> Bool {
-        // The lines behind the first page may already be on their way.
-        if let filling = opening.filling, await filling.value { return true }
-        guard !isLoadingOlderHistory else { return false }
-        guard case .loaded(let current) = loadState,
-              current.hasMoreHistory,
-              let beforeSeq = current.oldestHistorySeq,
-              beforeSeq > 1,
-              let paginator = ThreadHistoryPaginationClientResolver.resolve(client) else {
-            return false
-        }
-        isLoadingOlderHistory = true
-        olderHistoryError = nil
-        let explicitGen = explicitLoadGeneration
-        let requested = beginSnapshotRequest()
-        defer { isLoadingOlderHistory = false }
-        do {
-            let page = try await paginator.loadOlderThreadHistory(
-                threadID: threadID,
-                machineID: machineID ?? current.summary.machineID,
-                beforeSeq: beforeSeq,
-                limit: limit
-            )
-            guard explicitGen == explicitLoadGeneration else { return false }
-            silentRefreshGeneration &+= 1
-            applyLoadedDetail(page.detail, requestedAt: requested)
-            return page.loadedLineCount > 0
-        } catch {
-            guard explicitGen == explicitLoadGeneration else { return false }
-            if Self.isCancellation(error) { return false }
-            olderHistoryError = olderHistoryMessage(error)
-            return false
-        }
-    }
-
     var awaitingQuestionAnswer: Bool {
         !ThreadPendingRequests.questions(in: messages).isEmpty
     }
 
     public var canSendDraft: Bool {
-        isDetailLoaded
+        (isDetailLoaded || sendsBeforeLoading)
             && opensForSending
             && !awaitingQuestionAnswer
+            && !hidesOpenRequest
             && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !composerAttachments.isEmpty || !composerSecretChips.isEmpty)
             && !isSelectedModelUnavailable
             && !isSending
@@ -680,7 +658,8 @@ public final class ThreadDetailViewModel {
                 if let remoteNode = myRemote?.nodeID {
                     validEnvs.insert(remoteNode)
                 }
-                if !validEnvs.contains(notifEnv) {
+                let paired = info["pairedEnvironmentId"] as? String
+                if !validEnvs.contains(notifEnv), !(paired.map(validEnvs.contains) ?? false) {
                     return false
                 }
             }

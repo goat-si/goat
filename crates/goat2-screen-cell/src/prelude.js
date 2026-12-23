@@ -1237,6 +1237,21 @@ const __dragPath = (path) => {
   return path.map((pt) => __dragPoint(pt, 'drag path point'));
 };
 
+// What a screenshot may ask for, checked before anything is sent. region is the older name of crop.
+const __shotKeys = ['crop', 'region', 'scale', 'detail', 'format', 'quality', 'dedupe'];
+const __shotOptions = (given, name = 'screenshot options') => {
+  const opts = __only(name, given, __shotKeys);
+  for (const key of ['crop', 'region'])
+    if (opts[key] !== undefined) __only('screenshot ' + key, opts[key], ['x', 'y', 'width', 'height']);
+  return opts;
+};
+// observe({ screenshot: true }) or observe({ screenshot: { scale, crop, ... } }).
+const __observeShot = (given) => {
+  if (given === undefined || given === false) return undefined;
+  if (given === true) return {};
+  return __shotOptions(given, 'observe screenshot options');
+};
+
 const __target = (binding, note, owner, extraProps = {}) => {
   const bindingKey = __bindingKeys.get(binding);
   if (bindingKey === undefined) throw new ScreenError('unknown_outcome', 'Target binding was not retained; observe before retrying.', false);
@@ -1260,13 +1275,44 @@ const __target = (binding, note, owner, extraProps = {}) => {
   const cssPt = (target) => tab && target !== null && typeof target === 'object' && !Array.isArray(target) &&
     !__handles.has(target) && Reflect.ownKeys(target).length === 2 && 'x' in target && 'y' in target;
   // Tab clicks keep their screenshot; any other tab input may scroll or change the page, so it retires it.
-  const retire = () => { if (seen.image) seen.retired = true; seen.image = undefined; };
+  const retire = () => { if (seen.image) seen.retired = true; seen.image = undefined; liveShots.clear(); };
+  // Pictures whose pixels still show the page: every one taken since the last input that could move it.
+  const liveShots = new Set();
+  const holdShot = (image) => {
+    seen.image = image; seen.replaced = false; seen.retired = false;
+    if (image && typeof image.regionId === 'string') liveShots.add(image.regionId);
+  };
+  // Every point in screenshot pixels needs a current picture, whatever call carries it, and names
+  // the picture it was read from: the host maps it back through that picture's size and crop.
+  const pinShots = (value, depth = 0) => {
+    if (!tab || value === null || typeof value !== 'object' || depth > 6 || __handles.has(value)) return value;
+    let out = value;
+    if (!Array.isArray(value) && 'x' in value && 'y' in value && (value.coordinateSpace === 'screenshot' || 'regionId' in value)) {
+      const image = shot();
+      if (value.regionId === undefined) out = { ...value, observationId: image.observationId, regionId: image.regionId };
+      else if (!liveShots.has(value.regionId))
+        throw new ScreenError('stale_reference', 'The page may have moved since that screenshot; take tab.screenshot() again.', true);
+    }
+    for (const key of Object.keys(value)) {
+      if (key === 'targetRef') continue;
+      const pinned = pinShots(value[key], depth + 1);
+      if (pinned === value[key]) continue;
+      if (out === value) out = Array.isArray(value) ? [...value] : { ...value };
+      out[key] = pinned;
+    }
+    return out;
+  };
   // Older call forms reach the host directly.
-  const call = (method, arg = {}) => {
+  const call = (method, given = {}) => {
+    const arg = pinShots(given);
+    if (!tab && __pointerMethods.has(method) && arg && typeof arg === 'object' && ('x' in arg || 'from_x' in arg) &&
+        !('regionId' in arg) && !('coordinate_space' in arg) && seen.image) shot();
     if (tab && __inputs.has(method)) {
       observationDirty = true;
       if (method !== 'click' && method !== 'right_click') retire();
     }
+    // Network options leave the page where it is; every other one may lay it out again.
+    if (method === 'tab_emulate' && Object.keys(arg).some((key) => !['offline', 'latencyMs', 'targetRef'].includes(key))) retire();
     const withRegion =
       !tab &&
       __pointerMethods.has(method) &&
@@ -1301,7 +1347,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
       return value;
     });
   };
-  const act = async (name, method, arg, verify = false, throwOnRefusal = false) => {
+  const act = async (name, method, given, verify = false, throwOnRefusal = false) => {
+    const arg = pinShots(given);
     if (tab) {
       observationDirty = true;
       if (method !== 'click' && method !== 'right_click') retire();
@@ -1452,6 +1499,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
           : '[x, y] are screenshot pixels and this cell has no screenshot; use { window: [x, y] } window points, or take a screenshot.',
         true,
       );
+    if (seen.image.clickable === false)
+      throw new ScreenError('stale_reference', 'The latest picture is a cached zoom, whose pixels cannot be clicked; take app.screenshot({ crop }) for a close-up you can click.', true);
     return seen.image;
   };
   const point = (target) => {
@@ -1539,7 +1588,9 @@ const __target = (binding, note, owner, extraProps = {}) => {
     else if ('x' in arg || 'y' in arg) {
       if (!Number.isFinite(arg.x) || !Number.isFinite(arg.y))
         throw new ScreenError('invalid_argument', 'Coordinates need numeric x and y; nothing was sent.', true);
-      resolved = { x: arg.x, y: arg.y, ...(tab && !('coordinateSpace' in arg) ? { coordinateSpace: 'css' } : {}) };
+      // A point that names a picture was read from it; any other bare point is a CSS viewport point.
+      const space = arg.regionId === undefined ? 'css' : 'screenshot';
+      resolved = { x: arg.x, y: arg.y, ...(tab && !('coordinateSpace' in arg) ? { coordinateSpace: space } : {}) };
     } else throw new ScreenError('invalid_argument', 'Legacy input needs a selector or coordinates; nothing was sent.', true);
     const { selector: _selector, ...rest } = arg;
     return dispatch(method, { ...rest, ...resolved });
@@ -1624,7 +1675,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       guestRef = __freeze(__guestValue(ref));
       __lowInputResolvers.set(ref, lowInput);
       __lowInputResolvers.set(guestRef, lowInput);
-      if (seen.image) { seen.image = undefined; seen.replaced = true; }
+      if (seen.image) { seen.image = undefined; seen.replaced = true; liveShots.clear(); }
       const sheetMatch = typeof observation.scope === 'string' ? /^sheet \d+ of window (\d+)/.exec(observation.scope) : null;
       if (sheetMatch) {
         currentWindowId = Number(sheetMatch[1]);
@@ -1696,7 +1747,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       __currentObservations.set(observationKey, resolved.observationId);
       __sharedObservations.set(observationKey, resolved);
     }
-    if (resolved && resolved.image) { seen.image = resolved.image; seen.replaced = false; seen.retired = false; }
+    if (resolved && resolved.image) holdShot(resolved.image);
     return resolved;
   };
   const runObserve = async (arg = {}, allowWindowReplace = true) => {
@@ -1747,8 +1798,9 @@ const __target = (binding, note, owner, extraProps = {}) => {
     const base = diff
       ? { mode: 'diff', baseObservationId: baseId, ...(canMergeDelta ? { deltaCapable: true } : {}), ...(tab && arg.diff === true ? { diff: true } : {}) }
       : (tab && arg.diff === true ? { diff: true } : {});
+    const wantedShot = __observeShot(arg.screenshot);
     const options = tab
-      ? { ...base, ...(arg.screenshot ? { screenshot: true } : {}), ...(arg.annotate ? { annotate: true } : {}), ...(arg.interactiveOnly ? { interactiveOnly: true } : {}), ...(arg.fullPage ? { fullPage: true } : {}), ...(tabScope !== undefined ? { scope: tabScope } : {}), ...(tabQuery !== undefined ? { query: tabQuery } : {}) }
+      ? { ...base, ...(wantedShot ? { screenshot: true, ...(Object.keys(wantedShot).length > 0 ? { shot: wantedShot } : {}) } : {}), ...(arg.annotate ? { annotate: true } : {}), ...(arg.interactiveOnly ? { interactiveOnly: true } : {}), ...(arg.fullPage ? { fullPage: true } : {}), ...(tabScope !== undefined ? { scope: tabScope } : {}), ...(tabQuery !== undefined ? { query: tabQuery } : {}) }
       : arg.within !== undefined ? { within: arg.within, withinBase: seen.observation.observationId }
       : page ? { after: arg.after, ...(seen.observation ? { baseObservationId: seen.observation.observationId } : {}) }
       : arg.query ? { mode: 'query', query: arg.query }
@@ -1777,7 +1829,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         const prior = {};
         __doneCallIds.set(prior, observationCallId);
         await __afterInput(() => Promise.resolve(prior), async () => {
-          const image = (await __reply('screenshot', [{ ...(__debug ? { debug: true } : {}), targetRef: ref }])).v;
+          const image = (await __reply('screenshot', [{ ...wantedShot, ...(__debug ? { debug: true } : {}), targetRef: ref }])).v;
           if (seen.observation && image && image.observationId !== seen.observation.observationId) seen.observation = undefined;
           seen.image = image;
           seen.replaced = false;
@@ -1788,7 +1840,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     const { indexedText, elements: _elements, deltaOnly: _deltaOnly, removedIndices: _removedIndices, elementOrder: _elementOrder, ...rest } = observation;
     if (Array.isArray(rest.omitted) && previous && previous.targetRef?.id === observation.targetRef?.id && previous.targetGeneration === observation.targetGeneration && Array.isArray(previous.omitted))
       rest.omitted = rest.omitted.map((item) => item.kind === 'frames' && item.detail && previous.omitted.some((old) => old.kind === 'frames' && old.detail === item.detail) ? { kind: 'frames' } : item);
-    const shown = { text: indexedText, ...rest, ...(seen.image && arg.screenshot ? { image: seen.image } : {}) };
+    const shown = { text: indexedText, ...rest, ...(seen.image && arg.screenshot ? { image: __shownShot(seen.image) } : {}) };
     __doneCallIds.set(shown, observationCallId);
     if (!__debug) for (const key of ['targetRef', 'targetGeneration', 'surfaceGeneration', 'phases'])
       if (key in shown) Object.defineProperty(shown, key, { value: shown[key], enumerable: false });
@@ -1843,7 +1895,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     };
   };
   const wait = async (wanted, timeoutMs) => {
-    const reply = await __checked('wait_for', { ...condition(wanted, timeoutMs), targetRef: ref });
+    const reply = await __checked('wait_for', { ...pinShots(condition(wanted, timeoutMs)), targetRef: ref });
     const met = tab ? reply.v && reply.v.status === 'met' : reply.v && reply.v.met === true;
     __remember({ call: 'waitFor', met });
     return { met, ...(reply.v && typeof reply.v === 'object' ? reply.v : {}) };
@@ -2488,20 +2540,17 @@ const __target = (binding, note, owner, extraProps = {}) => {
       }
       return act('select', 'select', { ...aim(target), ...choice });
     },
-    // One screenshot call, with or without region/format/quality (no observation snapshot is taken for it);
+    // One screenshot call, whatever its options (no observation snapshot is taken for it);
     // element numbers retire so they wait for the next observe().
     screenshot: async (arg = {}) => {
-      const opts = __only('screenshot options', arg, ['region', 'format', 'quality']);
-      if (opts.region !== undefined) __only('screenshot region', opts.region, ['x', 'y', 'width', 'height']);
+      const opts = __shotOptions(arg);
       const image = await call('screenshot', opts);
       seen.observation = undefined;
       observationScope = undefined;
       if (image && typeof image === 'object') {
-        seen.image = image;
-        seen.replaced = false;
-        seen.retired = false;
+        holdShot(image);
       }
-      return image;
+      return __shownShot(image);
     },
     batch: async (steps, opts = {}) => {
       if (!Array.isArray(steps) || steps.length < 1 || steps.length > 25)
@@ -2576,11 +2625,11 @@ const __target = (binding, note, owner, extraProps = {}) => {
             ...(direction === 'left' || direction === 'right' ? { deltaX: delta } : { deltaY: delta }),
           };
         }
-        return { method: wireMethod, args: stepArgs };
+        return { method: wireMethod, args: pinShots(stepArgs) };
       });
       try {
         const res = await __call('tab_batch', {
-          steps: normalized,
+          steps: pinShots(normalized),
           ...(checkedOpts.stopOnFailure === true ? { stopOnFailure: true } : {}),
           targetRef: ref,
         });
@@ -2657,7 +2706,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         if (seen.observation && image && image.observationId !== seen.observation.observationId) seen.observation = undefined;
         seen.image = image;
         seen.replaced = false;
-        return image;
+        return __shownShot(image);
       } catch (raw) {
         seen.observation = undefined;
         throw __error(raw);
@@ -2834,7 +2883,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
       hasWindow: { get: () => currentWindowId !== undefined && currentWindowId > 0, enumerable: true },
     } : {}),
   });
-  const lowSend = (name, value) => {
+  const lowSend = (name, given) => {
+    const value = pinShots(given);
     if (tab && __inputs.has(name)) {
       observationDirty = true;
       if (name !== 'click' && name !== 'right_click') retire();
@@ -2900,6 +2950,28 @@ const __phoneWaitText = (name, text, opts) => {
     throw new ScreenError('invalid_argument', name + ' timeoutMs must be an integer from 1 to 60000; nothing was sent.', true);
   return { text: text.trim(), ...(checked.timeoutMs !== undefined ? { timeoutMs: checked.timeoutMs } : {}) };
 };
+// Refuses an option that is present but unusable: a wrong number never becomes a silent default.
+const __phoneOption = (name, options, key, valid, wants) => {
+  if (options[key] !== undefined && !valid(options[key]))
+    throw new ScreenError('invalid_argument', name + ' ' + key + ' must be ' + wants + '; nothing was sent.', true);
+};
+const __phoneWhole = (min, max) => (value) => Number.isInteger(value) && value >= min && value <= max;
+const __phoneRatio = (value) => Number.isFinite(value) && value > 0 && value <= 1;
+const __phonePositive = (value) => Number.isFinite(value) && value > 0;
+const __phoneText = (value) => typeof value === 'string' && value.trim().length > 0;
+const __phoneOneOf = (...names) => (value) => names.includes(value);
+const __phoneGesture = (name, options) => {
+  __phoneOption(name, options, 'durationMs', __phoneWhole(1, 30000), 'an integer from 1 to 30000');
+  __phoneOption(name, options, 'coordSpace', __phoneOneOf('logical', 'screenshot'), '"logical" or "screenshot"');
+};
+// Names other surfaces use, and the phone call that does the job.
+const __phoneHints = [
+  ['status', 'phone.describe()', 'reads lock and control state, orientation and geometry'],
+  ['screenshot', 'phone.observe({ screenshot: true })', 'returns the screenshot with the elements'],
+  ['click', 'phone.tap(target)', 'taps an @eN ref, obs.ref(n) or { x, y }'],
+  ['scroll', 'phone.scrollUntilVisible({ targetText })', 'scrolls to an element; phone.swipe(from, to) moves by a distance'],
+  ['close', 'phone.releaseControl()', 'gives control back; device.close drops the phone from the open devices'],
+];
 const __phone = (bound) => {
   const bindingKey = __bindingKeys.get(bound);
   if (bindingKey === undefined)
@@ -2993,7 +3065,7 @@ const __phone = (bound) => {
     identity: ref.id,
     ...(deviceId !== undefined ? { deviceId } : {}),
     environment: ref.environmentId,
-    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'pressKey', 'openApp', 'fillSecret', 'waitFor', 'waitGone', 'waitStable', 'waitAuth', 'claimControl', 'releaseControl', 'releaseHid', 'emergencyStop', 'batch', 'scrollUntilVisible', 'pinch', 'rotate']),
+    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'pressKey', 'openApp', 'openUrl', 'clipboard', 'fillSecret', 'waitFor', 'waitGone', 'waitStable', 'waitAuth', 'claimControl', 'releaseControl', 'releaseHid', 'emergencyStop', 'batch', 'scrollUntilVisible', 'pinch', 'rotate']),
     describe: (...extra) => {
       if (extra.length > 0 && extra[0] !== undefined)
         throw new ScreenError('invalid_argument', 'phone.describe() takes no arguments; nothing was sent.', true);
@@ -3042,6 +3114,8 @@ const __phone = (bound) => {
         throw new ScreenError('invalid_argument', 'phone.tap coordSpace must be "logical" or "screenshot"; nothing was sent.', true);
       if (checked.holdMs !== undefined && (!Number.isFinite(checked.holdMs) || checked.holdMs < 1 || checked.holdMs > 10000))
         throw new ScreenError('invalid_argument', 'phone.tap holdMs must be a finite number from 1 to 10000; nothing was sent.', true);
+      if (checked.holdMs !== undefined && base.ref !== undefined)
+        throw new ScreenError('invalid_argument', 'phone.tap holdMs works on a point only; pass { x, y } inside the element bounds to press and hold. Nothing was sent.', true);
       return phoneCall('phone_tap', {
         ...base,
         ...(checked.coordSpace !== undefined ? { coordSpace: checked.coordSpace } : {}),
@@ -3081,6 +3155,18 @@ const __phone = (bound) => {
         'targetText', 'targetRole', 'targetRefId', 'direction', 'maxSwipes', 'stepRatio',
         'movement', 'centerTarget', 'spinnerGraceMs', 'minVisibleRatio', 'expectedForegroundBundle',
       ]);
+      const name = 'phone.scrollUntilVisible';
+      if (checked.targetText === undefined && checked.targetRefId === undefined)
+        throw new ScreenError('invalid_argument', name + ' needs targetText (or targetRefId); nothing was sent.', true);
+      for (const key of ['targetText', 'targetRole', 'targetRefId', 'expectedForegroundBundle'])
+        __phoneOption(name, checked, key, __phoneText, 'a nonempty string');
+      __phoneOption(name, checked, 'direction', __phoneOneOf('down', 'up', 'left', 'right'), '"down", "up", "left" or "right"');
+      __phoneOption(name, checked, 'movement', __phoneOneOf('exact', 'flick'), '"exact" or "flick"');
+      __phoneOption(name, checked, 'centerTarget', (value) => typeof value === 'boolean', 'a boolean');
+      __phoneOption(name, checked, 'maxSwipes', __phoneWhole(1, 50), 'an integer from 1 to 50');
+      __phoneOption(name, checked, 'spinnerGraceMs', __phoneWhole(0, 60000), 'an integer from 0 to 60000');
+      for (const key of ['stepRatio', 'minVisibleRatio'])
+        __phoneOption(name, checked, key, __phoneRatio, 'a number above 0 and at most 1');
       return phoneCall('phone_scroll_until_visible', checked);
     },
     pinch: (center, scale, opts = {}) => {
@@ -3088,6 +3174,8 @@ const __phone = (bound) => {
       if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0)
         throw new ScreenError('invalid_argument', 'phone.pinch scale must be a finite positive number; nothing was sent.', true);
       const checked = __only('phone pinch options', opts, ['spanPt', 'durationMs', 'coordSpace']);
+      __phoneOption('phone.pinch', checked, 'spanPt', __phonePositive, 'a positive number');
+      __phoneGesture('phone.pinch', checked);
       return phoneCall('phone_pinch', {
         centerX: pt.x,
         centerY: pt.y,
@@ -3100,6 +3188,8 @@ const __phone = (bound) => {
       if (typeof angleRadians !== 'number' || !Number.isFinite(angleRadians))
         throw new ScreenError('invalid_argument', 'phone.rotate angleRadians must be a finite number; nothing was sent.', true);
       const checked = __only('phone rotate options', opts, ['radiusPt', 'durationMs', 'coordSpace']);
+      __phoneOption('phone.rotate', checked, 'radiusPt', __phonePositive, 'a positive number');
+      __phoneGesture('phone.rotate', checked);
       return phoneCall('phone_rotate', {
         centerX: pt.x,
         centerY: pt.y,
@@ -3166,23 +3256,24 @@ const __phone = (bound) => {
       return phoneCall('phone_wait_auth', { reason: reason.trim(), ...checked });
     },
     // The optional target names the secure field (or keypad) to fill: a text fill on an unlocked
-    // screen is refused without one (secure_target_required).
-    fillSecret: (handle, mode = 'keypad', target, ...extra) => {
+    // screen is refused without one (secure_target_required). Without a mode the host picks it: text
+    // for a target or an Android phone, else the keypad.
+    fillSecret: (handle, mode, target, ...extra) => {
       __secretRef(handle);
-      if (mode !== 'keypad' && mode !== 'ax_press' && mode !== 'text')
+      if (mode !== undefined && mode !== 'keypad' && mode !== 'ax_press' && mode !== 'text')
         throw new ScreenError('invalid_argument', 'phone.fillSecret(handle, mode?, target?) mode must be "keypad", "ax_press", or "text"; nothing was sent.', true);
       if (extra.length > 0)
         throw new ScreenError('invalid_argument', 'phone.fillSecret(handle, mode?, target?) takes at most three arguments; nothing was sent.', true);
       if (target === undefined)
         return phoneCall('phone_fill_secret', {
           handle,
-          mode,
+          ...(mode !== undefined ? { mode } : {}),
           ...(currentSnapshotId ? { snapshotId: currentSnapshotId } : {}),
         });
       const aimed = resolvePhoneTarget(target, false);
       return phoneCall('phone_fill_secret', {
         handle,
-        mode,
+        ...(mode !== undefined ? { mode } : {}),
         refId: aimed.ref,
         ...(aimed.snapshotId !== undefined ? { snapshotId: aimed.snapshotId } : {}),
       });
@@ -3284,6 +3375,11 @@ const __phone = (bound) => {
     targetRef: { get: () => guestRef, enumerable: true },
     controlEpoch: { get: () => currentControlEpoch, enumerable: true },
   });
+  // Not enumerable and not in capabilities: these only say which call to use.
+  for (const [name, call, does] of __phoneHints)
+    Object.defineProperty(surface, name, { value: () => {
+      throw new ScreenError('unsupported', 'phone.' + name + '() does not exist; nothing was sent. Use ' + call + '.', true, { nextStep: call + ' ' + does + '.' });
+    } });
   Object.setPrototypeOf(surface, __guestObjectPrototype);
   __surfaces.add(surface);
   return Object.freeze(surface);
@@ -3516,6 +3612,7 @@ const __withheldImageDiagnostic = (shot) => {
     + '); nothing was attached.';
 };
 const __emitImage = (shot) => {
+  if (shot !== null && typeof shot === 'object' && typeof (shot.image ?? shot).unchanged === 'string') return undefined;
   const imageRef = __extractImageRef(shot);
   if (imageRef === undefined) {
     const withheld = __withheldImageDiagnostic(shot);
@@ -3551,9 +3648,34 @@ const __clearTimeout = (id) => {
   __nativeClearSleep(id);
   return undefined;
 };
+// Several screenshots of this cell on one labeled sheet. Takes [shot, ...], [{ shot, label }, ...]
+// or { label: shot, ... }.
+const __contactSheet = (captures, opts = {}) => {
+  const checked = __only('contactSheet options', opts, ['columns', 'cellWidth', 'maxWidth']);
+  const list = Array.isArray(captures) ? captures.map((item) =>
+      item !== null && typeof item === 'object' && 'shot' in item ? [item.label, item.shot] : [undefined, item])
+    : captures !== null && typeof captures === 'object' ? Object.keys(captures).map((key) => [key, captures[key]]) : [];
+  if (list.length < 1 || list.length > 16)
+    throw new ScreenError('invalid_argument', 'contactSheet takes 1 to 16 screenshots: [shot, ...], [{ shot, label }, ...] or { label: shot }.', true);
+  return __call('contact_sheet', { ...checked, captures: list.map(([label, shot]) => {
+    const imageRef = __extractImageRef(shot);
+    if (imageRef === undefined)
+      throw new ScreenError('invalid_argument', 'contactSheet takes screenshots of this cell; one of these has no picture (dedupe leaves out one you already have).', true);
+    return { imageRef, ...(label === undefined ? {} : { label: String(label) }) };
+  }) });
+};
+// A screenshot left out by dedupe reads as its one-line note; what its points need stays usable.
+const __shownShot = (image) => {
+  if (image === null || typeof image !== 'object' || typeof image.unchanged !== 'string') return image;
+  const note = { unchanged: image.unchanged };
+  for (const key of Object.keys(image))
+    if (key !== 'unchanged') Object.defineProperty(note, key, { value: image[key], enumerable: false });
+  return note;
+};
 const __screen = { values: __values, state: __guestState, cursor: __cursor,
   sleep: (ms) => __sleep(ms),
   emitImage: (shot) => __emitImage(shot),
+  contactSheet: (captures, opts) => __contactSheet(captures, opts),
   get debug() { return __debug; }, set debug(value) { __debug = value === true; },
   discover: async () => {
     const unwrap = (raw, key) =>

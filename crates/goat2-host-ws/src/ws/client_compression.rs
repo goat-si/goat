@@ -227,6 +227,19 @@ fn extract_frame_type(text: &str) -> Option<&str> {
         .map(|f| f.kind)
 }
 
+/// Client frames that carry a secret value, sealed or not.
+pub const SECRET_CLIENT_FRAME_TYPES: &[&str] = &[
+    "answer_secret_envelope",
+    "answer_secret_request",
+    "create_secret",
+    "rotate_secret",
+];
+
+/// Whether a client frame that arrived compressed must be refused: its size would tell something about the value.
+pub(crate) fn refused_when_compressed(text: &str) -> bool {
+    extract_frame_type(text).is_some_and(|kind| SECRET_CLIENT_FRAME_TYPES.contains(&kind))
+}
+
 /// Whether `text` carries any defense-in-depth secret/vault/OTP/invite marker.
 pub fn contains_secret_marker(text: &str) -> bool {
     SECRET_MARKERS.iter().any(|marker| text.contains(marker))

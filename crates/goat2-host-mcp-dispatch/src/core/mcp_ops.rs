@@ -50,10 +50,12 @@ mod decisions_tasks;
 mod environment;
 mod handoffs;
 mod inbox_watch;
+mod long_output;
 mod mailbox;
 mod organize;
 mod peer_search;
 mod projects;
+mod provider_list;
 mod providers_worktrees;
 mod repo_map;
 mod schedules;
@@ -72,6 +74,7 @@ use self::child_start::*;
 #[cfg(test)]
 use self::screen_run::image_size;
 use self::summaries::*;
+pub(crate) use self::thread_send::sent_message_preview;
 use self::workspace::*;
 
 fn mcp_command_key(caller: &Caller, path: &str, id: &str) -> String {
@@ -576,6 +579,29 @@ impl McpHost for McpSurface {
     }
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.options().data_dir.clone())
+    }
+
+    fn write_tool_output(
+        &self,
+        thread: &ThreadId,
+        name: &str,
+        text: &str,
+    ) -> Option<std::path::PathBuf> {
+        self.may_read_saved_files(thread)
+            .then(|| Host::write_tool_output(self, thread, name, text))
+            .flatten()
+    }
+
+    fn mark_private_cells(&self, thread: &ThreadId) {
+        self.mcp_state().mark_private_cells(thread);
+    }
+
+    fn save_long_output(
+        &self,
+        thread: &ThreadId,
+        text: &str,
+    ) -> Option<goat2_host_kit::output_spill::SavedOutput> {
+        self.mcp_save_long_output(thread, text)
     }
 
     fn redact_untrusted_value(&self, value: &mut serde_json::Value) {
@@ -1576,11 +1602,25 @@ impl McpHost for McpSurface {
         caller: &Caller,
         args: crate::api::BotProactiveUpdateArgs,
     ) -> SurfaceResult {
+        use goat2_host_bot::bot::proactive::chat_tool::{Begun, begin, finish, look_up};
+        let mut request = {
+            let _fenced = match self.fence(caller).await {
+                Ok(guard) => guard,
+                Err(e) => return *e,
+            };
+            match begin(self, caller, args) {
+                Begun::Done(result) => return *result,
+                Begun::Go(request) => request,
+            }
+        };
+        // Stop and the end of the run wait for the fence, so it is not held while Slack or Discord
+        // is asked. Taken again, it also proves that the run is still the active one.
+        look_up(self, &mut request).await;
         let _fenced = match self.fence(caller).await {
             Ok(guard) => guard,
             Err(e) => return *e,
         };
-        goat2_host_bot::bot::proactive::chat_tool::proactive_update(self, caller, args).await
+        finish(self, caller, *request).await
     }
 
     async fn authorize_attachment_prepare_upload(
@@ -2075,6 +2115,14 @@ impl McpHost for McpSurface {
         crate::control::provider::set_default(self, caller, args).await
     }
 
+    async fn provider_use(
+        &self,
+        caller: &Caller,
+        args: crate::api::ProviderUseArgs,
+    ) -> SurfaceResult {
+        crate::control::accounts::use_account(self, caller, args).await
+    }
+
     async fn provider_diagnose(
         &self,
         _caller: &Caller,
@@ -2351,6 +2399,9 @@ impl ThreadReadView {
 
 #[cfg(test)]
 mod paging_tests;
+
+#[cfg(test)]
+mod proactive_channels_tests;
 
 #[cfg(test)]
 mod mcp3b_contract_tests;

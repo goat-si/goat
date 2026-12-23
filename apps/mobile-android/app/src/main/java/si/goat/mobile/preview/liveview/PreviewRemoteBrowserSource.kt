@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserClient
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
@@ -166,6 +167,18 @@ internal class PreviewRemoteBrowserSource(
             return result
         }
 
+        override suspend fun closeTab(threadId: String, tabId: String) {
+            if (threadId != PREVIEW_WAVE11F_THREAD_ID) return
+            val open = synchronized(lock) {
+                tabStates.remove(tabId)
+                activeTabId = activeTabId.takeIf { it in tabStates } ?: tabStates.keys.firstOrNull().orEmpty()
+                connections.toList()
+            }
+            _demoThreadTabs.update { tabs -> tabs.filterNot { it.tabId == tabId } }
+            val left = synchronized(lock) { tabStates.values.map { RemoteBrowserTab(it.tabId, it.owner) } }
+            open.forEach { it.viewModel.onTabs(left, ownersReady = true) }
+        }
+
         override suspend fun emergencyStop(
             threadId: String,
             surface: RemoteBrowserSurface,
@@ -199,6 +212,7 @@ internal class PreviewRemoteBrowserSource(
             return AutoCloseable {}
         }
 
+        viewModel.setAgentStepRunning(true)
         val connection = Connection(threadId, viewModel)
         val initialTabs: List<RemoteBrowserTab>
         val initialControl: RemoteBrowserControlState

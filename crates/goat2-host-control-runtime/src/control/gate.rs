@@ -1,7 +1,7 @@
 //! Control-plane write authorization gate (`settings.write` with per-path policy).
 //!
 //! Policy per control-plane mutation path:
-//! - `environment.settings_update`, `provider.set_enabled`, `provider.set_default`,
+//! - `environment.settings_update`, `provider.set_enabled`, `provider.set_default`, provider.use,
 //!   `provider.check`, `machine.connect`, `appearance.theme_set`, `machine.color_set`,
 //!   `skill.set_enabled`:
 //!   scope `settings.write`. Inside `RuntimeMode::FullAccess`,

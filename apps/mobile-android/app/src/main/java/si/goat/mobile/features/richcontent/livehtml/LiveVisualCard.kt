@@ -104,7 +104,7 @@ internal fun liveVisualCloseContentDescription(resolvedTitle: String, resources:
 internal fun formatLiveVisualErrorMessage(message: String, resources: Resources): String =
     resources.getString(R.string.rich_live_visual_error, message)
 
-private fun readSystemReducedMotion(context: Context): Boolean = runCatching {
+internal fun readSystemReducedMotion(context: Context): Boolean = runCatching {
     Settings.Global.getFloat(
         context.contentResolver,
         Settings.Global.ANIMATOR_DURATION_SCALE,
@@ -174,6 +174,10 @@ internal fun LiveVisualCardInternal(
 ) {
     val context = LocalContext.current
     val colors = GoatTheme.colors
+    if (remember(html, maxBytes) { exceedsLiveVisualLimit(html, maxBytes) }) {
+        LiveVisualTooLargeCard(html = html, title = resolveLiveVisualTitle(title, context.resources), maxBytes = maxBytes, modifier = modifier)
+        return
+    }
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val safeDrawing = WindowInsets.safeDrawing

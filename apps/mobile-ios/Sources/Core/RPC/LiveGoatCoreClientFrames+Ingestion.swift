@@ -412,7 +412,7 @@ extension LiveGoatCoreClientFrames {
                     projectID: entry.metadata.projectID, workspaceRoot: entry.metadata.workspaceRoot ?? joinedRoot,
                     currentBranch: entry.metadata.currentBranch, sideChatOfThreadID: entry.metadata.sideChatOfThreadID,
                     latestAnswerExcerpt: entry.metadata.latestAnswerExcerpt, activeRunStartedAt: entry.metadata.activeRunStartedAt,
-                    engine: entry.metadata.engine
+                    engine: entry.metadata.engine, face: entry.metadata.face, workerOf: entry.metadata.workerOf
                 )
                 envCards[key] = CardEntry(
                     summary: updated, updatedMs: entry.updatedMs, appliedSeq: entry.appliedSeq, activeRunID: entry.activeRunID,
@@ -523,10 +523,11 @@ extension LiveGoatCoreClientFrames {
         guard let completedItems else { return false }
         let envName = lock.withLock { hostLabelsByEnv[environmentID] } ?? machineNameLookup(environmentID)
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
-        var projected: [InboxDecisionItem] = [], metas: [InboxResolutionMeta] = []
+        var projected: [InboxDecisionItem] = [], metas: [InboxResolutionMeta] = [], dismissible: Set<String> = []
         for obj in completedItems where ((obj["status"] as? String) ?? "open").lowercased() == "open" {
             if let (item, meta) = parseDecisionItem(obj, environmentID: environmentID, envName: envName, nowMs: nowMs) {
                 projected.append(item); metas.append(meta)
+                if LiveThreadListFacts.canDismiss(item, wire: obj) { dismissible.insert(item.id) }
             }
         }
         let changed: Bool = lock.withLock {
@@ -539,6 +540,7 @@ extension LiveGoatCoreClientFrames {
             }
             return didChange
         }
+        threadList.facts.recordInbox(dismissible: dismissible, environmentID: environmentID)
         let feedChanged = threadList.recordInboxFeed(LiveInboxFeedRecord(unreadable: unreadable, metas: metas), environmentID: environmentID)
         if changed { GoatCoreLog.info("Inbox updated env=\(environmentID) openItems=\(projected.count)") }
         return changed || feedChanged

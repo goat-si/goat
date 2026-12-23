@@ -256,6 +256,26 @@ extension LiveGoatCoreClient {
         try await sendDevicePost(environmentID: envID, path: "/api/device/shutdown", bodyText: LiveGoatCoreClientProjections.encodeJSON(["hostId": hostID, "deviceId": deviceID]), timeoutMs: 15_000)
     }
 
+    private static let removeDevicePath = "/api/device/close"
+
+    /// Only a computer that has the route answers a read of it with "wrong method". One without it answers 404.
+    func devicePreviewCanRemove(environmentID: String?) async -> Bool {
+        guard let envID = try? resolveLivePreviewTransportEnvironmentID(explicit: environmentID),
+              let request = try? makePenHttpRequest(environmentID: envID, method: "GET", path: Self.removeDevicePath, timeoutMs: 10_000),
+              let response = try? await bridge.penHttpRequest(request: request) else { return false }
+        return response.status == 405
+    }
+
+    func devicePreviewRemove(environmentID: String?, threadID: String, deviceKey: String) async throws {
+        let target = try resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID)
+        _ = try requireDeviceSocket(for: target.transportEnvironmentID)
+        guard let (hostID, deviceID) = Self.parseDeviceKey(deviceKey) else { throw DevicePreviewError.deviceNotFound(key: deviceKey) }
+        guard try await performDeviceHttpJSON(
+            environmentID: target.transportEnvironmentID, method: "POST", path: Self.removeDevicePath,
+            jsonBody: ["threadId": target.rawThreadID, "hostId": hostID, "deviceId": deviceID]
+        ) != nil else { throw DevicePreviewError.unsupported }
+    }
+
     public func devicePreviewRetryHost(environmentID: String?, hostID: String) async throws {
         let envID = try resolveLivePreviewTransportEnvironmentID(explicit: environmentID); _ = try requireDeviceSocket(for: envID)
         guard (try await performDeviceHttpJSON(environmentID: envID, method: "POST", path: "/api/device/list", jsonBody: ["retryHostId": hostID])) != nil else {

@@ -1,0 +1,7 @@
+{
+  "type": "patch_provider_accounts",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "driver": "codex",
+  "edit": { "kind": "set_paused", "instanceId": "codex_work", "paused": true }
+}

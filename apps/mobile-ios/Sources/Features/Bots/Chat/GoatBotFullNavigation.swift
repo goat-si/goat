@@ -6,6 +6,8 @@ public struct GoatBotFullNavigation {
     public var openArtifact: @MainActor (GoatBotArtifactRef) -> Void
     public var openThread: @MainActor (String) -> Void
     public var openURL: @MainActor (URL) -> Void
+    /// Shows a pull request or an issue in the app. False when it is neither, or no project here has its repository.
+    public var openForgeLink: @MainActor (URL) -> Bool = { _ in false }
     public var openHome: @MainActor () -> Void
     public var openChannels: @MainActor () -> Void
     /// Whether Settings › Channels can open; the Home sheet's Channels action shows only then (P7T1a-05).

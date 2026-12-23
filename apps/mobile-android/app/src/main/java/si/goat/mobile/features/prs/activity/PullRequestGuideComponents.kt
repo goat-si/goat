@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.activity
 
+import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -78,6 +79,7 @@ internal fun GuideNoticeCard(
     onWrite: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = pullRequestTranslator()
     val notice = state.notice
     if (notice.kind == GuideNoticeKind.READY) return
 
@@ -112,7 +114,7 @@ internal fun GuideNoticeCard(
                     modifier = Modifier.size(20.dp),
                 )
                 Text(
-                    text = if (compact) notice.title else "Review guide",
+                    text = if (compact) tr(notice.title) else tr("Review guide"),
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.foreground,
                 )
@@ -122,7 +124,7 @@ internal fun GuideNoticeCard(
                 modifier = if (compact) Modifier else Modifier.heightIn(min = 76.dp),
             ) {
                 Text(
-                    text = notice.description,
+                    text = tr.phrase(notice.description),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
@@ -159,14 +161,14 @@ internal fun GuideNoticeCard(
                             )
                             Spacer(Modifier.width(8.dp))
                         }
-                        Text(notice.action, style = MaterialTheme.typography.labelLarge)
+                        Text(tr(notice.action), style = MaterialTheme.typography.labelLarge)
                     }
                 } else {
                     Text(
                         text = if (notice.kind == GuideNoticeKind.FAILED) {
-                            "Reconnect or ask someone with write access to retry."
+                            tr("Reconnect or ask someone with write access to retry.")
                         } else {
-                            "Writing a guide requires a connection and write access."
+                            tr("Writing a guide requires a connection and write access.")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
@@ -181,7 +183,7 @@ internal fun GuideNoticeCard(
                     }
                     if (startedText != null) {
                         Text(
-                            text = "Started $startedText",
+                            text = tr("Started $startedText"),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.foregroundMuted,
                             modifier = Modifier.padding(start = 12.dp),
@@ -209,13 +211,14 @@ internal fun GuideOutlineSection(
     onRewrite: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     val uniqueFiles = remember(guide) { guide.stops.flatMap(::stopFilePaths).distinct() }
-    val menuItems = remember(wordWrap, onRewrite != null) {
+    val menuItems = remember(wordWrap, onRewrite != null, tr) {
         buildList {
-            add(PullRequestMenuItem(id = "word-wrap", title = "Word wrap", checked = wordWrap))
+            add(PullRequestMenuItem(id = "word-wrap", title = tr("Word wrap"), checked = wordWrap))
             if (onRewrite != null) {
-                add(PullRequestMenuItem(id = "rewrite", title = "Rewrite guide"))
+                add(PullRequestMenuItem(id = "rewrite", title = tr("Rewrite guide")))
             }
         }
     }
@@ -231,18 +234,18 @@ internal fun GuideOutlineSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "${guide.stops.size} ${if (guide.stops.size == 1) "stop" else "stops"}",
+                    text = tr(if (guide.stops.size == 1) "1 stop" else "${guide.stops.size} stops"),
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.foreground,
                 )
                 Text(
-                    text = "through ${uniqueFiles.size} ${if (uniqueFiles.size == 1) "file" else "files"}",
+                    text = tr(if (uniqueFiles.size == 1) "through 1 file" else "through ${uniqueFiles.size} files"),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
             }
             PullRequestMenuButton(
-                contentDescription = "Guide options",
+                contentDescription = tr("Guide options"),
                 icon = Icons.Rounded.MoreHoriz,
                 items = menuItems,
                 onSelect = { item ->
@@ -264,7 +267,7 @@ internal fun GuideOutlineSection(
 
         guide.stops.forEachIndexed { position, stop ->
             val paths = remember(stop) { stopFilePaths(stop) }
-            val firstFile = paths.firstOrNull()?.substringAfterLast('/') ?: "Context"
+            val firstFile = paths.firstOrNull()?.substringAfterLast('/') ?: tr("Context")
             val subtitle = if (paths.size > 1) "$firstFile +${paths.size - 1}" else firstFile
             val openable = canOpenStop(position)
 
@@ -288,7 +291,7 @@ internal fun GuideOutlineSection(
                         if (openable) {
                             base
                                 .semantics(mergeDescendants = true) {
-                                    contentDescription = "Stop ${position + 1}: ${stop.title}"
+                                    contentDescription = tr("Stop ${position + 1}: ${stop.title}")
                                 }
                                 .clickable(role = Role.Button) { onOpenStop(position) }
                         } else {
@@ -371,7 +374,7 @@ internal fun GuideOutlineSection(
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
                     Text(
-                        text = "Start tour",
+                        text = tr("Start tour"),
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.foreground,
                     )
@@ -398,6 +401,7 @@ internal fun ReviewGuideExcerptCard(
     onOpen: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     val slice = remember(fileRows, excerpt) {
         if (fileRows == null) emptyList() else extractGuideExcerptRows(fileRows, excerpt)
@@ -424,7 +428,7 @@ internal fun ReviewGuideExcerptCard(
                         if (onOpen != null) {
                             base
                                 .semantics(mergeDescendants = true) {
-                                    contentDescription = "Open ${excerpt.path} at line ${excerpt.start} in full diff"
+                                    contentDescription = tr("Open ${excerpt.path} at line ${excerpt.start} in full diff")
                                 }
                                 .clickable(role = Role.Button, onClick = onOpen)
                         } else {
@@ -506,9 +510,9 @@ internal fun ReviewGuideExcerptCard(
                 } else {
                     Text(
                         text = if (loading) {
-                            "Loading ${excerpt.path}…"
+                            tr("Loading ${excerpt.path}…")
                         } else {
-                            "${excerpt.path}:${excerpt.start}–${excerpt.end} is not in the loaded diff."
+                            tr("${excerpt.path}:${excerpt.start}–${excerpt.end} is not in the loaded diff.")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,

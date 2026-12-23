@@ -12,8 +12,8 @@ import si.goat.mobile.features.threads.ThreadRunBoundary
  * the computer.
  */
 internal class LiveThreadCoverage {
-    /** The lines between [after] and [before] are missing, both not included. */
-    class Hole(val after: Long, val before: Long) {
+    /** The lines between [after] and [before] are missing, both not included. With [awaitsReplay] a subscription brings them. */
+    class Hole(val after: Long, val before: Long, val awaitsReplay: Boolean = false) {
         /** Nobody fills it any more. The next newest page has to. */
         @Volatile var isLeft = false
     }
@@ -21,12 +21,18 @@ internal class LiveThreadCoverage {
     private val newest = ConcurrentHashMap<String, Long>()
     private val holes = ConcurrentHashMap<String, Hole>()
     private val awaitingReplay = ConcurrentHashMap.newKeySet<String>()
+    private val replayStart = ConcurrentHashMap<String, Long>()
+    private val replaying = ConcurrentHashMap.newKeySet<String>()
+    private val resuming = ConcurrentHashMap.newKeySet<String>()
     private val holeLock = Any()
     @Volatile var onHole: ((scopedThreadId: String, hole: Hole) -> Unit)? = null
     /** The first lines of a replay follow what the phone has. Gets the ids of their items. */
     @Volatile var onJoined: ((scopedThreadId: String, itemIds: Set<String>) -> Unit)? = null
 
     fun newest(scopedId: String): Long = newest[scopedId] ?: 0L
+
+    /** The first line of a replay that came before any page. Everything after it is here. */
+    fun replayStart(scopedId: String): Long? = replayStart[scopedId]
 
     /** The newest line with nothing missing before it. */
     fun newestJoined(scopedId: String): Long = holes[scopedId]?.after ?: newest(scopedId)
@@ -37,9 +43,16 @@ internal class LiveThreadCoverage {
     /** Runs [change] while [hole] is open. A newest page that ends the hole waits for it, and so replaces what it put in. */
     fun whileOpen(scopedId: String, hole: Hole, change: () -> Unit): Boolean = synchronized(holeLock) { isOpen(scopedId, hole).also { if (it) change() } }
 
-    /** The newest page ends every hole: it reaches back over it, or it replaces what was before. */
-    fun page(scopedId: String, maxSeq: Long, isFirstConfirmed: Boolean) {
-        synchronized(holeLock) { holes.remove(scopedId) }
+    /**
+     * The subscription goes on from the last line this phone has, and the computer has not said yet that it is done. Everything after
+     * that line comes, or it names what it left out. A hole that has to be filled in another way can be older than that line.
+     */
+    fun isResuming(scopedId: String): Boolean = scopedId in resuming && newest(scopedId) > 0L && holes[scopedId]?.awaitsReplay != false
+
+    /** The newest page ends every hole: it reaches back over it, or it replaces what was before. Only [onItsWay] stays open. */
+    fun page(scopedId: String, maxSeq: Long, isFirstConfirmed: Boolean, onItsWay: Hole? = null) {
+        synchronized(holeLock) { if (onItsWay == null) holes.remove(scopedId) else holes[scopedId] = onItsWay }
+        replayStart.remove(scopedId)
         if (maxSeq <= 0L) return
         // The numbers of a saved page can come from a log that was written anew since.
         if (isFirstConfirmed) newest[scopedId] = maxSeq else newest.merge(scopedId, maxSeq, ::maxOf)
@@ -50,42 +63,101 @@ internal class LiveThreadCoverage {
      * first lines are compared with the page. With one it reports the gap itself.
      */
     fun subscribes(scopedId: String, hasCursor: Boolean) {
-        if (hasCursor) awaitingReplay.remove(scopedId) else awaitingReplay.add(scopedId)
+        if (hasCursor) {
+            awaitingReplay.remove(scopedId)
+            resuming.add(scopedId)
+        } else {
+            awaitingReplay.add(scopedId)
+            replayFailed(scopedId)
+        }
     }
 
     fun caughtUp(scopedId: String) {
         awaitingReplay.remove(scopedId)
+        replaying.remove(scopedId)
+        resuming.remove(scopedId)
+        synchronized(holeLock) { if (holes[scopedId]?.awaitsReplay == true) holes.remove(scopedId) }
+    }
+
+    /** No subscription brings the missing lines any more, so they are read as pages. */
+    fun replayFailed(scopedId: String) {
+        resuming.remove(scopedId)
+        val hole = synchronized(holeLock) {
+            holes[scopedId]?.takeIf { it.awaitsReplay }?.let { Hole(it.after, it.before) }?.also { holes[scopedId] = it }
+        } ?: return
+        onHole?.invoke(scopedId, hole)
+    }
+
+    /** The computer left lines out, and asking for them did not help. The pages of the thread have them too. */
+    fun gapStaysOpen(scopedId: String, after: Long, before: Long) {
+        val hole = synchronized(holeLock) {
+            val open = holes[scopedId]
+            Hole(minOf(after, open?.after ?: after), maxOf(before, open?.before ?: before)).also { holes[scopedId] = it }
+        }
+        onHole?.invoke(scopedId, hole)
+    }
+
+    /** The log begins anew, and its newest window comes over the subscription that is there. */
+    fun startsOver(scopedId: String) {
+        forget(scopedId)
+        awaitingReplay.add(scopedId)
     }
 
     fun forget(scopedId: String) {
         newest.remove(scopedId)
         holes.remove(scopedId)
         awaitingReplay.remove(scopedId)
+        replayStart.remove(scopedId)
+        replaying.remove(scopedId)
+        resuming.remove(scopedId)
+    }
+
+    /** Where the part of a replay without a jump begins. A branched thread sends its first line and then only the newest ones. */
+    private fun noteReplay(scopedId: String, seqs: List<Long>, known: Long, isStart: Boolean) {
+        if (isStart) replaying.add(scopedId) else if (scopedId !in replaying) return
+        var last = known.takeIf { !isStart }
+        for (seq in seqs.sorted()) {
+            if (last == null || seq > last + 1) replayStart[scopedId] = seq
+            last = maxOf(last ?: seq, seq)
+        }
     }
 
     /**
      * Takes live or replayed [lines]. The starts and ends of turns up to the newest received line only complete what is known about
      * those turns. A replay comes in several parts, and [apply] ends every open turn when another one starts, so an old turn would
-     * end the one that runs now.
+     * end the one that runs now. True when they say that the last turn is over, although newer lines came before.
      */
     fun accept(
         scopedId: String, lines: List<JSONObject>, flow: MutableStateFlow<ThreadDetailSnapshot?>?, nowMs: Long, apply: (List<JSONObject>) -> Unit,
-    ) {
+    ): Boolean {
         val known = newest(scopedId)
         val seqs = lines.map { it.optLong("seq", 0L) }.filter { it > 0L }
         val first = seqs.minOrNull()
-        val isFirstReplay = first != null && awaitingReplay.remove(scopedId) && known > 0L
-        val hole = if (isFirstReplay && first != null && first > known + 1) Hole(known, first) else null
+        val startsReplay = first != null && awaitingReplay.remove(scopedId)
+        noteReplay(scopedId, seqs, known, isStart = startsReplay && known == 0L)
+        val isFirstReplay = startsReplay && known > 0L
+        val firstNew = seqs.filter { it > known }.minOrNull()
+        val hole = if (isFirstReplay && firstNew != null && firstNew > known + 1) Hole(known, firstNew) else null
         if (hole != null) holes[scopedId] = hole
         seqs.maxOrNull()?.let { newest.merge(scopedId, it, ::maxOf) }
         val (old, fresh) = lines.partition { it.optLong("seq", 0L) in 1L..known && it.optString("type").lowercase() in RUN_LINES }
+        var isOver = false
         if (old.isNotEmpty()) {
             val runs = runsOf(old)
-            flow?.update { it?.copy(runBoundaries = ThreadPageMerge.olderRuns(it.runBoundaries, runs, it.isStreaming, nowMs)) }
+            // The end of a turn that these lines leave open follows, or the computer says what runs when it is done sending.
+            flow?.update { shown ->
+                val all = ThreadPageMerge.olderRuns(shown?.runBoundaries ?: return@update null, runs, isStreaming = true, nowMs)
+                val works = all.openRun() != null
+                isOver = !works
+                shown.copy(runBoundaries = all, isStreaming = works, items = if (works) shown.items else shown.items.withoutLiveText())
+            }
         }
         if (fresh.isNotEmpty()) apply(fresh)
+        // No page has come yet that could say so.
+        if (scopedId in replaying && (replayStart[scopedId] ?: 0L) > 1L) flow?.update { shown -> if (shown?.hasMoreHistory == false) shown.copy(hasMoreHistory = true) else shown }
         if (hole != null) onHole?.invoke(scopedId, hole)
         else if (isFirstReplay) onJoined?.invoke(scopedId, lines.mapNotNullTo(HashSet()) { it.optJSONObject("item")?.optString("id")?.takeIf(String::isNotEmpty) })
+        return isOver && flow?.value?.isStreaming == false
     }
 
     private companion object {

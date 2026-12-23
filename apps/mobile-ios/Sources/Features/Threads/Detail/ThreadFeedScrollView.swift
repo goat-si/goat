@@ -17,7 +17,6 @@ public struct ThreadFeedScrollView: View {
     public let onOpenThread: (@MainActor @Sendable (String) -> Void)?
     public let onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Void)?
     public let onOpenArtifact: ((GoatTurnArtifactItem) -> Void)?
-    @State private var disclosureSettling = false
     /// Ambiguous cross-machine `goat-thread://v1/<id>` alert (RN `THREAD_LINK_AMBIGUOUS`, fail-closed).
     @State private var ambiguousThreadLinkAlert = false
     /// Coarse top-edge fade step (0 = at top, 1 = partial 0..<14pt, 2 = full >= 14pt).
@@ -108,6 +107,7 @@ public struct ThreadFeedScrollView: View {
                                 loadDeferredWorkPreservingAnchor(runID: runID, proxy: proxy, anchorRowID: row.id)
                             }
                         )
+                        .modifier(ThreadFeedRowMarker(rowID: row.id, places: scrollTracker.places))
                         .id(row.id)
                     }
                     Color.clear
@@ -156,20 +156,10 @@ public struct ThreadFeedScrollView: View {
                 // without invalidating `ThreadFeedScrollView.body`.
                 scrollTracker.handleGeometryChange(new)
                 syncFeedEnd()
+                scrollTracker.noteReadingPlace(in: rows)
                 // Scroll-up pagination: when the reader scrolls near the top edge, automatically fetch earlier pages
                 // while holding the currently topmost row anchored in place (`IMG_3499`), gated by single-flight + cooldown.
-                if !staticRendering,
-                   !scrollTracker.endFollow.isSettling,
-                   !scrollTracker.endFollow.isFollowing,
-                   new.nearTop,
-                   !new.contentFits,
-                   viewModel.hasMoreHistory,
-                   !viewModel.isLoadingOlderHistory,
-                   scrollTracker.canStartOlderHistoryLoad(now: Date()),
-                   viewModel.olderHistoryError == nil
-                {
-                    loadOlderHistoryPreservingAnchor(proxy: proxy, anchorRowID: rows.first?.id)
-                }
+                loadOlderHistoryIfAtTop(proxy: proxy)
                 recoverIfStranded(proxy: proxy)
                 guard new.roundedContentHeight != old.roundedContentHeight || new.roundedViewportHeight != old.roundedViewportHeight else { return }
                 // Rows arrived or grew (streaming, live-html resize, photo send, keyboard move):
@@ -178,7 +168,7 @@ public struct ThreadFeedScrollView: View {
                 if scrollTracker.endFollow.shouldFollowContentGrowth(
                     atBottom: new.atBottom,
                     contentFits: new.contentFits,
-                    disclosing: disclosureSettling
+                    disclosing: scrollTracker.foldSettling
                 ), lastRowID != nil {
                     scheduleCoalescedScrollToBottom(proxy: proxy, explicitJump: scrollTracker.endFollow.isSettling)
                 }
@@ -193,13 +183,30 @@ public struct ThreadFeedScrollView: View {
                     scrollTracker.endFollow.userScrollBegan()
                     scrollTracker.cancelLandingTasks()
                     scrollTracker.cancelPendingBottomFollow()
+                    // At the top, and on a feed too short to scroll, the position does not change any more. The touch says it.
+                    loadOlderHistoryIfAtTop(proxy: proxy, isDrag: true)
                 } else if phase == .idle {
+                    scrollTracker.noteReadingPlace(in: rows)
                     recoverIfStranded(proxy: proxy)
                 }
             }
+            // The failed page is tried again once the connection is back.
+            .onChange(of: viewModel.olderHistoryError) { _, error in
+                if error == nil { loadOlderHistoryIfAtTop(proxy: proxy) }
+            }
             .onAppear {
                 scrollTracker.isOnScreen = true
+                scrollTracker.places.onEmpty = { recheckRows(proxy: proxy) }
                 recoverIfStranded(proxy: proxy)
+            }
+            // Rows can go, come or change their ID without any change of size or offset, and leave none on screen.
+            .onChange(of: ThreadFeedRowsRevision(rows), initial: true) { old, new in
+                scrollTracker.hasRows = new.count > 0
+                // A finished turn folds up at once. The end is reached in the same update, before an empty frame is drawn.
+                if new.count < old.count, scrollTracker.shouldExecuteBottomFollow(explicitJump: false, disclosing: scrollTracker.foldSettling) {
+                    scrollToEnd(proxy: proxy)
+                }
+                recheckRows(proxy: proxy)
             }
             // The list opened or first filled: land at its newest row (RN `initialScrollAtEnd`; the list key is the thread plus
             // empty or filled, `ThreadFeed.tsx:381`).
@@ -213,8 +220,9 @@ public struct ThreadFeedScrollView: View {
                 scheduleLandingSettle()
             }
             // The screen moved the feed: Latest or a send goes to the newest message, find in thread to a match.
-            .onChange(of: scrolledRowID) { _, rowID in
-                guard let rowID else { return }
+            .onChange(of: scrolledRowID) { _, target in
+                guard let target else { return }
+                let rowID = ThreadFeedSearchReveal.rowID(of: target, in: currentRows)
                 let jumps = viewModel.scrollState.latestJumps
                 let jumped = jumps != scrollTracker.handledJumps
                 let reveals = viewModel.scrollState.findReveals
@@ -226,7 +234,7 @@ public struct ThreadFeedScrollView: View {
                     scrollTracker.cancelPendingBottomFollow()
                     scrollTracker.endFollow.revealed()
                     syncFeedEnd()
-                    ThreadFeedSearchReveal.show(rowID, in: feedState, rows: currentRows) { proxy.scrollTo(rowID, anchor: .bottom) }
+                    ThreadFeedSearchReveal.show(target, in: feedState, rows: currentRows) { scrollToMessage(target, proxy: proxy) }
                     return
                 }
                 let toEnd = scrollTracker.endFollow.screenMoved(
@@ -264,14 +272,13 @@ public struct ThreadFeedScrollView: View {
                     scrollTracker.endFollow.revealed()
                     syncFeedEnd()
                     if let targetID = scrolledRowID {
-                        ThreadFeedSearchReveal.show(targetID, in: feedState, rows: currentRows) { proxy.scrollTo(targetID, anchor: .bottom) }
+                        ThreadFeedSearchReveal.show(targetID, in: feedState, rows: currentRows) { scrollToMessage(targetID, proxy: proxy) }
                     }
                 }
             }
         }
         .onDisappear {
-            scrollTracker.isOnScreen = false
-            scrollTracker.cancelAllTasks()
+            scrollTracker.leftScreen()
         }
         .onChange(of: resolved.source.latestRun, initial: true) { _, latest in
             feedState.observeLatestRun(latest)
@@ -281,7 +288,8 @@ public struct ThreadFeedScrollView: View {
             { @Sendable threadID in Task { @MainActor in open(threadID) } }
         })
         .environment(\.goatOpenFeedFile, ThreadFeedNavigation.openFile(
-            navigator: navigator, thread: GoatThreadRef(environmentId: environmentID, threadId: viewModel.threadID)
+            navigator: navigator, thread: GoatThreadRef(environmentId: environmentID, threadId: viewModel.threadID),
+            workspaceRoot: detail.workspaceRoot, client: viewModel.client
         ))
         .environment(\.threadWorkspaceMediaLoader, ThreadFeedNavigation.workspaceMediaLoader(client: viewModel.client, threadID: viewModel.threadID))
         // Media and file-link menus resolve relative paths against the thread's root (#6617 review P2).
@@ -304,39 +312,74 @@ public struct ThreadFeedScrollView: View {
     /// Loads older log lines and keeps the reader's current top anchor row pinned so prepended rows
     /// appear smoothly above without jumping to the top or bottom of the feed or looping re-entrantly.
     private func loadOlderHistoryPreservingAnchor(proxy: ScrollViewProxy, anchorRowID: String?) {
-        guard scrollTracker.beginOlderHistoryLoad(), viewModel.hasMoreHistory, !viewModel.isLoadingOlderHistory else {
-            return
-        }
-        disclosureSettling = true
-        scrollTracker.settleTask?.cancel()
+        guard viewModel.hasMoreHistory, scrollTracker.beginOlderHistoryLoad(isLoading: viewModel.isLoadingOlderHistory) else { return }
         scrollTracker.cancelPendingBottomFollow()
         scrollTracker.endFollow.disclosed()
         syncFeedEnd()
         Task { @MainActor in
-            defer { scrollTracker.finishOlderHistoryLoad(now: Date()) }
-            let loaded = await viewModel.loadOlderHistory()
-            if loaded, let anchorRowID {
+            // Read right after a page arrived, while the old layout still stands.
+            var place: ThreadFeedReadingPlace?, wasAtTop = true
+            let result = await viewModel.loadOlderHistory { () -> ThreadOlderPageLook in
+                wasAtTop = scrollTracker.isAtTop
+                place = wasAtTop ? nil : scrollTracker.places.current
+                let rows = currentRows
+                guard rows.first?.id == anchorRowID else {
+                    // Only while the new rows take their place. The wait for the network holds nothing back.
+                    scrollTracker.foldSettling = true
+                    return .newRows
+                }
+                return wasAtTop ? .sameRows : .readerLeft
+            }
+            if result == .newRows {
                 // Allow SwiftUI's LazyVStack a frame to commit the prepended rows before pinning the anchor
                 // without spring animation (avoids fighting active deceleration on 120Hz scroll-up).
                 try? await Task.sleep(for: .milliseconds(16))
-                if !Task.isCancelled {
-                    var transaction = Transaction()
-                    transaction.disablesAnimations = true
-                    withTransaction(transaction) {
-                        proxy.scrollTo(anchorRowID, anchor: .top)
-                    }
-                }
+                await holdPlace(place, firstRowID: wasAtTop ? anchorRowID : nil, proxy: proxy)
             }
+            scrollTracker.finishOlderHistoryLoad(now: Date())
+            // Without new rows the next touch goes on, so an idle reader never loads a whole thread.
+            if result == .newRows { recheckTop(proxy: proxy) }
             settleDisclosure(proxy: proxy)
+        }
+    }
+
+    /// Older rows arrived above. A reader at the top keeps the row that was first. One who scrolled on meanwhile keeps the row on
+    /// screen, and one who went to the newest message stays there.
+    private func holdPlace(_ place: ThreadFeedReadingPlace?, firstRowID: String?, proxy: ScrollViewProxy) async {
+        guard !Task.isCancelled else { return }
+        guard !scrollTracker.endFollow.isFollowing else { return scheduleCoalescedScrollToBottom(proxy: proxy, explicitJump: true) }
+        guard let rowID = place?.rowID ?? firstRowID else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { proxy.scrollTo(rowID, anchor: place?.anchor ?? .top) }
+        guard let place else { return }
+        try? await Task.sleep(for: .milliseconds(16))
+        guard !scrollTracker.endFollow.isFollowing else { return }
+        scrollTracker.places.correct(to: place)
+    }
+
+    /// Loads the next page while the reader is at the top. A drag asks for it too on a feed too short to scroll.
+    private func loadOlderHistoryIfAtTop(proxy: ScrollViewProxy, isDrag: Bool = false) {
+        guard !staticRendering, viewModel.hasMoreHistory, viewModel.olderHistoryError == nil,
+              scrollTracker.wantsOlderHistory(isDrag: isDrag, isLoading: viewModel.isLoadingOlderHistory, now: Date()) else { return }
+        loadOlderHistoryPreservingAnchor(proxy: proxy, anchorRowID: currentRows.first?.id)
+    }
+
+    /// The feed reports only changes of its position. After a page that left the reader at the top nothing changes, and what
+    /// changed during the pause between two loads was ignored, so the top is looked at once more.
+    private func recheckTop(proxy: ScrollViewProxy) {
+        scrollTracker.olderHistoryRecheck?.cancel()
+        scrollTracker.olderHistoryRecheck = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(ThreadFeedScrollTracker.olderHistoryCooldownSeconds + 0.1))
+            guard !Task.isCancelled, scrollTracker.isOnScreen else { return }
+            loadOlderHistoryIfAtTop(proxy: proxy)
         }
     }
 
     /// Loads omitted intermediate lines for a deferred folded turn (`foldedTurns` `fromSeq..=toSeq`),
     /// falling back to older-history pagination only when no targeted digest range exists.
     private func loadDeferredWorkPreservingAnchor(runID: String, proxy: ScrollViewProxy, anchorRowID: String?) {
-        guard scrollTracker.beginOlderHistoryLoad(), !viewModel.isLoadingOlderHistory else { return }
-        disclosureSettling = true
-        scrollTracker.settleTask?.cancel()
+        guard scrollTracker.beginOlderHistoryLoad(isLoading: viewModel.isLoadingOlderHistory) else { return }
         scrollTracker.cancelPendingBottomFollow()
         scrollTracker.endFollow.disclosed()
         syncFeedEnd()
@@ -346,6 +389,7 @@ public struct ThreadFeedScrollView: View {
             if !loaded, viewModel.hasMoreHistory {
                 loaded = await viewModel.loadOlderHistory()
             }
+            scrollTracker.foldSettling = true
             if loaded, let anchorRowID {
                 try? await Task.sleep(for: .milliseconds(16))
                 if !Task.isCancelled {
@@ -363,11 +407,13 @@ public struct ThreadFeedScrollView: View {
     /// Holds the toggled row in place while the opened or closed rows lay out (RN pauses end-following for
     /// the disclosure, `thread-feed/useThreadFeedDisclosureMotion.ts:96-141`).
     private func disclose(proxy: ScrollViewProxy, _ change: () -> Void) {
-        disclosureSettling = true
+        scrollTracker.noteReadingPlace(in: currentRows)
+        scrollTracker.foldSettling = true
         scrollTracker.cancelPendingBottomFollow()
         scrollTracker.endFollow.disclosed()
         syncFeedEnd()
-        change()
+        // Rows that join or leave a lazy stack in an animation can leave the viewport blank. The chevron turns on its own.
+        withTransaction(Transaction(animation: nil)) { change() }
         settleDisclosure(proxy: proxy)
     }
 
@@ -376,19 +422,98 @@ public struct ThreadFeedScrollView: View {
         scrollTracker.settleTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(360))
             guard !Task.isCancelled else { return }
-            disclosureSettling = false
+            scrollTracker.foldSettling = false
             recoverIfStranded(proxy: proxy)
         }
     }
 
     /// Empty space fills the viewport (`ChatFeedEnd`): bring the newest row back. Never during a touch, a bounce or a fold.
+    /// With no row at all on screen, the reader gets back the place they were at.
     private func recoverIfStranded(proxy: ScrollViewProxy) {
-        guard !staticRendering, scrollTracker.isStranded(disclosing: disclosureSettling) else { return }
-        if scrollTracker.endFollow.isHoldingReveal, let match = scrolledRowID, currentRows.contains(where: { $0.id == match }) {
+        guard !staticRendering else { return }
+        if scrollTracker.isBlank { return rescueBlankFeed(proxy: proxy) }
+        guard scrollTracker.isStranded(disclosing: scrollTracker.foldSettling) else { return }
+        if let match = heldMatch() {
             proxy.scrollTo(match, anchor: .bottom)
             return
         }
         scheduleCoalescedScrollToBottom(proxy: proxy)
+    }
+
+    private func scrollToMessage(_ messageID: String, proxy: ScrollViewProxy) {
+        proxy.scrollTo(ThreadFeedSearchReveal.rowID(of: messageID, in: currentRows), anchor: .bottom)
+    }
+
+    /// The row Find holds the feed on.
+    private func heldMatch() -> String? {
+        guard scrollTracker.endFollow.isHoldingReveal, let target = scrolledRowID else { return nil }
+        let rows = currentRows, row = ThreadFeedSearchReveal.rowID(of: target, in: rows)
+        return rows.contains { $0.id == row } ? row : nil
+    }
+
+    /// Looks one frame after the rows changed, when the lazy stack has laid them out.
+    private func recheckRows(proxy: ScrollViewProxy) {
+        guard !staticRendering, scrollTracker.rowsRecheck == nil else { return }
+        scrollTracker.rowsRecheck = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(ChatFeedBlankRescue.quickPauseMs))
+            scrollTracker.rowsRecheck = nil
+            guard !Task.isCancelled, scrollTracker.isOnScreen else { return }
+            scrollTracker.noteReadingPlace(in: currentRows)
+            recoverIfStranded(proxy: proxy)
+        }
+    }
+
+    /// Goes on until a row is on screen or the screen is left. A task of its own, which neither a page load nor a fold cancels.
+    private func rescueBlankFeed(proxy: ScrollViewProxy) {
+        guard scrollTracker.blankRescue == nil, scrollTracker.isOnScreen else { return }
+        scrollTracker.blankRescueNumber += 1
+        let number = scrollTracker.blankRescueNumber
+        scrollTracker.blankRescue = Task { @MainActor in
+            defer { if scrollTracker.blankRescueNumber == number { scrollTracker.blankRescue = nil } }
+            var rescue = ChatFeedBlankRescue()
+            while true {
+                try? await Task.sleep(for: .milliseconds(rescue.pauseMs))
+                guard !Task.isCancelled, scrollTracker.isOnScreen else { return }
+                let isBlank = scrollTracker.isBlank
+                // A finger and a fold in progress keep their own offset.
+                if isBlank, scrollTracker.userScrolling || scrollTracker.foldSettling { continue }
+                if isBlank, rescue.moves == 0 { scrollTracker.logBlank() }
+                switch rescue.next(isBlank: isBlank, rowsPerScreen: scrollTracker.rowsPerScreen) {
+                case .wait: continue
+                case .nudge: scrollTracker.places.nudge()
+                case .away(let rows): moveToReadingPlace(proxy: proxy, rowsAway: rows)
+                case .back: moveToReadingPlace(proxy: proxy, rowsAway: 0)
+                case .finished:
+                    if !scrollTracker.endFollow.isFollowing, !scrollTracker.userScrolling, heldMatch() == nil, let place = scrollTracker.readingPlace, rescue.moves > 0 {
+                        scrollTracker.places.correct(to: place)
+                    }
+                    // What was held back meanwhile, such as following a reply that grew. The rescue is over, or it would hold this back too.
+                    scrollTracker.rescueEnded()
+                    syncFeedEnd()
+                    if scrollTracker.endFollow.isFollowing, scrollTracker.lastState?.atBottom == false { scheduleCoalescedScrollToBottom(proxy: proxy) }
+                    return
+                }
+            }
+        }
+    }
+
+    /// The end while the feed follows it, the match Find holds, or the row that was being read. `rowsAway` names a row that many
+    /// places before it: a scroll to where the offset already is lays nothing out.
+    private func moveToReadingPlace(proxy: ScrollViewProxy, rowsAway: Int) {
+        let rows = currentRows, ids = rows.map(\.id)
+        let match = heldMatch()
+        let place = match == nil && !scrollTracker.endFollow.isFollowing ? scrollTracker.placeToReturn(among: ids) : nil
+        guard let goal = (match ?? place?.rowID).flatMap(ids.firstIndex(of:)) else {
+            return scrollToEnd(proxy: proxy, viaRowFromEnd: rowsAway > 0 ? rowsAway : nil)
+        }
+        withTransaction(Transaction(animation: nil)) {
+            if rowsAway > 0 {
+                let row = ChatFeedBlankRescue.awayRow(from: goal, rowsAway: rowsAway, rowsPerScreen: scrollTracker.rowsPerScreen, count: ids.count)
+                proxy.scrollTo(ids[row], anchor: .top)
+            } else {
+                proxy.scrollTo(ids[goal], anchor: match != nil ? .bottom : place?.anchor ?? .top)
+            }
+        }
     }
 
     /// Latest reads the measured distance from the end, the fit of the content and the follow state together.
@@ -407,11 +532,14 @@ public struct ThreadFeedScrollView: View {
     /// - The scroll is checked against the real last row and repeated while row heights settle (`ChatFeedTailStabilizer`).
     private func scheduleCoalescedScrollToBottom(proxy: ScrollViewProxy, explicitJump: Bool = false) {
         if explicitJump {
-            disclosureSettling = false
+            scrollTracker.foldSettling = false
             scrollTracker.userScrolling = false
             scrollTracker.settleTask?.cancel()
             scrollTracker.settleTask = nil
             scrollTracker.cancelPendingBottomFollow()
+        } else if scrollTracker.blankRescue != nil {
+            // It goes to the end itself while the feed follows it, and hands over after that.
+            return
         } else if scrollTracker.hasPendingBottomFollow {
             scrollTracker.grewWhileFollowing = true
             return
@@ -425,21 +553,26 @@ public struct ThreadFeedScrollView: View {
                 try? await Task.sleep(for: .milliseconds(ThreadFeedScrollTracker.bottomFollowCoalesceIntervalMs))
             }
             let mayMove: @MainActor () -> Bool = {
-                scrollTracker.isOnScreen && (scrollTracker.isStranded(disclosing: disclosureSettling)
-                    || scrollTracker.shouldExecuteBottomFollow(explicitJump: explicitJump, disclosing: disclosureSettling))
+                scrollTracker.isOnScreen && (scrollTracker.isStranded(disclosing: scrollTracker.foldSettling)
+                    || scrollTracker.shouldExecuteBottomFollow(explicitJump: explicitJump, disclosing: scrollTracker.foldSettling))
             }
             guard !Task.isCancelled, mayMove() else { return }
             scrollTracker.grewWhileFollowing = false
             scrollToEnd(proxy: proxy)
             await ChatFeedTailStabilizer.follow(
                 tail: { scrollTracker.tailPlacement }, takeGrowth: { scrollTracker.takeGrowth() }, mayMove: mayMove,
-                move: { scrollToEnd(proxy: proxy, viaRowFromEnd: $0) }
+                // Never further back than a screen of rows, or the first messages of the thread flash by.
+                move: { scrollToEnd(proxy: proxy, viaRowFromEnd: $0.map { min($0, scrollTracker.rowsPerScreen) }) }
             )
+            if !Task.isCancelled, scrollTracker.isBlank { rescueBlankFeed(proxy: proxy) }
         }
     }
 
     private var currentRows: [ThreadFeedRow] {
-        viewModel.feedDetail.map { feedState.rows(for: feedState.resolved(for: $0, steerOrder: viewModel.turnControl.steerOrder)) } ?? []
+        // The rows on screen, so without those of a branch that is not shown.
+        viewModel.feedDetail.map(viewModel.branchVisibleDetail).map {
+            feedState.rows(for: feedState.resolved(for: $0, steerOrder: viewModel.turnControl.steerOrder))
+        } ?? []
     }
 
     private func scrollToEnd(proxy: ScrollViewProxy, viaRowFromEnd fromEnd: Int? = nil) {
@@ -486,305 +619,6 @@ public struct ThreadFeedScrollView: View {
         }
     }
 }
-
-/// Coarse equatable scroll state observed by `.onScrollGeometryChange`: strips continuous per-frame
-/// pixel offsets so steady 120Hz scrolling fires ZERO SwiftUI body updates.
-struct ThreadFeedCoarseScrollState: Equatable {
-    let nearBottom: Bool
-    let atBottom: Bool
-    let nearTop: Bool
-    let contentFits: Bool
-    /// 0 = at top (alpha 0), 1 = within fade band (0..<14pt), 2 = scrolled past fade band (>= 14pt).
-    let topFadeBucket: UInt8
-    let roundedContentHeight: Int
-    let roundedViewportHeight: Int
-    /// Empty space below the last row fills the bottom of the viewport.
-    let pastEnd: Bool
-
-    init(
-        nearBottom: Bool,
-        nearTop: Bool,
-        contentFits: Bool,
-        topFadeBucket: UInt8,
-        roundedContentHeight: Int,
-        roundedViewportHeight: Int,
-        atBottom: Bool = false,
-        pastEnd: Bool = false
-    ) {
-        self.nearBottom = nearBottom
-        self.atBottom = atBottom
-        self.nearTop = nearTop
-        self.contentFits = contentFits
-        self.topFadeBucket = topFadeBucket
-        self.roundedContentHeight = roundedContentHeight
-        self.roundedViewportHeight = roundedViewportHeight
-        self.pastEnd = pastEnd
-    }
-
-    static func from(_ metrics: ThreadFeedScrollMetrics) -> Self {
-        let bucket: UInt8
-        if metrics.topScrolledOffset <= 0.5 {
-            bucket = 0
-        } else if metrics.topScrolledOffset < ThreadFeedTopEdgeFadeOverlay.fadeHeight {
-            bucket = 1
-        } else {
-            bucket = 2
-        }
-        return Self(
-            nearBottom: metrics.nearBottom,
-            nearTop: metrics.nearTop,
-            contentFits: metrics.contentFits,
-            topFadeBucket: bucket,
-            roundedContentHeight: Int(metrics.contentHeight.rounded()),
-            roundedViewportHeight: Int(metrics.viewportHeight.rounded()),
-            atBottom: metrics.atBottom,
-            pastEnd: metrics.pastEnd
-        )
-    }
-
-    static func fadeOffset(forBucket bucket: UInt8) -> CGFloat {
-        switch bucket {
-        case 0: return 0
-        case 1: return ThreadFeedTopEdgeFadeOverlay.fadeHeight * 0.5
-        default: return ThreadFeedTopEdgeFadeOverlay.fadeHeight
-        }
-    }
-}
-
-/// Non-observable scroll/pagination controller owned by `ThreadFeedScrollView` so 120Hz scroll bookkeeping
-/// and single-flight/cooldown pagination guards never trigger SwiftUI body invalidations.
-@MainActor
-final class ThreadFeedScrollTracker {
-    static let olderHistoryCooldownSeconds: TimeInterval = 0.35
-    static let bottomFollowCoalesceIntervalMs: UInt64 = 32
-
-    /// Landing & end-follow state lives off SwiftUI `@State` so steady 120Hz `roundedContentHeight`
-    /// geometry updates never invalidate `ThreadFeedScrollView.body`.
-    var endFollow = ThreadFeedEndFollow()
-    var lastState: ThreadFeedCoarseScrollState?
-    var userScrolling = false
-    var handledJumps = 0
-    var handledFindReveals = 0
-    var landingStartedAt: Date?
-    var landingTask: Task<Void, Never>?
-    var landingDeadlineTask: Task<Void, Never>?
-    var settleTask: Task<Void, Never>?
-    var bottomFollowTask: Task<Void, Never>?
-    /// Rows changed while a follow was already under way; that follow scrolls once more.
-    var grewWhileFollowing = false
-    /// Where the feed's last row really is.
-    let tail = ChatFeedTail()
-    /// False once the screen is covered or closed: nothing lays out rows then.
-    var isOnScreen = true
-    private var bottomFollowToken: UInt64 = 0
-    private(set) var olderHistoryRequestInFlight = false
-    private(set) var lastOlderHistoryCompletedAt: Date?
-
-    var hasPendingBottomFollow: Bool {
-        bottomFollowTask != nil
-    }
-
-    func nextBottomFollowToken() -> UInt64 {
-        bottomFollowToken &+= 1
-        return bottomFollowToken
-    }
-
-    func clearBottomFollowTaskIfMatching(_ token: UInt64) {
-        if bottomFollowToken == token {
-            bottomFollowTask = nil
-        }
-    }
-
-    /// Passive growth respects disclosure settling and active user scrolling; explicit jumps (Latest/Send/Landing)
-    /// execute even during scroll deceleration or right after a disclosure, yielding only to a fresh finger touch
-    /// (`phase == .interacting` cancels `bottomFollowTask`) or loss of `endFollow.isFollowing`.
-    func shouldExecuteBottomFollow(explicitJump: Bool, disclosing: Bool) -> Bool {
-        guard endFollow.isFollowing else { return false }
-        if explicitJump { return true }
-        return !disclosing && !userScrolling
-    }
-
-    func cancelPendingBottomFollow() {
-        bottomFollowTask?.cancel()
-        bottomFollowTask = nil
-    }
-
-    func cancelLandingTasks() {
-        landingTask?.cancel()
-        landingTask = nil
-        landingDeadlineTask?.cancel()
-        landingDeadlineTask = nil
-    }
-
-    func cancelAllTasks() {
-        cancelLandingTasks()
-        settleTask?.cancel()
-        settleTask = nil
-        bottomFollowTask?.cancel()
-        bottomFollowTask = nil
-    }
-
-    /// Applies a scroll geometry update off SwiftUI `@State` and returns `true` only when
-    /// `endFollow.isSettling` transitioned (the sole property mirrored into view `@State`).
-    @discardableResult
-    func handleGeometryChange(_ new: ThreadFeedCoarseScrollState) -> Bool {
-        let wasSettling = endFollow.isSettling
-        lastState = new
-        endFollow.geometryChanged(nearBottom: new.nearBottom || new.contentFits, userScrolling: userScrolling)
-        return endFollow.isSettling != wasSettling
-    }
-
-    func consumeFindReveal(_ currentReveals: Int) -> Bool {
-        guard currentReveals != handledFindReveals else { return false }
-        handledFindReveals = currentReveals
-        return true
-    }
-
-    func canStartOlderHistoryLoad(now: Date) -> Bool {
-        guard !olderHistoryRequestInFlight else { return false }
-        if let completedAt = lastOlderHistoryCompletedAt,
-           now.timeIntervalSince(completedAt) < Self.olderHistoryCooldownSeconds
-        {
-            return false
-        }
-        return true
-    }
-
-    @discardableResult
-    func beginOlderHistoryLoad() -> Bool {
-        guard !olderHistoryRequestInFlight else { return false }
-        olderHistoryRequestInFlight = true
-        return true
-    }
-
-    func finishOlderHistoryLoad(now: Date) {
-        olderHistoryRequestInFlight = false
-        lastOlderHistoryCompletedAt = now
-    }
-}
-
-/// What the feed reads from its scroll geometry: whether the newest row is in view, whether the reader reached the
-/// top edge for older-history pagination, and the content and viewport heights whose changes mean rows arrived, grew
-/// or the keyboard moved.
-struct ThreadFeedScrollMetrics: Equatable {
-    let nearBottom: Bool
-    let atBottom: Bool
-    let nearTop: Bool
-    /// How many points the scroll view has scrolled past its resting top edge (drives the subtle top-edge fade).
-    let topScrolledOffset: CGFloat
-    /// The whole content shows between the insets: there is nothing below to go to.
-    let contentFits: Bool
-    let contentHeight: CGFloat
-    let viewportHeight: CGFloat
-    /// The offset lies past the end of the content: only empty space shows below the last row.
-    let pastEnd: Bool
-
-    /// The distance from the end counts the bottom inset the feed scrolls under (the floating control band); within 48 pt is
-    /// at the end. Within 80 pt of the top edge triggers scroll-up history pagination.
-    static func measure(offsetY: CGFloat, containerHeight: CGFloat, contentHeight: CGFloat, insetTop: CGFloat, insetBottom: CGFloat) -> Self {
-        let distanceFromBottom = contentHeight + insetBottom - (offsetY + containerHeight)
-        let topOffset = max(0, offsetY + insetTop)
-        let pastEnd = ChatFeedEnd.isPastEnd(
-            offsetY: offsetY, contentHeight: contentHeight, containerHeight: containerHeight,
-            insetTop: insetTop, insetBottom: insetBottom
-        )
-        return ThreadFeedScrollMetrics(
-            nearBottom: distanceFromBottom <= 48,
-            atBottom: distanceFromBottom <= 4 && !pastEnd,
-            nearTop: topOffset <= 80,
-            topScrolledOffset: topOffset,
-            contentFits: containerHeight > 0 && contentHeight + insetTop + insetBottom <= containerHeight + 0.5,
-            contentHeight: contentHeight,
-            viewportHeight: containerHeight,
-            pastEnd: pastEnd
-        )
-    }
-}
-
-
-/// Where the feed's links go. Each returns nil when neither the caller nor the app's navigator can open the
-/// destination, and the control is then drawn without a tap.
-enum ThreadFeedNavigation {
-    /// Loads workspace images and video for the media viewer, or nil while the client cannot serve them (P5B1-04).
-    @MainActor
-    static func workspaceMediaLoader(
-        client: any GoatCoreClientProtocol, threadID: String
-    ) -> (@MainActor @Sendable (String) async throws -> URL)? {
-        guard client.canLoadWorkspaceMedia else { return nil }
-        return { path in try await client.loadWorkspaceMedia(threadID: threadID, path: path) }
-    }
-
-    @MainActor
-    static func openFile(navigator: GoatNavigator?, thread: GoatThreadRef) -> (@MainActor @Sendable (String, Int?) -> Void)? {
-        guard let navigator, navigator.canOpen(.threadFile) else { return nil }
-        return { path, line in _ = navigator.navigate(.threadFile(GoatFilesContext(thread), path: path, line: line)) }
-    }
-    /// A child agent's row or `goat-thread://v1/<id>` link opens its thread on its owning machine across the fleet
-    /// (RN `useOpenLinkedThread` + `resolveMobileThreadLink`, `thread-work-log.tsx:1297-1309`). Fails closed on ambiguity.
-    @MainActor
-    static func openThread(
-        caller: (@MainActor @Sendable (String) -> Void)?,
-        navigator: GoatNavigator?,
-        environmentID: String,
-        currentThreadID: String = "",
-        resolveLinkedThread: (@MainActor @Sendable (_ threadID: String, _ currentEnvironmentID: String, _ currentThreadID: String) -> WorkspaceViewModel.LinkedThreadResolution)? = nil,
-        onAmbiguous: (@MainActor @Sendable () -> Void)? = nil
-    ) -> (@MainActor @Sendable (String) -> Void)? {
-        if let caller { return caller }
-        guard let navigator, navigator.canOpen(.thread) else { return nil }
-        return { threadID in
-            if let resolveLinkedThread {
-                switch resolveLinkedThread(threadID, environmentID, currentThreadID) {
-                case .resolved(let ref):
-                    navigator.openLinkedThread(ref)
-                case .ambiguous:
-                    onAmbiguous?()
-                }
-            } else {
-                // Shell hook (S1, P15B-01): back to the thread below instead of a duplicate card (RN `useOpenLinkedThread`).
-                navigator.openLinkedThread(GoatThreadRef(environmentId: environmentID, threadId: threadID))
-            }
-        }
-    }
-
-    /// The diff stat pushes the thread's review (RN `TurnDiffStat.tsx:17-20`, `ThreadFeed.tsx:159-168`, U3-23).
-    @MainActor
-    static func openTurnDiff(
-        caller: ((ThreadFeedCheckpoint) -> Void)?, navigator: GoatNavigator?, thread: GoatThreadRef
-    ) -> ((ThreadFeedCheckpoint) -> Void)? {
-        if let caller { return caller }
-        guard let navigator, navigator.canOpen(.threadReview) else { return nil }
-        // RN selects the checkpoint's review section, then opens the review (ThreadFeed.tsx:159-170). Without a turn count
-        // the run names the section, and with neither an earlier selection is cleared.
-        return { checkpoint in
-            ThreadReviewSelection.shared.select(sectionID: checkpoint.turnCount.map { "turn:\($0)" } ?? (checkpoint.runID.isEmpty ? nil : "run:\(checkpoint.runID)"), for: thread)
-            _ = navigator.navigate(.threadReview(thread))
-        }
-    }
-
-    /// A turn's artifact chip pushes the viewer with RN's params (`TurnArtifactChip.tsx:20-23`): the environment, the machine
-    /// label ("Machine" when unknown), the artifact and its version. With no environment the viewer cannot open, so no chip
-    /// shows (P7T1b-01).
-    @MainActor
-    static func openArtifact(
-        caller: ((GoatTurnArtifactItem) -> Void)?, navigator: GoatNavigator?, environmentID: String?, machineLabel: String?
-    ) -> ((GoatTurnArtifactItem) -> Void)? {
-        if let caller { return caller }
-        guard let navigator, navigator.canOpen(.artifactViewer), let environmentID, !environmentID.isEmpty else { return nil }
-        let label = machineLabel?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "Machine"
-        return { item in
-            guard let artifactID = item.artifactId else { return }
-            var params = ["environmentId": environmentID, "machineLabel": label, "artifactId": artifactID]
-            if let version = item.version { params["version"] = String(version) }
-            _ = navigator.navigate(.artifactViewer(GoatRouteParams(params)))
-        }
-    }
-}
-
-private extension String {
-    var nilIfEmpty: String? { isEmpty ? nil : self }
-}
-
 
 extension ThreadFeedScrollView {
     /// What a feed template card's Use template does: RN's prompt in the draft, then the composer takes focus with

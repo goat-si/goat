@@ -481,6 +481,7 @@ pub(super) fn retire_driver_reads(bound: &mut BoundWindow) {
     bound.within_pages = None;
     bound.rows = None;
     bound.full_rows = None;
+    bound.shown_tree = None;
     bound.last_tree = None;
     bound.elements_by_token = None;
     bound.screenshots.clear();

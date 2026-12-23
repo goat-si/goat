@@ -179,6 +179,8 @@ pub(super) struct SourceInner {
     /// Where probe-derived usage readings (MiniMax Code quota) are forwarded to the host's
     /// providers state (`ServerProviderEntry.usage`). Set by the host.
     pub(super) usage_sink: OnceLock<Arc<dyn RegistryUsageSink>>,
+    /// Where a session keeps command output its agent gets cut. Set by the host.
+    pub(super) tool_output_sink: OnceLock<goat2_engine_api::output_cap::ToolOutputSink>,
     /// Shared HTTP transport for MiniMax Code quota reads (reqwest in production, mock in tests).
     pub(super) quota_http: Option<Arc<dyn QuotaHttp>>,
     /// Per-instance MiniMax quota readers so `KeepLast` / `SignedOut` tracks each instance's account.
@@ -284,6 +286,7 @@ impl RegistrySource {
                 host_environment,
                 environment_store: OnceLock::new(),
                 usage_sink: OnceLock::new(),
+                tool_output_sink: OnceLock::new(),
                 quota_http: ReqwestQuotaHttp::new()
                     .map(|http| Arc::new(http) as Arc<dyn QuotaHttp>),
                 quota_readers: Mutex::new(HashMap::new()),
@@ -323,6 +326,11 @@ impl RegistrySource {
     /// Where MiniMax Code quota readings from registry probes are published. Set once.
     pub fn set_usage_sink(&self, sink: Arc<dyn RegistryUsageSink>) {
         let _ = self.inner.usage_sink.set(sink);
+    }
+
+    /// Set once, before the first session: factories built earlier keep none.
+    pub fn set_tool_output_sink(&self, sink: goat2_engine_api::output_cap::ToolOutputSink) {
+        let _ = self.inner.tool_output_sink.set(sink);
     }
 
     /// v1 `server.searchAcpRegistry` (ws.ts:2062, AcpRegistrySupport.ts:1478-1529): compatible
@@ -537,6 +545,8 @@ pub(super) fn minimax_usage_snapshot(
         windows,
         status: None,
         status_detail: None,
+        credits: None,
+        reset_credits: None,
     }
 }
 

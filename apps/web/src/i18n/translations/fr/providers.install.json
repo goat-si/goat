@@ -1,0 +1,13 @@
+{
+  "providers.install.auto": "GOAT installe {name} pour vous. Cela prend environ une minute.",
+  "providers.install.downloading": "Téléchargement de {name}…",
+  "providers.install.downloadingPercent": "Téléchargement de {name}… {percent} %",
+  "providers.install.failed": "L’installation de {name} a échoué.",
+  "providers.install.manual": "Installez {name}, puis revérifiez.",
+  "providers.install.notInstalled": "{name} n’est pas installé sur {thisMachine}.",
+  "providers.install.reinstalling": "Réinstallation",
+  "providers.install.unpacking": "Décompression de {name}…",
+  "providers.install.unpackingPercent": "Décompression de {name}… {percent} %",
+  "providers.install.verifying": "Vérification de {name}…",
+  "providers.install.verifyingPercent": "Vérification de {name}… {percent} %"
+}

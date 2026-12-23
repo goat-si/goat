@@ -1,6 +1,20 @@
 //! The per-method handlers of [`Goat2PhoneEngine`]: bind, observe, tap, type, swipe, press, open
 //! app, fill secret and control claims.
+use std::time::Duration;
+
+use super::gestures::whole_option;
 use super::*;
+
+/// How long `phone.tap` holds the touch (`holdMs`), when the caller says so.
+pub(super) fn tap_hold(args: &Value) -> Result<Option<Duration>, PhoneError> {
+    whole_option(
+        args,
+        &["holdMs", "hold_ms"],
+        1..=10_000,
+        "phone.tap holdMs must be a whole number from 1 to 10000.",
+    )
+    .map(|hold| hold.map(Duration::from_millis))
+}
 
 impl Goat2PhoneEngine {
     pub(super) async fn handle_bind(
@@ -419,6 +433,7 @@ impl Goat2PhoneEngine {
         args: &Value,
     ) -> Result<PhoneReply, PhoneError> {
         self.check_privacy_curtain(&binding.device_id)?;
+        let hold = tap_hold(args)?;
         if let (Some(raw_x), Some(raw_y)) = (
             args.get("x").and_then(Value::as_f64),
             args.get("y").and_then(Value::as_f64),
@@ -426,11 +441,12 @@ impl Goat2PhoneEngine {
             let (x, y) = self
                 .diagnostics
                 .resolve_point(&binding.device_id, args, raw_x, raw_y)?;
-            let hold_ms = args
-                .get("holdMs")
-                .or_else(|| args.get("hold_ms"))
-                .and_then(Value::as_u64);
-            return self.tap_point_with_hold(binding, x, y, hold_ms).await;
+            return self.tap_point_with_hold(binding, x, y, hold).await;
+        }
+        if hold.is_some() {
+            return Err(invalid_arg(
+                "phone.tap holdMs works on a point only; pass { x, y } inside the element bounds to press and hold.",
+            ));
         }
         let (ref_id, snapshot_id) = parse_phone_ref_and_snapshot(args)?;
         // The snapshot the ref resolves against: the one named, else the one the adapter fills in.
@@ -524,9 +540,9 @@ impl Goat2PhoneEngine {
         binding: &PhoneBinding,
         x: f64,
         y: f64,
-        hold_ms: Option<u64>,
+        hold: Option<Duration>,
     ) -> Result<PhoneReply, PhoneError> {
-        self.tap_point_with_hold_opts(binding, x, y, hold_ms, false)
+        self.tap_point_with_hold_opts(binding, x, y, hold, false)
             .await
     }
 
@@ -535,7 +551,7 @@ impl Goat2PhoneEngine {
         binding: &PhoneBinding,
         x: f64,
         y: f64,
-        hold_ms: Option<u64>,
+        hold: Option<Duration>,
         after_cover_recheck: bool,
     ) -> Result<PhoneReply, PhoneError> {
         if !x.is_finite() || !y.is_finite() {
@@ -546,6 +562,7 @@ impl Goat2PhoneEngine {
                 .try_atomic_tap_point_after_cover_recheck(Self::command_target(binding), x, y)
                 .await
         } else {
+            let hold_ms = hold.and_then(|hold| u64::try_from(hold.as_millis()).ok());
             self.adapter
                 .try_atomic_tap_point(Self::command_target(binding), x, y, hold_ms)
                 .await
@@ -592,8 +609,9 @@ impl Goat2PhoneEngine {
         // the touch is still lifted instead of being left down on the phone.
         let adapter = Arc::clone(&self.adapter);
         let device_id = binding.device_id.clone();
+        let dwell = hold.map_or(PHONE_TAP_DWELL, |hold| hold.max(PHONE_TAP_DWELL));
         let end = tokio::spawn(async move {
-            tokio::time::sleep(PHONE_TAP_DWELL).await;
+            tokio::time::sleep(dwell).await;
             adapter
                 .send_live_input(
                     &device_id,

@@ -5,6 +5,9 @@
   "type": "module",
   "exports": {
     "./shapes": "./src/shapes.ts",
+    "./engine": "./src/engine/index.ts",
+    "./engine/still": "./src/engine/still.ts",
+    "./rig/face-rig.json": "./rig/face-rig.json",
     ".": {
       "types": "./src/index.ts",
       "import": "./src/index.ts"
@@ -12,16 +15,20 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "build:rig": "node scripts/build-rig.ts",
+    "build:fixtures": "node scripts/fixtures.ts"
   },
   "devDependencies": {
+    "@goat2/client": "workspace:*",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
+    "effect": "catalog:",
+    "jsdom": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:",
-    "jsdom": "catalog:"
+    "vitest": "catalog:"
   },
   "peerDependencies": {
     "react": "19.x"

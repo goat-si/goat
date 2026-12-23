@@ -298,7 +298,7 @@ async fn send_input_and_start_thread_admit_media_only_video_turns_with_metadata_
     wait_for_run_finished(&host, &thread_id).await;
 
     let card = host.store().card(&thread_id).unwrap();
-    assert_eq!(card.title, "[Attachments: demo.mp4 (1280x720, 15s)]");
+    assert_eq!(card.title, "demo.mp4", "readable until the automatic title");
     let lines = host.store().read_after(&thread_id, 0).unwrap();
     assert!(
         lines.iter().any(|l| matches!(

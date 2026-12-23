@@ -195,7 +195,7 @@ extension LiveGoatCoreClient {
         bots.append(contentsOf: mergeCachedHotShellBots(
             into: bots, cachedBots: hotShell?.bots, validMachineIDs: Set(machines.map(\.id)),
             connectedEnvs: connectedEnvs, rawBotsByEnv: rawBotsByEnv, nodeIDByEnv: nodeIDByEnv
-        ).map { $0.toBotRosterItem() })
+        ).map { $0.toBotRosterItem() }.withReach(of: machines))
 
         let anyOnlineBotsPending: Bool = {
             guard bots.isEmpty, !connectedEnvs.isEmpty else { return false }
@@ -350,7 +350,9 @@ extension LiveGoatCoreClient {
             for p in profiles where p.isMain { mainBotKeys.insert("\(envID)::\(p.id)") }
             let projected = LiveGoatCoreClientProjections.projectBots(
                 parsed: profiles, environmentID: envID, threadsByRawID: threadIndex.byMachineAndRaw[envID] ?? [:],
-                metadataByRawID: includeMeta ? (threadIndex.metadataByEnvAndRaw[envID] ?? [:]) : [:], inboxItems: inbox
+                metadataByRawID: includeMeta ? (threadIndex.metadataByEnvAndRaw[envID] ?? [:]) : [:],
+                facesByRawID: (threadIndex.metadataByEnvAndRaw[envID] ?? [:]).compactMapValues(\.face),
+                workersByRawID: threadIndex.workersByEnvAndRaw[envID] ?? [:], inboxItems: inbox
             )
             for bot in projected where seenKeys.insert("\(bot.machineID)::\(bot.id)").inserted { result.append(bot) }
         }

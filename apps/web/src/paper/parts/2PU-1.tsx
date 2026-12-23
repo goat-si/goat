@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import type { El } from "../parts.tsx";
 
 // @paper-parts-body
-// @paper-parts-segment 59
+// @paper-parts-segment 58
 /** 2PU-1 0.0 */
 export function NewBotBackdrop({ children, root }: { children: ReactNode; root: El }) {
   return (
@@ -14,7 +14,7 @@ export function NewBotBackdrop({ children, root }: { children: ReactNode; root: 
   );
 }
 
-// @paper-parts-segment 60
+// @paper-parts-segment 59
 /** 2PU-1 0.0.0 */
 export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purposeInput, modelPicker, shapes, colors, cancel, create, error }: { preview: ReactNode; shuffle: El; upload: El; close: El; nameInput: ReactNode; purposeInput: ReactNode; modelPicker?: ReactNode; shapes: ReactNode; colors: ReactNode; cancel: El; create: El; error: ReactNode }) {
   return (
@@ -103,7 +103,7 @@ export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purpo
   );
 }
 
-// @paper-parts-segment 61
+// @paper-parts-segment 60
 /** 2PU-1 0.0.0.3.1 */
 export function ShapeGrid({ children }: { children: ReactNode }) {
   return (

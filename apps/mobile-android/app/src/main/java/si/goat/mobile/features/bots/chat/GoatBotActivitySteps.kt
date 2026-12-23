@@ -189,7 +189,7 @@ fun computeGoatBotActivityPlacement(
                     )
                 }
             }
-            is GoatBotEntry.Bot -> {
+            is GoatBotEntry.Bot, is GoatBotEntry.WorkResult -> {
                 val hasEarlier = entry.id in earlierBeforeEntryIds
                 if (pendingSteps.isNotEmpty() || hasEarlier) {
                     pendingSteps.forEach { foldedIds.add(it.id) }
