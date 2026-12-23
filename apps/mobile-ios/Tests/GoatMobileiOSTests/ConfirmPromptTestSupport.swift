@@ -55,3 +55,17 @@ extension SettingsMemoryBatchViewModel {
         await confirmForget(Array(selected.values))
     }
 }
+
+extension SettingsClientStorageViewModel {
+    func acceptAlert() async {
+        guard let alert else { return }
+        await acceptAlert(alert)
+    }
+}
+
+extension SettingsNotificationsViewModel {
+    func acceptAlert() async {
+        guard let alert else { return }
+        await acceptAlert(alert)
+    }
+}

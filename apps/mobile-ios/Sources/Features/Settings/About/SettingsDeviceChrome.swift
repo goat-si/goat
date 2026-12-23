@@ -51,18 +51,24 @@ public struct SettingsDeviceSection: Equatable, Identifiable, Sendable {
 
 /// Alert copy shared by notification, about, and storage confirms. RN Dialog.alert and Dialog.confirm.
 public struct SettingsDeviceAlert: Equatable, Sendable {
+    /// What the confirm button does. It travels with the alert, because closing the alert clears the model's copy first.
+    public enum Action: Equatable, Sendable { case clearAllCaches, clearCache(environmentID: String), openSystemSettings }
+
     public var title: String
     public var message: String
     public var cancel: String?
     public var confirm: String?
     public var confirmIsDestructive: Bool
+    public var action: Action?
 
-    public init(title: String, message: String, cancel: String? = nil, confirm: String? = nil, confirmIsDestructive: Bool = false) {
+    public init(title: String, message: String, cancel: String? = nil, confirm: String? = nil, confirmIsDestructive: Bool = false,
+                action: Action? = nil) {
         self.title = title
         self.message = message
         self.cancel = cancel
         self.confirm = confirm
         self.confirmIsDestructive = confirmIsDestructive
+        self.action = action
     }
 }
 
@@ -225,7 +231,7 @@ extension View {
     func settingsDeviceAlert(
         _ presentedAlert: SettingsDeviceAlert?,
         dismiss: @escaping () -> Void,
-        accept: @escaping () -> Void
+        accept: @escaping (SettingsDeviceAlert) -> Void
     ) -> some View {
         alert(
             presentedAlert?.title ?? "",
@@ -236,7 +242,7 @@ extension View {
                 Button(cancel, role: .cancel) { dismiss() }
             }
             if let confirm = presented.confirm {
-                Button(confirm, role: presented.confirmIsDestructive ? .destructive : nil) { accept() }
+                Button(confirm, role: presented.confirmIsDestructive ? .destructive : nil) { accept(presented) }
             }
             if presented.cancel == nil && presented.confirm == nil {
                 Button("OK", role: .cancel) { dismiss() }

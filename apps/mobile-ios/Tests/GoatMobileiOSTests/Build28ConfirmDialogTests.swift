@@ -192,6 +192,56 @@ final class Build28ConfirmDialogTests: XCTestCase {
         XCTAssertEqual(refreshes, 1)
         XCTAssertEqual(model.selectedCount, 0)
     }
+
+    // MARK: - The device alert shared by Settings pages
+
+    private func storage() async -> (SettingsClientStorageViewModel, ScriptedStorage) {
+        let service = ScriptedStorage(ClientStorageSnapshot(
+            environments: [ClientStorageEnvironment(id: "a", label: "Alpha", payloadBytes: 1536, symbol: "laptopcomputer")],
+            payloadBytes: 1536, recordCount: 1
+        ))
+        let model = SettingsClientStorageViewModel(service: service)
+        await model.load()
+        return (model, service)
+    }
+
+    func testClearAllCachesRunsAfterTheAlertClosed() async throws {
+        let (model, service) = await storage()
+        model.requestClearAll()
+        let shown = try XCTUnwrap(model.alert)
+        await tap({ await model.acceptAlert(shown) }, thenDismiss: { model.dismissAlert() })
+        XCTAssertEqual(service.clearedAll, 1)
+        XCTAssertEqual(service.clearedEnvironments, [])
+    }
+
+    func testClearOneCacheRunsAfterTheAlertClosed() async throws {
+        let (model, service) = await storage()
+        model.requestClear(environmentID: "a")
+        let shown = try XCTUnwrap(model.alert)
+        await tap({ await model.acceptAlert(shown) }, thenDismiss: { model.dismissAlert() })
+        XCTAssertEqual(service.clearedEnvironments, ["a"])
+        XCTAssertEqual(service.clearedAll, 0)
+    }
+
+    func testOpenSystemSettingsRunsAfterTheAlertClosed() async throws {
+        var opened = 0
+        let model = SettingsNotificationsViewModel(
+            preferences: SettingsPreferences(storage: MemoryPreferenceStorage()), notifications: ConfirmDeniedNotifications(),
+            onOpenSystemSettings: { opened += 1 }
+        )
+        await model.load()
+        await model.perform("bot-alerts")
+        let shown = try XCTUnwrap(model.alert)
+        await tap({ await model.acceptAlert(shown) }, thenDismiss: { model.dismissAlert() })
+        XCTAssertEqual(opened, 1)
+    }
+}
+
+@MainActor
+private final class ConfirmDeniedNotifications: LocalNotificationControlling {
+    func currentPermission() async -> SettingsNotificationPermission { .undetermined }
+    func requestPermission() async -> LocalNotificationRequestOutcome { .denied }
+    func sendTestNotification() async -> Bool { false }
 }
 
 @MainActor
