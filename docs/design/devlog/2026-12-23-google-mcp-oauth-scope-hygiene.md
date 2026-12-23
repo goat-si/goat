@@ -50,14 +50,14 @@ Baseline `e23388f9f1` (2026-12-23). Everything here is from reading that commit 
 4. **It follows relayed content.** When a run ends, the thread counts as private if any thread linked
    to it over any number of links (parent, launcher, fork source, side chat owner) is marked. It then
    marks itself and the threads its report goes to. A message or attachment sent from a marked thread
-   marks the thread that gets it. A thread also becomes marked when any GOAT read tool returns a result
-   that names a marked thread (`thread.read`, `status`, `list`, `search`, `wait`, `task.read`, `board.read` and so
-   on), because those results can hold excerpts of its answers.
+   marks the thread that gets it. A thread also becomes marked when a `thread.*` or `task.*` read returns
+   a result that names a marked thread, when it reads a marked thread's replies resource, and when a
+   background wait on one delivers its result, because all of these can hold its answers.
 5. **Only the assistant answer and the touched file names are left out of the digest.** The person's
    own messages still feed memory, and `memory.remember` stays available for explicit requests.
 6. **Agents are told the same rule** in the `memory.remember` description and guide and in the
-   `memory.edit` guide. The session prompt has 7 bytes left in its budget, so the rule is not repeated there. `bot.notes_change` already saves only
-   what a person's message asked for.
+   `memory.edit` guide. The session prompt has 7 bytes left in its budget, so the rule is not repeated
+   there. `bot.notes_change` already saves only what a person's message asked for.
 7. **Auto review logs a fixed code.** Reasons the host sets itself are logged as they are. Any text
    from the classifier is logged as `classifier_reason`.
 
@@ -95,6 +95,18 @@ as a blocker and confirmed that no file of the other lane is touched.
 | P2 the rule was missing from the `memory.remember` description | Fixed |
 | P2 no tests for the relays | Fixed: `content_moved_between_threads_moves_the_mark` runs them through the whole MCP router |
 
+Second round, on the fix delta (`afaba78b8e`): NEAR-PASS, no P0, one P1.
+
+| Finding | Outcome |
+|---|---|
+| P1 the `goat://threads/{id}/replies` resource is read outside the tool dispatcher | Fixed in `thread_replies_read`, with a test |
+| P2 a wait promoted to the background delivers its result without the mark | Fixed, with a test |
+| P2 reads that only name threads, such as `bot.list`, marked the caller | Fixed: only `thread.*` and `task.*` reads count, with a test |
+| P2 `board.read` names members and not threads, so it never marked | Claim removed. Listed as a gap |
+| P2 `thread.send` marks the target before the permission checks | Kept. A message held for a person's approval is delivered later, and the early mark covers it. Only a marked thread can do this, and the target loses only automatic extraction of its answers |
+
+The repository allows two review rounds, so these last fixes were checked by tests and not reviewed again.
+
 ## Active Branches/SHAs
 
 | Branch | Scope | Tip |
@@ -108,6 +120,8 @@ Pending.
 ## Open Gaps
 
 - An agent's own memory writes are guided, not blocked (see the trade-off).
+- Posts on a thread board carry no mark. Members are usually linked as parent and child, which covers
+  them. A thread moved under an owner in the sidebar is not.
 - Content relayed from a thread on another machine does not carry the mark. Neither does a
   child deleted before its parent's run ended.
 - A native subagent that uses a connector held by the engine itself may report no tool item, so

@@ -709,6 +709,8 @@ impl McpHost for McpSurface {
             .store()
             .card_and_fold(&card.id)
             .is_some_and(|(_, fold)| fold.active_run_id.is_some());
+        // Also read as a resource, which does not pass the tool dispatcher.
+        self.carry_private_output(&card.id, &caller.thread_id);
         match serde_json::to_value(crate::api::replies_snapshot(&card.id, &lines, running)) {
             Ok(value) => SurfaceResult::ok(value),
             Err(e) => internal(e),

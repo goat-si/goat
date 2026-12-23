@@ -128,6 +128,25 @@ async fn content_moved_between_threads_moves_the_mark() {
     assert!(marked_by(&t, "list", "thread.list", list).await);
     let short_wait = serde_json::json!({"threadId": source, "timeoutMs": 50});
     assert!(marked_by(&t, "wait", "thread.wait", short_wait).await);
+    // A list of bots names threads and shows none of their content.
+    assert!(!marked_by(&t, "bots", "bot.list", serde_json::json!({})).await);
+
+    // The replies resource is read outside the tool dispatcher.
+    let reader = start_user_thread(&t, "resource", Some("go")).await;
+    eventually("reader running", || running(&t, &reader)).await;
+    let me = caller(&t, &reader).await;
+    let read = t.host.mcp().thread_replies_read(&me, source.clone()).await;
+    assert!(matches!(read, SurfaceResult::Ok { .. }), "{read:?}");
+    assert!(marked(&t, &reader));
+
+    // A wait that moved to the background delivers its result later, as a wake.
+    let waiter = start_user_thread(&t, "waiter", Some("go")).await;
+    eventually("waiter running", || running(&t, &waiter)).await;
+    let answer = serde_json::json!({"latestAnswer": "Falcon review"});
+    t.host.wake_wait_completion(&waiter, &source, answer).await;
+    assert!(marked(&t, &waiter));
+    t.fake.finish_turn(&reader, "ok");
+    t.fake.finish_turn(&waiter, "ok");
 
     // A message carries it to the thread that gets it, and a refused one marks nothing.
     let target = start_user_thread(&t, "target", Some("go")).await;

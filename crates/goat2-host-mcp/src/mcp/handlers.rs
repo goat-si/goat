@@ -100,7 +100,10 @@ pub(super) async fn dispatch(
         e,
     )
     .await;
-    if e.get("effect").and_then(Value::as_str) == Some("read")
+    // Reads of threads and tasks return their answers. Other reads may name a thread and show none
+    // of its content.
+    if (path.starts_with("thread.") || path.starts_with("task."))
+        && e.get("effect").and_then(Value::as_str) == Some("read")
         && let SurfaceResult::Ok { value, .. } = &result
     {
         service.host.note_read_result(caller, value);
