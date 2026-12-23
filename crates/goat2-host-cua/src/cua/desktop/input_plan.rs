@@ -159,10 +159,8 @@ pub fn without_window_watch(
     } else if NO_WINDOW_WATCH.contains(&method)
         && args.get("verify") != Some(&Value::Bool(true))
         && args.get("settle") != Some(&Value::Bool(true))
-        && !args
-            .get("waitForSettle")
-            .is_some_and(|v| *v != Value::Bool(false) && !v.is_null())
     {
+        // waitForSettle too: the host waits for the window itself once the input has returned.
         result.insert("post_action_wait".into(), json!("none"));
     }
     result

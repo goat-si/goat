@@ -1,6 +1,6 @@
 /* Unified BotSidebar top header row matching Threads SidebarThreadHeader:
    transparent 32px inline search row with subtle hover/focus-within inset ring
-   and right-aligned 30x30 icon-only ghost compose button. */
+   and right-aligned 28x28 icon-only ghost compose button. */
 
 .bh-header-row {
   align-items: center;
@@ -117,16 +117,17 @@
   cursor: pointer;
   display: inline-flex;
   flex-shrink: 0;
-  height: 30px;
+  height: var(--chrome-btn-topbar);
   justify-content: center;
   padding: 0;
-  transition: background-color 120ms ease, color 120ms ease;
-  width: 30px;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+  width: var(--chrome-btn-topbar);
 }
 
 .bh-header-icon-btn:hover {
-  background: var(--goat2-surface-muted, #F3F3F4);
-  color: var(--goat2-ink, #111215);
+  background: var(--surface-row-hover);
+  color: var(--fg-primary);
+  transition-duration: 0ms;
 }
 
 .bh-header-icon-btn:focus-visible {

@@ -1,0 +1,14 @@
+{
+  "providers.sidebar.addCustomProvider": "Eigenen Anbieter hinzufügen",
+  "providers.sidebar.addPill": "+ Hinzufügen",
+  "providers.sidebar.addQuery": "„{query}“ hinzufügen",
+  "providers.sidebar.availableToAdd": "Zum Hinzufügen verfügbar",
+  "providers.sidebar.checkAll": "Alle Anbieter erneut prüfen",
+  "providers.sidebar.checkFailed": "Prüfung fehlgeschlagen",
+  "providers.sidebar.checkedAgo": "Geprüft {ago}",
+  "providers.sidebar.clearSearch": "Suche löschen",
+  "providers.sidebar.customProvider": "Eigener Anbieter",
+  "providers.sidebar.noMatch": "Keine passenden Anbieter.",
+  "providers.sidebar.search": "Anbieter suchen",
+  "providers.sidebar.title": "Anbieter"
+}

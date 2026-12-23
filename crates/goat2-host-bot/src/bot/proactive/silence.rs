@@ -84,6 +84,7 @@ fn no_new_reading(before: &ProactiveSourcesSettings, after: &ProactiveSourcesSet
         channels,
         removed_channels,
         channels_chosen,
+        watches,
     } = after;
     *threads_enabled <= before.threads_enabled
         && *github_enabled <= before.github_enabled
@@ -94,6 +95,7 @@ fn no_new_reading(before: &ProactiveSourcesSettings, after: &ProactiveSourcesSet
         && channels.iter().all(|c| before.channels.contains(c))
         && (before.removed_channels.iter()).all(|key| removed_channels.contains(key))
         && (before.channels_chosen.iter()).all(|source| channels_chosen.contains(source))
+        && watches.iter().all(|rule| before.watches.contains(rule))
 }
 
 /// The quieter of two machines' settings, for a bot that moves here with a person's stop.

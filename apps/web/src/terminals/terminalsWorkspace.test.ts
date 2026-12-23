@@ -3,8 +3,10 @@ import {
   activeTab,
   canOpenTerminal,
   closeTab,
+  equalizeTab,
   EMPTY_TERMINALS_WORKSPACE,
   locateTerminal,
+  movePaneFocusIn,
   newLauncherTab,
   openTerminal,
   paneOf,
@@ -14,6 +16,7 @@ import {
   removePane,
   renameTab,
   replaceTerminal,
+  resizeSplit,
   serializeTerminalsWorkspace,
   shownTerminals,
   splitWith,
@@ -161,5 +164,36 @@ describe("terminals workspace layout", () => {
     const repaired = parseTerminalsWorkspace(JSON.stringify(broken));
     expect(repaired.tabs).toHaveLength(1);
     expect(repaired.nextTabId).toBeGreaterThan(1);
+  });
+});
+
+describe("terminals pane chords", () => {
+  const two = () => {
+    const opened = withTerminal(EMPTY_TERMINALS_WORKSPACE, ref("a"));
+    const tab = activeTab(opened)!;
+    return splitWith(opened, tab.id, tab.layout.focusedPaneId, "right", ref("b")).state;
+  };
+  const idOf = (state: TerminalsWorkspaceState, terminalId: string) => locateTerminal(state, ref(terminalId))!.paneId;
+  const order = (state: TerminalsWorkspaceState) => panesOf(activeTab(state)!.layout.root).map((pane) => pane.id);
+
+  it("focuses the neighbour, stops at the edge, and swaps while the moved pane keeps the focus", () => {
+    const state = two();
+    const tabId = activeTab(state)!.id;
+    const [a, b] = [idOf(state, "a"), idOf(state, "b")];
+    const left = movePaneFocusIn(state, tabId, b, "focus", "left");
+    expect(activeTab(left)!.layout.focusedPaneId).toBe(a);
+    expect(movePaneFocusIn(left, tabId, a, "focus", "left")).toBe(left);
+    const swapped = movePaneFocusIn(left, tabId, a, "swap", "right");
+    expect(order(swapped)).toEqual([b, a]);
+    expect(activeTab(swapped)!.layout.focusedPaneId).toBe(a);
+    expect(order(movePaneFocusIn(swapped, tabId, a, "swap", "left"))).toEqual([a, b]);
+  });
+
+  it("evens a resized split", () => {
+    const state = two();
+    const tab = activeTab(state)!;
+    const resized = resizeSplit(state, tab.id, tab.layout.root.id, [70, 30]);
+    const root = activeTab(equalizeTab(resized, tab.id))!.layout.root;
+    expect(root.type === "split" ? root.weights : null).toEqual([50, 50]);
   });
 });

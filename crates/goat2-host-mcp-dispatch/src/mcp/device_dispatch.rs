@@ -232,6 +232,14 @@ trait DeviceBackend: Send + Sync {
     async fn state(&self) -> DeviceServiceState;
     async fn list(&self) -> Result<DeviceServiceState, DeviceError>;
     async fn open(&self, input: DeviceOpenInput) -> Result<DeviceSession, DeviceError>;
+    /// Waits a moment for a physical Android phone the last listing missed; true once it is listed again.
+    async fn await_android_phone(
+        &self,
+        _host_id: &str,
+        _device_id: &str,
+    ) -> Result<bool, DeviceError> {
+        Ok(false)
+    }
     async fn close(&self, input: DeviceCloseInput) -> Result<(), DeviceError>;
     async fn screenshot(
         &self,
@@ -285,6 +293,16 @@ impl DeviceBackend for HostDeviceBackend<'_> {
     }
     async fn open(&self, input: DeviceOpenInput) -> Result<DeviceSession, DeviceError> {
         self.host.devices().open(input).await
+    }
+    async fn await_android_phone(
+        &self,
+        host_id: &str,
+        device_id: &str,
+    ) -> Result<bool, DeviceError> {
+        self.host
+            .devices()
+            .await_android_phone(host_id, device_id)
+            .await
     }
     async fn close(&self, input: DeviceCloseInput) -> Result<(), DeviceError> {
         self.host.devices().close(input).await
@@ -694,14 +712,34 @@ async fn handle_open<B: DeviceBackend + ?Sized>(
         .device_id
         .as_deref()
         .map(|d| backend.resolve_device_alias(effective_host, d));
-    let target = pick_device_with_alias(
-        &state,
-        caller.thread_id.as_str(),
-        input.device_id.as_deref(),
-        resolved_alias.as_deref(),
-        input.platform,
-        host_id.as_deref(),
-    )?;
+    let pick = |state: &DeviceServiceState| {
+        pick_device_with_alias(
+            state,
+            caller.thread_id.as_str(),
+            input.device_id.as_deref(),
+            resolved_alias.as_deref(),
+            input.platform,
+            host_id.as_deref(),
+        )
+    };
+    let mut picked = pick(&state);
+    if picked.is_err()
+        && input.platform != Some(DevicePlatform::Ios)
+        && let Some(device_id) = resolved_alias.as_deref()
+    {
+        let back = backend
+            .await_android_phone(effective_host, device_id)
+            .await
+            .map_err(map_device_error)?;
+        let state = backend.state().await;
+        if state.host_status == DeviceHostStatus::Disabled {
+            return Err(Box::new(device_support_disabled_error()));
+        }
+        if back {
+            picked = pick(&state);
+        }
+    }
+    let target = picked?;
     if target.paused == Some(true) {
         return Err(Box::new(SurfaceResult::err(
             ErrorCode::PermissionDenied,

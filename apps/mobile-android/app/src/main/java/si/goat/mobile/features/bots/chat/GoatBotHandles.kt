@@ -6,7 +6,7 @@ package si.goat.mobile.features.bots.chat
  * "에게서" and "한테서" mean "from name": they name a bot without writing to it.
  */
 internal object KoreanAddressParticles {
-    private val ADDRESS = Regex("(?:에게|한테|께)(?:만|도|는)?$")
+    private val ADDRESS = Regex("(?:(?:에게|한테|께)(?:만|도|는)?|에겐|한텐)$")
     private val SOURCE = Regex("(?:에게서|한테서)(?:만|도|는)?$")
 
     /** The name in front of an address ending, or null when [handle] has none. */

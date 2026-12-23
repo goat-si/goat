@@ -72,6 +72,7 @@ fn known_lists_match_the_variants_and_fallbacks_refuse_them() {
         json!({"op":"route","tabRef":tab(),"route":{"pattern":"*/api/*","action":{"kind":"abort","errorReason":"blocked_by_client"}}}),
         json!({"op":"unroute","tabRef":tab()}),
         json!({"op":"clear_storage","tabRef":tab()}),
+        json!({"op":"dom_settle","tabRef":tab(),"quietMs":80,"noisyCeilingMs":600,"timeoutMs":1500}),
     ];
     assert_eq!(ops.len(), KNOWN_OPS.len());
     for op in ops {

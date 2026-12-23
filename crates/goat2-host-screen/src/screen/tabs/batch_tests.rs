@@ -1030,3 +1030,123 @@ fn batch_steps_cannot_name_the_person_live_view_ops() {
         assert!(parse_allowed_step_method(name).is_none(), "{name}");
     }
 }
+
+/// `dom_settle` reaches the browser from a batch, under both names, and from nowhere else.
+#[tokio::test]
+async fn dom_settle_runs_only_as_a_batch_step_and_a_noisy_page_does_not_halt_the_batch() {
+    let r = relay();
+    let asked = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen = Arc::clone(&asked);
+    let _desktop = FakeDesktop::attach(&r, move |req| match req {
+        ScreenTabRequest::DomSettle { .. } => {
+            let mut asked = seen.lock().unwrap();
+            asked.push(serde_json::to_value(req).unwrap());
+            Some(ok(if asked.len() == 1 {
+                json!({"status": "noisy", "settled": false, "elapsedMs": 604, "mutations": 40})
+            } else {
+                json!({"status": "settled", "settled": true, "elapsedMs": 96, "mutations": 0})
+            }))
+        }
+        other => default_desktop(other),
+    });
+    let s = test_supervisor(&r);
+    let out = run_cell(
+        &s,
+        "turn-settle",
+        "c-settle",
+        "const t = await screen.openTab({ url: 'https://example.com/' }); \
+         const res = await t.batch([ \
+           { method: 'dom_settle' }, \
+           { method: 'domSettle', args: { quietMs: 50, noisyCeilingMs: 200, timeoutMs: 900 } }, \
+           { method: 'observe' } \
+         ]); \
+         const refused = []; \
+         for (const args of [{ quietMs: 5 }, { quietMs: 700 }, { timeoutMs: 60 }, { selector: '#a' }]) { \
+           try { await t.batch([{ method: 'dom_settle' }, { method: 'dom_settle', args }]); refused.push('sent'); } \
+           catch (e) { refused.push([e.code, e.nothingSent]); } \
+         } \
+         return { halted: res.halted, values: res.steps.slice(0, 2).map((s) => s.value.status), direct: typeof t.domSettle, refused };",
+    )
+    .await;
+    let refusal = json!(["invalid_argument", true]);
+    assert_eq!(
+        out.frame["value"],
+        json!({"halted": false, "values": ["noisy", "settled"], "direct": "undefined", "refused": vec![refusal; 4]}),
+        "{}",
+        out.frame
+    );
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 2, "a refused batch sends nothing: {asked:?}");
+    assert!(asked[0].get("quietMs").is_none(), "{asked:?}");
+    assert_eq!(
+        json!([
+            asked[1]["quietMs"],
+            asked[1]["noisyCeilingMs"],
+            asked[1]["timeoutMs"]
+        ]),
+        json!([50, 200, 900])
+    );
+    for name in ["dom_settle", "domSettle", "tab_dom_settle"] {
+        assert!(
+            TabMethod::route(name, true).is_none(),
+            "{name} is not a call of its own"
+        );
+    }
+    assert!(!TabMethod::DomSettle.effecting());
+}
+
+#[test]
+fn a_compacted_batch_still_says_the_page_never_settled() {
+    let settle = json!({"status": "noisy", "settled": false, "elapsedMs": 604, "mutations": 40});
+    let mut payload = json!({"steps": [
+        {"method": "wait_for", "value": {"status": "met", "title": "x".repeat(4_000)}},
+        {"method": "dom_settle", "value": settle},
+    ]});
+    let policy = BlockedHostPolicy(Vec::new());
+    let ctx = direct_ctx(1_000, &policy, None);
+    let mut origins = super::batch_compact::BatchSiteNotesGuard::new(&ctx);
+    super::batch_compact::compact_batch_payload(&mut payload, &mut origins, 1_000);
+    assert_eq!(
+        payload["steps"][0]["value"]["compacted"],
+        json!(true),
+        "{payload}"
+    );
+    assert_eq!(payload["steps"][1]["value"], settle);
+}
+
+/// A dialog stops the settle step, and the agent is told to answer it (never to open the desktop app).
+#[tokio::test]
+async fn a_settle_step_stopped_by_a_dialog_says_to_answer_it() {
+    let r = relay();
+    let _desktop = FakeDesktop::attach(&r, move |req| match req {
+        ScreenTabRequest::DomSettle { .. } => Some(ScreenTabOutcome::Refused {
+            reason: ScreenTabRefusalReason::Unavailable,
+            receipt: None,
+        }),
+        other => default_desktop(other),
+    });
+    let out = run_cell(
+        &test_supervisor(&r),
+        "turn-settle-dialog",
+        "c-settle-dialog",
+        "const t = await screen.openTab({ url: 'https://example.com/' }); \
+         return await t.batch([{ method: 'click', args: { selector: '#ok' } }, { method: 'dom_settle' }, { method: 'observe' }]);",
+    )
+    .await;
+    let batch = &out.frame["value"];
+    assert_eq!(batch["halted"], json!(true), "{}", out.frame);
+    assert_eq!(batch["haltedAtStep"], json!(1), "{batch}");
+    assert_eq!(
+        batch["effect"],
+        json!("started"),
+        "the click before it went out: {batch}"
+    );
+    for told in [&batch["refusal"], &batch["steps"][1]] {
+        assert_eq!(told["code"], json!("unavailable"), "{told}");
+        let next = told["nextStep"].as_str().unwrap();
+        assert!(
+            next.contains("tab.dialog(") && !next.contains("desktop app"),
+            "{next}"
+        );
+    }
+}

@@ -1,12 +1,14 @@
 // Unified Bot Face Picker (Presets + Upload + AI Image Generation via BYOS/BYOK).
 // Used across BotInspector (quick popover), Settings > Bots (IdentityCard), and NewBotDialog.
 // Follows $dev-design neutral ink restraint (color only in faces, swatches, and focus rings).
+import "../i18n/groups/botFace.ts";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   BOT_AVATAR_CROPS,
+  COLOR_IDS,
   COLORS,
   normalizeBotAvatarCrop,
-  resolveFaceColorKey,
+  resolveBotColor,
   sanitizeBotAvatarPath,
   SHAPES,
   type BotAvatarCrop,
@@ -37,7 +39,6 @@ export type BotFacePickerTab = "face" | "generate" | "upload";
 type PreviewState = "idle" | "reading" | "working" | "waiting" | "finished" | "sleeping";
 
 const SHAPE_IDS = Object.keys(SHAPES);
-const COLOR_IDS = Object.keys(COLORS) as Array<keyof typeof COLORS>;
 const PREVIEW_STATES: readonly PreviewState[] = ["idle", "reading", "working", "waiting", "finished", "sleeping"];
 
 const AVATAR_STYLE_CHIPS = [
@@ -141,7 +142,7 @@ export function BotFacePicker({
   };
 
   const busy = disabled || uploading || generating || applying;
-  const selectedColor = resolveFaceColorKey(face.color);
+  const { paletteId: selectedColor } = resolveBotColor(face.color);
   const crop = normalizeBotAvatarCrop(face.imageCrop);
   const shapeChoices: readonly string[] = isMain ? ["goat", ...SHAPE_IDS] : SHAPE_IDS;
   const openMediaSetup = onOpenMediaSettings ?? (() => openMediaStudio());
@@ -384,7 +385,7 @@ export function BotFacePicker({
             {label}
           </button>
         ))}
-        {(hasImage || (isMain && (face.shape !== "goat" || resolveFaceColorKey(face.color) !== "zinc"))) ? (
+        {(hasImage || (isMain && (face.shape !== "goat" || selectedColor !== "zinc"))) ? (
           <button
             type="button"
             data-face-reset=""

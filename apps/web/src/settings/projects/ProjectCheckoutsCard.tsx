@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Project, WorktreeInventoryRow } from "@goat2/contracts-rs";
 import { useClient } from "../../host/HostProvider.tsx";
 import { useWebT, webT as translate } from "../../i18n/index.ts";
+import { useLatestRef } from "../../lib/useLatest.ts";
 import { INK, MUTED, text } from "../../providers/ui.tsx";
 import { projectSettingsToast } from "../../surfaces.ts";
 import {
@@ -35,16 +36,44 @@ function isNotGitRepoError(code: string | undefined, message: string | undefined
   return code === "failed_precondition" && Boolean(message && /git/i.test(message));
 }
 
-export function ProjectCheckoutsCard({ project }: { readonly project: Project }) {
+/** The host has no "folder is gone" answer for list_worktrees: a deleted project folder reads as not a git repository,
+ * a deleted GOAT-made worktree as a changed identity. Only then is the folder itself looked up. */
+function mayBeMissingFolder(code: string | undefined, message: string | undefined): boolean {
+  return isNotGitRepoError(code, message) || Boolean(message && /managed worktree identity changed/i.test(message));
+}
+
+/** True only when the host says the folder does not exist; any other answer or failure is not proof. */
+async function workspaceFolderIsMissing(client: ReturnType<typeof useClient>, workspaceRoot: string): Promise<boolean> {
+  try {
+    // The trailing slash lists the folder itself instead of matching its name in the parent.
+    const partialPath = /[\\/]$/.test(workspaceRoot) ? workspaceRoot : `${workspaceRoot}/`;
+    const res = await client.command({ type: "browse_directory", partialPath });
+    return !res.ok && res.error?.reason === "path_missing";
+  } catch {
+    return false;
+  }
+}
+
+export function ProjectCheckoutsCard({
+  project,
+  onMainMissingChange,
+}: {
+  readonly project: Project;
+  /** Whether the project's main folder is gone from disk; false again as soon as the project or its folder changes. */
+  readonly onMainMissingChange?: (missing: boolean) => void;
+}) {
   const webT = useWebT();
   const client = useClient();
   const [rows, setRows] = useState<ReadonlyArray<WorktreeInventoryRow>>([]);
   const [truncated, setTruncated] = useState(false);
   const [notGitRepo, setNotGitRepo] = useState(false);
+  const [folderMissing, setFolderMissing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const requestSeq = useRef(0);
+  const reportMainMissing = useLatestRef(onMainMissingChange);
+  const reportedTarget = useRef<string | null>(null);
   const projectId = project.id;
   const workspaceRoot = project.workspaceRoot;
 
@@ -52,18 +81,31 @@ export function ProjectCheckoutsCard({ project }: { readonly project: Project })
   useEffect(() => {
     let active = true;
     const seq = ++requestSeq.current;
+    const target = JSON.stringify([projectId, workspaceRoot]);
+    if (reportedTarget.current !== target) {
+      reportedTarget.current = target;
+      reportMainMissing.current?.(false);
+    }
     setLoading(true);
     setError(null);
     setNotGitRepo(false);
+    setFolderMissing(false);
 
     void client
       .listWorktrees({ repo: workspaceRoot })
-      .then((res) => {
+      .then(async (res) => {
         if (!active || requestSeq.current !== seq) return;
         if (!res.ok) {
+          const missing =
+            mayBeMissingFolder(res.error?.code, res.error?.message) &&
+            (await workspaceFolderIsMissing(client, workspaceRoot));
+          if (!active || requestSeq.current !== seq) return;
           setRows([]);
           setTruncated(false);
-          if (isNotGitRepoError(res.error?.code, res.error?.message)) {
+          reportMainMissing.current?.(missing);
+          if (missing) {
+            setFolderMissing(true);
+          } else if (isNotGitRepoError(res.error?.code, res.error?.message)) {
             setNotGitRepo(true);
           } else {
             setError(res.error?.message ?? translate("settings.projects.checkouts.loadFailed"));
@@ -76,11 +118,13 @@ export function ProjectCheckoutsCard({ project }: { readonly project: Project })
         );
         setRows(matching);
         setTruncated(Boolean(inventory?.truncated));
+        reportMainMissing.current?.(matching.some((row) => row.main && row.missing));
       })
       .catch((err: unknown) => {
         if (!active || requestSeq.current !== seq) return;
         setRows([]);
         setTruncated(false);
+        reportMainMissing.current?.(false);
         setError(err instanceof Error ? err.message : translate("settings.projects.checkouts.loadFailed"));
       })
       .finally(() => {
@@ -123,6 +167,8 @@ export function ProjectCheckoutsCard({ project }: { readonly project: Project })
         <p role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), margin: 0 }}>
           <HostErrorText message={error} />
         </p>
+      ) : folderMissing ? (
+        <p style={{ ...text(12, MUTED), margin: 0 }}>{webT("settings.projects.checkouts.missing")}</p>
       ) : notGitRepo ? (
         <p style={{ ...text(12, MUTED), margin: 0 }}>
           {webT("settings.projects.checkouts.notGitRepo")}

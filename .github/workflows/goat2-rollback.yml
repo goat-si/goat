@@ -280,3 +280,66 @@ jobs:
             args+=(--trusted-mldsa65-public-key-file "$mldsa_pub")
           fi
           node "${args[@]}"
+
+  mirror_public:
+    name: Sync rolled-back Stable releases on goat-si/goat
+    needs: [execute_rollback]
+    if: >-
+      !cancelled() && needs.execute_rollback.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: goat2-public-mirror
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted mirror script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Demote rolled-back release on goat-si/goat
+        continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BROKEN_TAG: ${{ inputs.broken_tag }}
+        run: |
+          set -euo pipefail
+          if ! node scripts/release/mirror-public-release.ts \
+            --source-repo goat-si/goat2-releases \
+            --target-repo goat-si/goat \
+            --tag "$BROKEN_TAG" \
+            --version "${BROKEN_TAG#goat2-v}" \
+            --channel stable; then
+            echo "::warning::Public release mirror demotion failed for ${BROKEN_TAG}; canonical goat-si/goat2-releases rollback succeeded."
+            exit 1
+          fi
+
+      - name: Restore prior-known-good Stable as Latest on goat-si/goat
+        if: inputs.mode == 'rollback' && inputs.target_tag != ''
+        continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ inputs.target_tag }}
+        run: |
+          set -euo pipefail
+          if ! node scripts/release/mirror-public-release.ts \
+            --source-repo goat-si/goat2-releases \
+            --target-repo goat-si/goat \
+            --tag "$TARGET_TAG" \
+            --version "${TARGET_TAG#goat2-v}" \
+            --channel stable; then
+            echo "::warning::Public release mirror restore failed for ${TARGET_TAG}; canonical goat-si/goat2-releases rollback succeeded."
+            exit 1
+          fi

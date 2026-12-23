@@ -1,0 +1,13 @@
+{
+  "providers.install.auto": "GOAT 会为你安装 {name}，大约需要一分钟。",
+  "providers.install.downloading": "正在下载 {name}…",
+  "providers.install.downloadingPercent": "正在下载 {name}… {percent}%",
+  "providers.install.failed": "安装 {name} 失败。",
+  "providers.install.manual": "请安装 {name}，然后再次检查。",
+  "providers.install.notInstalled": "这台{machineMid}上未安装 {name}。",
+  "providers.install.reinstalling": "正在重新安装",
+  "providers.install.unpacking": "正在解压 {name}…",
+  "providers.install.unpackingPercent": "正在解压 {name}… {percent}%",
+  "providers.install.verifying": "正在检查 {name}…",
+  "providers.install.verifyingPercent": "正在检查 {name}… {percent}%"
+}

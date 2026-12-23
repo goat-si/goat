@@ -103,6 +103,11 @@ pub trait WebhookEndpointSync: Send + Sync {
         None
     }
 
+    /// The signing secret of a routine's endpoint, to take it out of what its own sender wrote.
+    fn signing_secret(&self, _task_id: &str) -> Option<super::webhook_scrub::WebhookSecret> {
+        None
+    }
+
     /// Queue an owner-made request (test or replay) for the scheduler's webhook intake.
     fn enqueue(
         &self,

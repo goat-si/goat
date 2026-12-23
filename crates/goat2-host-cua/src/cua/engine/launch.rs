@@ -333,7 +333,12 @@ impl CuaAppEngine {
                 .clipboard
                 .finish_copy(before, after);
         }
-        Ok(input_reply("invoke_menu", &reply, None))
+        let mut out = input_reply("invoke_menu", &reply, None);
+        if let Some(settle) = SettleRequest::from_args("invoke_menu", menu_args) {
+            self.settle_after_input(inner, ctx, &key, settle, &mut out)
+                .await?;
+        }
+        Ok(out)
     }
 
     /// Evaluates the per-session 1x Screen Recording permission guide gate (`DF-703`) and builds

@@ -32,6 +32,7 @@ goat2-secret-redaction.workspace = true
 goat2-host-channels.workspace = true
 goat2-host-core.workspace = true
 goat2-host-forge.workspace = true
+goat2-host-gateway.workspace = true
 goat2-host-kit.workspace = true
 goat2-host-memory.workspace = true
 goat2-host-peer.workspace = true
@@ -64,6 +65,7 @@ zeroize.workspace = true
 goat2-host-channels.workspace = true
 goat2-host-api.workspace = true
 goat2-host-core = { workspace = true, features = ["test-support"] }
+goat2-host-gateway = { workspace = true, features = ["test-support"] }
 goat2-host-ports = { workspace = true, features = ["test-support"] }
 goat2-host-scheduler.workspace = true
 goat2-host-slack = { workspace = true, features = ["test-support"] }

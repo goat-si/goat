@@ -4,6 +4,7 @@
   "browser.annotationOther": "{count} аннотаций",
   "browser.annotationsToSend": "Аннотации предпросмотра для отправки",
   "browser.ask": "Спросить",
+  "browser.bridge.uninstallConfirm": "Удалить мост? Его регистрация нужна GOAT для работы с вкладками браузера. Она будет удалена для {browsers}. Регистрации других установок GOAT останутся.",
   "browser.captureFailed": "Не удалось сделать снимок экрана",
   "browser.clipboardUnavailable": "API буфера обмена недоступен.",
   "browser.copied": "Скопировано!",

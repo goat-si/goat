@@ -16,6 +16,7 @@ import {
   type PageWaitResult,
   type PageWitnessArgs,
 } from "@goat2/secret-redaction";
+import { domSettleExpression, parseDomSettleReply, type DomSettleArgs, type DomSettleStatus } from "@goat2/browser-core/shared/domSettle";
 import { deadlineClock, refusal, toAutomationNavState, type AgentTabRef, type AutomationNavState, type AutomationRefusal } from "./AutomationPort.ts";
 import { rawNavUrlAndTitle, type ActionContext } from "./AutomationActions.ts";
 import { createDocIdentityReader, liveOriginOf } from "./AutomationSecretFence.ts";
@@ -25,6 +26,15 @@ import { expandRedactedCookies } from "./cookieEligibility.ts";
 const WITNESS_READ_MS = 250;
 /** Host-side slack over the in-page wait's own timeout. */
 const IN_PAGE_SLACK_MS = 250;
+/** Kept free before a settle step's deadline, so its answer still arrives in time. */
+const SETTLE_REPLY_RESERVE_MS = 50;
+/** Tries in a row a page may leave unanswered while one document replaces another. */
+const MAX_FAILED_SETTLE_RUNS = 20;
+const FAILED_SETTLE_RUN_PAUSE_MS = 25;
+
+export interface DomSettleResult {
+  readonly status: DomSettleStatus; readonly settled: boolean; readonly elapsedMs: number; readonly mutations: number;
+}
 
 export interface ActionProbeOptions {
   readonly backendNodeId?: number;
@@ -53,6 +63,8 @@ export interface AutomationWitnessPort {
    * element and/or normalized rendered text. null when the document went away mid-wait (a navigation): wait again.
    */
   waitInPage?(ref: AgentTabRef, args: PageWaitArgs, options?: { readonly deadlineAt?: number }): Promise<PageWaitResult | null | AutomationRefusal>;
+  /** Waits in the page until its DOM stops changing: read only, counts only, over before the deadline. */
+  domSettle?(ref: AgentTabRef, args: DomSettleArgs, options?: { readonly deadlineAt?: number }): Promise<DomSettleResult | AutomationRefusal>;
   /** Installs the action witness early (after a read), so the next action can tell a quiet page from a busy one. */
   primeWitness?(ref: AgentTabRef): void;
 }
@@ -60,6 +72,7 @@ export interface AutomationWitnessPort {
 export function createWitnessActions(ctx: ActionContext): {
   actionProbe(ref: AgentTabRef, options?: ActionProbeOptions): Promise<ActionProbeResult | AutomationRefusal>;
   waitInPage(ref: AgentTabRef, args: PageWaitArgs, options?: { readonly deadlineAt?: number }): Promise<PageWaitResult | null | AutomationRefusal>;
+  domSettle(ref: AgentTabRef, args: DomSettleArgs, options?: { readonly deadlineAt?: number }): Promise<DomSettleResult | AutomationRefusal>;
   primeWitness(ref: AgentTabRef): void;
 } {
   const readDoc = createDocIdentityReader(ctx.tabs);
@@ -153,6 +166,46 @@ export function createWitnessActions(ctx: ActionContext): {
         if (afterRun) return afterRun;
       }
       return result;
+    },
+
+    async domSettle(ref, args, options) {
+      const runInPage = ctx.tabs.runInPage;
+      if (!runInPage) return refusal("unavailable", "In-page waits are not wired on this desktop build.");
+      const started = deadlineClock();
+      const lastAnswer = (options?.deadlineAt ?? Number.POSITIVE_INFINITY) - SETTLE_REPLY_RESERVE_MS;
+      if (started >= lastAnswer) return refusal("expired", "The deadline passed before the browser acted.");
+      const until = Math.min(started + args.timeoutMs, lastAnswer);
+      const answer = (status: DomSettleStatus, mutations: number): DomSettleResult => ({
+        status, settled: status === "settled", elapsedMs: Math.round(deadlineClock() - started), mutations,
+      });
+      const dialogRefusal = () => refusal("unavailable", "A JavaScript dialog holds the page; answer it first.");
+      for (let failedRuns = 0; failedRuns < MAX_FAILED_SETTLE_RUNS; failedRuns += 1) {
+        const checked = ctx.live(ref);
+        if ("kind" in checked) return checked;
+        if (ctx.tabs.hasOpenDialog?.(ref.tabId)) return dialogRefusal();
+        const left = Math.floor(until - deadlineClock());
+        if (left <= 0) return answer("timeout", 0);
+        // One timer covers the session, the isolated world and the script: any of them can stall behind a dialog.
+        const dialog = ctx.tabs.waitForDialogOpen?.(ref.tabId);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const ran = await Promise.race([
+          runInPage(ref.tabId, domSettleExpression({ ...args, timeoutMs: left }), left + SETTLE_REPLY_RESERVE_MS),
+          ...(dialog ? [dialog.promise.then(() => "dialog" as const)] : []),
+          new Promise<"late">((resolve) => { timer = setTimeout(() => resolve("late"), left + SETTLE_REPLY_RESERVE_MS / 2); }),
+        ]).finally(() => { clearTimeout(timer); dialog?.cancel(); });
+        if (ran === "dialog" || ctx.tabs.hasOpenDialog?.(ref.tabId)) return dialogRefusal();
+        if (ran === "late") return answer("timeout", 0);
+        if (ran === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
+        if (ran === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
+        if (ran !== "unavailable") {
+          primeWitness(ref);
+          const reply = parseDomSettleReply(ran.value);
+          return reply ? answer(reply.status, reply.mutations) : refusal("unavailable", "The page did not answer the settle check.");
+        }
+        // Another document took the page's place: watch that one for the time left.
+        await new Promise((resolve) => setTimeout(resolve, FAILED_SETTLE_RUN_PAUSE_MS));
+      }
+      return refusal("unavailable", "The page kept replacing its document.");
     },
   };
 }

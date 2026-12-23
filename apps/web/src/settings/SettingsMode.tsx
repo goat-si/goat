@@ -1,5 +1,6 @@
 // Canonical 5-group · 15-page Settings paths + permanent redirects for retired legacy routes (IA-RULE-02).
 import type { ChannelPlatform } from "@goat2/contracts-rs";
+import { isMacPlatform } from "@goat2/shared/keybindings";
 import type { UiState } from "../ui-state/uiState.ts";
 
 // Canonical 15 Settings pages (5 groups):
@@ -73,6 +74,22 @@ export function parseSettingsChannel(raw: string | null | undefined): ChannelPla
   return null;
 }
 
+/** Font smoothing renders on any Mac, in the desktop app and in a browser (TypographySettings.tsx FontSmoothingRow). */
+export function isMacSettingsPlatform(): boolean {
+  return typeof navigator !== "undefined" && isMacPlatform(navigator.platform ?? "");
+}
+
+/** OS permissions render in the desktop app on macOS, Windows and Linux (PermissionsPage.tsx permissionsAvailable). */
+export function osPermissionsSettingsAvailable(): boolean {
+  const platform = typeof window === "undefined" ? undefined : window.goat2Desktop?.platform;
+  return platform === "darwin" || platform === "win32" || platform === "linux";
+}
+
+/** The certificate trust card renders only with the desktop bridge (CertTrustSettingsCard.tsx). */
+export function certTrustSettingsAvailable(): boolean {
+  return typeof window !== "undefined" && Boolean(window.goat2Desktop?.preview?.certTrust);
+}
+
 export type ResolvedSettingsRoute =
   | { readonly kind: "redirect-mode"; readonly patch: Partial<UiState> }
   | {
@@ -122,7 +139,7 @@ function resolveSecuritySystemTab(search?: Readonly<Record<string, string>>, has
   const tab = search?.tab;
   if (tab === "secrets" || tab === "os-permissions" || tab === "developer" || tab === "about") return tab;
   const h = cleanHash(hash);
-  if (h === "secrets" || h === "vault" || h === "vault-passkeys") return "secrets";
+  if (h === "secrets" || h === "vault" || h === "vault-passkeys" || h === "certificates") return "secrets";
   if (h === "developer" || h === "diagnostics") return "developer";
   if (h === "about" || h === "app-version" || h === "app-updates" || h === "open-source-licenses") return "about";
   return "os-permissions";
@@ -132,8 +149,8 @@ function resolveFleetTab(search?: Readonly<Record<string, string>>, hash?: strin
   const tab = search?.tab;
   if (tab === "table" || tab === "routing" || tab === "analysis") return tab;
   const h = cleanHash(hash);
-  if (h === "routing" || h === "tailscale" || h === "remote-mcp") return "routing";
-  if (h === "analysis") return "analysis";
+  if (h === "routing" || h === "fleet-routing-panel" || h === "tailscale" || h === "remote-mcp") return "routing";
+  if (h === "analysis" || h === "fleet-analysis-panel") return "analysis";
   return "table";
 }
 
@@ -389,7 +406,7 @@ export function resolveSettingsRoute(
       canonicalPath: SETTINGS_FLEET_PATH,
       tab,
       ...(hashAnchor ? { anchor: hashAnchor } : {}),
-      search: search.tab || hashAnchor === "routing" || hashAnchor === "analysis" ? { ...search, tab } : search,
+      search: search.tab || tab !== "table" ? { ...search, tab } : search,
       redirected: path !== SETTINGS_FLEET_PATH,
     };
   }

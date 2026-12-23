@@ -339,8 +339,9 @@ pub fn last_firing_finished_ms(task: &TaskRecord) -> Option<i64> {
 pub fn current_task_gate(
     task: &TaskRecord,
     event: &TriggerEvent,
+    now_ms: i64,
 ) -> Result<(), Option<SkipReason>> {
-    if !task.enabled || !event.matches(task) {
+    if !task.live_at(now_ms) || !event.matches(task) {
         return Err(None);
     }
     if task.last_run_status == goat2_host_ports::scheduled_tasks::LastRunStatus::Running {
@@ -638,6 +639,7 @@ impl Consumer {
     }
 
     fn event_tasks(&self) -> Result<Vec<TaskRecord>, ScheduleError> {
+        let now_ms = self.runner.now_ms();
         let store = self
             .runner
             .store()
@@ -648,7 +650,8 @@ impl Consumer {
             .list_readable_tasks()?
             .into_iter()
             .filter(|task| {
-                task.enabled && (task.schedule.is_mcp_event() || task.schedule.is_thread_event())
+                task.live_at(now_ms)
+                    && (task.schedule.is_mcp_event() || task.schedule.is_thread_event())
             })
             .collect())
     }
@@ -688,7 +691,7 @@ impl Consumer {
                     continue;
                 }
             };
-            if let Err(reason) = current_task_gate(&current, event) {
+            if let Err(reason) = current_task_gate(&current, event, now_ms) {
                 if let Some(reason) = reason {
                     tracing::debug!(task_id = %task.id, seq = event.seq(), ?reason, "mcp event trigger: firing skipped");
                 }
@@ -775,7 +778,9 @@ async fn fire(
     let Some(mut task) = runner.get_task(task_id)? else {
         return Ok(false);
     };
-    if current_task_gate(&task, event).is_err() || owned_by_task(runner, task_id, event) {
+    if current_task_gate(&task, event, runner.now_ms()).is_err()
+        || owned_by_task(runner, task_id, event)
+    {
         return Ok(false);
     }
     let nonce = uuid::Uuid::new_v4().simple().to_string();

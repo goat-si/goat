@@ -25,6 +25,7 @@ use super::engine::{now_ms, publish_status_change};
 use super::run_words::{Words, persons_words};
 use super::scheduler::{next_morning_briefing_slot, resolve_timezone};
 use super::silence::add_mute;
+use super::{watch_args, watches, web_watch};
 use crate::api::{
     BotProactiveUpdateArgs, Caller, ErrorCode, ProactiveChannelSource, ProactiveChannelTarget,
     ProactiveMuteKind as Kind, ProactiveMuteTarget, SurfaceResult,
@@ -55,12 +56,14 @@ fn main_bot(host: &Host) -> Option<BotProfile> {
         .filter(|bot| bot.archived_at.is_none())
 }
 
+fn is_main_bot(host: &Host, caller: &Caller) -> bool {
+    caller.kind == ThreadKind::Bot
+        && main_bot(host).is_some_and(|bot| bot.session_thread_id == caller.thread_id)
+}
+
 /// The person's words, or why this caller may not see or change the settings.
 fn allowed(host: &Host, caller: &Caller) -> Result<Words, Box<SurfaceResult>> {
-    let main = main_bot(host);
-    if caller.kind != ThreadKind::Bot
-        || main.is_none_or(|bot| bot.session_thread_id != caller.thread_id)
-    {
+    if !is_main_bot(host, caller) {
         return Err(Box::new(refused(
             "not_main_bot",
             "only the main bot, in its own chat with the person, can change proactive messages",
@@ -80,6 +83,16 @@ fn allowed(host: &Host, caller: &Caller) -> Result<Words, Box<SurfaceResult>> {
                 "this run holds more than the person's own unchanged messages; ask them to say it again in this chat",
             ))
         })
+}
+
+/// Whether this run is the person's own request in the main bot's chat, or the reason it is not. The
+/// same rule guards routines that a webhook or an app event starts.
+pub fn persons_request(host: &Host, caller: &Caller) -> Result<(), &'static str> {
+    match allowed(host, caller) {
+        Ok(_) => Ok(()),
+        Err(_) if !is_main_bot(host, caller) => Err("not_main_bot"),
+        Err(_) => Err("not_a_persons_request"),
+    }
 }
 
 fn repo_slug(raw: &str) -> Option<String> {
@@ -346,6 +359,7 @@ fn mutes(s: &mut ProactiveBotSettings, kind: ProactiveSourceKind) -> &mut Vec<St
 fn apply(
     current: &ProactiveBotSettings,
     change: &Change,
+    rules: &[watches::Change],
     found: &[Found],
     words: &Words,
     now: i64,
@@ -387,6 +401,9 @@ fn apply(
         }
     }
     change_channels(&mut next, current, change, found, words, now)?;
+    for rule in rules {
+        watches::apply(&mut next, rule, now)?;
+    }
     if let Some((kind, id)) = &change.mute {
         add_mute(mutes(&mut next, *kind), id)?;
     }
@@ -402,7 +419,11 @@ fn apply(
         list.retain(|m| !m.eq_ignore_ascii_case(id));
     }
     next.validate()?;
-    Ok(next.following(current))
+    // A whole object never changes the rules, so they are set after it.
+    let rules = next.sources.watches.clone();
+    let mut next = next.following(current);
+    next.sources.watches = rules;
+    Ok(next)
 }
 
 fn channel_list(s: &mut ProactiveBotSettings, source: ProactiveSourceKind) -> &mut Vec<String> {
@@ -556,6 +577,29 @@ fn change_channels(
 pub struct Request {
     change: Change,
     found: Result<Vec<Found>, Refusal>,
+    rules: Vec<watches::Change>,
+    /// The first read of each new web address.
+    reads: Vec<web_watch::Read>,
+}
+
+/// The rule changes of a call, checked against what the person said.
+fn rule_changes(
+    host: &Host,
+    settings: &ProactiveBotSettings,
+    args: &BotProactiveUpdateArgs,
+    words: &Words,
+    now: i64,
+) -> Result<Vec<watches::Change>, Refusal> {
+    let guard = host.bot_services().proactive.web_guard();
+    let timezone = settings.timezone.as_deref();
+    watch_args::changes(
+        &guard,
+        settings,
+        args,
+        words,
+        |raw| instant(raw, timezone),
+        now,
+    )
 }
 
 /// What [begin] made of a call.
@@ -568,8 +612,8 @@ pub enum Begun {
 fn invalid(refusal: Refusal) -> SurfaceResult {
     let code = match refusal.reason {
         "invalid_request" => ErrorCode::InvalidRequest,
-        "channel_not_found" => ErrorCode::NotFound,
-        "platform_unavailable" | "not_connected" => ErrorCode::Unavailable,
+        "channel_not_found" | "watch_not_found" => ErrorCode::NotFound,
+        "platform_unavailable" | "not_connected" | "address_not_readable" => ErrorCode::Unavailable,
         _ => ErrorCode::FailedPrecondition,
     };
     SurfaceResult::err(code, refusal.reason, refusal.message, refusal.retryable)
@@ -590,9 +634,10 @@ fn may_read(host: &Host, caller: &Caller, change: &Change) -> Result<(), Box<Sur
 
 /// Checks the caller and the arguments.
 pub fn begin(host: &Host, caller: &Caller, args: BotProactiveUpdateArgs) -> Begun {
-    if let Err(denied) = allowed(host, caller) {
-        return Begun::Done(denied);
-    }
+    let words = match allowed(host, caller) {
+        Ok(words) => words,
+        Err(denied) => return Begun::Done(denied),
+    };
     // Nothing to change is a question: what is watched, and when the next briefing comes.
     if args == BotProactiveUpdateArgs::default() {
         let current = host.settings_store().get().proactive_bot;
@@ -607,14 +652,38 @@ pub fn begin(host: &Host, caller: &Caller, args: BotProactiveUpdateArgs) -> Begu
     if let Err(denied) = may_read(host, caller, &change) {
         return Begun::Done(denied);
     }
+    let settings = host.settings_store().get().proactive_bot;
+    let rules = match rule_changes(host, &settings, &change.args, &words, now_ms()) {
+        Ok(rules) => rules,
+        Err(why) => return Begun::Done(Box::new(invalid(why))),
+    };
     Begun::Go(Box::new(Request {
         change,
         found: Ok(Vec::new()),
+        rules,
+        reads: Vec::new(),
     }))
 }
 
-/// Asks Slack and Discord about the channels that are not listed yet. Called without the run lock.
+/// Asks Slack and Discord about the channels that are not listed yet, and reads new web addresses. Called
+/// without the run lock.
 pub async fn look_up(host: &Host, request: &mut Request) {
+    look_up_channels(host, request).await;
+    if request.found.is_err() {
+        return;
+    }
+    let now = now_ms();
+    let first = request.rules.iter().filter_map(|rule| match rule {
+        watches::Change::Add(rule) => Some(web_watch::first_read(host, rule, now)),
+        _ => None,
+    });
+    match futures_util::future::try_join_all(first).await {
+        Ok(reads) => request.reads = reads.into_iter().flatten().collect(),
+        Err(why) => request.found = Err(why),
+    }
+}
+
+async fn look_up_channels(host: &Host, request: &mut Request) {
     let sources = host.settings_store().get().proactive_bot.sources;
     let unknown: Vec<&Wanted> = request
         .change
@@ -652,7 +721,12 @@ pub async fn finish(host: &Host, caller: &Caller, request: Request) -> SurfaceRe
         Ok(words) => words,
         Err(denied) => return *denied,
     };
-    let Request { change, found } = request;
+    let Request {
+        change,
+        found,
+        rules,
+        reads,
+    } = request;
     if let Err(denied) = may_read(host, caller, &change) {
         return *denied;
     }
@@ -683,7 +757,10 @@ pub async fn finish(host: &Host, caller: &Caller, request: Request) -> SurfaceRe
     let mut why_not = None;
     let mut before = ProactiveBotSettings::default();
     let saved = host.settings_store().update(|s| {
-        match apply(&s.proactive_bot, &change, &found, &words, now) {
+        // Against the words of now: a message may have joined, or a rule may be gone.
+        let checked = rule_changes(host, &s.proactive_bot, &change.args, &words, now)
+            .and_then(|_| apply(&s.proactive_bot, &change, &rules, &found, &words, now));
+        match checked {
             Ok(next) => before = std::mem::replace(&mut s.proactive_bot, next),
             Err(why) => why_not = Some(why),
         }
@@ -704,6 +781,9 @@ pub async fn finish(host: &Host, caller: &Caller, request: Request) -> SurfaceRe
         Some(copy) => matches!(tokio::time::timeout(HUB_WAIT, copy).await, Ok(Ok(true))),
         None => true,
     };
+    if !rules.is_empty() {
+        watches::after_save(host, &reads, now);
+    }
     let store = host.bot_services().proactive.opened();
     if let Some(store) = &store {
         // What was already collected from a removed or muted channel is not sent any more.
@@ -861,6 +941,7 @@ fn answer(
         "mutedChannels": saved.muted_channels,
         "removedChannels": saved.sources.removed_channels,
         "channelChanges": channel_changes,
+        "watches": watch_args::shown(saved, |at| local_time(at, timezone), now),
         "next": if changed && own_choice {
             "You chose this yourself. Tell the person now, in one or two short lines: which channels changed, why, and that one sentence to you undoes it (for example \"stop watching #name\")."
         } else if changed {

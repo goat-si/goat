@@ -33,6 +33,8 @@ import type { DocViewerContentsLike, DocViewerSessionLike } from "./security/doc
 import { performForceQuitAndRelaunch } from "./updates/forceQuitRelaunch.ts";
 import { registerUpdateReadinessSources } from "./updates/updateReadinessGate.ts";
 import { isPermissionGuideOpen } from "./permissions/showPermissionGuide.ts";
+import { IPC_CHANNELS } from "./ipcChannels.ts";
+import { createWindowPrivateBytesReader } from "./runtime/lowMemoryWatchdog.ts";
 import type { InstallChoice } from "./updates/DesktopUpdates.ts";
 import { createBackgroundThrottlingController } from "./window/backgroundThrottling.ts";
 
@@ -560,19 +562,28 @@ export function buildLateDesktopSubsystems(
     dataDir: deps.dataDir,
   });
   const crashRecorder = m.createDesktopCrashRecorder();
+  // Electron's metrics carry private bytes on Windows only: elsewhere main and every app window read their own.
+  const windowPrivateBytes = createWindowPrivateBytesReader<Electron.IpcMainEvent>({
+    windows: () => liveAppWindows().map(({ webContents: contents }) => ({
+      sender: contents,
+      pid: contents.getOSProcessId(),
+      send: (request) => contents.send(IPC_CHANNELS.RENDERER_MEMORY_PROBE, request),
+    })),
+    trusted: trustedInvoke,
+  });
+  const onRendererMemorySample = (event: Electron.IpcMainEvent, payload: unknown): void => windowPrivateBytes.answer(event, payload);
+  ipcMain.on(IPC_CHANNELS.RENDERER_MEMORY_SAMPLE, onRendererMemorySample);
   const watchdog = m.createLowMemoryWatchdog({
     enabled: m.lowMemoryWatchdogEnabled(process.env),
-    readAppWorkingSetBytes: () => {
-      try {
-        return app.getAppMetrics().reduce((sum, metric) => sum + (metric.memory?.workingSetSize ?? 0) * 1024, 0);
-      } catch {
-        return null;
-      }
-    },
+    readAppMetrics: () => app.getAppMetrics(),
+    readPrivateBytes: (report) => Promise.allSettled([
+      process.getProcessMemoryInfo().then((memory) => report(process.pid, memory.private * 1024)),
+      windowPrivateBytes.read(report),
+    ]),
     reclaimMainHeap: (reason) => idleHeapReclaim.reclaimUnderPressure(reason),
     reclaimRenderers: deps.reclaimRenderersOnPressure,
-    publishEvent: (event) => {
-      desktopMemtrace.recordEvent(`watchdog:${event.severity}`, event.reason);
+    publishEvent: (event, kind) => {
+      desktopMemtrace.recordEvent(`${kind === "trigger" ? "watchdog" : "watchdog-level"}:${event.severity}`, event.reason);
       rpc.publish("memory:watchdog", event);
     },
     log,
@@ -626,6 +637,7 @@ export function buildLateDesktopSubsystems(
       app.removeListener("browser-window-focus", onWindowFocus);
       app.removeListener("child-process-gone", onChildProcessGone);
       powerMonitor.removeListener("resume", onPowerResume);
+      ipcMain.removeListener(IPC_CHANNELS.RENDERER_MEMORY_SAMPLE, onRendererMemorySample);
       watchdog.dispose();
       desktopMemtrace.dispose();
       idleHeapReclaim.dispose();

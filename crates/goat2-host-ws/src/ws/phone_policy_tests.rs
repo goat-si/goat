@@ -92,6 +92,15 @@ fn proactive_privileged_actions_and_settings_require_settings_write() {
         proactive_frame(ProactiveAction::UpdateDiscordToken {
             token: Some("secret".into()),
         }),
+        proactive_frame(ProactiveAction::AddWatch {
+            terms: Vec::new(),
+            url: Some("https://example.com/feed".into()),
+            channels: Vec::new(),
+            expires_at_ms: None,
+        }),
+        proactive_frame(ProactiveAction::RemoveWatch {
+            watch_id: "watch_1".into(),
+        }),
     ];
     let without_settings_write = ["orchestration:read", "orchestration:operate"];
     for frame in &privileged {
@@ -400,6 +409,7 @@ fn nonlocal_scheduled_task_responses_strip_gate_script_and_timeout() {
         webhook_auth: Some("url_token".into()),
         webhook_path: Some("/v1/hooks/sched_gate/WEBHOOK_TOKEN_CANARY_5531".into()),
         capture_mode: Some(false),
+        expires_at: None,
     };
     let task_json = base_task("sched_gate_1", inline_json_prompt);
     let task_toml = base_task("sched_gate_2", inline_toml_prompt);
@@ -638,6 +648,7 @@ fn phone_routine_writes_never_carry_team_routines_and_rotation_replies_are_redac
         webhook_auth: Some("hmac".into()),
         webhook_path: Some("/v1/hooks/sched_hook/ROTATION_TOKEN_CANARY_7741".into()),
         capture_mode: Some(false),
+        expires_at: None,
     };
     let mut value = goat2_contracts::CommandValue {
         scheduled_task_webhook_rotation: Some(Box::new(
