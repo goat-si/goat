@@ -2545,3 +2545,111 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         "untouched account `personal` must remain signed in after revoking `work`"
     );
 }
+
+/// A disconnect finds a thread through the entry the gateway writes, so the entry must exist before
+/// data can come back, and must not exist when nothing was sent.
+#[tokio::test]
+async fn a_google_request_is_recorded_before_it_is_sent_and_never_sent_unrecorded() {
+    use goat2_contracts::ConnectorPlacement;
+    use goat2_host_ports::connectors::ConnectorService;
+    use goat2_host_ports::connectors::registry::ToolSurfaceDescriptor;
+
+    struct AtLine41;
+    impl McpOAuthScope for AtLine41 {
+        fn allows(&self, _thread_id: &str, _server: &str) -> bool {
+            true
+        }
+        fn log_position(&self, _thread_id: &str) -> Option<u64> {
+            Some(41)
+        }
+    }
+
+    let e = env().await;
+    let upstream = format!("{}/mcp", base(&e.fake));
+    e.settings
+        .update(|s| {
+            s.mcp_servers.insert(
+                "gmail".into(),
+                McpServerConfig::Http {
+                    enabled: true,
+                    url: upstream.clone(),
+                    headers: Default::default(),
+                },
+            );
+        })
+        .unwrap();
+    let started = e
+        .broker
+        .begin_login(login("gmail"), REDIRECT)
+        .await
+        .unwrap();
+    let cb = browser(&started.authorization_url).await;
+    e.broker.complete_login(cb).await.unwrap();
+
+    let svc = ConnectorService::open(e.dir.path()).unwrap();
+    svc.install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
+        .unwrap();
+    let tool = |name: &str, read_only: bool| ToolSurfaceDescriptor {
+        name: name.into(),
+        read_only_hint: Some(read_only),
+        destructive_hint: Some(false),
+        schema_digest: format!("sha256:{name}"),
+    };
+    svc.record_observed_tools_for_account(
+        "gmail",
+        None,
+        &[tool("list_messages", true), tool("send_message", false)],
+        &["127.0.0.1".into()],
+    )
+    .unwrap();
+    let hash = svc.registry.get("gmail").unwrap().surface_hash;
+    svc.registry.record_human_reconsent("gmail", &hash).unwrap();
+    svc.mark_cached_tools_consented("gmail", &hash);
+    e.broker.set_scope(Arc::new(AtLine41));
+    e.broker.set_connectors_service(svc.clone());
+
+    let addr = serve(gateway_router(e.broker.clone())).await;
+    let call = async |thread: &str, body: Value| {
+        let token = e
+            .broker
+            .mint_gateway_token(thread, "gmail", &upstream, &Default::default());
+        reqwest::Client::new()
+            .post(format!("http://{addr}/mcp/gateway/gmail"))
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    let request = |method: &str, name: &str| {
+        json!({"jsonrpc": "2.0", "id": 1, "method": method,
+               "params": {"name": name, "arguments": {}}})
+    };
+    let sent = || e.fake.upstream_auth_seen.lock().unwrap().len();
+
+    assert!(call("t1", request("tools/list", "")).await.is_success());
+    assert_eq!(
+        call("t1", request("tools/call", "send_message")).await,
+        reqwest::StatusCode::FORBIDDEN
+    );
+    assert!(svc.google_access.threads("gmail").is_empty());
+
+    assert!(
+        call("t1", request("tools/call", "list_messages"))
+            .await
+            .is_success()
+    );
+    let threads = svc.google_access.threads("gmail");
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].thread_id.as_str(), "t1");
+    assert_eq!(threads[0].after_seq, Some(41));
+
+    std::fs::remove_dir_all(e.dir.path().join("connector-access")).unwrap();
+    let before = sent();
+    assert_eq!(
+        call("t2", request("tools/call", "list_messages")).await,
+        reqwest::StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(sent(), before, "an unrecorded request must not be sent");
+}

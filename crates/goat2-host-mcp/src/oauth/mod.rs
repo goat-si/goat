@@ -61,6 +61,11 @@ pub trait McpOAuthScope: Send + Sync {
         None
     }
 
+    /// The last line of `thread_id`'s log. None when it is not known.
+    fn log_position(&self, _thread_id: &str) -> Option<u64> {
+        None
+    }
+
     /// The id of the bot that owns `thread_id`, if any (per-bot read-only allows, lane W2-B12).
     fn bot_id(&self, _thread_id: &str) -> Option<String> {
         None
@@ -225,6 +230,28 @@ impl McpOAuthBroker {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .and_then(|s| s.bot_bindings(thread_id))
+    }
+
+    /// Record durably that `thread_id` is about to receive data from `server`, when that is a
+    /// Google Workspace connector. The caller must not send the request when this fails: a
+    /// disconnect could then not find what came back.
+    pub(crate) fn record_google_access(&self, server: &str, thread_id: &str) -> Result<(), String> {
+        let Some(svc) = self.connectors_service() else {
+            return Ok(());
+        };
+        let preset = svc.registry.get(server).and_then(|r| r.catalog_preset_id);
+        let after_seq = self
+            .scope
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|s| s.log_position(thread_id));
+        svc.google_access.record(
+            preset.as_deref().unwrap_or(server),
+            &goat2_contracts::ThreadId::from(thread_id),
+            after_seq,
+            &goat2_host_kit::util::now_rfc3339(),
+        )
     }
 
     pub(crate) fn bot_id_for(&self, thread_id: &str) -> Option<String> {

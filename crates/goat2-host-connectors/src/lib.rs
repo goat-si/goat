@@ -5,6 +5,7 @@
 
 pub mod auto_review;
 pub mod catalog;
+pub mod google_ledger;
 pub mod health;
 pub mod peer_proxy;
 pub mod policy;
@@ -107,6 +108,8 @@ pub struct ConnectorService {
     pub tool_tiers: tool_policy::ToolTierStore,
     /// Per-bot read-only "always allow" records, kept apart from standing grants.
     pub bot_read_only_allows: tool_policy::BotReadOnlyAllowStore,
+    /// Which threads received Google Workspace data, for a disconnect.
+    pub google_access: google_ledger::GoogleAccessLedger,
     /// The host's tool-less auto-review classifier; unset means every auto review escalates.
     auto_review_classifier: std::sync::OnceLock<Arc<dyn auto_review::AutoReviewClassifier>>,
 }
@@ -119,8 +122,10 @@ impl ConnectorService {
         let tool_tiers = tool_policy::ToolTierStore::open(data_dir).map_err(|e| e.to_string())?;
         let bot_read_only_allows =
             tool_policy::BotReadOnlyAllowStore::open(data_dir).map_err(|e| e.to_string())?;
+        let google_access = google_ledger::GoogleAccessLedger::open(data_dir)?;
         Ok(Arc::new(Self {
             data_dir: data_dir.to_path_buf(),
+            google_access,
             registry,
             standing_grants,
             provenance: RunProvenanceTracker::default(),

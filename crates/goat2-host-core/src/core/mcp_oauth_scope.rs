@@ -48,6 +48,11 @@ impl McpOAuthScope for HostOAuthScope {
         }
     }
 
+    fn log_position(&self, thread_id: &str) -> Option<u64> {
+        let inner = self.0.upgrade()?;
+        inner.store.last_seq(&ThreadId::from(thread_id))
+    }
+
     fn bot_id(&self, thread_id: &str) -> Option<String> {
         match self.resolve(thread_id)?.2 {
             OwningBotResolution::Found(bot) => Some(bot.bot_id.as_str().to_owned()),

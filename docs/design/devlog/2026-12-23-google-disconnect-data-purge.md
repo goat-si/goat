@@ -268,11 +268,34 @@ log segments, blob pack, torn tail, `card.json` and card index, so the search th
 - NOT RUN: tests of `goat2-host-core` for the actor change, which has only been compiled so far.
 - Clippy with three jobs was killed for lack of memory on this machine (15 GB). One job works.
 
+### Work item 2, first part: the access ledger
+
+Done: `GoogleAccessLedger` in `goat2-host-connectors` keeps one durable entry per connector and thread, with the log's last line
+at the first request. The gateway writes it for `tools/call`, `resources/read` and `prompts/get` right before the request leaves,
+and the approved draft path does the same. When the entry cannot be written, the request is not sent. Requests that policy
+refuses leave no entry.
+
+Two choices differ from Revision 3 or widen the range:
+
+- The entry has no session generation. The line number alone sets the start, and the actor already drops items of an older
+  generation.
+- A request that the connector rejects after it was sent (for example 401) still leaves an entry, so the thread counts as affected.
+
+| Check on 2026-12-23 | Result |
+|---|---|
+| `cargo test -p goat2-host-connectors` | 40 passed |
+| `cargo test -p goat2-host-mcp --lib oauth` | 77 passed |
+| Clippy with `-D warnings` for both crates, all targets | Clean |
+| `cargo check -p goat2-host-core` | Clean |
+
+Open in work item 2: the ledger signal to the actor (B4), the affected set across threads, the journal, the purge fence and
+the terminal UI mark (B6).
+
 ## Phase record
 
 | Phase | State |
 |---|---|
 | Plan | Written 2026-12-23. The `cxc` command is not installed here, so this file is the record |
 | Audit | Round 1 (Opus 5.6, high): FAIL with 2 P0 and 10 P1. Revision 2 answered each. Round 2: FAIL with 6 blocking items, all fixes adopted in Revision 3 |
-| Build | Work item 1 done, items 2 to 4 open |
+| Build | Work item 1 done, item 2 started, items 3 and 4 open |
 | Check, Review | Not started |
