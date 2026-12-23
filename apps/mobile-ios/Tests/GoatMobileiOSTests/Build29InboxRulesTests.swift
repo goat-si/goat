@@ -128,6 +128,37 @@ final class Build29InboxRulesTests: XCTestCase {
         XCTAssertEqual(pair.sent().map { $0.params["outcome"] as? String }, ["decline"])
     }
 
+    func testALateUndoTapDoesNotOpenAnAnswerThatWasSent() async throws {
+        let pair = try await pair(), model = InboxViewModel(scheduler: ManualInboxUndoScheduler())
+        await pair.list(Self.ownerEnv, [whole("a1")])
+        let item = try XCTUnwrap(pair.client.frames.liveInboxItems().first), client = pair.client
+        let answerID = try XCTUnwrap(model.beginAnswer(for: item, shown: "a1", client: client))
+        model.undoStaged(itemID: item.id)
+        let second = await model.respondApprovalNow(item: item, action: .deny, client: client, shown: "a1")
+        XCTAssertFalse(second)
+        try await client.resolveDecision(decisionID: answerID, action: .approve)
+        XCTAssertEqual(pair.sent().map { $0.params["outcome"] as? String }, ["accept"])
+    }
+
+    func testAnAnswerThatWasRefusedLaterCanBeReadAgainAfterAFailedRead() async throws {
+        let host = try await Host(), model = InboxViewModel()
+        host.server.lines = [approval("a1")]
+        let item = try await host.list(Host.summary("approval", "Run a command"))
+        await model.loadRequest(item, client: host.client)
+        let sent = await model.respondApprovalNow(item: item.answerable(true), action: .approve, client: host.client, shown: "a1")
+        XCTAssertTrue(sent)
+        model.noteRefusedAnswers([RefusedOfflineApproval(
+            id: InboxOutboxEntryID.approval("a1", key: UUID().uuidString), environmentID: Host.hubEnv, machineID: Host.workerNode,
+            threadID: Host.thread, reason: nil
+        )])
+        host.server.readFails = true
+        await model.loadRequest(item, client: host.client)
+        XCTAssertEqual(model.access(for: item, client: host.client).state, .unreachable, "Retry is offered")
+        host.server.readFails = false
+        await model.loadRequest(item, client: host.client)
+        XCTAssertEqual(model.access(for: item, client: host.client).state, .ready)
+    }
+
     func testARequestThatTheComputerCallsClosedIsNotOfferedAgain() async throws {
         let pair = try await pair(), model = InboxViewModel()
         await pair.list(Self.ownerEnv, [whole("a1")])
@@ -172,6 +203,14 @@ final class Build29InboxRulesTests: XCTestCase {
         XCTAssertEqual(outcome, .accepted)
         XCTAssertEqual(pair.sent().last?.environmentID, Self.ownerEnv)
         XCTAssertEqual(pair.sent().last?.params["threadId"] as? String, Host.thread)
+    }
+
+    func testANotificationWithoutAComputerNeverReachesAnotherThread() async throws {
+        let pair = try await pair()
+        pair.client.frames.recordThreadRequestTarget(requestID: "same", environmentID: Self.ownerEnv, threadID: "thr-other")
+        let asked = InboxAnswerRef(threadID: Host.thread, requestID: "same").decisionID
+        XCTAssertThrowsError(try pair.client.resolveInboxRPCTarget(decisionID: asked))
+        XCTAssertEqual(try pair.client.resolveInboxRPCTarget(decisionID: InboxAnswerRef(threadID: "thr-other", requestID: "same").decisionID).rawThreadID, "thr-other")
     }
 
     func testANotificationForASummaryReadsTheThreadFirst() async throws {

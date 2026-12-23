@@ -65,6 +65,10 @@ extension LiveGoatCoreClient {
             }
         } else {
             (environmentID, threadID) = try resolveDecisionTarget(decisionID: requestID)
+            // The id alone can lead to another thread than the one a notification names.
+            if let named = thread?.threadId, (Self.parseRemoteThreadPrefix(named)?.rawThreadID ?? named) != threadID {
+                throw InboxAnswerError(.NotFound)
+            }
         }
         if machine == nil,
            let record = frames.threadList.lifecycleRecord(forScopedID: HostScopedThreadID.format(environmentID: environmentID, threadID: threadID)),

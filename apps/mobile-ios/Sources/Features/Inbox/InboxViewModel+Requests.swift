@@ -46,7 +46,8 @@ extension InboxViewModel {
         access.state = switch state.phase {
         // The card stays while its answer is on its way.
         case .submitting: .ready
-        case .ready where loaded == nil && row.readiness != .ready: .loading
+        // An answer was taken back, and its content has to be read again.
+        case .ready where loaded == nil && row.readiness != .ready: unreadableRequests.contains(item.id) ? .unreachable : .loading
         default: state.phase
         }
         return access
@@ -151,6 +152,7 @@ extension InboxViewModel {
             return
         }
         if [.needsLoading, .unreachable, .stale].contains(listed.phase) { apply(.load, to: item.id) }
+        if unreadableRequests.contains(item.id) { unreadableRequests.remove(item.id) }
         let route = Self.threadRoute(of: item)
         do {
             let request = try await loader.loadInboxRequest(
@@ -170,6 +172,7 @@ extension InboxViewModel {
                 setState(listed, of: item.id)
             } else {
                 apply(.loadFailed, to: item.id)
+                unreadableRequests.insert(item.id)
             }
         }
     }

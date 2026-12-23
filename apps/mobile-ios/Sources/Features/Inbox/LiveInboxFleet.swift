@@ -112,7 +112,9 @@ extension LiveGoatCoreClientFrames {
         let rows = currentInboxFleet.rows()
         return lock.withLock {
             let cards = inboxByEnv.mapValues { Dictionary($0.map { ($0.id, $0) }) { first, _ in first } }
-            return rows.compactMap { cards[$0.environmentId]?[$0.itemId] }
+            // Two hubs can give one item id to two requests of a thread for a moment. The newest one is shown.
+            var seen: Set<String> = []
+            return rows.compactMap { seen.insert($0.itemId).inserted ? cards[$0.environmentId]?[$0.itemId] : nil }
         }
     }
 
