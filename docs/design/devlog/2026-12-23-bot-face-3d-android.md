@@ -37,12 +37,15 @@ All paths are under `apps/mobile-android/app/src/main/java/si/goat/mobile`.
   out. Without the 52 dp, a phone of 360 x 780 or 360 x 800 would get 96 or 72 dp depending on 2 dp of its status bar.
   Now each size in the PRD's table is 5 dp or more from the next step, with status bars of 24 to 40 dp and navigation
   bars of 24 to 48 dp. Above a font scale of 1.3 there is no face. The title moves from the bar to below the face,
-  because the PRD puts the face above the title. All of this is decided once, from the page at rest.
+  because the PRD puts the face above the title. This is decided once for a screen, its bars and a text size. A camera that
+  is on from the start does not delay it, and the card counts with its height at rest. When the screen changes during a
+  pairing, the face keeps its size and is decided for again afterwards.
 - A face that stops leaves its engine with the arbiter. The same bot goes on with it, in the same place or another one,
   from the still picture and after the time in between. A new engine would not know that the bot has just turned, and
   would turn again. The screen has one engine, moving or kept. It is closed when another bot starts to move or when the
   face that used it last leaves. So a bot does start afresh after another bot moved, or after its row was scrolled away.
-- A touch on a failed face that has shaken its head starts from the end of the shake.
+- A touch on a failed face that has shaken its head starts from the end of the shake. When such a face stops in the middle
+  of a move, it shows the end of that move, with the head down.
 - A build without the library draws the plain still faces of before (`BotAvatar`). Hosted unit tests are such a build.
 - The face of the first connection sleeps only until pairing begins. On a near network the code can come before the 0.8 s
   are over. While both show the code the face is awake and looks at the field, and it connects before and after that.
@@ -50,32 +53,34 @@ All paths are under `apps/mobile-android/app/src/main/java/si/goat/mobile`.
 
 ## Checks
 
-#7162 was merged at `feea163bb6`. The page rule for the first connection, the engine that goes on after a stop and the still
-face in a cross-thread card came after it. These runs are on goat2 `3c7479401e` with those three, on Linux.
+#7162 was merged at `feea163bb6`. #7177 has what came after it. These runs are on that branch with goat2 `b21a10f85d`, on
+Linux.
 
-- `:app:testPreviewDebugUnitTest`: 5549 tests, 0 failed, 17 skipped. That build has no Rust library.
-- With the Rust library built for the test machine, the 80 face and first connection tests pass and none is skipped. With
-  the same library, `:app:contactSheetPreviewDebug` drew the face, bot and pairing screens again.
+- `:app:testPreviewDebugUnitTest`: 5556 tests, 0 failed, 19 skipped. That build has no Rust library.
+- With the Rust library built for the test machine, the 87 face, first connection and cross-thread tests pass and none is
+  skipped. With the same library, `:app:contactSheetPreviewDebug` drew the face, bot and pairing screens again.
 - No recomposition per frame: `BotFaceComposeTest` counts the changes of the recomposer while pictures are drawn, and the
   count stays the same. No frames at rest: `BotFaceMotionTest` asks the frame clock whether somebody waits for one, and
   `BotFaceComposeTest` that nothing is drawn.
 - Tests that fail without their fix, with the real engine: a bot that has just turned turns again after 1 s away, and a
   touch shakes a failed head again. Also a chat that did not follow how its last run ended, a fast tilted swipe that turned
   the head instead of scrolling, and a first connection face that went away for a frame when the navigation bar changed.
-- Independent review: two rounds before `c5c0c03582` and one of the changes up to `bf6d27f19f`, no P0 or P1. What came after
-  #7162 is tested, not reviewed.
+  And the four findings of the last review: no face when the camera was already allowed, a size that stayed wrong after the
+  screen changed during a pairing or with the camera refused, and a failed face frozen in the middle of a move.
+- Independent review: two rounds before `c5c0c03582`, one of the changes up to `bf6d27f19f` and one of #7177 at
+  `9ca41623d7`, no P0 or P1. The fixes for the four P2 of the last one are tested, not reviewed.
 - A `--tests` filter turns off the separate processes for Compose tests. With many bot classes in one filter, chat tests
   then fail at "Loading messages", also without this work.
 
 Size of the installed, stripped library, against the same tree without the engine. The limit is 150 KB per ABI. The first
 version parsed the rig's JSON at run time. #7164 turned it into constant tables.
 
-| ABI | with #7149 | with the tables, at `bba3260d35` before #7164 was merged |
+| ABI | with #7149 | goat2 `3c7479401e`, with #7164 |
 |---|---|---|
-| armeabi-v7a | +246,424 | +85,312 |
-| arm64-v8a | +325,512 | +101,448 |
+| armeabi-v7a | +246,424 | +85,440 |
+| arm64-v8a | +325,512 | +93,256 |
 | x86 | +418,552 | +122,304 |
-| x86_64 | +383,440 | +111,440 |
+| x86_64 | +383,440 | +111,360 |
 
 NOT RUN: everything on an emulator or a phone (live captures, recordings, frame statistics, time per step), TalkBack, a
 signed or minified release build.
