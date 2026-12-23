@@ -1,0 +1,14 @@
+{
+  "providers.sidebar.addCustomProvider": "カスタムプロバイダーを追加",
+  "providers.sidebar.addPill": "+ 追加",
+  "providers.sidebar.addQuery": "「{query}」を追加",
+  "providers.sidebar.availableToAdd": "追加できるもの",
+  "providers.sidebar.checkAll": "すべてのプロバイダーを再確認",
+  "providers.sidebar.checkFailed": "確認に失敗しました",
+  "providers.sidebar.checkedAgo": "{ago} に確認",
+  "providers.sidebar.clearSearch": "検索をクリア",
+  "providers.sidebar.customProvider": "カスタムプロバイダー",
+  "providers.sidebar.noMatch": "一致するプロバイダーはありません。",
+  "providers.sidebar.search": "プロバイダーを検索",
+  "providers.sidebar.title": "プロバイダー"
+}

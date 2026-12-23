@@ -1,3 +1,4 @@
+import "../i18n/groups/providers.ts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useWebT, webT } from "../i18n/index.ts";
 import { newId } from "../host/client.ts";

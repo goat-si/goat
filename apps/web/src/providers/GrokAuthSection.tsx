@@ -1,6 +1,7 @@
 // Settings > Providers Grok dual-slot auth switch & Private Inference guard controls.
 // Both slots persist simultaneously in isolated GROK_HOME folders (grok-unified / grok-legacy-sub)
 // with zero re-login on switch and zero collision against ~/.grok or ~/.opencodex.
+import "../i18n/groups/providers.ts";
 import { useState } from "react";
 import type { ServerProviderEntry } from "./wire.ts";
 import { useAction, useProviderCall } from "./context.tsx";
