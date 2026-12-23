@@ -52,6 +52,8 @@ internal data class ConnectorDetails(
     val instructions: Map<String, String> = emptyMap(),
     /** Null when the computer does not say. */
     val githubConnected: Boolean? = null,
+    /** ConnectAppsInput.googleConnectionsOpen of the same answer. */
+    val googleConnectionsOpen: Boolean = false,
 ) {
     companion object {
         fun parse(root: JSONObject): ConnectorDetails {

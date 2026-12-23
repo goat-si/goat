@@ -346,7 +346,8 @@ internal object LiveSettingsSuiteParsers {
     fun parseConnectorsSnapshot(root: JSONObject, bindings: BotConnectorBindings?): ConnectorsSnapshot {
         val surfaceHashes = LinkedHashMap<String, String>()
         // The same rules as Connect apps, so both pages say the same about an app.
-        val rules = ConnectAppsProjection.project(parseConnectApps(root, emptyList()), ConnectAppsLocal()).apps.filter { it.connectorId != null }.associateBy { it.connectorId }
+        val apps = parseConnectApps(root, emptyList())
+        val rules = ConnectAppsProjection.project(apps, ConnectAppsLocal()).apps.filter { it.connectorId != null }.associateBy { it.connectorId }
         val connectors = root.optJSONArray("connectors").mapObjects { c ->
             val id = c.optNonBlank("id", "name").ifBlank { return@mapObjects null }
             val enabled = c.optBoolean("enabled", true)
@@ -381,6 +382,8 @@ internal object LiveSettingsSuiteParsers {
             }
             val origin = a.optJSONObject("origin")
             val offered = a.optJSONArray("allowedScopes").toNonBlankStrings()
+            val isGoogle = isGoogleWorkspaceConnector(connectorId, url = a.optNullableString("serverUrl")) || rules[connectorId]?.sharesGoogleData == true ||
+                apps.catalog.any { it.id == connectorId && it.googleWorkspace }
             SettingsConnectorApproval(
                 id = id,
                 name = a.optNonBlank("displayName", "toolName", "name").ifBlank { connectorId.ifBlank { id } },
@@ -410,9 +413,10 @@ internal object LiveSettingsSuiteParsers {
                 heldReason = a.optString("reason"),
                 allowedScopes = SettingsApprovalScope.entries.filter { it.wire in offered }.toSet(),
                 expiresAtMs = a.optLong("expiresAtMs", 0L).takeIf { it > 0L },
+                canApprove = kind != SettingsConnectorApprovalKind.INSTALL || !isGoogle || apps.googleConnectionsOpen,
             )
         }
-        return ConnectorsSnapshot(connectors, approvals, parseConnectorGrants(root), surfaceHashes, parseConnectApps(root, approvals))
+        return ConnectorsSnapshot(connectors, approvals, parseConnectorGrants(root), surfaceHashes, apps.copy(approvals = approvals))
     }
 
     /** The catalog next to what is installed. Fields an older computer leaves out stay null or false, so nothing is promised for it. */
@@ -464,6 +468,8 @@ internal object LiveSettingsSuiteParsers {
         aiTransfer = HostAiTransfer.parse(root.optJSONObject("googleAiTransfer")),
         aiTransferPerProvider = root.optJSONObject("googleAiTransferPerProvider").mapValues { all, provider -> HostAiTransfer.parse(all.optJSONObject(provider)) },
         aiTransferPerBot = root.optJSONObject("googleAiTransferPerBot").mapValues { all, bot -> HostAiTransfer.parse(all.optJSONObject(bot)) },
+        // Only a real true counts. optBoolean would also take the word "true".
+        googleDisconnectPurgeSupported = root.opt("googleDisconnectPurgeSupported") == true,
     )
 
     private fun <T : Any> JSONObject?.mapValues(value: (JSONObject, String) -> T?): Map<String, T> =

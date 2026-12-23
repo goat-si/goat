@@ -35,6 +35,12 @@ internal fun isGoogleWorkspaceConnector(id: String, category: String? = null, ur
     return category == "google_workspace" || id.lowercase() in GOOGLE_WORKSPACE_IDS || host == "googleapis.com" || host.endsWith(".googleapis.com")
 }
 
+/** True for the address a Google sign-in ends on: Google repeats the scopes and names itself as the issuer. */
+internal fun isGoogleSignInReturn(address: String): Boolean {
+    val text = runCatching { java.net.URLDecoder.decode(address, "UTF-8") }.getOrDefault(address).lowercase()
+    return "googleapis.com/auth/" in text || "accounts.google.com" in text
+}
+
 /** What an approval of a held connector action covers (crates/goat2-contracts/src/connector.rs ApprovalDecisionScope). */
 enum class SettingsApprovalScope(val wire: String) {
     ONCE("once"),

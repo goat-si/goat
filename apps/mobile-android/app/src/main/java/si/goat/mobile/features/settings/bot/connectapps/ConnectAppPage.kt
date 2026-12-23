@@ -64,6 +64,7 @@ internal fun ConnectAppPage(
             }
             app.failureDetail?.let { Text(it, style = GoatType.Caption, color = colors.foregroundMuted) }
             val label = when {
+                app.action == ConnectAppAction.UNAVAILABLE -> null
                 app.state == ConnectAppState.NEEDS_RECONSENT -> stringResource(R.string.connect_apps_allow)
                 app.action.pressable && (app.action != ConnectAppAction.REVIEW || app.reconfirm) -> stringResource(app.action.labelRes)
                 else -> null

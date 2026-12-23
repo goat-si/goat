@@ -65,7 +65,19 @@ class ConnectAppsScreenTest {
         }.also { screen = it }
     }
 
-    private fun computer(vararg connectors: JSONObject, change: JSONObject.() -> Unit = {}) = LiveComputer(two).also { it.snapshot = Wire.snapshot(*connectors, change = change) }
+    private fun computer(vararg connectors: JSONObject, change: JSONObject.() -> Unit = {}) = LiveComputer(two).also {
+        it.snapshot = Wire.snapshot(*connectors) {
+            googleOpen()
+            change()
+        }
+    }
+
+    /** The bot moves to another AI, and the computer sends its ruling on that one. */
+    private fun LiveComputer.answerWith(driver: String, policy: String = "personal_plan_confirm", source: String = "subscription_oauth", plan: String? = null, reason: String? = null) {
+        useAi(driver, source = source, plan = plan)
+        snapshot.put("googleAiTransfer", Wire.ruling(policy, "$driver-$source-$plan", driver) { put("reason", reason) })
+        controller.refresh()
+    }
 
     @Test
     fun theFirstScreenIsPlainKoreanAndPromisesOnlyWhatItCanDo() = runTest {
@@ -96,7 +108,7 @@ class ConnectAppsScreenTest {
         controller.open("gmail")
         ui.settle()
         assertTrue("${ui.texts()}", ui.has("Add it on your computer") && ui.has("Open GOAT on Mac Studio.") && ui.has("Go to Settings, then Connectors, and add Gmail."))
-        live.snapshot = Wire.snapshot(Wire.connector("gmail", "needs_auth", "needs_auth"))
+        live.snapshot = Wire.snapshot(Wire.connector("gmail", "needs_auth", "needs_auth")) { googleOpen() }
         ui.click("Check again")
         ui.await("the way on") { ui.canClick("Set up") }
         assertTrue(live.requests.none { it.first == "POST" })
@@ -132,7 +144,7 @@ class ConnectAppsScreenTest {
         korean()
         val live = computer(Wire.connector("google-calendar", "needs_auth", "needs_auth"))
         var ui = show(live)
-        live.useAi("codex", plan = "plus")
+        live.answerWith("codex", plan = "plus")
         ui.await("the apps") { ui.has("Google Calendar") }
         ui.click("Google Calendar, 설정하기")
         listOf(
@@ -148,13 +160,13 @@ class ConnectAppsScreenTest {
         assertFalse("Reading is no consent", ui.canClick("동의하고 연결"))
         ui.capture("consent-personal-ko")
         ui.click("취소")
-        live.useAi("claudeAgent", plan = "max")
+        live.answerWith("claudeAgent", plan = "max")
         ui.click("Google Calendar, 설정하기")
         assertTrue("A personal Claude plan has the empty box and the dead button", ui.isChecked(AGREE_KO) == false && !ui.canClick("동의하고 연결"))
         ui.capture("consent-personal-claude-ko")
         assertTrue("Korean ends the name right: ${ui.texts()}", ui.has("일정 내용이 Anthropic으로 전송됩니다."))
         ui.click("취소")
-        live.useAi("codex", source = "byok_api_key")
+        live.answerWith("codex", "commercial_or_api_confirm", source = "byok_api_key")
         ui.click("Google Calendar, 설정하기")
         assertTrue("${ui.texts()}", ui.has("요청과 설정한 루틴(예약 작업)을 처리하는 데 필요한 일정 내용이 OpenAI로 전송됩니다.") && !ui.has("학습"))
         assertTrue("An API key needs a yes but no box", ui.canClick("동의하고 연결") && ui.isChecked(AGREE_KO) == null)
@@ -167,7 +179,7 @@ class ConnectAppsScreenTest {
         korean()
         val live = computer(Wire.connector("google-calendar", "needs_auth", "needs_auth"))
         val ui = show(live, dark = true)
-        live.useAi("claudeAgent", plan = "max")
+        live.answerWith("claudeAgent", plan = "max")
         ui.await("the apps") { ui.has("Google Calendar") }
         ui.click("Google Calendar, 설정하기")
         assertTrue("The question names Claude", ui.has("Google 데이터를 Claude에 보낼까요?") && ui.isChecked(AGREE_KO) == false && !ui.canClick("동의하고 연결"))
@@ -189,7 +201,7 @@ class ConnectAppsScreenTest {
         korean()
         val live = computer(Wire.connector("google-calendar", "needs_auth", "needs_auth")) { googleHasOneTap() }
         val ui = show(live)
-        live.useAi("antigravity", source = "byok_api_key")
+        live.answerWith("antigravity", "free_gemini_blocked", source = "byok_api_key", reason = "gemini_api_key_unverified_billing")
         ui.await("the apps") { ui.has("Google Calendar") }
         ui.click("Google Calendar, 로그인")
         assertTrue("${ui.texts()}", ui.has("무료 Gemini API는 입력 내용을 제품 개선에 사용할 수 있어 Google 데이터를 보내지 않습니다. 다른 AI를 선택해 주세요."))

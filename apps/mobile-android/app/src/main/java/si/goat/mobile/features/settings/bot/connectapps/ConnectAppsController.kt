@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.core.transport.FleetMachine
 import si.goat.mobile.core.transport.FleetStatus
 import si.goat.mobile.features.settings.bot.ConnectorOAuthOutcome
+import si.goat.mobile.features.settings.bot.isGoogleSignInReturn
 
 internal enum class ConnectAppsPhase { LOADING, READY, OFFLINE, RELAYED, FAILED, NO_COMPUTER }
 
@@ -156,8 +157,12 @@ internal class ConnectAppsController(
     private fun hostView() = projector.project(input, ConnectAppsLocal())
 
     private fun show(change: (ConnectAppsUiState) -> ConnectAppsUiState = { it }) {
-        val view = projector.project(input, local.copy(reconfirm = changedRecipients()))
-        current.update { change(it.copy(view = view)) }
+        val view = projector.project(input, local.copy(reconfirm = changedRecipients(), googleRulingMissing = !recipient().fromComputer))
+        current.update {
+            val next = change(it.copy(view = view))
+            // A question or a setup for an app that can no longer be connected has nowhere to lead.
+            if (next.consentApp?.unavailable == true || next.setupApp?.unavailable == true) next.copy(consentAppId = null, consentRecipient = null, setupAppId = null) else next
+        }
     }
 
     /** Google apps the person agreed to for another provider, account or plan than the one in use now. An unknown one changes nothing. */
@@ -222,7 +227,7 @@ internal class ConnectAppsController(
     /** The one way to a sign-in: agree first when the app asks for it, then add or turn on what is missing, then sign in. */
     fun connect(app: ConnectApp) {
         when {
-            app.unavailable -> open(app.id)
+            app.unavailable || isGoogleShut(app) -> turnAway(app)
             asksToAgree(app) -> ask(app)
             !app.installed || app.turnedOff -> addOrTurnOn(app)
             app.signInMode == ConnectSignInMode.GUIDED_CLIENT && !app.hasOwnClient -> openSetup(app)
@@ -239,7 +244,18 @@ internal class ConnectAppsController(
     }
 
     private fun ask(app: ConnectApp, recipient: AiRecipient = recipient()) =
-        current.update { it.copy(consentAppId = app.id, consentRecipient = recipient, notice = null) }
+        if (isGoogleShut(app)) turnAway(app) else current.update { it.copy(consentAppId = app.id, consentRecipient = recipient, notice = null) }
+
+    /** Asked again before every step of a connection, because [app] can be older than what the computer said last. */
+    private fun isGoogleShut(app: ConnectApp): Boolean = app.sharesGoogleData && !isGoogleOpen()
+
+    private fun isGoogleOpen(): Boolean = input.googleConnectionsOpen && recipient().fromComputer
+
+    /** The page of the app says that it cannot be connected yet. */
+    private fun turnAway(app: ConnectApp) {
+        agreed = agreed - app.id
+        current.update { it.copy(openAppId = app.id, setupAppId = null, consentAppId = null, consentRecipient = null) }
+    }
 
     /** The person pressed the button, which waits for the box where one is needed. Nothing else may call this. */
     fun agree() {
@@ -250,7 +266,7 @@ internal class ConnectAppsController(
         if (asked != recipient()) return ask(app)
         declineConsent()
         if (app.reconfirm) {
-            run(app) { machine ->
+            run(app, connects = true) { machine ->
                 recordAgreement(machine, app, app.connectorId.orEmpty(), asked.fingerprint)
             }
             return
@@ -291,7 +307,7 @@ internal class ConnectAppsController(
         val asked = current.value.consentRecipient?.takeIf { it.canAttestPaidKey } ?: return
         val instance = asked.providerInstanceId ?: return
         declineConsent()
-        run(app, readsItself = true) { machine ->
+        run(app, readsItself = true, connects = true) { machine ->
             source.attestPaidKey(machine, instance, asked.fingerprint).also { if (it == ConnectAppsResult.Done || it == ConnectAppsResult.Stale) askAgain(machine, app) }
         }
     }
@@ -300,9 +316,9 @@ internal class ConnectAppsController(
     fun declineConsent() = current.update { it.copy(consentAppId = null, consentRecipient = null) }
 
     /** The person's own client for an app, also for one that normally needs none. */
-    fun openSetup(app: ConnectApp) = if (app.unavailable) open(app.id) else current.update { it.copy(setupAppId = app.id, notice = null) }
+    fun openSetup(app: ConnectApp) = if (app.unavailable || isGoogleShut(app)) turnAway(app) else current.update { it.copy(setupAppId = app.id, notice = null) }
 
-    private fun addOrTurnOn(app: ConnectApp) = run(app, readsItself = true) { machine ->
+    private fun addOrTurnOn(app: ConnectApp) = run(app, readsItself = true, connects = true) { machine ->
         val connectorId = app.connectorId
         // An app that is still signed in works again the moment it is on, so the yes has to be there before.
         if (connectorId != null) recordAgreement(machine, app, connectorId, agreed[app.id]).let { if (it != ConnectAppsResult.Done || current.value.machineId != machine) return@run it }
@@ -326,13 +342,13 @@ internal class ConnectAppsController(
 
     fun startSignIn(app: ConnectApp) {
         val connectorId = app.connectorId ?: return
-        run(app) { machine -> beginSignIn(machine, app, connectorId) }
+        run(app, connects = true) { machine -> beginSignIn(machine, app, connectorId) }
     }
 
     /** Saves the person's own client, then signs in with it. The page stays open when the computer did not take it. */
     fun saveClientAndSignIn(app: ConnectApp, clientId: String, clientSecret: String?) {
         val connectorId = app.connectorId ?: return
-        run(app) { machine ->
+        run(app, connects = true) { machine ->
             // A blank secret beside a new ID means that there is none. The computer reads a space as none and keeps no old one.
             val saved = source.saveClient(machine, connectorId, clientId, clientSecret?.ifBlank { null } ?: " ".takeIf { app.hasOwnClient })
             if (saved == ConnectAppsResult.Done) beginSignIn(machine, app, connectorId) else saved
@@ -361,6 +377,10 @@ internal class ConnectAppsController(
             return ConnectAppsResult.NeedsConsent
         }
         if (!agreementRecorded) recordAgreement(machine, app, connectorId, agreed[app.id]).let { if (it != ConnectAppsResult.Done || current.value.machineId != machine) return it }
+        if (isGoogleShut(app)) {
+            turnAway(app)
+            return ConnectAppsResult.NeedsConsent
+        }
         wasConnected = if (app.state == ConnectAppState.CONNECTED) wasConnected + app.id else wasConnected - app.id
         // One browser, one sign-in: a new one takes the place of another that was left open.
         agreed = agreed - (local.connecting - app.id)
@@ -431,7 +451,9 @@ internal class ConnectAppsController(
         forgetCancelledSoon(app.id)
     }
 
-    fun finishSignIn(app: ConnectApp, address: String) = run(app) { machine ->
+    fun finishSignIn(app: ConnectApp, address: String) = run(app, connects = true) { machine ->
+        // Any address can be pasted on any page.
+        if (isGoogleSignInReturn(address) && !isGoogleOpen()) return@run ConnectAppsResult.Refused(null)
         source.finishSignIn(machine, address).also {
             if (current.value.machineId != machine) return@also
             if (it == ConnectAppsResult.Done) {
@@ -461,9 +483,9 @@ internal class ConnectAppsController(
         }
     }
 
-    fun reconsent(app: ConnectApp) = app.connectorId?.let { id -> run(app) { source.reconsent(it, id, app.surfaceHash) } }
+    fun reconsent(app: ConnectApp) = app.connectorId?.let { id -> run(app, connects = true) { source.reconsent(it, id, app.surfaceHash) } }
 
-    fun decide(app: ConnectApp, approve: Boolean) = app.approval?.let { approval -> run(app) { source.decide(it, approval, approve) } }
+    fun decide(app: ConnectApp, approve: Boolean) = app.approval?.let { approval -> run(app, connects = approve) { source.decide(it, approval, approve) } }
 
     private fun forgetAgreement(machine: String, app: ConnectApp) {
         if (current.value.machineId == machine) agreed = agreed - app.id
@@ -477,9 +499,10 @@ internal class ConnectAppsController(
         show()
     }
 
-    /** Runs one call and reads the apps again. [readsItself] leaves the reading to [call]. */
-    private fun run(app: ConnectApp, readsItself: Boolean = false, call: suspend (machine: String) -> ConnectAppsResult) {
+    /** Runs one call and reads the apps again. [readsItself] leaves the reading to [call]. One that [connects] never runs for a Google app that is shut. */
+    private fun run(app: ConnectApp, readsItself: Boolean = false, connects: Boolean = false, call: suspend (machine: String) -> ConnectAppsResult) {
         val machine = current.value.machineId ?: return
+        if (connects && isGoogleShut(app)) return turnAway(app)
         if (current.value.busyAppId != null) return
         current.update { it.copy(busyAppId = app.id, notice = null) }
         scope.launch {

@@ -328,7 +328,10 @@ data class SettingsConnector(
     val googleWorkspace: Boolean = false,
     /** Nobody can sign in to it yet, so the page offers no way to. */
     val unavailable: Boolean = false,
-)
+) {
+    /** The release gate for Google apps is shut on this computer: it can be turned off and signed out, never turned on or allowed more. */
+    val isGoogleShut: Boolean get() = googleWorkspace && unavailable
+}
 
 data class SettingsConnectorApproval(
     val id: String,
@@ -360,6 +363,8 @@ data class SettingsConnectorApproval(
     val heldReason: String = "",
     val allowedScopes: Set<SettingsApprovalScope> = emptySet(),
     val expiresAtMs: Long? = null,
+    /** False for a request to add a Google app that cannot be connected yet. It can still be refused. */
+    val canApprove: Boolean = true,
 )
 
 data class SettingsScheduledTask(val id: String, val title: String, val scheduleLabel: String, val enabled: Boolean)

@@ -70,7 +70,7 @@ class ConnectAppsControllerTest {
         override suspend fun recordConsent(machineId: String, connectorId: String, fingerprint: String, consented: Boolean) = call("consent:$machineId:$connectorId:$fingerprint:$consented")
         override suspend fun attestPaidKey(machineId: String, providerInstanceId: String, fingerprint: String) = call("paidKey:$machineId:$providerInstanceId:$fingerprint")
 
-        var ai = AiRecipient(AiTransferBranch.PERSONAL_PLAN_CONFIRM, "ChatGPT", "OpenAI", fingerprint = "openai-plus")
+        var ai = AiRecipient()
         val agreed = mutableMapOf<String, String>()
         override fun aiRecipient(machineId: String) = ai
         override fun agreedFingerprint(machineId: String, appId: String) = agreed["$machineId/$appId"]
@@ -83,7 +83,10 @@ class ConnectAppsControllerTest {
     private val machines = listOf(FleetMachine("m1", "Mac Studio", FleetStatus.ONLINE), FleetMachine("m2", "MacBook", FleetStatus.ONLINE))
 
     private fun TestScope.controller(vararg connectors: JSONObject, change: JSONObject.() -> Unit = {}): ConnectAppsController {
-        source.snapshots["m1"] = Wire.snapshot(*connectors, change = change)
+        source.snapshots["m1"] = Wire.snapshot(*connectors) {
+            openGate()
+            change()
+        }
         return ConnectAppsController(source, backgroundScope).also {
             it.machinesChanged(machines, "m1")
             it.refresh()
@@ -103,7 +106,24 @@ class ConnectAppsControllerTest {
     }
 
     private val calendar get() = Wire.connector("google-calendar", "needs_auth", "needs_auth")
+
+    /** The computer rules on every AI in use here: the general ruling is for ChatGPT, the others go by provider entry. */
+    private fun JSONObject.openGate() {
+        put("googleAiTransfer", Wire.ruling(fingerprint = "openai-plus"))
+        googleOpen()
+        put(
+            "googleAiTransferPerProvider",
+            JSONObject().put("openai-pro", Wire.ruling(fingerprint = "openai-pro")).put("claude-max", Wire.ruling(fingerprint = "claude-max", provider = "claude"))
+                .put("gemini-free", Wire.ruling("free_gemini_blocked", "gemini-free", "antigravity")).put("gemini", Wire.ruling(fingerprint = "gemini", provider = "antigravity"))
+                .put("local", Wire.ruling("local_only", "local", "ollama")),
+        )
+    }
+
+    /** The bot moved to the provider entry [name] of [openGate]. */
+    private fun ai(name: String) = AiRecipient(providerInstanceId = name)
+
     private fun managed(): JSONObject.() -> Unit = {
+        openGate()
         val catalog = getJSONArray("catalog")
         (0 until catalog.length()).map(catalog::getJSONObject).filter { it.getString("category") == "google_workspace" }.forEach { it.put("managedOauthClient", true) }
     }
@@ -126,7 +146,7 @@ class ConnectAppsControllerTest {
         assertTrue("A yes counts only while the question is open", source.calls.isEmpty())
         press(controller, "google-calendar")
         agree(controller)
-        assertEquals(listOf("signIn:m1:google-calendar"), source.calls)
+        assertEquals(listOf("consent:m1:google-calendar:openai-plus:true", "signIn:m1:google-calendar"), source.calls)
     }
 
     @Test
@@ -166,7 +186,7 @@ class ConnectAppsControllerTest {
         source.onCall = { if (it.startsWith("enabled")) source.snapshots.getValue("m1").getJSONArray("connectors").getJSONObject(0).put("enabled", it.endsWith("true")) }
         controller.disconnect(controller.app("google-calendar"))
         runCurrent()
-        assertEquals(listOf("signOut:m1:google-calendar", "enabled:m1:google-calendar:false"), source.calls.takeLast(2))
+        assertEquals(listOf("signOut:m1:google-calendar", "consent:m1:google-calendar:openai-plus:false", "enabled:m1:google-calendar:false"), source.calls.takeLast(3))
         source.calls.clear()
         press(controller, "google-calendar")
         assertEquals("Connecting again asks again", "google-calendar", controller.state.value.consentAppId)
@@ -182,7 +202,7 @@ class ConnectAppsControllerTest {
         controller.refresh()
         runCurrent()
         assertFalse(controller.app("google-calendar").reconfirm)
-        source.ai = source.ai.copy(fingerprint = "openai-pro")
+        source.ai = ai("openai-pro")
         controller.refresh()
         runCurrent()
         val app = controller.app("google-calendar")
@@ -195,23 +215,24 @@ class ConnectAppsControllerTest {
         agree(controller)
         assertFalse(controller.app("google-calendar").reconfirm)
         assertEquals("openai-pro", source.agreed["m1/google-calendar"])
-        assertTrue("The connection itself is untouched: ${source.calls}", source.calls.isEmpty())
-        source.ai = AiRecipient()
+        assertEquals("The connection itself is untouched", listOf("consent:m1:google-calendar:openai-pro:true"), source.calls)
+        source.ai = ai("claude-max")
+        source.snapshots.getValue("m1").put("googleDisconnectPurgeSupported", false)
         controller.refresh()
         runCurrent()
-        assertFalse("Not knowing the provider for a moment changes nothing", controller.app("google-calendar").reconfirm)
+        assertFalse("A gate that is shut asks for no new yes", controller.app("google-calendar").reconfirm)
     }
 
     @Test
     fun aYesForOneAiIsNoneForAnother() = runTest {
         val controller = controller(calendar, change = managed())
         press(controller, "google-calendar")
-        source.ai = AiRecipient(AiTransferBranch.PERSONAL_PLAN_CONFIRM, "Claude", "Anthropic", fingerprint = "claude-max")
+        source.ai = ai("claude-max")
         agree(controller)
         assertTrue("${source.calls}", source.calls.isEmpty())
         assertEquals("The question names the new one", "Claude", controller.state.value.consentRecipient?.aiName)
         agree(controller)
-        assertEquals(listOf("signIn:m1:google-calendar"), source.calls)
+        assertEquals(listOf("consent:m1:google-calendar:claude-max:true", "signIn:m1:google-calendar"), source.calls)
         assertEquals("claude-max", source.agreed["m1/google-calendar"])
         controller.disconnect(controller.app("google-calendar"))
         runCurrent()
@@ -221,13 +242,13 @@ class ConnectAppsControllerTest {
     @Test
     fun freeGeminiCannotBeAgreedTo() = runTest {
         val controller = controller(calendar, change = managed())
-        source.ai = AiRecipient(AiTransferBranch.BLOCKED, "Gemini", "Google", fingerprint = "gemini-free")
+        source.ai = ai("gemini-free")
         press(controller, "google-calendar")
         agree(controller)
         assertTrue("${source.calls}", source.calls.isEmpty())
         assertEquals(AiTransferBranch.BLOCKED, controller.state.value.consentRecipient?.branch)
         controller.declineConsent()
-        source.ai = AiRecipient(AiTransferBranch.PERSONAL_PLAN_CONFIRM, "Gemini", "Google", fingerprint = "gemini")
+        source.ai = ai("gemini")
         source.results["signIn"] = ConnectAppsResult.Blocked(AiBlockReason.PROVIDER_TRAINING)
         press(controller, "google-calendar")
         agree(controller)
@@ -340,7 +361,7 @@ class ConnectAppsControllerTest {
         press(controller, "google-calendar")
         agree(controller)
         assertNull(controller.state.value.setupAppId)
-        assertEquals(listOf("signIn:m1:google-calendar"), source.calls)
+        assertEquals(listOf("consent:m1:google-calendar:openai-plus:true", "signIn:m1:google-calendar"), source.calls)
     }
 
     @Test
@@ -357,7 +378,7 @@ class ConnectAppsControllerTest {
     @Test
     fun aModelOnTheComputerNeedsNoQuestion() = runTest {
         val controller = controller(calendar, change = managed())
-        source.ai = AiRecipient(AiTransferBranch.LOCAL_ONLY, "Local", fingerprint = "local")
+        source.ai = ai("local")
         press(controller, "google-calendar")
         assertNull(controller.state.value.consentAppId)
         assertEquals(listOf("signIn:m1:google-calendar"), source.calls)
@@ -372,7 +393,9 @@ class ConnectAppsControllerTest {
         assertTrue("Setup opens before anything is sent", source.calls.isEmpty())
         controller.saveClientAndSignIn(controller.app("google-calendar"), "1.apps.googleusercontent.com", "s")
         runCurrent()
-        assertEquals(listOf("saveClient:m1:google-calendar:1.apps.googleusercontent.com:s", "signIn:m1:google-calendar"), source.calls)
+        assertEquals(
+            listOf("saveClient:m1:google-calendar:1.apps.googleusercontent.com:s", "consent:m1:google-calendar:openai-plus:true", "signIn:m1:google-calendar"), source.calls,
+        )
         assertNull(controller.state.value.setupAppId)
         assertEquals(ConnectAppState.CONNECTING, controller.app("google-calendar").state)
     }
@@ -532,13 +555,13 @@ class ConnectAppsControllerTest {
     @Test
     fun aLocalModelIsRememberedSoThatAnotherAiAsks() = runTest {
         val controller = controller(calendar, change = managed())
-        source.ai = AiRecipient(AiTransferBranch.LOCAL_ONLY, "Local", fingerprint = "local")
+        source.ai = ai("local")
         press(controller, "google-calendar")
         source.snapshots["m1"] = Wire.snapshot(Wire.connector("google-calendar", "connected"), change = managed())
         controller.signInReturned(ConnectorOAuthOutcome.OK)
         runCurrent()
         assertFalse(controller.app("google-calendar").reconfirm)
-        source.ai = AiRecipient(AiTransferBranch.PERSONAL_PLAN_CONFIRM, "ChatGPT", "OpenAI", fingerprint = "openai-plus")
+        source.ai = AiRecipient()
         controller.refresh()
         runCurrent()
         assertTrue(controller.app("google-calendar").reconfirm)
@@ -584,11 +607,11 @@ class ConnectAppsControllerTest {
             source.calls.clear()
             source.agreed.clear()
             if (case == "confirm again") source.agreed["m1/google-calendar"] = "older"
-            source.ai = AiRecipient(AiTransferBranch.PERSONAL_PLAN_CONFIRM, "ChatGPT", "OpenAI", fingerprint = "openai-plus")
+            source.ai = AiRecipient()
             val controller = controller(connector, change = managed())
             press(controller, "google-calendar")
             controller.agree()
-            source.ai = AiRecipient(AiTransferBranch.PERSONAL_PLAN_CONFIRM, "Claude", "Anthropic", fingerprint = "claude-max")
+            source.ai = ai("claude-max")
             runCurrent()
             assertTrue("$case: " + source.calls, source.calls.isEmpty())
             assertFalse(case, source.agreed["m1/google-calendar"] == "claude-max")

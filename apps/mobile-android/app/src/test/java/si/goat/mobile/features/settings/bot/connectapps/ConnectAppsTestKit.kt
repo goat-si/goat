@@ -394,4 +394,11 @@ internal object Wire {
         .put("connectors", JSONArray(connectors.toList())).put("catalog", starterCatalog())
         .put("channels", JSONArray(listOf(channel("github", false), channel("slack", false), channel("discord", false), channel("telegram", false))))
         .apply(change)
+
+    /** One consent ruling as the computer sends it (goat2-client-core connectors google.rs). */
+    fun ruling(policy: String = "personal_plan_confirm", fingerprint: String? = "fp-1", provider: String = "codex", change: JSONObject.() -> Unit = {}): JSONObject =
+        JSONObject().put("policy", policy).put("providerId", provider).put("planTier", "plus").put("fingerprint", fingerprint).apply(change)
 }
+
+/** What a computer has to send before a Google app can be connected. [Wire.snapshot] is a computer of today, which sends neither. */
+internal fun JSONObject.googleOpen(): JSONObject = put("googleDisconnectPurgeSupported", true).also { if (!has("googleAiTransfer")) put("googleAiTransfer", Wire.ruling()) }
