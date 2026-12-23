@@ -239,13 +239,14 @@ extension TurnThreadCardsExtractor {
     ) -> [ThreadFeedTurnThreadCard] {
         func raw(_ card: ThreadFeedTurnThreadCard) -> String { ComposerRemoteThreadIDParser.parse(card.threadID).rawThreadID }
         var kept: [ThreadFeedTurnThreadCard] = []
-        for card in cards {
-            let hints = Set(card.machineHints(in: context))
-            if let index = kept.firstIndex(where: { raw($0) == raw(card) && !hints.isDisjoint(with: $0.machineHints(in: context)) }) {
-                kept[index] = merged(kept[index], card)
-            } else {
-                kept.append(card)
+        for var card in cards {
+            var place = kept.count
+            // A merged card can know the id and the name of its machine, and so match one more.
+            while let index = kept.firstIndex(where: { raw($0) == raw(card) && $0.machine(in: context).isSame(as: card.machine(in: context)) }) {
+                card = merged(kept.remove(at: index), card)
+                place = min(place, index)
             }
+            kept.insert(card, at: min(place, kept.count))
         }
         let told = reported.union(kept.filter { !$0.saysNothing }.map(raw))
         return kept.filter { !$0.saysNothing || !told.contains(raw($0)) }

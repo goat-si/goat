@@ -38,6 +38,14 @@ enum KoreanAddressParticle {
         return String(text.dropLast(particle.count))
     }
 
+    /// The particle typed after one of a bot's names, which stays behind the name a pick puts there.
+    static func typed(in query: String, after names: [String]) -> String {
+        guard let name = stripped(from: query) else { return "" }
+        func key(_ text: String) -> String { text.precomposedStringWithCanonicalMapping.lowercased() }
+        guard !names.contains(where: { key($0) == key(query) }), names.contains(where: { key($0) == key(name) }) else { return "" }
+        return String(query.precomposedStringWithCanonicalMapping.dropFirst(name.count))
+    }
+
     static func forms(of name: String) -> [String] { ["에게", "한테", "께"].map { name + $0 } }
 }
 
