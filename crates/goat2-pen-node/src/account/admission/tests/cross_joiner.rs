@@ -262,6 +262,7 @@ fn member(svc: &LoginTest, tok: &Token, unlocked: bool) -> Arc<Fx> {
 
 fn offered(fx: &Fx) -> OfferedMember {
     OfferedMember {
+        device_kind: String::new(),
         node_id: fx.acct.id.node_id(),
         sign_pub: fx.acct.id.sign_pub_b64(),
         noise_pub: fx.acct.id.noise_pub_b64(),

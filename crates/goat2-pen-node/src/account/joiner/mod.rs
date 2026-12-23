@@ -13,6 +13,7 @@
 
 mod delete;
 mod dial;
+mod fleet_reset;
 mod flights;
 mod join_flow;
 mod login;
@@ -34,8 +35,12 @@ mod tests_flights;
 #[path = "tests/tests_join.rs"]
 mod tests_join;
 #[cfg(test)]
+#[path = "tests/tests_recovery.rs"]
+mod tests_recovery;
+#[cfg(test)]
 #[path = "tests/tests_vouch.rs"]
 mod tests_vouch;
+mod verdict;
 mod vouch;
 mod workers;
 
@@ -50,11 +55,15 @@ pub use delete::{
     DELETE_ACCOUNT_CONFIRM_PHRASE, DeleteAccountOptions, DeleteAccountResult, DeleteAccountStep,
 };
 pub use dial::{AccountDialer, DialCtx, NetAccountDialer};
+pub use fleet_reset::FleetResetRequest;
 pub use login::AccountLoginResult;
 pub use meshsync::check_joined;
-pub use race::{ERR_NO_MEMBER_ONLINE, ERR_NOT_APPROVED, JoinCtx, JoinFail, RaceHook, Reach};
+pub use race::{
+    ERR_NO_MEMBER_ONLINE, ERR_NOT_APPROVED, JoinCtx, JoinFail, RaceHook, Reach, account_join_error,
+};
 pub use seams::{LoginErr, Seams};
 pub use status::{AccountMeshJoinStatus, solo_mesh_blocker_message};
+pub(crate) use verdict::HeldSignIn;
 
 use super::Account;
 use crate::runtime::{Core, Install};
@@ -71,6 +80,8 @@ pub struct Options {
     pub account_join_patience: Duration,
     /// `AccountJoinInitialWait` (zero: 8 s).
     pub account_join_initial_wait: Duration,
+    /// `AccountCheckPending`: how often a waiting machine asks what became of its request (zero: 10 s).
+    pub account_check_pending: Duration,
     /// `HasHostPhones`: the host's live phones check.
     pub has_host_phones: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// `raceHooks` (tests): before and after each machine's dial in an account join race.
@@ -122,6 +133,13 @@ impl Options {
             status::DEFAULT_ACCOUNT_JOIN_INITIAL_WAIT,
         )
     }
+    /// `accountCheckPendingInterval`.
+    pub fn check_pending(&self) -> Duration {
+        or(
+            self.account_check_pending,
+            status::DEFAULT_ACCOUNT_CHECK_PENDING,
+        )
+    }
 }
 
 /// This part's state.
@@ -133,6 +151,8 @@ pub(crate) struct Part {
     pub(crate) identity: Arc<goat2_pen_proto::identity::PenIdentity>,
     /// `loginFlights` (the start fence and the flights, one lock).
     pub(crate) flights: flights::Flights,
+    /// `fleetResets` / `displaced`.
+    pub(crate) fleet: fleet_reset::FleetState,
     /// `acctJoinMu` / `acctJoin`.
     pub(crate) join: Mutex<status::JoinCtl>,
     /// `d.runContext()`: ends when the daemon stops.
@@ -178,6 +198,7 @@ impl Part {
                 .clone()
                 .unwrap_or_else(|| Arc::new(NetAccountDialer::default())),
             flights: flights::Flights::load(Some(core.home().clone()), core.now_ms(), &log),
+            fleet: fleet_reset::FleetState::load(core.home()),
             join: Mutex::new(status::JoinCtl::default()),
             run: Cancel::new(),
             me: OnceLock::new(),

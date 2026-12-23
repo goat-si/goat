@@ -16,7 +16,8 @@ use futures_util::future::BoxFuture;
 
 use super::Account;
 use super::client::{Client, Ctx};
-use crate::membership::{ACCOUNT_DELETING, AccountHooks};
+use super::joiner::HeldSignIn;
+use crate::membership::{ACCOUNT_DELETING, AccountHooks, TakenJoin};
 
 /// The bound on each account step of a leave (Go's 10 s contexts, `ops.go:121` and `:133`).
 pub(crate) const LEAVE_STEP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -43,6 +44,34 @@ impl AccountHooks for MembershipHooks {
             Some(a) => a.replace_mesh_fenced(since, commit),
             None => commit(),
         }
+    }
+
+    fn mesh_swapping(&self) {
+        if let Some(a) = self.0.upgrade() {
+            a.drop_fleet_reset_for_swap();
+        }
+    }
+
+    fn leave_refused(&self) -> Option<String> {
+        let running = self.0.upgrade().is_some_and(|a| a.fleet_reset_running());
+        running.then(|| {
+            "the account's fleet is being reset to this mesh; leave after that ends".to_owned()
+        })
+    }
+
+    fn take_account_join(&self) -> Option<TakenJoin> {
+        let a = self.0.upgrade()?;
+        Some(Box::new(a.take_account_join()))
+    }
+
+    fn finish_invite_join(&self, taken: Option<TakenJoin>) -> BoxFuture<'_, bool> {
+        Box::pin(async move {
+            let Some(a) = self.0.upgrade() else {
+                return false;
+            };
+            let taken = taken.and_then(|t| t.downcast::<(u64, Option<HeldSignIn>)>().ok());
+            a.finish_invite_join(taken.map(|t| *t)).await
+        })
     }
 
     fn leaving(&self) -> BoxFuture<'_, ()> {

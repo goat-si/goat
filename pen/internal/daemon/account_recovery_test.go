@@ -362,6 +362,7 @@ func TestAMemberThatClosesWithoutARefusalKeepsTheMachineWaitingUntilItAnswers(t 
 	if res.MeshJoin.State != "waiting_for_online_member" || !res.MeshJoin.CanRetry {
 		t.Fatalf("meshJoin = %+v, want waiting", res.MeshJoin)
 	}
+	// discipline-allow: test-fixed-sleep the quiet window of a negative check: a few retries of the worker may not end the join
 	time.Sleep(300 * time.Millisecond) // a few retries of the worker
 	if st := b.d.accountJoinStatus(); st.State != "waiting_for_online_member" {
 		t.Fatalf("the worker gave up: %+v", st)
@@ -476,6 +477,7 @@ func TestAnInviteToAnotherMeshAsksForASignInAndEndsTheJoinWithoutAConflict(t *te
 	if r["requiresPostJoinSignIn"] != true {
 		t.Fatalf("join answered %v", r)
 	}
+	// discipline-allow: test-fixed-sleep the quiet window of a negative check: the old worker's next retries may not report a conflict
 	time.Sleep(300 * time.Millisecond) // the old worker's next retries
 	if st := b.d.AccountStatus(); st.SignedIn || st.MeshJoin != nil {
 		t.Fatalf("after joining another account's mesh: signedIn %v, meshJoin %+v", st.SignedIn, st.MeshJoin)

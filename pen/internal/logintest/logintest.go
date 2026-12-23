@@ -899,8 +899,9 @@ func (s *Server) forget(w http.ResponseWriter, r interface{ Read([]byte) (int, e
 
 // SplitAccount parses "sub,email" (the command's --approve flag).
 func SplitAccount(s string) (login.Account, bool) {
-	sub, email, ok := strings.Cut(s, ",")
-	return login.Account{Sub: sub, Email: email}, ok && sub != ""
+	sub, rest, ok := strings.Cut(s, ",")
+	email, account, _ := strings.Cut(rest, ",")
+	return login.Account{Sub: sub, Email: email, AccountID: account}, ok && sub != ""
 }
 
 func (s *Server) attempt(code int) {

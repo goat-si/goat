@@ -24,15 +24,22 @@ use goat2_pen_proto::login::{MAX_ACCOUNT_ID_BYTES, normalize_early_access_code};
 
 pub use ctx::{Cancel, Ctx, CtxError};
 pub use errors::{
-    ClientError, ConflictError, DeviceLimitError, HTTPError, Sentinel, VouchError,
-    parse_conflict_error,
+    ClientError, ConflictError, DeviceLimitError, DisplacedError, FleetResetError, HTTPError,
+    Sentinel, VouchError, fleet_reset_code, parse_conflict_error,
 };
 pub use godec::unmarshal_string_fields;
 pub use http::BODY_LIMIT;
 pub use types::{
-    Account, AccountIdentity, DeleteAccountResponse, EarlyAccessStatus, EntitlementRefreshResult,
-    Key, OfferedMember, OfferedMesh, RegisterResult, Start, Token, VouchResult,
+    Account, AccountIdentity, Capabilities, DeleteAccountResponse, EarlyAccessStatus,
+    EntitlementRefreshResult, FleetResetResult, Key, OfferedMember, OfferedMesh, RegisterResult,
+    Start, Token, VouchResult,
 };
+
+#[cfg(test)]
+pub(crate) fn unmarshal_token_for_tests(body: &str) -> Result<Token, String> {
+    let (t, r) = godec::unmarshal::<Token>(body.as_bytes());
+    r.map(|()| t)
+}
 
 /// `login.DefaultURL`: the production GOAT 2 login service.
 pub const DEFAULT_URL: &str = "https://auth.trygoat.ai";
@@ -61,6 +68,18 @@ pub(crate) fn check_not_production(url: &url::Url) {
 }
 /// `login.FleetResetHelpURL`: where a person reaches GOAT support privately.
 pub const FLEET_RESET_HELP_URL: &str = "https://trygoat.ai/privacy-policy/#operator";
+/// `login.IntentLogin`: an ordinary sign-in (also "").
+pub const INTENT_LOGIN: &str = "login";
+/// `login.IntentFleetReset`: a sign-in whose page also confirms that the account's fleet may be replaced; only such a
+/// sign-in may ask for a fleet reset, and it does nothing else.
+pub const INTENT_FLEET_RESET: &str = "fleet_reset";
+/// `login.FleetResetConfirmPhrase`: what a person types to replace the account's fleet; the service asks for it too.
+pub const FLEET_RESET_CONFIRM_PHRASE: &str = "RESET FLEET";
+
+/// `login.ValidIntent`.
+pub fn valid_intent(s: &str) -> bool {
+    matches!(s, "" | INTENT_LOGIN | INTENT_FLEET_RESET)
+}
 /// `login.Skew`: the clock skew an assertion is allowed (seconds).
 pub const SKEW_SECS: i64 = goat2_pen_proto::login::ASSERTION_SKEW_SECS;
 

@@ -303,6 +303,7 @@ func TestAWaitingSignInCannotReplaceTheMeshAResetKept(t *testing.T) {
 	done, err := x.n.d.FleetResetComplete(x.ctx, x.begin(t))
 	x.wantReset(t, done, err)
 	start(t, x.ctx, x.rs, x.old.st, nil) // the old machine comes back
+	// discipline-allow: test-fixed-sleep the quiet window of a negative check: the returned machine may not replace the kept mesh
 	time.Sleep(500 * time.Millisecond)
 	if got := x.n.d.view().MeshID; got != kept {
 		t.Fatalf("mesh %s replaced the kept %s", got, kept)

@@ -20,9 +20,9 @@ use goat2_pen_proto::mesh::record::{
 use goat2_pen_proto::mesh::set::ERR_NOT_MEMBER;
 
 use super::node::Membership;
-use crate::control::status::{base_status, ls_line, owner_status};
+use crate::control::status::{base_status, ls, ls_line, owner_status};
 use crate::control::{OpCall, OpFuture, OpHandler};
-use crate::runtime::{CommitError, Install, StopReason, check_config};
+use crate::runtime::{CommitError, Core, Install, StopReason, check_config};
 
 /// The ops this lane serves.
 pub const OPS: &[&str] = &[
@@ -64,6 +64,24 @@ fn spawn_push(m: &Arc<Membership>) {
     });
 }
 
+/// `join`'s answer: the `ls` line, with `requiresPostJoinSignIn` when the person still has to sign in here.
+fn joined_line(core: &Core, requires_post_join_sign_in: bool) -> Vec<u8> {
+    #[derive(serde::Serialize)]
+    struct Joined<T: serde::Serialize> {
+        #[serde(flatten)]
+        ls: T,
+        #[serde(
+            rename = "requiresPostJoinSignIn",
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        requires_post_join_sign_in: bool,
+    }
+    encoder_line(&Joined {
+        ls: ls(core),
+        requires_post_join_sign_in,
+    })
+}
+
 async fn serve(m: Arc<Membership>, mut call: OpCall) {
     let req = call.request.clone();
     let out: Result<Vec<u8>, String> = match req.op.as_str() {
@@ -77,7 +95,7 @@ async fn serve(m: Arc<Membership>, mut call: OpCall) {
         "join" => m
             .join(req.token.as_ref(), &req.name)
             .await
-            .map(|()| ls_line(&m.core)),
+            .map(|needs_sign_in| joined_line(&m.core, needs_sign_in)),
         "adopt" => m.adopt().await.map(|()| ls_line(&m.core)),
         "name" => m
             .rename(&req.name)
@@ -103,6 +121,10 @@ async fn serve(m: Arc<Membership>, mut call: OpCall) {
 /// `leave`: one at a time; it runs to its end even when the client stops waiting, then the daemon stops.
 async fn leave(m: Arc<Membership>, mut call: OpCall) {
     use std::sync::atomic::Ordering;
+    if let Some(e) = m.account_hooks().and_then(|h| h.leave_refused()) {
+        let _ = call.conn.write(&error_line(&e)).await;
+        return;
+    }
     if m.leaving.swap(true, Ordering::SeqCst) {
         let e = "this node is already leaving its mesh; run goat2-pen leave again once that has finished";
         let _ = call.conn.write(&error_line(e)).await;

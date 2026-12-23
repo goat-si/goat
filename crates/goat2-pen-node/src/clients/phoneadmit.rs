@@ -26,6 +26,7 @@ use zeroize::Zeroizing;
 
 use super::Clients;
 use super::admission::member_or_revoked;
+use super::ports::DeniedPhone;
 use crate::control::ControlConn;
 use crate::sessions::Secure;
 
@@ -344,7 +345,7 @@ impl Clients {
             return Err("this key was revoked".into());
         }
         if self.account.denied(&a.claims.sign_pub, self.core.now_ms()) {
-            return Err("a member denied this machine; it may ask again after 24 hours".into());
+            return Err("a member denied this machine; it may ask again later".into());
         }
         Ok(Claim {
             sign_pub: a.claims.sign_pub.clone(),
@@ -502,7 +503,13 @@ impl Clients {
         };
         if !accept {
             if !e.sign_pub.is_empty() {
-                self.account.deny(&e.sign_pub, now)?;
+                let who = DeniedPhone {
+                    sign_pub: &e.sign_pub,
+                    fingerprint: &e.fingerprint,
+                    name: &e.device_name,
+                    noise_pub: &e.noise_pub,
+                };
+                self.account.deny(&who, now)?;
             }
             return Ok(PhoneAccountAdmitAnswer {
                 id: e.id,
@@ -517,7 +524,7 @@ impl Clients {
             return Err("this machine's account or mesh changed; request approval again".into());
         }
         if !e.sign_pub.is_empty() && self.account.denied(&e.sign_pub, now) {
-            return Err("this device was denied; it may ask again after 24 hours".into());
+            return Err("this device was denied; it may ask again later".into());
         }
         Ok(PhoneAccountAdmitAnswer {
             id: e.id,
