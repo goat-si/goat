@@ -2,6 +2,7 @@
 // and it tells the face where to look and what to play. The flow never waits for it: a step that ends drops what the face
 // had still to do.
 import { type FaceTarget, lookFace, playFace } from "../face/faceStage.ts";
+import { markMotionDelta } from "../motion/motionClock.ts";
 
 export interface WelcomeProgress {
   /** 0 greeting, 1 name, 2 machines, 3 agents and preferences, 4 ready. */
@@ -19,6 +20,30 @@ const NOD_MS = 850;
 const HOP_MS = 900;
 /** Long enough to read as attention, short enough to come back to the person. */
 const LOOK_MS = 2200;
+
+/**
+ * Passes once, this long after someone begins to listen. A timer counts on when the system clock is set, and a listener
+ * that leaves early starts it anew.
+ */
+export class Moment {
+  private over = false;
+  private readonly ms: number;
+
+  constructor(ms: number) {
+    this.ms = ms;
+  }
+
+  readonly passed = (): boolean => this.over;
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    if (this.over) return () => {};
+    const timer = window.setTimeout(() => {
+      this.over = true;
+      listener();
+    }, this.ms);
+    return () => clearTimeout(timer);
+  };
+}
 
 export class WelcomeFace {
   private before: WelcomeProgress | null = null;
@@ -44,10 +69,15 @@ export class WelcomeFace {
     }
     if (now.stage === 0 && now.awake && before !== null && !before.awake) play("hop", WAKE_MS);
     if (now.failed && before !== null && !before.failed) play("nod");
-    if (now.stage === 2 && before !== null && now.machines > before.machines) play("hop");
+    // Something new on the screen wakes a page that rests, unless another window has the focus.
+    const greet = (move: Parameters<typeof playFace>[1]) => {
+      markMotionDelta();
+      play(move);
+    };
+    if (now.stage === 2 && before !== null && now.machines > before.machines) greet("hop");
     // A check that runs again makes a connected agent look new for a moment, so only a new high counts.
     const agents = now.agents ?? 0;
-    if (now.stage === 3 && before !== null && before.agents !== null && agents > this.mostAgents) play("nod");
+    if (now.stage === 3 && before !== null && before.agents !== null && agents > this.mostAgents) greet("nod");
     this.mostAgents = Math.max(this.mostAgents, agents);
   }
 
