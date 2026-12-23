@@ -42,7 +42,7 @@ import {
   type ServerSettings,
 } from "@goat2/contracts";
 
-import { type CustomModelDefinition } from "@goat2/shared/model";
+import { type CustomModelDefinition } from "@goat2/client/runtime/shared/model";
 import { cn } from "../../lib/utils";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { normalizeProviderAccentColor } from "../../providerInstances";

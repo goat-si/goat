@@ -3,6 +3,7 @@ import {
   NextCharIndex,
   type LinearScanMeter,
 } from "@goat2/client/linear-text";
+import { isLineTerminator } from "~/lib/markdownScan.ts";
 
 export interface InlineChipMatch {
   readonly full: string;
@@ -11,10 +12,6 @@ export interface InlineChipMatch {
 }
 
 const EMPTY_CAPTURES: ReadonlyArray<string | undefined> = [undefined, undefined, undefined, undefined, undefined, undefined, undefined];
-
-function isLineTerminator(ch: string): boolean {
-  return ch === "\n" || ch === "\r" || ch === "\u2028" || ch === "\u2029";
-}
 
 function canPairBackslash(text: string, position: number): boolean {
   return (

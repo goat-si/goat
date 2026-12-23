@@ -1,6 +1,6 @@
 import { useLatestRef, useStableCallback } from "../lib/useLatest.ts";
 // The GOAT 2 workspace: rail, sidebar, top bar, the screen for the open mode, the command palette and the auth gates.
-import { openPaletteProject, startWorkspaceFocus } from "../surfaces.shell.ts";
+import { openPaletteProject, startWorkspaceFocus, openArtifactInThreadPanel, useThreadRightPanel, V1ThreadRightPanel, appendArtifactRevisionDraft, closeShortcutsHelp, isGoat2RailCustomized, KeyboardShortcutsDialog, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleShortcutsHelp, toggleThreadRightPanel, useForgeCapability, usePublishHostProjects, useRailJumpShortcutLabels, useShortcutsHelpOpen, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1InboxSummary, V1Boundary, V1CommandPalette, type RailMoreDestinationEntry } from "../surfaces.shell.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { threadKey } from "../host/threadIdentity.ts";
@@ -26,7 +26,6 @@ import { bindUiHistory } from "../ui-state/history.ts";
 import { dispatchDailyShortcut, dispatchForwardedCommand, liveDailyShortcutLookup } from "../ui-state/v1ShortcutsDispatch.ts";
 import { mayMatchDailyShortcutEvent } from "../ui-state/shortcuts.ts";
 import { resolveV1Navigation } from "../ui-state/v1Navigation.ts";
-import { openArtifactInThreadPanel, useThreadRightPanel, V1ThreadRightPanel } from "../surfaces.shell.ts";
 import { subscribeBotPanelFileOpens } from "../bot-home/botPanelFileOpens.ts";
 import { Face } from "../bot-home/Face.tsx";
 import { BOT_HOME_MACHINES_SETTINGS_PATH } from "../bot-home/BotOverviewComputers.tsx";
@@ -50,7 +49,6 @@ import { SplitThreadLayout } from "../bot-home/SplitThreadLayout.tsx";
 import { LiveVoiceWorkspaceShell } from "../voice/LiveVoiceWorkspaceShell.tsx";
 import { BotPanelDock } from "../bot-home/BotPanelDock.tsx";
 import { restoreSplitFocus } from "../bot-home/splitFocus.ts";
-import { appendArtifactRevisionDraft, closeShortcutsHelp, isGoat2RailCustomized, KeyboardShortcutsDialog, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleShortcutsHelp, toggleThreadRightPanel, useForgeCapability, usePublishHostProjects, useRailJumpShortcutLabels, useShortcutsHelpOpen, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1InboxSummary, V1Boundary, V1CommandPalette, type RailMoreDestinationEntry } from "../surfaces.shell.ts";
 import { providersSearch, setProvidersOpener } from "../providers/navigation.ts";
 import { ConfirmUpdateWorkspace } from "../desktop/ConfirmUpdateWorkspace.tsx";
 import { UpdateRecoveryBanner } from "../desktop/RestartCoordinators.tsx";
@@ -149,8 +147,10 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   // Publish host projects at app root so lifted CommandPalette sees them across all modes (bots, threads, fleet, inbox, settings).
   usePublishHostProjects(projects, projectsUnavailable);
   const hostSearcher = resolveHostThreadSearcher(client);
-  // The model picker's sign-in button and "+" (providers/navigation.ts), on the machine they name.
+  const [settingsHash, setSettingsHash] = useState("");
+  const navigationStateRef = useLatestRef({ rows: rows.map((row) => ({ botId: row.botId, threadId: botThreadKey(row) })), projects });
   useEffect(() => {
+    // The model picker's sign-in button and "+" (providers/navigation.ts), on the machine they name.
     setProvidersOpener((target) =>
       setUi((s) => ({
         mode: "settings",
@@ -158,14 +158,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         settingsSearch: providersSearch(s.settingsSearch, target),
       })),
     );
-    return () => setProvidersOpener(null);
-  }, [setUi]);
-  // Where lifted v1 code navigates (v1 useNavigate / Link): settings paths open Settings (bare /settings -> General,
-  // /settings/connections -> Machines), /projects/<key> opens Projects settings, /fleet opens Fleet, /decisions opens
-  // Inbox, and "/<environmentId>/<threadId>" opens the thread (or its bot if it is a bot's home thread).
-  const [settingsHash, setSettingsHash] = useState("");
-  const navigationStateRef = useLatestRef({ rows: rows.map((row) => ({ botId: row.botId, threadId: botThreadKey(row) })), projects });
-  useEffect(() => {
+    // Where lifted v1 code navigates (v1 useNavigate / Link): settings paths open Settings (bare /settings -> General,
+    // /settings/connections -> Machines), /projects/<key> opens Projects settings, /fleet opens Fleet, /decisions opens
+    // Inbox, and "/<environmentId>/<threadId>" opens the thread (or its bot if it is a bot's home thread).
     setV1Navigator((to) => {
       // Target cleanup can run in a child ref before the v1 location catches up to this render.
       // A hash-only navigation must not route using that potentially stale location.
@@ -184,6 +179,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         }
       }
     });
+    return () => setProvidersOpener(null);
   }, [setUi]);
   // Where lifted v1 code reads it is (v1 useLocation): the open settings page, so v1 settings parts (page lead, search
   // targets) follow the GOAT 2 frame instead of the seam's default /settings/general.

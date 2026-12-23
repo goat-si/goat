@@ -12,12 +12,9 @@ import {
   type SecretsMutationResult,
   type SecretsStorePort,
 } from "./types.ts";
+import { isRecord } from "~/lib/records.ts";
 
 const VALID_SCOPES: ReadonlySet<string> = new Set<string>(SECRET_SCOPES);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function asCommandPayload(value: unknown): Record<string, unknown> | null {
   return isRecord(value) ? value : null;

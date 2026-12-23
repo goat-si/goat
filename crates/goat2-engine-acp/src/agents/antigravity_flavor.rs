@@ -44,11 +44,7 @@ impl AcpFlavor for Antigravity {
     /// v1 drops a runtime's session state with the runtime (AntigravityAdapterV2.ts:168-172): the
     /// factory-shared flavor forgets the session's repairs when its process ends (round 7 part 5a.2).
     fn release_runtime(&self, session_id: &str) {
-        self.sessions
-            .0
-            .lock()
-            .expect("antigravity sessions")
-            .remove(session_id);
+        self.locked_sessions().remove(session_id);
     }
     /// The program cannot delete a session, so a mark beside its conversations hands this one to the
     /// storage cleanup. A mark that cannot be written only leaves the session to the slower check.

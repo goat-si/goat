@@ -30,6 +30,11 @@ pub(crate) async fn run_transport_events(
     }
 }
 
+/// `url` without its fragment: moving within a page keeps its document.
+fn without_fragment(url: &str) -> &str {
+    url.split_once('#').map_or(url, |(page, _)| page)
+}
+
 #[allow(dead_code)] // reason: wired by ChromeExtensionEngine in PR E4
 pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEvent) {
     match event {
@@ -135,6 +140,18 @@ pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEve
                 .values_mut()
                 .find(|t| t.external_tab_id == Some(external_tab_id))
             {
+                // The extension repeats url and status on every change (a new title too), so only a
+                // transition means another document. A debugger that is detached while idle sends no
+                // Page events, which makes this the only word on a navigation.
+                let entered_loading =
+                    status.as_deref() == Some("loading") && tab.nav_phase != "loading";
+                let new_address = url
+                    .as_deref()
+                    .is_some_and(|url| without_fragment(url) != without_fragment(&tab.url));
+                if entered_loading || new_address {
+                    tab.invalidate_external_document();
+                    tab.load_fired = false;
+                }
                 if let Some(url) = url {
                     tab.url = url;
                 }
@@ -143,7 +160,6 @@ pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEve
                 }
                 if let Some(status) = status {
                     tab.nav_phase = if status == "loading" {
-                        tab.paint_state.mark_unpainted();
                         "loading"
                     } else {
                         "loaded"
@@ -165,6 +181,27 @@ pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEve
                 .map(|t| t.tab_id.clone());
             if let Some(tab_id) = tab_id {
                 state.drop_tab(&tab_id);
+            }
+        }
+        TransportEvent::EventsLost { missed } => {
+            tracing::warn!(
+                missed,
+                "direct CDP: browser events were lost; every tab must be observed again"
+            );
+            let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+            // A frame's document may have changed unseen; its last report would refuse the new one.
+            state.frames.loader.clear();
+            for tab in state
+                .tabs
+                .values_mut()
+                .filter(|t| t.external_tab_id.is_some())
+            {
+                tab.invalidate_external_document();
+                // The ends of open requests may be among them; networkIdle must not wait for those.
+                tab.network.document_changed(None, Instant::now());
+                tab.needs_fresh_observe = true;
+                tab.must_look_again = true;
+                tab.changed.notify_waiters();
             }
         }
         TransportEvent::DownloadObserved {

@@ -128,7 +128,7 @@ async fn make_port_with_tab(
         thread_key: "thr-1".to_owned(),
         ephemeral: false,
         grants: LoopbackGrants::default(),
-        _proxy: proxy,
+        _proxy: Some(proxy),
     });
     let tab_ref = json!({"threadId": "thr-1", "tabId": "tab-1", "generation": 1});
     {
@@ -181,6 +181,7 @@ async fn make_port_with_tab(
                 emulation: None,
                 world: None,
                 pierced_closed_nodes: Default::default(),
+                oopif: Default::default(),
                 pending_file_chooser: None,
                 screenshot_scale: None,
                 op_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -419,13 +420,14 @@ async fn unpainted_tab_guard_rejects_unpainted_hidden_discarded_and_zero_viewpor
         .await;
     assert_eq!(recovered_vp["kind"], "ok", "{recovered_vp}");
 
-    // 6. Probe-recorded DOM hidden state fails closed, then recovers once visibilityState is visible.
+    // 6. A hidden document that is still loading fails closed, then recovers once it is visible. (A
+    // loaded one is a usable background tab: external_tab_tests.rs.)
     browser.with_tab("tab-1", |t| {
         t.paint_state.mark_hidden(true);
     });
     *transport.probe_result.lock().expect("probe") = Some(json!({
         "visibilityState": "hidden",
-        "readyState": "complete",
+        "readyState": "loading",
         "innerWidth": 1280,
         "innerHeight": 720,
         "paintEntries": 1,

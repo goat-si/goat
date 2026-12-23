@@ -25,6 +25,8 @@ import {
   type HostedAuthHost,
   type TempWebGrantWire,
 } from "./hostedAuth.ts";
+import { asRecord, asNonEmptyString } from "~/lib/records.ts";
+import { defaultBrowserRandom } from "./hostedAuth.ts";
 
 export type HostedQrLoginPhase =
   | "idle"
@@ -59,22 +61,6 @@ const ED25519_PKCS8_PREFIX = new Uint8Array([
   0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
 ]);
 const utf8Encoder = new TextEncoder();
-
-function defaultBrowserRandom(length: number): Uint8Array {
-  const bytes = new Uint8Array(length);
-  globalThis.crypto.getRandomValues(bytes);
-  return bytes;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function asNonEmptyString(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
 
 function asFiniteNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;

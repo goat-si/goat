@@ -13,7 +13,7 @@ import {
   getProviderOptionDescriptors,
   isClaudeUltrathinkPrompt,
   withImplicitFastModeDefault,
-} from "@goat2/shared/model";
+} from "@goat2/client/runtime/shared/model";
 import type { ReactNode } from "react";
 
 import type { DraftId } from "../../composerDraftStore";

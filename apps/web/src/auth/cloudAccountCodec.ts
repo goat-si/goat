@@ -2,6 +2,7 @@
 import type { AccountProfile, AccountSessionState } from "../settings/AccountSettingsPage.tsx";
 import type { AccountSignInFlow } from "../settings/AccountSignInSheet.tsx";
 import type { EarlyAccessSummary, EarlyAccessTier } from "../settings/EarlyAccessRedeemCard.tsx";
+import { asRecord, asNonEmptyString as asString } from "~/lib/records.ts";
 
 export type CloudAuthProvider = "google" | "github";
 export type CloudProviderAvailability = "enabled" | "disabled";
@@ -129,16 +130,6 @@ export const DEFAULT_LOGIN_URL = "https://auth.trygoat.ai";
  * registration (issue #6233); Pen's `login.FleetResetHelpURL` names the same place.
  */
 export const FLEET_RESET_HELP_URL = "https://trygoat.ai/privacy-policy/#operator";
-
-export function asRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-export function asString(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
 
 export function asNullableNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;

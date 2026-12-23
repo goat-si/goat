@@ -726,8 +726,16 @@ export const ENGINE_CWD_ALLOWLIST: Readonly<
     reason: "memory_remember keys shared project memory by project root rather than transient worktree",
   },
   "crates/goat2-host-mcp-dispatch/src/mcp/part5_ops.rs": {
-    maxMatches: 3,
-    reason: "worktree inventory/creation/cleanup explicitly resolve the repository root (w.root fallback engine.cwd)",
+    maxMatches: 1,
+    reason: "worktree.handoff authorization resolves the repository root (w.root fallback engine.cwd)",
+  },
+  "crates/goat2-host-mcp-dispatch/src/mcp/part5_ops/worktree.rs": {
+    maxMatches: 1,
+    reason: "worktree.status resolves the repository root (w.root fallback engine.cwd); moved out of part5_ops.rs",
+  },
+  "crates/goat2-host-mcp-dispatch/src/mcp/part5_ops/thread_diff.rs": {
+    maxMatches: 1,
+    reason: "thread.diff resolves the worktree, then the repository root (w.root fallback engine.cwd); moved out of part5_ops.rs",
   },
   "crates/goat2-host-core/src/core/commands/worktree_handoff.rs": { maxMatches: 1, reason: "bind_worktree (from part5_ops.rs)" },
   "apps/web/src/host/threadCwd.ts": {

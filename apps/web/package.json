@@ -102,6 +102,7 @@
     "zustand": "5.1.0"
   },
   "devDependencies": {
+    "@goat2/desktop": "workspace:*",
     "@playwright/test": "catalog:",
     "@tailwindcss/postcss": "4.3.5",
     "@types/css-tree": "3.2.0",

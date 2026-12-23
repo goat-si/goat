@@ -545,6 +545,13 @@ computerUsePermissionGuide?: boolean,
  */
 screenRelay?: boolean,
 /**
+ * True when this host updates capabilities in place on a repeated `desktop_screen_attach`
+ * from the same connection and epoch (including `tabs_unavailable`) without detaching live
+ * tabs, pending calls or permission guides (#7090). Omitted when false; desktop sends
+ * capability updates only when this is true so older hosts never detach destructively.
+ */
+screenRelayCapUpdate?: boolean,
+/**
  * The relay accepts redacted browser-owner metadata on tab events.
  */
 screenRelayOwnerMetadata?: boolean,
