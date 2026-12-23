@@ -148,7 +148,7 @@ class ConnectAppsScreenTest {
         assertFalse("Reading is no consent", ui.canClick("동의하고 연결"))
         ui.capture("consent-personal-ko")
         ui.click("취소")
-        live.useAi("claude", plan = "max")
+        live.useAi("claudeAgent", plan = "max")
         ui.click("Google Calendar, 설정하기")
         assertTrue("Korean ends the name right: ${ui.texts()}", ui.has("일정 내용이 Anthropic으로 전송됩니다."))
         ui.click("취소")
@@ -299,6 +299,24 @@ class ConnectAppsScreenTest {
     }
 
     @Test
+    fun aConnectorNamedLikeAChannelIsARowOfItsOwn() = runTest {
+        val live = computer(Wire.connector("github", "pending_approval") { put("displayName", "GitHub server").put("catalogPresetId", JSONObject.NULL) }) {
+            put("channels", JSONArray(listOf(Wire.channel("github", true))))
+            put("pendingApprovals", JSONArray().put(JSONObject().put("kind", "install_preview").put("approvalId", "a1").put("approvalHash", "h1").put("connectorId", "github")))
+        }
+        val ui = show(live)
+        ui.await("the apps") { ui.has("GitHub server") }
+        ui.click("GitHub server, Review")
+        assertTrue("Its own page opens", ui.has("A bot asked to add this app."))
+        ui.click("Back")
+        ui.type("Search apps", "github")
+        assertTrue(ui.has("GitHub server") && ui.has("Works with your code and reviews."))
+        ui.type("Search apps", "")
+        ui.click("1 connected")
+        assertTrue(ui.has("GitHub server"))
+    }
+
+    @Test
     fun aGuidedGoogleAppExplainsTheClientAndCatchesAWrongOne() = runTest {
         korean()
         val live = computer(Wire.connector("gmail", "needs_auth", "needs_auth"))
@@ -331,7 +349,11 @@ class ConnectAppsScreenTest {
         ui.click("Save and sign in")
         ui.await("the question") { ui.has(ASKED) }
         assertTrue("Saved, but nothing opens before the yes", live.posts("/api/connectors/oauth/login").isEmpty())
-        assertEquals("new-1.apps.googleusercontent.com", live.posts("/api/connectors/vault-secret").single().getString("value"))
+        assertEquals(
+            "The old secret goes with the old ID",
+            listOf("oauth_client_secret" to " ", "oauth_client_id" to "new-1.apps.googleusercontent.com"),
+            live.posts("/api/connectors/vault-secret").map { it.getString("slotName") to it.getString("value") },
+        )
         ui.click(AGREE)
         ui.click("Agree and connect")
         ui.await("the sign-in") { live.posts("/api/connectors/oauth/login").isNotEmpty() }

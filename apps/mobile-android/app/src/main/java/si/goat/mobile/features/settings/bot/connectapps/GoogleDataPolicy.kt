@@ -82,7 +82,9 @@ internal data class HostAiTransfer(
 internal fun ConnectAppsInput.recipientFor(local: AiRecipient): AiRecipient {
     val ruling = local.botId?.let(aiTransferPerBot::get) ?: local.providerInstanceId?.let(aiTransferPerProvider::get) ?: aiTransfer ?: return local
     val named = ruling.providerId?.let(::knownAi)
-    val same = named == null || named.name == local.aiName
+    // A provider the phone has no name for is not given the name of another one.
+    val same = ruling.providerId == null || (named != null && named.name == local.aiName) ||
+        (ruling.providerInstanceId != null && ruling.providerInstanceId == local.providerInstanceId)
     return AiRecipient(
         branch = ruling.branch,
         blockReason = ruling.blockReason,
@@ -108,8 +110,11 @@ private val KNOWN_AIS = mapOf(
     "cursor" to KnownAi("Cursor", "Cursor", "https://cursor.com/privacy"),
 )
 
+/** The driver of Claude is named "claudeAgent" on the wire (goat2-engine-claude). */
+private fun driverOf(id: String): String = id.trim().lowercase().let { if (it == "claudeagent") "claude" else it }
+
 /** Finds a provider by driver, by instance such as "codex:work", or by its company. */
-private fun knownAi(providerId: String): KnownAi? = when (val id = providerId.trim().lowercase().substringBefore(':')) {
+private fun knownAi(providerId: String): KnownAi? = when (val id = driverOf(providerId.substringBefore(':'))) {
     "openai" -> KNOWN_AIS["codex"]
     "anthropic" -> KNOWN_AIS["claude"]
     "google" -> KNOWN_AIS["gemini"]
@@ -133,7 +138,7 @@ private val MANY_MODEL_DRIVERS = setOf("opencode", "pi", "omo")
  */
 internal fun aiRecipientOf(provider: ProviderAccountRecord?): AiRecipient {
     if (provider == null) return AiRecipient()
-    val driver = provider.driver.trim().lowercase()
+    val driver = driverOf(provider.driver)
     val known = KNOWN_AIS[driver]
     val plan = provider.planTier?.trim()?.lowercase().orEmpty()
     val source = provider.authSource?.trim()?.lowercase().orEmpty()

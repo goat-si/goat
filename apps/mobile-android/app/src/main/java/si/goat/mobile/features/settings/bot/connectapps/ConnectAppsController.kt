@@ -251,7 +251,7 @@ internal class ConnectAppsController(
         declineConsent()
         if (app.reconfirm) {
             run(app) { machine ->
-                recordConsent(machine, app, app.connectorId.orEmpty(), asked).also { if (it == ConnectAppsResult.Done) source.rememberAgreed(machine, app.id, asked.fingerprint) }
+                recordAgreement(machine, app, app.connectorId.orEmpty())
             }
             return
         }
@@ -263,6 +263,7 @@ internal class ConnectAppsController(
     private suspend fun recordConsent(machine: String, app: ConnectApp, connectorId: String, recipient: AiRecipient): ConnectAppsResult {
         if (!recipient.fromComputer) return ConnectAppsResult.Done
         val result = source.recordConsent(machine, connectorId, recipient.fingerprint, consented = true)
+        if (current.value.machineId != machine) return result
         if (result == ConnectAppsResult.Stale) askAgain(machine, app)
         if (result is ConnectAppsResult.Blocked) showBlocked(app, result.reason)
         return result
@@ -275,6 +276,7 @@ internal class ConnectAppsController(
     }
 
     private suspend fun askAgain(machine: String, app: ConnectApp) {
+        if (current.value.machineId != machine) return
         agreed = agreed - app.id
         load(machine)
         if (current.value.machineId == machine) current.value.view.app(app.id)?.let { ask(it) }
@@ -298,19 +300,23 @@ internal class ConnectAppsController(
     fun declineConsent() = current.update { it.copy(consentAppId = null, consentRecipient = null) }
 
     /** The person's own client for an app, also for one that normally needs none. */
-    fun openSetup(app: ConnectApp) = current.update { it.copy(setupAppId = app.id, notice = null) }
+    fun openSetup(app: ConnectApp) = if (app.unavailable) open(app.id) else current.update { it.copy(setupAppId = app.id, notice = null) }
 
     private fun addOrTurnOn(app: ConnectApp) = run(app, readsItself = true) { machine ->
         val connectorId = app.connectorId
+        // An app that is still signed in works again the moment it is on, so the yes has to be there before.
+        if (connectorId != null) recordAgreement(machine, app, connectorId).let { if (it != ConnectAppsResult.Done || current.value.machineId != machine) return@run it }
+        local = local.copy(failed = local.failed - app.id, cancelled = local.cancelled - app.id)
         val result = if (connectorId == null) source.install(machine, app.id) else source.setEnabled(machine, connectorId, true)
         if (result == ConnectAppsResult.Done) {
             load(machine)
+            if (current.value.machineId != machine) return@run result
             val added = current.value.view.app(app.id)
             val id = added?.connectorId
-            if (added != null && id != null && added.state != ConnectAppState.CONNECTED) {
+            if (added != null && id != null && added.action in setOf(ConnectAppAction.SIGN_IN, ConnectAppAction.SET_UP, ConnectAppAction.SIGN_IN_AGAIN)) {
                 when (added.signInMode) {
-                    ConnectSignInMode.GUIDED_CLIENT -> if (added.hasOwnClient) return@run beginSignIn(machine, added, id) else openSetup(added)
-                    ConnectSignInMode.ONE_TAP -> return@run beginSignIn(machine, added, id)
+                    ConnectSignInMode.GUIDED_CLIENT -> if (added.hasOwnClient) return@run beginSignIn(machine, added, id, agreementRecorded = connectorId != null) else openSetup(added)
+                    ConnectSignInMode.ONE_TAP -> return@run beginSignIn(machine, added, id, agreementRecorded = connectorId != null)
                     ConnectSignInMode.NONE -> Unit
                 }
             }
@@ -327,26 +333,34 @@ internal class ConnectAppsController(
     fun saveClientAndSignIn(app: ConnectApp, clientId: String, clientSecret: String?) {
         val connectorId = app.connectorId ?: return
         run(app) { machine ->
-            val saved = source.saveClient(machine, connectorId, clientId, clientSecret)
+            // A blank secret beside a new ID means that there is none. The computer reads a space as none and keeps no old one.
+            val saved = source.saveClient(machine, connectorId, clientId, clientSecret?.ifBlank { null } ?: " ".takeIf { app.hasOwnClient })
             if (saved == ConnectAppsResult.Done) beginSignIn(machine, app, connectorId) else saved
         }
     }
 
-    private suspend fun beginSignIn(machine: String, app: ConnectApp, connectorId: String): ConnectAppsResult {
+    /** Keeps what the person agreed to, on the computer first. A model on the computer is remembered too: changing to another AI then asks. */
+    private suspend fun recordAgreement(machine: String, app: ConnectApp, connectorId: String): ConnectAppsResult {
+        if (!app.sharesGoogleData) return ConnectAppsResult.Done
+        val recipient = recipient()
+        val result = if (recipient.branch == AiTransferBranch.LOCAL_ONLY) ConnectAppsResult.Done else recordConsent(machine, app, connectorId, recipient)
+        if (result == ConnectAppsResult.Done) source.rememberAgreed(machine, app.id, recipient.fingerprint.ifEmpty { recipient.branch.wire })
+        return result
+    }
+
+    private suspend fun beginSignIn(machine: String, app: ConnectApp, connectorId: String, agreementRecorded: Boolean = false): ConnectAppsResult {
+        // The person went to another computer meanwhile. Its apps, its AI and its questions are not those of this call.
+        if (current.value.machineId != machine) return ConnectAppsResult.Done
         if (asksToAgree(app)) {
             ask(app)
             return ConnectAppsResult.NeedsConsent
         }
-        if (app.sharesGoogleData && recipient().branch != AiTransferBranch.LOCAL_ONLY) {
-            val recipient = recipient()
-            val recorded = recordConsent(machine, app, connectorId, recipient)
-            if (recorded != ConnectAppsResult.Done || current.value.machineId != machine) return recorded
-            source.rememberAgreed(machine, app.id, recipient.fingerprint)
-        }
+        if (!agreementRecorded) recordAgreement(machine, app, connectorId).let { if (it != ConnectAppsResult.Done || current.value.machineId != machine) return it }
         wasConnected = if (app.state == ConnectAppState.CONNECTED) wasConnected + app.id else wasConnected - app.id
-        local = ConnectAppsLocal(connecting = local.connecting + app.id, failed = local.failed - app.id, cancelled = local.cancelled - app.id)
+        // One browser, one sign-in: a new one takes the place of another that was left open.
+        local = ConnectAppsLocal(connecting = setOf(app.id), failed = local.failed - app.id, cancelled = local.cancelled - app.id)
         show()
-        val result = source.signIn(machine, connectorId)
+        val result = source.signIn(machine, connectorId, app.signedOutAccountId) { current.value.machineId == machine && app.id in local.connecting }
         if (current.value.machineId != machine) return result
         if (result == ConnectAppsResult.Done) {
             current.update { it.copy(setupAppId = null) }
@@ -413,6 +427,7 @@ internal class ConnectAppsController(
 
     fun finishSignIn(app: ConnectApp, address: String) = run(app) { machine ->
         source.finishSignIn(machine, address).also {
+            if (current.value.machineId != machine) return@also
             if (it == ConnectAppsResult.Done) {
                 clearOutcome(app.id)
                 current.update { now -> now.copy(notice = ConnectAppsNotice(ConnectAppsNoticeKind.SIGNED_IN, app.name)) }
@@ -423,19 +438,19 @@ internal class ConnectAppsController(
     }
 
     fun signOut(app: ConnectApp, accountId: String? = null) = app.connectorId?.let { id ->
-        forgetAgreement(app)
-        run(app) { source.signOut(it, id, accountId) }
+        run(app) { machine -> source.signOut(machine, id, accountId).also { if (it == ConnectAppsResult.Done) forgetAgreement(machine, app) } }
     }
 
     /** Signs out and turns the app off, so no bot can use it and nothing asks to sign in again. */
     fun disconnect(app: ConnectApp) = app.connectorId?.let { id ->
-        forgetAgreement(app)
         run(app) { machine ->
-            val out = if (app.signedIn) source.signOut(machine, id) else ConnectAppsResult.Done
-            // Taking back the yes is a courtesy to the computer: without the sign-in there is nothing left to send.
             val recipient = recipient()
+            val out = if (app.signedIn) source.signOut(machine, id) else ConnectAppsResult.Done
+            if (out != ConnectAppsResult.Done) return@run out
+            forgetAgreement(machine, app)
+            // Taking back the yes is a courtesy to the computer: without the sign-in there is nothing left to send.
             if (app.sharesGoogleData && recipient.fromComputer) source.recordConsent(machine, id, recipient.fingerprint, consented = false)
-            if (out == ConnectAppsResult.Done) source.setEnabled(machine, id, false) else out
+            source.setEnabled(machine, id, false)
         }
     }
 
@@ -443,9 +458,9 @@ internal class ConnectAppsController(
 
     fun decide(app: ConnectApp, approve: Boolean) = app.approval?.let { approval -> run(app) { source.decide(it, approval, approve) } }
 
-    private fun forgetAgreement(app: ConnectApp) {
-        agreed = agreed - app.id
-        current.value.machineId?.let { source.rememberAgreed(it, app.id, null) }
+    private fun forgetAgreement(machine: String, app: ConnectApp) {
+        if (current.value.machineId == machine) agreed = agreed - app.id
+        source.rememberAgreed(machine, app.id, null)
     }
 
     private fun clearOutcome(id: String) {

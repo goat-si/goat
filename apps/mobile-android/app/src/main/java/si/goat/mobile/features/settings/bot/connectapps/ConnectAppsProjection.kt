@@ -24,8 +24,12 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
         val channels = input.channels.filter { channel -> catalog.none { it.channelPlatform == channel.platform } }.map { channel ->
             appOf(CatalogApp(channel.platform, channel.name, authMode = ConnectorAuthMode.CHANNEL, channelPlatform = channel.platform), null, channel, input, local)
         }
-        val others = input.installed.filter { it.id !in taken }.map { appOf(null, it, null, input, local) }
-        val apps = known + channels + others
+        val listed = known + channels
+        // A connector can carry the name of a channel, such as "github". It is an app of its own and gets an ID of its own.
+        val others = input.installed.filter { it.id !in taken }.distinctBy { it.id }.map { app ->
+            appOf(null, app, null, input, local, id = if (listed.any { it.id == app.id }) "connector:${app.id}" else app.id)
+        }
+        val apps = listed + others
         val recommended = recommended(input, apps)
         return ConnectAppsView(
             apps = apps,
@@ -37,10 +41,12 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
         )
     }
 
-    private fun appOf(entry: CatalogApp?, installed: InstalledApp?, channel: AppChannel?, input: ConnectAppsInput, local: ConnectAppsLocal): ConnectApp {
-        val id = entry?.id ?: checkNotNull(installed).id
+    private fun appOf(
+        entry: CatalogApp?, installed: InstalledApp?, channel: AppChannel?, input: ConnectAppsInput, local: ConnectAppsLocal,
+        id: String = entry?.id ?: checkNotNull(installed).id,
+    ): ConnectApp {
         val approval = input.approvals.firstOrNull {
-            it.kind == SettingsConnectorApprovalKind.INSTALL && it.connectorId.isNotBlank() && (it.connectorId == installed?.id || it.connectorId == entry?.id)
+            it.kind == SettingsConnectorApprovalKind.INSTALL && it.connectorId.isNotBlank() && (it.connectorId == installed?.id || (entry?.channelPlatform == null && it.connectorId == entry?.id))
         }
         val host = hostState(installed, channel)
         val state = when {
@@ -82,6 +88,8 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
             unavailable = closed,
             sharesGoogleData = entry?.googleWorkspace == true || installed?.googleWorkspace == true,
             surfaceHash = installed?.surfaceHash.orEmpty(),
+            // The lone account of an older sign-in has no ID the computer would look for.
+            signedOutAccountId = installed?.accounts?.firstOrNull { it.needsSignIn }?.id?.takeIf { it != "default" },
         )
     }
 

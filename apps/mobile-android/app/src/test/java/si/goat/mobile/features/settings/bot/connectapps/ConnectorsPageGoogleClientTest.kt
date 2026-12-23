@@ -75,7 +75,33 @@ class ConnectorsPageGoogleClientTest {
             listOf("oauth_client_secret", "oauth_client_id"),
             computer.posts("/api/connectors/vault-secret").map { it.getString("slotName") },
         )
-        assertTrue("The secret leaves the screen", !ui.has("GOCSPX-1"))
+    }
+
+    @Test
+    fun theSecretLeavesTheScreenEvenWhenTheComputerRefusesIt() = runTest {
+        val computer = LiveComputer(listOf("env-1" to "Mac Studio"))
+        computer.snapshot = Wire.snapshot(Wire.connector("google-drive", "needs_auth", "needs_auth"))
+        computer.answers["/api/connectors/vault-secret"] = { 500 to "{}" }
+        val ui = page(computer)
+        ui.await("the connector") { ui.has("INSTALLED CONNECTORS (1)") }
+        ui.click("Set up Google client")
+        ui.agreeToGoogle()
+        ui.type("Client ID", "123.apps.googleusercontent.com")
+        ui.type("Client secret (if shown)", "GOCSPX-1")
+        assertEquals(8, ui.fieldText("Client secret (if shown)")?.length)
+        ui.click("Save and sign in")
+        ui.await("the refusal") { ui.has("The computer didn't accept this for Google Drive.") }
+        assertEquals("", ui.fieldText("Client secret (if shown)"))
+        assertTrue(computer.posts("/api/connectors/oauth/login").isEmpty())
+    }
+
+    @Test
+    fun anAppNobodyCanConnectOffersNoSignInHereEither() = runTest {
+        val computer = LiveComputer(listOf("env-1" to "Mac Studio"))
+        computer.snapshot = Wire.snapshot(Wire.connector("figma", "needs_auth", "needs_auth"))
+        val ui = page(computer)
+        ui.await("the connector") { ui.has("INSTALLED CONNECTORS (1)") }
+        for (label in listOf("Sign in", "Use my own sign-in client", "Re-authenticate")) assertFalse(label, ui.canClick(label))
     }
 
     /** The question in front of every Google sign-in. */

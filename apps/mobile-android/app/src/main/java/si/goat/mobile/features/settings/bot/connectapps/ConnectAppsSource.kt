@@ -45,8 +45,11 @@ internal interface ConnectAppsSource {
     suspend fun load(machineId: String): ConnectAppsLoad
     suspend fun install(machineId: String, presetId: String): ConnectAppsResult
 
-    /** Done means that the browser is open. How the sign-in ends comes back through the app link. */
-    suspend fun signIn(machineId: String, connectorId: String): ConnectAppsResult
+    /**
+     * Done means that the browser is open. How the sign-in ends comes back through the app link. [accountId] signs one of several
+     * accounts in again. [stillWanted] is asked last: nothing opens for someone who went elsewhere meanwhile.
+     */
+    suspend fun signIn(machineId: String, connectorId: String, accountId: String?, stillWanted: () -> Boolean): ConnectAppsResult
     suspend fun signOut(machineId: String, connectorId: String, accountId: String? = null): ConnectAppsResult
     suspend fun setEnabled(machineId: String, connectorId: String, enabled: Boolean): ConnectAppsResult
     suspend fun reconsent(machineId: String, connectorId: String, surfaceHash: String): ConnectAppsResult
@@ -82,9 +85,9 @@ internal class LiveConnectAppsSource(private val service: () -> LiveSettingsSuit
     override suspend fun install(machineId: String, presetId: String) =
         post(machineId, "/api/connectors/install", JSONObject().put("presetId", presetId))
 
-    override suspend fun signIn(machineId: String, connectorId: String): ConnectAppsResult =
-        post(machineId, "/api/connectors/oauth/login", connectorLoginBody(connectorId)) { live, raw ->
-            when (live.openConnectorSignInImpl(connectorId, raw)) {
+    override suspend fun signIn(machineId: String, connectorId: String, accountId: String?, stillWanted: () -> Boolean): ConnectAppsResult =
+        post(machineId, "/api/connectors/oauth/login", connectorLoginBody(connectorId).apply { if (accountId != null) put("accountId", accountId) }) { live, raw ->
+            if (!stillWanted()) ConnectAppsResult.Done else when (live.openConnectorSignInImpl(connectorId, raw)) {
                 true -> ConnectAppsResult.Done
                 false -> ConnectAppsResult.NoBrowser
                 null -> ConnectAppsResult.Refused(null)
@@ -110,7 +113,7 @@ internal class LiveConnectAppsSource(private val service: () -> LiveSettingsSuit
     override suspend fun saveClient(machineId: String, connectorId: String, clientId: String, clientSecret: String?): ConnectAppsResult {
         suspend fun save(slot: String, value: String) =
             post(machineId, "/api/connectors/vault-secret", JSONObject().put("connectorId", connectorId).put("slotName", slot).put("value", value))
-        clientSecret?.trim()?.takeIf { it.isNotEmpty() }?.let { secret ->
+        clientSecret?.let { it.trim().ifEmpty { " " } }?.let { secret ->
             save(ConnectorSecretSlots.OAUTH_CLIENT_SECRET, secret).let { if (it != ConnectAppsResult.Done) return it }
         }
         return save(ConnectorSecretSlots.OAUTH_CLIENT_ID, clientId.trim())
@@ -160,6 +163,7 @@ internal class LiveConnectAppsSource(private val service: () -> LiveSettingsSuit
             "google_ai_transfer_blocked" in codes -> ConnectAppsResult.Blocked(AiBlockReason.of(answer?.optString("reason")))
             "google_ai_transfer_fingerprint_stale" in codes || "google_ai_transfer_consent_required" in codes -> ConnectAppsResult.Stale
             "access_denied" in codes -> ConnectAppsResult.Cancelled
+            status == 503 -> ConnectAppsResult.Offline
             codes.any { it in NEEDS_CLIENT_CODES } -> ConnectAppsResult.NeedsClient
             else -> ConnectAppsResult.Refused(LiveSettingsSuiteParsers.extractHttpError(raw, "").ifBlank { null })
         }
