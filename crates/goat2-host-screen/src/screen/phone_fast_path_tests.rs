@@ -840,6 +840,8 @@ async fn a_fresh_observation_ends_the_taint_of_a_lost_launch() {
         json!({ "privacyCurtainActive": true }),
         json!({ "surfaceAttested": null }),
         json!({ "secureOverlayDetected": true }),
+        // A newer sidecar says itself that it still holds a taint.
+        json!({ "tainted": true }),
     ] {
         let phone = lost_launch(unclear.clone(), false);
         phone.observe(json!({})).await;

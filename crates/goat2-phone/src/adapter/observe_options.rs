@@ -140,6 +140,7 @@ impl Goat2PhoneAdapter {
         receipt.verdict == CommandVerdict::Confirmed
             && proves_an_open_screen(&receipt.detail)
             && password_marks_are_well_formed(&receipt.detail)
+            && receipt.detail.get("tainted") != Some(&Value::Bool(true))
             && detect_sensitive_surface_leak(&self.sensitive_denylist, &receipt.detail).is_none()
             && !self.privacy_curtain.is_active(device_id)
     }
