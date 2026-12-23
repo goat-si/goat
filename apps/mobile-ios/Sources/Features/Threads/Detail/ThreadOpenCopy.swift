@@ -210,6 +210,18 @@ struct ThreadOpenCopy {
                 ptBR: "Esta conversa foi excluída ou não está mais disponível.", ru: "Этот тред удалён или больше недоступен.",
                 zh: "此线程已删除或不再可用。"
             )
+        case .outdated:
+            BotL10n.text(
+                locale, en: "\(leading) runs an older GOAT 2. Update it to open its threads.",
+                de: "\(leading) verwendet eine ältere Version von GOAT 2. Aktualisiere sie, um die Threads zu öffnen.",
+                es: "\(leading) usa una versión anterior de GOAT 2. Actualízala para abrir sus hilos.",
+                fr: "\(leading) utilise une ancienne version de GOAT 2. Mettez-la à jour pour ouvrir ses fils.",
+                ja: "\(leading)のGOAT 2は古いバージョンです。スレッドを開くには更新してください。",
+                ko: "\(leading)의 GOAT 2 버전이 오래되었습니다. 스레드를 열려면 업데이트하세요.",
+                ptBR: "\(leading) usa uma versão antiga do GOAT 2. Atualize-a para abrir as conversas.",
+                ru: "\(leading): установлена старая версия GOAT 2. Обновите её, чтобы открывать треды.",
+                zh: "\(leading)的 GOAT 2 版本较旧。请更新后再打开其线程。"
+            )
         case .hostError:
             BotL10n.text(
                 locale, en: "\(leading) returned an error.", de: "\(leading) hat einen Fehler gemeldet.", es: "\(leading) devolvió un error.",

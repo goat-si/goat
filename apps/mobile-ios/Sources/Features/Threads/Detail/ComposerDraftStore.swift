@@ -79,7 +79,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
                 name = key(environmentID: parts.environmentID, threadID: parts.threadID)
             }
             guard let other = drafts[name] else { drafts[name] = record; continue }
-            let (newer, older) = other.updatedAt >= record.updatedAt ? (other, record) : (record, other)
+            let (newer, older) = !(other.updatedAt < record.updatedAt) ? (other, record) : (record, other)
             let texts = [newer.text] + (newer.text.contains(older.text) ? [] : [older.text])
             drafts[name] = ComposerDraftRecord(
                 text: texts.filter { !$0.isEmpty }.joined(separator: "\n\n"),

@@ -7,6 +7,7 @@ import SwiftUI
 struct WorkspacePadShell: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @SceneStorage(AdaptiveSceneSnapshot.padShellStorageKey) private var persistedSceneJSON: String = ""
     @SceneStorage(AdaptiveSceneSnapshot.padShellSceneIDStorageKey) private var storedSceneID: String = ""
     @ScaledMetric(relativeTo: .title3) private var composeButtonDiameter: CGFloat = 56
@@ -18,6 +19,8 @@ struct WorkspacePadShell: View {
     /// Bumped when the split view must be told the suppressed visibility again.
     @State private var visibilityReasserts = 0
     @State private var hasRestoredPadScene = false
+    /// The open command palette, or nil.
+    @State private var commandPalette: WorkspaceCommandPaletteModel?
 
     init(
         viewModel: WorkspaceViewModel,
@@ -123,62 +126,72 @@ struct WorkspacePadShell: View {
             handlePadSceneHandoff(activity)
         }
         .background {
-            GoatHardwareKeyboardCommandsHost(
-                enabledCommands: enabledPadKeyboardCommands,
-                onCommand: handlePadKeyboardCommand
-            )
-            .allowsHitTesting(false)
+            GoatHardwareKeyboardCommandsHost(enabledCommands: enabledKeyboardCommands, onCommand: handleKeyboardCommand)
+                .allowsHitTesting(false)
+        }
+        .background { WorkspacePadShortcutButtons(enabled: enabledKeyboardCommands, perform: handleKeyboardCommand) }
+        .overlay {
+            if let commandPalette {
+                WorkspaceCommandPaletteView(model: commandPalette, onRun: runPaletteItem, onClose: closePalette)
+                    .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: commandPalette == nil)
+        .onChange(of: isWorkspaceUnobstructed) { _, unobstructed in
+            if !unobstructed { closePalette() }
         }
     }
 
-    private var isWorkspaceUnobstructed: Bool {
-        viewModel.navigator.presentations.isEmpty
-            && !viewModel.isMachinePickerPresented
-            && !viewModel.isAccountMenuPresented
+    private var commands: WorkspacePadCommands { WorkspacePadCommands(workspace: viewModel, collapsed: collapsed) }
+
+    /// False while a sheet or popover covers the workspace, when the shell's shortcuts are off.
+    private var isWorkspaceUnobstructed: Bool { commands.isUnobstructed }
+
+    /// The open palette takes the numbers, arrows and Escape for its own rows.
+    private var enabledKeyboardCommands: Set<GoatKeyboardCommand> {
+        guard commandPalette != nil else { return commands.enabled }
+        return Set((1...9).map { .threadJump($0) }).union([.commandPalette, .paletteNext, .palettePrevious, .paletteDismiss])
     }
 
-    private var enabledPadKeyboardCommands: Set<GoatKeyboardCommand> {
-        var commands: Set<GoatKeyboardCommand> = []
-        if isWorkspaceUnobstructed {
-            if !collapsed {
-                commands.insert(.toggleSidebar)
+    private func handleKeyboardCommand(_ command: GoatKeyboardCommand) {
+        if let commandPalette {
+            switch command {
+            case .commandPalette, .paletteDismiss: closePalette()
+            case .paletteNext: commandPalette.moveSelection(by: 1)
+            case .palettePrevious: commandPalette.moveSelection(by: -1)
+            case .threadJump(let number): commandPalette.item(numbered: number).map(runPaletteItem)
+            default: break
             }
-            if viewModel.canStartNewTask {
-                commands.insert(.newTask)
-            }
-            if viewModel.machines.count > 1 {
-                commands.insert(.cycleHost)
-            }
+        } else {
+            apply(commands.perform(command))
         }
-        if canNavigateBack {
-            commands.insert(.back)
-        }
-        return commands
     }
 
-    private var canNavigateBack: Bool {
-        if !viewModel.navigator.presentations.isEmpty {
-            return true
-        }
-        return collapsed ? !viewModel.navigator.path.isEmpty : viewModel.navigator.path.count > 1
-    }
-
-    private func handlePadKeyboardCommand(_ command: GoatKeyboardCommand) {
-        switch command {
-        case .toggleSidebar where !collapsed && isWorkspaceUnobstructed:
-            withAnimation {
-                columnVisibility = viewModel.toggledPadSidebar(from: columnVisibility)
-            }
-        case .newTask where viewModel.canStartNewTask && isWorkspaceUnobstructed:
-            viewModel.startNewTask()
-        case .back where canNavigateBack:
-            viewModel.navigator.goBack()
-        case .cycleHost where viewModel.machines.count > 1 && isWorkspaceUnobstructed:
-            viewModel.isMachinePickerPresented = true
-        default:
+    private func apply(_ outcome: WorkspacePadCommands.Outcome) {
+        switch outcome {
+        case .ignored, .handled:
             break
+        case .toggleSidebar:
+            withAnimation { columnVisibility = viewModel.toggledPadSidebar(from: columnVisibility) }
+        case .togglePalette:
+            viewModel.navigator.effects.dismissKeyboard()
+            commandPalette = WorkspaceCommandPaletteModel(items: WorkspaceCommandPalette.items(
+                workspace: viewModel, commands: commands, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+            ))
+        case .focusSearch:
+            if !collapsed, viewModel.inspectorSuppressesSidebar || columnVisibility == .detailOnly {
+                withAnimation { columnVisibility = viewModel.toggledPadSidebar(from: columnVisibility) }
+            }
+            Task { await viewModel.focusThreadsSearch(collapsed: collapsed) }
         }
     }
+
+    private func runPaletteItem(_ item: WorkspaceCommandPaletteItem) {
+        closePalette()
+        apply(viewModel.runPaletteItem(item, commands: commands))
+    }
+
+    private func closePalette() { commandPalette = nil }
 
     /// RN's list column width for this window (`createWorkspaceStackNavigator.ios.tsx:314,373-377`).
     private var listPaneWidth: CGFloat {

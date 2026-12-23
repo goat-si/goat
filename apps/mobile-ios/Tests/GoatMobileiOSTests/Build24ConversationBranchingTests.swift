@@ -439,7 +439,8 @@ final class Build24ConversationBranchingTests: XCTestCase {
         XCTAssertEqual(asked["checkpointId"] as? String, "turn:1")
         XCTAssertEqual(asked["dryRun"] as? Bool, true)
         let plan = try XCTUnwrap(vm.branchState.fileRestore.usablePlan)
-        XCTAssertEqual(plan, ThreadBranchRestorePlan(turn: 1, hash: Self.hash, added: 1, edited: 2, deleted: 0, overwrites: 1))
+        XCTAssertEqual([plan.turn, plan.added, plan.edited, plan.deleted, plan.overwrites], [1, 1, 2, 0, 1])
+        XCTAssertEqual(plan.hash, Self.hash)
         XCTAssertEqual(ThreadBranchL10n.plan(plan, Self.en),
                        "Files that change: 3 (1 added, 2 edited, 0 deleted). Edits made outside GOAT are overwritten in 1 of them.")
 

@@ -14,9 +14,28 @@ protocol NativeTopicUnsubscribeBridge: AnyObject, Sendable {
 extension UniFFINativeClientBridge: NativeTopicUnsubscribeBridge {
     func unsubscribeTopic(socketID: String, environmentID: String, topic: String, paramsJSON: String?) throws {
         let scopeID = Self.boundedSubscriptionScopeID(environmentID: environmentID, topic: topic, paramsJSON: paramsJSON)
+        lock.withLock { _ = threadSubscriptionIDByScope.removeValue(forKey: scopeID) }
         for frame in try handle.rpc().removeScope(scopeId: scopeID) where frame.socketId == socketID {
             try handle.sendText(socketId: frame.socketId, text: frame.payloadJson)
         }
+    }
+}
+
+extension UniFFINativeClientBridge: NativeTopicSubscriptionIDBridge {
+    private static let maxThreadSubscriptionIDs = 64
+
+    func noteThreadSubscription(_ subscriptionID: String?, scopeID: String) {
+        lock.withLock {
+            if threadSubscriptionIDByScope.count >= Self.maxThreadSubscriptionIDs, threadSubscriptionIDByScope[scopeID] == nil {
+                threadSubscriptionIDByScope.removeAll()
+            }
+            threadSubscriptionIDByScope[scopeID] = subscriptionID
+        }
+    }
+
+    func subscriptionID(environmentID: String, topic: String, paramsJSON: String?) -> String? {
+        let scopeID = Self.boundedSubscriptionScopeID(environmentID: environmentID, topic: topic, paramsJSON: paramsJSON)
+        return lock.withLock { threadSubscriptionIDByScope[scopeID] }
     }
 }
 #endif
