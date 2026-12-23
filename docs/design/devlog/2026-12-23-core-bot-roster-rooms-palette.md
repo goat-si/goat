@@ -27,18 +27,42 @@ Baseline `8b5d929483`, 2026-12-23. Read from code at that commit.
   `bot-colors.json`, and `botRoster.ts` in `packages/goat2-client` with `bot-roster.json`.
 - TypeScript holds only what the web draws: colors and the desktop roster. The web has no rooms screen and no phone layout.
   A first version had TypeScript twins of both. The unwired seams ratchet refused the unused rooms, and the unused phone
-  layout was in the first frame's JavaScript, which has no room left. Rust answers both from `bot-roster-native.json`. Commit
-  `64be643e4f` has `botRooms.ts` for the day the web gets the screen.
+  layout was in the first frame's JavaScript, which has no room left. Rust answers both from `bot-roster-native.json`. When
+  the web gets a rooms screen, write its twin from the current `rooms.rs` and that fixture.
 - The phone and desktop layouts stay different, because both shipped. They are two styles of one function.
 - A three digit hex now resolves to six digits. The color is the same.
 - Where the phones disagreed: a bot is working or waiting when any open chat is (iOS). A failed chat does not count as
   waiting (Android, web). Unread adds up open chats (iOS) and leaves out only the chat on screen; Android clears the whole
   bot. Without a main bot, nothing is fixed in the pinned row (Android). A pin is refused when the row is full (Android).
+- A queued chat is working unless its workspace could not be made, as on the web. iOS counts every queued chat today.
+- A hidden bot keeps its pin only while there is space: a new pin may take its place.
 - Members are sorted by name (iOS). Android lists them in arrival order today, so its default pins can change.
 - A thread that moved with its bot can be on two machines. The member's machine is the one the client names, else the one
-  whose label is `hostName`, else the machine that keeps the board. The host sends `hostName` for its own members too.
+  whose label is `hostName`, else the machine that keeps the board, else the only one that has the thread. The host sends
+  `hostName` for its own members too.
 
 ## Known limits
 
 - When a machine was renamed on the device, its members on another machine's board are matched by thread id alone.
+- While a member's machine has not sent its bots, an old copy of the thread on a third machine can stand in for it.
 - `VALID_BOT_COLORS` in `crates/goat2-host-ports` is still a separate list of the same 11 names.
+
+## Checks
+
+Observed on Linux at `9743ed4b4e` (debug builds; later commits change this file only).
+
+- `cargo test -p goat2-client-core -p goat2-client-ffi`: 1,434 passed, with the UniFFI Swift and Kotlin generation test.
+  Clippy with warnings denied and `cargo fmt --check` are clean.
+- `@goat2/client` 3,730 and `@goat2/bot-face` 105 tests. `apps/web` face, bot home, bot settings, inspector and UI state
+  tests: 836 passed, browser tests in Chromium included.
+- `pnpm -r typecheck`, `check:parity`, `check:ratchets`, `check:frontend` and `check-discipline.ts` pass.
+- First frame JavaScript of the bots page: 2,589,701 of 2,590,000 bytes gzip, 465 more than the baseline.
+- Independent review, two rounds. Round 1: 1 P1, 2 P2, 7 P3, all settled in `9743ed4b4e`. Round 2: approved, 3 P3. Two were
+  about this file. The third is the old copy under Known limits.
+
+In one earlier run, with other builds going, `pen_pairing_ffi` timed out once in
+`room_events_carry_their_room_id_survive_a_failing_sink_and_end_at_stop`. It passed five times alone and in the final run.
+This branch does not touch pairing.
+
+NOT RUN: CI, macOS and Windows, workspace and release builds, the Swift and Kotlin apps against the new bindings, and
+the size of the native library.
