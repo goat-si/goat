@@ -377,8 +377,8 @@ final class BotFaceOnScreenTests: XCTestCase {
         )
         window.makeKeyAndVisible()
         hold(phone, taller: taller)
-        await waitUntilPolled("the page of \(phone.name) is ready") { model.isFirstConnection }
-        await pass(0.4)
+        await waitUntilSeen("the page of \(phone.name) is ready") { model.isFirstConnection }
+        await see(0.4)
     }
 
     /// Gives the window the size of another phone, as a turned phone or a resized window does.
@@ -390,6 +390,20 @@ final class BotFaceOnScreenTests: XCTestCase {
             top: phone.top - window.safeAreaInsets.top, left: 0, bottom: phone.bottom - window.safeAreaInsets.bottom, right: 0
         )
         window.layoutIfNeeded()
+    }
+
+    /// This window has no app around it, so nothing gives it regular frames. A layout that is due can wait for seconds, for the
+    /// whole page. A phone does it with the next frame, and here the test does.
+    private func waitUntilSeen(_ what: String, timeout: Duration = .seconds(10), line: UInt = #line, _ condition: () -> Bool) async {
+        await waitUntilPolled(what, timeout: timeout, line: line) {
+            window.layoutIfNeeded()
+            return condition()
+        }
+    }
+
+    private func see(_ seconds: Double) async {
+        let end = ContinuousClock.now + .seconds(seconds)
+        await waitUntilSeen("time goes by") { ContinuousClock.now >= end }
     }
 
     private var greeting: CGFloat? { moving.first?.bounds.width }
@@ -426,7 +440,7 @@ final class BotFaceOnScreenTests: XCTestCase {
             XCTAssertEqual(greeting, 96, "Opened again: \(opensAgain)")
             let view = moving.first
             model.cancelScan()
-            await pass(0.4)
+            await see(0.4)
             XCTAssertEqual(greeting, 96)
             XCTAssertTrue(moving.first === view, "Nothing moves when the scan is cancelled")
         }
@@ -446,22 +460,22 @@ final class BotFaceOnScreenTests: XCTestCase {
             let model = pairing(camera: .init(status: .granted)), screen = Screen()
             await open(model, on: .pro, screen: screen)
             if pairs { model.penView = .code("123456") }
-            await pass(0.4)
+            await see(0.4)
             XCTAssertEqual(greeting, 96, "Pairs: \(pairs)")
             screen.text = .xLarge
-            await pass(0.4)
+            await see(0.4)
             XCTAssertNotNil(greeting, "The card with the code does not count. Pairs: \(pairs)")
             XCTAssertEqual(greeting, 96, "Pairs: \(pairs)")
             screen.text = .accessibility1
-            await waitUntilPolled("large text needs the room. Pairs: \(pairs)") { self.greeting == nil }
+            await waitUntilSeen("large text needs the room. Pairs: \(pairs)") { self.greeting == nil }
             screen.text = .large
-            await waitUntilPolled("the text is small again. Pairs: \(pairs)") { self.greeting != nil }
+            await waitUntilSeen("the text is small again. Pairs: \(pairs)") { self.greeting != nil }
             hold(.se)
-            await waitUntilPolled("the window got smaller. Pairs: \(pairs)") { self.greeting == nil }
+            await waitUntilSeen("the window got smaller. Pairs: \(pairs)") { self.greeting == nil }
             hold(.pro)
-            await waitUntilPolled("there is room again. Pairs: \(pairs)") { self.greeting == 96 }
+            await waitUntilSeen("there is room again. Pairs: \(pairs)") { self.greeting == 96 }
             if pairs { model.penView = .paired(machineNodeId: nil) }
-            await waitUntilPolled("it is there for the end. Pairs: \(pairs)") { !pairs || self.moving.first?.state == .finished }
+            await waitUntilSeen("it is there for the end. Pairs: \(pairs)") { !pairs || self.moving.first?.state == .finished }
         }
     }
 
@@ -473,7 +487,7 @@ final class BotFaceOnScreenTests: XCTestCase {
         XCTAssertNil(greeting)
         model.cancelIncomingLink()
         model.penView = .dialling(replacing: false)
-        await waitUntilPolled("it connects") { self.greeting == 96 && self.moving.first?.state == .connecting }
+        await waitUntilSeen("it connects") { self.greeting == 96 && self.moving.first?.state == .connecting }
     }
 
     func testThePageGoesBackToTheTopWhenTheFaceIsDecidedAgain() async throws {
@@ -483,17 +497,17 @@ final class BotFaceOnScreenTests: XCTestCase {
         func offset() throws -> CGFloat { try page().contentOffset.y + page().adjustedContentInset.top }
         // The face stays in sight, because it stands still where nobody sees it.
         try page().contentOffset.y += 40
-        await pass(0.2)
+        await see(0.2)
         XCTAssertEqual(try offset(), 40, accuracy: 1)
         model.setTyping(true, in: .link)
         hold(.mini)
-        await waitUntilPolled("the face got smaller") { self.greeting == 72 }
-        await pass(0.3)
+        await waitUntilSeen("the face got smaller") { self.greeting == 72 }
+        await see(0.3)
         XCTAssertGreaterThan(try offset(), 20, "Nothing moves under a person who types")
         model.setTyping(false, in: .link)
         hold(.pro)
-        await waitUntilPolled("the face got larger") { self.greeting == 96 }
-        await waitUntilPolled("the page is at the top") { ((try? offset()) ?? 99) < 1 }
+        await waitUntilSeen("the face got larger") { self.greeting == 96 }
+        await waitUntilSeen("the page is at the top") { ((try? offset()) ?? 99) < 1 }
     }
 
     func testTheGreetingHoldsQuestionsUntilTheHopIsOverOrThePageIsLeft() async {
@@ -502,12 +516,12 @@ final class BotFaceOnScreenTests: XCTestCase {
             await open(model, on: .pro)
             XCTAssertFalse(FirstPairingGreeting.shared.isRunning)
             model.penView = .checking
-            await waitUntilPolled("it waits with the pairing") { FirstPairingGreeting.shared.isRunning }
+            await waitUntilSeen("it waits with the pairing") { FirstPairingGreeting.shared.isRunning }
             model.penView = .paired(machineNodeId: nil)
-            await pass(1)
+            await see(1)
             XCTAssertTrue(FirstPairingGreeting.shared.isRunning)
             if leaves { window.rootViewController = UIViewController() }
-            await waitUntilPolled("it ends. Leaves: \(leaves)", timeout: .seconds(leaves ? 2 : 10)) { !FirstPairingGreeting.shared.isRunning }
+            await waitUntilSeen("it ends. Leaves: \(leaves)", timeout: .seconds(leaves ? 2 : 10)) { !FirstPairingGreeting.shared.isRunning }
         }
     }
 

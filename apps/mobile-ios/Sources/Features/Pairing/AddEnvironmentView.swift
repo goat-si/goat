@@ -37,11 +37,8 @@ public struct AddEnvironmentView: View {
                 VStack(spacing: 0) {
                     if let face { PairingGuideFace(viewModel: viewModel, size: face) }
                     AddEnvironmentContent(viewModel: viewModel, onOpenSettings: openSettings, hasFace: face != nil) { card in
-                        decide(proxy) {
-                            $0.measure(
-                                .init(end: card.end + Self.contentTop, width: card.width, text: card.text), isDecided: viewModel.isFirstConnection
-                            )
-                        }
+                        let isDecided = viewModel.isFirstConnection
+                        decide { $0.measure(.init(end: card.end + Self.contentTop, width: card.width, text: card.text), isDecided: isDecided) }
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, Self.contentTop)
@@ -53,11 +50,16 @@ public struct AddEnvironmentView: View {
                 // The keyboard covers the page and does not make it smaller, so it does not send the face away.
                 Color.clear
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                        decide(proxy) { $0.screen = height }
+                        decide { $0.screen = height }
                     }
                     .ignoresSafeArea(.keyboard)
             }
             .scrollDismissesKeyboard(.interactively)
+            .onChange(of: room) { old, new in
+                // The page kept its place in the old layout, which can put the face under the top bar.
+                guard viewModel.isFirstConnection, old.place != new.place || old.face != new.face, face != nil, !viewModel.isTyping else { return }
+                proxy.scrollTo(Self.pageAnchor, anchor: .top)
+            }
             .onChange(of: viewModel.scrollRequest) { _, request in
                 guard let request else { return }
                 switch request.target {
@@ -153,16 +155,13 @@ public struct AddEnvironmentView: View {
         viewModel.isFirstConnection && viewModel.incomingLink == nil && !textSize.isAccessibilitySize ? room.face : nil
     }
 
-    /// Decides the face again. The page kept its place in the old layout, which can put the face under the top bar, so it goes
-    /// back to the top after the new one, but not under a person who types.
-    private func decide(_ proxy: ScrollViewProxy, _ change: (inout PairingGuideFace.Room) -> Void) {
-        var next = room
-        change(&next)
-        guard next != room else { return }
-        let isNews = next.place != room.place || next.face != room.face
-        room = next
-        guard isNews, viewModel.isFirstConnection else { return }
-        Task { if face != nil, !viewModel.isTyping { proxy.scrollTo(Self.pageAnchor, anchor: .top) } }
+    /// Not in the callback that measured: SwiftUI can leave a change made there until the next frame, and a page at rest has none.
+    private func decide(_ change: @escaping (inout PairingGuideFace.Room) -> Void) {
+        Task {
+            var next = room
+            change(&next)
+            if next != room { room = next }
+        }
     }
 
     private func openSettings() {

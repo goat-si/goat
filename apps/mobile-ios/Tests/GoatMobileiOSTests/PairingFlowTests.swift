@@ -309,6 +309,30 @@ final class PairingFlowTests: XCTestCase {
         XCTAssertEqual(client.removeCalls, [])
     }
 
+    /// The card shows Cancel from the moment the page opens.
+    func testALinkCancelledBeforeItWasReadStaysCancelled() async {
+        for whileReading in [false, true] {
+            for unreadable in [false, true] {
+                let pen = SpyPenPairingService(inviteError: unreadable), hubStore = SpyHubStore()
+                let vm = PairingViewModel(
+                    client: SpyPairingClient(), identity: .preview, route: AddEnvironmentRoute(penDeepLink: penLink),
+                    services: PairingServices(
+                        pen: pen, approvalScan: PairingApprovalScan.notWired, camera: SpyCameraAccess(), clipboard: SpyClipboard(),
+                        hubStore: hubStore, isNetworkOffline: { false }
+                    )
+                )
+                let cancel = { [unowned vm] in
+                    XCTAssertEqual(vm.incomingLink, .loading)
+                    vm.cancelIncomingLink()
+                }
+                if whileReading { pen.onInspect = cancel } else { hubStore.onAsk = cancel }
+                await vm.load()
+                XCTAssertNil(vm.incomingLink, "While reading: \(whileReading), unreadable: \(unreadable)")
+                XCTAssertNil(vm.incomingLinkProblem)
+            }
+        }
+    }
+
     // IncomingPenLinkCard.tsx:9-55.
     func testIncomingPenLinkNeedsConfirmAndInvalidNeverPairs() async {
         let pen = SpyPenPairingService(script: [], final: .paired(machineNodeId: "n"), inviteLabel: "192.168.1.4:47021")

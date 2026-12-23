@@ -123,7 +123,9 @@ final class SpyPenPairingService: PenPairingService {
     func pendingNodeIds() async -> [String] { [] }
     func recoverMachineIdentities() async throws {}
 
+    var onInspect: () -> Void = {}
     func inspectInvite(payload: String) async throws -> String {
+        onInspect()
         if inviteError { throw PenPairingFailure.decode(.corrupt) }
         return inviteLabel
     }
@@ -190,7 +192,11 @@ final class SpyHubStore: PairingHubStore {
         self.dependents = dependents
     }
 
-    func storedHubId() async throws -> String? { storedId }
+    var onAsk: () -> Void = {}
+    func storedHubId() async throws -> String? {
+        onAsk()
+        return storedId
+    }
     func remember(intent: ConnectHubIntent, pairedEnvironmentId: String) async throws { remembered.append(pairedEnvironmentId) }
     func dependentLabels(hubEnvironmentId: String) -> [String] { dependents }
 }
