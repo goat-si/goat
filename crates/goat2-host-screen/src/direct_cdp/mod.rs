@@ -31,6 +31,7 @@ pub(crate) mod fetch_fence;
 pub(crate) mod guard;
 pub mod lifecycle;
 pub(crate) mod network_record;
+mod new_pages;
 pub(crate) mod oopif;
 pub(crate) mod ops;
 pub(crate) mod ops_download;
