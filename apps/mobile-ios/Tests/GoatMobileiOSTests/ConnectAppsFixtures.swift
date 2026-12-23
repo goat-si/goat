@@ -56,11 +56,11 @@ enum ConnectAppsFixtures {
     static func snapshot(
         _ connectors: [SettingsBotConnector], channels: Set<String> = [], phoneCanInstall: Bool = false, approvals: [SettingsConnectorApproval] = [],
         transfer: SettingsGoogleAITransfer? = nil, perBot: [String: SettingsGoogleAITransfer] = [:], bots: [SettingsConnectorBot] = [],
-        reviewTools: [String: [String]] = [:]
+        reviewTools: [String: [String]] = [:], botsAreKnown: Bool = true
     ) -> SettingsBotConnectorsSnapshot {
         .detailed(
             connectors: connectors, bots: bots, grants: [], approvals: approvals, builtIns: builtIns(connected: channels),
-            catalog: SettingsConnectorCatalog(entries: entries, phoneCanInstall: phoneCanInstall, reviewTools: reviewTools, aiTransfer: transfer, aiTransferPerBot: perBot)
+            catalog: SettingsConnectorCatalog(entries: entries, phoneCanInstall: phoneCanInstall, reviewTools: reviewTools, aiTransfer: transfer, aiTransferPerBot: perBot, botsAreKnown: botsAreKnown)
         )
     }
 }

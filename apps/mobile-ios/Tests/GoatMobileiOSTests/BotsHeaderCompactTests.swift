@@ -41,6 +41,16 @@ final class BotsHeaderCompactTests: XCTestCase {
         XCTAssertEqual(pill(machines, picked: "Jun’s MacBook Pro").displayLabel, "Jun’s MacBook Pro")
     }
 
+    func testMachinesThatShareANameAreToldApart() {
+        let machines = [machine("a", "Studio", .offline), machine("b", "Studio")]
+        func picked(_ id: String) -> WorkspaceMachinePill {
+            WorkspaceMachinePill(machine: nil, machines: machines, selectedMachineName: "Studio", selectedMachineID: id, isActive: true, style: .compact) {}
+        }
+        XCTAssertEqual(picked("a").dot, .muted)
+        XCTAssertEqual(picked("b").dot, .online)
+        XCTAssertEqual(picked("b").accessibilityLabel(locale: Locale(identifier: "en")), "Studio, connected")
+    }
+
     func testTheOtherTabsKeepTheirPill() {
         XCTAssertEqual(WorkspaceMachinePill(machine: nil, machines: fleet) {}.displayLabel, "All machines · 20/21")
     }

@@ -58,6 +58,8 @@ struct ConnectApp: Identifiable, Equatable, Sendable {
     let isMacOnly: Bool
     let isChannel: Bool
     let signInMode: ConnectAppsSignInMode
+    /// A Google client of the person's own is in use, so a wrong one can be replaced.
+    var canChangeClient = false
     /// What the computer says, without this phone's own activity.
     let hostState: ConnectAppsState
     let state: ConnectAppsState
@@ -151,6 +153,8 @@ struct ConnectAppsProjection: Equatable, Sendable {
             oauth: connector.oauthSupported, authMode: entry?.authMode, brandID: brandID,
             hasClient: entry?.managedOAuthClient == true || input.catalog.ownClientIDs.contains(connector.id)
         )
+        let ownsClient = entry?.managedOAuthClient != true
+            && signInMode(oauth: connector.oauthSupported, authMode: entry?.authMode, brandID: brandID, hasClient: false) == .ownClient
         let approval = input.approvals.contains { approval in
             guard approval.connectorID == connector.id, case .install = approval.details else { return false }
             return true
@@ -172,7 +176,8 @@ struct ConnectAppsProjection: Equatable, Sendable {
         return ConnectApp(
             id: connector.id, name: shortName(connector.displayName), brandID: brandID, summary: entry?.summary ?? "", connector: connector,
             topic: topic(entry?.topic, brandID: brandID), isFeatured: isFeatured(entry, in: input.catalog),
-            isMacOnly: entry?.macOSOnly ?? false, isChannel: false, signInMode: mode, hostState: host.state, state: state,
+            isMacOnly: entry?.macOSOnly ?? false, isChannel: false, signInMode: mode,
+            canChangeClient: ownsClient && host.action != .setUpClient, hostState: host.state, state: state,
             action: action, note: host.note
         )
     }

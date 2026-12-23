@@ -228,10 +228,13 @@ public struct SettingsConnectorCatalog: Equatable, Sendable {
     public let aiTransferPerBot: [String: SettingsGoogleAITransfer]
     /// Voice and background use by provider, such as "live-voice:openai". The computer decides there. No screen asks about it.
     public let aiTransferPerProvider: [String: SettingsGoogleAITransfer]
-    public init(entries: [SettingsConnectorCatalogEntry], recommendedIDs: [String] = [], phoneCanInstall: Bool = false, reviewTools: [String: [String]] = [:], ownClientIDs: Set<String> = [], aiTransfer: SettingsGoogleAITransfer? = nil, aiTransferPerBot: [String: SettingsGoogleAITransfer] = [:], aiTransferPerProvider: [String: SettingsGoogleAITransfer] = [:]) {
+    /// False when the computer did not answer which bots may use what.
+    public let botsAreKnown: Bool
+    public init(entries: [SettingsConnectorCatalogEntry], recommendedIDs: [String] = [], phoneCanInstall: Bool = false, reviewTools: [String: [String]] = [:], ownClientIDs: Set<String> = [], aiTransfer: SettingsGoogleAITransfer? = nil, aiTransferPerBot: [String: SettingsGoogleAITransfer] = [:], aiTransferPerProvider: [String: SettingsGoogleAITransfer] = [:], botsAreKnown: Bool = true) {
         self.entries = entries; self.recommendedIDs = recommendedIDs; self.phoneCanInstall = phoneCanInstall
         self.reviewTools = reviewTools; self.ownClientIDs = ownClientIDs
         self.aiTransfer = aiTransfer; self.aiTransferPerBot = aiTransferPerBot; self.aiTransferPerProvider = aiTransferPerProvider
+        self.botsAreKnown = botsAreKnown
     }
     public static let empty = SettingsConnectorCatalog(entries: [])
 }

@@ -214,7 +214,7 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
             grants: grants,
             approvals: approvals,
             builtIns: builtIns,
-            catalog: Self.parseConnectorCatalog(snapshotObj)
+            catalog: Self.parseConnectorCatalog(snapshotObj, botsAreKnown: botsObj?["bots"] is [Any])
         )
     }
 
@@ -460,10 +460,10 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
 
     /// The apps the computer can connect. Every field but `id` may be missing: older computers send no topic, no
     /// recommendation and no install permission, and a missing permission means no.
-    static func parseConnectorCatalog(_ snapshot: [String: Any]) -> SettingsConnectorCatalog {
+    static func parseConnectorCatalog(_ snapshot: [String: Any], botsAreKnown: Bool = true) -> SettingsConnectorCatalog {
         typealias Store = LiveGoatCoreClientBotSettingsStore
-        let entries = (snapshot["catalog"] as? [[String: Any]] ?? []).compactMap { obj -> SettingsConnectorCatalogEntry? in
-            guard let id = Store.nonEmpty(obj["id"]) else { return nil }
+        let entries = (snapshot["catalog"] as? [Any] ?? []).compactMap { item -> SettingsConnectorCatalogEntry? in
+            guard let obj = item as? [String: Any], let id = Store.nonEmpty(obj["id"]) else { return nil }
             return SettingsConnectorCatalogEntry(
                 id: id,
                 displayName: Store.nonEmpty(obj["displayName"]) ?? id,
@@ -487,7 +487,8 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
             ownClientIDs: Set((snapshot["ownClientIds"] as? [Any] ?? []).compactMap { Store.nonEmpty($0) }),
             aiTransfer: parseGoogleAITransfer(snapshot["googleAiTransfer"]),
             aiTransferPerBot: (snapshot["googleAiTransferPerBot"] as? [String: Any] ?? [:]).compactMapValues(parseGoogleAITransfer),
-            aiTransferPerProvider: (snapshot["googleAiTransferPerProvider"] as? [String: Any] ?? [:]).compactMapValues(parseGoogleAITransfer)
+            aiTransferPerProvider: (snapshot["googleAiTransferPerProvider"] as? [String: Any] ?? [:]).compactMapValues(parseGoogleAITransfer),
+            botsAreKnown: botsAreKnown
         )
     }
 

@@ -154,7 +154,7 @@ extension SettingsBotConnectorsModel {
     func runSignIn(_ connectorID: String) async -> Bool {
         if let running = signIn.attempt, !running.isGuided { return false }
         signIn.attempt = nil
-        signIn.notice = nil
+        dismissSignInNotice()
         signIn.guideError = nil
         signIn.activity[connectorID] = .connecting
         let computerID = selectedComputerID
@@ -171,7 +171,7 @@ extension SettingsBotConnectorsModel {
             return false
         }
         guard computerID == selectedComputerID else { return false }
-        if ConnectAppsGoogle.isSignInPage(address.url), !askForGoogleConsent(connectorID, signsIn: true) {
+        guard googleConsentCovers(connectorID, address) else {
             signIn.activity[connectorID] = nil
             return false
         }
@@ -255,12 +255,21 @@ extension SettingsBotConnectorsModel {
     func finishWithAddress() {
         guard var attempt = signIn.notice?.attempt, signIn.attempt == nil else { return }
         attempt.isGuided = true
-        signIn.notice = nil
+        dismissSignInNotice()
+        guard attempt.computerID == selectedComputerID, googleConsentCovers(attempt.connectorID, attempt.address) else { return }
         showGuide(attempt)
     }
 
+    /// The AI can change while the guide is open. Then this try ends, and the question about the new AI takes its place.
+    private func guideMayGoOn(_ attempt: SettingsConnectorSignInAttempt) -> Bool {
+        if googleConsentCovers(attempt.connectorID, attempt.address) { return true }
+        signIn.attempt = nil
+        signIn.activity[attempt.connectorID] = nil
+        return false
+    }
+
     func openGuidePage() async {
-        guard let attempt = signIn.attempt, attempt.isGuided else { return }
+        guard let attempt = signIn.attempt, attempt.isGuided, guideMayGoOn(attempt) else { return }
         do { try await openInBrowser(attempt.address.url) } catch { signIn.guideError = Self.hostRefusal(error) }
     }
 
@@ -272,14 +281,17 @@ extension SettingsBotConnectorsModel {
             signIn.guideError = ConnectAppsText.guideWrongAddress.string()
             return false
         }
+        guard guideMayGoOn(attempt) else { return false }
         signIn.guideError = nil
         let sent = await performDetail(.completeOAuthCallback(callbackURL: pasted.url))
         guard signIn.attempt?.id == attempt.id else { return false }
         if pasted.hasProviderError {
             signIn.sheet = nil
+            // The notice says how it ended. The computer only repeats the provider's refusal.
+            clearError()
             return await finishSignIn(attempt, pasted.isDenied ? .cancelled : .failed(nil), reads: false)
         }
-        guard sent || isSignedIn(attempt.connectorID) else {
+        guard sent || (!attempt.wasSignedIn && isSignedIn(attempt.connectorID)) else {
             signIn.guideError = error ?? SettingsConnectorText.requestFailed.string()
             return false
         }
@@ -333,7 +345,7 @@ extension SettingsBotConnectorsModel {
     /// Adds a catalog app and goes straight on to its sign-in, or to the Google steps.
     func install(_ app: ConnectApp) async {
         guard app.action == .install, !busy else { return }
-        signIn.notice = nil
+        dismissSignInNotice()
         signIn.activity[app.id] = .connecting
         let added = await perform(.install(presetID: app.id))
         signIn.activity[app.id] = nil

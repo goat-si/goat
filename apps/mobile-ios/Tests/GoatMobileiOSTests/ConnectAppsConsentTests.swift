@@ -15,6 +15,8 @@ final class ConnectAppsConsentTests: XCTestCase {
         var perBot: [String: Transfer] = [:]
         var bots: [SettingsConnectorBot] = []
         var reviewTools: [String: [String]] = [:]
+        var botsAreKnown = true
+        var inBrowser = 0
         var sent: [SettingsConnectorAction] = []
         var opened = 0
         /// Runs when the computer gets an action. Throwing refuses it.
@@ -48,7 +50,7 @@ final class ConnectAppsConsentTests: XCTestCase {
             return URL(string: "goat2://oauth/connector-callback?state=s1&result=ok")!
         }
         let model = SettingsBotConnectorsModel(
-            load: { F.snapshot(computer.connectors, transfer: computer.transfer, perBot: computer.perBot, bots: computer.bots, reviewTools: computer.reviewTools) },
+            load: { F.snapshot(computer.connectors, transfer: computer.transfer, perBot: computer.perBot, bots: computer.bots, reviewTools: computer.reviewTools, botsAreKnown: computer.botsAreKnown) },
             canOpen: { _ in true }, onOpen: { _ in },
             perform: { action in
                 computer.sent.append(action)
@@ -56,7 +58,7 @@ final class ConnectAppsConsentTests: XCTestCase {
                 if case .startOAuth = action { return URL(string: Self.address) }
                 if case .reconsent = action { computer.connectors = [F.connector("google-calendar", accounts: [F.account()])] }
                 return nil
-            }, signIn: flow
+            }, openURL: { _ in computer.inBrowser += 1 }, signIn: flow
         )
         await model.refresh()
         return model
@@ -64,6 +66,11 @@ final class ConnectAppsConsentTests: XCTestCase {
 
     private func asked(_ model: SettingsBotConnectorsModel) -> Transfer? {
         if case let .googleConsent(_, _, transfer, _) = model.signIn.sheet { transfer } else { nil }
+    }
+    /// A tap on Agree under the question on screen.
+    private func agree(_ model: SettingsBotConnectorsModel) async {
+        guard let shown = asked(model) else { return }
+        await model.agreeToGoogleConsent(id, to: shown)
     }
     private func app(_ model: SettingsBotConnectorsModel) -> ConnectApp? { model.connectApps.apps.first { $0.id == id } }
     private func bot(_ id: String, _ access: SettingsConnectorAccess = .readOnly) -> SettingsConnectorBot { .init(id: id, name: id, defaultAccess: access, connectorAccess: [:]) }
@@ -76,7 +83,7 @@ final class ConnectAppsConsentTests: XCTestCase {
         await model.signIn(to: id)
         XCTAssertEqual(asked(model), .unknown)
         XCTAssertEqual(asked(model)?.policy, .personalPlan)
-        await model.agreeToGoogleConsent(id)
+        await agree(model)
         XCTAssertTrue(computer.consents.isEmpty, "there is no fingerprint to record")
         XCTAssertEqual(computer.opened, 1)
     }
@@ -88,7 +95,7 @@ final class ConnectAppsConsentTests: XCTestCase {
             await model.signIn(to: id)
             XCTAssertEqual(asked(model), transfer)
             XCTAssertTrue(computer.sent.isEmpty)
-            await model.agreeToGoogleConsent(id)
+            await agree(model)
             XCTAssertEqual(computer.sent, [
                 .recordGoogleConsent(connectorID: id, fingerprint: transfer.fingerprint!, consented: true), .startOAuth(server: id, mobileScheme: "goat2"),
             ])
@@ -111,7 +118,7 @@ final class ConnectAppsConsentTests: XCTestCase {
         let model = await page(computer)
         await model.signIn(to: id)
         await model.closeSignInSheet()
-        await model.agreeToGoogleConsent(id)
+        await agree(model)
         XCTAssertTrue(computer.sent.isEmpty)
         XCTAssertEqual(computer.opened, 0)
     }
@@ -124,7 +131,7 @@ final class ConnectAppsConsentTests: XCTestCase {
         await model.signIn(to: id)
         XCTAssertEqual(asked(model), free)
         XCTAssertEqual(asked(model)?.offersPaidKey, false, "an older computer cannot take the paid key answer")
-        await model.agreeToGoogleConsent(id)
+        await agree(model)
         await model.attestPaidGeminiKey(id)
         XCTAssertTrue(computer.sent.isEmpty)
         XCTAssertEqual(computer.opened, 0)
@@ -142,7 +149,7 @@ final class ConnectAppsConsentTests: XCTestCase {
         XCTAssertEqual(computer.sent, [.attestPaidGeminiKey(providerInstanceID: "gem-1", fingerprint: "fp-gem")])
         XCTAssertEqual(asked(model), paid)
         XCTAssertEqual(computer.opened, 0)
-        await model.agreeToGoogleConsent(id)
+        await agree(model)
         XCTAssertEqual(computer.opened, 1)
     }
 
@@ -180,7 +187,7 @@ final class ConnectAppsConsentTests: XCTestCase {
         let model = await page(computer)
         model.signIn.authorize = { _ in throw SettingsChannelAuthorizationError.cancelled }
         await model.signIn(to: id)
-        await model.agreeToGoogleConsent(id)
+        await agree(model)
         let notice = try XCTUnwrap(model.signIn.notice)
         XCTAssertEqual(app(model)?.state, .cancelled)
         await model.fadeCancelled(notice, after: .zero)
@@ -203,7 +210,7 @@ final class ConnectAppsConsentTests: XCTestCase {
         }
         let model = await page(computer)
         await model.signIn(to: id)
-        await model.agreeToGoogleConsent(id)
+        await agree(model)
         XCTAssertEqual(asked(model), api)
         XCTAssertEqual(computer.opened, 0)
         XCTAssertNil(model.signIn.notice)
@@ -214,7 +221,7 @@ final class ConnectAppsConsentTests: XCTestCase {
         computer.answer = { _, _ in throw GoatCoreError.rpcFailure(message: "Storage is full.") }
         let model = await page(computer)
         await model.signIn(to: id)
-        await model.agreeToGoogleConsent(id)
+        await agree(model)
         XCTAssertEqual(computer.opened, 0)
         XCTAssertEqual(model.signIn.notice?.kind, .failed)
         XCTAssertEqual(model.signIn.notice?.message, "Storage is full.")
@@ -229,7 +236,7 @@ final class ConnectAppsConsentTests: XCTestCase {
             let computer = Computer(Transfer(policy: .personalPlan, providerID: "codex", accountID: "a", planTier: "plus"))
             let model = await page(computer)
             await model.signIn(to: id)
-            await model.agreeToGoogleConsent(id)
+            await agree(model)
             XCTAssertEqual(app(model)?.state, .connected)
             computer.transfer = next
             await model.refresh()
@@ -237,7 +244,7 @@ final class ConnectAppsConsentTests: XCTestCase {
             XCTAssertEqual(app(model)?.action, .confirmAI)
             XCTAssertEqual(app(model)?.note, .aiChanged)
             model.askForGoogleConsent(id, signsIn: false)
-            await model.agreeToGoogleConsent(id)
+            await agree(model)
             XCTAssertEqual(app(model)?.state, next.policy == .blocked ? .needsReconsent : .connected)
             XCTAssertEqual(computer.opened, 1, "a connected app needs no new sign-in")
             defaults.removePersistentDomain(forName: suite)
@@ -265,7 +272,7 @@ final class ConnectAppsConsentTests: XCTestCase {
         let computer = Computer(plus)
         let model = await page(computer)
         await model.signIn(to: id)
-        await model.agreeToGoogleConsent(id)
+        await agree(model)
         computer.answer = { computer, action in
             if case .revokeOAuth = action { computer.connectors = [F.connector("google-calendar", state: "needs_auth", health: "needs_auth")] }
         }
@@ -284,10 +291,10 @@ final class ConnectAppsConsentTests: XCTestCase {
         let model = await page(computer)
         await model.signIn(to: id)
         XCTAssertEqual(asked(model), plus)
-        await model.agreeToGoogleConsent(id)
+        await agree(model)
         XCTAssertEqual(asked(model), api)
         XCTAssertEqual(computer.opened, 0)
-        await model.agreeToGoogleConsent(id)
+        await agree(model)
         XCTAssertEqual(computer.opened, 1)
         XCTAssertEqual(computer.consents.count, 2, "a bot without access is not asked about")
     }
@@ -304,6 +311,82 @@ final class ConnectAppsConsentTests: XCTestCase {
         XCTAssertEqual(model.googleQuestion(id), free)
     }
 
+    func testWithoutTheListOfBotsEveryNamedAIIsAskedAbout() async {
+        let computer = Computer(Transfer(policy: .localOnly))
+        computer.perBot = ["writer": api]
+        let model = await page(computer)
+        await model.signIn(to: id)
+        XCTAssertEqual(computer.opened, 1, "no bot uses the other AI")
+        XCTAssertNil(model.signIn.sheet)
+        let unsure = Computer(Transfer(policy: .localOnly))
+        unsure.perBot = ["writer": api]
+        unsure.botsAreKnown = false
+        defaults.removePersistentDomain(forName: suite)
+        let other = await page(unsure)
+        await other.signIn(to: id)
+        XCTAssertEqual(asked(other), api)
+        XCTAssertEqual(unsure.opened, 0)
+    }
+
+    func testAnAgreementCountsOnlyForTheAIThatWasShown() async {
+        let computer = Computer(plus)
+        let model = await page(computer)
+        await model.signIn(to: id)
+        let taken = await model.agreeToGoogleConsent(id, to: api)
+        XCTAssertFalse(taken)
+        XCTAssertEqual(asked(model), plus)
+        XCTAssertTrue(computer.sent.isEmpty)
+    }
+
+    // MARK: Finishing with an address
+
+    private func cancelled(_ computer: Computer) async -> SettingsBotConnectorsModel {
+        let model = await page(computer)
+        model.signIn.authorize = { _ in throw SettingsChannelAuthorizationError.cancelled }
+        await model.signIn(to: id)
+        await agree(model)
+        return model
+    }
+
+    func testFinishingWithAnAddressAsksAboutANewAIFirst() async {
+        for next in [api, free] {
+            let computer = Computer(plus)
+            let model = await cancelled(computer)
+            XCTAssertNotNil(model.signIn.notice?.attempt)
+            computer.transfer = next
+            await model.refresh(preservingSnapshotOnFailure: true)
+            model.finishWithAddress()
+            XCTAssertEqual(asked(model), next)
+            XCTAssertNil(model.signIn.attempt)
+            await model.openGuidePage()
+            XCTAssertEqual(computer.inBrowser, 0)
+            defaults.removePersistentDomain(forName: suite)
+        }
+    }
+
+    func testAnAIThatChangesUnderTheOpenGuideStopsIt() async {
+        let computer = Computer(plus)
+        let model = await cancelled(computer)
+        model.finishWithAddress()
+        XCTAssertNotNil(model.signIn.attempt)
+        computer.transfer = api
+        await model.refresh(preservingSnapshotOnFailure: true)
+        await model.openGuidePage()
+        XCTAssertEqual(computer.inBrowser, 0)
+        XCTAssertEqual(asked(model), api)
+        XCTAssertNil(model.signIn.attempt)
+        XCTAssertNil(model.signIn.activity[id])
+    }
+
+    func testSigningOutTakesTheOldNoticeAway() async {
+        let computer = Computer(plus)
+        let model = await cancelled(computer)
+        await model.perform(.revokeOAuth(server: id))
+        XCTAssertNil(model.signIn.notice)
+        model.finishWithAddress()
+        XCTAssertNil(model.signIn.attempt)
+    }
+
     // MARK: Allowing the tools after a first sign-in
 
     func testAFirstSignInEndsWithTheToolsToAllow() async {
@@ -312,7 +395,7 @@ final class ConnectAppsConsentTests: XCTestCase {
         computer.reviewTools = [id: ["list_events"]]
         let model = await page(computer)
         await model.signIn(to: id)
-        await model.agreeToGoogleConsent(id)
+        await agree(model)
         XCTAssertEqual(model.signIn.sheet, .allowTools(connectorID: id, name: "Google-Calendar"))
         XCTAssertEqual(model.toolsToAllow(id), ["list_events"])
         XCTAssertNil(model.signIn.notice)
@@ -348,6 +431,8 @@ final class ConnectAppsConsentTests: XCTestCase {
             "catalog": [["id": "figma", "unavailableReason": "needs_provider_approval"], ["id": "gmail", "managedOauthClient": true], ["id": "notion"]],
             "reviewTools": ["notion": ["search"]], "ownClientIds": ["gmail"],
         ])
+        let broken = LiveGoatCoreClient.parseConnectorCatalog(["catalog": [NSNull(), 7, ["id": "notion"], ["name": "x"]]])
+        XCTAssertEqual(broken.entries.map(\.id), ["notion"], "one bad entry does not hide the others")
         XCTAssertEqual(catalog.entries.map(\.unavailableReason), ["needs_provider_approval", nil, nil])
         XCTAssertEqual(catalog.entries.map(\.managedOAuthClient), [false, true, false])
         XCTAssertEqual(catalog.reviewTools, ["notion": ["search"]])
@@ -379,6 +464,23 @@ final class ConnectAppsConsentTests: XCTestCase {
         XCTAssertEqual(action(), .setUpClient)
         XCTAssertEqual(action(managed: true), .connect)
         XCTAssertEqual(action(own: ["gmail"]), .connect)
+    }
+
+    func testAWrongGoogleClientCanBeReplaced() {
+        func app(_ state: String, own: Set<String> = [], managed: Bool = false) -> ConnectApp? {
+            let entry = F.entry("gmail", "Gmail", auth: "oauth_byo_client_id", managed: managed)
+            let gmail = F.connector("gmail", state: state, health: state == "connected" ? "healthy" : "needs_auth")
+            return ConnectAppsProjection.make(ConnectAppsInput(connectors: [gmail], catalog: SettingsConnectorCatalog(entries: [entry], ownClientIDs: own))).apps.first
+        }
+        XCTAssertEqual(app("needs_auth", own: ["gmail"])?.canChangeClient, true)
+        XCTAssertEqual(app("connected")?.canChangeClient, true)
+        XCTAssertEqual(app("needs_auth")?.canChangeClient, false, "its main button is the setup already")
+        XCTAssertEqual(app("connected", managed: true)?.canChangeClient, false)
+    }
+
+    func testTheKeptKeyHidesTheAccount() {
+        let key = Transfer(policy: .personalPlan, providerID: "codex", accountID: "digest-1", planTier: "plus").consentKey
+        XCTAssertFalse(key.contains("digest-1") || key.contains("codex"))
     }
 
     func testAnIdIsNotShownAsAnAccountName() throws {

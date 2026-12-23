@@ -14,6 +14,8 @@ struct ConnectAppsGoogleConsentSheet: View {
     /// Pictures only. The app always starts without the tick.
     var startsTicked = false
     @State private var isTicked = false
+    /// A second tap meant for the question before must not answer this one.
+    @State private var takesAnswer = false
 
     private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     private func t(_ text: ConnectAppsText) -> String { text.string(language) }
@@ -44,6 +46,10 @@ struct ConnectAppsGoogleConsentSheet: View {
             }
         }
         .onAppear { if startsTicked { isTicked = true } }
+        .task {
+            try? await Task.sleep(for: .milliseconds(600))
+            takesAnswer = true
+        }
     }
 
     @ViewBuilder
@@ -85,8 +91,8 @@ struct ConnectAppsGoogleConsentSheet: View {
 
     private func agree(isEnabled: Bool) -> some View {
         ConnectAppsPrimaryButton(title: t(signsIn ? .consentAgree : .consentAgreeOnly), isEnabled: isEnabled && !model.busy, isWorking: model.busy) {
-            guard isEnabled else { return }
-            Task { await model.agreeToGoogleConsent(connectorID) }
+            guard isEnabled, takesAnswer else { return }
+            Task { await model.agreeToGoogleConsent(connectorID, to: transfer) }
         }
     }
 

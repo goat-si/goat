@@ -132,6 +132,7 @@ final class ConnectAppsSnapshotTests: XCTestCase {
             let view = AnyView(BotsTabView(workspace: workspace))
             shots.append(Shot(name: "\(prefix)-\(label)-393", view: view))
             shots.append(Shot(name: "\(prefix)-\(label)-375", view: view, width: 375, height: 667))
+            shots.append(Shot(name: "\(prefix)-\(label)-320-large", view: view, width: 320, height: 568, type: .accessibility3))
             shots.append(Shot(name: "\(prefix)-\(label)-375-large", view: view, width: 375, height: 667, type: .accessibility3))
         }
         return shots

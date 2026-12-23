@@ -146,6 +146,7 @@ public struct BotsTabView: View {
                 machine: nil,
                 machines: machines,
                 selectedMachineName: MachinePillSelection.name(selectedID: workspace.fleetUI.selectedEnvironmentId, machines: machines),
+                selectedMachineID: workspace.fleetUI.selectedEnvironmentId,
                 needsYouCount: workspace.needsYouCount,
                 isActive: workspace.fleetUI.selectedEnvironmentId != nil,
                 style: .compact
