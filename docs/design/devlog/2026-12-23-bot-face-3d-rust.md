@@ -38,8 +38,7 @@ Run on Linux in debug builds.
 NOT RUN: the time of a step and a frame in a release build. `cargo run --release -p goat2-bot-face --example frame_time`
 prints it.
 
-NOT RUN: the growth of the phone library, the time across the FFI on a phone, and the Swift and Kotlin bindings inside
-the apps. The machine this was built on does not pass `scripts/dev-machine-check.sh`, so it makes no release builds.
+NOT RUN: the time across the FFI on a phone, and the Swift and Kotlin bindings inside the apps. The machine this was built on does not pass `scripts/dev-machine-check.sh`, so it makes no release builds.
 
 ## Library size (branch `fix/bot-face-rig-tables`)
 
@@ -56,5 +55,14 @@ installed, stripped library, against a limit of 150 KB per ABI: 246,424 bytes on
 - The tables take 22,802 bytes. The JSON text took 54,441.
 - The crate has no run-time dependency. `serde` and `serde_json` serve `build.rs` and the tests.
 
-NOT RUN: the installed size per ABI after this change. The build machine makes no release builds. The Android lane
-measures it.
+The Android lane measured the result with the real build script, as commit `bba3260d35` against `f583d51bff` without the
+engine. Later commits of the branch leave the generated tables byte-identical and change no other shipped code.
+
+| ABI | Before, bytes | After, bytes |
+|---|---|---|
+| armeabi-v7a | 246,424 | 85,312 |
+| arm64-v8a | 325,512 | 101,448 |
+| x86 | 418,552 | 122,304 |
+| x86_64 | 383,440 | 111,440 |
+
+Compressed with `gzip -9`, the growth is 44 to 57 KB.
