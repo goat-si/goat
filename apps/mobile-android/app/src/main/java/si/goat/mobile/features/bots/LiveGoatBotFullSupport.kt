@@ -173,7 +173,7 @@ internal object LiveGoatBotFullSupport {
 
     /** The host's own answers, or for an app the bot wants to control those the thread's card offers (GP-11). */
     private fun offeredOptions(pending: PendingApproval): List<ProviderApprovalOption>? =
-        pending.options ?: pending.takeIf { it.computerUseApp != null }?.let { resolveApprovalPresentation(it).options }
+        pending.options?.takeIf { it.isNotEmpty() } ?: pending.takeIf { it.computerUseApp != null }?.let { resolveApprovalPresentation(it).options }
 
     private fun mapPendingApproval(pending: PendingApproval): GoatBotApprovalRequest {
         val mappedKind = when (pending.kind) {

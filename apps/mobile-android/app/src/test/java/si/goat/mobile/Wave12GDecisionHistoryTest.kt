@@ -40,6 +40,11 @@ import si.goat.mobile.features.prs.review.ReviewAndDecisionsViewModel
 import si.goat.mobile.features.inbox.ReviewDecisionsRepository
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.app.MainActivity
+import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import androidx.compose.runtime.CompositionLocalProvider
 
 /** apps/mobile/src/features/settings/SettingsDecisionInboxRouteScreen.tsx:61-240. */
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalCoroutinesApi::class)
@@ -91,10 +96,15 @@ class Wave12GDecisionHistoryTest {
             paired.map { DecisionEnvironment("env-$it", it, connected = it in connected) },
         )
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})
         try {
             controller.get().setContent {
                 root = LocalView.current as RootForTest
-                GoatNativeTheme { DecisionHistoryScreen(vm, onBack = {}, onPairMachine = { pairRequests++ }) }
+                GoatNativeTheme {
+                    CompositionLocalProvider(LocalGoatNavigator provides navigator) {
+                        DecisionHistoryScreen(vm, onBack = {}, onPairMachine = { pairRequests++ })
+                    }
+                }
             }
             idle()
             verify(vm)

@@ -25,6 +25,7 @@ import si.goat.mobile.features.settings.bot.AutomationPillButton
 import si.goat.mobile.features.threads.detail.ComposerDispatchMode
 import si.goat.mobile.features.threads.resolveLiveThreadRuntime
 import si.goat.mobile.features.threads.resolveThreadControlOperationsClient
+import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 
 /**
  * Carries the chosen mode of the next message to the live service, as [GoatBotSendContextBridge] carries its context.
@@ -47,7 +48,7 @@ internal object GoatBotFollowUpBridge {
 /** The queue calls of [client]. The core keeps a message it is sending right now, so a cancel is checked. */
 internal fun goatBotQueueCalls(client: GoatCoreClient) = GoatBotQueueCalls(
     edit = { threadId, inputId, text ->
-        resolveThreadControlOperationsClient(client)?.editQueuedInput(threadId, inputId, text)
+        resolveThreadControlOperationsClient(client)?.editQueuedInput(threadId, inputId, text, ServerQueueAndHoldStore.queueRevisionFor(threadId))
             ?: CoreActionResult.Unavailable("Queue edit unavailable.")
     },
     cancel = { threadId, entryId ->
@@ -92,6 +93,13 @@ class GoatBotQueueCalls(
 /** The computer holds this message until the turn ends, so an edit changes it there and its files stay. */
 internal val GoatBotEntry.User.isHeldByComputer: Boolean
     get() = delivery == GoatBotDelivery.QUEUED && !GoatBotQueueCalls.isOnThisPhone(id)
+
+/** Leaving the chat ends an edit. The message stays queued there as it was. */
+internal fun GoatBotFullUiState.withoutEditOfAnotherChat(): GoatBotFullUiState {
+    val open = snapshot?.activeThreadId
+    if (editingQueuedId == null || open == null || open == editingQueuedThreadId) return this
+    return copy(editingQueuedId = null, editingQueuedThreadId = null, composerText = "")
+}
 
 /** Edit moves only the text back, so a message of this phone that has files does not offer it. */
 internal val GoatBotEntry.User.canReturnToComposer: Boolean

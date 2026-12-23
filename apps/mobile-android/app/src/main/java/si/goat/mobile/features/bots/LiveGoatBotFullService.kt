@@ -319,7 +319,7 @@ internal class LiveGoatBotFullService(
                 }
             }
         }
-        if (connected && rawTid != null) readMarks.retry(route, rawTid)
+        if (connected && rawTid != null && pages.showsNewest(HostScopedThreadId.format(route.effectiveEnvId, rawTid))) readMarks.retry(route, rawTid)
         return M4CResult.Success(buildSnapshot(route, profile))
     }
 
@@ -525,7 +525,9 @@ internal class LiveGoatBotFullService(
 
     override suspend fun markVisited(threadId: String, visitedAtMillis: Long) {
         val rawTid = LiveGoatBotFullSupport.stripRawThreadId(threadId)
-        if (rawTid.isNotBlank()) readMarks.read(resolveRoute(), rawTid, visitedAtMillis)
+        if (rawTid.isBlank()) return
+        val route = resolveRoute()
+        readMarks.read(route, rawTid, visitedAtMillis, pages.showsNewest(HostScopedThreadId.format(route.effectiveEnvId, rawTid)))
     }
 
     override suspend fun setRoutineEnabled(routineId: String, enabled: Boolean): M4CResult<GoatBotFullSnapshot> {

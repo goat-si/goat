@@ -66,7 +66,7 @@ private fun ListenScopeSection(connection: BotChannelConnection, controller: Bot
     val saved = connection.chosenScopeIds
     var open by remember(connection.connectionId) { mutableStateOf(false) }
     var listed by remember(connection.connectionId, saved) { mutableStateOf(saved != null) }
-    var ids by remember(connection.connectionId, saved) { mutableStateOf(saved.orEmpty()) }
+    var ids by remember(connection.connectionId, connection.keptScopeIds) { mutableStateOf(connection.keptScopeIds) }
     val telegram = connection.platform == SettingsChannelPlatform.TELEGRAM
     ChannelDisclosure(stringResource(if (telegram) R.string.b25_channels_chat_scope else R.string.b25_channels_scope), open) { open = !open }
     if (!open) return

@@ -74,6 +74,13 @@ internal fun LiveSettingsSuiteService.removeBackupModelCall(
     if (exact.size < current.size) exact else current.filterNot { it.model == idOrModel }
 }
 
+/** False until a connected computer sent the main bot. A change before that would do nothing and still look saved. */
+internal fun LiveSettingsSuiteService.knowsBackupModels(envId: String): Boolean {
+    if (!runtime.isDirectlyConnected(envId)) return true
+    syncLiveBotSettings(envId)
+    return live().backups[botCacheKey(envId, resolvedMainBotId(envId))] != null
+}
+
 /** The computer replaces the whole list, so every entry this phone did not touch goes back as it came. */
 private fun LiveSettingsSuiteService.changeBackupModels(
     envId: String?,

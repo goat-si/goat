@@ -265,7 +265,7 @@ private fun buildBackupModelsSection(
                 )
             }
         }
-        if (prefs.backupModelsSupported && allowed.size < prefs.backupLimit) {
+        if (prefs.backupModelsSupported && allowed.size < BOT_BACKUP_MODELS_MAX) {
             pending.forEach { backup ->
                 add(
                     SettingsControl.Action(

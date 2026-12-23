@@ -29,6 +29,11 @@ internal class LiveGoatBotThreadPages(
     private val hasMoreHistoryByThread = ConcurrentHashMap<String, Boolean>()
     private val failedThreads = ConcurrentHashMap.newKeySet<String>()
 
+    private val currentThreads = ConcurrentHashMap.newKeySet<String>()
+
+    /** The computer sent the newest messages of this chat, so what shows is not only the page this phone saved. */
+    fun showsNewest(scopedKey: String): Boolean = scopedKey in currentThreads
+
     fun hasMore(scopedKey: String): Boolean = hasMoreHistoryByThread[scopedKey] == true
 
     /** The computer is connected, and the last read of its newest messages did not succeed. */
@@ -53,13 +58,23 @@ internal class LiveGoatBotThreadPages(
         if (!runtime.isDirectlyConnected(transport)) return
         val socketId = runtime.resolveAttachedSocket(transport)?.socketId ?: return
         LiveGoatBotRelay.follow(route, rawTid, socketId, subscribedRemoteThreadSockets, runtime)
-        if (forceReadPage || loadedPageThreadSockets.put(scopedKey, socketId) != socketId) {
-            if (read(route, rawTid, scopedKey, before = MAX_SAFE_WIRE_INTEGER, prependOlder = false)) {
+        val isNewConnection = loadedPageThreadSockets.put(scopedKey, socketId) != socketId
+        // Messages of the time in between are missing until the page arrives.
+        if (isNewConnection) currentThreads.remove(scopedKey)
+        if (forceReadPage || isNewConnection) {
+            var arrived = false
+            try {
+                arrived = read(route, rawTid, scopedKey, before = MAX_SAFE_WIRE_INTEGER, prependOlder = false)
+            } finally {
+                // Also when the read was cancelled, so that the next load asks again.
+                if (!arrived) loadedPageThreadSockets.remove(scopedKey, socketId)
+            }
+            if (arrived) {
+                currentThreads.add(scopedKey)
                 failedThreads.remove(scopedKey)
-            } else {
-                loadedPageThreadSockets.remove(scopedKey, socketId)
+            } else if (runtime.isDirectlyConnected(transport)) {
                 // Without a connection the chat says that the computer is away.
-                if (runtime.isDirectlyConnected(transport)) failedThreads.add(scopedKey)
+                failedThreads.add(scopedKey)
             }
         }
     }

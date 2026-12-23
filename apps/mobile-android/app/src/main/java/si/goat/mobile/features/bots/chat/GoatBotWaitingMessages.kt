@@ -28,10 +28,11 @@ internal class GoatBotWaitingMessages(
     fun retry(entryId: String) {
         val now = state()
         if (now.isSending || now.snapshot?.isOnline != true) return
-        val trimmed = message(entryId)?.text?.trim()
-        if (trimmed.isNullOrEmpty()) return
-        // A message still in the outbox is tried again under its own request id, so the host cannot take it twice.
+        val target = message(entryId) ?: return
+        // A message still in the outbox is tried again under its own request id, so the host cannot take it twice. It may be a file alone.
         if (GoatBotQueueCalls.isOnThisPhone(entryId) && queueCalls != null) return onQueue(entryId, queueCalls.retry) { refresh() }
+        val trimmed = target.text.trim()
+        if (trimmed.isEmpty()) return
         update { it.copy(isSending = true, actionErrorMessage = null) }
         scope.launch {
             try {
@@ -59,7 +60,14 @@ internal class GoatBotWaitingMessages(
             return
         }
         if (target.isHeldByComputer && queueCalls != null) {
-            update { it.copy(composerText = ComposerContextDisplay.forDraft(target.text), editingQueuedId = target.id, actionErrorMessage = null) }
+            update {
+                it.copy(
+                    composerText = ComposerContextDisplay.forDraft(target.text),
+                    editingQueuedId = target.id,
+                    editingQueuedThreadId = now.snapshot?.activeThreadId,
+                    actionErrorMessage = null,
+                )
+            }
             return
         }
         withdraw(target) {
@@ -70,17 +78,17 @@ internal class GoatBotWaitingMessages(
 
     fun cancelEdit() = update { if (it.editingQueuedId == null) it else it.copy(editingQueuedId = null, composerText = "") }
 
-    /** Sends the composer's text as the new text of the held message. False when no held message is being edited. */
+    /** Sends the composer's text as the new text of the held message. False when no message is being edited. */
     fun saveEdit(): Boolean {
         val now = state()
         val inputId = now.editingQueuedId ?: return false
         val snapshot = now.snapshot
         val calls = queueCalls
         val rawThreadId = snapshot?.activeThreadId
-        // Once the computer started on the message there is nothing left to edit, so the text goes out as a new one.
+        // Once the computer started on the message, only the person can tell whether the text should follow as a second one.
         if (calls == null || rawThreadId == null || message(inputId)?.isHeldByComputer != true) {
-            update { it.copy(editingQueuedId = null) }
-            return false
+            update { it.copy(editingQueuedId = null, actionErrorMessage = ALREADY_STARTED) }
+            return true
         }
         val written = now.composerText
         val threadId = HostScopedThreadId.format(snapshot.environmentId, rawThreadId)
@@ -90,6 +98,8 @@ internal class GoatBotWaitingMessages(
                 writeMutex.withLock {
                     val text = ComposerContextWireCodec.expandCapabilityMentionsForSend(written.trim())
                     val failure = GoatBotQueueCalls.failure(calls.edit(threadId, inputId, text))
+                    // The queue may have changed elsewhere. The page brings its present state, which the next try then names.
+                    if (failure != null) refresh()
                     update {
                         when {
                             failure != null -> it.copy(actionErrorMessage = failure)
@@ -124,5 +134,9 @@ internal class GoatBotWaitingMessages(
             val failure = GoatBotQueueCalls.failure(call(threadId, entryId))
             if (failure == null) then() else update { it.copy(actionErrorMessage = failure) }
         }
+    }
+
+    private companion object {
+        const val ALREADY_STARTED = "This message is no longer waiting. Send again to post your text as a new message."
     }
 }

@@ -69,6 +69,8 @@ internal data class BotChannelConnection(
     val workspaceMode: String? = null,
     /** The only channels it listens to, or null when it listens to every channel it is in. */
     val chosenScopeIds: List<String>? = null,
+    /** The channels chosen for listening, which the computer keeps while it listens everywhere. */
+    val keptScopeIds: List<String> = emptyList(),
     val files: ChannelFileSupport? = null,
     val scopeReport: SlackScopeReport? = null,
     /** Read through slack_channel from a computer without bot_channel, where sign-in and routing stay on the desktop. */
@@ -457,6 +459,7 @@ private fun parseConnection(c: JSONObject): BotChannelConnection? {
         lastError = c.text("lastError")?.let(::redactChannelSecrets),
         remoteRevokeWarning = c.text("remoteRevokeWarning")?.let(::redactChannelSecrets),
         workspaceMode = c.text("unlinkedRuntimeModeCeiling"),
+        keptScopeIds = c.strings("allowedScopeIds"),
         chosenScopeIds = c.strings("allowedScopeIds").takeIf { c.optString("channelScope") == "listed" },
         files = c.optJSONObject("attachmentCapability")?.let {
             ChannelFileSupport(

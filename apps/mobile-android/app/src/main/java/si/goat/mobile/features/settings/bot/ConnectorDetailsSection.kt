@@ -43,6 +43,8 @@ internal class ConnectorDetailsController(
     private val service: LiveSettingsSuiteService,
     private val environmentId: String,
     private val scope: CoroutineScope,
+    /** Shows the connectors as they are after the change. */
+    private val onChanged: () -> Unit,
 ) {
     var busy by mutableStateOf(false)
         private set
@@ -55,7 +57,10 @@ internal class ConnectorDetailsController(
         scope.launch {
             try {
                 when (val result = service.changeConnectorImpl(environmentId, path, body)) {
-                    is M4CResult.Success -> onSaved()
+                    is M4CResult.Success -> {
+                        onSaved()
+                        onChanged()
+                    }
                     is M4CResult.Failure -> errors[key] = result.error.message
                 }
             } finally {

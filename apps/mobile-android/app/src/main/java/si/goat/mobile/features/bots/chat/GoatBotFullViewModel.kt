@@ -719,7 +719,8 @@ class GoatBotFullViewModel(
         }
     }
 
-    private fun render(state: GoatBotFullUiState): GoatBotFullUiState {
+    private fun render(changed: GoatBotFullUiState): GoatBotFullUiState {
+        val state = changed.withoutEditOfAnotherChat()
         val now = clock()
         val rawEntries = state.snapshot?.entries
         val filteredState = if (rawEntries != null && discardedEntryIds.isNotEmpty()) {

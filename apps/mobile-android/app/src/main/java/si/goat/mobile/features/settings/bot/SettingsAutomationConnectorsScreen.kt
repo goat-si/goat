@@ -87,7 +87,7 @@ internal fun SettingsConnectorsScreen(
     val computer = snapshot.environments.firstOrNull { it.id == environmentId }?.label
     val scope = rememberCoroutineScope()
     val controller = remember(service, environmentId) {
-        if (service == null || environmentId == null) null else ConnectorDetailsController(service, environmentId, scope)
+        if (service == null || environmentId == null) null else ConnectorDetailsController(service, environmentId, scope) { viewModel.load(preserveStatus = true) }
     }
     val allDetails by remember(service) { service?.let { ConnectorDetailsStore.of(it).all } ?: MutableStateFlow(emptyMap()) }.collectAsStateWithLifecycle()
     val details = allDetails[environmentId]

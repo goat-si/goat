@@ -50,10 +50,12 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.DirectFleetBoardUsageUniFfi
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.RustThreadBaselineStore
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
@@ -72,10 +74,13 @@ import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullService
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
+import si.goat.mobile.features.bots.chat.GoatBotQueueCalls
 import si.goat.mobile.features.bots.chat.GoatBotTaskSummaryFold
+import si.goat.mobile.features.bots.chat.GoatBotUserAttachment
 import si.goat.mobile.features.bots.chat.GoatBotUserText
 import si.goat.mobile.features.bots.chat.GoatBotWorkKind
 import si.goat.mobile.features.bots.chat.GoatBotWorkSection
+import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
 import si.goat.mobile.features.bots.chat.canReturnToComposer
 import si.goat.mobile.features.bots.chat.goatBotQueueCalls
 import si.goat.mobile.features.bots.chat.goatBotRichContentScope
@@ -125,6 +130,7 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.features.bots.chat.GoatBotOnScreenTracker
 
 /** Beta .25 lane A6: bots, connectors and Inbox, driven through the real services and pages against a fake computer. */
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
@@ -229,6 +235,16 @@ class Beta25BotsConnectorsInboxTest {
     }
 
     @Test
+    fun d2new04_aFourthModelFits() = runTest {
+        val live = attachLive()
+        live.emitBot { put("approvedFallbacks", desktopBackups()) }
+        live.load()
+        val ui = renderPage(live, SettingsRoute.GOAT_BOT)
+        ui.scrollTo("Add a backup model")
+        assertFalse("${ui.texts()}", ui.has("Up to 3"))
+    }
+
+    @Test
     fun d2new04_removingOneKeepsTheOthersAsTheyWere() = runTest {
         val live = attachLive()
         val before = desktopBackups()
@@ -283,6 +299,23 @@ class Beta25BotsConnectorsInboxTest {
         val sent = live.sent("mark_read").single()
         assertEquals("thr-main", sent.getString("threadId"))
         assertEquals("The computer refuses mark_read without seq", 42L, sent.optLong("seq"))
+    }
+
+    @Test
+    fun d2new18_aSavedPageDoesNotMarkNewerMessagesAsRead() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        live.refuse += "read_page"
+        val chat = live.chat()
+        opened(chat)
+        live.emitLines("thr-main", 42)
+        chat.markVisited("thr-main", 1_000L)
+        assertTrue("The newest messages never showed", live.sent("mark_read").isEmpty())
+        live.refuse -= "read_page"
+        val leave = GoatBotOnScreenTracker.markOnScreen(ENV, "thr-main")
+        opened(chat)
+        leave()
+        assertEquals("Said once they did", 42L, live.sent("mark_read").single().getLong("seq"))
     }
 
     @Test
@@ -472,7 +505,7 @@ class Beta25BotsConnectorsInboxTest {
                 GoatBotTaskSummaryFold("k", "**Done.** Opened [#9](https://github.com/Acme/Widgets/issues/9)")
             }
         }
-        assertTrue("${ui.texts()}", ui.has("Done. Opened #9"))
+        assertTrue("${ui.texts()}", ui.has("Done. Opened") && ui.has("#9") && !ui.has("**"))
     }
 
     @Test
@@ -630,6 +663,23 @@ class Beta25BotsConnectorsInboxTest {
     }
 
     // ---- GP-11: a session grant for Computer Use ----
+
+    @Test
+    fun gp11_aLiveRequestOfTheBotOffersTheSession() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        val viewModel = botViewModel(live)
+        fun offered(seq: Long, id: String, change: JSONObject.() -> Unit): List<String> {
+            val line = JSONObject().put("seq", seq).put("type", "request.opened").put("at", "2026-12-23T08:00:00Z").put("requestId", id)
+                .put("kind", "approval").put("requestKind", "permission").put("summary", "Control Safari").apply(change)
+            live.emit(JSONObject().put("type", "thread_event_batch").put("threadId", "thr-main").put("lines", JSONArray().put(line)).toString())
+            settle()
+            return viewModel.uiState.value.snapshot!!.entries.filterIsInstance<GoatBotEntry.Approval>().last { it.request.requestId == id }.request.effectiveOptions.map { it.label }
+        }
+        val app = JSONObject().put("app", "Safari")
+        assertEquals(listOf("Allow once", "Always allow this session", "Decline"), offered(5, "cua_1") { put("computerUseApp", app) })
+        assertFalse("Always allow this session" in offered(6, "cua_2") { put("computerUseApp", app).put("codeCellApproval", JSONObject().put("cell", "1")) })
+    }
 
     @Test
     fun gp11_computerUseOffersTheSessionInTheBotChatAndInTheInbox() {
@@ -822,6 +872,18 @@ class Beta25BotsConnectorsInboxTest {
         val sent = live.posts("/api/connectors/oauth/complete").single()
         assertEquals(address, sent.getString("callbackUrl"))
         assertEquals(1, sent.length())
+    }
+
+    @Test
+    fun bo12_theChannelsChosenEarlierAreStillThere() = runTest {
+        val live = attachLive()
+        val ui = renderChannels(live, scopes = listOf("C0000000001" to "general", "C0000000002" to "deploys")) { put("allowedScopeIds", JSONArray(listOf("C0000000001"))) }
+        ui.click("Channel scope")
+        ui.click("Listed only")
+        ui.await("the channels") { ui.has("deploys") }
+        ui.click("deploys")
+        ui.click("Save routing")
+        assertEquals("""["C0000000001","C0000000002"]""", live.channelRequest("update_routing").getJSONArray("allowedScopeIds").toString())
     }
 
     // ---- BO-05: cache warmth ----
@@ -1018,6 +1080,77 @@ class Beta25BotsConnectorsInboxTest {
         assertTrue("${viewModel.uiState.value.actionErrorMessage}", !viewModel.uiState.value.actionErrorMessage.isNullOrBlank())
     }
 
+    @Test
+    fun d2new22_anEditStaysWithItsChat() = runTest {
+        val live = attachLive()
+        live.emitBot { put("chatTabs", JSONArray().put(JSONObject().put("threadId", "thr-two"))) }
+        val viewModel = botViewModel(live)
+        live.emitQueued("inp-1", "Later please")
+        settle()
+        viewModel.editFailedMessage(viewModel.uiState.value.snapshot!!.entries.last { it is GoatBotEntry.User }.id)
+        val other = viewModel.uiState.value.snapshot!!.chatTabs.single { it.threadId == "thr-two" }
+        viewModel.selectChatTab(other.tabId, other.threadId)
+        settle()
+        assertEquals("thr-two", viewModel.uiState.value.snapshot!!.activeThreadId)
+        assertEquals("The text of another chat's message must not be sent here", "" to null, viewModel.uiState.value.run { composerText to editingQueuedId })
+    }
+
+    @Test
+    fun d2new22_anEditThatCameTooLateIsNotSentAsASecondMessage() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        val viewModel = botViewModel(live)
+        live.emitQueued("inp-1", "Later please")
+        settle()
+        viewModel.editFailedMessage(viewModel.uiState.value.snapshot!!.entries.last { it is GoatBotEntry.User }.id)
+        viewModel.updateComposer("Later, but carefully")
+        live.emit("""{"type":"thread_event_batch","threadId":"thr-main","lines":[
+            {"seq":4,"type":"input.changed","inputId":"inp-1","cancelled":true,"at":"2026-12-23T08:00:02Z"}]}""")
+        settle()
+        viewModel.send()
+        settle()
+        assertTrue("${live.sent("send_input")}", live.sent("send_input").isEmpty())
+        assertEquals("Later, but carefully", viewModel.uiState.value.composerText)
+        assertFalse(viewModel.uiState.value.actionErrorMessage.isNullOrBlank())
+        viewModel.send()
+        settle()
+        assertEquals("Sent once the person asks for it", 1, live.sent("send_input").size)
+    }
+
+    @Test
+    fun d2new22_anEditNamesTheQueueItWasMadeIn() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        live.answers["read_page"] = { """{"lines":[{"seq":1,"type":"checkpoint","at":"2026-12-23T08:00:00Z","fold":{"queueRevision":7,"queuedInputs":[{"inputId":"inp-1","text":"Later please"}]}}],"hasMore":false}""" }
+        val viewModel = botViewModel(live)
+        val revision = ServerQueueAndHoldStore.queueRevisionFor(HostScopedThreadId.format(ENV, "thr-main"))
+        assertEquals(7L, revision)
+        viewModel.editFailedMessage("inp-1")
+        viewModel.updateComposer("Changed")
+        viewModel.send()
+        settle()
+        assertEquals(7L, live.sent("edit_queued").single().optLong("expectedQueueRevision"))
+    }
+
+    @Test
+    fun d2new21_aFileWithoutTextCanBeTriedAgain() {
+        val file = GoatBotUserAttachment("a1", "photo.jpg", "image/jpeg", "1 KB", true, 1_024L)
+        val failed = GoatBotEntry.User("outbox-1", "", 1L, GoatBotDelivery.FAILED, attachments = listOf(file))
+        val snapshot = GoatBotFullSnapshot("GOAT", "Mac", true, listOf(failed), emptyList(), environmentId = ENV, activeThreadId = "thr-main")
+        val tried = mutableListOf<String>()
+        val calls = GoatBotQueueCalls(
+            cancel = { _, _ -> CoreActionResult.Accepted },
+            retry = { _, id -> CoreActionResult.Accepted.also { tried += id } },
+            edit = { _, _, _ -> CoreActionResult.Accepted },
+        )
+        val viewModel = GoatBotFullViewModel(service = PreviewGoatBotFullService(initial = snapshot), queueCalls = calls)
+        viewModel.load()
+        settle()
+        viewModel.retryMessage("outbox-1")
+        settle()
+        assertEquals(listOf("outbox-1"), tried)
+    }
+
     // ---- BO-14: bot search ----
 
     @Test
@@ -1076,9 +1209,9 @@ class Beta25BotsConnectorsInboxTest {
     }
 
     /** The Channels page with one Slack workspace. Without [scopes] the computer cannot list the channels. */
-    private fun renderChannels(live: Live, scopes: List<Pair<String, String>>?): Ui {
+    private fun renderChannels(live: Live, scopes: List<Pair<String, String>>?, change: JSONObject.() -> Unit = {}): Ui {
         val connection = JSONObject().put("connectionId", "slack-1").put("platform", "slack").put("mode", "byob").put("status", "connected")
-            .put("displayName", "Acme").put("channelScope", "all")
+            .put("displayName", "Acme").put("channelScope", "all").apply(change)
         live.answers["bot_channel"] = { params ->
             val answer = when (params.getJSONObject("request").getString("op")) {
                 "list_connections" -> JSONObject().put("kind", "connections").put("connections", JSONArray().put(connection))
