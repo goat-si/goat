@@ -24,6 +24,7 @@ import si.goat.mobile.core.models.HostScopedThreadId
 
 /** How long a secret survives after its screen or the whole app is out of sight. */
 const val SECRET_RETENTION_MS = 120_000L
+internal const val TIMER_MARGIN_MS = 50L
 
 data class SecretRequestKey(val threadKey: String, val requestId: String) {
     companion object {
@@ -59,6 +60,10 @@ class SecretRequestDraft internal constructor(val key: SecretRequestKey, val kin
     var target by mutableStateOf<SecretAnswerTarget?>(null)
     var submission by mutableStateOf(SecretSubmission.IDLE)
         private set
+
+    /** The request turned out to be of another kind while the person was typing, so their entry was cleared. */
+    var startedOver by mutableStateOf(false)
+        internal set
 
     private var vaultSave: VaultSave? = null
 
@@ -110,11 +115,7 @@ class SecretRequestDraft internal constructor(val key: SecretRequestKey, val kin
         return VaultSave(name, domain, value.toCharArray(), "sec-" + UUID.randomUUID()).also { vaultSave = it }
     }
 
-    @OptIn(ExperimentalFoundationApi::class)
-    private fun clearFields() = fields.values.forEach {
-        it.clearText()
-        it.undoState.clearHistory()
-    }
+    private fun clearFields() = fields.values.forEach { it.wipeText() }
 
     internal fun clear() {
         clearFields()
@@ -134,6 +135,12 @@ class SecretRequestDraft internal constructor(val key: SecretRequestKey, val kin
         const val FIELD_PASSWORD = "password"
         const val FIELD_AUTHENTICATOR = "authenticatorSetupKey"
     }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+private fun TextFieldState.wipeText() {
+    clearText()
+    undoState.clearHistory()
 }
 
 internal class VaultSave(val name: String, val domain: String?, val value: CharArray, val clientRequestId: String) {
@@ -171,7 +178,24 @@ class PendingComposerSecretsStore internal constructor(
 ) {
     private class Retention(var holders: Int = 0, var leftAtMs: Long? = null)
 
+    /** What is being typed into the sheet that adds a secret. */
+    @Stable
+    class NewSecret internal constructor() {
+        val name = TextFieldState()
+        val value = TextFieldState()
+        var providerId by mutableStateOf("")
+
+        fun clear() {
+            name.wipeText()
+            value.wipeText()
+            providerId = ""
+        }
+
+        override fun toString() = "NewSecret([redacted])"
+    }
+
     private class ThreadSecrets {
+        val entry = NewSecret()
         val retention = Retention()
         val values = LinkedHashMap<String, CharArray>()
         val chips = MutableStateFlow<List<PendingComposerSecretChip>>(emptyList())
@@ -185,6 +209,10 @@ class PendingComposerSecretsStore internal constructor(
     private val threads = LinkedHashMap<String, ThreadSecrets>()
     private val drafts = LinkedHashMap<SecretRequestKey, HeldDraft>()
     private var appVisible = true
+    private val expiredNames = HashMap<String, List<String>>()
+
+    /** The request whose sheet is open. It stays open when the request goes away for a moment, for example with the connection. */
+    var openSheet by mutableStateOf<SecretRequestKey?>(null)
 
     // Retention
 
@@ -216,7 +244,8 @@ class PendingComposerSecretsStore internal constructor(
             retention.leftAtMs = null
         } else if (retention.leftAtMs == null) {
             retention.leftAtMs = nowMs()
-            schedule(SECRET_RETENTION_MS, ::expire)
+            // The timer may fire a moment early, and nothing would run it again.
+            schedule(SECRET_RETENTION_MS + TIMER_MARGIN_MS, ::expire)
         }
     }
 
@@ -229,8 +258,10 @@ class PendingComposerSecretsStore internal constructor(
     fun expire() {
         val threadEntries = threads.entries.iterator()
         while (threadEntries.hasNext()) {
-            val secrets = threadEntries.next().value
+            val (threadKey, secrets) = threadEntries.next()
             if (!expired(secrets.retention)) continue
+            val lost = secrets.chips.value.filterNot { it.sent }.map { it.name }
+            if (lost.isNotEmpty()) expiredNames[threadKey] = expiredNames[threadKey].orEmpty() + lost
             wipe(secrets)
             if (secrets.retention.holders == 0) threadEntries.remove()
         }
@@ -239,16 +270,33 @@ class PendingComposerSecretsStore internal constructor(
             val held = draftEntries.next().value
             if (!expired(held.retention)) continue
             held.draft.clear()
-            if (held.retention.holders == 0) draftEntries.remove()
+            if (held.retention.holders == 0) {
+                if (openSheet == held.draft.key) openSheet = null
+                draftEntries.remove()
+            }
         }
+    }
+
+    /** The keys that were cleared before their message was sent. Each is reported once. */
+    fun takeExpiredNames(threadKey: String): List<String> {
+        expire()
+        return expiredNames.remove(threadKey).orEmpty()
+    }
+
+    fun newSecret(threadKey: String): NewSecret {
+        expire()
+        return thread(threadKey).entry
     }
 
     // Request drafts
 
     fun draft(key: SecretRequestKey, kind: InboxSecretKind): SecretRequestDraft {
         expire()
-        drafts[key]?.let { if (it.draft.kind == kind) return it.draft else it.draft.clear() }
+        val previous = drafts[key]?.draft
+        if (previous?.kind == kind) return previous
         val held = HeldDraft(SecretRequestDraft(key, kind))
+        held.draft.startedOver = previous?.hasValue == true
+        previous?.clear()
         drafts[key] = held
         updateRetention(held.retention)
         return held.draft
@@ -406,6 +454,7 @@ class PendingComposerSecretsStore internal constructor(
         secrets.values.values.forEach { it.fill('\u0000') }
         secrets.values.clear()
         secrets.chips.value = emptyList()
+        secrets.entry.clear()
     }
 
     override fun toString() = "PendingComposerSecretsStore([redacted])"

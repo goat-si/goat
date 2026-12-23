@@ -12,6 +12,7 @@ import si.goat.mobile.features.inbox.InboxSecretReply
 import si.goat.mobile.features.secrets.SecretCardConnections
 import si.goat.mobile.features.secrets.SecretRequestDescription
 import si.goat.mobile.features.secrets.SecretRequestDockCard
+import si.goat.mobile.features.secrets.SecretRequestGone
 import si.goat.mobile.features.secrets.SecretRequestKey
 import si.goat.mobile.features.threads.RequestResponseCapability
 
@@ -83,6 +84,7 @@ fun ThreadSecretRequestCard(
     errorMessage: String? = null,
     modifier: Modifier = Modifier,
     connections: SecretCardConnections = NoConnections,
+    gone: SecretRequestGone? = null,
 ) {
     var openedMarked by remember(request.requestId) { mutableStateOf(false) }
     SecretRequestDockCard(
@@ -105,5 +107,6 @@ fun ThreadSecretRequestCard(
             }
         },
         modifier = modifier,
+        gone = gone,
     )
 }

@@ -21,8 +21,11 @@ data class SecretRequestFacts(
  * what kind of secret is asked for nor which site it is for. Safe to call from any thread.
  */
 object SecretRequestFactsStore {
-    /** A page preview can be large, so only the newest requests are kept. */
-    internal const val MAX_REQUESTS = 16
+    /** Far more than can be open at once: a request that loses its facts would lose its address too. */
+    internal const val MAX_REQUESTS = 512
+
+    /** A page preview can be large. */
+    internal const val MAX_PREVIEWS = 8
 
     private val _facts = MutableStateFlow<Map<String, SecretRequestFacts>>(emptyMap())
     val facts: StateFlow<Map<String, SecretRequestFacts>> = _facts.asStateFlow()
@@ -41,14 +44,22 @@ object SecretRequestFactsStore {
             context = parseSecretVaultContext(secret),
         )
         _facts.update { known ->
-            if (known[requestId] == parsed) return@update known
+            val before = known[requestId]
+            if (before != null && before.describesSameRequestAs(parsed)) return@update known
             val next = LinkedHashMap(known)
-            next.remove(requestId)
-            next[requestId] = parsed
+            // The line of a request never changes. A second, different one comes from somewhere else, so neither can be trusted.
+            next[requestId] = before?.copy(context = before.context.copy(canonicalOrigin = null, originRejected = true, choices = emptyList())) ?: parsed
             while (next.size > MAX_REQUESTS) next.remove(next.keys.first())
+            next.entries.filter { it.value.context.previewImageDataUrl != null }.dropLast(MAX_PREVIEWS)
+                .forEach { it.setValue(it.value.copy(context = it.value.context.copy(previewImageDataUrl = null))) }
             next
         }
     }
+
+    private fun SecretRequestFacts.describesSameRequestAs(other: SecretRequestFacts) =
+        context.originRejected && !other.context.originRejected && other.kind == kind ||
+            kind == other.kind && context.canonicalOrigin == other.context.canonicalOrigin &&
+            context.originRejected == other.context.originRejected && context.choices == other.context.choices
 
     fun of(requestId: String): SecretRequestFacts? = facts.value[requestId]
 

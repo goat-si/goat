@@ -16,6 +16,7 @@ import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.storage.AndroidEncryptedSecretStore
+import si.goat.mobile.features.inbox.InboxRequestRef
 import si.goat.mobile.features.inbox.InboxSecretProvider
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.detail.ThreadPendingSecretRequest
@@ -65,13 +66,14 @@ internal fun rememberSecretCardConnections(request: ThreadPendingSecretRequest, 
     val facts by SecretRequestFactsStore.facts.collectAsStateWithLifecycle()
     val known = facts[request.requestId]
     val runtime = coreClient?.let(::resolveLiveThreadRuntime)
-    return remember(runtime, known, request.environmentId, request.threadId, request.requestId, request.kind) {
-        val context = known?.context ?: SecretVaultContext()
+    val ref = remember(request.inboxItem) { request.inboxItem?.requestRef() }
+    return remember(runtime, known, ref, request.environmentId, request.threadId, request.requestId, request.kind) {
+        val context = known?.context ?: SecretVaultContext(factsLoaded = runtime == null)
         if (runtime == null) return@remember SecretCardConnections(context)
         val ids = HostScopedThreadId.parse(request.threadId, request.environmentId)
         SecretCardConnections(
             context = context,
-            calls = liveSecretVaultCalls(runtime, ids.environmentId, ids.threadId, coreClient as? LiveViewHostRpc),
+            calls = liveSecretVaultCalls(runtime, ids.environmentId, ids.threadId, coreClient as? LiveViewHostRpc) { runtime.answerRoute(ref, ids.environmentId) },
             hostTrust = runCatching { SecretHostTrust(AndroidEncryptedSecretStore.open(appContext)) }.getOrNull(),
             binding = SecretOfferBinding(
                 hostId = ids.environmentId,
@@ -81,8 +83,10 @@ internal fun rememberSecretCardConnections(request: ThreadPendingSecretRequest, 
                 delivery = known?.delivery,
                 origin = context.canonicalOrigin,
             ),
-            throughHub = { runtime.passesThroughHub(ids.environmentId) },
-            hubName = hubName(runtime, coreClient, ids.environmentId),
+            hub = {
+                val (transport, machine) = runtime.answerRoute(ref, ids.environmentId)
+                if (machine == null) null else SecretHub(transport.orEmpty(), hubName(coreClient, transport))
+            },
         )
     }
 }
@@ -103,11 +107,20 @@ internal fun onePasswordProviders(settings: JSONObject?): List<InboxSecretProvid
     }.toList()
 }
 
-private fun LiveGoatCoreClientRuntime.passesThroughHub(environmentId: String): Boolean =
-    resolveTransportAndMachine(environmentId).second != null
-
-private fun hubName(runtime: LiveGoatCoreClientRuntime, coreClient: GoatCoreClient, environmentId: String): String? {
-    val (transport, machine) = runtime.resolveTransportAndMachine(environmentId)
-    if (machine == null || transport == null) return null
-    return displayLabel(coreClient.workspace.value.hosts.firstOrNull { it.id == transport }?.name)
+/**
+ * The way an answer to this request takes, found the same way as in LiveInboxAndThreadsActions.resolveRefTransportAndMachine: with
+ * several hubs in front of one computer, the check has to go through the hub that will carry the answer.
+ */
+private fun LiveGoatCoreClientRuntime.answerRoute(ref: InboxRequestRef?, environmentId: String): Pair<String?, JSONObject?> {
+    if (ref == null) return resolveTransportAndMachine(environmentId)
+    val meta = inboxResolutionMeta(ref.itemId) ?: inboxResolutionMeta(ref.requestId)
+    return resolveTransportAndMachine(
+        targetEnvironmentId = meta?.environmentId?.ifBlank { null } ?: ref.environmentId.ifBlank { null },
+        remoteMachineNodeId = meta?.remoteMachineNodeId ?: ref.machineId.takeIf { it.isNotBlank() && it != ref.environmentId },
+        remoteMachineName = meta?.remoteMachineName,
+        wireRemoteMachineNodeId = meta?.wireRemoteMachineNodeId,
+    )
 }
+
+private fun hubName(coreClient: GoatCoreClient, transport: String?): String? =
+    displayLabel(coreClient.workspace.value.hosts.firstOrNull { it.id == transport }?.name)

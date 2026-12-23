@@ -89,6 +89,7 @@ internal fun ThreadBranchEditContent(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         BranchDraftField(edit.draft, enabled = !isSending, onDraft = onDraft)
+        Box(Modifier.padding(horizontal = GoatLayout.ScreenHorizontalPadding)) { si.goat.mobile.features.secrets.SentSecretChips(edit.secretNames) }
         // Stays while it is on, so losing the computer never turns a file restore into a plain send.
         if (edit.checkpointTurn != null && (state.availability.canRestoreFiles || edit.restoresFiles)) {
             GoatSwitchRow(

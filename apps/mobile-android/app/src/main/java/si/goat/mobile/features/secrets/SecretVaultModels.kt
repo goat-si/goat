@@ -43,6 +43,8 @@ data class SecretRouteTrust(
     val tier: SecretRouteTrustTier,
     val targetMachine: String? = null,
     val hubName: String? = null,
+    /** The connected computer that passes the answer on, as this phone sees it. Null on a direct connection. */
+    val hubId: String? = null,
     val pqNegotiated: Boolean = false,
     val fileTtlSeconds: Long? = null,
 )
@@ -101,6 +103,8 @@ data class SecretVaultContext(
     val phoneVaultCreate: Boolean = false,
     /** A code from a text message or email: worth filling in, never worth keeping. */
     val oneTimeCode: Boolean = false,
+    /** False while the app has not read what the thread log says about this request, so nothing is known about an address. */
+    val factsLoaded: Boolean = true,
 ) {
     val inputLocked: Boolean get() = route.tier.inputLocked || originRejected
 }
@@ -155,7 +159,7 @@ data class SecretIntakeOffer(
     /** A valid offer for another request on the same machine must not pass for this one. */
     fun isFor(expected: SecretOfferBinding, nowMs: Long): Boolean =
         hostId == expected.hostId && threadId == expected.threadId && requestId == expected.requestId &&
-            kind == expected.kind.name.lowercase(Locale.ROOT) && delivery == expected.delivery && origin == expected.origin &&
+            kind == expected.kind.name.lowercase(Locale.ROOT) && delivery == expected.delivery && canonicalSecretOrigin(origin) == expected.origin && (origin == null || expected.origin != null) &&
             expiresAtMs > nowMs
 }
 
@@ -314,12 +318,12 @@ data class SecretAnswerTarget(
     val kind: InboxSecretKind,
     val tier: SecretRouteTrustTier,
     val targetMachine: String?,
-    val hubName: String?,
+    val hubId: String?,
     val origin: String?,
 )
 
 fun SecretVaultContext.answerTarget(requestId: String, kind: InboxSecretKind) =
-    SecretAnswerTarget(requestId, kind, route.tier, route.targetMachine, route.hubName, canonicalOrigin)
+    SecretAnswerTarget(requestId, kind, route.tier, route.targetMachine, route.hubId, canonicalOrigin)
 
 /**
  * A key held for a message: its name and a masked preview. The value stays in [PendingComposerSecretsStore]. A pasted key is not
@@ -340,10 +344,11 @@ object ComposerSecretReferences {
     data class Stripped(val text: String, val names: List<String>)
 
     private const val NAME = "[A-Za-z_][A-Za-z0-9_]{0,63}"
+    /** The last form names a file that a host keeps secrets in. "notes (saved in `docs/plan.md`)" is ordinary text. */
     private val references = Regex(
         """\[secret:($NAME)]""" +
             """|\[($NAME)]\((?:goat|t3)-context://v1/secret[^\s)]{0,200}\)""" +
-            """|\b($NAME) \(saved in `[^`\r\n]{1,1024}`(?:;[^()\r\n]{0,200})?\)""",
+            """|\b($NAME) \(saved in `[^`\r\n]{0,1000}/(?:secrets/files|secret-files)/[^`\r\n]{1,128}`(?:;[^()\r\n]{0,200})?\)""",
     )
 
     fun strip(text: String): Stripped {
@@ -362,6 +367,9 @@ object ComposerSecretReferences {
         out.append(text, cursor, text.length)
         return Stripped(if (names.isEmpty()) text else out.toString().trimEnd(' '), names.toList())
     }
+
+    /** One line of text for a list, with each reference shown as its name. */
+    fun readable(text: String): String = references.replace(text) { match -> match.groupValues.drop(1).first { it.isNotEmpty() } }
 
     fun outgoingText(text: String, names: List<String>): String {
         if (names.isEmpty()) return text

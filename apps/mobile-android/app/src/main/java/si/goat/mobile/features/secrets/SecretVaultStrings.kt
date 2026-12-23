@@ -12,6 +12,12 @@ import java.util.Locale
 class SecretVaultText internal constructor(private val ko: Boolean) {
     private fun t(korean: String, english: String) = if (ko) korean else english
 
+    /** The Korean particle after [word]. Names in other scripts get both forms. */
+    private fun josa(word: String, afterConsonant: String, afterVowel: String): String {
+        val last = word.lastOrNull() ?: return afterVowel
+        return if (last !in '\uAC00'..'\uD7A3') "$word$afterConsonant($afterVowel)" else word + if ((last.code - 0xAC00) % 28 == 0) afterVowel else afterConsonant
+    }
+
     private fun machine(name: String?) = name ?: t("대상 컴퓨터", "the target computer")
     private fun hub(name: String?) = name ?: t("이 허브", "this hub")
 
@@ -32,6 +38,26 @@ class SecretVaultText internal constructor(private val ko: Boolean) {
     val originLabel = t("입력될 주소", "Goes to")
     val originMissing = t("이 요청에는 웹 주소가 없어요", "This request has no web address")
     val originRejected = t("웹 주소를 확인하지 못해 입력칸을 잠갔어요", "The web address could not be checked, so input is locked")
+    val originNotLoaded = t("이 요청의 웹 주소를 아직 불러오지 못했어요", "The web address of this request has not loaded yet")
+    val startedOver = t(
+        "요청 종류가 확인되어 입력칸이 바뀌었어요. 입력하던 값은 지웠으니 다시 입력해 주세요.",
+        "The kind of request is now known and the fields changed. Your entry was cleared, so please enter it again.",
+    )
+    val cannotCompare = t(
+        "이 연결은 6자리 번호를 비교해야 하는데, 이 폰은 아직 번호를 받을 수 없어요. 해당 컴퓨터에서 직접 답해 주세요.",
+        "This connection needs a 6-digit comparison, and this phone cannot get the number yet. Answer on that computer.",
+    )
+    fun gone(reason: SecretRequestGone, wasSending: Boolean) = when {
+        reason == SecretRequestGone.CLOSED -> t("이 요청은 닫혔거나 다른 곳에서 답했어요.", "This request was closed or answered somewhere else.")
+        wasSending -> t(
+            "보내는 중에 연결이 끊겼어요. 전달됐는지는 다시 연결되면 확인할 수 있어요.",
+            "The connection was lost while sending. Whether it arrived will show once you are connected again.",
+        )
+        else -> t("연결이 끊겼어요. 입력한 값은 그대로 있고, 다시 연결되면 보낼 수 있어요.", "Connection lost. Your entry is still here and can be sent once you are connected again.")
+    }
+    val inboxNote = t("연결과 주소를 확인할 수 있는 스레드에서만 입력해요.", "Secrets are entered in the thread, where the connection and the address are checked.")
+    val openInThread = t("스레드에서 열기", "Open in thread")
+    fun sentChip(name: String) = t("비밀 값 $name", "Secret $name")
     val previewCaption = t("에이전트 브라우저 화면 · 그림 속 주소는 믿지 마세요", "The agent's browser · do not trust an address inside the picture")
     val previewDescription = t("에이전트 브라우저 미리보기", "Preview of the agent's browser")
     val requestUnavailable = t(
@@ -39,10 +65,10 @@ class SecretVaultText internal constructor(private val ko: Boolean) {
         "The provider process for this request is no longer available. Interrupt or restart the run to continue.",
     )
     val cannotAnswer = t("이 연결에서는 비밀 값 요청에 답할 수 없어요.", "This connection cannot answer secret requests.")
-    val notSent = t("보내지 못했어요. 입력한 값은 그대로 있으니 다시 시도해 주세요.", "Not sent. Your entry is still here, so you can try again.")
+    val notSent = t("전달됐는지 확인하지 못했어요. 다시 시도해 주세요.", "Could not confirm that it was delivered. Try again.")
     val privacyNote = t(
-        "이 폰에는 저장하지 않아요. 앱을 떠나고 2분이 지나면 지워져요.",
-        "Not stored on this phone. Cleared 2 minutes after you leave the app.",
+        "이 폰에는 저장하지 않아요. 이 화면을 떠나고 2분이 지나면 지워져요.",
+        "Not stored on this phone. Cleared 2 minutes after you leave this screen.",
     )
     val routeChanged = t(
         "연결 보호 수준이 바뀌어 전송을 멈췄어요. 다시 확인해 주세요.",
@@ -98,17 +124,17 @@ class SecretVaultText internal constructor(private val ko: Boolean) {
         SecretRouteTrustTier.NOT_REPORTED -> t("연결 보안 정보를 호스트가 보고하지 않았어요", "Connection details not reported by host")
         SecretRouteTrustTier.CHECKING -> t("연결을 확인하는 중이에요", "Checking the connection")
         SecretRouteTrustTier.CHECK_FAILED -> t("연결을 확인하지 못했어요", "The connection check did not finish")
-        SecretRouteTrustTier.LOCAL -> t("이 기기 안에서만 처리돼요", "Processed on this device only")
+        SecretRouteTrustTier.LOCAL -> t("${machine(route.targetMachine)} 안에서만 처리돼요", "Stays on ${machine(route.targetMachine)}")
         SecretRouteTrustTier.DIRECT_ENCRYPTED ->
-            t("${machine(route.targetMachine)}와 암호화해 직접 연결됨", "Encrypted direct to ${machine(route.targetMachine)}")
+            t("${josa(machine(route.targetMachine), "과", "와")} 암호화해 직접 연결됨", "Encrypted direct to ${machine(route.targetMachine)}")
         SecretRouteTrustTier.PEN_RELAY_SEALED ->
             t("${machine(route.targetMachine)}만 열 수 있어요 · 중계 경유", "Sealed for ${machine(route.targetMachine)} · via relay")
         SecretRouteTrustTier.HUB_FORWARDED_SEALED -> t(
-            "${hub(route.hubName)}는 전달만 하고 ${machine(route.targetMachine)}만 열어요",
+            "${josa(hub(route.hubName), "은", "는")} 전달만 하고 ${machine(route.targetMachine)}만 열어요",
             "Forwarded via ${hub(route.hubName)} · sealed for ${machine(route.targetMachine)}",
         )
         SecretRouteTrustTier.HUB_WEB_RELAYED ->
-            t("${hub(route.hubName)}를 신뢰할 때만 입력하세요", "Only enter if you trust ${hub(route.hubName)}")
+            t("${josa(hub(route.hubName), "을", "를")} 신뢰할 때만 입력하세요", "Only enter if you trust ${hub(route.hubName)}")
         SecretRouteTrustTier.HUB_NOT_SEALED, SecretRouteTrustTier.HUB_TRUSTED ->
             t("대상 기기 전용 봉투를 확인하지 못했어요.", "Target-only sealing was not confirmed on this hop.")
         SecretRouteTrustTier.DIRECT_UNPINNED_SAS -> t("6자리 안전 번호 확인 필요", "Verify 6-digit safety code")
@@ -120,11 +146,11 @@ class SecretVaultText internal constructor(private val ko: Boolean) {
         SecretRouteTrustTier.CHECK_FAILED ->
             t("확인이 끝날 때까지 입력칸을 잠갔어요.", "Input stays locked until the check finishes.")
         SecretRouteTrustTier.LOCAL -> t(
-            "외부 네트워크를 거치지 않고 이 기기 내부에서만 처리돼요.",
-            "It never leaves this device for an outside network.",
+            "다른 컴퓨터로 전달되지 않아요.",
+            "It is not passed on to another computer.",
         )
         SecretRouteTrustTier.DIRECT_ENCRYPTED -> t(
-            "중계 서버 없이 ${machine(route.targetMachine)}와 직접 암호화 연결되어 있어요.",
+            "중계 서버 없이 ${josa(machine(route.targetMachine), "과", "와")} 직접 암호화 연결되어 있어요.",
             "Connected to ${machine(route.targetMachine)} directly and encrypted, with no relay server.",
         )
         SecretRouteTrustTier.PEN_RELAY_SEALED -> t(
@@ -133,7 +159,7 @@ class SecretVaultText internal constructor(private val ko: Boolean) {
                 "The relay sees the time, the IP address and the size.",
         )
         SecretRouteTrustTier.HUB_FORWARDED_SEALED -> t(
-            "${hub(route.hubName)}는 암호화된 봉투를 전달할 뿐 내용을 열 수 없어요.",
+            "${josa(hub(route.hubName), "은", "는")} 암호화된 봉투를 전달할 뿐 내용을 열 수 없어요.",
             "${hub(route.hubName)} passes on the encrypted envelope and cannot open it.",
         )
         SecretRouteTrustTier.HUB_WEB_RELAYED -> t(
@@ -262,8 +288,11 @@ class SecretVaultText internal constructor(private val ko: Boolean) {
         "The value stays in the chat and reaches the model and the logs.",
     )
     val pasteAsTextConfirm = t("그래도 텍스트로", "Paste it anyway")
-    val composerNote = t("값은 이 폰의 메모리에만 있어요. 에이전트는 이름만 봐요.", "The value stays in this phone's memory. The agent sees only the name.")
-    fun keysGone(names: String) = t("$names 값은 이 폰에 더 없어요. 다시 추가해 주세요.", "$names is no longer on this phone. Add it again.")
+    val composerNote = t(
+        "값은 이 폰의 메모리에만 있고, 이 대화를 떠나고 2분이 지나면 지워져요. 에이전트는 이름만 봐요.",
+        "The value stays in this phone's memory and is cleared 2 minutes after you leave this chat. The agent sees only the name.",
+    )
+    fun keysGone(names: String) = t("$names 값은 이 폰에 더 이상 없어요. 다시 추가해 주세요.", "$names is no longer on this phone. Add it again.")
     val filledRequest = t("키를 열려 있는 요청에 넣었어요. 아직 보내지 않았어요.", "The key went into the open request. It has not been sent.")
     fun chipDescription(name: String, masked: String) = t("비밀 값 $name, $masked", "Secret $name, $masked")
 
@@ -277,7 +306,7 @@ class SecretVaultText internal constructor(private val ko: Boolean) {
     val sasDiffer = t("번호가 달라요", "The numbers differ")
     val sasUnavailable = t("비교할 번호를 받지 못했어요. 다시 연결해 주세요.", "No number to compare. Connect again.")
     fun sasKeyChanged(machine: String) = t(
-        "$machine 의 신원이 전에 확인한 것과 달라요. 입력칸을 계속 잠가 둘게요. 기기를 다시 페어링해 주세요.",
+        "${machine}의 신원이 전에 확인한 것과 달라요. 입력칸을 계속 잠가 둘게요. 기기를 다시 페어링해 주세요.",
         "$machine does not have the identity you confirmed before. Input stays locked. Pair the machine again.",
     )
     val sasSaveFailed = t("확인 결과를 저장하지 못했어요. 다시 시도해 주세요.", "Could not save the confirmation. Try again.")

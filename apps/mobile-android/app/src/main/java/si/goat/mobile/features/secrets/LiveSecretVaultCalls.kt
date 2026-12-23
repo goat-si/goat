@@ -63,8 +63,8 @@ internal fun liveSecretVaultCalls(
     environmentId: String,
     threadId: String,
     statusRpc: LiveViewHostRpc?,
+    route: () -> Pair<String?, JSONObject?>,
 ): SecretVaultCalls {
-    fun route() = runtime.resolveTransportAndMachine(environmentId)
     return LiveSecretVaultCalls(
         call = { method, params, id -> runtime.performCanonicalRpc(route().first ?: environmentId, method, params, id) },
         threadId = threadId,

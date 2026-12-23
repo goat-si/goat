@@ -57,7 +57,7 @@ class PendingComposerSecretsStoreTest {
         store.holdThread("env::thr")
         val chip = store.add("env::thr", "API_KEY", key)!!
         store.onAppVisible(false)
-        now += SECRET_RETENTION_MS
+        now += SECRET_RETENTION_MS + TIMER_MARGIN_MS
         runTimers()
         assertFalse(draft.hasValue)
         assertNull(store.value("env::thr", chip.id))

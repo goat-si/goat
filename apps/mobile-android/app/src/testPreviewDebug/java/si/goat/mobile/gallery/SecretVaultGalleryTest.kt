@@ -62,6 +62,7 @@ import si.goat.mobile.features.secrets.SecretVaultCalls
 import si.goat.mobile.features.secrets.SecretVaultContext
 import si.goat.mobile.features.secrets.SecretVaultSkipReason
 import si.goat.mobile.features.secrets.VaultChoiceItem
+import si.goat.mobile.features.secrets.rememberHeldSecretRequest
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.composer.ThreadComposerInlineField
@@ -150,6 +151,7 @@ class SecretVaultGalleryTest {
             loginSheetWithSavedItems(dark)
             sandboxOff(dark)
             lockedRoute(dark)
+            aRequestThatGoesAway(dark)
             chipsAndPopover(dark)
             addSecretSheet(dark)
             safetyNumber(dark)
@@ -210,6 +212,39 @@ class SecretVaultGalleryTest {
         assertFalse(ui.textFieldEnabled())
         assertEquals(listOf(false), ui.clickableEnabledStates("Send once"))
         capture("5-locked", dark)
+    }
+
+    private fun aRequestThatGoesAway(dark: Boolean) {
+        val mine = request("mine-$dark")
+        var current by mutableStateOf<ThreadPendingSecretRequest?>(mine)
+        var offline by mutableStateOf(false)
+        val connections = SecretCardConnections(SecretVaultContext(canonicalOrigin = "https://example.com"), Calls(SecretRouteTrustTier.LOCAL))
+        show(dark) {
+            val held = rememberHeldSecretRequest(current, if (current == null) 0 else 1, offline) {}
+            held.request?.let {
+                ThreadSecretRequestCard(it, canOperateThread = true, responding = false, onSubmit = {}, onDecline = {}, connections = connections, gone = held.gone)
+            }
+        }
+        ui.settle()
+        ui.click("Enter securely")
+        ui.click("Paste, Secret value")
+        assertEquals(listOf(true), ui.clickableEnabledStates("Send once"))
+        offline = true
+        current = null
+        ui.settle()
+        ui.assertShows("Connection lost. Your entry is still here")
+        assertEquals(listOf(false), ui.clickableEnabledStates("Send once"))
+        capture("11-connection-lost", dark)
+        offline = false
+        ui.settle()
+        ui.assertShows("This request was closed")
+        current = mine
+        ui.settle()
+        assertEquals(listOf(true), ui.clickableEnabledStates("Send once"))
+        ui.dismissTopmost()
+        current = null
+        ui.settle()
+        ui.assertAbsent("Deploy token")
     }
 
     private fun chipsAndPopover(dark: Boolean) {

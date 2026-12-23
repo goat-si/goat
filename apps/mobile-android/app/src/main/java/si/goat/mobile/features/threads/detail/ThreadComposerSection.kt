@@ -232,6 +232,8 @@ internal fun ThreadComposerSection(
 
     ThreadComposerSecretsSlot(secrets, state.draftText, state.isSending, rememberSecretProviders(coreClient, ref.environmentId), viewModel::updateDraftText, viewModel::showFeedback)
 
+    val hasSecrets = secrets.areWaiting()
+    val composerState = remember(state, hasSecrets) { if (hasSecrets) state.copy(hasSecrets = true) else state }
     // The capsule's send button reads the choice from here: a long press offers Steer or Queue while a run is active.
     CompositionLocalProvider(
         LocalThreadOpenNotice provides ThreadOpenNotice(feedSlice.link, feedSlice.hasMessages, onRetry = viewModel::retryLoad),
@@ -240,7 +242,7 @@ internal fun ThreadComposerSection(
         LocalGoatComposerSendChoice provides rememberComposerSendChoice(state.sendPresentation, onSend = send, onAlternateSend = sendAlternate),
     ) {
         ThreadComposerBar(
-            state = state, onDraftChange = viewModel::updateDraftText, onSend = send, onAlternateSend = sendAlternate,
+            state = composerState, onDraftChange = viewModel::updateDraftText, onSend = send, onAlternateSend = sendAlternate,
             onPasteImageUris = pasteController::paste,
             onStop = viewModel::stopRun, onOpenModelPicker = viewModel::openModelPicker, onRemoveAttachment = viewModel::removeAttachment,
             attachButton = {

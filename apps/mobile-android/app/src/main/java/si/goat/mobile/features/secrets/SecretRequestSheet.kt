@@ -131,10 +131,11 @@ internal fun SecretRequestSheet(
     phoneSecrets: List<PendingComposerSecretChip>,
     actions: SecretSheetActions,
     onDismiss: () -> Unit,
+    gone: SecretRequestGone? = null,
 ) {
     val text = rememberSecretVaultText()
     SecretModalSheet(title = text.sheetTitle, onDismiss = onDismiss) {
-        SecretRequestSheetContent(request, flow, enabled, phoneSecrets, actions)
+        SecretRequestSheetContent(request, flow, enabled, phoneSecrets, actions, gone = gone)
     }
 }
 
@@ -150,6 +151,7 @@ internal fun SecretRequestSheetContent(
     phoneSecrets: List<PendingComposerSecretChip>,
     actions: SecretSheetActions,
     modifier: Modifier = Modifier,
+    gone: SecretRequestGone? = null,
 ) {
     val text = rememberSecretVaultText()
     val colors = GoatTheme.colors
@@ -169,11 +171,20 @@ internal fun SecretRequestSheetContent(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SecretRouteBadge(context.route, showDetail = true)
-            if (context.route.tier == SecretRouteTrustTier.CHECK_FAILED) {
-                GoatSecondaryButton(text = text.retryCheck, onClick = actions.onRetryCheck, enabled = !flow.busy)
+            if (gone != null) {
+                Text(
+                    text.gone(gone, wasSending = flow.busy),
+                    style = type.body,
+                    color = colors.warning,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+                )
             }
-            if (context.route.tier == SecretRouteTrustTier.DIRECT_UNPINNED_SAS && actions.onCompareNumber != null) {
+            SecretRouteBadge(context.route, showDetail = !flow.cannotCompareNumber)
+            if (flow.cannotCompareNumber) Text(text.cannotCompare, style = type.caption, color = colors.foregroundMuted)
+            if (context.route.tier == SecretRouteTrustTier.CHECK_FAILED || context.route.tier == SecretRouteTrustTier.UNVERIFIED) {
+                GoatSecondaryButton(text = text.retryCheck, onClick = actions.onRetryCheck, enabled = enabled && !flow.busy)
+            }
+            if (context.route.tier == SecretRouteTrustTier.DIRECT_UNPINNED_SAS && actions.onCompareNumber != null && !flow.cannotCompareNumber) {
                 GoatSecondaryButton(text = text.compareNumber, onClick = actions.onCompareNumber, enabled = !flow.busy)
             }
             if (context.route.tier == SecretRouteTrustTier.HUB_NOT_SEALED) {
@@ -206,7 +217,7 @@ internal fun SecretRequestSheetContent(
             }
         }
 
-        if (draft.kind == InboxSecretKind.SECRET && request.providers.isNotEmpty()) {
+        if (draft.kind == InboxSecretKind.SECRET && request.providers.isNotEmpty() && !context.inputLocked) {
             val sources = listOf(InboxSecretProvider("", text.sourceValue)) + request.providers
             GoatSegmentedControl(
                 options = sources.map { it.label },
@@ -351,6 +362,7 @@ private fun SecretFlowMessages(flow: SecretAnswerFlow) {
     val machine = flow.context.route.targetMachine
     val message = when {
         flow.routeChanged -> text.routeChanged
+        flow.draft.startedOver && !flow.draft.hasValue -> text.startedOver
         flow.notice == SecretFlowNotice.VAULT_REFUSED -> text.vaultRefused(machine)
         flow.notice == SecretFlowNotice.VAULT_FAILED -> text.vaultFailed
         flow.draft.submission == SecretSubmission.NOT_SENT -> text.notSent
@@ -359,7 +371,7 @@ private fun SecretFlowMessages(flow: SecretAnswerFlow) {
     Text(
         text = message,
         style = GoatTheme.type.body,
-        color = if (flow.routeChanged) colors.warning else colors.danger,
+        color = if (flow.routeChanged || flow.draft.startedOver) colors.warning else colors.danger,
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     )
 }
@@ -419,7 +431,11 @@ private fun SecretOriginRow(context: SecretVaultContext) {
                 Text(origin, style = GoatTheme.type.mono.copy(fontFamily = FontFamily.Monospace), color = colors.foreground)
             } else {
                 Text(
-                    if (context.originRejected) text.originRejected else text.originMissing,
+                    when {
+                        context.originRejected -> text.originRejected
+                        context.factsLoaded -> text.originMissing
+                        else -> text.originNotLoaded
+                    },
                     style = GoatTheme.type.pill,
                     color = if (context.originRejected) colors.danger else colors.foregroundMuted,
                 )

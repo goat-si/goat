@@ -219,7 +219,7 @@ class Beta17DetailP0WorktreeAutoTest {
             }
         }
 
-        private fun allNodes(): List<SemanticsNode> {
+        fun allNodes(): List<SemanticsNode> {
             fun collect(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::collect)
             val roots = mutableListOf(root)
             ShadowDialog.getShownDialogs().forEach { dialog ->

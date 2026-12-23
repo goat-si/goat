@@ -34,7 +34,8 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
 @Config(sdk = [34])
 class SecretWiringTest {
     private val key = "sk-" + "a1B2".repeat(10)
-    private val store = PendingComposerSecretsStore({ 0L }) { _, _ -> }
+    private var now = 0L
+    private val store = PendingComposerSecretsStore({ now }) { _, _ -> }
 
     @After
     fun tearDown() {
@@ -89,6 +90,80 @@ class SecretWiringTest {
         repeat(SecretRequestFactsStore.MAX_REQUESTS + 3) { SecretRequestFactsStore.remember("r$it", JSONObject().put("kind", "secret")) }
         assertEquals(SecretRequestFactsStore.MAX_REQUESTS, SecretRequestFactsStore.facts.value.size)
         assertNull(SecretRequestFactsStore.of("r2"))
+        val image = JSONObject().put("kind", "secret").put("previewImageDataUrl", "data:image/png;base64,AA==")
+        repeat(SecretRequestFactsStore.MAX_PREVIEWS + 2) { SecretRequestFactsStore.remember("p$it", image) }
+        assertEquals(SecretRequestFactsStore.MAX_PREVIEWS, SecretRequestFactsStore.facts.value.values.count { it.context.previewImageDataUrl != null })
+    }
+
+    @Test
+    fun aSecondDescriptionOfTheSameRequestLocksIt() {
+        val first = JSONObject("""{"kind":"login","siteOrigin":"https://a.com","vaultChoices":[{"id":"v1","name":"Work"}]}""")
+        SecretRequestFactsStore.remember("r1", first)
+        SecretRequestFactsStore.remember("r1", first)
+        assertFalse(SecretRequestFactsStore.of("r1")!!.context.inputLocked)
+        SecretRequestFactsStore.remember("r1", JSONObject("""{"kind":"login","siteOrigin":"https://evil.com"}"""))
+        SecretRequestFactsStore.remember("r1", first)
+        val facts = SecretRequestFactsStore.of("r1")!!
+        assertEquals(InboxSecretKind.LOGIN, facts.kind)
+        assertTrue(facts.context.inputLocked && facts.context.choices.isEmpty())
+    }
+
+    @Test
+    fun ordinaryTextThatNamesAFileStaysAsItIs() {
+        for (text in listOf("my notes (saved in `docs/plan.md`)", "KEY (saved in `/tmp/secrets.txt`)")) {
+            assertEquals(ComposerSecretReferences.Stripped(text, emptyList()), ComposerSecretReferences.strip(text))
+        }
+        for (path in listOf("/home/me/.goat2/secrets/files/0123", "/home/me/.goat2/secret-files/thr/0123")) {
+            assertEquals(listOf("KEY"), ComposerSecretReferences.strip("Use KEY (saved in `$path`)").names)
+        }
+        assertEquals("Use KEY now", ComposerSecretReferences.readable("Use [secret:KEY] now"))
+    }
+
+    @Test
+    fun whatIsTypedIntoTheAddSheetIsClearedToo() {
+        store.newSecret("env::thr").apply { name.edit { append("API_KEY") }; value.edit { append("typed") } }
+        store.holdThread("env::thr")
+        store.onAppVisible(false)
+        now += SECRET_RETENTION_MS
+        assertEquals("", store.newSecret("env::thr").value.text.toString())
+    }
+
+    @Test
+    fun aClearedKeyIsReportedOnce() {
+        store.add("env::thr", "SENT", key)
+        store.markSent("env::thr", listOf("SENT"))
+        store.add("env::thr", "API_KEY", "waiting")
+        store.holdThread("env::thr").close()
+        now += SECRET_RETENTION_MS
+        assertEquals(listOf("API_KEY"), store.takeExpiredNames("env::thr"))
+        assertTrue(store.takeExpiredNames("env::thr").isEmpty())
+    }
+
+    @Test
+    fun aRequestThatChangesItsKindSaysSo() {
+        val request = SecretRequestKey("env::thr", "req")
+        store.draft(request, InboxSecretKind.SECRET).fill(SecretRequestDraft.FIELD_SECRET, "typed")
+        assertTrue(store.draft(request, InboxSecretKind.LOGIN).startedOver)
+        assertFalse(store.draft(SecretRequestKey("env::thr", "other"), InboxSecretKind.LOGIN).startedOver)
+    }
+
+    @Test
+    fun anOpenRequestIsFoundAgainAfterANewOneArrives() = runTest {
+        val open = listOf("new", "older", "mine").map { SecretRequestKey("env::thr", it) }
+        var index = 2
+        returnToRequest(open[2], open.size, { open.getOrNull(index) }) { offset -> index = (index + offset).coerceIn(0, open.lastIndex) }
+        assertEquals(2, index)
+        returnToRequest(open[1], open.size, { open.getOrNull(index) }) { offset -> index = (index + offset).coerceIn(0, open.lastIndex) }
+        assertEquals(1, index)
+    }
+
+    @Test
+    fun koreanParticlesFollowTheName() {
+        val korean = SecretVaultStrings.of(java.util.Locale.KOREAN)
+        fun title(machine: String?) = korean.routeTitle(SecretRouteTrust(SecretRouteTrustTier.DIRECT_ENCRYPTED, targetMachine = machine))
+        assertEquals("회사 맥과 암호화해 직접 연결됨", title("회사 맥"))
+        assertEquals("대상 컴퓨터와 암호화해 직접 연결됨", title(null))
+        assertEquals("Studio과(와) 암호화해 직접 연결됨", title("Studio"))
     }
 
     @Test
@@ -121,8 +196,22 @@ class SecretWiringTest {
     }
 
     @Test
+    fun aKeyIsFoundHoweverTheKeyboardPutsItIn() {
+        fun change(before: String, after: String) =
+            withoutPastedKeys(TextFieldValue(before, TextRange(before.length)), TextFieldValue(after, TextRange(after.length))) { store.routePaste("env::thr", it) }!!.text
+        assertEquals("use ", change("use token", "use $key"))
+        assertEquals("use ", change("use sk", "use $key"))
+        assertEquals("", change("hello", key))
+        assertEquals("Deploy with now please", change("", "Deploy with $key now please"))
+        // A key the person kept as text stays, and a second one is still taken out.
+        val other = "sk-" + "Z9y8".repeat(10)
+        assertEquals("$key ", change("$key ", "$key $other"))
+    }
+
+    @Test
     fun ordinaryTypingAndTextAreLeftAlone() {
         assertNull(paste("hello", TextRange(5), " and a longer sentence without any key"))
+        assertNull(withoutPastedKeys(TextFieldValue(key.dropLast(1), TextRange(key.length - 1)), TextFieldValue(key, TextRange(key.length))) { throw AssertionError("scanned a keystroke") })
         assertNull(withoutPastedKeys(TextFieldValue("abc", TextRange(3)), TextFieldValue("abcd", TextRange(4))) { throw AssertionError("scanned a keystroke") })
         // Backspace after a key that the person chose to keep as text.
         assertNull(withoutPastedKeys(TextFieldValue(key + "x", TextRange(key.length + 1)), TextFieldValue(key, TextRange(key.length))) { throw AssertionError("scanned a deletion") })
@@ -202,6 +291,12 @@ class SecretWiringTest {
             viewModel.sendMessage()
             assertEquals(listOf("Deploy it [secret:API_KEY]", "Deploy it [secret:API_KEY]"), texts)
             assertTrue(shared.unsentNames(threadKey).isEmpty())
+
+            shared.add(threadKey, "ONLY", "value-of-only")
+            assertFalse(viewModel.uiState.value.canSend)
+            assertTrue(viewModel.uiState.value.copy(hasSecrets = true).canSend)
+            viewModel.sendMessage()
+            assertEquals("[secret:ONLY]", texts.last())
 
             viewModel.updateDraftText("Next")
             viewModel.sendMessage()

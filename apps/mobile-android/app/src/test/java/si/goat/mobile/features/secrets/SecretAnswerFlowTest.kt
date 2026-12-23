@@ -65,7 +65,7 @@ class SecretAnswerFlowTest {
     private fun connections(calls: SecretVaultCalls?, throughHub: Boolean = false, sender: SecretEnvelopeSender? = null, sas: DirectSasVerificationState? = null) =
         SecretCardConnections(
             context = SecretVaultContext(canonicalOrigin = "https://a.com"),
-            calls = calls, hostTrust = trust, binding = binding, throughHub = { throughHub }, envelopeSender = sender, sas = sas,
+            calls = calls, hostTrust = trust, binding = binding, hub = { if (throughHub) SecretHub("mini", "Mini") else null }, envelopeSender = sender, sas = sas,
         )
 
     @Test
@@ -166,6 +166,85 @@ class SecretAnswerFlowTest {
         assertTrue(sent.isEmpty() && plain.context.inputLocked)
         val sealing = flow(connections(calls, throughHub = true, sender = { _, _, _ -> true })).also { it.check() }
         assertEquals(SecretRouteTrustTier.HUB_FORWARDED_SEALED, sealing.context.route.tier)
+    }
+
+    @Test
+    fun aHubNeverPassesAsASafeRoute() = runTest {
+        val claims = listOf(
+            SecretRouteTrustTier.LOCAL, SecretRouteTrustTier.DIRECT_ENCRYPTED, SecretRouteTrustTier.PEN_RELAY_SEALED,
+            SecretRouteTrustTier.HUB_WEB_RELAYED, SecretRouteTrustTier.NOT_REPORTED,
+        )
+        for (claim in claims) {
+            val flow = flow(connections(Calls(reported(claim)), throughHub = true)).also { it.check() }
+            assertEquals("$claim", SecretRouteTrustTier.HUB_NOT_SEALED, flow.context.route.tier)
+            assertEquals("Mini", flow.context.route.hubName)
+            flow.submitDraft()
+        }
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun trustInOneHubDoesNotCoverAnother() = runTest {
+        var hub: SecretHub? = SecretHub("a", "Mini")
+        val flow = flow(connections(Calls(reported(SecretRouteTrustTier.LOCAL))).copy(hub = { hub })).also { it.check() }
+        flow.trustHub()
+        flow.rememberTarget()
+        assertFalse(flow.context.inputLocked)
+        hub = SecretHub("b", "Laptop")
+        flow.submitDraft()
+        assertTrue(sent.isEmpty() && flow.context.inputLocked && flow.draft.hasValue)
+        // Falling back to a direct connection is a change too.
+        hub = null
+        flow.submitDraft()
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun theRouteIsCheckedAgainAfterASave() = runTest {
+        var hub: SecretHub? = null
+        val calls = object : SecretVaultCalls {
+            override suspend fun openIntake(requestId: String) = reported(SecretRouteTrustTier.DIRECT_ENCRYPTED, vault = true)
+            override suspend fun saveSecret(name: String, value: String, domain: String?, clientRequestId: String): SecretSaveResult {
+                hub = SecretHub("a", "Mini")
+                return SecretSaveResult.Saved("sec_1")
+            }
+        }
+        val flow = flow(connections(calls).copy(hub = { hub })).also { it.check() }
+        flow.rememberTarget()
+        flow.draft.saveToVault = true
+        flow.submitDraft()
+        assertTrue(sent.isEmpty() && flow.context.inputLocked)
+    }
+
+    @Test
+    fun aReplacedFlowSendsNothing() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val calls = object : SecretVaultCalls {
+            override suspend fun openIntake(requestId: String) = reported(SecretRouteTrustTier.LOCAL).also { gate.await() }
+            override suspend fun saveSecret(name: String, value: String, domain: String?, clientRequestId: String) = SecretSaveResult.Failed
+        }
+        val flow = flow(connections(calls))
+        val check = launch { flow.check() }
+        gate.complete(Unit)
+        check.join()
+        val submit = launch { flow.submitDraft() }
+        flow.retire()
+        submit.join()
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun anUnreadableAddressInTheOfferLocksTheInput() = runTest {
+        val bad = SecretIntakeOffer("host", "thr", "req", "secret", null, "https://bank.com@evil.com", Long.MAX_VALUE, "{}")
+        val connections = connections(Calls(reported(SecretRouteTrustTier.LOCAL, offer = bad))).copy(context = SecretVaultContext())
+        assertTrue(flow(connections).also { it.check() }.context.inputLocked)
+    }
+
+    @Test
+    fun aNumberThatCannotBeShownIsNotAskedFor() = runTest {
+        val calls = Calls(reported(SecretRouteTrustTier.DIRECT_UNPINNED_SAS))
+        assertTrue(flow(connections(calls)).also { it.check() }.cannotCompareNumber)
+        assertFalse(flow(connections(calls, sas = DirectSasVerificationState("host", "Studio", "123456", "key"))).also { it.check() }.cannotCompareNumber)
     }
 
     @Test

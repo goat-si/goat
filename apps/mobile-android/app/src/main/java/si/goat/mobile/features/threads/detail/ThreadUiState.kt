@@ -685,9 +685,10 @@ data class ThreadUiState(
         si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior.SEND_MESSAGE,
     val feedLoadState: ThreadFeedLoadState =
         if (hasSnapshot) ThreadFeedLoadState.Ready else ThreadFeedLoadState.Loading,
+    val hasSecrets: Boolean = false,
 ) {
     val canSend: Boolean
-        get() = hasSnapshot && !isSending && (draftText.isNotBlank() || attachments.isNotEmpty())
+        get() = hasSnapshot && !isSending && (draftText.isNotBlank() || attachments.isNotEmpty() || hasSecrets)
 
     val canForceStop: Boolean
         get() = isStreaming && runStopPhase == ThreadRunStopPhase.UNRESPONSIVE && !isOffline && !isForceStopping

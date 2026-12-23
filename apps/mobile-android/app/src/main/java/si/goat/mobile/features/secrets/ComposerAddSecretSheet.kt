@@ -5,16 +5,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -46,15 +42,14 @@ internal fun ComposerAddSecretContent(
 ) {
     val store = LocalPendingSecretsStore.current
     val text = rememberSecretVaultText()
-    val name = remember { TextFieldState() }
-    val value = remember { TextFieldState() }
-    var providerId by remember { mutableStateOf("") }
+    // Held by the store, so it is cleared by the two-minute rule and survives an accidental swipe.
+    val entry = remember(store, threadKey) { store.newSecret(threadKey) }
+    val name = entry.name
+    val value = entry.value
+    val providerId = entry.providerId
     DisposableEffect(store, threadKey) {
         val held = store.holdThread(threadKey)
-        onDispose {
-            value.clearText()
-            held.close()
-        }
+        onDispose { held.close() }
     }
 
     val enteredName = name.text.toString().trim()
@@ -91,7 +86,7 @@ internal fun ComposerAddSecretContent(
                 selectedIndex = sources.indexOfFirst { it.id == providerId }.coerceAtLeast(0),
                 onSelect = {
                     if (sources[it].id != providerId) value.clearText()
-                    providerId = sources[it].id
+                    entry.providerId = sources[it].id
                 },
             )
         }
@@ -111,10 +106,13 @@ internal fun ComposerAddSecretContent(
                 fullWidth = true,
                 onClick = {
                     val added = store.add(threadKey, enteredName, enteredValue, providerId, replace = problem == SecretNameProblem.TAKEN)
-                    if (added != null) onDone()
+                    if (added != null) {
+                        entry.clear()
+                        onDone()
+                    }
                 },
             )
-            GoatSecondaryButton(text = text.cancel, fullWidth = true, onClick = onDone)
+            GoatSecondaryButton(text = text.cancel, fullWidth = true, onClick = { entry.clear(); onDone() })
         }
     }
 }

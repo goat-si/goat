@@ -24,7 +24,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +41,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.designsystem.components.GoatPillButton
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
@@ -78,7 +80,7 @@ fun SecretNameChip(name: String, modifier: Modifier = Modifier, secured: Boolean
 fun ComposerSecretChipStrip(threadKey: String, onPasteAsText: (String) -> Unit, modifier: Modifier = Modifier) {
     val store = LocalPendingSecretsStore.current
     val text = rememberSecretVaultText()
-    val all by remember(store, threadKey) { store.chips(threadKey) }.collectAsState()
+    val all by remember(store, threadKey) { store.chips(threadKey) }.collectAsStateWithLifecycle()
     val chips = all.filterNot { it.sent }
     DisposableEffect(store, threadKey) {
         val held = store.holdThread(threadKey)
@@ -155,6 +157,7 @@ internal fun ComposerSecretChipDetails(
     val colors = GoatTheme.colors
     var step by remember(chip.id) { mutableStateOf(ChipStep.DETAILS) }
     var revealed by remember(chip.id) { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { revealed = false }
     Column(Modifier.width(280.dp).padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         when (step) {
             ChipStep.DETAILS -> {
