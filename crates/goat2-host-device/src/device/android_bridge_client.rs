@@ -166,14 +166,15 @@ impl Fence {
         });
     }
 
-    fn lower_pause(&self, seen_pauses: u64) -> bool {
+    /// Lifts the pause, unless anything paused, revoked or closed the connection since `pauses` was
+    /// read.
+    fn finish_resume(&self, pauses: u64) -> bool {
+        let mut done = false;
         self.0.send_if_modified(|s| {
-            let lower = s.level() == FenceLevel::Paused && s.pauses == seen_pauses;
-            if lower {
-                s.paused = false;
-            }
-            lower
-        })
+            done = !s.closed && !s.revoked && s.pauses == pauses;
+            done && std::mem::take(&mut s.paused)
+        });
+        done
     }
 
     fn check(&self, control: bool, epoch: Option<u64>) -> Result<(), BridgeError> {
@@ -427,11 +428,15 @@ impl AndroidBridgeClient {
         Ok(health)
     }
 
-    /// Asks the phone to resume and opens the fence only when the phone says it is running and no
-    /// newer pause arrived meanwhile. A pause pressed on the phone can only be lifted there: the
-    /// phone then answers `paused`.
-    pub async fn resume(&self, deadline: Duration) -> Result<(), BridgeError> {
-        let before = self.fence.get();
+    /// How often this connection was paused so far. A resume belongs to the count it started from.
+    pub fn pauses(&self) -> u64 {
+        self.fence.get().pauses
+    }
+
+    /// Asks the phone to resume. Ok when the phone says it is running; the fence stays as it is until
+    /// [Self::finish_resume]. A pause pressed on the phone can only be lifted there: the phone then
+    /// answers `paused`.
+    pub async fn ask_resume(&self, deadline: Duration) -> Result<(), BridgeError> {
         let state: ControlStateResult = self
             .call(
                 BridgeCommand::ControlState {
@@ -448,10 +453,12 @@ impl AndroidBridgeClient {
         if state.paused {
             return Err(BridgeError::refused("paused"));
         }
-        if before.level() == FenceLevel::Open || self.fence.lower_pause(before.pauses) {
-            return Ok(());
-        }
-        Err(BridgeError::refused("paused"))
+        Ok(())
+    }
+
+    /// Opens the fence for a resume that began at `pauses`. False when a newer pause arrived since.
+    pub fn finish_resume(&self, pauses: u64) -> bool {
+        self.fence.finish_resume(pauses)
     }
 }
 

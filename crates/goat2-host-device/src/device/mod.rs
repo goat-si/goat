@@ -95,6 +95,11 @@ pub use android_bridge_session::AndroidNotificationReply;
 pub use phone_relay::{AndroidAdbProbe, AndroidRead};
 #[cfg(feature = "native-rust-ios")]
 pub use service_android_bridge::ANDROID_BRIDGE_TRANSPORT;
+#[cfg(feature = "native-rust-ios")]
+use service_android_bridge::BridgeResume;
+/// Never made: without the phone engine there are no companion phones.
+#[cfg(not(feature = "native-rust-ios"))]
+type BridgeResume = std::convert::Infallible;
 pub use settings_remote::PhysicalIosListError;
 pub use types::*;
 

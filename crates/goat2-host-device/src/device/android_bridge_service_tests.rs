@@ -1206,3 +1206,69 @@ async fn only_what_the_app_accepts_is_sent() {
     session.press("back", epoch).await.unwrap();
     assert_eq!(paired.phone.sent("press").len(), 1);
 }
+
+impl Host {
+    /// Still stopped everywhere: the row, the fence and the engine.
+    async fn stays_paused(&self, id: &str) {
+        let session = self.svc.android_bridges.session(id).unwrap();
+        // One more answer from the phone: everything it said before was handled.
+        session.health().await.unwrap();
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(self.row(id).await.unwrap().paused, Some(true));
+        assert_eq!(session.level(), FenceLevel::Paused);
+        assert!(self.engine.claim_control(id, OWNER).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn a_newer_pause_of_the_same_phone_beats_a_resume_that_waits() {
+    for all in [true, false] {
+        let host = host_with(Vec::new()).await;
+        let paired = slow_to_resume(&host).await;
+        let (svc, id) = (host.svc.clone(), paired.id.clone());
+        let resuming = tokio::spawn(async move {
+            if all {
+                svc.resume_all_devices().await;
+            } else {
+                let _ = svc.resume_device(None, &id).await;
+            }
+        });
+        paired.phone.asked("control_state", 1).await;
+        host.svc.pause_device(None, &paired.id).await.unwrap();
+        paired.phone.release();
+        resuming.await.unwrap();
+        host.stays_paused(&paired.id).await;
+        // The next resume is the person's own again.
+        host.svc.resume_device(None, &paired.id).await.unwrap();
+        host.claim(&paired.id).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_emergency_stop_right_after_resume_all_holds() {
+    for _ in 0..20 {
+        let host = host_with(Vec::new()).await;
+        let paired = slow_to_resume(&host).await;
+        host.svc.resume_all_devices().await;
+        host.svc.emergency_stop_physical_sessions().await;
+        host.engine.emergency_stop_all().await;
+        paired.phone.release();
+        host.stays_paused(&paired.id).await;
+    }
+}
+
+#[tokio::test]
+async fn a_pause_on_the_phone_during_a_resume_that_was_not_needed_is_kept() {
+    let host = host_with(Vec::new()).await;
+    let (paired, _) = host.driven().await;
+    paired.phone.script().hold.insert("control_state");
+    let (svc, id) = (host.svc.clone(), paired.id.clone());
+    let resuming = tokio::spawn(async move { svc.resume_device(None, &id).await });
+    paired.phone.asked("control_state", 1).await;
+    paired.phone.event("paused", json!({}));
+    paired.phone.release();
+    assert!(resuming.await.unwrap().is_err());
+    host.stays_paused(&paired.id).await;
+}

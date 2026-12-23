@@ -167,14 +167,16 @@ async fn pause_and_revoke_block_and_only_an_answered_resume_opens() {
     );
     // Another pause lands while the resume is on its way: the older resume does not undo it.
     let resuming = client.clone();
-    let resume = tokio::spawn(async move { resuming.resume(SOON).await });
+    let pauses = client.pauses();
+    let resume = tokio::spawn(async move { resuming.ask_resume(SOON).await });
     let request = next(&mut phone).await;
     assert_eq!(request["params"]["action"], "resume");
     client.raise_pause();
     let running =
         json!({ "id": request["id"], "ok": true, "result": { "paused": false, "revoked": false } });
     say(&mut phone, running).await;
-    assert_eq!(resume.await.unwrap().unwrap_err().code, "paused");
+    resume.await.unwrap().unwrap();
+    assert!(!client.finish_resume(pauses));
     assert_eq!(client.level(), FenceLevel::Paused);
 
     // A newer pause is a change of its own, although the level stays the same.

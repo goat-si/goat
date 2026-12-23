@@ -203,9 +203,17 @@ impl AndroidBridgeSession {
             .await
     }
 
-    /// Opens the fence after a pause, once the phone itself says it is running.
-    pub async fn resume(&self) -> Result<(), BridgeError> {
-        self.client.resume(CONTROL_DEADLINE).await
+    pub fn pauses(&self) -> u64 {
+        self.client.pauses()
+    }
+
+    /// Asks the phone to resume; nothing is open again before [Self::finish_resume].
+    pub async fn ask_resume(&self) -> Result<(), BridgeError> {
+        self.client.ask_resume(CONTROL_DEADLINE).await
+    }
+
+    pub fn finish_resume(&self, pauses: u64) -> bool {
+        self.client.finish_resume(pauses)
     }
 
     fn is_protected(&self, package: Option<&str>) -> bool {

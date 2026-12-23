@@ -144,9 +144,15 @@ The second review found one P1 in the fixes and two P2. Each has a test that fai
 1. Resume all waited for the companion phones before it cleared the pauses, so a pause made during the wait was undone.
    It no longer waits. A paused companion phone stays paused until it answers, and is then resumed on its own.
 2. While fixing that: an emergency stop did not stop a resume that was still waiting for a phone's answer, so a late
-   answer undid the stop for that phone. The stop now invalidates every such resume first.
+   answer undid the stop for that phone.
 3. Resume all named companion phones to the sidecar. It no longer does.
 4. A pause sent before the first `health` answer was lost. It is now recorded and applied when the phone connects.
+
+The third review showed that an older resume could still undo a newer pause or stop of the same phone in two orders, so
+the resume was redesigned instead of patched. A resume is bound to the connection and to the number of pauses at the
+moment the person asked. Every pause a person makes and every emergency stop raises that number. When the phone has
+answered, one step under the service state lock checks both, lifts the pause and clears its record. A pause or stop
+lands either before that step and makes the resume fail, or after it and stays.
 
 Checked against the Android app's published samples and its request handling: swipes are at most 3,000 ms, keys the app
 does not have are refused here, and a `paused` answer to `open_app` is an unknown outcome, because the app checks once

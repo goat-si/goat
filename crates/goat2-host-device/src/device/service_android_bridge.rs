@@ -99,6 +99,23 @@ impl Drop for AbortTask {
     }
 }
 
+/// A person's resume of a companion phone, bound to the connection and to the pauses it had when the
+/// person asked. Whatever pauses or stops the phone later wins.
+pub(super) struct BridgeResume {
+    device_id: String,
+    session: Arc<AndroidBridgeSession>,
+    pauses: u64,
+}
+
+fn paused_on_phone() -> DeviceError {
+    DeviceError::operation_failed(
+        "resume device",
+        "paused_on_phone",
+        "The pause was made on the phone. Resume it in the companion app first.",
+        false,
+    )
+}
+
 fn bridge_error(err: &BridgeError) -> DeviceError {
     let message = if err.maybe_sent {
         "The companion phone may have done this, but its answer did not arrive. Look at the phone before trying again."
@@ -223,24 +240,44 @@ impl DeviceService {
         if session.is_revoked() {
             self.forget_android_bridge(&id).await;
         } else if session.is_paused() {
-            self.record_phone_pause(&id).await;
+            self.record_phone_pause(&id, &session).await;
         }
         self.disconnect_android_bridge(&id, &session).await;
     }
 
-    /// Records a pause the phone told about, also before it was ever listed.
-    async fn record_phone_pause(&self, id: &str) {
+    /// Tells the rest of the host about a pause the session already has, also before the phone was
+    /// ever listed. It is no new pause, so the session's count stays.
+    async fn record_phone_pause(&self, id: &str, session: &AndroidBridgeSession) {
         if self.android_bridges.pairings.control(id).is_none() {
             return;
         }
-        self.inner
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            // Resumed again meanwhile: a resume lifts the pause under this lock.
+            if !session.is_paused() {
+                return;
+            }
+            guard
+                .paused_devices
+                .insert((LOCAL_DEVICE_HOST_ID.to_owned(), id.to_owned()));
+        }
+        // Not listed yet: connecting applies the recorded pause.
+        if let Err(err) = self.pause_known_device(None, id).await {
+            tracing::info!(device = %id, reason = %err.reason, "companion phone paused before it was listed");
+        }
+    }
+
+    /// Pauses the phone in the engine when a pause is recorded, after something that may have
+    /// resumed it there.
+    pub(super) async fn keep_recorded_pause(&self, id: &str) {
+        let recorded = self
+            .inner
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .paused_devices
-            .insert((LOCAL_DEVICE_HOST_ID.to_owned(), id.to_owned()));
-        // Not listed yet: connecting applies the recorded pause.
-        if let Err(err) = self.pause_device(None, id).await {
-            tracing::info!(device = %id, reason = %err.reason, "companion phone paused before it was listed");
+            .contains(&(LOCAL_DEVICE_HOST_ID.to_owned(), id.to_owned()));
+        if recorded && let Some(bridge) = self.phone_bridge() {
+            bridge.pause_device(id).await;
         }
     }
 
@@ -261,7 +298,7 @@ impl DeviceService {
             return false;
         };
         let row = row_of(id, &health);
-        let paused = {
+        {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             if guard.shutting_down || !guard.config.enable_device_support {
                 return false;
@@ -277,19 +314,16 @@ impl DeviceService {
                     .android_control_grants
                     .insert(key.clone(), Some(bridge_identity(id)));
             }
-            guard.paused_devices.contains(&key)
-        };
-        // A pause a person made here while the phone was away still holds.
-        if paused {
-            session.raise_pause();
+            // A pause a person made here while the phone was away still holds.
+            if guard.paused_devices.contains(&key) {
+                session.raise_pause();
+            }
         }
         self.publish(true, |cur, _| cur.clone());
         if let Some(registrar) = bridges.registrar() {
             register(&*registrar, &row, session).await;
         }
-        if paused && let Some(bridge) = self.phone_bridge() {
-            bridge.pause_device(id).await;
-        }
+        self.keep_recorded_pause(id).await;
         tracing::info!(device = %id, "companion phone connected");
         true
     }
@@ -302,9 +336,7 @@ impl DeviceService {
             seen = session.level_changed(seen).await;
             match seen.level {
                 FenceLevel::Open => {}
-                // Already resumed again: nothing to record.
-                FenceLevel::Paused if session.level() != FenceLevel::Paused => {}
-                FenceLevel::Paused => self.record_phone_pause(id).await,
+                FenceLevel::Paused => self.record_phone_pause(id, session).await,
                 FenceLevel::Revoked | FenceLevel::Closed => return,
             }
         }
@@ -460,59 +492,81 @@ impl DeviceService {
         Ok(self.publish(false, |cur, _| cur.clone()))
     }
 
-    /// Raises the phone's fence for a pause made here, before anything else of the pause runs.
-    /// Returns the session to tell, when the phone does not know yet.
+    /// Raises the phone's fence for a pause made here, before anything else of the pause runs. It
+    /// always counts as a new pause, so a resume still under way comes to nothing. Returns the
+    /// session to tell, when the phone does not know yet.
     pub(super) fn raise_android_bridge_pause(
         &self,
         device_id: &str,
     ) -> Option<Arc<AndroidBridgeSession>> {
         let session = self.android_bridges.session(device_id)?;
         let phone_knows = session.level() != FenceLevel::Open;
-        if !phone_knows {
-            session.raise_pause();
-        }
+        session.raise_pause();
         (!phone_knows).then_some(session)
     }
 
-    /// Asks a connected companion phone to resume before the host does. A pause pressed on the
-    /// phone can only be lifted there; the phone then refuses and it stays paused here as well.
-    pub(super) async fn resume_android_bridge(&self, device_id: &str) -> Result<(), DeviceError> {
-        let Some(session) = self.android_bridges.session(device_id) else {
-            return Ok(());
-        };
-        session.resume().await.map_err(|err| {
-            if err.code == "paused" {
-                DeviceError::operation_failed(
-                    "resume device",
-                    "paused_on_phone",
-                    "The pause was made on the phone. Resume it in the companion app first.",
-                    false,
-                )
-            } else {
-                bridge_error(&err)
-            }
+    /// Starts a person's resume of a connected companion phone.
+    pub(super) fn begin_android_bridge_resume(&self, device_id: &str) -> Option<BridgeResume> {
+        let session = self.android_bridges.session(device_id)?;
+        Some(BridgeResume {
+            device_id: device_id.to_owned(),
+            pauses: session.pauses(),
+            session,
         })
     }
 
-    /// The connected companion phones that are paused.
-    pub(super) fn paused_android_bridges(&self) -> Vec<String> {
+    /// Lifts the pause of a companion phone. The caller holds the service state and clears the
+    /// recorded pause under the same lock, so a pause lands either before this and stops it, or
+    /// after it and stays.
+    pub(super) fn finish_android_bridge_resume(
+        &self,
+        device_id: &str,
+        resume: Option<&BridgeResume>,
+    ) -> Result<(), DeviceError> {
+        let current = self.android_bridges.session(device_id);
+        let done = match (resume, current) {
+            (None, None) => true,
+            (Some(resume), Some(current)) => {
+                Arc::ptr_eq(&resume.session, &current) && current.finish_resume(resume.pauses)
+            }
+            // It connected or left since the person asked.
+            _ => false,
+        };
+        if done {
+            return Ok(());
+        }
+        Err(DeviceError::operation_failed(
+            "resume device",
+            "paused_again",
+            "The phone was paused again, or its connection changed. It stays paused.",
+            true,
+        ))
+    }
+
+    /// The connected companion phones that are paused, each with the resume a person asks for now.
+    pub(super) fn begin_android_bridge_resumes(&self) -> Vec<BridgeResume> {
         self.android_bridges
             .sessions()
             .iter()
             .filter(|(_, session)| session.level() == FenceLevel::Paused)
-            .map(|(id, _)| id.clone())
+            .map(|(id, session)| BridgeResume {
+                device_id: id.clone(),
+                pauses: session.pauses(),
+                session: session.clone(),
+            })
             .collect()
     }
 
-    /// Resumes these phones as a person's resume of each one does, without making the caller wait
-    /// for their answers. One that refuses, or does not answer, stays paused.
-    pub(super) fn resume_android_bridges_later(&self, ids: Vec<String>) {
-        for id in ids {
+    /// Finishes these resumes without making the caller wait for the phones' answers. A phone that
+    /// refuses, or does not answer, stays paused.
+    pub(super) fn finish_resumes_later(&self, resumes: Vec<BridgeResume>) {
+        for resume in resumes {
             let Some(service) = self.android_bridges.service() else {
                 return;
             };
             tokio::spawn(async move {
-                if let Err(err) = service.resume_device(None, &id).await {
+                let id = resume.device_id.clone();
+                if let Err(err) = service.resume_device_from(None, &id, Some(resume)).await {
                     tracing::info!(device = %id, reason = %err.reason, "companion phone stays paused");
                 }
             });
@@ -657,6 +711,24 @@ impl DeviceService {
             .reply(reply, epoch)
             .await
             .map_err(|e| bridge_error(&e))
+    }
+}
+
+impl BridgeResume {
+    pub(super) fn device_id(&self) -> &str {
+        &self.device_id
+    }
+
+    /// Asks the phone. A pause pressed on the phone can only be lifted there: the phone then refuses
+    /// and it stays paused here as well.
+    pub(super) async fn ask(&self) -> Result<(), DeviceError> {
+        self.session.ask_resume().await.map_err(|err| {
+            if err.code == "paused" {
+                paused_on_phone()
+            } else {
+                bridge_error(&err)
+            }
+        })
     }
 }
 

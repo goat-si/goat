@@ -9,11 +9,28 @@ impl DeviceService {
         host_id: Option<&str>,
         device_id: &str,
     ) -> Result<DeviceServiceState, DeviceError> {
-        let host = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID).to_owned();
         #[cfg(feature = "native-rust-ios")]
-        let companion = (host == LOCAL_DEVICE_HOST_ID)
+        let companion = (host_id.unwrap_or(LOCAL_DEVICE_HOST_ID) == LOCAL_DEVICE_HOST_ID)
             .then(|| self.raise_android_bridge_pause(device_id))
             .flatten();
+        let paused = self.pause_known_device(host_id, device_id).await?;
+        // The phone hears about it last: this host already sends it nothing.
+        #[cfg(feature = "native-rust-ios")]
+        if let Some(companion) = companion {
+            tokio::spawn(async move {
+                let _ = companion.send_pause().await;
+            });
+        }
+        Ok(paused)
+    }
+
+    /// Records a pause and tells the engines about it.
+    pub(super) async fn pause_known_device(
+        &self,
+        host_id: Option<&str>,
+        device_id: &str,
+    ) -> Result<DeviceServiceState, DeviceError> {
+        let host = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID).to_owned();
         let target = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let resolved_id = resolve_device_alias_locked(&guard, &host, device_id);
@@ -73,13 +90,6 @@ impl DeviceService {
                 {
                     bridge.pause_device(&paused_id).await;
                 }
-                // The phone hears about it last: this host already sends it nothing.
-                #[cfg(feature = "native-rust-ios")]
-                if let Some(companion) = companion {
-                    tokio::spawn(async move {
-                        let _ = companion.send_pause().await;
-                    });
-                }
                 return Ok(emitted);
             }
         };
@@ -115,13 +125,35 @@ impl DeviceService {
         host_id: Option<&str>,
         device_id: &str,
     ) -> Result<DeviceServiceState, DeviceError> {
+        #[cfg(feature = "native-rust-ios")]
+        let resume = (host_id.unwrap_or(LOCAL_DEVICE_HOST_ID) == LOCAL_DEVICE_HOST_ID)
+            .then(|| self.begin_android_bridge_resume(device_id))
+            .flatten();
+        #[cfg(not(feature = "native-rust-ios"))]
+        let resume = None;
+        self.resume_device_from(host_id, device_id, resume).await
+    }
+
+    /// [Self::resume_device], with the resume of a connected companion phone that began earlier.
+    pub(super) async fn resume_device_from(
+        &self,
+        host_id: Option<&str>,
+        device_id: &str,
+        resume: Option<BridgeResume>,
+    ) -> Result<DeviceServiceState, DeviceError> {
         let host = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID).to_owned();
         #[cfg(feature = "native-rust-ios")]
-        if host == LOCAL_DEVICE_HOST_ID {
-            self.resume_android_bridge(device_id).await?;
+        if let Some(resume) = &resume {
+            resume.ask().await?;
         }
+        #[cfg(not(feature = "native-rust-ios"))]
+        let _ = resume;
         let target = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            #[cfg(feature = "native-rust-ios")]
+            if host == LOCAL_DEVICE_HOST_ID {
+                self.finish_android_bridge_resume(device_id, resume.as_ref())?;
+            }
             let resolved_id = resolve_device_alias_locked(&guard, &host, device_id);
             let resolved_str = resolved_id.as_str();
             let key = (host.clone(), resolved_id.clone());
@@ -163,6 +195,11 @@ impl DeviceService {
         match target {
             Err(resolved_id) => {
                 self.resume_phone_device(&resolved_id).await;
+                // Paused or stopped again while the engine resumed: that one counts.
+                #[cfg(feature = "native-rust-ios")]
+                if is_companion_phone(&resolved_id) {
+                    self.keep_recorded_pause(&resolved_id).await;
+                }
                 let next = self.publish(false, |cur, _| {
                     let mut next = cur.clone();
                     for d in &mut next.devices {
@@ -250,8 +287,9 @@ impl DeviceService {
         host_id: Option<&str>,
         serial: &str,
     ) -> Result<DeviceServiceState, DeviceError> {
-        #[cfg(feature = "native-rust-ios")]
-        self.resume_android_bridge(serial).await?;
+        if is_companion_phone(serial) {
+            return self.resume_device(host_id, serial).await;
+        }
         let host = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID).to_owned();
         let key = (host.clone(), serial.to_owned());
         {
