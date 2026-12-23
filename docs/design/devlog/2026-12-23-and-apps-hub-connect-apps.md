@@ -45,12 +45,18 @@ The count is apps in Connected, channels included. The dot shows for Sign in aga
 - A computer that sends no `topic`, `featured` or `recommendedIds` gets a small built-in list by app id. Sent values always win.
 - `phoneCanInstallCatalog` missing means false. Mac apps stay "Add on computer" even when it is true.
 - Google sign-in mode is one value, `ConnectSignInMode`. `authMode` other than `oauth_byo_client_id`, or the additive
-  `managedOauthClient: true` on a catalog entry, turns the guided setup into one tap. **The field name `managedOauthClient` is this lane's
-  proposal** and needs the host lane's agreement.
-- Google consent (policy text shared by GOAT2GOAT, 2026-12-23): asked before every new Google connection, never stored, box empty, button off until
-  it is ticked, every other way out means no. It covers apps with category `google_workspace`, the six known ids and any server on
-  `googleapis.com`. The old service path to a Google sign-in now refuses. No plan is blocked. The sentence on AI provider settings is one string,
-  `connect_apps_consent_training`, and stays neutral until the legal wording is final.
+  `managedOauthClient: true` on a catalog entry (name agreed with the host and web lanes), turns the guided setup into one tap.
+- Google consent (policy and host contract from GOAT2GOAT, 2026-12-23). Every way to a Google sign-in passes one gate in the controller, and the
+  older service path to a Google sign-in refuses. A yes belongs to one fingerprint of provider, account and plan. It is asked again for each new
+  connection and whenever the fingerprint changes. The computer's ruling wins, in the order bot, provider, general. Without one the phone reads the
+  provider list, and a plan it cannot tell counts as a personal one.
+  - `personal_plan_confirm`: empty box, button off until it is ticked. `commercial_or_api_confirm`: a plain yes. `local_only`: no question.
+  - `free_gemini_blocked`: never connects. The words follow `reason`. Only `gemini_api_key_unverified_billing` with `canAttestPaidGeminiKey` offers
+    the statement about a paid key, and the question about the transfer still follows.
+  - The yes goes to `POST /api/connectors/google-ai-transfer/consent` before the browser opens. 404, 405 and 501 mean an older computer and go on.
+  - `accountId` is never read, so it cannot reach the screen.
+- An app with `unavailableReason` shows "Not available yet" and offers nothing. For a catalog without any newer field, Figma and Apple Apps count as
+  unavailable too.
 - Bots header (owner, 2026-12-23): `[account] [● 20/21 ⌄] [search] [plug] [+]`. A chosen computer shows its name instead of the count. The
   search row opens from the button as on Threads.
 

@@ -2,10 +2,12 @@ package si.goat.mobile.features.settings.bot.connectapps
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -33,21 +35,30 @@ class ConnectAppsControllerTest {
         val loads = mutableMapOf<String, ConnectAppsLoad>()
         val waits = mutableMapOf<String, CompletableDeferred<Unit>>()
         val results = mutableMapOf<String, ConnectAppsResult>()
+        val callWaits = mutableMapOf<String, CompletableDeferred<Unit>>()
+        /** The accounts that sign-ins were for, and the browsers that opened. */
+        val accounts = mutableListOf<String?>()
+        var browsers = 0
         /** What the computer changes when it accepts a call. */
         var onCall: (String) -> Unit = {}
 
         override suspend fun load(machineId: String): ConnectAppsLoad {
-            waits[machineId]?.await()
+            // The answer comes even though nobody waits any more, as it can over a real connection.
+            withContext(NonCancellable) { waits[machineId]?.await() }
             return loads[machineId] ?: ConnectAppsLoad.Ready(LiveSettingsSuiteParsers.parseConnectorsSnapshot(snapshots[machineId] ?: Wire.snapshot(), null).apps)
         }
 
-        private fun call(name: String): ConnectAppsResult {
+        private suspend fun call(name: String): ConnectAppsResult {
             calls += name
+            callWaits[name.substringBefore(':')]?.await()
             return (results[name.substringBefore(':')] ?: ConnectAppsResult.Done).also { if (it == ConnectAppsResult.Done) onCall(name) }
         }
 
         override suspend fun install(machineId: String, presetId: String) = call("install:$machineId:$presetId")
-        override suspend fun signIn(machineId: String, connectorId: String) = call("signIn:$machineId:$connectorId")
+        override suspend fun signIn(machineId: String, connectorId: String, accountId: String?, stillWanted: () -> Boolean): ConnectAppsResult {
+            accounts += accountId
+            return call("signIn:$machineId:$connectorId").also { if (it == ConnectAppsResult.Done && stillWanted()) browsers++ }
+        }
         override suspend fun signOut(machineId: String, connectorId: String, accountId: String?) = call("signOut:$machineId:$connectorId")
         override suspend fun setEnabled(machineId: String, connectorId: String, enabled: Boolean) = call("enabled:$machineId:$connectorId:$enabled")
         override suspend fun reconsent(machineId: String, connectorId: String, surfaceHash: String) = call("reconsent:$machineId:$connectorId:$surfaceHash")
@@ -474,6 +485,116 @@ class ConnectAppsControllerTest {
         controller.machinesChanged(machines, "m2")
         controller.machinesChanged(machines, "m1")
         assertEquals("Until the page behind goes to another computer", "m1", controller.state.value.machineId)
+    }
+
+    @Test
+    fun aCallThatEndsAfterTheComputerChangedTouchesNothingThere() = runTest {
+        for (slow in listOf("saveClient", "install", "consent", "finish", "signIn")) {
+            source.calls.clear()
+            source.callWaits.clear()
+            source.browsers = 0
+            val gate = CompletableDeferred<Unit>().also { source.callWaits[slow] = it }
+            val both = listOf("google-calendar", "notion").map { Wire.connector(it, "needs_auth", "needs_auth") }
+            val here: JSONObject.() -> Unit = {
+                managed()(this)
+                put("phoneCanInstallCatalog", true).put("googleAiTransfer", ruling("commercial_or_api_confirm"))
+            }
+            val controller = controller(*both.toTypedArray(), change = here)
+            // Nothing is asked about on the other computer, which must not count for this one.
+            source.snapshots["m2"] = Wire.snapshot(*both.toTypedArray(), Wire.connector("linear", "needs_auth", "needs_auth")) {
+                here()
+                put("googleAiTransfer", ruling("local_only"))
+            }
+            when (slow) {
+                "saveClient" -> controller.saveClientAndSignIn(controller.app("google-calendar"), "id", null)
+                "install" -> press(controller, "linear")
+                "finish" -> controller.finishSignIn(controller.app("notion"), "http://127.0.0.1/callback")
+                "signIn" -> press(controller, "notion")
+                else -> {
+                    press(controller, "google-calendar")
+                    agree(controller)
+                }
+            }
+            runCurrent()
+            controller.selectMachine("m2")
+            controller.refresh()
+            runCurrent()
+            gate.complete(Unit)
+            runCurrent()
+            val state = controller.state.value
+            assertEquals("$slow opened a browser: " + source.calls, 0, source.browsers)
+            if (slow != "signIn") assertFalse("$slow went on to a sign-in: " + source.calls, source.calls.any { it.startsWith("signIn") })
+            assertEquals("$slow left a trace on the other computer", listOf(null, null, null, null), listOf(state.consentAppId, state.setupAppId, state.notice, state.busyAppId))
+            assertEquals(slow, List(3) { ConnectAppState.NOT_CONNECTED }, listOf("google-calendar", "notion", "linear").map { controller.app(it).state })
+        }
+    }
+
+    @Test
+    fun aLocalModelIsRememberedSoThatAnotherAiAsks() = runTest {
+        val controller = controller(calendar, change = managed())
+        source.ai = AiRecipient(AiTransferBranch.LOCAL_ONLY, "Local", fingerprint = "local")
+        press(controller, "google-calendar")
+        source.snapshots["m1"] = Wire.snapshot(Wire.connector("google-calendar", "connected"), change = managed())
+        controller.signInReturned(ConnectorOAuthOutcome.OK)
+        runCurrent()
+        assertFalse(controller.app("google-calendar").reconfirm)
+        source.ai = AiRecipient(AiTransferBranch.PERSONAL_PLAN_CONFIRM, "ChatGPT", "OpenAI", fingerprint = "openai-plus")
+        controller.refresh()
+        runCurrent()
+        assertTrue(controller.app("google-calendar").reconfirm)
+    }
+
+    @Test
+    fun turningASignedInAppBackOnRecordsTheYesFirst() = runTest {
+        val controller = controller(Wire.connector("google-calendar", "connected") { put("enabled", false).put("accounts", JSONArray().put(Wire.account("default", "default"))) }) {
+            managed()(this)
+            put("googleAiTransfer", ruling("commercial_or_api_confirm"))
+        }
+        source.onCall = { if (it.startsWith("enabled")) source.snapshots.getValue("m1").getJSONArray("connectors").getJSONObject(0).put("enabled", true) }
+        press(controller, "google-calendar")
+        assertTrue(source.calls.isEmpty())
+        agree(controller)
+        assertEquals(listOf("consent:m1:google-calendar:fp-1:true", "enabled:m1:google-calendar:true"), source.calls)
+        assertEquals("fp-1", source.agreed["m1/google-calendar"])
+        source.snapshots.getValue("m1").getJSONArray("connectors").getJSONObject(0).put("enabled", false)
+        controller.refresh()
+        runCurrent()
+        source.calls.clear()
+        source.results["consent"] = ConnectAppsResult.Blocked(AiBlockReason.UNKNOWN)
+        press(controller, "google-calendar")
+        agree(controller)
+        assertFalse("A no keeps it off", source.calls.any { it.startsWith("enabled") })
+    }
+
+    @Test
+    fun theAccountThatIsSignedOutIsTheOneThatSignsIn() = runTest {
+        val accounts = JSONArray().put(Wire.account("work", "Work")).put(Wire.account("home", "Home", needsSignIn = true, isDefault = false))
+        press(controller(Wire.connector("notion", "connected") { put("accounts", accounts) }), "notion")
+        press(controller(Wire.connector("notion", "needs_auth") { put("accounts", JSONArray().put(Wire.account("default", "default", needsSignIn = true))) }), "notion")
+        press(controller(Wire.connector("notion", "needs_auth")), "notion")
+        assertEquals(listOf("home", null, null), source.accounts)
+    }
+
+    @Test
+    fun aSignOutTheComputerRefusesChangesNothing() = runTest {
+        val controller = controller(Wire.connector("google-calendar", "connected") { put("accounts", JSONArray().put(Wire.account("default", "default"))) }) {
+            managed()(this)
+            put("googleAiTransfer", ruling("commercial_or_api_confirm"))
+        }
+        source.agreed["m1/google-calendar"] = "fp-1"
+        source.results["signOut"] = ConnectAppsResult.Refused("no")
+        controller.disconnect(controller.app("google-calendar"))
+        runCurrent()
+        assertEquals(listOf("signOut:m1:google-calendar"), source.calls)
+        assertEquals("fp-1", source.agreed["m1/google-calendar"])
+    }
+
+    @Test
+    fun aNewClientWithoutASecretTakesTheOldSecretAway() = runTest {
+        val controller = controller(Wire.connector("notion", "needs_auth")) { put("ownClientIds", JSONArray().put("notion")) }
+        controller.saveClientAndSignIn(controller.app("notion"), "new", "")
+        runCurrent()
+        assertEquals("saveClient:m1:notion:new: ", source.calls.first())
     }
 
     @Test

@@ -143,6 +143,8 @@ internal data class ConnectApp(
     /** Nobody can connect it yet, so no way to a sign-in is offered, not even to someone who has it. */
     val unavailable: Boolean = false,
     val surfaceHash: String = "",
+    /** The account the next sign-in is for, when it is not simply the first one. */
+    val signedOutAccountId: String? = null,
 ) {
     val installed: Boolean get() = connectorId != null
 

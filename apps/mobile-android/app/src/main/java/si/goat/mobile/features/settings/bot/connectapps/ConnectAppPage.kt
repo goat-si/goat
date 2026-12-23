@@ -78,7 +78,7 @@ internal fun ConnectAppPage(
         app.approval?.let { approval ->
             ConnectorApprovalCard(approval, busy, onApprove = { controller.decide(app, true) }, onDeny = { controller.decide(app, false) })
         }
-        if (app.state == ConnectAppState.CONNECTING) FinishInBrowser(app, busy, controller)
+        if (app.action == ConnectAppAction.CONNECTING && app.signInMode != ConnectSignInMode.NONE) FinishInBrowser(app, busy, controller)
         if (app.action == ConnectAppAction.ADD_ON_COMPUTER) AddOnComputer(app, computer, controller::refresh)
         if (app.accounts.isNotEmpty()) {
             PageCard {
