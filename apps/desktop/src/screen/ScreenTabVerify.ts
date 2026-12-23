@@ -532,14 +532,15 @@ export async function checkCondition(
           !(el.states?.includes("offscreen") || el.states?.includes("occluded")) &&
           ((el.text?.includes(needle) ?? false) || (el.name?.includes(needle) ?? false)),
       );
-      if (found.length === 0) met = false;
-      // An element counts as in view when any part of it is. For a long text only the page can say whether these words are;
-      // the names of elements and the text of frames, which its script does not read, keep the answer from above.
+      // The page knows exactly which words are in view, also of a text the observation cut short or shows only in part. It
+      // is never asked about text that overlaps a secret (waitInPage refuses), and it does not read frames, closed shadow
+      // roots and most names: what it did not find, and an out-of-view text a name or frame shows too, stay as observed.
+      const read = port.waitInPage ? await port.waitInPage(tabRef, { text: needle, timeoutMs: 0 }) : null;
+      const page = read === null || isRefusal(read) ? null : read;
       const mainFrameId = obs.frames[0]?.frameId;
-      if (met && port.waitInPage && found.every((el) => el.role === "text" && el.frameId === mainFrameId)) {
-        const place = await port.waitInPage(tabRef, { text: needle, timeoutMs: 0 });
-        if (place !== null && !isRefusal(place) && place.reason === "text_offscreen") met = false;
-      }
+      const ownTextOnly = found.every((el) => el.role === "text" && el.frameId === mainFrameId);
+      const inView = page?.met === true || (found.length > 0 && !(page?.reason === "text_offscreen" && ownTextOnly));
+      if (!inView) met = false;
     }
     if (met && condition.target !== undefined) {
       let element: ObservedElement | null = null;

@@ -306,37 +306,38 @@ fn shows_text(element: &Value, needle: &str) -> bool {
             .any(|key| element[*key].as_str().is_some_and(|t| t.contains(needle)))
 }
 
-/// Whether text the observation shows is really in view. An element counts as in view when any part of it is, so for a
-/// long text only the page can say whether these words are. The names of elements and the text of frames, which its
-/// script does not read, keep the observation's answer, and so does text that overlaps a secret, which the page is
-/// never asked about.
-async fn text_in_view(handle: &TabHandle, observation: Option<&Value>, needle: &str) -> bool {
-    let Some(observation) = observation else {
-        return true;
-    };
-    let main_frame = &observation["frames"][0]["frameId"];
-    let own_text_only = observation["elements"].as_array().is_some_and(|all| {
-        all.iter().filter(|e| shows_text(e, needle)).all(|e| {
-            e["frameId"] == *main_frame && e["text"].as_str().is_some_and(|t| t.contains(needle))
-        })
-    });
+/// Whether a text is in view, as far as the page itself can say: it knows exactly which words are, also of a text the
+/// observation cut short or shows only in part. None keeps the observation's answer. The page is never asked about text
+/// that overlaps a secret, and it does not read frames, closed shadow roots and most names: what it did not find, and an
+/// out-of-view text that a name or a frame shows too, stay as observed.
+async fn page_text_in_view(
+    handle: &TabHandle,
+    observation: Option<&Value>,
+    needle: &str,
+) -> Option<bool> {
+    let observation = observation?;
     let known = super::ops::known_secrets(handle)
         .await
         .map(|k| k.secret_values());
-    if !own_text_only || text_overlaps_secret(needle, known.as_deref()) {
-        return true;
+    if text_overlaps_secret(needle, known.as_deref()) {
+        return None;
     }
     let args = PageWaitArgs {
         text: Some(needle.to_owned()),
         ..Default::default()
     };
-    let args = [serde_json::to_value(&args).unwrap_or(Value::Null)];
-    let place = handle
-        .call_world(scripts::PAGE_WAIT_FN, &args)
-        .await
-        .ok()
-        .and_then(|v| scripts::parse_page_wait_result(&v));
-    place.is_none_or(|p| p.reason.as_deref() != Some("text_offscreen"))
+    let args = [serde_json::to_value(&args).ok()?];
+    let read = handle.call_world(scripts::PAGE_WAIT_FN, &args).await.ok()?;
+    let page = scripts::parse_page_wait_result(&read)?;
+    if page.met {
+        return Some(true);
+    }
+    let main_frame = &observation["frames"][0]["frameId"];
+    let own_text_only = observation["elements"].as_array()?.iter().all(|e| {
+        !shows_text(e, needle)
+            || e["frameId"] == *main_frame && e["text"].as_str().is_some_and(|t| t.contains(needle))
+    });
+    (own_text_only && page.reason.as_deref() == Some("text_offscreen")).then_some(false)
 }
 
 /// conditions.ts evaluateCondition over a status and an optional observation.
@@ -484,13 +485,22 @@ async fn check_full(handle: &TabHandle, condition: &Condition) -> Option<Checked
         }
         _ => None,
     };
+    let mut resolved = scaled_condition.as_ref().unwrap_or(condition).clone();
+    let mut text_met = true;
+    if let Some(needle) = &condition.text
+        && let Some(in_view) = page_text_in_view(handle, observation.as_ref(), needle).await
+    {
+        text_met = in_view;
+        resolved.text = None;
+    }
     let mut checked = evaluate_condition(
         (&url, &title, &phase),
-        scaled_condition.as_ref().unwrap_or(condition),
+        &resolved,
         observation.as_ref(),
         selector_node,
     );
     checked.met = checked.met
+        && text_met
         && network_idle_met(handle, condition)
         && value_met(
             handle,
@@ -499,11 +509,6 @@ async fn check_full(handle: &TabHandle, condition: &Condition) -> Option<Checked
             selector_node,
         )
         .await;
-    if checked.met
-        && let Some(needle) = &condition.text
-    {
-        checked.met = text_in_view(handle, observation.as_ref(), needle).await;
-    }
     Some(checked)
 }
 

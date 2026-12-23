@@ -206,7 +206,10 @@ export function createInspectActions(ctx: InspectContext) {
       if ("kind" in session) return { receipt: session };
       const dialogOpen = dialogProbe(ctx, ref.tabId);
       if (dialogOpen()) return { receipt: refusal("unavailable", "A JavaScript dialog is open; answer it with tab.dialog first.") };
-      const { tab, state } = checked;
+      // The session took a moment: the tab may have gone back to the person, and nothing would clear a plan sent now.
+      const held = ctx.live(ref);
+      if ("kind" in held) return { receipt: held };
+      const { tab, state } = held;
       const previous = tab.emulation ?? null;
       const next = mergeEmulation(previous, request);
       const steps = emulationPlan(previous, next, state.colorScheme as PreviewColorScheme);

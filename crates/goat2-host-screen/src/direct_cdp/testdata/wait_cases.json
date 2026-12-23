@@ -4,11 +4,19 @@
     "/form": "<!doctype html><html><head><title>Only In Title</title></head><body><p>Visible text</p><div style=\"position:absolute;top:5000px\">Far below</div><div style=\"position:absolute;left:-9999px\">Off to the left</div><div style=\"display:none\">Not rendered</div><input id=\"city\" aria-label=\"City\" value=\"Seoul\"><input id=\"pw\" type=\"password\" value=\"hunter2pass\"><input id=\"key\" name=\"api_key\" value=\"plain-looking-value\"><select id=\"size\" aria-label=\"Size\"><option value=\"s\">Small</option><option value=\"m\" selected>Medium</option></select><textarea id=\"note\">two words</textarea><button id=\"save\" disabled>Save</button></body></html>",
     "/busy": "<!doctype html><html><head><title>Busy</title></head><body><p>Busy page</p><script>fetch('/slow')</script></body></html>",
     "/quiet": "<!doctype html><html><head><title>Quiet</title></head><body><p>Quiet page</p></body></html>",
+    "/ended": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Ended</title></head><body style=\"margin:0\"><pre id=\"log\" style=\"margin:0\"></pre><script>document.getElementById('log').textContent = 'one two three four\\n'.repeat(5000) + 'Build finished'; scrollTo(0, 1e9)</script></body></html>",
+    "/scrolls": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Scrolls</title></head><body style=\"margin:0\"><pre id=\"log\" style=\"margin:0\"></pre><script>document.getElementById('log').textContent = 'one two three four\\n'.repeat(400) + 'Build finished'; setTimeout(function () { scrollTo(0, 1e9); }, 900)</script></body></html>",
+    "/unspaced": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Unspaced</title></head><body style=\"margin:0\"><p id=\"text\" style=\"margin:0;width:400px;line-break:anywhere\"></p><script>document.getElementById('text').textContent = '最初の文' + 'あいうえお'.repeat(3000) + '最後の文'</script></body></html>",
     "/log": "<!doctype html><html><head><title>Log</title></head><body style=\"margin:0\"><pre id=\"log\" style=\"margin:0\"></pre><script>document.getElementById('log').textContent = 'first line of the log\\n' + 'line\\n'.repeat(400) + 'the last entry'</script></body></html>"
   },
   "slowPath": "/slow",
   "slowMs": 6000,
   "cases": [
+    { "name": "the visible end of a very long text", "page": "/ended", "fresh": true, "condition": { "text": "Build finished" }, "met": true },
+    { "name": "a common word above and in the viewport", "page": "/ended", "fresh": true, "condition": { "text": "three four" }, "met": true },
+    { "name": "text that scrolls into view during the wait", "page": "/scrolls", "fresh": true, "waitOnly": true, "timeoutMs": 8000, "condition": { "text": "Build finished" }, "met": true },
+    { "name": "words in view of a text without spaces", "page": "/unspaced", "fresh": true, "condition": { "text": "最初の文" }, "met": true },
+    { "name": "words out of view of a text without spaces", "page": "/unspaced", "fresh": true, "condition": { "text": "最後の文" }, "met": false, "reason": "text_offscreen" },
     { "name": "words in view of a long text", "page": "/log", "fresh": true, "condition": { "text": "first line of the log" }, "met": true },
     { "name": "words out of view of a long text", "page": "/log", "fresh": true, "condition": { "text": "the last entry" }, "met": false, "reason": "text_offscreen" },
     {

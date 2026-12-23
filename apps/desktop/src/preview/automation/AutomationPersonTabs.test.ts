@@ -447,3 +447,13 @@ test("a late release of an earlier connection does not reopen the door for a cla
   await release(port, `${E}.host-0:4`);
   assert.equal(reasonOf(await claim(port, 8, runtime)), "expired");
 });
+
+test("S15: an emulation whose session came only after the release leaves the page alone", async () => {
+  const { h, port, open } = person();
+  const runtime = open();
+  const ref = refOf(await claim(port, 1, runtime));
+  const emulating = ask(port, 2, { op: "emulate", tabRef: ref, emulation: { viewport: { width: 400, height: 700 } } });
+  port.releaseClaimedTabs?.(id(2));
+  assert.equal(reasonOf(await emulating), "tab_closed");
+  assert.ok(!h.sent.some(([, method]) => method === "Emulation.setDeviceMetricsOverride"));
+});
