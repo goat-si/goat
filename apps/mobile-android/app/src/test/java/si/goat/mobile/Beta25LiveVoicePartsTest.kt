@@ -405,6 +405,23 @@ class Beta25LiveVoicePartsTest {
     }
 
     @Test
+    fun tryingAgainSeesAServiceThatWasSetUpMeanwhile() {
+        val offered = mutableListOf("codex_webrtc")
+        runTest {
+            val call = Call(this, offered)
+            call.holder.start(TARGET)
+            runCurrent()
+            call.peers.single().emit(LiveMediaEvent.Failed(LiveV2ErrorCode.MIC_BUSY))
+            runCurrent()
+            offered += "gemini_pcm"
+            call.holder.retry(LiveV2Transport.GEMINI_PCM)
+            runCurrent()
+            assertEquals(listOf("gemini_pcm"), call.kinds)
+            call.holder.dispose()
+        }
+    }
+
+    @Test
     fun wordsThatArriveAfterMuteOrLeavingAreNotSent() = call("local_stt") {
         holder.setMuted(true)
         caption(1, "t1", "Muted")
@@ -456,6 +473,16 @@ class Beta25LiveVoicePartsTest {
         advanceTimeBy(10_000)
         thread.value = thread.value!!.copy(outbox = emptyList())
         advanceTimeBy(181_000)
+        assertTrue(answer.isCompleted)
+        assertNull(answer.await().getOrThrow())
+    }
+
+    @Test
+    fun aMessageTheComputerRefusesLetsTheCallListenAgainAtOnce() = asks(CoreActionResult.QueuedOffline("o", "Saved")) { thread, answer ->
+        thread.value = thread.value!!.copy(outbox = waiting)
+        runCurrent()
+        thread.value = thread.value!!.copy(outbox = waiting.map { it.copy(status = OutboxStatus.FAILED) })
+        runCurrent()
         assertTrue(answer.isCompleted)
         assertNull(answer.await().getOrThrow())
     }
@@ -530,6 +557,7 @@ class Beta25LiveVoicePartsTest {
 
     private class Engine(test: TestScope, private val onReport: (AndroidLiveVoiceAudioEngine) -> Unit = {}) {
         var recorders = 0
+        var requests = 0
         var grants = true
         lateinit var lose: (Boolean) -> Unit
         lateinit var regain: () -> Unit
@@ -545,6 +573,7 @@ class Beta25LiveVoicePartsTest {
                 override fun requestFocus(onFocusLost: (Boolean) -> Unit, onFocusGained: () -> Unit): Boolean {
                     lose = onFocusLost
                     regain = onFocusGained
+                    requests++
                     return grants
                 }
                 override fun abandonFocus() = Unit
@@ -613,6 +642,28 @@ class Beta25LiveVoicePartsTest {
         runCurrent()
     }
 
+    @Test
+    fun anotherAppThatTakesTheAudioKeepsItUntilThePersonUnmutes() = runTest {
+        val phone = Engine(this)
+        val call = Call(this, listOf("codex_webrtc"), phone.engine)
+        call.holder.start(TARGET)
+        runCurrent()
+        call.connect()
+        assertEquals(1, phone.requests)
+        phone.lose(true)
+        runCurrent()
+        assertEquals("The call must not take the audio back by itself", 1, phone.requests)
+        assertTrue(call.holder.state.value.isMuted)
+        assertEquals(LiveMediaCommand(mute = true, speaker = false, cut = false), call.peers.single().commands.last())
+
+        call.holder.toggleMute()
+        runCurrent()
+        assertEquals(2, phone.requests)
+        assertEquals(LiveMediaCommand(mute = false, speaker = true, cut = false), call.peers.single().commands.last())
+        call.holder.dispose()
+        runCurrent()
+    }
+
     /** The call answers a report with its own lock held, and another thread can hold that lock and want the engine's. */
     @Test
     fun theAudioEngineReportsWithoutItsLock() = runTest {
@@ -664,7 +715,7 @@ class Beta25LiveVoicePartsTest {
         }
     }
 
-    private class Call(val test: TestScope, offered: List<String>) {
+    private class Call(val test: TestScope, offered: List<String>, engine: LiveVoiceAudioBridge? = null) {
         val peers = mutableListOf<Peer>()
         val kinds = mutableListOf<String>()
         val audio = Audio()
@@ -719,7 +770,7 @@ class Beta25LiveVoicePartsTest {
         val byok = LiveVoiceV2ByokStore(Secrets())
         val wire = LiveVoiceV2WireClient(http, socket)
         val holder = LiveVoiceV2StateHolder(
-            wireClient = wire, byokStore = byok, audioBridge = audio,
+            wireClient = wire, byokStore = byok, audioBridge = engine ?: audio,
             scope = test.backgroundScope, clockMs = { test.testScheduler.currentTime }, webRtc = { Peer().also { peers += it } },
             conversation = talk, speaker = { voice },
         )

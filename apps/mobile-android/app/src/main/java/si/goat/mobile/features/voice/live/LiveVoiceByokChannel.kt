@@ -74,7 +74,6 @@ internal class LiveVoiceByokChannel(
     private var currentReplyId: String? = null
     private val cancelledReplies = LinkedHashSet<String>()
 
-    /** What was already said still goes to the host. */
     fun close() = onClose()
 
     fun onOpen() = send(

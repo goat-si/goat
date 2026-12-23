@@ -23,6 +23,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedAnswerPhase
 import si.goat.mobile.features.threads.ThreadFeedItem
@@ -68,7 +69,11 @@ internal fun readLiveVoiceAnswer(snapshot: ThreadDetailSnapshot, known: Set<Stri
     // The feed lists the newest item first.
     // Older messages with the same words can load while the call runs, so the newest one counts.
     val askedAt = snapshot.items.indexOfFirst { it.kind == ThreadMessageKind.USER && it.id !in known && !it.isInternalDelivery && it.body.isSameSpeech(said) }
-    if (askedAt < 0) return LiveVoiceAnswer(isReceived = snapshot.outbox.any { it.text.isSameSpeech(said) }, text = null, isDone = false)
+    if (askedAt < 0) {
+        val waiting = snapshot.outbox.lastOrNull { it.id !in known && it.text.isSameSpeech(said) }
+        // A message the computer refused stays in the thread for the person to see. No answer to it will come.
+        return LiveVoiceAnswer(isReceived = waiting != null, text = null, isDone = waiting?.status == OutboxStatus.FAILED)
+    }
     val runId = snapshot.items[askedAt].runId
     val since = snapshot.items.subList(0, askedAt)
     val replies = since.filter { item ->
@@ -103,7 +108,7 @@ internal class ThreadLiveVoiceConversation(
 
     @OptIn(ExperimentalCoroutinesApi::class) // transformLatest
     override suspend fun ask(text: String, onProgress: (String) -> Unit): String? {
-        val known = thread.value?.items.orEmpty().mapTo(HashSet()) { it.id }
+        val known = thread.value?.let { before -> (before.items.map { it.id } + before.outbox.map { it.id }).toSet() }.orEmpty()
         // A turn that already runs is not disturbed. What was said waits for it, as in React Native.
         val sent = withContext(ComposerDispatchModeContext(ComposerDispatchMode.QUEUE)) {
             coreClient.sendMessageWithOptions(key, text, ComposerSelection(), emptyList())

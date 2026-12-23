@@ -68,7 +68,8 @@ class LiveVoiceV2StateHolder internal constructor(
 
             override fun onAudioPaused(paused: Boolean) {
                 isAudioPaused = paused
-                applySound()
+                // Only the page changes. Telling the engine to unmute would take the audio back from the other app at once.
+                synchronized(stateLock) { syncRtcSoundLocked() }
             }
         })
     }
@@ -150,6 +151,8 @@ class LiveVoiceV2StateHolder internal constructor(
             if (_state.value.sessionState != LiveVoiceV2SessionState.ERROR) return
             val params = lastStartParams?.copy(preferred = preferred) ?: return
             lastStartParams = params
+            // The computer may offer more now, for example after a key was added on the error card.
+            _state.update { it.copy(capabilities = null) }
             sessionJob?.cancel()
             sessionJob = null
             record.reset()
@@ -367,9 +370,7 @@ class LiveVoiceV2StateHolder internal constructor(
         _state.update { it.copy(capabilities = capabilities) }
 
         val transport = chooseLiveVoiceTransport(params.preferred, capabilities.transports, hasWebRtc = !lacksWebRtc) ?: run {
-            // Only WebRTC is left, and this phone has none. Trying again must ask the computer again, because the person may
-            // have set up another voice provider there.
-            _state.update { it.copy(capabilities = null) }
+            // Only WebRTC is left, and this phone has none.
             failSession(LiveVoiceV2Error(LiveV2ErrorCode.TRANSPORT_UNAVAILABLE, recoverable = false, needsWebRtc = true))
             return
         }
