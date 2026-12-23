@@ -16,7 +16,7 @@ describe("device stream ticket refresh", () => {
     const open = () => {
       client = openStream(harness, { platform, deviceId, ticket: `ticket-${refreshedAt.length}` }, () => {
         refreshedAt.push(Date.now());
-        setTimeout(open, 50);
+        queueMicrotask(open);
       });
       client.start();
     };
