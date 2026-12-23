@@ -687,7 +687,7 @@ internal fun ThreadRouteHeader(
         boardSummary = boardSummary,
         projectScripts = projectScripts,
         liveTerminalCount = liveTerminalCount,
-        routes = routes,
+        routes = scriptRoutes,
         copyThread = copy,
         onOpenBoard = binding?.let { { surfaces.openBoard() } },
         onOpenFind = { surfaces.openFind() },

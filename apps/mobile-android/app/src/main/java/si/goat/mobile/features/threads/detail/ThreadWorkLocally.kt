@@ -94,7 +94,7 @@ internal class ThreadWorkLocally(
      * waits is looked at again right before the request goes out: the setup may have finished meanwhile, or been tried again
      * from another device, and then the thread runs its own messages. [folder] holds the copies until they are sent.
      */
-    fun start(folder: File, isSetupRunning: Boolean, texts: ThreadWorkLocallyTexts, onOpenThread: (String) -> Unit) {
+    fun start(folder: File, texts: ThreadWorkLocallyTexts, onOpenThread: (String) -> Unit) {
         val snapshot = coreClient.observeThread(threadKey).value
         val waiting = waiting(snapshot) ?: return
         if (!_isRunning.compareAndSet(expect = false, update = true)) return
@@ -106,9 +106,10 @@ internal class ThreadWorkLocally(
                     is CoreValueResult.Failure -> return@launch onProblem(CoreActionResult.Rejected(texts.fileUnreadable(prepared.message)))
                     is CoreValueResult.Success -> Attempt(prepared.value)
                 }
+                val wasSentBefore = attempt.sent != null
                 // A start whose answer got lost is sent again word for word. The computer starts nothing twice.
                 val journal = NewTaskStartJournal(attempt.sent) { request ->
-                    if (attempt.sent == null) endSetup(isSetupRunning, texts)
+                    endSetup(texts)
                     attempt.sent = request
                     unanswered[threadKey] = attempt
                 }
@@ -119,7 +120,7 @@ internal class ThreadWorkLocally(
                         onOpenThread(HostScopedThreadId.format(started.value.environmentId, started.value.threadId))
                     }
                     is CoreValueResult.Failure -> {
-                        if (started.errorCode !in NO_ANSWER) unanswered.remove(threadKey)
+                        if (!mayHaveStarted(started, wasSentBefore)) unanswered.remove(threadKey)
                         onProblem(CoreActionResult.Rejected(started.message.ifBlank { texts.failed }))
                     }
                 }
@@ -136,17 +137,24 @@ internal class ThreadWorkLocally(
         }
     }
 
-    private suspend fun endSetup(wasRunning: Boolean, texts: ThreadWorkLocallyTexts) {
+    /**
+     * Holds the thread's queue on the computer. That is done every time, whatever the card says: a setup tried again from
+     * another device can be ready with its turn still waiting for a free slot, and nothing on the phone shows it. The
+     * computer accepts a stop for a thread that does nothing.
+     */
+    private suspend fun endSetup(texts: ThreadWorkLocallyTexts) {
         fun checkStillWaiting() {
             if (waiting(coreClient.observeThread(threadKey).value) == null) throw NotStarted(CoreActionResult.Rejected(texts.alreadyStarted))
         }
         checkStillWaiting()
-        // The card may say that the setup failed while the computer already tries it again.
-        if (!wasRunning && ThreadWorktreePreparations.of(threadKey) == null) return
         val cancelled = cancelSetup()
         if (cancelled != CoreActionResult.Accepted) throw NotStarted(cancelled)
         checkStillWaiting()
     }
+
+    /** Whether [failure] leaves open that the computer started the thread, now or at a try before this one. */
+    private fun mayHaveStarted(failure: CoreValueResult.Failure, wasSentBefore: Boolean): Boolean =
+        failure.errorCode in NO_ANSWER || (wasSentBefore && (failure.isUnavailable || failure.errorCode in NOT_REACHED))
 
     private suspend fun prepare(waiting: ThreadWaitingMessages, snapshot: ThreadDetailSnapshot, copies: File): CoreValueResult<NewTaskStartRequest> {
         val scoped = HostScopedThreadId.parse(threadKey)
@@ -182,6 +190,7 @@ internal class ThreadWorkLocally(
     companion object {
         const val FILE_UNREADABLE = "file_unreadable"
         private val NO_ANSWER = setOf(RPC_OUTCOME_UNKNOWN, "unknown_outcome")
+        private val NOT_REACHED = setOf("remote_unreachable", "peer_unreachable")
         private const val FOLDER_PREFIX = "work-locally-"
         private const val OLD_COPY_MS = 24L * 60 * 60 * 1000
 

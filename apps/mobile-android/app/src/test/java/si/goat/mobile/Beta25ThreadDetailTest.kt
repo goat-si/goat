@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.features.richcontent.MessageLinkHandler
 import si.goat.mobile.features.threads.newtask.NewTaskStartJournal
 import si.goat.mobile.core.rpc.SavedAnswerRetry
 import si.goat.mobile.core.rpc.LiveGoatCoreClientOutboxNotices
@@ -441,7 +442,7 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
         val client = LocalStarts(HostClient(snapshot())) { CoreValueResult.Success(si.goat.mobile.core.models.NewTaskStarted(env, "thr-new")) }
         val steps = mutableListOf<String>()
         val local = ThreadWorkLocally(key, client, backgroundScope, { steps += "problem $it" }) { steps += "cancel"; CoreActionResult.Accepted }
-        local.start(Files.createTempDirectory("b25").toFile(), isSetupRunning = true, texts = texts) { steps += "open $it" }
+        local.start(Files.createTempDirectory("b25").toFile(), texts = texts) { steps += "open $it" }
         testScheduler.advanceUntilIdle()
         waitFor { steps.size == 2 }
         assertEquals(listOf("cancel", "open $env::thr-new"), steps)
@@ -457,7 +458,7 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
         val client = LocalStarts(HostClient(snapshot())) { error("must not start") }
         var problem: CoreActionResult? = null
         val local = ThreadWorkLocally(key, client, backgroundScope, { problem = it }) { CoreActionResult.Rejected("busy") }
-        local.start(Files.createTempDirectory("b25").toFile(), isSetupRunning = true, texts = texts) {}
+        local.start(Files.createTempDirectory("b25").toFile(), texts = texts) {}
         waitFor { problem != null }
         assertEquals(CoreActionResult.Rejected("busy"), problem)
         assertTrue(client.started.isEmpty())
@@ -475,7 +476,7 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
         val local = ThreadWorkLocally(key, client, backgroundScope, {}) { CoreActionResult.Accepted }
         val folder = Files.createTempDirectory("b25").toFile()
         repeat(2) { round ->
-            local.start(folder, isSetupRunning = false, texts = texts) {}
+            local.start(folder, texts = texts) {}
             waitFor { client.started.size == round + 1 && !local.isRunning.value }
         }
         assertEquals(1, client.started.map { it.requestId }.distinct().size)
@@ -492,23 +493,54 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
         val client = LocalStarts(HostClient(snapshot())) { error("must not start") }
         client.whileUploading = { client.thread.value = snapshot().copy(runBoundaries = listOf(ThreadRunBoundary("r1", 1L))) }
         val steps = mutableListOf<String>()
-        workLocally(client, backgroundScope, steps).start(Files.createTempDirectory("b25").toFile(), isSetupRunning = true, texts = texts) { steps += "open" }
+        workLocally(client, backgroundScope, steps).start(Files.createTempDirectory("b25").toFile(), texts = texts) { steps += "open" }
         waitFor { steps.isNotEmpty() }
         assertEquals("The running turn is not stopped either", listOf("already started"), steps)
         assertTrue(client.sent.isEmpty())
     }
 
     @Test
-    fun aSetupTriedAgainElsewhereIsCancelledThoughTheCardSaidItFailed() = runTest(UnconfinedTestDispatcher()) {
+    fun theOldThreadIsAlwaysHeldBeforeItsMessagesStartElsewhere() = runTest(UnconfinedTestDispatcher()) {
         ThreadWorkLocally.clearForTests()
+        // A setup that was tried again and is ready shows nothing on the phone while its turn waits for a free slot.
         ThreadWorktreePreparations.clearForTests()
-        ThreadWorktreePreparations.recordCard(key, json("""{"workspace":{"preparation":"preparing"}}"""), 5L)
-        val client = LocalStarts(HostClient(snapshot())) { CoreValueResult.Success(si.goat.mobile.core.models.NewTaskStarted(env, "thr-new")) }
+        var answers = 0
+        val client = LocalStarts(HostClient(snapshot())) {
+            if (answers++ == 0) CoreValueResult.Failure("no answer", isUnavailable = true, errorCode = RPC_OUTCOME_UNKNOWN)
+            else CoreValueResult.Success(si.goat.mobile.core.models.NewTaskStarted(env, "thr-new"))
+        }
         val steps = mutableListOf<String>()
-        workLocally(client, backgroundScope, steps).start(Files.createTempDirectory("b25").toFile(), isSetupRunning = false, texts = texts) { steps += "open" }
-        waitFor { steps.size == 2 }
-        assertEquals(listOf("cancel", "open"), steps)
-        ThreadWorktreePreparations.clearForTests()
+        val local = workLocally(client, backgroundScope, steps)
+        val folder = Files.createTempDirectory("b25").toFile()
+        local.start(folder, texts = texts) { steps += "open" }
+        waitFor { !local.isRunning.value }
+        local.start(folder, texts = texts) { steps += "open" }
+        waitFor { !local.isRunning.value }
+        assertEquals("Also before the second try", listOf("cancel", "no answer", "cancel", "open"), steps)
+    }
+
+    @Test
+    fun aRepeatThatNeverLeftKeepsTheFirstStart() = runTest(UnconfinedTestDispatcher()) {
+        ThreadWorkLocally.clearForTests()
+        val answers = ArrayDeque(
+            listOf(
+                CoreValueResult.Failure("lost", isUnavailable = true, errorCode = RPC_OUTCOME_UNKNOWN),
+                CoreValueResult.Failure("Host is not connected.", isUnavailable = true),
+                CoreValueResult.Failure("away", errorCode = "remote_unreachable"),
+                CoreValueResult.Failure("No such project", errorCode = "not_found"),
+                CoreValueResult.Success(si.goat.mobile.core.models.NewTaskStarted(env, "thr-new")),
+            ),
+        )
+        val client = LocalStarts(HostClient(snapshot())) { answers.removeFirst() }
+        val local = workLocally(client, backgroundScope, mutableListOf())
+        val folder = Files.createTempDirectory("b25").toFile()
+        repeat(5) {
+            local.start(folder, texts = texts) {}
+            waitFor { !local.isRunning.value }
+        }
+        val ids = client.started.map { it.requestId }
+        assertEquals("One id until the computer refused it", 1, ids.take(4).distinct().size)
+        assertTrue("A refused start ends there", ids[4] != ids[0])
     }
 
     private fun waitFor(done: () -> Boolean) {
@@ -715,6 +747,36 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
         assertTrue("The file's scripts were turned off", loadThreadProjectScriptsCached(client, key, env, "/repo", nowMs = 3L).isEmpty())
         ThreadSavedProjectScripts.clearForTests()
         clearProjectScriptsCacheForTest()
+    }
+
+    @Test
+    fun aSavedScriptPickedInTheMenuBringsItsCommandToTheTerminal() = runTest {
+        ThreadSavedProjectScripts.clearForTests()
+        clearProjectScriptsCacheForTest()
+        val client = HostClient(snapshot())
+        val root = requireNotNull(client.workspace.value.threads.first { it.id == rawThread || it.id == key }.workspaceRoot)
+        ThreadSavedProjectScripts.projectOf(client, env, key, root) // Starts to listen.
+        HostLiveFeatureFrameBus.dispatch(env, json("""{"type":"projects","projects":[{"id":"p1","title":"P","workspaceRoot":"$root","scripts":[{"id":"s1","name":"Unit","command":"npm test"}]}]}"""))
+        val run = mutableListOf<String>()
+        mounted(client, destinations = ThreadChromeDestinations(runProjectScript = { run += it })) {
+            click("Thread actions")
+            assertNotNull("${shown()}", find("Run Unit"))
+            click("Run Unit")
+        }
+        assertEquals(listOf("s1"), run)
+        assertEquals(" npm test\r", takePendingTerminalLaunch(PendingTerminalLaunchTarget(env, rawThread, "s1"))?.initialInput)
+        ThreadSavedProjectScripts.clearForTests()
+        clearProjectScriptsCacheForTest()
+    }
+
+    @Test
+    fun aLinkNoAppTakesDoesNotEndTheApp() {
+        val browser = object : androidx.compose.ui.platform.UriHandler {
+            override fun openUri(uri: String) = throw IllegalArgumentException("No app for $uri")
+        }
+        val links = MessageLinkHandler(browser, null, { null }, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Job()))
+        links.openUri("mailto:a@b.c")
+        links.openUri("https://goat.si")
     }
 
     @Test

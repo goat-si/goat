@@ -109,10 +109,15 @@ internal class MessageLinkHandler(
 ) : UriHandler {
     override fun openUri(uri: String) {
         if (RichContentWebLinks.isWeb(uri)) {
-            if (scope?.onOpenWebLink?.invoke(uri) != true) browser.openUri(uri)
+            if (scope?.onOpenWebLink?.invoke(uri) != true) openOutside(uri)
             return
         }
         val opened = navigator()?.let { openInAppMarkdownLink(it, scope, uri, lookups = lookups, onThreadUnavailable = onThreadUnavailable) } == true
-        if (!opened && uri.startsWith("mailto:", ignoreCase = true)) browser.openUri(uri)
+        if (!opened && uri.startsWith("mailto:", ignoreCase = true)) openOutside(uri)
+    }
+
+    /** The system's handler throws when no app takes the address, such as a mail link on a phone without a mail app. */
+    private fun openOutside(uri: String) {
+        runCatching { browser.openUri(uri) }
     }
 }

@@ -340,8 +340,7 @@ internal fun ThreadWorktreeSetupSlot(
     val onWorkLocally: (() -> Unit)? = if (canWork && !isMoving && onOpenThread != null && controller.canWorkLocally()) {
         {
             controller.workLocally.start(
-                context.noBackupFilesDir, isSetupRunning = snapshot?.phase == WorktreeSetupPhase.RUNNING,
-                texts = ThreadWorkLocallyTexts.of(context.resources), onOpenThread = onOpenThread,
+                context.noBackupFilesDir, texts = ThreadWorkLocallyTexts.of(context.resources), onOpenThread = onOpenThread,
             )
         }
     } else {

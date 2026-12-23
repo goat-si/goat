@@ -1048,7 +1048,7 @@ class Beta17DetailP0WorktreeAutoTest {
             }
             val feedController = ThreadFeedController("env-1::thr-wt-3", failingCancelClient, backgroundScope)
             val folder = java.nio.file.Files.createTempDirectory("work-locally").toFile()
-            feedController.workLocally.start(folder, isSetupRunning = true, texts = si.goat.mobile.features.threads.detail.ThreadWorkLocallyTexts({ it }, "failed", "started")) {}
+            feedController.workLocally.start(folder, texts = si.goat.mobile.features.threads.detail.ThreadWorkLocallyTexts({ it }, "failed", "started")) {}
             assertFalse(failingCancelClient.rpcCalls.any { it.method == "change_thread_workspace" })
         }
 
