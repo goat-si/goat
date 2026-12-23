@@ -105,6 +105,16 @@ NOT RUN: the full web and phone suites and the web browser tests locally (`ci:we
 NOT RUN: an independent review, a Metro bundle, a simulator boot (no `apps/mobile` file changed).
 NOT RUN: `cargo` (no Rust change).
 
+### After lane M2 landed (#7097)
+
+`goat2` `bc1351a320` merged into the branch as `a1eb47cb33`; the only conflict was the two ceilings in
+`scripts/ratchets.json`. On that merge: `client-runtime-nonshim-prod-files` 334 -> 328 and `v1-seam-pkg-v1-imports`
+86 -> 81 (`pnpm check:ratchets` exit 0), `pnpm check:frontend --changed origin/goat2` and `pnpm lint:oxlint` exit 0,
+`node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings, `pnpm -r typecheck` exit 0, `@goat2/client` 2829,
+`@goat2/client-runtime` 5125 and `@goat2/shared` 1859 tests, 110 web unit files / 886 tests (device, terminal, state,
+fleet and the two pinned lifted files). First-frame JS differs from the new base by the same bytes as in the table above;
+the coordinator accepted the gzip difference (reported). NOT RUN on this merge: the phone tests and the other web folders.
+
 ## Open Gaps
 
 1. Wave M1-B, the 20 files above, once M2 and M3 are in `goat2`. `work-log/presentation` and `turnItemEntry` also need
