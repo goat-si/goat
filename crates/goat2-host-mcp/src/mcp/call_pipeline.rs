@@ -2,7 +2,9 @@
 //! for one MCP call; moved out of `mcp/mod.rs` unchanged (R3-SPLIT-HOST-CORE-MCP-MOD).
 
 use super::*;
-use goat2_host_ports::mcp::secret_fetch::{secret_fetch_receipt, secret_fetch_sent_nothing};
+use goat2_host_ports::mcp::secret_fetch::{
+    SECRET_FETCH_RECEIPT_EXTRA_MS, secret_fetch_receipt, secret_fetch_sent_nothing,
+};
 use goat2_host_ports::unshipped::Unshipped;
 
 fn decode_arg<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, serde_json::Error> {
@@ -647,15 +649,16 @@ impl Service {
                     // row stays running, which a later start reads as outcome_unknown.
                     let kept = match &keys {
                         Keys::Durable(store) => {
-                            let r = if path == "secret.fetch" {
-                                secret_fetch_receipt(&result)
+                            let (r, completed_at) = if path == "secret.fetch" {
+                                let kept_until = now_ms() + SECRET_FETCH_RECEIPT_EXTRA_MS;
+                                (secret_fetch_receipt(&result), kept_until)
                             } else {
-                                result.clone()
+                                (result.clone(), now_ms())
                             };
                             let (store, k) = (store.clone(), key.clone());
                             let written = tokio::task::spawn_blocking(move || match settle {
                                 Settle::Release => store.release(&k),
-                                Settle::Complete => store.complete(&k, &r, now_ms()),
+                                Settle::Complete => store.complete(&k, &r, completed_at),
                                 Settle::Unknown => store.unknown(&k),
                             })
                             .await;

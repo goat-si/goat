@@ -17,6 +17,9 @@ const TIMEOUT_MS: std::ops::RangeInclusive<u64> = 1_000..=60_000;
 const MAX_BYTES: std::ops::RangeInclusive<u64> = 1..=1_048_576;
 /// Each position of a reply is compared with the Base64 form of username:secret, so a long one costs time.
 pub const SECRET_FETCH_MAX_USERNAME_BYTES: usize = 256;
+/// An approval lasts as long as its run, and a run can outlive the usual receipt. So this receipt is kept a year
+/// longer, or a late repeat would send again. It holds only a status.
+pub const SECRET_FETCH_RECEIPT_EXTRA_MS: i64 = 365 * 24 * 60 * 60 * 1000;
 const MAX_REQUEST_ID_CHARS: usize = 256;
 const METHODS: [&str; 6] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
 

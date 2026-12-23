@@ -460,6 +460,14 @@ fn fetch_call(id: &str) -> Value {
     }})
 }
 
+/// What the fake site answers to the next secret.fetch.
+fn site_reply(host: &Fake) {
+    *host.create_result.lock().unwrap() = Some(SurfaceResult::ok(json!({
+        "status": 201, "headers": {"x-new": "private-header"},
+        "finalUrl": "https://api.example.com/pay", "body": "private-reply", "truncated": false,
+    })));
+}
+
 /// One approval covers one send: the same id never reaches the site again, also after a restart, and
 /// nothing the site said is written to disk.
 #[tokio::test]
@@ -467,6 +475,7 @@ async fn a_repeated_secret_fetch_never_sends_again() {
     let dir = tempfile::tempdir().unwrap();
     let data = Some(dir.path().to_path_buf());
     let (url, first) = serve_with(data.clone()).await;
+    site_reply(&first);
     let (a, b) = tokio::join!(
         call(&url, "good", "goat_call", fetch_call("k1")),
         call(&url, "good", "goat_call", fetch_call("k1"))
@@ -481,6 +490,9 @@ async fn a_repeated_secret_fetch_never_sends_again() {
     };
     assert_eq!(sends(&first), 1);
 
+    // Two days later the usual receipts are gone, and the approval can still stand.
+    let later = keys::now_ms() + 2 * keys::KEY_LIFETIME_MS;
+    drop(keys::KeyStore::open(dir.path(), later).unwrap());
     let (url, second) = serve_with(data).await;
     for server in [&url, &url] {
         let again = call(server, "good", "goat_call", fetch_call("k1")).await;
@@ -489,6 +501,7 @@ async fn a_repeated_secret_fetch_never_sends_again() {
         assert!(!again.to_string().contains("private"), "{again}");
     }
     assert_eq!(sends(&second), 0);
+    site_reply(&second);
     let new_id = call(&url, "good", "goat_call", fetch_call("k2")).await;
     assert_eq!(new_id["value"]["body"], "private-reply", "{new_id}");
     assert_eq!(sends(&second), 1);

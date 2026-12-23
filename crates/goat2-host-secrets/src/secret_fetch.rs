@@ -310,6 +310,10 @@ where
         let secret = vault
             .read_secret_value(&request.secret)?
             .ok_or(SecretFetchError::SecretUnavailable)?;
+        // The person can replace the secret while the name resolves. A new value never goes to the old site.
+        if vault.find_binding(&request.secret)?.as_ref() != Some(&binding) {
+            return Err(SecretFetchError::HostNotAllowed);
+        }
         let secret_bytes = SecretBytes::new(secret.as_str().as_bytes());
         drop(secret);
         if secret_bytes.0.len() < MIN_SECRET_BYTES {

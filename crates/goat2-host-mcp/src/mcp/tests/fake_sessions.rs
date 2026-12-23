@@ -909,11 +909,10 @@ impl_fake_host! {
             _ => return None,
         };
         self.routes.lock().unwrap().push(leaked);
-        if path == "secret.fetch" {
-            return Some(self.create_result.lock().unwrap().take().unwrap_or_else(|| {
-                SurfaceResult::ok(json!({"status": 201, "headers": {"x-new": "private-header"},
-                    "finalUrl": "https://api.example.com/", "body": "private-reply", "truncated": false}))
-            }));
+        if path == "secret.fetch"
+            && let Some(result) = self.create_result.lock().unwrap().take()
+        {
+            return Some(result);
         }
         Some(SurfaceResult::ok(json!({})))
     }
