@@ -5,6 +5,7 @@
 //! every open offer.
 
 mod burn;
+pub mod command;
 mod gate;
 mod keys;
 mod wire;

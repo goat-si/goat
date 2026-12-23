@@ -7,45 +7,17 @@
 
 use goat2_contracts::{
     AgentSurfaceErrorCode, MachineRef, RequestOpened, RequestOutcome, SealedSecretEnvelope,
-    SecretIntakeOffer, SecretIntakeReply, SecretReceipt, SecretReceiptOutcome, SecretRequestAnswer,
-    SecretRouteTrust,
 };
-use goat2_host_mesh::secret_intake::{
-    Ingress, IntakeError, IntakeRequest, SecretIntake, Submission,
+use goat2_host_mesh::secret_intake::command::{
+    Sender, intake_error, intake_reply, read_answer, receipt_reply, refusal,
 };
+use goat2_host_mesh::secret_intake::{IntakeError, IntakeRequest, SecretIntake, Submission};
 use goat2_host_mesh::secret_route::{self, Viewer};
 use goat2_host_peer::rpc::EnvelopeDevice;
 
 use super::*;
 use crate::api::SealedSender;
 use crate::core::secret_ledger;
-
-/// The sender of a frame that this machine handles itself.
-#[derive(Clone)]
-enum Sender {
-    Phone {
-        id: String,
-        noise_pub: String,
-    },
-    Peer {
-        node_id: String,
-        device: Box<EnvelopeDevice>,
-    },
-}
-
-impl Sender {
-    fn ingress(&self) -> Ingress<'_> {
-        match self {
-            Self::Phone { id, noise_pub } => Ingress::PairedDevice { id, noise_pub },
-            Self::Peer { node_id, device } => Ingress::Peer {
-                node_id,
-                proxied_hop: device.proxied_hop,
-                device_id: &device.id,
-                device_sign_pub: &device.sign_pub,
-            },
-        }
-    }
-}
 
 /// A frame from a connection of this host. It is handled here, or passed on once to the machine it names.
 pub(super) async fn from_connection(
@@ -111,17 +83,6 @@ async fn without_offer(
         }
     };
     Ok(intake_reply(None, trust))
-}
-
-fn intake_reply(offer: Option<SecretIntakeOffer>, route_trust: SecretRouteTrust) -> CommandValue {
-    CommandValue {
-        secret_intake: Some(Box::new(SecretIntakeReply {
-            offer,
-            route_trust,
-            phone_vault_create: None,
-        })),
-        ..CommandValue::default()
-    }
 }
 
 fn my_name(host: &Host) -> String {
@@ -294,13 +255,7 @@ async fn answer(
         },
     };
     match stored {
-        Ok(_) => Ok(CommandValue {
-            secret_receipt: Some(Box::new(SecretReceipt {
-                request_id,
-                outcome: SecretReceiptOutcome::Accepted,
-            })),
-            ..CommandValue::default()
-        }),
+        Ok(_) => Ok(receipt_reply(request_id)),
         Err(error) => {
             close_used_up(host, &thread_id, &request_id);
             Err(error)
@@ -324,26 +279,6 @@ fn close_used_up(host: &Host, thread_id: &ThreadId, request_id: &RequestId) {
     } else {
         tracing::warn!(%thread_id, %request_id, "a used secret request was not closed here");
     }
-}
-
-/// A linked machine names its phones itself, so it may bring a typed value and never the choice of a saved item.
-fn read_answer(value: &[u8], from_peer: bool) -> Result<SecretRequestAnswer, CommandError> {
-    let invalid = |message| {
-        refusal(
-            AgentSurfaceErrorCode::InvalidRequest,
-            "invalid_request",
-            message,
-        )
-    };
-    // The parser's own error can quote the value.
-    let answer = serde_json::from_slice(value)
-        .map_err(|_| invalid("the sealed answer has an unknown format"))?;
-    if from_peer && matches!(answer, SecretRequestAnswer::Reference { .. }) {
-        return Err(invalid(
-            "a saved item cannot be chosen through another machine",
-        ));
-    }
-    Ok(answer)
 }
 
 fn pending_request(
@@ -373,36 +308,4 @@ fn require_request_key(frame: &Command) -> Result<(), CommandError> {
         ));
     }
     Ok(())
-}
-
-fn intake_error(error: IntakeError) -> CommandError {
-    use AgentSurfaceErrorCode as Code;
-    let (code, reason) = match error {
-        IntakeError::AlreadyUsed => (Code::Conflict, "already_answered"),
-        IntakeError::LedgerUnavailable | IntakeError::NoIdentity | IntakeError::SourceUnknown => {
-            (Code::Unavailable, "not_available")
-        }
-        IntakeError::BurnUncertain | IntakeError::Unreadable => {
-            (Code::FailedPrecondition, "secret_request_closed")
-        }
-        IntakeError::UnknownDevice | IntakeError::Forwarded => {
-            (Code::PermissionDenied, "not_allowed")
-        }
-        IntakeError::NotOpen | IntakeError::Expired => {
-            (Code::FailedPrecondition, "secret_request_not_open")
-        }
-        IntakeError::TooManyOffers => (Code::ResourceExhausted, "resource_exhausted"),
-        IntakeError::Envelope(_) => (Code::InvalidRequest, "invalid_request"),
-    };
-    refusal(code, reason, &error.to_string())
-}
-
-fn refusal(code: AgentSurfaceErrorCode, reason: &str, message: &str) -> CommandError {
-    CommandError {
-        code,
-        reason: reason.to_owned(),
-        message: message.to_owned(),
-        retryable: false,
-        details: None,
-    }
 }
