@@ -21,7 +21,6 @@ import {
   baselineFrom,
   evaluateSeams,
   macroPartVariants,
-  NATIVE_ONLY_CLIENT_FRAMES,
   PEER_ONLY_HOST_FRAMES,
   isShippedClientCode,
   updateBaseline,
@@ -137,16 +136,9 @@ test("builtin-skill-core-wiring reads the BUILT_IN_SKILL_REGISTRY slugs through 
 
 // ---------- Seam C ----------
 
-const exemptClientTags = Object.keys(NATIVE_ONLY_CLIENT_FRAMES);
-const exemptClientVariants = exemptClientTags.map((tag) => tag.replace(/(?:^|_)(\w)/gu, (_, c: string) => c.toUpperCase()));
-
 const frameFiles = (rust: string, ts: string): Record<string, string> => ({
   [DEVICE_TYPES]: "#[serde(tag = \"type\", rename_all = \"camelCase\")]\npub enum DeviceActionInput {\n    #[serde(rename_all = \"camelCase\")]\n    SetAppearance { device_id: String },\n    Shake { device_id: String },\n}\nimpl DeviceActionInput { pub fn device_id(&self) -> &str { match self { Self::SetAppearance { device_id } | Self::Shake { device_id } => device_id } } }",
   [SUBSCRIBE_DIR + "client_frame_a.rs"]: "macro_rules! client_frame_a {\n    ($($variants:tt)*) => {\n        client_frame_enum! {\n            $($variants)*\n            /// Ping the host.\n            Ping { req_id: String },\n            #[serde(rename = \"hello_there\")]\n            Hello {},\n        }\n    };\n}",
-  [SUBSCRIBE_DIR + "client_frame_exempt.rs"]:
-    "macro_rules! client_frame_exempt {\n    ($($variants:tt)*) => {\n        client_frame_a! {\n            $($variants)*\n" +
-    exemptClientVariants.map((name) => "            " + name + " { req_id: String },\n").join("") + "        }\n    };\n}",
-  "crates/x/src/exempt.rs": exemptClientVariants.map((name) => "fn on_" + name.toLowerCase() + "(f: ClientFrame) -> bool { matches!(f, ClientFrame::" + name + " { .. }) }").join("\n"),
   [SUBSCRIBE_DIR + "host_frame_a.rs"]: "macro_rules! host_frame_a {\n    ($($variants:tt)*) => {\n        host_frame_enum! {\n            $($variants)*\n            Pong {},\n            CardsChanged { cards: Vec<u8> },\n            Built { at: (u8, u8) },\n            MeshHello { hello: u8 },\n        }\n    };\n}",
   [SUBSCRIBE_FILE]: "impl HostFrame { pub fn built() -> Self { Self::Built { at: (0, 0) } } }",
   "crates/x/src/peer.rs": "fn hello() -> HostFrame { HostFrame::MeshHello { hello: 1 } }",
@@ -194,24 +186,6 @@ test("a peer-only host frame needs no shipped TS use but still needs production 
   assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(files)), ["rust:host_frame:MeshHello"]);
   files[SUBSCRIBE_DIR + "host_frame_a.rs"] = (files[SUBSCRIBE_DIR + "host_frame_a.rs"] ?? "").replace("MeshHello { hello: u8 },", "");
   assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(files)), ["stale:host_frame:mesh_hello"]);
-});
-
-test("an exempt client frame needs production Rust, and its exemption ends when the frame goes or shipped TS uses it", () => {
-  for (const reason of Object.values(NATIVE_ONLY_CLIENT_FRAMES)) assert.ok(reason.length > 0);
-  const rust = " fn s() { let _ = DeviceActionInput::Shake { device_id: d }; let _ = ClientFrame::Hello {}; }";
-  const ts = " act({ type: \"shake\" }); send({ type: \"hello_there\" });";
-  assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(frameFiles(rust, ts))), []);
-
-  const unhandled = frameFiles(rust, ts);
-  delete unhandled["crates/x/src/exempt.rs"];
-  assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(unhandled)), exemptClientVariants.map((name) => "rust:client_frame:" + name));
-
-  const stale = exemptClientTags.map((tag) => "stale:client_frame:" + tag);
-  const sent = frameFiles(rust, ts + exemptClientTags.map((tag) => " send({ type: \"" + tag + "\" });").join(""));
-  assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(sent)), stale);
-  const gone = frameFiles(rust, ts);
-  delete gone[SUBSCRIBE_DIR + "client_frame_exempt.rs"];
-  assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(gone)), stale);
 });
 
 // ---------- Seam D ----------

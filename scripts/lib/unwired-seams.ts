@@ -328,17 +328,6 @@ export const PEER_ONLY_HOST_FRAMES: Readonly<Record<string, string>> = {
     "memory/peer.rs) and checked by goat2-host-peer hello.rs; the UI and phone sockets never carry it.",
 };
 
-/**
- * ClientFrame tags that only the native phone apps send, so the TS layer does not apply (the Rust layer still does).
- * Each entry says why. An entry whose variant is gone, or that shipped TS uses after all, is reported as
- * stale:client_frame:<tag>.
- */
-export const NATIVE_ONLY_CLIENT_FRAMES: Readonly<Record<string, string>> = {
-  answer_secret_envelope:
-    "A secret sealed and signed with a paired phone's registered device key (goat2-pen-proto secret_seal). A browser " +
-    "and the desktop app have no such key and answer with answer_secret_request.",
-};
-
 export function auditDeviceActionAndFrameParity(repo: SeamRepo): string[] {
   const device = rustEnumVariants(must(repo, DEVICE_TYPES), "DeviceActionInput");
   if (device.length === 0) throw new Error("audit-unwired-seams: no DeviceActionInput enum in " + DEVICE_TYPES);
@@ -387,10 +376,8 @@ export function auditDeviceActionAndFrameParity(repo: SeamRepo): string[] {
     for (const variant of variants) {
       const tag = variantTag(variant, casing);
       if (!rustUses[kind]?.has(variant.name) && !stringTagUse(tag)) items.push("rust:" + prefix + ":" + variant.name);
-      const exempt =
-        (kind === "HostFrame" && Object.hasOwn(PEER_ONLY_HOST_FRAMES, tag)) ||
-        (kind === "ClientFrame" && Object.hasOwn(NATIVE_ONLY_CLIENT_FRAMES, tag));
-      if (!exempt && !tsLiterals.has(tag)) items.push("ts:" + prefix + ":" + tag);
+      const peerOnly = kind === "HostFrame" && Object.hasOwn(PEER_ONLY_HOST_FRAMES, tag);
+      if (!peerOnly && !tsLiterals.has(tag)) items.push("ts:" + prefix + ":" + tag);
     }
   };
   check("DeviceActionInput", "device_action", device, "camel");
@@ -398,9 +385,6 @@ export function auditDeviceActionAndFrameParity(repo: SeamRepo): string[] {
   check("HostFrame", "host_frame", frames.HostFrame, "snake");
   const hostTags = new Set(frames.HostFrame.map((v) => variantTag(v, "snake")));
   for (const tag of Object.keys(PEER_ONLY_HOST_FRAMES)) if (!hostTags.has(tag)) items.push("stale:host_frame:" + tag);
-  const clientTags = new Set(frames.ClientFrame.map((v) => variantTag(v, "snake")));
-  for (const tag of Object.keys(NATIVE_ONLY_CLIENT_FRAMES))
-    if (!clientTags.has(tag) || tsLiterals.has(tag)) items.push("stale:client_frame:" + tag);
   return items;
 }
 

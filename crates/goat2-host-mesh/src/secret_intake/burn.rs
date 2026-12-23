@@ -379,7 +379,7 @@ fn set_aside(path: &Path) -> std::io::Result<()> {
 type FileId = (u64, u64);
 /// Without a stable file number only a missing file is noticed.
 #[cfg(not(unix))]
-type FileId = ();
+type FileId = u64;
 
 fn file_id(path: &Path) -> std::io::Result<FileId> {
     let meta = std::fs::metadata(path)?;
@@ -391,7 +391,7 @@ fn file_id(path: &Path) -> std::io::Result<FileId> {
     #[cfg(not(unix))]
     {
         let _ = meta;
-        Ok(())
+        Ok(0)
     }
 }
 
