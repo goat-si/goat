@@ -37,7 +37,8 @@ internal class InboxListing(val row: InboxRow, val item: InboxItem, val meta: In
 /** The Inbox lists of every paired computer. The shared core joins them and says where an answer goes. This keeps what the cards draw. */
 internal class LiveInboxLists(
     private val workspaceFlow: MutableStateFlow<WorkspaceSnapshot>,
-    private val isConnected: (String) -> Boolean,
+    /** With a connection of its own. A computer that only its hub reaches is answered over the hub. */
+    private val isDirectlyConnected: (String) -> Boolean,
     /** The environment id of every id a computer is known by. */
     private val environmentsByNode: () -> Map<String, String>,
     private val clockMs: () -> Long,
@@ -51,6 +52,9 @@ internal class LiveInboxLists(
     private val pendingParts = HashMap<String, Parts>()
     private val dismissedBadgeCounts = LinkedHashMap<String, Int>()
     private val disconnected = HashSet<String>()
+
+    /** The computers that sent their list on the connection they have now. */
+    private val listedNow = HashSet<String>()
 
     /** The ids that hubs use for other computers. A computer can have several, and the core takes one. */
     private val nodesNamedByHubs = LinkedHashSet<String>()
@@ -78,7 +82,7 @@ internal class LiveInboxLists(
     }
 
     /** False while this computer's list is missing or from an earlier connection. A request that is not in it can still be open then. */
-    fun isCurrent(environmentId: String): Boolean = isConnected(environmentId) && synchronized(lock) { environmentId in cards && environmentId !in disconnected }
+    fun isCurrent(environmentId: String): Boolean = isDirectlyConnected(environmentId) && synchronized(lock) { environmentId in listedNow }
 
     fun handleFrame(environmentId: String, root: JSONObject) {
         val items = synchronized(lock) { joinParts(environmentId, root) } ?: return
@@ -91,6 +95,7 @@ internal class LiveInboxLists(
             cards[environmentId] = drawn
             items.mapNotNullTo(nodesNamedByHubs) { it.optJSONObject("machine")?.optNullableString("nodeId")?.trim() }
             disconnected.remove(environmentId)
+            listedNow.add(environmentId)
             dismissedBadgeCounts.remove(environmentId)
         }
         publish()
@@ -122,6 +127,7 @@ internal class LiveInboxLists(
     fun onDisconnected(environmentId: String) {
         val shows = synchronized(lock) {
             disconnected.add(environmentId)
+            listedNow.remove(environmentId)
             dismissedBadgeCounts.remove(environmentId) != null || cards.isNotEmpty()
         }
         if (shows) publish()
@@ -141,6 +147,7 @@ internal class LiveInboxLists(
         if (cards.remove(environmentId) != null) fleet.removeComputer(environmentId)
         dismissedBadgeCounts.remove(environmentId)
         disconnected.remove(environmentId)
+        listedNow.remove(environmentId)
         pendingParts.remove(environmentId)
         Unit
     }
@@ -151,7 +158,7 @@ internal class LiveInboxLists(
         val named = nodesNamedByHubs.filter { environments[it] != null && environments[it] != it }.associateBy { environments[it] }
         val names = workspaceFlow.value.hosts.associate { it.id to it.name }
         return (environments.values + cards.keys).distinct().map { id ->
-            InboxComputer(id, named[id], names[id], isConnected(id) || (!forAnswer && id in cards && id !in disconnected))
+            InboxComputer(id, named[id], names[id], isDirectlyConnected(id) || (!forAnswer && id in cards && id !in disconnected))
         }
     }
 
@@ -164,7 +171,7 @@ internal class LiveInboxLists(
             val listed = rows.filter { dismissedBadgeCounts[it.environmentId] != 0 }.mapNotNull(::listingOf)
             listings = listed.associateBy { it.row.itemId }
             listed to listed.count { it.row.environmentId !in dismissedBadgeCounts && !it.row.routedToParent } +
-                dismissedBadgeCounts.entries.sumOf { (id, count) -> if (isConnected(id) || id !in disconnected) count else 0 }
+                dismissedBadgeCounts.entries.sumOf { (id, count) -> if (isDirectlyConnected(id) || id !in disconnected) count else 0 }
         }
         onListed?.invoke(listed)
         workspaceFlow.update { if (updateItems) it.copy(inboxItems = listed.map(InboxListing::item), needsYouCount = waiting) else it.copy(needsYouCount = waiting) }

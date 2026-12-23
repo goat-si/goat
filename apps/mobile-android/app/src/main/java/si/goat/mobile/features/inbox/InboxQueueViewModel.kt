@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.ffi.InboxPhase
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.responseCapability
 
@@ -98,7 +99,8 @@ class InboxQueueViewModel(
                         if (id in liveIds) mergedHandoffs[id] = human
                     }
                     for (item in items) {
-                        val liveHuman = item.handoffHuman
+                        // An update from before the answer can arrive after it. What only this person may see must not come back with it.
+                        val liveHuman = item.handoffHuman?.takeIf { item.requestState == InboxPhase.READY }
                         if (liveHuman != null) {
                             mergedHandoffs[item.id] = liveHuman
                             handoffRequests[item.id] = item.requestId.orEmpty()

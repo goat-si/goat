@@ -32,6 +32,7 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.InboxPhase
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.ThreadLogNotes
 import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxRequestRef
@@ -123,10 +124,9 @@ class Beta28InboxCoreTest {
         val pc = Beta26Computer.start(this)
         pc.inbox(approval("r1"))
         val socket = pc.bridge.openedManagedSockets.last { it.first == ENV }.second.socketId
-        fun connected(now: Boolean) = pc.bridge.emitChange(
-            NativeClientChange(revision = 50L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = ENV, socketId = socket, attachmentEpoch = 1L, connected = now),
+        pc.bridge.emitChange(
+            NativeClientChange(revision = 50L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = ENV, socketId = socket, attachmentEpoch = 1L, connected = false),
         )
-        connected(false)
         runCurrent()
         val saved = pc.client.respondInboxApproval(ref("r1"), "accept")
         assertTrue("$saved", saved is CoreActionResult.QueuedOffline)
@@ -134,13 +134,15 @@ class Beta28InboxCoreTest {
         assertEquals(1, pc.bridge.outbox.size)
         val params = JSONObject(pc.bridge.outbox.single().payloadJson).getJSONObject("params")
         assertEquals("thr-o" to "r1", params.getString("threadId") to params.getString("requestId"))
-        connected(true)
+        // The computer decides against it when it is back, so the person can answer again.
+        pc.hold("resolve_request")
+        pc.await("a new connection") { pc.bridge.openedManagedSockets.last { it.first == ENV }.second.socketId != socket }
+        pc.connect(ENV, epoch = 2L)
         pc.hello()
         pc.inbox(approval("r1"))
         assertEquals("The older list still shows it", InboxPhase.RESOLVED, pc.item().requestState)
-        // The computer decides against it, so the person can answer again.
         pc.refuse("resolve_request")
-        pc.pump()
+        pc.release("resolve_request")
         pc.await("the refusal") { pc.item().requestState == InboxPhase.READY }
     }
 
@@ -195,6 +197,81 @@ class Beta28InboxCoreTest {
         assertEquals("r1", pc.sent("resolve_request").single().getString("requestId"))
         pc.inbox()
         assertClosed(pc.client.respondInboxApproval(ref("r2"), "accept"))
+    }
+
+    @Test
+    fun aPairedComputerThatOnlyItsHubReachesIsAnsweredOverTheHub() = runTest {
+        val pc = Beta26Computer.start(this, pairsMacmini = true)
+        pc.emit(
+            JSONObject().put("type", "card_changed").put("subId", "sub-cards").put(
+                "card",
+                JSONObject().put("id", "thr-r").put("kind", "user").put("title", "Release").put("status", "idle").put("updatedAt", AT)
+                    .put("machine", JSONObject().put("nodeId", REMOTE).put("name", "macmini")),
+            ),
+        )
+        assertTrue("The hub relays it", pc.client.runtime.isConnected(MINI) && !pc.client.runtime.isDirectlyConnected(MINI))
+        pc.inbox(approval("r1", "thr-r").put("machine", JSONObject().put("nodeId", REMOTE).put("name", "macmini")))
+        assertTrue("The hub's permission counts", pc.item().canOperate)
+        val answer = async(start = CoroutineStart.UNDISPATCHED) { pc.client.respondInboxApproval(requireNotNull(pc.item().requestRef()), "accept") }
+        pc.pump()
+        assertEquals(CoreActionResult.Accepted, answer.await())
+        val sent = pc.bridge.sentRpcs.single { it.method == "resolve_request" }
+        assertEquals(ENV to REMOTE, sent.environmentId to JSONObject(sent.paramsJson).getJSONObject("machine").getString("nodeId"))
+    }
+
+    @Test
+    fun theNextRequestIsReadAgainAfterItsCardClosedWhileLoading() = runTest {
+        val pc = Beta26Computer.start(this)
+        pc.pages["thr-r"] = page("thr-r", open(5, "ask-1", "resend", "Send failed"))
+        pc.inbox(summary("resend", "Send failed"))
+        val id = pc.item().id
+        pc.client.openInboxRequest(id)
+        pc.pump()
+        val answer = async(start = CoroutineStart.UNDISPATCHED) { pc.client.answerInboxDecision(requireNotNull(pc.item().requestRef()), "resend") }
+        pc.pump()
+        assertEquals(CoreActionResult.Accepted, answer.await())
+        pc.client.closeInboxRequest(id)
+        // The hub uses the same item for the thread's next request.
+        pc.inbox(summary("resend", "Again").put("createdAt", "2026-12-23T09:00:00Z"))
+        // As after a break in the connection, the phone has to read the thread again.
+        ThreadLogNotes.clearForTests()
+        ThreadOpenStore.showsSaved(HostScopedThreadId(REMOTE, "thr-r").compositeId, 1L)
+        pc.pages["thr-r"] = page("thr-r", line(6, "request.resolved") { put("requestId", "ask-1") }, open(7, "ask-2", "resend", "Again"))
+        pc.hold("read_page")
+        pc.client.openInboxRequest(id)
+        assertEquals(InboxPhase.LOADING, pc.item().requestState)
+        pc.client.closeInboxRequest(id)
+        pc.client.openInboxRequest(id)
+        pc.release("read_page")
+        assertEquals("ask-2" to InboxPhase.READY, pc.item().requestId to pc.item().requestState)
+    }
+
+    @Test
+    fun anAnswerByItemAloneNeverPicksTheRequestOfASummary() = runTest {
+        val pc = Beta26Computer.start(this)
+        pc.pages["thr-r"] = page("thr-r", open(5, "ask-1", "resend", "Send failed"))
+        pc.inbox(summary("resend", "Send failed"))
+        val answer = async(start = CoroutineStart.UNDISPATCHED) { pc.client.respondToInboxItem(pc.item().id, false) }
+        pc.pump()
+        assertTrue("${answer.await()}", answer.await() is CoreActionResult.Rejected)
+        assertTrue(pc.sent("resolve_request").isEmpty())
+        assertTrue("Nobody saw it, so nothing is read for it", pc.sent("read_page").isEmpty())
+    }
+
+    @Test
+    fun aListFromBeforeAReconnectDoesNotRefuseANotification() = runTest {
+        val pc = Beta26Computer.start(this)
+        pc.inbox()
+        val socket = pc.bridge.openedManagedSockets.last { it.first == ENV }.second.socketId
+        pc.bridge.emitChange(
+            NativeClientChange(revision = 50L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = ENV, socketId = socket, attachmentEpoch = 1L, connected = false),
+        )
+        pc.await("a new connection") { pc.bridge.openedManagedSockets.last { it.first == ENV }.second.socketId != socket }
+        pc.connect(ENV, epoch = 2L)
+        pc.hello()
+        val answer = async(start = CoroutineStart.UNDISPATCHED) { pc.client.respondInboxApproval(ref("r-new"), "accept") }
+        pc.pump()
+        assertEquals(CoreActionResult.Accepted, answer.await())
     }
 
     // ---- 3: a listed secret is read from its thread ----
