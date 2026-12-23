@@ -89,8 +89,10 @@ internal class ConnectorDetailsController(
     fun setDefaultWriteTier(tier: ToolApprovalTier?) =
         send(DEFAULT_WRITE, "/api/connectors/default-write-tier", JSONObject().put("tier", tier?.wire ?: JSONObject.NULL))
 
+    fun canRemoveAccounts(connectorId: String): Boolean = !service.mustSignOutOnComputer(environmentId, connectorId)
+
     fun changeAccount(connectorId: String, action: String, accountId: String, label: String? = null, onSaved: () -> Unit = {}) {
-        if (action == REMOVE_ACCOUNT && service.mustSignOutOnComputer(environmentId, connectorId)) {
+        if (action == REMOVE_ACCOUNT && !canRemoveAccounts(connectorId)) {
             errors["$connectorId.accounts"] = service.signOutOnComputerMessage()
             return
         }
@@ -131,7 +133,8 @@ internal class ConnectorDetailsController(
     fun finishSignIn(address: String, onSaved: () -> Unit) {
         val hasGoogleApp = service.cachedConnectorsByEnv[environmentId].orEmpty().any { it.googleWorkspace }
         if (ConnectorDetailsStore.of(service).all.value[environmentId]?.googleConnectionsOpen != true && mayFinishGoogleSignIn(address, hasGoogleApp)) {
-            errors[SIGN_IN] = service.googleShutMessage()
+            errors[SIGN_IN] = if (isGoogleSignInReturn(address)) service.googleShutMessage()
+            else service.text(R.string.connect_apps_notice_not_started_here, "Finish this sign-in on the computer, or start it again here.")
             return
         }
         send(SIGN_IN, "/api/connectors/oauth/complete", JSONObject().put("callbackUrl", address.trim()), onSaved = onSaved)
@@ -258,7 +261,7 @@ private fun Accounts(connectorId: String, accounts: List<ConnectorAccount>, cont
                 "${stringResource(R.string.b25_conn_account_set_default)}, ${account.label}", !controller.busy,
             ) { controller.changeAccount(connectorId, "set_default", account.id) }
         }
-        AutomationPillButton(
+        if (controller.canRemoveAccounts(connectorId)) AutomationPillButton(
             stringResource(R.string.b25_conn_account_remove, account.label), enabled = !controller.busy,
             onClick = { controller.changeAccount(connectorId, ConnectorDetailsController.REMOVE_ACCOUNT, account.id) },
         )

@@ -48,6 +48,7 @@
     <string name="connect_apps_notice_signed_in">Вход выполнен.</string>
     <string name="connect_apps_notice_failed">Вход не завершён. Повторите попытку.</string>
     <string name="connect_apps_notice_no_browser">Не удалось открыть браузер на этом телефоне.</string>
+    <string name="connect_apps_notice_not_started_here">Завершите этот вход на компьютере или начните его здесь заново.</string>
     <string name="connect_apps_notice_not_changed">Компьютер не принял запрос для %1$s.</string>
     <string name="connect_apps_notice_offline">Компьютер не ответил. Повторите попытку.</string>
     <string name="connect_apps_state_not_connected">Ещё не подключено.</string>

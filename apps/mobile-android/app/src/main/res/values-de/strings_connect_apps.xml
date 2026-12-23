@@ -48,6 +48,7 @@
     <string name="connect_apps_notice_signed_in">Anmeldung abgeschlossen.</string>
     <string name="connect_apps_notice_failed">Anmeldung nicht abgeschlossen. Versuche es erneut.</string>
     <string name="connect_apps_notice_no_browser">Auf diesem Telefon konnte kein Browser geöffnet werden.</string>
+    <string name="connect_apps_notice_not_started_here">Schließe diese Anmeldung am Computer ab oder starte sie hier neu.</string>
     <string name="connect_apps_notice_not_changed">Der Computer hat das für %1$s nicht akzeptiert.</string>
     <string name="connect_apps_notice_offline">Der Computer hat nicht geantwortet. Versuche es erneut.</string>
     <string name="connect_apps_state_not_connected">Noch nicht verbunden.</string>

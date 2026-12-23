@@ -16,7 +16,7 @@ import si.goat.mobile.features.settings.bot.mayFinishGoogleSignIn
 
 internal enum class ConnectAppsPhase { LOADING, READY, OFFLINE, RELAYED, FAILED, NO_COMPUTER }
 
-internal enum class ConnectAppsNoticeKind { SIGNED_IN, CANCELLED, SIGN_IN_FAILED, NO_BROWSER, NOT_CHANGED, OFFLINE }
+internal enum class ConnectAppsNoticeKind { SIGNED_IN, CANCELLED, SIGN_IN_FAILED, NO_BROWSER, NOT_STARTED_HERE, NOT_CHANGED, OFFLINE }
 
 /** Something that just happened, shown until the next action. [detail] is the computer's own sentence. */
 internal data class ConnectAppsNotice(val kind: ConnectAppsNoticeKind, val appName: String? = null, val detail: String? = null) {
@@ -461,16 +461,21 @@ internal class ConnectAppsController(
         forgetCancelledSoon(app.id)
     }
 
-    fun finishSignIn(app: ConnectApp, address: String) = run(app, connects = true) { machine ->
+    fun finishSignIn(app: ConnectApp, address: String) {
         // Any address can be pasted on any page.
-        if (!isGoogleOpen() && mayFinishGoogleSignIn(address, hasGoogleApp = input.installed.any { it.googleWorkspace })) return@run ConnectAppsResult.Refused(null)
-        source.finishSignIn(machine, address).also {
-            if (current.value.machineId != machine) return@also
-            if (it == ConnectAppsResult.Done) {
-                clearOutcome(app.id)
-                current.update { now -> now.copy(notice = ConnectAppsNotice(ConnectAppsNoticeKind.SIGNED_IN, app.name)) }
-            } else if (it == ConnectAppsResult.Cancelled) {
-                cancelSignIn(app)
+        if (!isGoogleShut(app) && !isGoogleOpen() && mayFinishGoogleSignIn(address, hasGoogleApp = input.installed.any { it.googleWorkspace })) {
+            current.update { it.copy(notice = ConnectAppsNotice(ConnectAppsNoticeKind.NOT_STARTED_HERE, app.name)) }
+            return
+        }
+        run(app, connects = true) { machine ->
+            source.finishSignIn(machine, address).also {
+                if (current.value.machineId != machine) return@also
+                if (it == ConnectAppsResult.Done) {
+                    clearOutcome(app.id)
+                    current.update { now -> now.copy(notice = ConnectAppsNotice(ConnectAppsNoticeKind.SIGNED_IN, app.name)) }
+                } else if (it == ConnectAppsResult.Cancelled) {
+                    cancelSignIn(app)
+                }
             }
         }
     }

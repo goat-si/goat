@@ -48,6 +48,7 @@
     <string name="connect_apps_notice_signed_in">Connexion terminée.</string>
     <string name="connect_apps_notice_failed">La connexion n\'a pas abouti. Réessayez.</string>
     <string name="connect_apps_notice_no_browser">Impossible d\'ouvrir un navigateur sur ce téléphone.</string>
+    <string name="connect_apps_notice_not_started_here">Terminez cette connexion sur l\'ordinateur ou recommencez-la ici.</string>
     <string name="connect_apps_notice_not_changed">L\'ordinateur n\'a pas accepté cette demande pour %1$s.</string>
     <string name="connect_apps_notice_offline">L\'ordinateur n\'a pas répondu. Réessayez.</string>
     <string name="connect_apps_state_not_connected">Pas encore connectée.</string>

@@ -85,6 +85,7 @@ internal fun ConnectAppsNotice.text(): String = when (kind) {
     ConnectAppsNoticeKind.CANCELLED -> stringResource(R.string.connect_apps_notice_cancelled)
     ConnectAppsNoticeKind.SIGN_IN_FAILED -> stringResource(R.string.connect_apps_notice_failed)
     ConnectAppsNoticeKind.NO_BROWSER -> stringResource(R.string.connect_apps_notice_no_browser)
+    ConnectAppsNoticeKind.NOT_STARTED_HERE -> stringResource(R.string.connect_apps_notice_not_started_here)
     ConnectAppsNoticeKind.NOT_CHANGED -> stringResource(R.string.connect_apps_notice_not_changed, appName.orEmpty())
     ConnectAppsNoticeKind.OFFLINE -> stringResource(R.string.connect_apps_notice_offline)
 }

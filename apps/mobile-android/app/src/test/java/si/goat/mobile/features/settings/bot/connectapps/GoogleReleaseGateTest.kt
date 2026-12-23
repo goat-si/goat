@@ -371,6 +371,7 @@ class GoogleReleaseGateTest {
         controller.finishSignIn(notion, "http://127.0.0.1:1/callback?state=st-1&code=c")
         ui.settle()
         assertEquals("Nobody here started it, and it could be Gmail's", 0, complete())
+        assertTrue("${ui.texts()}", ui.has("Finish this sign-in on the computer, or start it again here."))
         assertTrue(live.client.settingsSuite.apply(SettingsMutation.CompleteConnectorOAuth("st-1", "c")) is M4CResult.Failure)
         controller.connect(notion)
         ui.await("Notion's sign-in") { live.posts("/api/connectors/oauth/login").isNotEmpty() }
@@ -378,6 +379,13 @@ class GoogleReleaseGateTest {
         assertTrue(ConnectorOAuthReturns.offer("goat2://oauth/connector-callback?state=st-1&result=error"))
         controller.finishSignIn(notion, "http://127.0.0.1:1/callback?state=st-1&code=c")
         ui.await("the pasted address") { complete() == 1 }
+        ConnectorOAuthReturns.resetForTests(restart = true)
+        controller.finishSignIn(notion, "http://127.0.0.1:1/callback?state=st-1&code=c")
+        ui.await("the pasted address after Android closed the app") { complete() == 2 }
+        val file = RuntimeEnvironment.getApplication().getSharedPreferences("goat2_connector_sign_ins", android.content.Context.MODE_PRIVATE)
+        assertTrue("No state on disk", file.all.size == 1 && file.all.none { (key, value) -> "st-1" in key || "st-1" in "$value" })
+        file.edit().putLong(file.all.keys.single(), 1L).apply()
+        assertFalse("Not for longer than the computer waits", ConnectorOAuthReturns.isOwn("st-1"))
         ConnectorOAuthReturns.resetForTests()
     }
 

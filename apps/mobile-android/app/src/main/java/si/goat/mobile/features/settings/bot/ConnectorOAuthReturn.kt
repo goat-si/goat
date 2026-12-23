@@ -1,11 +1,15 @@
 package si.goat.mobile.features.settings.bot
 
+import android.content.Context
 import java.net.URI
 import java.net.URLDecoder
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
 
 internal enum class ConnectorOAuthOutcome(val wire: String, val notice: String) {
     OK("ok", "Sign-in finished."),
@@ -57,6 +61,9 @@ internal object ConnectorOAuthReturns {
     private val started = ConcurrentHashMap.newKeySet<String>()
     /** Every state of this run of the app. [started] forgets one when the browser returns, and a pasted address can still follow. */
     private val own = ConcurrentHashMap.newKeySet<String>()
+    private const val FILE = "goat2_connector_sign_ins"
+    /** As long as the computer waits for a sign-in (goat2-host-mcp flow.rs LOGIN_TTL_MS). */
+    private const val SIGN_IN_LASTS_MS = 10 * 60_000L
     private val latest = MutableStateFlow<ConnectorOAuthReturn?>(null)
     val result: StateFlow<ConnectorOAuthReturn?> = latest.asStateFlow()
 
@@ -66,11 +73,28 @@ internal object ConnectorOAuthReturns {
         runCatching { queryOf(uri) }.getOrNull()?.filter { it.first == "state" }?.singleOrNull()?.second?.takeIf { it.isNotBlank() }?.let {
             started.add(it)
             own.add(it)
+            saveOwn(it)
         }
     }
 
-    /** True when this phone opened the sign-in that [state] belongs to. */
-    fun isOwn(state: String): Boolean = state.trim() in own
+    /** True when this phone opened the sign-in that [state] belongs to, also when Android closed the app while the browser was open. */
+    fun isOwn(state: String): Boolean {
+        val asked = state.trim().ifEmpty { return false }
+        return asked in own || (saved()?.getLong(digest(asked), 0L) ?: 0L) > System.currentTimeMillis()
+    }
+
+    /** Private to the app. It holds digests with the time they end, never a state, a code or a token. */
+    private fun saved() = LiveSettingsSuiteRuntimeBindings.appContext?.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+    private fun saveOwn(state: String) {
+        val file = saved() ?: return
+        val now = System.currentTimeMillis()
+        val ended = file.all.filterValues { (it as? Long ?: 0L) <= now }.keys
+        file.edit().apply { ended.forEach(::remove) }.putLong(digest(state), now + SIGN_IN_LASTS_MS).apply()
+    }
+
+    private fun digest(state: String) =
+        MessageDigest.getInstance("SHA-256").digest(state.toByteArray()).joinToString("") { "%02x".format(Locale.ROOT, it) }
 
     /** True when [url] is a connector callback, which no other part of the app handles. A state this phone did not start is ignored. */
     fun offer(url: String): Boolean {
@@ -83,7 +107,9 @@ internal object ConnectorOAuthReturns {
         latest.compareAndSet(shown, null)
     }
 
-    fun resetForTests() {
+    /** [restart] keeps what is on disk, as when Android closes the app. */
+    fun resetForTests(restart: Boolean = false) {
+        if (!restart) saved()?.edit()?.clear()?.apply()
         started.clear()
         own.clear()
         latest.value = null

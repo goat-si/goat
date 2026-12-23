@@ -48,6 +48,7 @@
     <string name="connect_apps_notice_signed_in">登录已完成。</string>
     <string name="connect_apps_notice_failed">登录未完成，请重试。</string>
     <string name="connect_apps_notice_no_browser">无法在此手机上打开浏览器。</string>
+    <string name="connect_apps_notice_not_started_here">请在电脑上完成此次登录，或在这里重新开始。</string>
     <string name="connect_apps_notice_not_changed">电脑未接受对 %1$s 的请求。</string>
     <string name="connect_apps_notice_offline">电脑没有响应，请重试。</string>
     <string name="connect_apps_state_not_connected">尚未连接。</string>

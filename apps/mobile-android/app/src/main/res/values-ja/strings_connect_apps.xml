@@ -48,6 +48,7 @@
     <string name="connect_apps_notice_signed_in">ログインが完了しました。</string>
     <string name="connect_apps_notice_failed">ログインが完了しませんでした。もう一度お試しください。</string>
     <string name="connect_apps_notice_no_browser">このスマートフォンでブラウザを開けませんでした。</string>
+    <string name="connect_apps_notice_not_started_here">このログインはパソコンで完了するか、ここでもう一度始めてください。</string>
     <string name="connect_apps_notice_not_changed">パソコンが%1$sのリクエストを受け付けませんでした。</string>
     <string name="connect_apps_notice_offline">パソコンから応答がありません。もう一度お試しください。</string>
     <string name="connect_apps_state_not_connected">まだ接続していません。</string>

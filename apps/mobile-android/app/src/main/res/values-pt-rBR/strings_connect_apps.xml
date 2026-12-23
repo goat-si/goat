@@ -48,6 +48,7 @@
     <string name="connect_apps_notice_signed_in">Login concluído.</string>
     <string name="connect_apps_notice_failed">O login não terminou. Tente de novo.</string>
     <string name="connect_apps_notice_no_browser">Não foi possível abrir um navegador neste telefone.</string>
+    <string name="connect_apps_notice_not_started_here">Conclua este login no computador ou comece de novo aqui.</string>
     <string name="connect_apps_notice_not_changed">O computador não aceitou isso para %1$s.</string>
     <string name="connect_apps_notice_offline">O computador não respondeu. Tente de novo.</string>
     <string name="connect_apps_state_not_connected">Ainda não conectado.</string>

@@ -48,6 +48,7 @@
     <string name="connect_apps_notice_signed_in">Sign-in finished.</string>
     <string name="connect_apps_notice_failed">Sign-in didn\'t finish. Try again.</string>
     <string name="connect_apps_notice_no_browser">No browser could be opened on this phone.</string>
+    <string name="connect_apps_notice_not_started_here">Finish this sign-in on the computer, or start it again here.</string>
     <string name="connect_apps_notice_not_changed">The computer didn\'t accept this for %1$s.</string>
     <string name="connect_apps_notice_offline">The computer didn\'t answer. Try again.</string>
     <string name="connect_apps_state_not_connected">Not connected yet.</string>

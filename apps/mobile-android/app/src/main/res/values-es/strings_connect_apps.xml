@@ -48,6 +48,7 @@
     <string name="connect_apps_notice_signed_in">Inicio de sesión completado.</string>
     <string name="connect_apps_notice_failed">El inicio de sesión no terminó. Inténtalo de nuevo.</string>
     <string name="connect_apps_notice_no_browser">No se pudo abrir un navegador en este teléfono.</string>
+    <string name="connect_apps_notice_not_started_here">Termina este inicio de sesión en el equipo o empiézalo de nuevo aquí.</string>
     <string name="connect_apps_notice_not_changed">El equipo no aceptó esto para %1$s.</string>
     <string name="connect_apps_notice_offline">El equipo no respondió. Inténtalo de nuevo.</string>
     <string name="connect_apps_state_not_connected">Aún no está conectada.</string>
