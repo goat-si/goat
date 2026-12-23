@@ -35,8 +35,10 @@ extension ThreadsViewModel {
         let title = thread.title
         let life = lifecycle.lifecycle(for: thread.id)
         if let machine = life.remoteMachineName {
-            let name = machine.trimmingCharacters(in: .whitespaces).isEmpty ? GoatL10n.sourceText("its machine") : machine
-            return GoatL10n.sourceText("“\(title)” is deleted on \(name). Only \(name) can restore it, from its Recently deleted list if it keeps one.")
+            guard !machine.trimmingCharacters(in: .whitespaces).isEmpty else {
+                return GoatL10n.sourceText("“\(title)” is deleted on its machine. Only its machine can restore it, from its Recently deleted list if it keeps one.")
+            }
+            return GoatL10n.sourceText("“\(title)” is deleted on \(machine). Only \(machine) can restore it, from its Recently deleted list if it keeps one.")
         }
         switch lifecycle.softDeleteReceipts[thread.machineID] {
         case false?:
