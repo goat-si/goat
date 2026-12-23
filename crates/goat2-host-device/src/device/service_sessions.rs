@@ -1,4 +1,5 @@
 //! `DeviceService` readiness, refresh, list, configure, and device session open and close.
+use super::service_absence::ListedCompletely;
 use super::*;
 
 impl DeviceService {
@@ -70,6 +71,13 @@ impl DeviceService {
         &self,
         ready: &LocalHostReady,
     ) -> Result<DeviceServiceState, DeviceError> {
+        self.refresh_listing(ready).await.map(|(state, _)| state)
+    }
+
+    async fn refresh_listing(
+        &self,
+        ready: &LocalHostReady,
+    ) -> Result<(DeviceServiceState, ListedCompletely), DeviceError> {
         let summary = self.host.summary().await;
         let ios_avail = summary
             .platforms
@@ -93,8 +101,16 @@ impl DeviceService {
 
         let lifecycle = self.lifecycle_lock.lock().await;
         if !self.is_enabled() {
-            return Ok(self.state().await);
+            return Ok((self.state().await, ListedCompletely::default()));
         }
+        let complete = |platform| !listed.incomplete_platforms.contains(&platform);
+        let listed_completely = ListedCompletely {
+            simulators: ios_avail && complete(DevicePlatform::Ios),
+            android: android_avail
+                && complete(DevicePlatform::Android)
+                && !listed.android_discovery_incomplete,
+            iphones: false,
+        };
         self.publish(true, |state, details| {
             let has_incomplete =
                 !listed.incomplete_platforms.is_empty() || listed.android_discovery_incomplete;
@@ -147,7 +163,7 @@ impl DeviceService {
         // Every discovery pass (list, open, close, shutdown) settles physical Android control at once, so a
         // grant dropped here never outlives it at the phone engine.
         self.settle_android_grants().await;
-        Ok(self.state().await)
+        Ok((self.state().await, listed_completely))
     }
 
     pub async fn list(
@@ -173,10 +189,12 @@ impl DeviceService {
         self.discovery_requested
             .store(true, std::sync::atomic::Ordering::SeqCst);
 
+        let open_before = self.local_sessions();
+        let mut listed = ListedCompletely::default();
         let attempt: Result<(), DeviceError> = async {
             let ready = self.readiness_if_supported(retry_host_id).await?;
             if let Some(ready) = ready {
-                self.refresh(&ready).await?;
+                (_, listed) = self.refresh_listing(&ready).await?;
             } else {
                 let summary = self.host.summary().await;
                 self.publish(false, |state, _| {
@@ -201,6 +219,7 @@ impl DeviceService {
                     Ok(devices) => {
                         self.record_physical_ios_devices(&phys, &devices);
                         self.clear_physical_ios_host_status();
+                        listed.iphones = true;
                     }
                     Err(err) => {
                         tracing::warn!(error = %err, "physical iOS device discovery failed");
@@ -225,6 +244,8 @@ impl DeviceService {
                 }
             }
         }
+        self.end_sessions_of_gone_devices(&open_before, listed)
+            .await;
         Ok(self.state().await)
     }
 

@@ -92,9 +92,9 @@ export function createAutomationPorts(deps: {
   /** Per-popup navigation listener cleanups keyed by popup runtime tabId. */
   const popupCleanups = new Map<string, () => void>();
   const refOf = (runtimeTabId: string, tab: Pick<AgentTab, "threadKey" | "generation">): AgentTabRef => ({ threadId: tab.threadKey, tabId: runtimeTabId, generation: tab.generation });
-  const emit = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null, reset?: SurfaceResetReason, ownerReport = true) => {
+  const stateEvent = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null, reset?: SurfaceResetReason, ownerReport = true) => {
     const nav = state ? toAutomationNavState(state.navStatus, state) : { phase: "idle" as const, canGoBack: false, canGoForward: false };
-    const event: Extract<AutomationEvent, { kind: "state" }> = {
+    return {
       kind: "state",
       ref: refOf(runtimeTabId, tab),
       surfaceGeneration: tab.surfaceGeneration,
@@ -102,7 +102,10 @@ export function createAutomationPorts(deps: {
       ...(ownerReport ? {} : { ownerReport: false }),
       nav,
       ...(reset ? { reset } : {}),
-    };
+    } satisfies AutomationEvent;
+  };
+  const emit = (...args: Parameters<typeof stateEvent>) => {
+    const [runtimeTabId, tab] = args, event = stateEvent(...args);
     for (const listener of [...listeners]) listener(event, tab.threadKey);
     emulation.afterState(runtimeTabId, tab);
   };
@@ -960,6 +963,8 @@ export function createAutomationPorts(deps: {
   return {
     epoch,
     portFor,
+    /** Every open agent tab as a state event, for the relay to list once it is attached again (ScreenRelay.ts). */
+    openAgentTabs: () => [...agentTabs].filter(([, t]) => t.seen && !t.closed).map(([id, t]) => ({ threadKey: t.threadKey, event: stateEvent(id, t, deps.tabs.state(id) ?? t.asleep?.state ?? null) })),
     isAgentTab: (runtimeTabId: string): boolean => { const t = agentTabs.get(runtimeTabId); return t !== undefined && !t.closed; },
     agentThreadKey: (runtimeTabId: string): string | null => { const t = agentTabs.get(runtimeTabId); return t !== undefined && !t.closed ? t.threadKey : null; },
     /** An agent tab that must not hibernate now; the guest of a tab that may is about to close (AutomationAgentTabSleep.ts). */

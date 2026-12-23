@@ -1454,10 +1454,9 @@ async fn and19_close_by_avd_name_after_external_kill_prunes_stale_serial_session
                 .any(|d| d.id == "goat-dev" && !d.booted),
             "the killed AVD is listed again by name"
         );
-        assert_eq!(
-            listed.sessions.len(),
-            1,
-            "the stale serial session is still open"
+        assert!(
+            listed.sessions.is_empty(),
+            "a complete listing ends the session of an emulator that is gone"
         );
 
         svc.close(DeviceCloseInput {
