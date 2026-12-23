@@ -56,6 +56,10 @@ After the upload:
   artifact store and leaves it there after the test ends. The app has one client, and each of its artifact calls attaches that
   client's own database first. The tests now start from a store of their own. The two suites in that order failed before
   and pass now, 60 of 60, twice.
+- testAPageMayTakeLongerWhileTheSocketDelivers failed in the Native iOS job on b58f9b31a0, the only failure of 5,344 tests. It
+  shortens the app's limits to 1.5 s in all and 200 ms between frames, and the runner needed 2.5 s for its 0.6 s of frames. The app
+  allows 60 s and 5 s. The test now keeps only the limit it checks short. With a 1.2 s stall added it failed 3 of 3 before
+  and passes 3 of 3 now. Under CPU load on every core of another Mac it passed 50 of 50.
 
 The checks on the final head are in the pull request.
 
