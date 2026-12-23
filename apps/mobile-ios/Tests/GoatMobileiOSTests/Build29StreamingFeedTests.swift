@@ -53,6 +53,10 @@ final class Build29StreamingFeedTests: XCTestCase {
     private static let tailID = "streaming-tail"
 
     private func show() async throws -> (vm: ThreadDetailViewModel, watch: FrameWatch) {
+        // Folds and tool calls show, whatever another test left in the settings.
+        let settings = SettingsThreadBehaviorPageModel(preferences: .app), saved = settings.toolCallVisibility.rawValue
+        settings.selectToolCall("showAll")
+        addTeardownBlock { @MainActor in settings.selectToolCall(saved) }
         let host = try await SlowNetHost()
         var lines: [[String: Any]] = (1...40).map { seq in
             var line = SlowNetHost.message(
@@ -226,15 +230,7 @@ final class Build29StreamingFeedTests: XCTestCase {
         let text = Self.reply(20_000)
         try await stream(String(text.prefix(4_000)), item: "a1", step: 400, into: vm)
         try await settle(0.3)
-        let feed = try XCTUnwrap(feed), start = feed.contentOffset.y
-        // A finger on the feed, for the feed's own bookkeeping.
-        feed.setContentOffset(CGPoint(x: 0, y: start - 6_000), animated: true)
-        for step in 1...20 {
-            feed.contentOffset.y = start - 300 * CGFloat(step)
-            try await settle(0.02)
-        }
-        feed.delegate?.scrollViewDidEndScrollingAnimation?(feed)
-        try await settle(0.5)
+        try await scrollUp(by: 6_000)
         let before = try XCTUnwrap(topRow())
         watch.phase = "reading"
         try await stream(text, item: "a1", from: String(text.prefix(4_000)).utf16.count, step: 200, into: vm)
@@ -274,6 +270,60 @@ final class Build29StreamingFeedTests: XCTestCase {
             inks.append(("turn \(turn)", try ink()))
         }
         try await settle(0.5)
+        check(watch)
+        XCTAssertLessThan(mountedRows, 30, "most of the 36 new rows went to the lazy stack")
+    }
+
+    private var mountedRows: Int {
+        feed.map { all(ThreadFeedRowMarkerView.self, in: $0).count { $0.places?.isShown($0.rowID) == true } } ?? 0
+    }
+
+    /// The top edge of a row in the visible area.
+    private func top(_ rowID: String) -> CGFloat? {
+        guard let feed else { return nil }
+        return all(ThreadFeedRowMarkerView.self, in: feed).first { $0.rowID == rowID && $0.places?.isShown(rowID) == true }
+            .map { $0.convert($0.bounds, to: feed).minY - feed.contentOffset.y - feed.adjustedContentInset.top }
+    }
+
+    /// A finger on the feed, for the feed's own bookkeeping.
+    private func scrollUp(by distance: CGFloat) async throws {
+        let feed = try XCTUnwrap(feed), start = feed.contentOffset.y
+        feed.setContentOffset(CGPoint(x: 0, y: start - distance), animated: true)
+        for step in 1...20 {
+            feed.contentOffset.y = start - distance * CGFloat(step) / 20
+            try await settle(0.02)
+        }
+        feed.delegate?.scrollViewDidEndScrollingAnimation?(feed)
+        try await settle(0.5)
+    }
+
+    /// A finished long reply is read while many messages arrive below it.
+    func testAReaderInAFinishedReplyKeepsTheirPlaceWhileRowsArrive() async throws {
+        let (vm, watch) = try await show()
+        let text = Self.reply(16_000)
+        try await stream(text, item: "a1", step: 900, into: vm)
+        vm.finalizeStreamingTail()
+        log.append([["v": 1, "seq": 43, "type": "item.completed", "runId": "live", "at": Self.at, "item": [
+            "id": "a1", "type": "assistant_message", "messageId": "a1", "text": text,
+        ]]])
+        await vm.refreshFromPull()
+        await vm.waitForLiveRefreshIdle()
+        try await settle(0.5)
+        try await scrollUp(by: 5_000)
+        let row = try XCTUnwrap(topRow()).id, before = try XCTUnwrap(top(row))
+        XCTAssertLessThan(before, -1_000, "in the middle of the reply")
+        watch.phase = "arriving"
+        for seq in 44...83 {
+            log.append([["v": 1, "seq": seq, "type": "item.completed", "runId": "live", "at": Self.at, "item": [
+                "id": "m\(seq)", "type": seq.isMultiple(of: 2) ? "user_message" : "assistant_message", "messageId": "m\(seq)", "text": "Message \(seq)",
+            ]]])
+            await vm.refreshFromPull()
+            await vm.waitForLiveRefreshIdle()
+        }
+        try await settle(0.5)
+        XCTAssertGreaterThan(mountedRows, 40, "all of them wait below")
+        // A row further up loses 30 pt meanwhile, in Build 28 too. A handed over row would move by thousands.
+        XCTAssertEqual(try XCTUnwrap(top(row)), before, accuracy: 32)
         check(watch)
     }
 

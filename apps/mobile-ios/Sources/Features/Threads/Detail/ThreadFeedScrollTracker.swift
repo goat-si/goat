@@ -90,8 +90,8 @@ final class ThreadFeedScrollTracker {
     let tail = ChatFeedTail()
     /// Where the rows on screen are.
     let places = ThreadFeedRowPlaces()
-    /// The first row that is not in the lazy stack (`ThreadFeedEagerRows`).
-    var firstEagerRowID: String?
+    /// The rows that are not in the lazy stack.
+    var eagerRows = ThreadFeedEagerRows()
     /// A fold opens or closes, or older rows take their place: at most about 400 ms. Never a wait for the network.
     var foldSettling = false
     var hasRows = false
