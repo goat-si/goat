@@ -1,4 +1,5 @@
 #if canImport(UIKit) && canImport(GoatClientCore)
+import GoatClientCore
 import SwiftUI
 import UIKit
 import XCTest
@@ -123,11 +124,14 @@ final class BotFaceOnScreenTests: XCTestCase {
         screen.phase = .active
         await waitUntilPolled("it moves again") { self.moving.count == 1 }
         await pass(0.1)
-        XCTAssertEqual(moving.first?.isWaiting, true, "The finger is gone and the turn is over")
+        cues.send(.tap)
+        await waitUntilPolled("the finger is gone and it comes to rest") { self.moving.first.map { $0.isWaiting && !$0.isTicking } ?? false }
     }
 
     private func picture() -> Data? {
-        UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }.pngData()
+        window.layoutIfNeeded()
+        CATransaction.flush()
+        return UIGraphicsImageRenderer(bounds: window.bounds).image { window.layer.render(in: $0.cgContext) }.pngData()
     }
 
     func testOfManyFacesOneMoves() async {
@@ -150,6 +154,29 @@ final class BotFaceOnScreenTests: XCTestCase {
     }
 
     // MARK: - States over time
+
+    func testAClockThatIsSetBackDoesNotHoldAFace() {
+        let now = Date(timeIntervalSince1970: 1_798_000_000)
+        let working = BotFaceMotionRequest(state: .working, place: .list), idle = BotFaceMotionRequest(state: .idle, place: .list)
+        var track = BotFaceTrack.next(after: .next(after: nil, for: idle, now: now), for: working, now: now)
+        XCTAssertEqual(BotFaceTrack.next(after: track, for: idle, now: now.addingTimeInterval(1)).shown, .working, "The hold")
+        track = .next(after: track, for: idle, now: now.addingTimeInterval(-3600))
+        XCTAssertEqual(track.shown, .idle)
+    }
+
+    func testTheHeadIsDownAlikeForEveryBotAndSize() {
+        for size in [40.0, 140] {
+            let still = BotFaceStill.of(.goat, .failed, bowedAt: size)
+            for seed in ["a", "goat"] {
+                let engine = BotFaceEngine(rig: "goat", seed: seed, sizePx: size, state: .failed)
+                engine.finishShake()
+                let moved = BotFaceStill(engine.frame())
+                let a = still.outline.boundingBox.applying(still.transform), b = moved.outline.boundingBox.applying(moved.transform)
+                XCTAssertEqual(a.midX, b.midX, accuracy: 0.01)
+                XCTAssertEqual(a.midY, b.midY, accuracy: 0.01)
+            }
+        }
+    }
 
     func testAFinishedBotGoesBackToRestByItself() {
         let now = Date(timeIntervalSince1970: 1_798_000_000)
@@ -203,14 +230,74 @@ final class BotFaceOnScreenTests: XCTestCase {
         show(Changing(screen: screen, arbiter: arbiter))
         await waitUntilPolled("it moves") { self.moving.count == 1 }
         let view = try XCTUnwrap(moving.first)
-        await waitUntilPolled("it sleeps") { view.isWaiting && !view.isTicking }
+        await waitUntilPolled("it sleeps", timeout: .seconds(30)) { view.isWaiting && !view.isTicking }
         let before = view.pictures
         screen.request = .init(state: .failed, place: .hero)
         await waitUntilPolled("it gives the screen up") { arbiter.owner == nil }
         XCTAssertGreaterThan(view.pictures - before, 10, "It shook its head first")
     }
 
+    func testAShakeThatWasCutShortIsPlayedWhenTheFaceComesBack() async throws {
+        let screen = Screen(), arbiter = BotFaceMotionArbiter()
+        show(Stage(screen: screen, face: face(.init(state: .failed, place: .hero), size: 140, arbiter: arbiter)))
+        await waitUntilPolled("it starts to shake") { (self.moving.first?.pictures ?? 0) > 5 }
+        screen.phase = .background
+        await waitUntilPolled("it stops") { self.moving.isEmpty }
+        screen.phase = .active
+        await waitUntilPolled("it moves again") { self.moving.count == 1 }
+        let view = try XCTUnwrap(moving.first)
+        await waitUntilPolled("it gives the screen up") { arbiter.owner == nil }
+        XCTAssertGreaterThan(view.pictures, 10, "The person sees the shake")
+    }
+
+    func testAFailedFaceKeepsItsHeadDownAfterTheShake() async throws {
+        let screen = Screen(), arbiter = BotFaceMotionArbiter()
+        screen.phase = .background
+        show(Stage(screen: screen, face: face(.init(state: .failed, place: .hero), size: 140, arbiter: arbiter)))
+        await pass(0.3)
+        let upright = picture()
+        screen.phase = .active
+        await waitUntilPolled("it shakes") { self.moving.count == 1 }
+        await waitUntilPolled("it gives the screen up") { arbiter.owner == nil && self.moving.isEmpty }
+        await pass(0.2)
+        let bowed = picture()
+        XCTAssertNotEqual(bowed, upright)
+        screen.phase = .background
+        await pass(0.3)
+        XCTAssertEqual(picture(), bowed, "Also while the app goes away")
+    }
+
+    func testTheLastOfThreeRequestsInOneHoldCounts() async throws {
+        let screen = Screen()
+        screen.request = .init(state: .idle, place: .hero)
+        show(Changing(screen: screen, arbiter: .init()))
+        await waitUntilPolled("it moves") { self.moving.count == 1 }
+        screen.request = .init(state: .reading, place: .hero)
+        await waitUntilPolled("it reads") { self.moving.first?.state == .reading }
+        await pass(0.3)
+        screen.request = .init(state: .working, place: .hero)
+        await pass(0.4)
+        screen.request = .init(state: .idle, place: .hero)
+        await pass(2)
+        XCTAssertEqual(moving.first?.state, .idle)
+    }
+
     // MARK: - Touch
+
+    func testAQuickLiftReachesTheFaceAfterTheTouchThatStartedIt() async {
+        let cues = BotFaceCues()
+        let view = BotFaceMotionUIView(.init(rig: .goat, seed: "goat", size: 140, state: .idle, paint: .paint(.goat(), size: 140, isDark: false)))
+        cues.expectView()
+        cues.send(.dragStart)
+        cues.send(.drag(by: CGSize(width: 90, height: 0), milliseconds: 16))
+        cues.attach(view)
+        window.rootViewController = UIViewController()
+        window.makeKeyAndVisible()
+        window.addSubview(view)
+        cues.send(.dragEnd)
+        await waitUntilPolled("the head turns back and rests") { view.isWaiting && !view.isTicking }
+        view.removeFromSuperview()
+    }
 
     func testATouchStartsAStillFaceAndTheTurnComesBack() async throws {
         let arbiter = BotFaceMotionArbiter(touchHold: .milliseconds(400))

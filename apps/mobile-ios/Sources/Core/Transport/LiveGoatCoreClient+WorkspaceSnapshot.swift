@@ -195,7 +195,7 @@ extension LiveGoatCoreClient {
         bots.append(contentsOf: mergeCachedHotShellBots(
             into: bots, cachedBots: hotShell?.bots, validMachineIDs: Set(machines.map(\.id)),
             connectedEnvs: connectedEnvs, rawBotsByEnv: rawBotsByEnv, nodeIDByEnv: nodeIDByEnv
-        ).map { $0.toBotRosterItem() }.connecting(through: machines))
+        ).map { $0.toBotRosterItem() }.withReach(of: machines))
 
         let anyOnlineBotsPending: Bool = {
             guard bots.isEmpty, !connectedEnvs.isEmpty else { return false }

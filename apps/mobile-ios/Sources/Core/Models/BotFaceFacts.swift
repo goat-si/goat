@@ -47,11 +47,14 @@ public struct BotFaceFacts: Sendable, Equatable, Hashable {
     public var work: Work?
     /// The computer is being reached.
     public var isConnecting = false
+    /// The computer is not there. The bot was saved, and its face is still.
+    public var isAway = false
 
-    public init(conversation: Conversation? = nil, work: Work? = nil, isConnecting: Bool = false) {
+    public init(conversation: Conversation? = nil, work: Work? = nil, isConnecting: Bool = false, isAway: Bool = false) {
         self.conversation = conversation
         self.work = work
         self.isConnecting = isConnecting
+        self.isAway = isAway
     }
 }
 
@@ -112,14 +115,13 @@ extension BotFaceFacts.Work {
 }
 
 extension [BotRosterItem] {
-    /// Saved bots say when their computer is being reached.
-    func connecting(through machines: [MachineSummary]) -> [BotRosterItem] {
-        let reached = Set(machines.filter { $0.status == .connecting }.map(\.id))
-        guard !reached.isEmpty else { return self }
+    /// Saved bots say whether their computer is being reached or away.
+    func withReach(of machines: [MachineSummary]) -> [BotRosterItem] {
+        let away = Dictionary(machines.filter { !$0.status.countsAsOnline }.map { ($0.id, $0.status) }, uniquingKeysWith: { first, _ in first })
         return map { bot in
-            guard reached.contains(bot.machineID) else { return bot }
+            guard let status = away[bot.machineID] else { return bot }
             var bot = bot
-            bot.faceFacts = BotFaceFacts(isConnecting: true)
+            bot.faceFacts = BotFaceFacts(isConnecting: status == .connecting, isAway: status != .connecting)
             return bot
         }
     }

@@ -50,7 +50,7 @@ final class BotFaceFactsTests: XCTestCase {
         }
         XCTAssertEqual(state(try bot(client))?.facts?.isConnecting, true)
         client.lock.withLock { client.connectionStatusByEnv[env] = .offline }
-        XCTAssertNotEqual(state(try bot(client))?.facts?.isConnecting, true)
+        XCTAssertNil(state(try bot(client)), "The bot of a computer that is away has a still face")
     }
 
     func testTheFirstPictureOfTheAppIsBotsOfComputersBeingReached() {

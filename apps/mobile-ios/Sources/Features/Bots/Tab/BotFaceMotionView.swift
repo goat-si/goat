@@ -6,14 +6,14 @@ import UIKit
 /// The one face that moves. SwiftUI makes it when a face gets the screen's motion and changes it when the state or the
 /// colours do. Between those only its layers change.
 struct BotFaceMotionView: UIViewRepresentable {
-    let id: UUID
     let face: BotFaceMotionUIView.Face
     let cues: BotFaceCues
-    /// The head shake of a failed face is over.
+    /// A failed face that shook its head before starts with its head down.
+    let hasShaken: Bool
     let onShaken: () -> Void
 
     func makeUIView(context: Context) -> BotFaceMotionUIView {
-        let view = BotFaceMotionUIView(face, id: id)
+        let view = BotFaceMotionUIView(face, hasShaken: hasShaken)
         view.onShaken = onShaken
         cues.attach(view)
         return view
@@ -33,27 +33,28 @@ final class BotFaceMotionUIView: UIView {
         let paint: BotFacePaint
     }
 
-    private let id: UUID
     private var face: Face
-    private let engine: BotFaceEngine
+    private var engine: BotFaceEngine
     private let pen = BotFacePen()
     private let picture: BotFaceLayers
     private lazy var clock = BotFaceClock { [weak self] in self?.step($0) ?? 0 }
     /// Pictures drawn since the view was made, for tests and measurements.
     private(set) var pictures = 0
     var onShaken: (() -> Void)?
-    private var hasShaken = false
+    private var hasShaken: Bool
+    private var hasStopped = false
+    /// Told when the view is on the screen.
+    weak var cues: BotFaceCues?
 
-    var isAsleep: Bool { face.state == .sleeping }
+    var state: BotFaceMotionState { face.state }
     var ticks: Int { clock.ticks }
     var isTicking: Bool { clock.isTicking }
     var isWaiting: Bool { clock.isWaiting }
 
-    init(_ face: Face, id: UUID = UUID()) {
-        self.id = id
+    init(_ face: Face, hasShaken: Bool = false) {
         self.face = face
-        engine = BotFaceParking.engine(of: id, for: face)
-            ?? BotFaceEngine(rig: face.rig.name, seed: face.seed, sizePx: face.size, state: face.state.shared)
+        self.hasShaken = hasShaken
+        engine = Self.engine(for: face, hasShaken: hasShaken)
         picture = BotFaceLayers(paint: face.paint, size: face.size)
         super.init(frame: CGRect(x: 0, y: 0, width: face.size, height: face.size))
         isUserInteractionEnabled = false
@@ -63,6 +64,12 @@ final class BotFaceMotionUIView: UIView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    private static func engine(for face: Face, hasShaken: Bool) -> BotFaceEngine {
+        let engine = BotFaceEngine(rig: face.rig.name, seed: face.seed, sizePx: face.size, state: face.state.shared)
+        if hasShaken, face.state == .failed { engine.finishShake() }
+        return engine
+    }
 
     func show(_ next: Face) {
         guard next != face else { return }
@@ -96,24 +103,25 @@ final class BotFaceMotionUIView: UIView {
     func stop() {
         guard clock.isRunning else { return }
         clock.stop()
-        BotFaceParking.park(engine, of: id, showing: face)
+        hasStopped = true
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         guard window != nil else { return stop() }
         picture.contentsScale = traitCollection.displayScale
-        _ = BotFaceParking.engine(of: id, for: face)
-        // The screen showed a still picture until now, which the engine does not know.
+        // The screen showed a still picture until now. A new engine starts from it. The old one may be in the middle of a
+        // spin, or wait for a finger that is long gone.
+        if hasStopped { engine = Self.engine(for: face, hasShaken: hasShaken) }
         draw(engine.frame())
         clock.start(framesPerSecond: Int(botFaceSizeRule(sizePx: face.size).fps))
+        cues?.start()
     }
 
     private func step(_ milliseconds: Double) -> Double {
         let step = engine.step(dtMs: milliseconds)
         if let frame = step.frame { draw(frame) }
-        // Nothing follows the shake, so the first long rest is its end.
-        if face.state == .failed, !hasShaken, step.nextWakeMs > 1000 {
+        if face.state == .failed, !hasShaken, step.nextWakeMs > BotFaceEngine.restAfterShake {
             hasShaken = true
             onShaken?()
         }
@@ -127,28 +135,13 @@ final class BotFaceMotionUIView: UIView {
     }
 }
 
-/// The engine of the face that moved last. A face that gets the screen back, or an app that comes back, goes on with it: it
-/// still knows its last full turn and that it slept. Only one is kept.
-@MainActor
-private enum BotFaceParking {
-    private static var parked: (id: UUID, engine: BotFaceEngine, face: BotFaceMotionUIView.Face, since: CFTimeInterval)?
+extension BotFaceEngine {
+    /// Nothing follows the head shake of a failed face, so the first rest this long is its end.
+    static let restAfterShake = 1000.0
 
-    static func park(_ engine: BotFaceEngine, of id: UUID, showing face: BotFaceMotionUIView.Face) {
-        // A finger that is still down now lifts where nobody tells the engine.
-        engine.dragEnd()
-        parked = (id, engine, face, CACurrentMediaTime())
-    }
-
-    static func engine(of id: UUID, for face: BotFaceMotionUIView.Face) -> BotFaceEngine? {
-        guard let last = parked, last.id == id, last.face.rig == face.rig, last.face.seed == face.seed else { return nil }
-        parked = nil
-        // The still picture was there meanwhile. A move that was cut short ends unseen, so the face does not come back in
-        // the middle of a spin. The engine takes at most 50 ms of movement at a time, and no move is longer than this.
-        for _ in 0..<400 where last.engine.nextWakeMs() == 0 { last.engine.advance(dtMs: 50) }
-        last.engine.advance(dtMs: min((CACurrentMediaTime() - last.since) * 1000, last.engine.nextWakeMs()))
-        last.engine.setSize(sizePx: face.size)
-        last.engine.setState(state: face.state.shared)
-        return last.engine
+    /// Puts the head down as it is after the shake. The engine takes at most 50 ms of movement at a time.
+    func finishShake() {
+        for _ in 0..<400 where nextWakeMs() <= Self.restAfterShake { advance(dtMs: 50) }
     }
 }
 

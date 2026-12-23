@@ -28,7 +28,7 @@ final class BotFaceCues {
     func messageSent() {
         #if canImport(UIKit) && canImport(GoatClientCore)
         // A sleeping face wakes up when the bot starts to read, and a nod would cut that short.
-        if view?.isAsleep == true { return }
+        if view?.state == .sleeping { return }
         #endif
         Task {
             try? await Task.sleep(for: .milliseconds(150))
@@ -38,13 +38,13 @@ final class BotFaceCues {
 
     func send(_ cue: BotFaceCue) {
         #if canImport(UIKit) && canImport(GoatClientCore)
-        if let view, view.window != nil { return view.perform(cue) }
+        if !isStarting, let view, view.window != nil { return view.perform(cue) }
         #endif
         if isStarting { early.append(cue) }
     }
 
     /// A touch gives the face the screen's motion. Its view comes with the next update of the screen.
-    fileprivate func expectView() {
+    func expectView() {
         early = []
         isStarting = true
     }
@@ -52,11 +52,16 @@ final class BotFaceCues {
     #if canImport(UIKit) && canImport(GoatClientCore)
     func attach(_ view: BotFaceMotionUIView) {
         self.view = view
+        view.cues = self
+    }
+
+    /// The view is on the screen. What came before goes first, so a quick finger is not lifted before it is down.
+    func start() {
+        guard isStarting else { return }
+        isStarting = false
         let cues = early
         early = []
-        isStarting = false
-        // After the view is on the screen.
-        Task { [weak view] in cues.forEach { view?.perform($0) } }
+        cues.forEach { view?.perform($0) }
     }
     #endif
 }

@@ -417,6 +417,14 @@ extension Build23BotsChannelsVoiceTests {
         model.approvals = [GoatBotApproval(requestID: "r", threadTitle: "T", requestKind: .command, appName: nil, detail: "make", reason: nil)]
         XCTAssertEqual(model.faceMotion?.state, .waiting)
         XCTAssertNil(makeBotModel(isConnected: false).faceMotion, "A computer that is away has a still face")
+        var live = GoatBotParityState()
+        live.isHomeOffline = true
+        live.isHomeConnecting = true
+        model.applyParity(live)
+        XCTAssertEqual(model.faceMotion?.state, .connecting)
+        live.isHomeConnecting = false
+        model.applyParity(live)
+        XCTAssertNil(model.faceMotion)
     }
 
     // MARK: - Cold start (defect F)

@@ -228,6 +228,8 @@ struct NewBotSheet: View {
                     drawing: .preset(model.preset, colorHex: model.colorHex), size: 80, seed: model.preset.id,
                     request: .init(state: model.isPreparingPicture ? .working : .idle, place: .sheet), isTouchable: true
                 )
+                // VoiceOver says what the working face shows.
+                .accessibilityRepresentation { if model.isPreparingPicture { ProgressView() } }
             }
             NewBotPictureActions(model: model, locale: effectiveLocale)
             if model.imagePath == nil { faceChoices(effectiveLocale) }

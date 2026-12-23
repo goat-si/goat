@@ -41,16 +41,24 @@ final class BotFaceStill {
         self.transform = transform
     }
 
-    private struct Key: Hashable { let rig: BotFaceRig; let state: BotFaceMotionState }
+    private struct Key: Hashable { let rig: BotFaceRig; let state: BotFaceMotionState; let bowedAt: CGFloat? }
     @MainActor private static var known: [Key: BotFaceStill] = [:]
 
-    /// At most 17 heads in 8 states, so none is ever dropped.
+    /// At most 17 heads in 8 states, so none is ever dropped. With `bowedAt`, the size of the face, it is the failed face
+    /// after its shake.
     @MainActor
-    static func of(_ rig: BotFaceRig, _ state: BotFaceMotionState) -> BotFaceStill {
-        let key = Key(rig: rig, state: state)
+    static func of(_ rig: BotFaceRig, _ state: BotFaceMotionState, bowedAt: CGFloat? = nil) -> BotFaceStill {
+        let key = Key(rig: rig, state: state, bowedAt: bowedAt)
         if let still = known[key] { return still }
         #if canImport(GoatClientCore)
-        let still = BotFaceStill(botFaceRest(rig: rig.name, state: state.shared))
+        let still: BotFaceStill
+        if let bowedAt {
+            let engine = BotFaceEngine(rig: rig.name, seed: "", sizePx: bowedAt, state: .failed)
+            engine.finishShake()
+            still = BotFaceStill(engine.frame())
+        } else {
+            still = BotFaceStill(botFaceRest(rig: rig.name, state: state.shared))
+        }
         #else
         let still = BotFaceStill(withoutEngine: rig)
         #endif

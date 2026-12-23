@@ -70,12 +70,12 @@ struct BotDrawnFace: View {
             #if canImport(UIKit) && canImport(GoatClientCore)
             if moves {
                 BotFaceMotionView(
-                    id: id,
                     face: .init(
                         rig: drawing.rig, seed: seed, size: size, state: shown,
                         paint: .paint(drawing, size: size, isDark: RNWorkspaceSurfaces.isDark(palette))
                     ),
                     cues: cues ?? ownCues,
+                    hasShaken: hasShaken,
                     onShaken: { hasShaken = true }
                 )
                 // An engine draws one shape.
@@ -84,7 +84,7 @@ struct BotDrawnFace: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             } else {
-                BotFaceStillView(drawing: drawing, state: shown, size: size)
+                BotFaceStillView(drawing: drawing, state: shown, size: size, isBowed: shown == .failed && hasShaken && !reduceMotion)
             }
             #else
             // No motion on a Mac, but the same way with touches.
@@ -110,15 +110,19 @@ struct BotDrawnFace: View {
         .onChange(of: claim) { _, next in arbiter.claim(next, for: id) }
         .onDisappear { arbiter.claim(nil, for: id) }
         // The hold, the end of `finished` and falling asleep need no news. Nobody waits for them where nobody looks.
-        .task(id: Alarm(at: track?.wakeAt, isSeen: tabActive && scenePhase == .active && !isScrolledAway)) {
-            guard let wakeAt = track?.wakeAt, tabActive, scenePhase == .active, !isScrolledAway else { return }
-            // A little late, because a moment too early gives the same answer and nothing would ask again.
-            try? await Task.sleep(for: .seconds(max(0, wakeAt.timeIntervalSinceNow) + 0.02))
-            if !Task.isCancelled { follow(request) }
+        // The request is part of the alarm, because the task keeps the one it started with.
+        .task(id: Alarm(request: request, at: track?.wakeAt, isSeen: tabActive && scenePhase == .active && !isScrolledAway)) {
+            guard tabActive, scenePhase == .active, !isScrolledAway else { return }
+            // Once more when the clock was set back meanwhile and the time has not come. Any other answer starts a new task.
+            while let wakeAt = track?.wakeAt {
+                try? await Task.sleep(for: .seconds(max(0, wakeAt.timeIntervalSinceNow) + 0.05))
+                if Task.isCancelled { return }
+                follow(request)
+            }
         }
     }
 
-    private struct Alarm: Equatable { let at: Date?; let isSeen: Bool }
+    private struct Alarm: Equatable { let request: BotFaceMotionRequest; let at: Date?; let isSeen: Bool }
 
     private func follow(_ request: BotFaceMotionRequest) {
         let next = BotFaceTrack.next(after: track, for: request)
@@ -135,11 +139,11 @@ final class GoatBotChatFace {
 }
 
 extension GoatBotFullViewModel {
-    /// What the face at the top of the chat says. Nil, a still face, while the computer is away.
+    /// What the face at the top of the chat says. Nil, a still face, while the computer is away and not being reached.
     var faceMotion: BotFaceMotionRequest? { faceMotion(in: .header) }
 
     func faceMotion(in place: BotFaceMotionRequest.Place) -> BotFaceMotionRequest? {
-        guard isBotOnline else { return nil }
+        guard isBotOnline else { return parity.live.isHomeConnecting ? .init(state: .connecting, place: place) : nil }
         let state: BotFaceMotionState = if !approvals.isEmpty || !questions.isEmpty || !personRequests.isEmpty {
             .waiting
         } else if turnRunning {
@@ -173,6 +177,7 @@ extension GoatBotFullViewModel {
 extension BotFaceMotionRequest {
     init?(_ bot: BotRosterItem, status: BotStatusLine) {
         let facts = bot.faceFacts
+        if facts?.isAway == true { return nil }
         if bot.activityState == .offline {
             guard facts?.isConnecting == true else { return nil }
             self.init(state: .connecting, place: .list)

@@ -10,6 +10,8 @@ struct BotFaceTrack: Equatable {
     /// When to ask again with nothing new. Nil when only news change the face.
     var wakeAt: Date?
     fileprivate var lockedUntil: Int64 = .min
+    /// `FACE_HOLD_MS` of the shared function.
+    private static let hold: Int64 = 1200
 
     /// Pass the last answer as `previous`, or nil for a face that just appeared.
     static func next(after previous: BotFaceTrack?, for request: BotFaceMotionRequest, now: Date = Date()) -> BotFaceTrack {
@@ -31,7 +33,8 @@ struct BotFaceTrack: Equatable {
         )
         let track = botFaceAdvanceState(
             previous: previous.map {
-                FfiBotFaceTrack(shown: $0.shown.shared, lockedUntil: $0.lockedUntil, wakeAt: nil)
+                // A hold that ends later than any hold can was made before the clock was set back.
+                FfiBotFaceTrack(shown: $0.shown.shared, lockedUntil: $0.lockedUntil > nowMs + hold ? nowMs : $0.lockedUntil, wakeAt: nil)
             },
             input: input, nowMs: nowMs
         )

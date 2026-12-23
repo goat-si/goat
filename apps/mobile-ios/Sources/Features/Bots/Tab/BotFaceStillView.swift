@@ -6,9 +6,11 @@ struct BotFaceStillView: View {
     let drawing: BotDrawnFace.Drawing
     let state: BotFaceMotionState
     let size: CGFloat
+    /// A failed face keeps its head down after the shake.
+    var isBowed = false
 
     var body: some View {
-        let still = BotFaceStill.of(drawing.rig, state)
+        let still = BotFaceStill.of(drawing.rig, state, bowedAt: isBowed ? size : nil)
         let paint = BotFacePaint.paint(drawing, size: size, isDark: RNWorkspaceSurfaces.isDark(palette))
         // A tilted head and its shadow reach over the box, and a canvas cuts at its edge.
         let margin = (size * 0.1).rounded(.up)
