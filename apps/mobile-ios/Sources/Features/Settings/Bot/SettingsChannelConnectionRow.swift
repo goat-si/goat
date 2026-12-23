@@ -156,7 +156,8 @@ struct SettingsChannelConnectionRow: View {
 
             if platform == .slack, let teamID = connection.externalScopeID, !teamID.isEmpty, let tools = connection.toolOptIns {
                 SettingsSlackToolSection(
-                    model: model, saved: tools, hasUserToken: connection.hasUserToken, isSaving: activeOp == "tools", isNested: true
+                    model: model, saved: tools, hasUserToken: connection.hasUserToken, isSaving: activeOp == "tools",
+                    connectionID: connection.id, isNested: true
                 ) { .setToolOptIns(connectionID: connection.id, teamID: teamID, expected: tools, toolOptIns: $0) }
             }
 

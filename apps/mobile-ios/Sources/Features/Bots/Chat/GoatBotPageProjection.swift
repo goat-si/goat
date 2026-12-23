@@ -216,6 +216,7 @@ enum GoatBotPageProjection {
         var approvalOrder: [String] = []
         var openQuestionsByID: [String: GoatBotQuestionRequest] = [:]
         var questionOrder: [String] = []
+        var personRequests = GoatBotPersonRequestFold()
         var resolvedRequestIDs: Set<String> = []
         var pass3RunID: String?
         var activePhaseHint: GoatBotLivePhase = .working
@@ -227,11 +228,7 @@ enum GoatBotPageProjection {
         var stepsBuilder = GoatBotActivityStretchBuilder()
 
         func recordOpenQuestion(_ obj: [String: Any], isCheckpoint: Bool = false) {
-            guard let parsed = GoatBotQuestionProjection.parsePendingQuestion(
-                obj,
-                isCheckpoint: isCheckpoint,
-                canOperate: canOperate
-            ) else { return }
+            guard let parsed = GoatBotQuestionProjection.parsePendingQuestion(obj, isCheckpoint: isCheckpoint, canOperate: canOperate) else { return }
             guard !resolvedRequestIDs.contains(parsed.requestID) else { return }
             if openQuestionsByID[parsed.requestID] == nil {
                 questionOrder.append(parsed.requestID)
@@ -250,6 +247,7 @@ enum GoatBotPageProjection {
         }
 
         func recordOpenApproval(_ obj: [String: Any], isCheckpoint: Bool = false) {
+            if personRequests.record(obj, canOperate: canOperate, resolved: resolvedRequestIDs) { return }
             guard let approval = parseOpenApproval(obj, isCheckpoint: isCheckpoint, canOperate: canOperate, card: nonEmpty(obj["itemId"]).flatMap { approvalCardsByItemID[$0] }),
                   !resolvedRequestIDs.contains(approval.requestID) else { return }
             if openApprovalsByID[approval.requestID] == nil { approvalOrder.append(approval.requestID) }
@@ -341,6 +339,7 @@ enum GoatBotPageProjection {
                     resolvedRequestIDs.insert(reqID)
                     openApprovalsByID.removeValue(forKey: reqID)
                     openQuestionsByID.removeValue(forKey: reqID)
+                    personRequests.close(reqID)
                 }
             case "input.accepted":
                 let inputID = nonEmpty(entry["inputId"]) ?? nonEmpty(entry["id"])
@@ -593,7 +592,7 @@ enum GoatBotPageProjection {
             questions: questions, canResolveProposals: canOperate,
             liveStatus: derivedLiveStatus, turnRunning: turnRunning,
             hasMoreHistory: hasMoreHistory, oldestSeq: oldestSeq,
-            activeWork: activeWork, activityPlacement: activityPlacement
+            activeWork: activeWork, activityPlacement: activityPlacement, personRequests: personRequests.open
         )
     }
 }

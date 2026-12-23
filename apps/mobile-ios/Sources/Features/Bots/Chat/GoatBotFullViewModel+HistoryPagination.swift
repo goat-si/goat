@@ -130,7 +130,7 @@ extension GoatBotFullViewModel {
             if let firstOverlapIndex {
                 olderPrefixCandidates = stableExisting[..<firstOverlapIndex]
             } else if let latestWindowStart {
-                olderPrefixCandidates = ArraySlice(stableExisting.filter { $0.createdAt <= latestWindowStart })
+                olderPrefixCandidates = ArraySlice(stableExisting.filter { !(latestWindowStart < $0.createdAt) })
             } else {
                 // `reconciledLatest` holds only `"streaming-tail"` and/or `"local-*"` rows: keep all prior rows.
                 olderPrefixCandidates = stableExisting[...]

@@ -160,6 +160,8 @@ public struct GoatBotBriefingItem: Identifiable, Sendable, Equatable, Hashable {
     public let whySurfaced: String
     public let threadID: String?
     public let externalURL: URL?
+    /// What Mute silences (host `muteSourceId`). Items of one briefing can share it.
+    public let muteSourceID: String?
 
     public init(
         causeKey: String,
@@ -168,7 +170,8 @@ public struct GoatBotBriefingItem: Identifiable, Sendable, Equatable, Hashable {
         summary: String,
         whySurfaced: String,
         threadID: String? = nil,
-        externalURL: URL? = nil
+        externalURL: URL? = nil,
+        muteSourceID: String? = nil
     ) {
         self.causeKey = causeKey
         self.sourceLabel = sourceLabel
@@ -177,6 +180,7 @@ public struct GoatBotBriefingItem: Identifiable, Sendable, Equatable, Hashable {
         self.whySurfaced = whySurfaced
         self.threadID = threadID
         self.externalURL = externalURL
+        self.muteSourceID = muteSourceID
     }
 }
 

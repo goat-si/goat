@@ -1,0 +1,172 @@
+import SwiftUI
+
+struct SettingsBotToolsHost: View {
+    @State private var model: SettingsBotToolsModel
+    init(makeModel: () -> SettingsBotToolsModel) { _model = State(initialValue: makeModel()) }
+    var body: some View { SettingsBotToolsSection(model: model).task { await model.refresh() } }
+}
+
+/// The tools each bot may use, and its cache time (web ToolsCard.tsx, FastRepliesCacheCard.tsx). A bot without limits is one
+/// quiet row; its lists open from there.
+struct SettingsBotToolsSection: View {
+    let model: SettingsBotToolsModel
+    @Environment(\.locale) private var locale
+    @State private var edited: Target?
+
+    private struct Target: Identifiable {
+        let botID: String
+        let kind: SettingsBotToolKind
+        var id: String { "\(botID)#\(kind)" }
+    }
+
+    var body: some View {
+        let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        if let snapshot = model.snapshot {
+            Section(BotL10n.toolsTitle(locale)) {
+                if snapshot.supportsTools {
+                    ForEach(snapshot.bots) { bot in
+                        DisclosureGroup(bot.name) {
+                            ForEach(SettingsBotToolKind.allCases, id: \.self) { row($0, of: bot, locale: locale) }
+                        }
+                    }
+                } else {
+                    Text(BotL10n.toolsUpdateNeeded(locale)).font(.footnote)
+                }
+                if let error = model.error { Text(error).font(.footnote) }
+            }
+            .sheet(item: $edited) { target in
+                if let bot = snapshot.bots.first(where: { $0.id == target.botID }) {
+                    SettingsBotToolsEditor(model: model, bot: bot, kind: target.kind, supportsExcept: snapshot.supportsExcept)
+                }
+            }
+            if snapshot.supportsCache {
+                Section {
+                    ForEach(snapshot.bots) { bot in
+                        Picker(bot.name, selection: Binding(
+                            get: { bot.cacheWindow ?? 0 },
+                            set: { minutes in Task { await model.setCacheWindow(minutes == 0 ? nil : minutes, botID: bot.id) } }
+                        )) {
+                            ForEach(Self.windows(including: bot.cacheWindow), id: \.self) { Text(BotL10n.cacheWindow($0, locale)).tag($0) }
+                        }
+                        .disabled(!model.canEdit)
+                    }
+                } header: {
+                    Text(BotL10n.cacheTitle(locale))
+                } footer: {
+                    Text(BotL10n.cacheDetail(locale))
+                }
+            }
+        } else if let error = model.error {
+            Section(BotL10n.toolsTitle(locale)) {
+                Text(error).font(.footnote)
+                Button(GoatL10n.string(.actionRetry, locale: locale)) { Task { await model.refresh() } }
+            }
+        }
+    }
+
+    /// The choices of Web, and a length someone set elsewhere.
+    static func windows(including saved: Int?) -> [Int] {
+        let offered = [0, 180, 360, 720, 1_440]
+        guard let saved, !offered.contains(saved) else { return offered }
+        return (offered + [saved]).sorted()
+    }
+
+    @ViewBuilder
+    private func row(_ kind: SettingsBotToolKind, of bot: SettingsBotToolsSnapshot.Bot, locale: Locale) -> some View {
+        let isKnown = bot.tools.wire != nil
+        Button { edited = Target(botID: bot.id, kind: kind) } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(BotL10n.toolKind(kind, locale))
+                Text(BotL10n.toolSelection(bot.tools[kind], locale: locale)).font(.footnote).lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+        }
+        .disabled(!isKnown || !model.canEdit)
+        if !isKnown, bot.tools[kind] == .unknown { Text(BotL10n.toolsUnknownForm(locale)).font(.footnote) }
+    }
+}
+
+/// One list: everything, only the named ones, or for skills everything but the named ones.
+struct SettingsBotToolsEditor: View {
+    enum Mode: Hashable { case all, only, except }
+
+    let model: SettingsBotToolsModel
+    let bot: SettingsBotToolsSnapshot.Bot
+    let kind: SettingsBotToolKind
+    let supportsExcept: Bool
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
+    @State private var mode: Mode
+    @State private var text: String
+    @State private var asksToStopWork = false
+
+    init(model: SettingsBotToolsModel, bot: SettingsBotToolsSnapshot.Bot, kind: SettingsBotToolKind, supportsExcept: Bool) {
+        self.model = model
+        self.bot = bot
+        self.kind = kind
+        self.supportsExcept = supportsExcept
+        let saved = bot.tools[kind]
+        let mode: Mode = switch saved {
+        case .all, .unknown: .all
+        case .names: .only
+        case .except: .except
+        }
+        _mode = State(initialValue: mode)
+        _text = State(initialValue: saved.names.joined(separator: "\n"))
+    }
+
+    private var next: SettingsBotToolSelection {
+        switch mode {
+        case .all: .all
+        case .only: .names(SettingsBotToolSelection.names(in: text))
+        case .except: .except(SettingsBotToolSelection.names(in: text))
+        }
+    }
+
+    var body: some View {
+        let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let problem = SettingsBotToolsModel.problem(next, locale: locale)
+        NavigationStack {
+            Form {
+                Picker(BotL10n.toolKind(kind, locale), selection: $mode) {
+                    Text(BotL10n.toolsAll(locale)).tag(Mode.all)
+                    Text(BotL10n.toolsOnly(locale)).tag(Mode.only)
+                    // A list set on the computer stays selectable even when the host says nothing about the form.
+                    if kind == .skills, supportsExcept || mode == .except { Text(BotL10n.toolsAllBut(locale)).tag(Mode.except) }
+                }
+                if mode != .all {
+                    Section {
+                        TextEditor(text: $text)
+                            .frame(minHeight: 160)
+                            .autocorrectionDisabled()
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                            .accessibilityLabel(BotL10n.toolsOnePerLine(locale))
+                    } footer: { Text(problem ?? BotL10n.toolsOnePerLine(locale)) }
+                }
+                Text(BotL10n.toolsLimitNote(locale)).font(.footnote)
+                if let error = model.error { Text(error).font(.footnote) }
+            }
+            .navigationTitle(bot.name)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(BotL10n.chatApprovalCancel(locale)) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(BotL10n.toolsSave(locale)) {
+                        if next.narrows(bot.tools[kind], kind: kind) { asksToStopWork = true } else { save() }
+                    }
+                    .disabled(problem != nil || next == bot.tools[kind] || !model.canEdit)
+                }
+            }
+            .confirmationDialog(BotL10n.toolsStopWarning(bot.name, locale), isPresented: $asksToStopWork, titleVisibility: .visible) {
+                Button(BotL10n.toolsSave(locale), role: .destructive) { save() }
+            }
+        }
+    }
+
+    private func save() {
+        Task { if await model.save(next, kind: kind, botID: bot.id) { dismiss() } }
+    }
+}

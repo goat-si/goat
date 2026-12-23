@@ -19,6 +19,8 @@ struct GoatBotChatFeedRows: View {
             feedItemView(item)
         }
         .environment(\.threadWorkspaceMediaLoader, viewModel.workspaceMediaLoader)
+        .environment(\.goatOpenFeedFile, viewModel.feedFileOpener)
+        .goatBotChatLinks(viewModel)
     }
 
     @ViewBuilder
@@ -505,11 +507,6 @@ struct GoatBotUserBubbleView: View {
             .opacity(row.delivery.isPending ? GoatBotFullMetrics.pendingOpacity : 1)
             .frame(maxWidth: max(maxWidth, 80), alignment: .trailing)
             .tint(colors.ink)
-            .environment(\.openURL, OpenURLAction { url in
-                let open = ThreadInlineMarkdownRenderer.resolveOpenURL(url) { viewModel.navigation.openThread($0) }
-                if case .handledInternally = open { return .handled }
-                return .discarded
-            })
             .accessibilityLabel(BotL10n.youSaid(row.plainText, at: viewModel.clock.time(row.createdAt), effectiveLocale))
     }
 

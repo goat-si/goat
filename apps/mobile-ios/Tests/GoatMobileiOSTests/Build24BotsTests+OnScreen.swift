@@ -71,15 +71,16 @@ extension Build24BotsTests {
         let screen = Build24Window(Build24PulseScreen(phase: phase), size: CGSize(width: 300, height: 60))
         defer { screen.close() }
         guard !Self.reducesMotion else {
-            return XCTAssertFalse(screen.changes(within: 1.5), "Reduce Motion keeps it still while the app is open")
+            XCTAssertFalse(screen.changes(within: 1.5), "Reduce Motion keeps it still while the app is open")
+            return XCTAssertEqual(phase.pulses, [])
         }
-        XCTAssertTrue(screen.changes(within: 1.5), "It pulses while the app is open")
+        // The pill says when it starts and stops. Its frames cannot tell: a Mac whose display sleeps draws none.
+        XCTAssertTrue(screen.waits { phase.pulses == [true] }, "It pulses while the app is open")
         phase.value = .inactive
-        screen.turn()
+        XCTAssertTrue(screen.waits { phase.pulses == [true, false] }, "It stops when the app goes away")
         XCTAssertFalse(screen.changes(within: 1.5), "It holds still while the app is away")
         phase.value = .active
-        screen.turn()
-        XCTAssertTrue(screen.changes(within: 1.5), "It pulses again")
+        XCTAssertTrue(screen.waits { phase.pulses == [true, false, true] }, "It pulses again: \(phase.pulses)")
     }
 
     // MARK: - What a person's bubble shows (RM-02, UX-04)
@@ -96,12 +97,20 @@ extension Build24BotsTests {
 }
 
 @MainActor @Observable
-private final class Build24Phase { var value = ScenePhase.active }
+private final class Build24Phase {
+    var value = ScenePhase.active
+    @ObservationIgnored private(set) var pulses: [Bool] = []
+
+    /// Keeps the changes: SwiftUI may say the same state twice.
+    func record(_ on: Bool) { if pulses.last != on { pulses.append(on) } }
+}
 
 private struct Build24PulseScreen: View {
     let phase: Build24Phase
     var body: some View {
-        GoatBotActiveWorkPill(items: [.init(id: "w", title: "Work")], onTapSingle: { _ in }, onTapMultiple: {})
+        GoatBotActiveWorkPill(
+            items: [.init(id: "w", title: "Work")], onTapSingle: { _ in }, onTapMultiple: {}, onPulseChange: { phase.record($0) }
+        )
             .environment(\.scenePhase, phase.value)
     }
 }
@@ -131,6 +140,13 @@ final class Build24Window {
     func turn() {
         for _ in 0..<5 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
         host.layoutSubtreeIfNeeded()
+    }
+
+    /// Lets the screen update until the condition holds, for up to ten seconds.
+    func waits(until condition: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(10)
+        while !condition(), Date() < end { turn() }
+        return condition()
     }
 
     /// The height the screen's own content asks for. It starts at the top.

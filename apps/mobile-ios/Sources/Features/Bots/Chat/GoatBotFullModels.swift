@@ -443,6 +443,8 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     public let approvals: [GoatBotApproval]
     /// Pending structured question cards projected from `request.opened` (`question`/`decision`) and `user_input_request`.
     public let questions: [GoatBotQuestionRequest]
+    /// Open requests only the person can finish: secrets, handoffs and messages held for a resend.
+    public let personRequests: [GoatBotPersonRequest]
     /// Pending bot proposals from `list_bot_proposals` (deduplicated against inline `.proposal` rows).
     public let proposals: [GoatBotProposal]
     /// Whether this phone pairing holds `orchestration:operate` to resolve proposals (`P2-3`).
@@ -486,10 +488,12 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
         activeWork: [GoatBotActiveWorkItem] = [],
         lastVisitedAt: Date? = nil,
         hasUnreadAtOpen: Bool = false,
-        activityPlacement: GoatBotActivityPlacement = .empty
+        activityPlacement: GoatBotActivityPlacement = .empty,
+        personRequests: [GoatBotPersonRequest] = []
     ) {
         self.botID = botID
         self.chatID = chatID
+        self.personRequests = personRequests
         self.rows = rows
         self.approvals = approvals
         self.questions = questions

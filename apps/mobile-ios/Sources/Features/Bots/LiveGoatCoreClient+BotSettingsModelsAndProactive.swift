@@ -213,6 +213,14 @@ extension LiveGoatCoreClient {
 
         let finalConnected = botSettingsMachineSnapshot().statuses[environmentID] == .online
         let latestSnap = frames.botSettings.snapshot(for: environmentID)
+        let rawProfiles = (try? await fetchRawBotProfiles(environmentID: environmentID)) ?? []
+        let mainProfile = Self.mainBot(rawProfiles)
+        let supportsWorkMachines = frames.botSettings.botWork.keepsWorkMachines(environmentID: environmentID)
+        let workMachines = ([SettingsBotProactiveWorkMachine(id: environmentID, label: computer, online: finalConnected)]
+            + latestSnap.fleetPeers.map { SettingsBotProactiveWorkMachine(id: $0.nodeID, label: $0.name, online: $0.isOnline) })
+            .reduce(into: [SettingsBotProactiveWorkMachine]()) { result, machine in
+                if !result.contains(where: { $0.id == machine.id }) { result.append(machine) }
+            }
         return SettingsBotProactiveSnapshot(
             environmentID: environmentID,
             computer: computer,
@@ -222,8 +230,39 @@ extension LiveGoatCoreClient {
             discordTokenConfigured: discordConfigured,
             settings: latestSnap.proactiveSettings ?? LiveGoatCoreClientBotSettingsStore.defaultProactiveSettings(),
             audit: audit,
-            settingsLoaded: latestSnap.proactiveSettings != nil
+            settingsLoaded: latestSnap.proactiveSettings != nil,
+            supportsWorkMachines: supportsWorkMachines,
+            workMachineID: LiveGoatCoreClientBotSettingsStore.nonEmpty(mainProfile?["defaultWorkMachineId"]),
+            workMachines: workMachines
         )
+    }
+
+    public func setSettingsBotProactiveWorkMachine(environmentID: String, machineID: String?) async throws {
+        let envID = try requireOperableBotSettingsEnvironment(
+            environmentID,
+            message: "Permission required to change the bot work machine."
+        )
+        guard frames.botSettings.botWork.keepsWorkMachines(environmentID: envID) else {
+            throw GoatCoreError.rpcFailure(message: "This host does not support bot work machine settings.")
+        }
+        let profiles = try await fetchRawBotProfiles(environmentID: envID)
+        guard let main = Self.mainBot(profiles),
+              let botID = LiveGoatCoreClientBotSettingsStore.nonEmpty(main["botId"]) else {
+            throw GoatCoreError.rpcFailure(message: "No GOAT Bot profile found on this computer.")
+        }
+        var params: [String: Any] = ["botId": botID]
+        // Null goes back to the host's own choice.
+        params["defaultWorkMachineId"] = LiveGoatCoreClientBotSettingsStore.nonEmpty(machineID) ?? NSNull()
+        let raw = try await performCanonicalRPC(
+            environmentID: envID,
+            method: "update_bot",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            clientRequestID: UUID().uuidString
+        )
+        if let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
+           let bot = root["bot"] as? [String: Any] {
+            frames.botSettings.upsertBotProfileObject(environmentID: envID, botObject: bot)
+        }
     }
 
     public func saveSettingsBotProactive(
@@ -355,37 +394,35 @@ extension LiveGoatCoreClient {
         }
     }
 
-    /// Fetches the latest unread, undismissed proactive briefing for the main bot on `environmentID`
-    /// (`proactive_action` `list_briefings`, RN `MobileProactiveBriefingCard.tsx:39-92`).
+    static func isUnreadProactiveBriefing(_ entry: [String: Any]) -> Bool {
+        if let status = entry["status"] as? String { return status == "unread" }
+        return (entry["dismissedAtMs"] == nil || entry["dismissedAtMs"] is NSNull)
+            && (entry["readAtMs"] == nil || entry["readAtMs"] is NSNull)
+    }
+
+    /// The unread briefing of the main bot: the one the host pushed last, else the newest unread one it lists
+    /// (web ProactiveBriefingCard.tsx:84-98). A listed one the push already calls read stays away.
     func fetchActiveProactiveBriefing(environmentID: String, rawBotID: String) async -> GoatBotBriefing? {
+        let pushed = frames.botSettings.proactive.latest(environmentID: environmentID)
+        if let pushed, let briefing = projectBriefing(pushed, environmentID: environmentID, rawBotID: rawBotID) { return briefing }
         guard let res = try? await callProactiveRPC(
-            environmentID: environmentID,
-            action: ["action": "list_briefings", "limit": 10]
-        ) else {
-            return nil
-        }
-        let rawList = (res["briefings"] as? [[String: Any]]) ?? []
-        let targetLower = rawBotID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let selected = rawList.first { entry in
-            if let dismissed = entry["dismissedAtMs"], !(dismissed is NSNull) {
-                return false
-            }
-            if let read = entry["readAtMs"], !(read is NSNull) {
-                return false
-            }
-            let entryBotID = (LiveGoatCoreClientBotSettingsStore.nonEmpty(entry["botId"]) ?? "").lowercased()
-            if entryBotID.isEmpty || entryBotID == "goat" || entryBotID == "main" {
-                return true
-            }
-            return entryBotID == targetLower
-        }
-        guard let selected,
-              let briefingID = LiveGoatCoreClientBotSettingsStore.nonEmpty(selected["id"]) else {
-            return nil
-        }
+            environmentID: environmentID, action: ["action": "list_briefings", "limit": 10]
+        ) else { return nil }
+        let settled = LiveGoatCoreClientBotSettingsStore.nonEmpty(pushed?["id"])
+        return ((res["briefings"] as? [[String: Any]]) ?? []).lazy
+            .filter { settled == nil || LiveGoatCoreClientBotSettingsStore.nonEmpty($0["id"]) != settled }
+            .compactMap { self.projectBriefing($0, environmentID: environmentID, rawBotID: rawBotID) }.first
+    }
+
+    /// Nil for a briefing that is read, dismissed or another bot's.
+    func projectBriefing(_ selected: [String: Any], environmentID: String, rawBotID: String) -> GoatBotBriefing? {
+        let owner = (LiveGoatCoreClientBotSettingsStore.nonEmpty(selected["botId"]) ?? "").lowercased()
+        guard Self.isUnreadProactiveBriefing(selected),
+              ["", "goat", "main", rawBotID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()].contains(owner),
+              let briefingID = LiveGoatCoreClientBotSettingsStore.nonEmpty(selected["id"]) else { return nil }
         let kindRaw = (selected["kind"] as? String)?.lowercased() ?? ""
         let kind: GoatBotBriefingKind = kindRaw.contains("nudge") ? .contextualNudge : .morningBriefing
-        let triggerRaw = (selected["trigger"] as? String)?.lowercased() ?? ""
+        let triggerRaw = ((selected["trigger"] as? String) ?? (selected["triggerKind"] as? String))?.lowercased() ?? ""
         let trigger: GoatBotBriefingTrigger
         switch triggerRaw {
         case "event": trigger = .event
@@ -431,7 +468,8 @@ extension LiveGoatCoreClient {
                 summary: itemSummary,
                 whySurfaced: whySurfaced,
                 threadID: scopedThreadID,
-                externalURL: externalURL
+                externalURL: externalURL,
+                muteSourceID: muteSourceID
             )
         }
         let sourcesScanned = (selected["sourcesScanned"] as? [String]) ?? []
@@ -465,6 +503,7 @@ extension LiveGoatCoreClient {
                 "briefingId": trimmed,
             ]
         )
+        frames.botSettings.proactive.settle(environmentID: envID, briefingID: trimmed)
     }
 
     public func goatBotSnoozeBriefingItem(
@@ -524,7 +563,7 @@ extension LiveGoatCoreClient {
         )
     }
 
-    func goatBotMarkBriefingRead(botID: String, briefingID: String) async throws {
+    public func goatBotMarkBriefingRead(botID: String, briefingID: String) async throws {
         let target = try confirmedBotTarget(botID, thread: nil)
         let envID = try requireOperableBotSettingsEnvironment(
             target.transportEnvironmentID,
@@ -539,6 +578,7 @@ extension LiveGoatCoreClient {
                 "briefingId": trimmed,
             ]
         )
+        frames.botSettings.proactive.settle(environmentID: envID, briefingID: trimmed)
     }
 
     private static func snoozeUntilDate(duration: GoatBotSnoozeDuration, now: Date) -> Date {

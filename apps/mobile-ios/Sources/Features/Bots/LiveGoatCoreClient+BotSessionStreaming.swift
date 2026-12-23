@@ -179,6 +179,8 @@ extension LiveGoatCoreClient {
             }
             state.setObserver(token)
             continuation.onTermination = { _ in state.tearDown() }
+            // The chat opened with a short page; the messages before it follow.
+            if holdsShortBotPage(target, chatID: chatID) { scheduleCoalescedSnapshot(0) }
         }
     }
 

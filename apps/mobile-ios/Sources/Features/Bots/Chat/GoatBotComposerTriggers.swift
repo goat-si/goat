@@ -465,7 +465,8 @@ private func machineSuggestion(_ m: GoatBotTriggerMachine) -> GoatBotSuggestion 
 
 private func threadSuggestion(_ t: GoatBotTriggerThread) -> GoatBotSuggestion {
     let label = t.title.trimmedNonEmpty ?? t.id
-    let link = goatBotThreadLink(id: t.id, title: label)
+    // The thread's own ID: the app's "computer::thread" form means nothing to the bot or to Web.
+    let link = goatBotThreadLink(id: ComposerRemoteThreadIDParser.parse(t.id).rawThreadID, title: label)
     return GoatBotSuggestion(
         id: "thread:\(t.id)",
         label: label,

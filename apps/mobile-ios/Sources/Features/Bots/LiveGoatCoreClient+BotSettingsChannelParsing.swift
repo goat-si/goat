@@ -3,6 +3,49 @@ import Foundation
 /// Pure wire-frame parsers and OAuth/deep-link URL validators for `LiveGoatCoreClient`'s
 /// Bot Channels (`bot_channel` + legacy `slack_channel`) bindings.
 extension LiveGoatCoreClient {
+    static func listScopesRequest(
+        platform: SettingsBotChannelPlatform,
+        connectionID: String
+    ) -> [String: Any] {
+        [
+            "op": "list_scopes",
+            "platform": platform.rawValue,
+            "connectionId": connectionID,
+        ]
+    }
+
+    static func parseBotChannelScopes(_ response: [String: Any]) throws -> [SettingsBotChannelScopeOption] {
+        guard (response["kind"] as? String) == "scopes" else {
+            throw GoatCoreError.rpcFailure(message: "Unexpected bot_channel scopes response.")
+        }
+        return (response["scopes"] as? [[String: Any]] ?? []).compactMap { raw in
+            guard let id = LiveGoatCoreClientBotSettingsStore.nonEmpty(raw["id"]),
+                  let name = LiveGoatCoreClientBotSettingsStore.nonEmpty(raw["name"]) else {
+                return nil
+            }
+            return SettingsBotChannelScopeOption(
+                id: id,
+                name: name,
+                isPrivate: (raw["isPrivate"] as? Bool) ?? false,
+                isMember: (raw["isMember"] as? Bool) ?? false,
+                kind: LiveGoatCoreClientBotSettingsStore.nonEmpty(raw["kind"])
+            )
+        }
+    }
+
+    static func updateRoutingRequest(
+        platform: SettingsBotChannelPlatform,
+        connectionID: String,
+        bindings: [SettingsBotChannelBinding]
+    ) -> [String: Any] {
+        [
+            "op": "update_routing",
+            "platform": platform.rawValue,
+            "connectionId": connectionID,
+            "botBindings": bindings.map(bindingWire),
+        ]
+    }
+
     public func performBotChannelOperation(
         _ operation: SettingsBotChannelOperation
     ) async throws -> SettingsBotChannelOperationResult {
@@ -77,12 +120,7 @@ extension LiveGoatCoreClient {
         case let .updateRouting(platform, connectionID, bindings):
             let res = try await callBotChannelRPC(
                 environmentID: connectedEnv,
-                request: [
-                    "op": "update_routing",
-                    "platform": platform.rawValue,
-                    "connectionId": connectionID,
-                    "botBindings": bindings.map(Self.bindingWire),
-                ]
+                request: Self.updateRoutingRequest(platform: platform, connectionID: connectionID, bindings: bindings)
             )
             return try Self.parseBotChannelOpResult(res, fallbackMessage: "Channel routing saved.")
 

@@ -37,7 +37,9 @@ struct SettingsChannelScopeEditor: View {
     let connection: SettingsBotChannelConnection
     let saved: SettingsBotChannelScope
     @State private var draft: SettingsChannelScopeDraft
-    @State private var channel = ""
+    @State private var showChannelPicker = false
+    @State private var channelOptions: [SettingsBotChannelScopeOption] = []
+    @State private var channelLoadState: SettingsChannelRoutingLoadState = .idle
 
     init(model: SettingsBotChannelsModel, connection: SettingsBotChannelConnection, saved: SettingsBotChannelScope) {
         self.model = model
@@ -73,6 +75,21 @@ struct SettingsChannelScopeEditor: View {
         .buttonStyle(.settingsRowAction)
         .disabled(busy)
         .onChange(of: saved) { _, saved in draft = SettingsChannelScopeDraft(saved) }
+        .sheet(isPresented: $showChannelPicker) {
+            SettingsChannelRoutingPickerSheet(
+                kind: .channel,
+                channels: channelOptions,
+                state: channelLoadState,
+                retry: loadChannelOptions,
+                onSelect: { id, _ in
+                    _ = draft.add(id, platform: connection.platform)
+                    showChannelPicker = false
+                },
+                onTypedID: { id in
+                    _ = draft.add(id, platform: connection.platform)
+                }
+            )
+        }
     }
 
     private func choice(_ title: String, isListed: Bool) -> some View {
@@ -92,28 +109,45 @@ struct SettingsChannelScopeEditor: View {
         }
         ForEach(draft.scope.channelIDs, id: \.self) { id in
             HStack {
-                Text(id).font(.caption.monospaced()).foregroundStyle(palette.foreground.color)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(channelOptions.first(where: { $0.id == id })?.name ?? id)
+                        .font(.caption)
+                        .foregroundStyle(palette.foreground.color)
+                    if channelOptions.contains(where: { $0.id == id }) {
+                        Text(id).font(.caption.monospaced()).foregroundStyle(palette.foregroundMuted.color)
+                    }
+                }
                 Spacer(minLength: 8)
                 Button { draft.scope.channelIDs.removeAll { $0 == id } } label: {
                     SettingsOutlinedPillLabel(title: t("Remove"), compact: true)
                 }
             }
         }
-        HStack(spacing: 8) {
-            TextField(t("Channel or chat ID"), text: $channel)
-                .settingsBorderedInput(useScreenBackground: false)
-            Button {
-                if draft.add(channel, platform: connection.platform) { channel = "" }
-            } label: {
-                SettingsOutlinedPillLabel(title: t("Add"), compact: true)
-            }
-            .disabled(channel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        Button {
+            showChannelPicker = true
+            loadChannelOptions()
+        } label: {
+            SettingsOutlinedPillLabel(title: SettingsChannelRoutingL10n.channelPickerTitle(locale), compact: false)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .accessibilityLabel(SettingsChannelRoutingL10n.channelPickerTitle(locale))
     }
 
     private func save() {
         guard draft.isReadyToSave(platform: connection.platform) else { return }
         let scope = draft.scope
         Task { await model.run(.setScope(platform: connection.platform, connectionID: connection.id, scope: scope)) }
+    }
+
+    private func loadChannelOptions() {
+        channelLoadState = .loading
+        Task {
+            do {
+                channelOptions = try await model.loadChannelScopes(platform: connection.platform, connectionID: connection.id)
+                channelLoadState = .loaded
+            } catch {
+                channelLoadState = .failed
+            }
+        }
     }
 }

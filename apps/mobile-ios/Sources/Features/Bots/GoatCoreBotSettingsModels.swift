@@ -150,6 +150,59 @@ public enum SettingsBotChannelsSnapshot: Equatable, Sendable {
     case available(computer: String, connections: [SettingsBotChannelConnection])
 }
 
+public struct SettingsConnectorAccount: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let label: String
+    public let authKind: String
+    public let isDefault: Bool
+    public let needsSignIn: Bool
+    public init(id: String, label: String, authKind: String, isDefault: Bool = false, needsSignIn: Bool = false) {
+        self.id = id; self.label = label; self.authKind = authKind; self.isDefault = isDefault; self.needsSignIn = needsSignIn
+    }
+}
+
+public struct SettingsConnectorToolSummary: Identifiable, Equatable, Sendable {
+    public let toolName: String
+    public let actionClass: String
+    public var id: String { toolName }
+    public init(toolName: String, actionClass: String) { self.toolName = toolName; self.actionClass = actionClass }
+}
+
+public struct SettingsConnectorToolTier: Identifiable, Equatable, Sendable {
+    public let toolName: String
+    public let tier: String
+    public let updatedAtMs: Int64
+    public var id: String { toolName }
+    public init(toolName: String, tier: String, updatedAtMs: Int64) {
+        self.toolName = toolName; self.tier = tier; self.updatedAtMs = updatedAtMs
+    }
+}
+
+public struct SettingsConnectorBotReadOnlyAllow: Identifiable, Equatable, Sendable {
+    public let botID: String
+    public let connectorID: String
+    public let accountID: String
+    public let toolName: String
+    public var id: String { "\(botID):\(connectorID):\(accountID):\(toolName)" }
+    public init(botID: String, connectorID: String, accountID: String, toolName: String) {
+        self.botID = botID; self.connectorID = connectorID; self.accountID = accountID; self.toolName = toolName
+    }
+}
+
+public enum SettingsConnectorAccountMutation: Equatable, Sendable {
+    case addOrRename(accountID: String, label: String)
+    case setDefault(accountID: String)
+    case remove(accountID: String)
+}
+
+public enum SettingsConnectorDetailAction: Equatable, Sendable {
+    case setToolTier(connectorID: String, toolName: String, tier: String?)
+    case setDefaultWriteTier(String?)
+    case revokeBotReadOnlyAllow(SettingsConnectorBotReadOnlyAllow)
+    case updateConnector(connectorID: String, customInstructions: String?, accountAction: SettingsConnectorAccountMutation?)
+    case completeOAuthCallback(callbackURL: String)
+}
+
 // RN: useMobileConnectors.ts:43-60, 147-154 and 190-201.
 public struct SettingsBotConnector: Identifiable, Equatable, Sendable {
     public let id: String
@@ -161,10 +214,18 @@ public struct SettingsBotConnector: Identifiable, Equatable, Sendable {
     public let oauthSupported: Bool
     public let surfaceHash: String?
     public let catalogPresetID: String?
-    public init(id: String, displayName: String, enabled: Bool, onboardingState: String, health: String, healthDetail: String? = nil, oauthSupported: Bool = false, surfaceHash: String? = nil, catalogPresetID: String? = nil) {
+    public let customInstructions: String?
+    public let accounts: [SettingsConnectorAccount]
+    public let connectorTools: [SettingsConnectorToolSummary]
+    public let toolTiers: [SettingsConnectorToolTier]
+    public let botReadOnlyAllows: [SettingsConnectorBotReadOnlyAllow]
+    public let defaultWriteTier: String?
+    public init(id: String, displayName: String, enabled: Bool, onboardingState: String, health: String, healthDetail: String? = nil, oauthSupported: Bool = false, surfaceHash: String? = nil, catalogPresetID: String? = nil, customInstructions: String? = nil, accounts: [SettingsConnectorAccount] = [], connectorTools: [SettingsConnectorToolSummary] = [], toolTiers: [SettingsConnectorToolTier] = [], botReadOnlyAllows: [SettingsConnectorBotReadOnlyAllow] = [], defaultWriteTier: String? = nil) {
         self.id = id; self.displayName = displayName; self.enabled = enabled
         self.onboardingState = onboardingState; self.health = health; self.healthDetail = healthDetail
         self.oauthSupported = oauthSupported; self.surfaceHash = surfaceHash; self.catalogPresetID = catalogPresetID
+        self.customInstructions = customInstructions; self.accounts = accounts; self.connectorTools = connectorTools
+        self.toolTiers = toolTiers; self.botReadOnlyAllows = botReadOnlyAllows; self.defaultWriteTier = defaultWriteTier
     }
 }
 public enum SettingsBotConnectorsSnapshot: Equatable, Sendable {

@@ -334,6 +334,10 @@ final class Wave12AGoatBotFullTests: XCTestCase {
         XCTAssertTrue(viewModel.attachments.isEmpty)
         let big = Data(count: GoatBotAttachmentLimits.maxImageBytes + 1)
         viewModel.stageData(big, fileName: "huge.png", mimeType: "image/png", failureTitle: GoatBotChatCopy.attachFailed)
+        // A photo this large is made smaller first, away from the main thread. This one is no picture.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        // discipline-allow: test-fixed-sleep looks again until the photo is settled, with a deadline
+        while viewModel.attachmentsBeingFitted > 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(viewModel.attachmentAlert?.message, "'huge.png' exceeds the 10 MB attachment limit.")
     }
     // C-gate P1-1: RN drops the draft when the chat changes (useGoatBotDraftOwner.ts:40-66).

@@ -48,6 +48,10 @@ struct SettingsBotHomePage: View {
                         SettingsBotModelsHost(makeModel: { models(id) }).id(id)
                     }
                     if snapshot.resolutionKnown, let id = snapshot.homeID,
+                       snapshot.targets.contains(where: { $0.id == id && $0.connected }), let tools = model.tools {
+                        SettingsBotToolsHost(makeModel: { tools(id) }).id(id)
+                    }
+                    if snapshot.resolutionKnown, let id = snapshot.homeID,
                        snapshot.targets.contains(where: { $0.id == id && $0.connected }), let api = model.api {
                         SettingsBotApiHost(makeModel: { api(id) }).id(id)
                     }

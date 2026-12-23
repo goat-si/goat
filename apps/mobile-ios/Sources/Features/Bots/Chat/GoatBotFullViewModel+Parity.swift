@@ -107,7 +107,9 @@ extension GoatBotFullViewModel {
             next.queueFailed = false
         }
         if !state.isHomeOffline { next.homeMoveError = nil }
+        let hasNewsOfBriefing = next.live.briefing != parity.live.briefing
         parity = next
+        if hasNewsOfBriefing { applyPushedBriefing(state.briefing) }
         if state.isHomeOffline != wasOffline {
             bot?.isConnected = !state.isHomeOffline
             pumpOutbox()
@@ -218,9 +220,9 @@ extension GoatBotFullViewModel {
         let started = threads.filter { !shown.contains(raw($0.id)) && lineage.isStarted($0, by: chatIDs) }
         let toApprove = started.filter { $0.status == .approval }
         let toAnswer = started.filter { $0.status == .input }
-        let inChat = approvals.count + parity.live.childApprovals.count + questions.count
+        let inChat = approvals.count + parity.live.childApprovals.count + questions.count + personRequests.count
         let text = copy.waiting(
-            approvals: approvals.count + parity.live.childApprovals.count + toApprove.count, answers: questions.count + toAnswer.count
+            approvals: approvals.count + parity.live.childApprovals.count + toApprove.count, answers: questions.count + personRequests.count + toAnswer.count
         )
         if !text.isEmpty {
             let action: GoatBotHomeStatusLine.Action? = inChat > 0 ? .openChat : (toApprove + toAnswer).first.map { .openThread($0.id) }

@@ -253,6 +253,8 @@ public struct GoatBotParityState: Sendable, Equatable {
     public var canSendDrafts = false
     /// The bot has a conversation of its own on a computer with boards.
     var offersBoard = false
+    /// The main bot's briefing as its computer last pushed it, for its own conversation only.
+    var briefing: GoatBotBriefingPush?
 
     public init() {}
 }

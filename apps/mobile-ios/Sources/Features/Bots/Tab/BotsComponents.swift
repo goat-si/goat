@@ -13,6 +13,7 @@ struct BotsRosterColumn: View {
     let now: Date
     /// The workspace's machines; a bot's machine is named from them by id.
     let machines: [MachineSummary]
+    var showMachineName: Bool = false
     var precomputedMachineNamesByID: [String: String]? = nil
     var loadAvatar: BotAvatarImageLoader? = nil
     let onOpen: (BotRosterEntry) -> Void
@@ -176,7 +177,8 @@ struct BotsRosterColumn: View {
             isMain: isMain,
             now: now,
             machineNamesByID: machineNamesByID,
-            locale: effectiveLocale
+            locale: effectiveLocale,
+            includeMachineName: showMachineName
         )
     }
 

@@ -933,13 +933,13 @@ final class Build20BotsCrossProviderTests: XCTestCase {
 
         // Clear quote draft so editMessageAction can proceed without triggering the unsent-draft guard.
         vm.composerText = ""
-        // Server cancel_queued success removes row and editMessageAction loads text into composer
+        // Editing loads the text into the composer. The message stays in the queue, with its files, until Send (Build 26 D2-NEW-01).
         await service.setCancelQueuedError(nil)
         await vm.editMessageAction(rowID: "inp-server-9")
         let cancels = await service.cancelQueuedCalls
-        XCTAssertEqual(cancels, ["inp-server-9", "inp-server-9"])
+        XCTAssertEqual(cancels, ["inp-server-9"])
         XCTAssertEqual(vm.composerText, "Queued msg")
-        XCTAssertFalse(vm.rows.contains(where: { $0.id == "inp-server-9" }))
+        XCTAssertTrue(vm.rows.contains(where: { $0.id == "inp-server-9" }))
 
         // Live RPC cancel_queued includes machine for remote Pool Hub bot
         let (client, bridge) = Self.makeClient()

@@ -25,6 +25,11 @@ public protocol SettingsConnectorComputersServing: Sendable {
     func performConnectorAction(environmentID: String, _ action: SettingsConnectorAction) async throws -> URL?
 }
 
+public protocol SettingsConnectorDetailsServing: Sendable {
+    func performSettingsConnectorDetailAction(_ action: SettingsConnectorDetailAction) async throws
+    func performConnectorDetailAction(environmentID: String, _ action: SettingsConnectorDetailAction) async throws
+}
+
 extension LiveGoatCoreClient: SettingsConnectorComputersServing {
     public func connectorComputers() async throws -> [SettingsConnectorComputer]? {
         let state = botSettingsMachineSnapshot()
@@ -60,14 +65,31 @@ extension GoatCoreClientForwarding {
     public func performConnectorAction(environmentID: String, _ action: SettingsConnectorAction) async throws -> URL? {
         try await connectorTarget("managing connectors").performConnectorAction(environmentID: environmentID, action)
     }
+
+    private func connectorDetailsTarget(_ operation: String) async throws -> any SettingsConnectorDetailsServing {
+        guard let target = try await forwardingTarget(operation: operation) as? any SettingsConnectorDetailsServing else {
+            throw GoatCoreError.coreBindingNotAttached(operation: operation)
+        }
+        return target
+    }
+
+    public func performConnectorDetailAction(environmentID: String, _ action: SettingsConnectorDetailAction) async throws {
+        try await connectorDetailsTarget("managing connector details").performConnectorDetailAction(environmentID: environmentID, action)
+    }
+
+    public func performSettingsConnectorDetailAction(_ action: SettingsConnectorDetailAction) async throws {
+        try await connectorDetailsTarget("managing connector details").performSettingsConnectorDetailAction(action)
+    }
 }
 
 extension CutoverGatedGoatCoreClient: SettingsConnectorComputersServing {}
 extension DeferredLiveGoatCoreClient: SettingsConnectorComputersServing {}
+extension CutoverGatedGoatCoreClient: SettingsConnectorDetailsServing {}
+extension DeferredLiveGoatCoreClient: SettingsConnectorDetailsServing {}
 
 /// Live `GoatCoreBotSettingsCalling` bindings for Settings > Connectors over Pen HTTP
 /// (`/api/connectors/*`) plus shared Noise-authenticated Pen HTTP helpers.
-extension LiveGoatCoreClient {
+extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
     func makePenHttpRequest(
         environmentID: String,
         method: String,
@@ -178,7 +200,7 @@ extension LiveGoatCoreClient {
             path: "/api/connectors/bots"
         )
         lock.withLock { lastConnectorsEnvironmentID = connectedEnv }
-        let connectors = Self.parseConnectors(snapshotObj["connectors"] as? [[String: Any]] ?? [])
+        let connectors = Self.parseConnectorSnapshot(snapshotObj)
         let bots = Self.parseConnectorBots(botsObj?["bots"] as? [[String: Any]] ?? [])
         let grants = Self.parseConnectorGrants(snapshotObj["standingGrants"] as? [[String: Any]] ?? [])
         let approvals = Self.parseConnectorApprovals(snapshotObj["pendingApprovals"] as? [[String: Any]] ?? [])
@@ -214,6 +236,49 @@ extension LiveGoatCoreClient {
             throw GoatCoreError.rpcFailure(message: "No paired computer available.")
         }
         return try await performConnectorAction(environmentID: envID, action)
+    }
+
+    public func performSettingsConnectorDetailAction(_ action: SettingsConnectorDetailAction) async throws {
+        guard let envID = resolveBotSettingsConnectorsEnvironmentID(preferLoaded: true) else {
+            throw GoatCoreError.rpcFailure(message: "No paired computer available.")
+        }
+        try await performConnectorDetailAction(environmentID: envID, action)
+    }
+
+    public func performConnectorDetailAction(environmentID: String, _ action: SettingsConnectorDetailAction) async throws {
+        let connectedEnv = try requireConnectedBotSettingsEnvironment(environmentID)
+        let request = Self.connectorDetailRequest(action)
+        _ = try await performPenHttpJSON(environmentID: connectedEnv, method: "POST", path: request.path, body: request.body)
+    }
+
+    static func connectorDetailRequest(_ action: SettingsConnectorDetailAction) -> (path: String, body: [String: Any]) {
+        switch action {
+        case let .setToolTier(connectorID, toolName, tier):
+            return (
+                "/api/connectors/tool-tiers",
+                ["connectorId": connectorID, "toolName": toolName, "tier": tier ?? NSNull()]
+            )
+        case let .setDefaultWriteTier(tier):
+            return ("/api/connectors/default-write-tier", ["tier": tier ?? NSNull()])
+        case let .revokeBotReadOnlyAllow(record):
+            return (
+                "/api/connectors/bot-readonly-allows/revoke",
+                ["botId": record.botID, "connectorId": record.connectorID, "accountId": record.accountID, "toolName": record.toolName]
+            )
+        case let .updateConnector(connectorID, customInstructions, accountAction):
+            var body: [String: Any] = ["connectorId": connectorID]
+            if let customInstructions { body["customInstructions"] = customInstructions }
+            if let accountAction {
+                body["accountAction"] = switch accountAction {
+                case let .addOrRename(accountID, label): ["action": "add_or_rename", "accountId": accountID, "label": label]
+                case let .setDefault(accountID): ["action": "set_default", "accountId": accountID]
+                case let .remove(accountID): ["action": "remove", "accountId": accountID]
+                }
+            }
+            return ("/api/connectors/update", body)
+        case let .completeOAuthCallback(callbackURL):
+            return ("/api/connectors/oauth/complete", ["callbackUrl": callbackURL])
+        }
     }
 
     public func performConnectorAction(environmentID: String, _ action: SettingsConnectorAction) async throws -> URL? {
@@ -361,7 +426,29 @@ extension LiveGoatCoreClient {
         return result
     }
 
-    private static func parseConnectors(_ raw: [[String: Any]]) -> [SettingsBotConnector] {
+    static func parseConnectorSnapshot(_ snapshot: [String: Any]) -> [SettingsBotConnector] {
+        let toolsByConnector = (snapshot["connectorTools"] as? [String: Any] ?? [:]).reduce(into: [String: [SettingsConnectorToolSummary]]()) { result, entry in
+            result[entry.key] = parseConnectorTools(entry.value as? [[String: Any]] ?? [])
+        }
+        let tiersByConnector = parseConnectorToolTiers(snapshot["toolTiers"] as? [[String: Any]] ?? [])
+        let allowsByConnector = parseBotReadOnlyAllows(snapshot["botReadOnlyAllows"] as? [[String: Any]] ?? [])
+        let defaultWriteTier = LiveGoatCoreClientBotSettingsStore.nonEmpty(snapshot["defaultWriteTier"])
+        return parseConnectors(
+            snapshot["connectors"] as? [[String: Any]] ?? [],
+            toolsByConnector: toolsByConnector,
+            tiersByConnector: tiersByConnector,
+            allowsByConnector: allowsByConnector,
+            defaultWriteTier: defaultWriteTier
+        )
+    }
+
+    private static func parseConnectors(
+        _ raw: [[String: Any]],
+        toolsByConnector: [String: [SettingsConnectorToolSummary]],
+        tiersByConnector: [String: [SettingsConnectorToolTier]],
+        allowsByConnector: [String: [SettingsConnectorBotReadOnlyAllow]],
+        defaultWriteTier: String?
+    ) -> [SettingsBotConnector] {
         raw.compactMap { obj in
             guard let id = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["id"]) else { return nil }
             let spec = obj["spec"] as? [String: Any]
@@ -378,8 +465,57 @@ extension LiveGoatCoreClient {
                 healthDetail: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["healthDetail"]),
                 oauthSupported: oauthSupported,
                 surfaceHash: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["surfaceHash"]),
-                catalogPresetID: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["catalogPresetId"])
+                catalogPresetID: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["catalogPresetId"]),
+                customInstructions: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["customInstructions"]),
+                accounts: parseConnectorAccounts(obj["accounts"] as? [[String: Any]] ?? []),
+                connectorTools: toolsByConnector[id] ?? [],
+                toolTiers: tiersByConnector[id] ?? [],
+                botReadOnlyAllows: allowsByConnector[id] ?? [],
+                defaultWriteTier: defaultWriteTier
             )
+        }
+    }
+
+    private static func parseConnectorAccounts(_ raw: [[String: Any]]) -> [SettingsConnectorAccount] {
+        raw.compactMap { obj in
+            guard let id = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["id"]) else { return nil }
+            return SettingsConnectorAccount(
+                id: id,
+                label: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["label"]) ?? id,
+                authKind: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["authKind"]) ?? "unknown",
+                isDefault: (obj["isDefault"] as? Bool) ?? false,
+                needsSignIn: (obj["needsSignIn"] as? Bool) ?? false
+            )
+        }
+    }
+
+    private static func parseConnectorTools(_ raw: [[String: Any]]) -> [SettingsConnectorToolSummary] {
+        raw.compactMap { obj in
+            guard let toolName = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["toolName"]) else { return nil }
+            return SettingsConnectorToolSummary(
+                toolName: toolName,
+                actionClass: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["actionClass"]) ?? "unknown"
+            )
+        }
+    }
+
+    private static func parseConnectorToolTiers(_ raw: [[String: Any]]) -> [String: [SettingsConnectorToolTier]] {
+        raw.reduce(into: [String: [SettingsConnectorToolTier]]()) { result, obj in
+            guard let connectorID = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["connectorId"]),
+                  let toolName = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["toolName"]),
+                  let tier = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["tier"]) else { return }
+            let updatedAtMs = (obj["updatedAtMs"] as? NSNumber)?.int64Value ?? 0
+            result[connectorID, default: []].append(SettingsConnectorToolTier(toolName: toolName, tier: tier, updatedAtMs: updatedAtMs))
+        }
+    }
+
+    private static func parseBotReadOnlyAllows(_ raw: [[String: Any]]) -> [String: [SettingsConnectorBotReadOnlyAllow]] {
+        raw.reduce(into: [String: [SettingsConnectorBotReadOnlyAllow]]()) { result, obj in
+            guard let connectorID = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["connectorId"]),
+                  let botID = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["botId"]),
+                  let accountID = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["accountId"]),
+                  let toolName = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["toolName"]) else { return }
+            result[connectorID, default: []].append(SettingsConnectorBotReadOnlyAllow(botID: botID, connectorID: connectorID, accountID: accountID, toolName: toolName))
         }
     }
 
