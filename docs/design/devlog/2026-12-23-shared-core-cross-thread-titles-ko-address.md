@@ -72,6 +72,15 @@ Round 1, independent reviewer (Opus 5.6, high), 2026-12-23, on `5118578277`. FAI
 - P3, fixed. A lost dot, one bot id on two machines, a case named `None` (now `StayInChat`) and a comment that promised more
   than the code.
 
+Round 2, same reviewer, on `362959fb03`. PASS with no P0 or P1, three P2 and four P3.
+
+- P2, fixed after the review with vectors. Rust did not say that a placed local card is on this machine, so the first
+  title fix worked in TypeScript only. A stray quote in front of a quoted name leaked its value in Rust. A preview chunk
+  that fails to load now leaves the generic line instead of failing the page.
+- P3, fixed. Users in links of any scheme, more variable names and prefixes, a hyphen in a private key's label, counts and
+  scopes that were redacted, and JSON text inside a call read by one side only. Left open: `password=<value>` with angle
+  brackets.
+
 ## Verification Proofs
 
 PENDING

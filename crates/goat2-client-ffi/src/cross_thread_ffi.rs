@@ -26,8 +26,7 @@ pub struct FfiFeedThreadName {
 }
 
 /// One loaded feed row, in feed order. Rows that say nothing about another thread can be left out.
-// UniFFI lifts the item by value, so it cannot be boxed here.
-#[allow(clippy::large_enum_variant)]
+#[allow(clippy::large_enum_variant)] // discipline-allow: suppression-reason UniFFI enum variants cannot be boxed
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiCrossThreadFeedEntry {
     /// A dynamic_tool or thread_created item. output_json is the output, or outputMeta when the output was left out.

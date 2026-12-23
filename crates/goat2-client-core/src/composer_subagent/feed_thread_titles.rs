@@ -252,13 +252,12 @@ pub fn collect_cross_thread_targets(entries: &[CrossThreadFeedEntry]) -> Vec<Tur
     if targets.iter().any(|target| target.title.is_none()) {
         let index = FeedThreadTitleIndex::build(entries);
         for target in targets.iter_mut().filter(|target| target.title.is_none()) {
-            target.title = index
-                .title_of(
-                    &target.thread_id,
-                    target.host.as_deref(),
-                    target.node_id.as_deref(),
-                )
-                .map(str::to_owned);
+            // A whole result without a machine says the thread runs on this one.
+            let place = match Place::named(target.host.as_deref(), target.node_id.as_deref()) {
+                Place::Unknown if target.placed => Place::Here,
+                place => place,
+            };
+            target.title = index.title_at(&target.thread_id, place).map(str::to_owned);
         }
     }
     targets

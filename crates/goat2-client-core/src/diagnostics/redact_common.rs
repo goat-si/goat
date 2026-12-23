@@ -75,29 +75,23 @@ pub fn is_sensitive_key(key: &str) -> bool {
 }
 
 /// A name that means a secret wherever it stands, so "password:x" is one without a space after the colon. The other
-/// names also occur in "code:12" and "session:done".
+/// names also occur in "code:12", "max_tokens:4096" and "secrets:read".
 pub(super) fn is_strong_secret_key(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
-    [
-        "passw",
-        "passphrase",
-        "pwd",
-        "secret",
-        "token",
-        "api_key",
-        "api-key",
-        "apikey",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
+    ["passw", "passphrase", "pwd", "api_key", "api-key", "apikey"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+        || lower.ends_with("secret")
+        || lower.ends_with("token")
+        || is_secret_variable(key)
 }
 
-/// STRIPE_KEY and DB_PASS: a variable name in capitals. "primary_key" is a word of a schema.
+/// STRIPE_KEY and db_pass. A key counts only in capitals: "primary_key" is a word of a schema.
 pub(super) fn is_secret_variable(key: &str) -> bool {
-    ["_KEY", "_PASS", "_PWD"]
-        .iter()
-        .any(|end| key.ends_with(end))
-        && !key.bytes().any(|b| b.is_ascii_lowercase())
+    let lower = key.to_ascii_lowercase();
+    lower.ends_with("_pass")
+        || lower.ends_with("_pwd")
+        || (key.ends_with("_KEY") && !key.bytes().any(|b| b.is_ascii_lowercase()))
 }
 
 pub(super) fn is_key_char(b: u8) -> bool {

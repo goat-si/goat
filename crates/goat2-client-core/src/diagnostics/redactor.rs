@@ -6,7 +6,7 @@ use super::redact_common::{
     scan_escaped_quoted_value_fail_closed, scan_json_container_fail_closed,
     scan_quoted_value_fail_closed, scan_token_end, skip_ascii_ws, truncate_utf8,
 };
-use super::url_redact::{redact_http_headers, redact_urls_in_text};
+use super::url_redact::{redact_http_headers, redact_link_users, redact_urls_in_text};
 
 const AUTH_SCHEMES: &[&str] = &["bearer", "dpop", "basic"];
 
@@ -42,7 +42,9 @@ const KNOWN_SECRET_PREFIXES: &[&str] = &[
 ];
 
 /// Prefixes that also start ordinary names (npm_config_registry), with the length a key has at least.
-const LONG_SECRET_PREFIXES: &[&str] = &["npm_", "hf_", "ya29.", "lin_api_", "sk_test_"];
+const LONG_SECRET_PREFIXES: &[&str] = &[
+    "npm_", "hf_", "ya29.", "lin_api_", "sk_test_", "rk_test_", "SG.",
+];
 const LONG_SECRET_BODY: usize = 20;
 
 /// Scrub all recognized secret classes from arbitrary diagnostic text deterministically in strict
@@ -59,7 +61,7 @@ pub fn redact_text(input: &str) -> String {
     let step1 = redact_pem_private_keys(&bounded);
     let step2 = redact_http_headers(&step1);
     let step3 = redact_auth_schemes(&step2);
-    let step4 = redact_urls_in_text(&step3);
+    let step4 = redact_link_users(&redact_urls_in_text(&step3));
     let step5 = redact_jwts(&step4);
     let step6 = redact_kv_secrets(&step5);
     redact_known_prefixes(&step6)
@@ -236,8 +238,15 @@ pub(super) fn redact_kv_secrets_counted(input: &str) -> (String, usize) {
             } else {
                 quote_end
             };
-            // A stray quote (24" monitor, password="x") pairs with the one that opens a value: step over it.
-            if has_closing && ends_with_secret_key(&input[pos + 1..inner_end]) {
+            // A stray quote (24" monitor, password="x") pairs with the one that opens a value or a secret name: step
+            // over it.
+            let opens_secret = |quote: usize| {
+                let end = scan_quoted_value_fail_closed(bytes, quote);
+                match_quoted_kv(input, bytes, quote, end).is_some()
+            };
+            if has_closing
+                && (ends_with_secret_key(&input[pos + 1..inner_end]) || opens_secret(inner_end))
+            {
                 out.push('"');
                 pos += 1;
                 continue;
@@ -393,7 +402,7 @@ fn ends_with_secret_key(text: &str) -> bool {
     let Some(before) = text.strip_suffix(['=', ':']) else {
         return false;
     };
-    let before = before.trim_end();
+    let before = before.trim_end().trim_end_matches(['\'', '`', '*']);
     let key = before.trim_end_matches(|c: char| c.is_ascii() && is_key_char(c as u8));
     let key = &before[key.len()..];
     is_sensitive_key(key) || is_secret_variable(key)
@@ -421,7 +430,9 @@ fn match_unquoted_kv(
         b'=' => skip_ascii_ws(bytes, skip(sep_pos + 1, b"*")),
         b':' => {
             let after = skip(sep_pos + 1, b"*");
-            if !bytes.get(after)?.is_ascii_whitespace() && !is_strong_secret_key(key) {
+            let is_quoted = bytes[key_end] == b'\'';
+            if !bytes.get(after)?.is_ascii_whitespace() && !is_quoted && !is_strong_secret_key(key)
+            {
                 return None;
             }
             skip_ascii_ws(bytes, after)

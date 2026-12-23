@@ -15,6 +15,7 @@ import { cn } from "../../lib/utils";
 import { useQuietThreadShell, useTurnThreadCardPlace } from "../../state/entities";
 import { useTurnItemDetail, type TurnItemDetailSource } from "../../state/queries";
 import ChatMarkdown from "../ChatMarkdown.tsx";
+import { RenderErrorBoundary } from "../RenderErrorBoundary.tsx";
 import { Button } from "../ui/button";
 import { CrossThreadRow } from "../../timeline/CrossThreadRow.tsx";
 import { MESSAGE_HEADING_LEVEL } from "./TimelineRowParts";
@@ -150,7 +151,7 @@ function TurnThreadCard(props: {
         name={bot.name}
         title={t("chat.crossThread.sentTo", { name: bot.name })}
         machine={bot.machine?.name.trim() || machineName}
-        preview={sent || (target.sentText && !target.messagePreview ? <Suspense fallback={null}><SentTextPreview text={target.sentText} fallback={messaged} /></Suspense> : messaged)}
+        preview={sent || (target.sentText && !target.messagePreview ? <RenderErrorBoundary fallback={messaged}><Suspense fallback={null}><SentTextPreview text={target.sentText} fallback={messaged} /></Suspense></RenderErrorBoundary> : messaged)}
         status={status !== null && BOT_STATUS_SHOWN.has(status) ? t(STATUS[status]) : null}
         expanded={expanded}
         onToggle={() => setExpanded((value) => !value)}

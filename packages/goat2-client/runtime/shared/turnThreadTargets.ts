@@ -128,6 +128,8 @@ function record(value: unknown): JsonObject {
   return isRecord(read) ? read : {};
 }
 
+const child = (value: unknown): JsonObject => (isRecord(value) ? value : {});
+
 // Tool results arrive as the value itself, an MCP envelope, or JSON text inside one.
 function resultValue(output: unknown, depth = 0): unknown {
   if (depth > 4) return null;
@@ -135,7 +137,7 @@ function resultValue(output: unknown, depth = 0): unknown {
   if (!isRecord(output)) return output;
   if (isRecord(output.structuredContent)) return resultValue(output.structuredContent, depth + 1);
   if (output.status === "ok" && "value" in output) return resultValue(output.value, depth + 1);
-  if (Array.isArray(output.content)) return resultValue(record(output.content[0]).text ?? null, depth + 1);
+  if (Array.isArray(output.content)) return resultValue(child(output.content[0]).text ?? null, depth + 1);
   return output;
 }
 
@@ -173,13 +175,13 @@ export function readGoatThreadCall(item: TurnThreadItemInput): GoatThreadCall | 
   if (!isRecord(result)) return null;
   const placed = item.outputOmitted !== true;
   const rows = Array.isArray(result.threads) ? result.threads.filter(isRecord) : [result];
-  const askedHost = text(args.host) ?? text(record(args.target).host);
+  const askedHost = text(args.host) ?? text(child(args.target).host);
   const threads = rows.flatMap((thread): CalledThread[] => {
-    const started = record(thread.started);
+    const started = child(thread.started);
     const nodeId = text(thread.peerNodeId) ?? text(result.peerNodeId);
     const threadId =
       text(thread.threadId) ??
-      text(record(thread.thread).threadId) ??
+      text(child(thread.thread).threadId) ??
       text(thread.childThreadId) ??
       text(started.childThreadId) ??
       // A task's id is its thread's id, except on another machine or when it continues an earlier task.
