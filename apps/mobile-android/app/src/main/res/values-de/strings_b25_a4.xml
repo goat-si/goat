@@ -4,7 +4,8 @@
     <string name="b25_a4_key_enter">Eingabe</string>
     <string name="b25_a4_key_backspace">Rücktaste</string>
     <string name="b25_a4_key_tab">Tab</string>
-    <string name="b25_a4_key_escape">Esc</string>
+    <string name="b25_a4_key_escape">Escape</string>
+    <string name="b25_a4_key_esc">Esc</string>
     <string name="b25_a4_key_left">Pfeil nach links</string>
     <string name="b25_a4_key_up">Pfeil nach oben</string>
     <string name="b25_a4_key_down">Pfeil nach unten</string>
@@ -133,4 +134,5 @@
     <string name="b25_a4_status_closed">Geschlossen</string>
     <string name="b25_a4_status_error">Getrennt</string>
     <string name="b25_a4_session_status">%1$s, %2$s</string>
+    <string name="b25_a4_art_gone">Dieses Artefakt ist nicht mehr verfügbar. Kopiere deinen Text, um ihn zu behalten.</string>
 </resources>

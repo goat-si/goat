@@ -50,6 +50,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.media.ArtifactDetail
 import si.goat.mobile.core.media.ArtifactKeyValueStore
+import si.goat.mobile.core.media.ArtifactListRead
 import si.goat.mobile.core.media.ArtifactRecord
 import si.goat.mobile.core.media.ArtifactText
 import si.goat.mobile.core.media.ArtifactVersionRecord
@@ -66,6 +67,7 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.theme.LocalGoatTextAppearance
 import si.goat.mobile.features.artifacts.ArtifactCacheEpochStore
 import si.goat.mobile.features.artifacts.ArtifactDraftProblem
+import si.goat.mobile.features.artifacts.ArtifactDrafts
 import si.goat.mobile.features.artifacts.ArtifactInvalidationEvent
 import si.goat.mobile.features.artifacts.ArtifactParityHost
 import si.goat.mobile.features.artifacts.ArtifactSavedToWorkspace
@@ -75,6 +77,7 @@ import si.goat.mobile.features.artifacts.ResourcesArtifactStrings
 import si.goat.mobile.features.artifacts.RustWave2ArtifactsAdapter
 import si.goat.mobile.features.artifacts.SavableVisualCard
 import si.goat.mobile.features.artifacts.SavableVisualKind
+import si.goat.mobile.features.artifacts.SavedVisuals
 import si.goat.mobile.features.artifacts.artifactTitleFor
 import si.goat.mobile.features.artifacts.artifactVisualHtml
 import si.goat.mobile.features.artifacts.canEditText
@@ -82,6 +85,7 @@ import si.goat.mobile.features.artifacts.createArtifactCache
 import si.goat.mobile.features.artifacts.discardDraft
 import si.goat.mobile.features.artifacts.keepDraftText
 import si.goat.mobile.features.artifacts.leaveEdit
+import si.goat.mobile.features.artifacts.resumeDraft
 import si.goat.mobile.features.artifacts.saveDraft
 import si.goat.mobile.features.artifacts.setDraftText
 import si.goat.mobile.features.artifacts.standaloneVisualHtml
@@ -128,6 +132,8 @@ class Beta25A4SurfacesTest {
     fun tearDown() {
         ui?.close()
         ArtifactCacheEpochStore.resetForTesting()
+        ArtifactDrafts.clearForTests()
+        SavedVisuals.clearForTests()
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
     }
 
@@ -198,6 +204,44 @@ class Beta25A4SurfacesTest {
     }
 
     @Test
+    fun leavingTheScreenKeepsTheText() = editing { host, controller ->
+        controller.startEdit()
+        controller.setDraftText("mine")
+        controller.dispose()
+        // Another screen replaced the viewer. Opening the artifact again makes a new one.
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val again = ArtifactsController(
+            host = host, environmentId = "env-1", cache = createArtifactCache(MemoryKv(), "env-1"), scope = backgroundScope,
+            strings = ResourcesArtifactStrings(context.resources), dispatcher = dispatcher, hasInitialArtifact = true, ioDispatcher = dispatcher,
+        ).apply { resumeDraft("art_1") }
+        again.openArtifact(host.record(), connected = true)
+        assertEquals("mine", again.uiState.value.draft?.text)
+        again.saveDraft(connected = true)
+        assertEquals(listOf("first", "mine"), host.texts)
+        assertNull("saved text is not offered again", ArtifactDrafts.resume("env-1", "art_1"))
+        assertNull("another computer's artifact is another one", ArtifactDrafts.resume("env-2", "art_1"))
+    }
+
+    @Test
+    fun aDeletedArtifactLeavesTheTextToCopy() = editing { host, controller ->
+        controller.startEdit()
+        controller.setDraftText("mine")
+        controller.applyLiveInvalidation(ArtifactInvalidationEvent("env-1", host.record(), deleted = true, epoch = 1L))
+        assertNull(controller.uiState.value.draft)
+        assertEquals("mine", ArtifactDrafts.goneText("env-1", "art_1"))
+        assertNull(ArtifactDrafts.resume("env-1", "art_1"))
+    }
+
+    @Test
+    fun aDeletionFoundWhileSavingLeavesTheTextToCopy() = editing { host, controller ->
+        controller.startEdit()
+        controller.setDraftText("mine")
+        host.updateFailure = "artifact_not_found"
+        controller.saveDraft(connected = true)
+        assertEquals("mine", ArtifactDrafts.goneText("env-1", "art_1"))
+    }
+
+    @Test
     fun onlyTheNewestTextWithinTheLimitCanBeSaved() = editing { host, controller ->
         controller.startEdit()
         controller.setDraftText("한".repeat(400_000))
@@ -244,6 +288,17 @@ class Beta25A4SurfacesTest {
         shown.click("Save as artifact")
         shown.await("the saved state") { shown.has("Open artifact") }
         assertEquals(listOf("chart_json" to CHART), host.created.map { it.kind to it.text })
+    }
+
+    @Test
+    fun aRepeatedSaveFindsWhatTheFirstOneWrote() {
+        val host = Host().apply { loseNextAnswer = true }
+        val shown = render(host) { VisualCard(SavableVisualKind.HTML, "<b>once</b>", "Once") }
+        shown.click("Save as artifact")
+        shown.await("the failure") { shown.has("Could not save the artifact.") }
+        shown.click("Save as artifact")
+        shown.await("the saved state") { shown.has("Open artifact") }
+        assertEquals("no second copy", 1, host.created.size)
     }
 
     @Test
@@ -512,6 +567,7 @@ class Beta25A4SurfacesTest {
         val created = mutableListOf<Created>()
         var loseNextAnswer = false
         var refusal: String? = null
+        var updateFailure: String? = null
 
         fun save(text: String) { texts += text }
         fun record(id: String = "art_1", title: String = "Notes", kind: String = "markdown") = ArtifactRecord(
@@ -522,10 +578,13 @@ class Beta25A4SurfacesTest {
         override suspend fun getArtifact(environmentId: String, artifactId: String): HostCallResult<ArtifactDetail> =
             HostCallResult.Success(ArtifactDetail(record(), texts.indices.reversed().map { version(it + 1) }))
         override suspend fun readArtifactText(environmentId: String, artifactId: String, version: Int): HostCallResult<ArtifactText> =
-            HostCallResult.Success(ArtifactText(record(), version(version), texts[version - 1]))
+            HostCallResult.Success(ArtifactText(record(), version(version), if (artifactId == "art_1" && texts.isNotEmpty()) texts[version - 1] else created.last().text))
+        override suspend fun listArtifacts(environmentId: String): HostCallResult<ArtifactListRead> =
+            HostCallResult.Success(ArtifactListRead(created.mapIndexed { i, it -> record("art_${i + 1}", it.title, it.kind) }, complete = true))
 
         override suspend fun updateArtifact(environmentId: String, artifactId: String, expectedVersion: Int, text: String): HostCallResult<ArtifactWrite> {
             updates += expectedVersion to text
+            updateFailure?.let { return HostCallResult.Failure(HostCallError(code = it)) }
             if (expectedVersion != texts.size) return HostCallResult.Failure(HostCallError(code = "version_conflict"))
             save(text)
             if (loseNextAnswer) {
@@ -538,6 +597,10 @@ class Beta25A4SurfacesTest {
         override suspend fun createArtifact(environmentId: String, title: String, kind: String, text: String, threadId: String?, projectId: String?): HostCallResult<ArtifactWrite> {
             refusal?.let { return HostCallResult.Failure(HostCallError(code = "refused", message = it)) }
             created += Created(environmentId, title, kind, text, threadId)
+            if (loseNextAnswer) {
+                loseNextAnswer = false
+                return HostCallResult.Failure(HostCallError(code = "timeout"))
+            }
             return HostCallResult.Success(ArtifactWrite(record("art_${created.size}", title, kind), version(1), replayed = false))
         }
 

@@ -5,6 +5,7 @@
     <string name="b25_a4_key_backspace">Backspace</string>
     <string name="b25_a4_key_tab">Tab</string>
     <string name="b25_a4_key_escape">Esc</string>
+    <string name="b25_a4_key_esc">Esc</string>
     <string name="b25_a4_key_left">Seta para a esquerda</string>
     <string name="b25_a4_key_up">Seta para cima</string>
     <string name="b25_a4_key_down">Seta para baixo</string>
@@ -133,4 +134,5 @@
     <string name="b25_a4_status_closed">Fechado</string>
     <string name="b25_a4_status_error">Desconectado</string>
     <string name="b25_a4_session_status">%1$s, %2$s</string>
+    <string name="b25_a4_art_gone">Este artefato não está mais disponível. Copie seu texto para guardá-lo.</string>
 </resources>

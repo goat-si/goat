@@ -83,6 +83,19 @@ fun ArtifactViewerScreen(
         return
     }
 
+    ArtifactDrafts.goneText(args.environmentId, args.artifactId)?.let { text ->
+        val leave: () -> Unit = {
+            ArtifactDrafts.forget(args.environmentId, args.artifactId)
+            navigator.goBack()
+        }
+        ArtifactViewerPlaceholder(
+            title = stringResource(R.string.artifacts_default_title),
+            subtitle = args.machineLabel,
+            onBack = { navigator.goBack() },
+        ) { GoneArtifactText(text, onDiscard = leave) }
+        return
+    }
+
     when (val cacheState = rememberArtifactCache(host, args.environmentId)) {
         ArtifactCacheState.Denied -> {
             ArtifactViewerPlaceholder(
@@ -159,6 +172,7 @@ internal suspend fun loadInitialArtifact(
     when (result) {
         is HostCallResult.Success -> onArtifact(result.value.artifact)
         is HostCallResult.Failure -> {
+            if (result.error.isDenied || result.error.isNotFound) ArtifactDrafts.markGone(args.environmentId, args.artifactId)
             if (result.error.isDenied) withContext(Dispatchers.IO) { cache.clear() }
             onStatus(InitialLoadStatus.FAILED)
         }
@@ -304,7 +318,7 @@ private fun ScopedArtifactViewer(
             hasInitialArtifact = true,
             initialActions = args.showActions,
             onArtifactChange = { onTitleChange(it.title) },
-        )
+        ).apply { resumeDraft(initialArtifact.artifactId) }
     }
 
     DisposableEffect(controller) {
@@ -333,7 +347,8 @@ private fun ScopedArtifactViewer(
 
             controller.applyLiveInvalidation(event)
 
-            if (event.deleted && event.artifact.artifactId == initialArtifact.artifactId) {
+            val unsaved = ArtifactDrafts.goneText(args.environmentId, initialArtifact.artifactId) != null
+            if (event.deleted && event.artifact.artifactId == initialArtifact.artifactId && !unsaved) {
                 ArtifactNoticeStore.setNotice(strings.deletedNotice())
                 onBack()
             } else if (

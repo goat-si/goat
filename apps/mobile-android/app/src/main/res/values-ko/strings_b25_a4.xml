@@ -5,6 +5,7 @@
     <string name="b25_a4_key_backspace">백스페이스</string>
     <string name="b25_a4_key_tab">탭</string>
     <string name="b25_a4_key_escape">Esc</string>
+    <string name="b25_a4_key_esc">Esc</string>
     <string name="b25_a4_key_left">왼쪽 화살표</string>
     <string name="b25_a4_key_up">위쪽 화살표</string>
     <string name="b25_a4_key_down">아래쪽 화살표</string>
@@ -133,4 +134,5 @@
     <string name="b25_a4_status_closed">닫힘</string>
     <string name="b25_a4_status_error">연결 끊김</string>
     <string name="b25_a4_session_status">%1$s, %2$s</string>
+    <string name="b25_a4_art_gone">이 아티팩트를 더 이상 사용할 수 없어요. 텍스트를 보관하려면 복사하세요.</string>
 </resources>

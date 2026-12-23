@@ -5,6 +5,7 @@
     <string name="b25_a4_key_backspace">退格</string>
     <string name="b25_a4_key_tab">Tab</string>
     <string name="b25_a4_key_escape">Esc</string>
+    <string name="b25_a4_key_esc">Esc</string>
     <string name="b25_a4_key_left">左箭头</string>
     <string name="b25_a4_key_up">上箭头</string>
     <string name="b25_a4_key_down">下箭头</string>
@@ -133,4 +134,5 @@
     <string name="b25_a4_status_closed">已关闭</string>
     <string name="b25_a4_status_error">已断开</string>
     <string name="b25_a4_session_status">%1$s，%2$s</string>
+    <string name="b25_a4_art_gone">此工件已不可用。请复制你的文本以保留。</string>
 </resources>

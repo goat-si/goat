@@ -29,6 +29,8 @@ import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.LiveThreadsTerminalsStore
 import si.goat.mobile.features.devtools.TerminalT1FfiHooks
+import si.goat.mobile.features.devtools.terminal.TerminalKey
+import si.goat.mobile.features.devtools.terminal.TerminalSubscriptionRoutes
 import si.goat.mobile.features.devtools.terminal.TerminalViewModel
 import si.goat.mobile.features.devtools.terminal.terminalRawOutput
 
@@ -143,6 +145,28 @@ class Beta25TerminalLiveViewArtifactsTest {
         assertTrue(phone.client.sendTerminalInput("t1", "b") is CoreValueResult.Failure)
         assertTrue(phone.client.closeTerminalSession("t1") is CoreValueResult.Failure)
         assertEquals(listOf("a"), phone.allSent().filter { it.optString("type") == "terminal_input" }.map { it.getString("data") })
+    }
+
+    @Test
+    fun framesAroundAReconnectStayWithTheirComputer() {
+        val routes = TerminalSubscriptionRoutes()
+        val current = mutableMapOf<String, String>()
+        routes.currentSubscriptionId = { _, scope -> current[scope] }
+        val own = TerminalKey(STUDIO, "t1")
+        val mini = TerminalKey(MINI, "t1")
+        fun owner(subId: String) = routes.ownerOf(STUDIO, "t1", JSONObject().put("subId", subId))
+        fun follow(key: TerminalKey, subId: String) { routes.follow(key, STUDIO); routes.bind(key, subId); current[key.scopeId] = subId }
+        follow(own, "s1")
+        // The answer that names Mini's subscription is still on its way when its first frame arrives.
+        routes.follow(mini, STUDIO)
+        assertEquals(mini, owner("s2"))
+        routes.bind(mini, "s2")
+        // The connection comes back with new ids, and Mini's screen closes before a frame has used its new one.
+        current[own.scopeId] = "s3"
+        current[mini.scopeId] = "s4"
+        routes.release(mini, "s2")
+        assertEquals("a late frame is not shown on the Studio's screen", mini, owner("s4"))
+        assertEquals(own, owner("s3"))
     }
 
     // ---- #7062: a subscription resumes where the output on this phone ends ----

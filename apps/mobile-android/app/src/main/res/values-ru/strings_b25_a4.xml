@@ -4,7 +4,8 @@
     <string name="b25_a4_key_enter">Ввод</string>
     <string name="b25_a4_key_backspace">Backspace</string>
     <string name="b25_a4_key_tab">Tab</string>
-    <string name="b25_a4_key_escape">Esc</string>
+    <string name="b25_a4_key_escape">Escape</string>
+    <string name="b25_a4_key_esc">Esc</string>
     <string name="b25_a4_key_left">Стрелка влево</string>
     <string name="b25_a4_key_up">Стрелка вверх</string>
     <string name="b25_a4_key_down">Стрелка вниз</string>
@@ -133,4 +134,5 @@
     <string name="b25_a4_status_closed">Закрыт</string>
     <string name="b25_a4_status_error">Отключён</string>
     <string name="b25_a4_session_status">%1$s, %2$s</string>
+    <string name="b25_a4_art_gone">Этот артефакт больше недоступен. Скопируйте текст, чтобы сохранить его.</string>
 </resources>

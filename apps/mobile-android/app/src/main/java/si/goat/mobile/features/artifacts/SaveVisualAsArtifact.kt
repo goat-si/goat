@@ -17,12 +17,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,11 +30,14 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.security.MessageDigest
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import si.goat.mobile.R
+import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -58,15 +57,48 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 
 enum class SavableVisualKind(val wireKind: String) { HTML("html"), CHART("chart_json") }
 
-/** Artifacts saved from cards since the app started, so a card that scrolls away and back does not offer to save again. */
-private object SavedVisuals {
-    private const val MAX = 128
-    val artifactIds = mutableStateMapOf<String, String>()
+/** One card's save. [text] is what was sent, so that a repeated save can recognise what the first one wrote. */
+internal data class VisualSave(val saving: Boolean = false, val artifactId: String? = null, val failed: Boolean = false, val reason: String? = null, val text: String? = null)
 
-    fun remember(key: String, artifactId: String) {
-        if (artifactIds.size >= MAX) artifactIds.clear()
-        artifactIds[key] = artifactId
+/**
+ * Saves from cards since the app started. They run on when the card scrolls away, and a card that comes back shows what
+ * became of its save.
+ */
+internal object SavedVisuals {
+    private const val MAX = 128
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val saves = mutableStateMapOf<String, VisualSave>()
+
+    fun of(key: String): VisualSave = saves[key] ?: VisualSave()
+
+    fun save(key: String, host: ArtifactParityHost, environmentId: String, title: String, kind: String, threadId: String, build: suspend () -> String) {
+        val before = of(key)
+        if (before.saving || before.artifactId != null) return
+        if (saves.size >= MAX) saves.entries.filterNot { it.value.saving }.forEach { saves.remove(it.key) }
+        saves[key] = VisualSave(saving = true, text = before.text)
+        scope.launch {
+            val text = before.text ?: build()
+            saves[key] = VisualSave(saving = true, text = text)
+            // The answer of an earlier try can have been lost after the computer saved it.
+            val earlier = if (before.text != null) findSaved(host, environmentId, title, kind, text) else null
+            saves[key] = if (earlier != null) VisualSave(artifactId = earlier) else {
+                when (val result = safeArtifactCall { host.createArtifact(environmentId, title, kind, text, threadId = threadId) }) {
+                    is HostCallResult.Success -> VisualSave(artifactId = result.value.artifact.artifactId)
+                    is HostCallResult.Failure -> VisualSave(failed = true, reason = result.error.displayMessage, text = text)
+                }
+            }
+        }
     }
+
+    private suspend fun findSaved(host: ArtifactParityHost, environmentId: String, title: String, kind: String, text: String): String? {
+        val reader = host as? GoatRichContentHost ?: return null
+        val listed = (safeArtifactCall { reader.listArtifacts(environmentId) } as? HostCallResult.Success)?.value?.records.orEmpty()
+        return listed.filter { it.title == title && it.kind == kind && it.latestVersion == 1 }.sortedByDescending { it.createdAtMs }.take(3)
+            .firstOrNull { (safeArtifactCall { reader.readArtifactText(environmentId, it.artifactId, 1) } as? HostCallResult.Success)?.value?.text == text }
+            ?.artifactId
+    }
+
+    internal fun clearForTests() = saves.clear()
 }
 
 /**
@@ -109,28 +141,19 @@ private fun SaveVisualAction(
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val navigator = LocalGoatNavigator.current
-    val uiScope = rememberCoroutineScope()
     val key = remember(environmentId, threadId, kind, source) { visualKey(environmentId, threadId, kind, source) }
-    val savedId = SavedVisuals.artifactIds[key]
-    var saving by remember(key) { mutableStateOf(false) }
-    var failure by remember(key) { mutableStateOf<String?>(null) }
+    val state = SavedVisuals.of(key)
+    val saving = state.saving
+    val savedId = state.artifactId
     val untitled = stringResource(R.string.b25_a4_art_untitled)
-    val genericFailure = stringResource(R.string.b25_a4_art_save_failed)
+    val failure = if (state.failed) state.reason ?: stringResource(R.string.b25_a4_art_save_failed) else null
     val theme = remember(colors) { createGoatVizThemePayload(mobileHtmlRenderTheme(colors)) }
 
     fun save() {
-        saving = true
-        failure = null
-        uiScope.launch {
-            val name = artifactTitleFor(title, untitled)
-            val text = withContext(Dispatchers.Default) {
-                if (kind == SavableVisualKind.HTML) standaloneVisualHtml(context, source, name, theme) else source
-            }
-            when (val result = safeArtifactCall { host.createArtifact(environmentId, name, kind.wireKind, text, threadId = threadId) }) {
-                is HostCallResult.Success -> SavedVisuals.remember(key, result.value.artifact.artifactId)
-                is HostCallResult.Failure -> failure = result.error.displayMessage ?: genericFailure
-            }
-            saving = false
+        val name = artifactTitleFor(title, untitled)
+        val app = context.applicationContext
+        SavedVisuals.save(key, host, environmentId, name, kind.wireKind, threadId) {
+            if (kind == SavableVisualKind.HTML) withContext(Dispatchers.Default) { standaloneVisualHtml(app, source, name, theme) } else source
         }
     }
 

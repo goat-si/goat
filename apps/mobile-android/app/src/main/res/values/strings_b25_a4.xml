@@ -4,7 +4,8 @@
     <string name="b25_a4_key_enter">Enter</string>
     <string name="b25_a4_key_backspace">Backspace</string>
     <string name="b25_a4_key_tab">Tab</string>
-    <string name="b25_a4_key_escape">Esc</string>
+    <string name="b25_a4_key_escape">Escape</string>
+    <string name="b25_a4_key_esc">Esc</string>
     <string name="b25_a4_key_left">Left arrow</string>
     <string name="b25_a4_key_up">Up arrow</string>
     <string name="b25_a4_key_down">Down arrow</string>
@@ -133,4 +134,5 @@
     <string name="b25_a4_status_closed">Closed</string>
     <string name="b25_a4_status_error">Disconnected</string>
     <string name="b25_a4_session_status">%1$s, %2$s</string>
+    <string name="b25_a4_art_gone">This artifact is no longer available. Copy your text to keep it.</string>
 </resources>

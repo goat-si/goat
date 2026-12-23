@@ -4,7 +4,8 @@
     <string name="b25_a4_key_enter">Intro</string>
     <string name="b25_a4_key_backspace">Retroceso</string>
     <string name="b25_a4_key_tab">Tabulador</string>
-    <string name="b25_a4_key_escape">Esc</string>
+    <string name="b25_a4_key_escape">Escape</string>
+    <string name="b25_a4_key_esc">Esc</string>
     <string name="b25_a4_key_left">Flecha izquierda</string>
     <string name="b25_a4_key_up">Flecha arriba</string>
     <string name="b25_a4_key_down">Flecha abajo</string>
@@ -133,4 +134,5 @@
     <string name="b25_a4_status_closed">Cerrado</string>
     <string name="b25_a4_status_error">Desconectado</string>
     <string name="b25_a4_session_status">%1$s, %2$s</string>
+    <string name="b25_a4_art_gone">Este artefacto ya no está disponible. Copia tu texto para conservarlo.</string>
 </resources>

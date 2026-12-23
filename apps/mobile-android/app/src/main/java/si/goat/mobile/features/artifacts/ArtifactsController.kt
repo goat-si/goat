@@ -285,6 +285,7 @@ class ArtifactsController(
             if (!cache.current()) return@launch
             val id = event.artifact.artifactId
             if (event.deleted) {
+                ArtifactDrafts.markGone(environmentId, id)
                 withCacheIo { cache.remove(id) }
                 if (!cache.current()) return@launch
                 val viewerDeleted = mutableState.value.viewer?.artifact?.artifactId == id
@@ -378,6 +379,7 @@ class ArtifactsController(
     internal suspend fun stopOnDenial(result: HostCallResult<*>): Boolean {
         if (!cache.current()) return true
         if (result !is HostCallResult.Failure || !result.error.isDenied) return false
+        mutableState.value.draft?.let { ArtifactDrafts.markGone(environmentId, it.artifactId) }
         openSeq += 1
         readSeq += 1
         listSeq += 1
@@ -417,6 +419,7 @@ class ArtifactsController(
 
     private suspend fun stopOnMissing(result: HostCallResult<*>, artifactId: String): Boolean {
         if (result !is HostCallResult.Failure || !result.error.isNotFound) return false
+        ArtifactDrafts.markGone(environmentId, artifactId)
         openSeq += 1
         readSeq += 1
         listSeq += 1

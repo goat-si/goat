@@ -1,5 +1,6 @@
 package si.goat.mobile.features.artifacts
 
+import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.flow.update
 import si.goat.mobile.core.media.HostCallResult
 
@@ -31,6 +32,43 @@ data class ArtifactDraft(
     val canSave: Boolean get() = changed && !saving && latest == null
 }
 
+/**
+ * Changed texts, kept while the app runs. The screen that edits one goes away whenever another screen opens on top of it or
+ * replaces it, and the person has not agreed to lose anything then. Kept in memory only.
+ */
+internal object ArtifactDrafts {
+    private data class Kept(val draft: ArtifactDraft, val gone: Boolean)
+
+    private val kept = mutableStateMapOf<Pair<String, String>, Kept>()
+
+    fun keep(environmentId: String, draft: ArtifactDraft) {
+        val key = environmentId to draft.artifactId
+        if (draft.changed) kept[key] = Kept(draft, gone = false) else kept.remove(key)
+    }
+
+    fun forget(environmentId: String, artifactId: String) { kept.remove(environmentId to artifactId) }
+
+    /** The draft to continue with. Whether an interrupted save arrived is found out by saving again. */
+    fun resume(environmentId: String, artifactId: String): ArtifactDraft? =
+        kept[environmentId to artifactId]?.takeIf { !it.gone }?.draft?.copy(saving = false, confirmDiscard = false)
+
+    /** The artifact was deleted or may not be read any more. Its text can still be copied. */
+    fun markGone(environmentId: String, artifactId: String) {
+        val key = environmentId to artifactId
+        kept[key]?.let { kept[key] = it.copy(gone = true) }
+    }
+
+    fun goneText(environmentId: String, artifactId: String): String? = kept[environmentId to artifactId]?.takeIf { it.gone }?.draft?.text
+
+    internal fun clearForTests() = kept.clear()
+}
+
+/** Continues an edit that was left without an answer. */
+internal fun ArtifactsController.resumeDraft(artifactId: String) {
+    val draft = ArtifactDrafts.resume(environmentId, artifactId) ?: return
+    mutableState.update { it.copy(draft = draft, sheet = null) }
+}
+
 /** Only the newest version's text can be edited. An older one is restored first. */
 internal fun ArtifactsController.canEditText(state: ArtifactsUiState): Boolean {
     val viewer = state.viewer ?: return false
@@ -48,11 +86,15 @@ internal fun ArtifactsController.startEdit() = mutableState.update { state ->
     )
 }
 
-private inline fun ArtifactsController.updateDraft(artifactId: String? = null, crossinline change: (ArtifactDraft) -> ArtifactDraft?) =
+private inline fun ArtifactsController.updateDraft(artifactId: String? = null, crossinline change: (ArtifactDraft) -> ArtifactDraft?) {
+    val id = mutableState.value.draft?.artifactId?.takeIf { artifactId == null || it == artifactId } ?: return
     mutableState.update { state ->
-        val draft = state.draft?.takeIf { artifactId == null || it.artifactId == artifactId } ?: return@update state
+        val draft = state.draft?.takeIf { it.artifactId == id } ?: return@update state
         state.copy(draft = change(draft))
     }
+    val draft = mutableState.value.draft
+    if (draft == null) ArtifactDrafts.forget(environmentId, id) else ArtifactDrafts.keep(environmentId, draft)
+}
 
 internal fun ArtifactsController.setDraftText(text: String) = updateDraft { it.copy(text = text, problem = it.problem.takeIf { _ -> it.latest != null }) }
 
@@ -86,6 +128,11 @@ internal fun ArtifactsController.saveDraft(connected: Boolean) {
         val id = draft.artifactId
         val result = safeArtifactCall { parity.updateArtifact(environmentId, id, draft.baseVersion, draft.text) }
         if (stopOnWriteDenial(result)) return@launch
+        if (result is HostCallResult.Failure && result.error.isNotFound) {
+            ArtifactDrafts.markGone(environmentId, id)
+            mutableState.update { it.copy(draft = null) }
+            return@launch
+        }
         when (result) {
             is HostCallResult.Success -> {
                 updateDraft(id) { null }

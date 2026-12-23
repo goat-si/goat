@@ -1,5 +1,6 @@
 package si.goat.mobile.features.liveview.remotebrowser
 
+import si.goat.mobile.R
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -46,7 +47,7 @@ internal fun RemoteBrowserKeyRow(onKey: (RemoteBrowserKey) -> Unit, modifier: Mo
                     if (key.icon != null) {
                         Icon(key.icon, contentDescription = null, tint = colors.foreground, modifier = Modifier.size(18.dp))
                     } else {
-                        Text(label, maxLines = 1, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium, color = colors.foreground)
+                        Text(stringResource(R.string.b25_a4_key_esc), maxLines = 1, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium, color = colors.foreground)
                     }
                 }
             }

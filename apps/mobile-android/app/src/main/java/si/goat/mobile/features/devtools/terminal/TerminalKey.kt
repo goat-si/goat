@@ -73,7 +73,12 @@ internal class TerminalSubscriptionRoutes {
 
     /** Does nothing when another screen has subscribed to the terminal since. */
     fun release(key: TerminalKey, subId: String?) = synchronized(lock) {
-        if (followed[key]?.subId == subId) followed.remove(key)
+        val route = followed[key]?.takeIf { it.subId == subId } ?: return@synchronized
+        followed.remove(key)
+        // A new connection can have given the subscription a new id that no frame has used yet. Its frames may still come.
+        if (subId != null) {
+            currentSubscriptionId(route.transportEnvironmentId, key.scopeId)?.let { keyBySubscription[route.transportEnvironmentId to it] = key }
+        }
     }
 
     /** Whether [subId] is the subscription this phone follows [key] with now. */
@@ -95,7 +100,9 @@ internal class TerminalSubscriptionRoutes {
             candidates.isEmpty() -> direct
             candidates.size == 1 -> candidates.first()
             subId == null -> direct.takeIf { it in candidates }
+            // The first frame can be faster than the answer that names the subscription. Then it is the one still waiting.
             else -> candidates.firstOrNull { currentSubscriptionId(transportEnvironmentId, it.scopeId) == subId }
+                ?: candidates.singleOrNull { followed.getValue(it).subId == null }
         }
         if (owner != null && subId != null && owner in candidates) keyBySubscription[transportEnvironmentId to subId] = owner
         owner

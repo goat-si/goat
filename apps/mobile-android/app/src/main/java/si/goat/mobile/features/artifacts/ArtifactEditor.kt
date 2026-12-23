@@ -1,5 +1,7 @@
 package si.goat.mobile.features.artifacts
 
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -109,5 +111,27 @@ internal fun ArtifactEditor(draft: ArtifactDraft, controller: ArtifactsControlle
                 TextButton(onClick = controller::keepEditing) { Text(stringResource(R.string.b25_a4_art_keep_editing), color = colors.foreground) }
             },
         )
+    }
+}
+
+/** Changed text of an artifact that no longer exists for this phone. Back keeps it, Discard drops it. */
+@Composable
+internal fun GoneArtifactText(text: String, onDiscard: () -> Unit) {
+    val colors = GoatTheme.colors
+    val clipboard = LocalClipboardManager.current
+    Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        GoatFeedbackBanner(message = stringResource(R.string.b25_a4_art_gone), isDanger = true)
+        SelectionContainer(modifier = Modifier.weight(1f)) {
+            Text(
+                text,
+                style = GoatTokens.MonoStyle,
+                color = colors.foreground,
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            )
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+            GoatSecondaryButton(stringResource(R.string.b25_a4_art_discard), onClick = onDiscard, destructive = true)
+            GoatPrimaryButton(stringResource(R.string.action_copy), onClick = { clipboard.setText(AnnotatedString(text)) })
+        }
     }
 }

@@ -5,6 +5,7 @@
     <string name="b25_a4_key_backspace">Backspace</string>
     <string name="b25_a4_key_tab">Tab</string>
     <string name="b25_a4_key_escape">Esc</string>
+    <string name="b25_a4_key_esc">Esc</string>
     <string name="b25_a4_key_left">左矢印</string>
     <string name="b25_a4_key_up">上矢印</string>
     <string name="b25_a4_key_down">下矢印</string>
@@ -133,4 +134,5 @@
     <string name="b25_a4_status_closed">閉じた</string>
     <string name="b25_a4_status_error">切断</string>
     <string name="b25_a4_session_status">%1$s、%2$s</string>
+    <string name="b25_a4_art_gone">このアーティファクトは利用できなくなりました。テキストを残すにはコピーしてください。</string>
 </resources>
