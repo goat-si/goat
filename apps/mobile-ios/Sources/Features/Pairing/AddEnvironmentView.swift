@@ -56,6 +56,11 @@ public struct AddEnvironmentView: View {
                     .ignoresSafeArea(.keyboard)
             }
             .scrollDismissesKeyboard(.interactively)
+            .onChange(of: viewModel.isFirstConnection ? Greeting(face: room.face, width: room.width, text: room.text) : nil) { old, new in
+                // The page kept its place in the old layout, which can put the face under the top bar.
+                guard old != nil, new?.face != nil, !viewModel.isTyping else { return }
+                proxy.scrollTo(Self.pageAnchor, anchor: .top)
+            }
             .onChange(of: viewModel.scrollRequest) { _, request in
                 guard let request else { return }
                 switch request.target {
@@ -144,6 +149,9 @@ public struct AddEnvironmentView: View {
             }
         }
     }
+
+    /// What the greeting face was decided with.
+    private struct Greeting: Equatable { let face: CGFloat?; let width: CGFloat; let text: DynamicTypeSize? }
 
     private func openSettings() {
         #if canImport(UIKit) && !os(macOS)

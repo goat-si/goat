@@ -43,7 +43,8 @@ struct PairingManualSection: View {
                     placeholder: "goat2://pair?pen=…",
                     text: Binding(get: { viewModel.penLinkInput }, set: { viewModel.penLinkChanged($0) }),
                     isURL: true,
-                    onSubmit: { Task { await viewModel.submitPenLink() } }
+                    onSubmit: { Task { await viewModel.submitPenLink() } },
+                    onTyping: { viewModel.isTyping = $0 }
                 )
             }
             PairingPillButton(title: "Pair with link", tone: .primary, isDisabled: viewModel.penLinkSubmitDisabled) {
@@ -68,6 +69,19 @@ struct PairingManualSection: View {
     }
 }
 
+/// Says whether a field has the cursor.
+struct PairingTypingField: ViewModifier {
+    let onChange: (Bool) -> Void
+    @FocusState private var isFocused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focused($isFocused)
+            .onChange(of: isFocused) { _, focused in onChange(focused) }
+            .onDisappear { onChange(false) }
+    }
+}
+
 /// Label stacked above its field so long translations and large Dynamic Type never squeeze the input
 /// (RN PairingInputRow, PairingManualSection.tsx:8-35).
 struct PairingInputRow: View {
@@ -77,6 +91,7 @@ struct PairingInputRow: View {
     @Binding var text: String
     let isURL: Bool
     let onSubmit: (() -> Void)?
+    var onTyping: (Bool) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -85,6 +100,7 @@ struct PairingInputRow: View {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .accessibilityHidden(true)
             TextField(placeholder, text: $text)
+                .modifier(PairingTypingField(onChange: onTyping))
                 .font(.body)
                 .foregroundStyle(palette.foreground.color)
                 .autocorrectionDisabled()

@@ -460,6 +460,40 @@ final class BotFaceOnScreenTests: XCTestCase {
         }
     }
 
+    func testThePageGoesBackToTheTopWhenTheFaceIsDecidedAgain() async throws {
+        let model = pairing()
+        await open(model, on: .pro)
+        func page() throws -> UIScrollView { try XCTUnwrap(views(UIScrollView.self).max { $0.bounds.height < $1.bounds.height }) }
+        func offset() throws -> CGFloat { try page().contentOffset.y + page().adjustedContentInset.top }
+        try page().contentOffset.y += 90
+        await pass(0.2)
+        XCTAssertEqual(try offset(), 90, accuracy: 1)
+        model.isTyping = true
+        hold(.mini)
+        await waitUntilPolled("the face got smaller") { self.greeting == 72 }
+        await pass(0.3)
+        XCTAssertGreaterThan(try offset(), 20, "Nothing moves under a person who types")
+        model.isTyping = false
+        hold(.pro)
+        await waitUntilPolled("the face got larger") { self.greeting == 96 }
+        await waitUntilPolled("the page is at the top") { ((try? offset()) ?? 99) < 1 }
+    }
+
+    func testTheGreetingHoldsQuestionsUntilTheHopIsOverOrThePageIsLeft() async {
+        for leaves in [false, true] {
+            let model = pairing()
+            await open(model, on: .pro)
+            XCTAssertFalse(FirstPairingGreeting.shared.isRunning)
+            model.penView = .checking
+            await waitUntilPolled("it waits with the pairing") { FirstPairingGreeting.shared.isRunning }
+            model.penView = .paired(machineNodeId: nil)
+            await pass(1)
+            XCTAssertTrue(FirstPairingGreeting.shared.isRunning)
+            if leaves { window.rootViewController = UIViewController() }
+            await waitUntilPolled("it ends. Leaves: \(leaves)", timeout: .seconds(leaves ? 2 : 10)) { !FirstPairingGreeting.shared.isRunning }
+        }
+    }
+
     // MARK: - Touch
 
     func testAQuickLiftReachesTheFaceAfterTheTouchThatStartedIt() async {

@@ -54,6 +54,8 @@ public final class PairingViewModel: Identifiable {
     var pairedMachinesLoaded = false
     /// No computer was paired when this page opened. It stays so until the page closes, so the first one can be greeted.
     public private(set) var isFirstConnection = false
+    /// A field on the page has the cursor.
+    @ObservationIgnored var isTyping = false
 
     public private(set) var pairingReady = false
     public private(set) var machines: [MachineSummary] = []
@@ -139,7 +141,8 @@ public final class PairingViewModel: Identifiable {
         openedIntent ?? ConnectHubIntent.resolve(requested: route.intent, routeFor: route.routeFor, savedEnvironmentCount: machines.count)
     }
 
-    public var title: String { PairingCopy.title(for: intent) }
+    /// With nothing paired when the page opened, it is about the first machine until the page is left, also for a link.
+    public var title: String { PairingCopy.title(for: isFirstConnection ? .hub : intent) }
     public var scanHint: String { PairingCopy.scanHint(for: intent) }
     var selectingHub: Bool { intent == .hub || intent == .changeHub }
     public var cameraAvailable: Bool { services.camera.isCameraAvailable }
