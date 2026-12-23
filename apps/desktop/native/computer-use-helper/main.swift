@@ -810,6 +810,7 @@ final class DriverService {
           driver: McpWire(driver.input, failure: end),
           provider: McpWire(provider, failure: end),
           manifest: manifest,
+          readManifest: { [path = attachment.session.spec.manifestPath] in readNativeManifest(path) },
           flags: McpModeFlags(
             compact: attachment.session.spec.compact,
             readOnly: attachment.session.spec.readOnly),

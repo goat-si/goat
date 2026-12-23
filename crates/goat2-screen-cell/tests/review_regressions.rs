@@ -2704,6 +2704,141 @@ fn select_option_sends_the_title_and_refuses_bad_options_unsent() {
     );
 }
 
+/// Binds an app, answers one observe(), then answers each later call from `replies`, and returns
+/// the cell's value with the arguments of every call.
+fn delta_cell(id: &str, code: &str, replies: Vec<Value>) -> (Value, Vec<Value>) {
+    let mut p = ChildProcess::new();
+    p.cell(id, &format!("const app = await screen.app(); {code}"));
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":id,"callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let mut replies = replies.into_iter();
+    let mut calls = Vec::new();
+    loop {
+        let frame = p.next_work();
+        if frame["t"] != "call" {
+            assert_eq!(frame["t"], "result", "{frame}");
+            assert!(replies.next().is_none(), "every reply is used: {calls:?}");
+            return (frame["value"].clone(), calls);
+        }
+        let mut value = replies
+            .next()
+            .unwrap_or_else(|| panic!("unexpected call {frame}"));
+        if value.get("observationId").is_some() && value["basis"] != "notifications" {
+            value["targetRef"] = reference.clone();
+        }
+        calls.push(json!([frame["method"], frame["args"][0]]));
+        p.send(json!({"t":"reply","cellId":id,"callId":frame["callId"],"result":{"v":value}}));
+    }
+}
+
+fn seen(id: &str, name: &str) -> Value {
+    json!({"observationId":id,"mode":"full","indexedText":"- [1] AXButton","elements":[
+        {"index":1,"name":name,"role":"AXButton","ref":{"targetId":"one","observationId":id,"index":1}}]})
+}
+
+#[test]
+fn delta_reads_keep_the_latest_observation_when_nothing_was_read() {
+    let quiet = json!({"mode":"diff","observationId":"0b9ad3f6-5a0c-4d55-9f5b-0b8d3a1f7c11","axRevision":"a1b2c3d4.128",
+        "unchanged":true,"basis":"notifications","treeAgeMs":412,"nodeDelta":{"added":[],"changed":[],"removed":[]},"ms":2,"phases":{"driver":1}});
+    let first = seen("0b9ad3f6-5a0c-4d55-9f5b-0b8d3a1f7c11", "Apply");
+    let (value, calls) = delta_cell(
+        "delta-quiet",
+        "await app.observe(); const d = await app.observe({ mode: 'diff', deltaOnly: true }); await app.click(d.ref(1)); await app.click(1); return d;",
+        vec![first.clone(), quiet, json!({}), json!({})],
+    );
+    assert_eq!(value["unchanged"], true);
+    assert_eq!(value["axRevision"], "a1b2c3d4.128");
+    assert_eq!(
+        (&value["basis"], &value["treeAgeMs"]),
+        (&json!("notifications"), &json!(412))
+    );
+    assert_eq!(
+        (&value["added"], &value["changed"], &value["removed"]),
+        (&json!([]), &json!([]), &json!([]))
+    );
+    assert_eq!(
+        value["text"],
+        "No accessibility change reported since the tree read 412 ms ago."
+    );
+    // Four bytes to a token: under 150 tokens.
+    assert!(
+        value.to_string().len() < 600,
+        "{} bytes",
+        value.to_string().len()
+    );
+    assert_eq!(calls[1][0], "get_accessibility_tree");
+    let asked = &calls[1][1];
+    assert_eq!(
+        (
+            &asked["mode"],
+            &asked["deltaOnly"],
+            &asked["baseObservationId"]
+        ),
+        (&json!("diff"), &json!(true), &first["observationId"])
+    );
+    for click in &calls[2..] {
+        assert_eq!(
+            click[1]["elementRef"], first["elements"][0]["ref"],
+            "refs and numbers still name the same element"
+        );
+    }
+}
+
+#[test]
+fn delta_reads_after_a_change_return_only_the_nodes() {
+    let mut changed = seen("new", "Applied");
+    changed["mode"] = json!("full");
+    changed["indexedText"] = json!("the whole tree");
+    changed.as_object_mut().unwrap().extend(
+        json!({"unchanged":false,"basis":"tree","axRevision":"a.2","nodeDelta":{"added":[],"changed":[{"index":1,"role":"AXButton","name":"Applied"}],"removed":[4]},
+            "otherChanges":"+ Saved","renumbered":true,"resetReason":"full read: snapshot expired"}).as_object().unwrap().clone(),
+    );
+    let (value, calls) = delta_cell(
+        "delta-changed",
+        "await app.observe(); const d = await app.observe({ deltaOnly: true }); await app.click(1); return d;",
+        vec![seen("old", "Apply"), changed, json!({})],
+    );
+    assert_eq!(
+        value,
+        json!({"mode":"diff","observationId":"new","axRevision":"a.2","unchanged":false,"basis":"tree","added":[],
+            "changed":[{"index":1,"role":"AXButton","name":"Applied"}],"removed":[4],"renumbered":true,"text":"0 added, 1 changed, 1 removed\n+ Saved"})
+    );
+    assert_eq!(
+        calls[2][1]["elementRef"]["observationId"], "new",
+        "numbers come from the new read"
+    );
+}
+
+#[test]
+fn delta_reads_fall_back_on_hosts_without_them_and_refuse_other_options() {
+    let mut old_host = seen("new", "Apply");
+    old_host["mode"] = json!("diff");
+    old_host["indexedText"] = json!("~ [1] AXButton \"Apply\"");
+    let (value, _) = delta_cell(
+        "delta-old-host",
+        "await app.observe(); return await app.observe({ mode: 'diff', deltaOnly: true });",
+        vec![seen("old", "Apply"), old_host],
+    );
+    assert_eq!(
+        value,
+        json!({"mode":"diff","observationId":"new","unchanged":false,"added":[],"changed":[],"removed":[],
+            "resetReason":"this host has no delta reads","text":"~ [1] AXButton \"Apply\""})
+    );
+    let (value, calls) = delta_cell(
+        "delta-options",
+        r#"const codes = [];
+        for (const bad of [{deltaOnly:false},{deltaOnly:'true'},{mode:'full',deltaOnly:true},{mode:'query',deltaOnly:true},
+          {deltaOnly:true,diff:false},{deltaOnly:true,depth:2},{deltaOnly:true,query:{text:'a'}},{deltaOnly:true,baseObservationId:'x'}]) {
+          try { await app.observe(bad); codes.push('sent'); } catch (e) { codes.push(e.code + ':' + e.nothingSent); }
+        }
+        return [...new Set(codes)];"#,
+        vec![],
+    );
+    assert_eq!(value, json!(["invalid_argument:true"]));
+    assert!(calls.is_empty());
+}
+
 #[test]
 fn find_text_reads_once_first_and_returns_a_target_click_takes() {
     let mut p = ChildProcess::new();

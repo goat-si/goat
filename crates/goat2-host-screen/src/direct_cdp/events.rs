@@ -104,7 +104,7 @@ pub(super) fn handle_with_target(
         "Target.targetDestroyed" => {
             if let Some(target) = str_at(params, "/targetId") {
                 let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-                state.pending_pages.remove(target);
+                state.new_pages.forget(target);
                 let tab = state
                     .tabs
                     .values()
@@ -121,7 +121,7 @@ pub(super) fn handle_with_target(
             if let Some(target) = str_at(params, "/targetId") {
                 let tab_info = {
                     let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-                    state.pending_pages.remove(target);
+                    state.new_pages.forget(target);
                     let found = state
                         .tabs
                         .values()
@@ -541,13 +541,22 @@ fn on_attached(
                 .contains_key(id)
         });
         if ours && !has_opener {
-            browser
+            let page = super::new_pages::WaitingPage {
+                target_id,
+                session: child,
+                context_id: context_id.unwrap_or_default(),
+                blank: matches!(
+                    str_at(params, "/targetInfo/url"),
+                    None | Some("" | "about:blank")
+                ),
+            };
+            let fate = browser
                 .state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .pending_pages
-                .insert(target_id, child);
-            browser.attached.notify_waiters();
+                .new_pages
+                .attached(page, Instant::now());
+            browser.settle_page(fate);
             return;
         }
         if ours {

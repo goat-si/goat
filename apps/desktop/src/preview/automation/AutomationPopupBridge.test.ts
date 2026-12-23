@@ -390,6 +390,7 @@ describe("B-P1-2: AutomationPopupBridge + ManagedPopupRegistry wiring", () => {
     agentTabs.set("runtime-opener-external", {
       threadKey: "env:t-loopback",
       tabId: "bare-opener-external",
+      origin: "agent",
       generation: 1,
       controller: "agent",
       surfaceGeneration: 1,

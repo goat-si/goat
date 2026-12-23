@@ -231,8 +231,17 @@ const __enqueue = (method, arg) => new Promise((resolve, reject) => {
   __queued.push({ method, arg, resolve, reject, bindingKey: __referenceKeys.get(arg.targetRef) });
 });
 const __LIST_TAB_SUMMARY_KEYS = ['title', 'owner', 'loading', 'canGoBack', 'canGoForward', 'controller', 'navPhase', 'surfaceGeneration', 'kept', 'keptReason', 'isPopup', 'openerTabId', 'adopted', 'hidden'];
+// What an entry of screen.listTabs() also says about its tab: which browser holds it, and who opened it. A query cannot
+// choose by these, so they are taken only beside the entry's tabId.
+const __LIST_TAB_PLACE_KEYS = ['engine', 'backend', 'profile', 'origin', 'openedBy', 'externalTabId', 'isActive', 'pinned', 'windowMinimized', 'agentOwned'];
 const __tabQuery = (query) => {
   if (typeof query === 'string') return /^[a-z][a-z0-9+.-]*:/i.test(query) ? { url: query } : { tabId: query };
+  const listed = query !== null && typeof query === 'object' && typeof query.tabId === 'string' && query.tabId.length > 0 &&
+    __LIST_TAB_PLACE_KEYS.some((key) => query[key] !== undefined);
+  if (listed) {
+    __only('tab query', query, ['tabId', 'url', ...__LIST_TAB_SUMMARY_KEYS, ...__LIST_TAB_PLACE_KEYS]);
+    return { tabId: query.tabId };
+  }
   const checked = __only('tab query', query, ['tabId', 'url', 'mentionId', 'identity', ...__LIST_TAB_SUMMARY_KEYS]);
   const hasSummaryKey = __LIST_TAB_SUMMARY_KEYS.some((key) => checked[key] !== undefined);
   if (hasSummaryKey) {
@@ -1777,7 +1786,62 @@ const __target = (binding, note, owner, extraProps = {}) => {
     if (resolved && resolved.image) holdShot(resolved.image);
     return resolved;
   };
+  const defineRef = (shown, observation) => Object.defineProperty(shown, 'ref', { value: (index) => {
+    const found = observation.elements.find((item) => item.index === index);
+    if (!found) throw new ScreenError('stale_reference', 'No [' + index + '] in this observation.', true);
+    const handle = Object.freeze({ elementHandle: observation.observationId + ':' + index });
+    __handles.set(handle, Object.freeze({ ...found.ref }));
+    return handle;
+  }});
+  // app.observe({ mode: 'diff', deltaOnly: true }): only what changed since the latest observation.
+  const observeDelta = async (arg, allowWindowReplace) => {
+    __only('observe({ deltaOnly }) options', arg, ['mode', 'deltaOnly']);
+    if (arg.deltaOnly !== true || (arg.mode !== undefined && arg.mode !== 'diff'))
+      throw new ScreenError('invalid_argument', "Pass observe({ mode: 'diff', deltaOnly: true }); nothing was sent.", true);
+    const base = seen.observation;
+    let value;
+    let callId;
+    let observation;
+    try {
+      const reply = await __reply('get_accessibility_tree', [{ mode: 'diff', deltaOnly: true, ...(base ? { baseObservationId: base.observationId } : {}), ...(allowWindowReplace ? {} : { noWindowReplace: true }), ...(__debug ? { debug: true } : {}), targetRef: ref }]);
+      callId = __replyCallIds.get(reply);
+      value = reply.v;
+      // Nothing was read: the latest observation, its numbers and its handles still stand.
+      observation = value.basis === 'notifications' && base && value.observationId === base.observationId ? base : remember(value);
+    }
+    catch (raw) { seen.observation = undefined; __sharedObservations.delete(observationKey); throw __error(raw); }
+    // A host without delta reads answers with an ordinary observation.
+    const known = typeof value.unchanged === 'boolean';
+    const lists = known ? value.nodeDelta : undefined;
+    const { added = [], changed = [], removed = [] } = lists ?? {};
+    const text = value.basis === 'notifications' ? 'No accessibility change reported since the tree read ' + value.treeAgeMs + ' ms ago.'
+      : value.unchanged === true ? 'No change since the last read.'
+      : lists ? added.length + ' added, ' + changed.length + ' changed, ' + removed.length + ' removed' + (value.otherChanges ? '\n' + value.otherChanges : '')
+      : value.indexedText;
+    const resetReason = value.resetReason ?? (known ? undefined : 'this host has no delta reads');
+    const shown = {
+      mode: lists ? 'diff' : value.mode, observationId: value.observationId,
+      ...(value.axRevision !== undefined ? { axRevision: value.axRevision } : {}),
+      unchanged: value.unchanged === true,
+      ...(value.basis !== undefined ? { basis: value.basis } : {}),
+      ...(value.treeAgeMs !== undefined ? { treeAgeMs: value.treeAgeMs } : {}),
+      added, changed, removed,
+      ...(value.renumbered ? { renumbered: true } : {}),
+      ...(!lists && resetReason !== undefined ? { resetReason } : {}),
+      ...(value.scope !== undefined ? { scope: value.scope } : {}),
+      ...(value.truncated ? { truncated: true, ...(value.omitted !== undefined ? { omitted: value.omitted } : {}) } : {}),
+      text,
+    };
+    for (const key of ['warnings', 'otherWindows', 'windowReplaced'])
+      if (value[key] !== undefined) shown[key] = value[key];
+    __doneCallIds.set(shown, callId);
+    defineRef(shown, observation);
+    __remember({ call: 'observe', mode: shown.mode, text: String(text).slice(0, 4000) });
+    return shown;
+  };
   const runObserve = async (arg = {}, allowWindowReplace = true) => {
+    if (!tab && arg !== null && typeof arg === 'object' && !Array.isArray(arg) && 'deltaOnly' in arg)
+      return observeDelta(arg, allowWindowReplace);
     const isTabModernObserve = tab && arg !== null && typeof arg === 'object' && !Array.isArray(arg) &&
       ('baseObservationId' in arg || 'selector' in arg) && !('mode' in arg) && !('ref' in arg) && !('elementRef' in arg) &&
       !('point' in arg) && !('x' in arg) && !('targetRef' in arg) &&
@@ -1873,13 +1937,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (key in shown) Object.defineProperty(shown, key, { value: shown[key], enumerable: false });
     // Cells written before text read indexedText; it is not enumerable, so results do not carry it twice.
     Object.defineProperty(shown, 'indexedText', { value: indexedText, enumerable: false });
-    Object.defineProperty(shown, 'ref', { value: (index) => {
-      const found = observation.elements.find((item) => item.index === index);
-      if (!found) throw new ScreenError('stale_reference', 'No [' + index + '] in this observation.', true);
-      const handle = Object.freeze({ elementHandle: observation.observationId + ':' + index });
-      __handles.set(handle, Object.freeze({ ...found.ref }));
-      return handle;
-    }});
+    defineRef(shown, observation);
     __remember({ call: 'observe', mode: shown.mode, text: String(indexedText).slice(0, 4000) });
     return shown;
   };

@@ -85,7 +85,6 @@ type Rect = { x: number; y: number; width: number; height: number }; type ShotOp
 // ShotOptions: scale 0.1-2 (delivered pixels per CSS pixel or window point); crop in CSS viewport pixels or window points; long edge 1280, or 2048 with detail "high"; dedupe: a picture you already have comes back as unchanged, without bytes; skipUnchanged (apps only): a window that still looks like its last picture you have answers { unchanged: true, unchangedFromImageRef } without a new picture.
 // [x, y] is a pixel of the latest picture as delivered, scaled or cropped too: never convert it. sourceWidth/sourceHeight: the captured pixels it shows.
 // A key (option, query or tab condition) a method below does not take is refused unsent (invalid_argument), naming those it takes.
-// Diagnostic value: observed evidence and window reports when available.
 // confirmed: the effect is proven. unverifiable: sent, its effect unproven and maybe already done — NEVER confirmation that text/action landed,
 // so verify with observe()/waitFor()/readback before claiming success, and never resend blindly. Tier 1 hard-blocks and malformed calls throw
 // ScreenError { code, message, nothingSent, effectStarted?, nextStep?, safety?, refused?, detail? };
@@ -95,7 +94,7 @@ type Rect = { x: number; y: number; width: number; height: number }; type ShotOp
 // nothingSent covers only its own call: a cell ending on it after an earlier input went out keeps
 // that input's safety, and its nextStep names that input; read again before resending it.
 // Pass { send: true } only on the final action that submits or sends a message, after the person confirmed;
-// keep it off while typing a draft or pressing Enter to search. Never paste from the system clipboard (cmd+v on macOS / ctrl+v on Windows & Linux) unless this cell copied the clipboard content itself.
+// keep it off while typing a draft or pressing Enter to search. Never paste from the system clipboard (cmd+v / ctrl+v) unless this cell copied it.
 // Diff text uses + added, ~ changed and - removed rows; unchanged rows keep their numbers. Tab focus changes use focus [N] or focus none.
 // obs.ref(n) holds an element across awaits, passed as the target argument itself; refused unsent (stale_reference) after the target is read again (observe({after}) pages keep it). Bare numbers always mean the latest observation. Arguments are plain data.
 interface Observation extends ReadTime { ref(n: number): ElementHandle; effect?: string; // first post-input diff: window evidence, not proof of the intended effect
@@ -134,7 +133,7 @@ interface TargetBase { kind: "app" | "tab"; identity: string; environment: strin
 interface Tab extends TargetBase { status(): Promise<object>; claim(): Promise<object>; keep(reason?: string): Promise<object>; // tabs you opened need no claim; keep("deliverable") retains an agent-opened tab
   hover(t: Target, o?: { timeoutMs?: number }): Promise<Done>; // moves the pointer over it, showing hover-only controls; a selector matching several hovers the first
   goto(url: string): Promise<Done>; back(): Promise<Done>; forward(): Promise<Done>; reload(): Promise<Done>; close(): Promise<Done>; // close: a tab this agent opened
-  select(t: Target, v: string | string[] | { value?: string; label?: string; values?: string[] }): Promise<Done>; // native <select> option selection
+  select(t: Target, v: string | string[] | { value?: string; label?: string; values?: string[] }): Promise<Done>; // native <select>
   read(): Promise<object>; fetch(url: string, o?: { format?: "markdown" | "text" }): Promise<object>; // fetch runs in the page, so its CORS and CSP apply; a failure's detail is cors, csp, dns or network
   fillLogin(secretRef: string, t?: Target): Promise<object>; fillCard(secretRef: string, t?: Target): Promise<object>;
   fillOneTimeCode(secretRef: string, t?: Target): Promise<object>;
@@ -146,7 +145,7 @@ interface Tab extends TargetBase { status(): Promise<object>; claim(): Promise<o
   emulate(o: { viewport?: { width: number; height: number; deviceScaleFactor?: number; isMobile?: boolean; hasTouch?: boolean }; colorScheme?: "light" | "dark" | "no-preference"; reducedMotion?: "reduce" | "no-preference"; offline?: boolean; latencyMs?: number; reset?: true }): Promise<object>; // lasts until the cell ends
   network(o?: { url?: string; method?: string; status?: number; resourceType?: string; failedOnly?: boolean; limit?: number }): Promise<object>; // recorded HTTP requests, redacted
   wsFrames(o?: { url?: string; direction?: "sent" | "received"; limit?: number }): Promise<object>; // recorded WebSocket frames, redacted previews
-  analyze(): Promise<object>; // one call: page, timing, endpoints, failures, DOM counts, storage key names, emulation
+  analyze(): Promise<object>; // page, timing, endpoints, failures, DOM counts, storage key names, emulation
   getByText(s: string, o?: { exact?: boolean }): Locator; getByLabel(s: string, o?: { exact?: boolean }): Locator; getByPlaceholder(s: string, o?: { exact?: boolean }): Locator; getByTestId(id: string): Locator; // like getByRole/locator: chainable, then click/type/fill/press/hover/select/text/count; getByText picks the innermost element with the text
   waitForFunction(expression: string, o?: number | { timeoutMs?: number; pollingMs?: number }): Promise<{ met: boolean; value?: unknown }>; // polled until truthy (15 s default, 30 s max); read-only: the browser refuses any side effect (evaluation_failed) and cookies are refused; the value is masked
   annotatedScreenshot(): Promise<Shot & { marks: { n: number; box: object }[] }>; // a fresh observation whose image has numbered boxes: mark n is element [n] (tab.click(n))
@@ -156,15 +155,14 @@ interface Tab extends TargetBase { status(): Promise<object>; claim(): Promise<o
   unroute(pattern?: string): Promise<object> } // removes one route, or every route; held requests go on
 // App Condition: { role?, name?, value?, enabled?, selected? } | { window: "exists" | "gone" | "hidden" }. "gone" is met, and bound "closed", only when the driver proves the window closed.
 // waitFor({gone: true, role?, name?}) is met only when a complete check of the window finds no match; name matches labels and values too. Otherwise { met: false, reason: "still_present" | "incomplete_read" }; on Windows the check is never complete.
-// Narrow waitFor/verify with { role: "AXStaticText", value: "702" } or { value: "702" } when several elements share a role, or { name, value } when named.
-// Decided steps in one app window: start them together and await once to send one GOAT-side group,
-// each member an individual driver call, in order: await Promise.all(["7", "+", "2", "="].map((k) => app.click(k)));
-// An await on each call, as in a for loop, sends each alone. Each gets its own result;
-// with strict input guards on, later group members are not run after a failed step, so read every result: only a step whose own result says nothingSent went unsent.
+// Narrow waitFor/verify with { role: "AXStaticText", value: "702" }, { value } or { name, value } when several elements share a role.
+// Decided steps in one app window: start them together and await once to send one group, in order: await Promise.all(["7", "+", "2", "="].map((k) => app.click(k)));
+// An await on each call sends each alone. With strict input guards on, later members are not run after a failed step, so read every result: only a step whose own result says nothingSent went unsent.
 // Bind a window an input opened (a chat, a document) from otherWindows to read it: screen.app({ bundle_id, window_id }).
 // A large window keeps its toolbar and visible items first; omitted names what was left out and the next part,
 // which app.observe({ after: n }) reads from the same read. app.observe({ query: { role?, name?, text?, id? } })
 // searches up to 4,096 elements for matches on every field, with their ancestors as context.
+// app.observe({ mode: "diff", deltaOnly: true }) returns only { unchanged, added, changed, removed, basis, axRevision?, treeAgeMs? }. After input it reads the window; repeated without input, basis "notifications" means no change reported since a tree read treeAgeMs ago (1 s at most), no proof that an action worked.
 // app.observe({ depth: 1..10 }) reads the window and shows it to that depth; "(+K)" counts children left out. app.observe({ within: n }) then shows [n]'s subtree from that same read, sending nothing, and keeps its numbers; a newer read or any input ends it.
 interface App extends TargetBase { menu(path: string[], o?: { send?: boolean; verify?: boolean; throwOnRefusal?: boolean; waitForSettle?: SettleWait }): Promise<Done | RefusedResult>; launch(): Promise<Done>; // macOS: menu() normally runs the item in the background with the menus closed; menu_item_disabled = it is off now: observe, do not take the foreground for it. Windows non-HMENU apps (WinUI 3/WPF/Ribbon/Chromium) may refuse menu() with background_unavailable: use observe() controls, shortcuts or bringToFront()
   bringToFront(): Promise<Done | RefusedResult>; endForeground(): Promise<Done | RefusedResult>; // when background input does not land or returns background_unavailable; while held, pre-dispatch background_unavailable inputs auto-escalate once per call to foreground until endForeground() (never with send: true)
@@ -197,7 +195,7 @@ declare const screen: {
   listTabs(): Promise<object[]>; // live browser tabs
   contactSheet(shots: Shot[] | { shot: Shot; label?: string }[] | Record<string, Shot>, o?: { columns?: number; cellWidth?: number; maxWidth?: number }): Promise<Shot>; // up to 16 screenshots of this cell as one labeled picture (width 1280, at most 2048); return it alone to compare states or widths. Its pixels cannot be clicked
   discover(): Promise<{ apps: unknown; windows: unknown; tabs: unknown; unavailable: object }>; // app and window rows another thread now uses carry inUse: true and holderThreadId (it may have just finished); holdersUnknown: true: some rows were not checked
-  state: object; // state values survive later turns until reset; targets survive cells of one turn, but targets must be bound again each turn; rebinding the same unmoved window returns the same target within a turn. A refused stale target names why and the call to bind it again.
+  state: object; // state values survive later turns until reset; targets survive cells of one turn and are bound again each turn; rebinding the same unmoved window returns the same target within a turn. A refused stale target names why and the call to bind it again.
   values: Record<string, unknown>; // bounded frozen JSON snapshots (<= 64 KiB/key) persisted across cells/turns until reset
   debug: boolean; // initially false
   cursor: { state(): Promise<object>; setEnabled(enabled: boolean): Promise<object> };
@@ -219,13 +217,13 @@ interface Phone { kind: "phone"; identity: string; deviceId?: string; environmen
   clipboard(o: { action: "read" | "write"; text?: string; scope?: "none" | "read_only" | "write_only" | "read_write" }): Promise<object>; // refused by default (clipboard_scope_denied); type with type()
   batch(steps: { method: string; target?: PhoneTarget | { x: number; y: number }; args?: object }[], o?: { expectedForegroundBundle?: string }): Promise<object>; // 1..16 decided steps, stops at the first failure
   fillSecret(handle: string, mode?: "keypad" | "ax_press" | "text", target?: PhoneTarget): Promise<object>; // target: the secure field or keypad (a text fill on an unlocked screen needs it); no mode: text with a target or on Android, else keypad
-  claimControl(): Promise<object>; // 0 arguments (no guest preempt/owner); required before mutations; the lease outlives the cell
+  claimControl(): Promise<object>; // 0 arguments; required before mutations; the lease outlives the cell
   releaseControl(): Promise<object>; // 0 arguments; works in a halted cell too
   waitFor(text: string, o?: { timeoutMs?: number }): Promise<object>; // polls observe until text shows; returns { refId?, snapshotId }; sends nothing
   waitGone(text: string, o?: { timeoutMs?: number }): Promise<object>; // until text is gone from a complete, unlocked, uncurtained screen
   waitStable(o?: { stableMs?: number; timeoutMs?: number }): Promise<object>; // until the screen stops changing
   waitAuth(reason: string, o?: { timeoutMs?: number }): Promise<object>; // hands a locked phone to the person; resolves once GOAT sees it unlocked
-  releaseHid(): Promise<object>; // 0 arguments; drops the device's input session (allowed after a halt)
+  releaseHid(): Promise<object>; // drops the device's input session (allowed after a halt)
   emergencyStop(o?: { all?: boolean }): Promise<object>; // stops this phone; { all: true } stops every phone of this machine
 }
 // Batch decided steps in one cell and observe once at the end. A failed cell still returns its
@@ -255,6 +253,7 @@ declare const screen:{app(q:any):Promise<App>;phone(q?:any):Promise<Phone>;launc
 pub const SCREEN_TARGET_API_TAB: &str = r#"// screen.run topic=tab (contract screen-target/36): browser tabs via screen.tab() / screen.openTab(); never screen.app() on web. Reuse a matching tab (screen.discover() / screen.listTabs()) before opening one.
 // screen.tab({ tabId } | { url } | { mentionId } | { identity } | a listTabs() entry); target="_blank" / window.open popups list as :popup:<n> (bind the entry or { tabId: entry.tabId }).
 // openTab({ url, engine?: "builtin" | "chrome", profile?, profileId? | incognito? }): http(s) only (local files via http://127.0.0.1); no connection throws and closes the tab. profileId: a person-made profile; incognito: true: in-memory, builtin only. engine "chrome": the connected Chrome MV3 extension, no fallback (profile when several).
+// The person's tabs: listTabs() marks them owner "unclaimed" (id, site, title). screen.claimTab({ engine: "builtin", tabId, expectedOrigin?, expectedUrl? }) borrows one until the turn ends. Refusals: unclaimed_tab (claim it first), user_in_control, restricted_url, user_owned_tab (close), stale_tab_mention.
 // Chrome tabs: screen.listTabs({ engine: "chrome", profile? }) (non-incognito, no untrusted titles); screen.claimTab({ engine: "chrome", tabId, profile?, expectedOrigin?, expectedUrl? }) binds in place. Refusals: extension_not_connected, profile_selection_required, version_mismatch, restricted_url, tab_discarded, user_owned_tab (closed), stale_tab_mention (drift), file_access_not_enabled, unsupported_oopif_upload.
 // Locators (chainable .first(), .nth(i), .filter({ hasText })): getByRole(role, { name?: string | RegExp, exact?, checked?, disabled?, expanded?, selected?, pressed?, level?, includeHidden? }), locator, getByText, getByLabel, getByPlaceholder, getByTestId.
 // Tab.observe({ diff?, screenshot?, interactiveOnly?, fullPage?, scope?, selector? (= scope), baseObservationId? }): +/~/- diffs after the first; { diff: false } for a full one.
@@ -282,7 +281,7 @@ pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract scr
 // App Condition: { role?, name?, value?, enabled?, selected? } | { window: "exists" | "gone" | "hidden" }. "gone" needs the driver to prove the window closed.
 // indexedText marks: [on] or [off] ends the line of a switch, checkbox or toggle, [selected] that of a selected row, tab or radio button; no mark on a toggle = mixed or not reported.
 // waitFor({ gone: true, role?, name? }) needs a complete check, else { met: false, reason: "still_present" | "incomplete_read" }. Narrow with { role: "AXStaticText", value } or { name, value }.
-// Large windows: call app.observe() before numeric indices in the same cell; app.observe({ depth: 1..10 }) maps to depth with "(+K)" omitted counts; app.observe({ within: n }) shows [n]'s subtree from the same read; app.observe({ after: n }) paginates; app.observe({ query: { role?, name?, text?, id? } }) searches up to 4,096 elements (never top-level text/name).
+// Large windows: call app.observe() before numeric indices in the same cell; observe({ depth: 1..10 }) gives "(+K)" omitted counts; observe({ within: n }) shows [n]'s subtree from the same read; observe({ after: n }) paginates; observe({ mode: "diff", deltaOnly: true }) returns only what changed; observe({ query: { role?, name?, text?, id? } }) searches up to 4,096 elements (never top-level text/name).
 // Batch decided steps in one window with Promise.all([...]): one group, in order; awaiting in a loop sends each alone. With strict input guards on, later steps skip after a failed one.
 // Bind newly opened windows from res.note ("windows opened [...]"), cell windowsOpened, or next observe().otherWindows (Done has NO windows property): screen.app({ bundleId, windowId }).
 // Foreground: ONLY App.press supports delivery_mode / deliveryMode: "foreground" (NOT with send: true); click/type/setValue/drag/menu reject it unsent. For other actions, or when a covered Chromium/Electron window stops painting, await app.bringToFront(), act, then await app.endForeground() (computer_use.request foreground:true only if strict guards require approval). While held, single-window inputs (click/rightClick/drag/scroll/type/press, non-macOS setValue; not moveCursor, send:true or batched steps) that return pre-dispatch background_unavailable auto-escalate once per call to foreground until endForeground(). On user_interacting / foreground_user_active wait retryAfterMs or ~3 s, then re-observe.
@@ -291,8 +290,8 @@ pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract scr
 // App.selectText (macOS): selects text by number/id/role+name, never a point; occurrence/prefix/suffix disambiguate; selection: "text" | "cursor_before" | "cursor_after".
 // App.findText(text, { accuracy?, languages?, caseSensitive?, timeoutMs? }) (macOS 14+): reads labels observe() omits (canvas, webview); try before screenshot(). If unique and matches[0].line fits, click(matches[0].target). timedOut proves nothing; warming: model loading, retry later.
 // click/type/press/setValue/drag/menu: waitForSettle: true | { quietMs?: 80, noisyCeilingMs?: 600, timeoutMs?: 1000 } returns once the window is quiet, or at the ceiling (Done.settle.reason "noisy_ceiling").
-// App verify: true compares the window list before/after (plus the acted element when uniquely named).
-// Another machine: screen.app({ host, bundleId?, name?, windowId? }) binds an app on that trusted machine (host = its name or device id); later calls go there. Its person decides: remoteLiveAccess.desktop off -> live_access_off, view -> reads only (live_access_view_only on input), control -> all; computer use off there -> computer_use_disabled; workers -> remote_app_not_allowed. Secrets never cross machines (remote_secret_refused)."#;
+// App verify: true compares the window list before/after.
+// Another machine: screen.app({ host, bundleId?, name?, windowId? }) binds an app on that trusted machine (host: name or device id); later calls go there. Its person decides: remoteLiveAccess.desktop off -> live_access_off, view -> reads only (live_access_view_only on input), control -> all; computer use off there -> computer_use_disabled; workers -> remote_app_not_allowed. Secrets never cross machines (remote_secret_refused)."#;
 
 /// Detailed mobile / `Phone` topic notes for `goat_describe { path: "screen.run", topic: "phone" }`.
 pub const SCREEN_TARGET_API_PHONE: &str = r#"// screen.run topic=phone (contract screen-target/36): physical iPhone (USB/Wi-Fi), iOS Simulator, and Android / foldable via screen.phone().

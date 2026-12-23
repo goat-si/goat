@@ -100,11 +100,12 @@ run_fixture WindowSettleFixture \
   "freshness dirty-final attribution deadline budget failures destruction cancellation invalidations noisy-ceiling resize page-load" \
   "$SRC/WindowSettle.swift"
 run_fixture WindowAXFixture \
-  "manifest filter attribution destruction coverage privacy no-focus calculator resize page-load sample-gate admission lifetime" \
-  "$SRC/WindowAXObserver.swift" "$SRC/NativeManifest.swift"
+  "manifest filter attribution destruction coverage privacy no-focus calculator resize page-load sample-gate admission lifetime revision-count revision-doubt revision-ends revision-runloop" \
+  "$SRC/WindowAXObserver.swift" "$SRC/NativeManifest.swift" "$SRC/WindowAXSystem.swift" "$SRC/AXRevision.swift" \
+  "$SRC/McpDeltaReads.swift" "$SRC/McpObject.swift" "$SRC/WindowAXWindowMatch.swift" "$SRC/AXReliability.swift" "$SRC/AXWatchdog.swift"
 run_fixture McpNativeFixture \
-  "fresh dirty-final attribution deadline deadline-recovery cancel-recovery cancellation session-bytes busy observer-checks delayed-check interrupts sample-errors unsupported admission arguments noisy-ceiling degraded-recovery collisions opaque numeric-identity discovery" \
-  "$SRC/McpNativeSession.swift" "$SRC/McpNativeToolContract.swift" "$SRC/McpObject.swift" "$SRC/McpJsonSyntax.swift" \
+  "fresh dirty-final attribution deadline deadline-recovery cancel-recovery cancellation session-bytes busy observer-checks delayed-check interrupts sample-errors unsupported admission arguments noisy-ceiling degraded-recovery collisions opaque numeric-identity discovery delta-fast delta-refusals delta-overlap delta-silent delta-windows delta-held delta-order delta-teardown delta-discovery" \
+  "$SRC/McpNativeSession.swift" "$SRC/McpDeltaReads.swift" "$SRC/McpNativeToolContract.swift" "$SRC/McpObject.swift" "$SRC/McpJsonSyntax.swift" \
   "$SRC/McpWire.swift" "$SRC/McpFraming.swift" "$SRC/NativeManifest.swift" "$SRC/WindowSettle.swift" \
   "$SRC/AXReliability.swift" "$SRC/AXWatchdog.swift"
 

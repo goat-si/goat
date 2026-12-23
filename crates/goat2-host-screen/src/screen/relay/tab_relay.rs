@@ -615,7 +615,13 @@ impl TabRelay {
                 None,
                 None,
                 Kind::Guide,
-                |_, current| current.is_some_and(|c| !c.guide).then_some(()),
+                |state| {
+                    state
+                        .current
+                        .as_ref()
+                        .is_some_and(|c| !c.guide)
+                        .then_some(())
+                },
                 |id, seq| {
                     minted = Some((id.as_str().to_owned(), seq));
                     HostFrame::ShowPermissionGuide {
@@ -685,6 +691,16 @@ impl TabRelay {
         }
     }
 
+    /// The id of an attachment's request number `n`.
+    pub(super) fn request_id(&self, current: &Attachment, n: u64) -> Option<ScreenRelayRequestId> {
+        ScreenRelayRequestId::new(format!(
+            "{}.host{}-{}:{n}",
+            current.epoch.as_str(),
+            self.start,
+            current.seq,
+        ))
+    }
+
     /// Queues one ClosePermissionGuide for the attachment (called under the state lock).
     pub(super) fn queue_close(&self, current: &Attachment, id: &str) -> bool {
         let Some(id) = ScreenRelayRequestId::new(id.to_owned()) else {
@@ -709,12 +725,12 @@ impl TabRelay {
         tab: Option<ScreenTabRef>,
         receipt_for: Option<String>,
         kind: Kind,
-        refuse: impl FnOnce(&State, Option<&Attachment>) -> Option<E>,
+        refuse: impl FnOnce(&mut State) -> Option<E>,
         make: impl FnOnce(ScreenRelayRequestId, u64) -> HostFrame,
     ) -> Result<Queued, E> {
         let (mut answer, guard) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(refused) = refuse(&state, state.current.as_ref()) {
+            if let Some(refused) = refuse(&mut state) {
                 return Err(refused);
             }
             if Instant::now() >= deadline {
@@ -727,13 +743,7 @@ impl TabRelay {
                 return Ok(Queued::Unavailable);
             }
             current.next_request += 1;
-            let Some(id) = ScreenRelayRequestId::new(format!(
-                "{}.host{}-{}:{}",
-                current.epoch.as_str(),
-                self.start,
-                current.seq,
-                current.next_request
-            )) else {
+            let Some(id) = self.request_id(current, current.next_request) else {
                 return Ok(Queued::Unavailable);
             };
             let (tx, rx) = oneshot::channel();

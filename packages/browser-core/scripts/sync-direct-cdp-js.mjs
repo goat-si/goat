@@ -21,6 +21,7 @@ export const PAGE_SCRIPT_FILES = [
   "collect_redaction.js",
   "dom_settle.js",
   "file_input_by_id.js",
+  "match_value_by_id.js",
   "observe.js",
   "page_wait.js",
   "page_witness.js",

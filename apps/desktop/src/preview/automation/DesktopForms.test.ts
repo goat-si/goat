@@ -219,6 +219,23 @@ describe("uploadViaFileChooserIntercept in a child frame", () => {
     assert.equal(h.calls.some((c) => c.method === "Input.dispatchMouseEvent"), false);
   });
 
+  it("lets go of the button and disarms every target when the tab goes back to the person in the middle", async () => {
+    const { calls, sender } = nestedFrames({});
+    let held = true;
+    const gated = (send: ReturnType<typeof sender>): ReturnType<typeof sender> => (method, params) => {
+      if (!held) return Promise.reject(new Error("The agent no longer holds this tab."));
+      if (params?.["type"] === "mousePressed") held = false;
+      return send(method, params);
+    };
+    const target: FileChooserSession = {
+      isDestroyed: () => false, isDevToolsOpened: () => false, onMessage: () => undefined, offMessage: () => undefined,
+      send: gated(sender("mid")), sendMain: gated(sender("top")), letGo: { send: sender("mid"), sendMain: sender("top") },
+    };
+    await uploadViaFileChooserIntercept(target, 7, ["/tmp/a.txt"], { tabId: "t-released", triggerFrameId: "mid", deadlineAt: performance.now() + 200 });
+    assert.deepEqual(calls.filter((c) => c.method === "Input.dispatchMouseEvent").map((c) => c.params["type"]), ["mouseMoved", "mousePressed", "mouseReleased"]);
+    assert.deepEqual(calls.filter((c) => c.method === "Page.setInterceptFileChooserDialog").map((c) => [c.target, c.params["enabled"]]), [["top", true], ["mid", true], ["top", false], ["mid", false]]);
+  });
+
   it("refuses a covered trigger before scrolling, arming or clicking", async () => {
     const h = session({ top: "occluded" });
     assert.equal(await h.run(), "occluded");
