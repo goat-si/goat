@@ -152,7 +152,7 @@ public struct PullRequestDetailView: View {
         VStack(alignment: .leading, spacing: 12) {
             PullRequestIdentityHeaderView(viewModel: viewModel)
             Picker(
-                "Pull request section",
+                ForgeText.sectionPicker.string(effectiveLocale),
                 selection: Binding(get: { viewModel.selectedTab }, set: { viewModel.selectedTab = $0 })
             ) {
                 ForEach(viewModel.availableTabs) { tab in
@@ -166,10 +166,10 @@ public struct PullRequestDetailView: View {
     @ViewBuilder
     private var tabBody: some View {
         if viewModel.isLoading && viewModel.detail == nil {
-            GoatLoadingSkeletonView(label: "Loading pull request…", rowCount: 4)
+            GoatLoadingSkeletonView(label: ForgeText.loadingPR.string(effectiveLocale), rowCount: 4)
         } else if let errorMessage = viewModel.loadErrorMessage, viewModel.detail == nil {
             GoatErrorStateView(
-                title: "Couldn't load pull request",
+                title: ForgeText.loadFailed.string(effectiveLocale),
                 message: errorMessage,
                 onRetry: { Task { await viewModel.loadAll() } }
             )
@@ -186,6 +186,7 @@ public struct PullRequestDetailView: View {
                         withAnimation { proxy.scrollTo("pr-overview-files", anchor: .top) }
                         pendingFilesScroll = false
                     }
+                    .modifier(PullRequestLinkScroll(viewModel: viewModel, proxy: proxy))
                 }
             case .guide:
                 tabScrollContainer {
@@ -198,10 +199,15 @@ public struct PullRequestDetailView: View {
                         onRefresh: { await viewModel.loadGuide() },
                         onGenerate: { await viewModel.generateGuide() }
                     )
+                    .opensForgeLinks(from: viewModel.target, coordinator: viewModel.coordinator)
                 }
             case .activity:
-                tabScrollContainer {
-                    PullRequestActivityContentView(viewModel: viewModel)
+                ScrollViewReader { proxy in
+                    tabScrollContainer {
+                        PullRequestActivityContentView(viewModel: viewModel)
+                            .opensForgeLinks(from: viewModel.target, coordinator: viewModel.coordinator)
+                    }
+                    .modifier(PullRequestLinkScroll(viewModel: viewModel, proxy: proxy))
                 }
             case .workflows:
                 tabScrollContainer {
@@ -211,6 +217,7 @@ public struct PullRequestDetailView: View {
                             headSha: viewModel.detail?.entry.headSha ?? "",
                             canWrite: viewModel.canWrite,
                             refreshNonce: viewModel.coordinator.refreshNonce(for: viewModel.target) &+ viewModel.tabRefreshNonce,
+                            canDispatch: viewModel.canPerform(.dispatchWorkflow),
                             client: viewModel.coordinator.client
                         )
                     }
@@ -260,7 +267,7 @@ public struct PullRequestDetailView: View {
                     .frame(width: 28, height: 28)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss message")
+            .accessibilityLabel(ForgeText.dismissMessage.string(effectiveLocale))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -294,50 +301,50 @@ public struct PullRequestDetailView: View {
             if canSubmitReview {
                 Button {
                     navigator?.navigate(.pullRequestReview(.init(target: viewModel.target, mode: .review)))
-                } label: { Label("Submit review", systemImage: "text.bubble") }
+                } label: { Label(ForgeText.submitReview.string(effectiveLocale), systemImage: "text.bubble") }
             }
             if canAddComment {
                 Button {
                     navigator?.navigate(.pullRequestReview(.init(target: viewModel.target, mode: .comment)))
-                } label: { Label("Add comment", systemImage: "plus.bubble") }
+                } label: { Label(ForgeText.addComment.string(effectiveLocale), systemImage: "plus.bubble") }
             }
             if canEditChangeRequest {
                 Button {
                     navigator?.navigate(.pullRequestEdit(.init(target: viewModel.target, field: .title)))
-                } label: { Label("Edit title", systemImage: "pencil") }
+                } label: { Label(ForgeText.editTitle.string(effectiveLocale), systemImage: "pencil") }
                 Button {
                     navigator?.navigate(.pullRequestEdit(.init(target: viewModel.target, field: .body)))
-                } label: { Label("Edit description", systemImage: "doc.text") }
+                } label: { Label(ForgeText.editDescription.string(effectiveLocale), systemImage: "doc.text") }
             }
             if let detail, canEditMaintainerEdits {
                 Button { Task { await viewModel.toggleMaintainerEdits() } } label: {
-                    Label("Allow edits from maintainers", systemImage: detail.maintainerCanModify ? "checkmark" : "circle")
+                    Label(ForgeText.allowMaintainerEdits.string(effectiveLocale), systemImage: detail.maintainerCanModify ? "checkmark" : "circle")
                 }
                 .disabled(!viewModel.canWrite || viewModel.isPerformingAction)
             }
             if hasLeadingActions { Divider() }
 
             if let prURL {
-                Button { openURL(prURL) } label: { Label("Open on \(providerName)", systemImage: "arrow.up.right") }
+                Button { openURL(prURL) } label: { Label(ForgeText.openOn.format(effectiveLocale, providerName), systemImage: "arrow.up.right") }
             }
             if !prURLString.isEmpty {
                 Button {
                     PullRequestClipboardHelper.copy(prURLString)
-                    viewModel.showFeedback("Link copied.", isError: false)
-                } label: { Label("Copy link", systemImage: "link") }
+                    viewModel.showFeedback(ForgeText.linkCopied.string(effectiveLocale), isError: false)
+                } label: { Label(ForgeText.copyLink.string(effectiveLocale), systemImage: "link") }
             }
             if let prURL {
                 ShareLink(item: prURL) { Label(GoatL10n.string(.actionShare, locale: effectiveLocale), systemImage: "square.and.arrow.up") }
             }
 
             if entry != nil, !isMerged, viewModel.canWrite {
-                let singular = entry?.changeRequestSingular ?? "pull request"
+                let term = ForgeText.term(entry?.changeRequestSingular, locale: effectiveLocale)
                 Divider()
                 Button(role: isOpen ? .destructive : nil) {
                     viewModel.requestConfirmation(for: isOpen ? .close : .reopen)
                 } label: {
                     Label(
-                        isOpen ? "Close \(singular)" : "Reopen \(singular)",
+                        (isOpen ? ForgeText.closeTerm : .reopenTerm).format(effectiveLocale, term),
                         systemImage: isOpen ? "xmark.circle" : "arrow.uturn.left.circle"
                     )
                 }
@@ -345,7 +352,7 @@ public struct PullRequestDetailView: View {
             }
             if entry != nil, capabilities?.deleteBranch == true, !isOpen {
                 Button(role: .destructive) { viewModel.requestConfirmation(for: .deleteBranch) } label: {
-                    Label("Delete branch", systemImage: "trash")
+                    Label(ForgeText.deleteBranch.string(effectiveLocale), systemImage: "trash")
                 }
                 .disabled(!viewModel.canWrite || viewModel.isPerformingAction)
             }
@@ -355,7 +362,7 @@ public struct PullRequestDetailView: View {
                 .foregroundStyle(palette.icon.color)
                 .frame(minWidth: 36, minHeight: 36)
         }
-        .accessibilityLabel("Pull request actions")
+        .accessibilityLabel(ForgeText.actionsMenu.string(effectiveLocale))
     }
 
     // MARK: - Bottom Floating Toolbar
@@ -381,7 +388,7 @@ public struct PullRequestDetailView: View {
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Changed files")
+            .accessibilityLabel(ForgeText.changedFiles.string(effectiveLocale))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -401,25 +408,25 @@ public struct PullRequestDetailView: View {
         let canWatch = (detail?.capabilities.canWatch ?? true) && viewModel.canWrite
         return Menu {
             aiHelperMenuItem(
-                title: "Explain this \(shortLabel)",
+                title: ForgeText.explainTerm.format(effectiveLocale, shortLabel),
                 systemImage: "book",
                 prompt: "Explain \(singular) #\(num) in \(repo).",
                 isDisabled: !viewModel.isConnected
             )
             aiHelperMenuItem(
-                title: "Address feedback",
+                title: ForgeText.addressFeedback.string(effectiveLocale),
                 systemImage: "wrench.and.screwdriver",
                 prompt: "Address review feedback on \(singular) #\(num) in \(repo).",
                 isDisabled: !viewModel.isConnected || !isOpen
             )
             aiHelperMenuItem(
-                title: "Resolve conflicts",
+                title: ForgeText.resolveConflicts.string(effectiveLocale),
                 systemImage: "arrow.triangle.branch",
                 prompt: "Resolve merge conflicts on \(singular) #\(num) in \(repo).",
                 isDisabled: !viewModel.isConnected || !isOpen || entry?.mergeability != .conflicting
             )
             aiHelperMenuItem(
-                title: "Watch \(shortLabel)",
+                title: ForgeText.watchTerm.format(effectiveLocale, shortLabel),
                 systemImage: "eye",
                 prompt: "Watch \(singular) #\(num) in \(repo) for CI and review updates.",
                 isDisabled: !viewModel.isConnected || !isOpen || !canWatch
@@ -432,7 +439,7 @@ public struct PullRequestDetailView: View {
                 .background(palette.groupedCard.color)
                 .clipShape(Circle())
         }
-        .accessibilityLabel("Pull request helpers")
+        .accessibilityLabel(ForgeText.helpersMenu.string(effectiveLocale))
     }
 
     private func aiHelperMenuItem(title: String, systemImage: String, prompt: String, isDisabled: Bool) -> some View {
@@ -448,7 +455,7 @@ public struct PullRequestDetailView: View {
         let singular = viewModel.detail?.entry.changeRequestSingular ?? "pull request"
         let workPrompt = "Work on \(singular) #\(viewModel.target.number) in \(viewModel.target.repository)."
         if showSubmitReview {
-            GoatPrimaryButton("Submit review · \(viewModel.pendingReviewCommentCount)", systemImage: "text.bubble", isFullWidth: true) {
+            GoatPrimaryButton("\(ForgeText.submitReview.string(effectiveLocale)) · \(viewModel.pendingReviewCommentCount)", systemImage: "text.bubble", isFullWidth: true) {
                 navigator?.navigate(.pullRequestReview(.init(target: viewModel.target, mode: .review)))
             }
         } else if PullRequestThreadNavigationHelper.shouldChooseThread(threads: threads) {
@@ -464,7 +471,7 @@ public struct PullRequestDetailView: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "bubble.left.and.text.bubble.right").font(.system(size: 14, weight: .semibold))
-                    Text("Continue thread")
+                    Text(ForgeText.continueThread.string(effectiveLocale))
                         .font(GoatTokens.Typography.pill)
                         .lineLimit(1)
                         .minimumScaleFactor(GoatChromeMetrics.pillMinimumScaleFactor)
@@ -477,12 +484,12 @@ public struct PullRequestDetailView: View {
                 .contentShape(Capsule(style: .continuous))
             }
         } else if let linked = PullRequestThreadNavigationHelper.singleDefaultThread(from: threads) {
-            GoatPrimaryButton("Continue thread", systemImage: "bubble.left.and.text.bubble.right", isFullWidth: true) {
+            GoatPrimaryButton(ForgeText.continueThread.string(effectiveLocale), systemImage: "bubble.left.and.text.bubble.right", isFullWidth: true) {
                 openLinkedThread(linked)
             }
         } else if canDrawDraftThread {
             let shortLabel = viewModel.detail?.entry.shortLabel ?? "PR"
-            GoatPrimaryButton("Work on \(shortLabel)", systemImage: "hammer", isFullWidth: true) {
+            GoatPrimaryButton(ForgeText.workOnTerm.format(effectiveLocale, shortLabel), systemImage: "hammer", isFullWidth: true) {
                 launchPullRequestThread(prompt: workPrompt)
             }
         }

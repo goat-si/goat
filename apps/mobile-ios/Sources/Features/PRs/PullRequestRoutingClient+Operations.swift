@@ -173,7 +173,7 @@ extension PullRequestRoutingClient {
             reviewers: detail.reviewers, maintainerCanModify: detail.maintainerCanModify,
             autoMergeMethod: detail.autoMergeMethod, mergeBlockedReason: detail.mergeBlockedReason,
             behindBy: detail.behindBy, reactions: detail.reactions, capabilities: detail.capabilities,
-            isConnected: detail.isConnected
+            isConnected: detail.isConnected, mergeQueue: detail.mergeQueue
         )
     }
 }

@@ -58,33 +58,33 @@ public struct ReviewThread: Identifiable, Sendable, Equatable, Hashable {
 public enum ReviewDiscussionRules {
     /// RN 'discussionCommentCountLabel' (pullRequestDiffComments.ts:21-23).
     public static func commentCountLabel(_ count: Int) -> String {
-        "\(count) \(count == 1 ? "comment" : "comments")"
+        ForgeText.commentCount(count)
     }
 
     /// RN discussion annotation text (pullRequestDiffComments.ts:76-83).
     public static func annotationText(_ thread: ReviewThread) -> String {
         let first = thread.comments.first
-        let author = first?.authorLogin ?? "Discussion"
-        let resolved = thread.isResolved ? " · Resolved" : ""
+        let author = first?.authorLogin ?? ForgeText.discussion.string()
+        let resolved = thread.isResolved ? " · \(ForgeText.resolvedState.string())" : ""
         let count = commentCountLabel(thread.commentCount ?? thread.comments.count)
-        return "\(author)\(resolved)\n\(first?.body ?? "")\n\(count) · Tap to open"
+        return "\(author)\(resolved)\n\(first?.body ?? "")\n\(count) · \(ForgeText.tapToOpen.string())"
     }
 
     public static func annotationLabel(_ thread: ReviewThread) -> String {
-        thread.line.map(String.init) ?? "file"
+        thread.line.map(String.init) ?? ForgeText.discussionFile.string()
     }
 
     /// RN draft annotation text (pullRequestDiffComments.ts:96-101).
     public static func draftAnnotationText(_ draft: PendingReviewComment) -> String {
-        "Pending review · Tap to edit\n\(draft.body)"
+        "\(ForgeText.pendingReviewTap.string())\n\(draft.body)"
     }
 
     /// RN toolbar label (PullRequestDiscussionScreen.tsx:171).
-    public static func resolveLabel(isResolved: Bool) -> String { isResolved ? "Unresolve" : "Resolve" }
+    public static func resolveLabel(isResolved: Bool) -> String { (isResolved ? ForgeText.unresolveDiscussion : .resolveDiscussion).string() }
 
     /// RN status line (PullRequestDiscussionScreen.tsx:239-242).
     public static func statusLabel(_ thread: ReviewThread) -> String {
-        (thread.isResolved ? "Resolved" : "Unresolved") + (thread.isOutdated ? " · Outdated" : "")
+        (thread.isResolved ? ForgeText.resolvedState : .unresolvedState).string() + (thread.isOutdated ? " · \(ForgeText.outdated.string())" : "")
     }
 
     /// RN location line (PullRequestDiscussionScreen.tsx:232-237).
@@ -93,13 +93,13 @@ public enum ReviewDiscussionRules {
         return path + (thread.line.map { ":\($0)" } ?? "")
     }
 
-    public static func replyTitle(isBusy: Bool) -> String { isBusy ? "Posting…" : "Reply" }
-    public static let title = "Discussion"
-    public static let replyPlaceholder = "Reply…"
-    public static let replyPosted = "Reply posted."
-    public static let unavailable = "This discussion is no longer available."
-    public static let unknownAuthor = "Unknown author"
-    public static let actionFailureFallback = "The provider could not complete this action."
+    public static func replyTitle(isBusy: Bool) -> String { (isBusy ? ForgeText.posting : .reply).string() }
+    public static var title: String { ForgeText.discussion.string() }
+    public static var replyPlaceholder: String { ForgeText.replyPlaceholder.string() }
+    public static var replyPosted: String { ForgeText.replyPosted.string() }
+    public static var unavailable: String { ForgeText.discussionGone.string() }
+    public static var unknownAuthor: String { ForgeText.unknownAuthor.string() }
+    public static var actionFailureFallback: String { ForgeText.failedAction.string() }
 }
 
 /// One inline row the PR diff adds after an anchor line (RN 'annotatePullRequestDiff').

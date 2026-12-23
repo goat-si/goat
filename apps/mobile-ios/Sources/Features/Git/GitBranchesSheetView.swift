@@ -64,6 +64,11 @@ public struct GitBranchesSheetView: View {
                 onClose: closeSheet
             )
         )
+        .task(id: viewModel.branchQuery) {
+            // One request per pause in typing.
+            guard (try? await Task.sleep(for: .milliseconds(250))) != nil else { return }
+            await viewModel.searchBranches()
+        }
         .task {
             if loadOnAppear {
                 await viewModel.load()
@@ -151,13 +156,21 @@ public struct GitBranchesSheetView: View {
         VStack(alignment: .leading, spacing: 8) {
             sectionEyebrow(GitL10n.existingBranchesEyebrow(locale: effectiveLocale))
 
+            branchTextField(
+                placeholder: ForgeText.searchBranches.string(effectiveLocale),
+                text: $viewModel.branchQuery,
+                accessibilityLabel: ForgeText.searchBranches.string(effectiveLocale)
+            )
+
             if viewModel.isLoadingBranches {
                 Text(GitL10n.loadingBranches(locale: effectiveLocale))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(.vertical, 4)
-            } else if viewModel.localBranches.isEmpty {
-                Text(GitL10n.noLocalBranches(locale: effectiveLocale))
+            } else if viewModel.localBranches.isEmpty, viewModel.branchQuery.isEmpty || viewModel.remoteBranches.isEmpty {
+                Text(viewModel.branchQuery.isEmpty
+                    ? GitL10n.noLocalBranches(locale: effectiveLocale)
+                    : ForgeText.noMatchingBranches.string(effectiveLocale))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(.vertical, 4)
@@ -167,7 +180,15 @@ public struct GitBranchesSheetView: View {
                 }
             }
 
-            if viewModel.nextCursor != nil {
+            if !viewModel.remoteBranches.isEmpty {
+                sectionEyebrow(ForgeText.remoteBranches.string(effectiveLocale))
+                    .padding(.top, 8)
+                ForEach(viewModel.remoteBranches) { branch in
+                    branchRow(branch)
+                }
+            }
+
+            if viewModel.hasMoreBranches {
                 GitSheetActionButton(
                     GitL10n.loadMore(locale: effectiveLocale),
                     systemImage: "arrow.down.circle",

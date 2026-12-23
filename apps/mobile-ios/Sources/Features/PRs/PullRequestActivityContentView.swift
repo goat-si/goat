@@ -4,11 +4,15 @@ import SwiftUI
 /// Kept free of `ScrollView` so `ImageRenderer` snapshot tests can render it directly.
 public struct PullRequestActivityContentView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var environmentLocale
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
 
     public let viewModel: PullRequestDetailViewModel
 
     @State private var expandedCommentIDs: Set<String> = []
+    @State private var reviewToDismiss: PullRequestActivityComment?
+
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
 
     public init(viewModel: PullRequestDetailViewModel) {
         self.viewModel = viewModel
@@ -35,7 +39,7 @@ public struct PullRequestActivityContentView: View {
                     Image(systemName: "line.3.horizontal.decrease.circle")
                         .font(.system(size: 24, weight: .regular))
                         .foregroundStyle(palette.iconMuted.color)
-                    Text("No activity matches these filters.")
+                    Text(ForgeText.noActivityMatches.string(locale))
                         .font(GoatTokens.Typography.body)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .multilineTextAlignment(.center)
@@ -57,7 +61,7 @@ public struct PullRequestActivityContentView: View {
                     Image(systemName: "info.circle")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(palette.iconMuted.color)
-                    Text("More activity is available on the provider.")
+                    Text(ForgeText.moreActivity.string(locale))
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -67,6 +71,10 @@ public struct PullRequestActivityContentView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .sheet(item: $reviewToDismiss) { review in
+            PullRequestDismissReviewSheet(review: review, viewModel: viewModel, locale: locale)
+                .environment(\.goatPalette, palette)
+        }
     }
 
     // MARK: - Timeline Rail Rows
@@ -151,7 +159,7 @@ public struct PullRequestActivityContentView: View {
                     size: 20
                 )
                 HStack(spacing: 0) {
-                    Text(comment.author?.login ?? "Unknown")
+                    Text(comment.author?.login ?? ForgeText.unknownAuthor.string(locale))
                         .font(GoatTokens.Typography.caption)
                         .fontWeight(.semibold)
                         .foregroundStyle(palette.foreground.color)
@@ -165,8 +173,19 @@ public struct PullRequestActivityContentView: View {
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .goatTabularDigits()
+                if viewModel.canDismiss(comment) {
+                    Button(ForgeText.dismissConfirm.string(locale)) {
+                        viewModel.clearFeedback()
+                        reviewToDismiss = comment
+                    }
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.focus.color)
+                    .buttonStyle(.plain)
+                    .disabled(viewModel.isPerformingAction)
+                    .accessibilityLabel(ForgeText.dismissReview.string(locale))
+                }
                 if comment.canEdit && comment.kind != .reviewSummary {
-                    Button("Edit") {
+                    Button(GoatL10n.string(.actionEdit, locale: locale)) {
                         navigator?.navigate(
                             .pullRequestEdit(
                                 GoatPullRequestEditParams(
@@ -209,7 +228,7 @@ public struct PullRequestActivityContentView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 if isLong {
-                    Button(isExpanded ? "Show less" : "Show more") {
+                    Button(isExpanded ? ForgeText.showLess.string(locale) : ForgeText.showMore.string(locale)) {
                         if isExpanded {
                             expandedCommentIDs.remove(comment.id)
                         } else {
@@ -246,8 +265,8 @@ public struct PullRequestActivityContentView: View {
     private func discussionCard(_ discussion: PullRequestActivityThread) -> some View {
         let starterLogin = discussion.starter?.login
             ?? discussion.thread.comments.first?.authorLogin
-            ?? "Someone"
-        let location = ReviewDiscussionRules.locationLabel(discussion.thread) ?? "Overview"
+            ?? ForgeText.someone.string(locale)
+        let location = ReviewDiscussionRules.locationLabel(discussion.thread) ?? ForgeText.tabOverview.string(locale)
         let statusLine = ReviewDiscussionRules.statusLabel(discussion.thread)
         let countLabel = ReviewDiscussionRules.commentCountLabel(
             discussion.thread.commentCount ?? discussion.thread.comments.count
@@ -261,7 +280,7 @@ public struct PullRequestActivityContentView: View {
                     avatarUrl: discussion.starter?.avatarUrl,
                     size: 20
                 )
-                Text("\(starterLogin) started a discussion")
+                Text(ForgeText.startedDiscussion.format(locale, starterLogin))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .lineLimit(1)
@@ -373,10 +392,10 @@ public struct PullRequestActivityContentView: View {
 
     private func commentVerb(for comment: PullRequestActivityComment) -> String {
         switch comment.reviewState?.uppercased() {
-        case "APPROVED": return " approved"
-        case "CHANGES_REQUESTED": return " requested changes"
-        case "DISMISSED": return " dismissed review"
-        default: return " commented"
+        case "APPROVED": return " \(ForgeText.didApprove.string(locale))"
+        case "CHANGES_REQUESTED": return " \(ForgeText.didRequestChanges.string(locale))"
+        case "DISMISSED": return " \(ForgeText.didDismiss.string(locale))"
+        default: return " \(ForgeText.didComment.string(locale))"
         }
     }
 
@@ -402,6 +421,7 @@ public struct PullRequestActivityContentView: View {
 
 public struct PullRequestActivityFilters: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var environmentLocale
 
     @Binding public var selectedKind: PullRequestActivityKindFilter
     public let visibility: PullRequestActivityVisibility
@@ -429,6 +449,8 @@ public struct PullRequestActivityFilters: View {
         self.onToggleSort = onToggleSort
     }
 
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
+
     public var body: some View {
         HStack(spacing: 8) {
             Menu {
@@ -447,13 +469,13 @@ public struct PullRequestActivityFilters: View {
             }
 
             Menu {
-                Text("Show in activity")
+                Text(ForgeText.showInActivity.string(locale))
                 Button(action: onToggleBots) {
-                    Label("Bot comments", systemImage: visibility.bots ? "checkmark" : "circle")
+                    Label(ForgeText.botComments.string(locale), systemImage: visibility.bots ? "checkmark" : "circle")
                 }
                 Button(action: onToggleResolved) {
                     Label(
-                        "Resolved or dismissed",
+                        ForgeText.resolvedOrDismissed.string(locale),
                         systemImage: visibility.resolved ? "checkmark" : "circle"
                     )
                 }
@@ -461,7 +483,7 @@ public struct PullRequestActivityFilters: View {
                 HStack(spacing: 5) {
                     Image(systemName: "line.3.horizontal.decrease")
                         .font(.system(size: 12, weight: .semibold))
-                    Text(hiddenCount > 0 ? "\(hiddenCount) hidden" : "Show in activity")
+                    Text(hiddenCount > 0 ? ForgeText.hiddenCount.format(locale, "\(hiddenCount)") : ForgeText.showInActivity.string(locale))
                         .font(GoatTokens.Typography.pill)
                         .lineLimit(1)
                         .goatTabularDigits()
@@ -480,7 +502,7 @@ public struct PullRequestActivityFilters: View {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.up.arrow.down")
                         .font(.system(size: 12, weight: .medium))
-                    Text(newestFirst ? "Newest" : "Oldest")
+                    Text(newestFirst ? ForgeText.newest.string(locale) : ForgeText.oldest.string(locale))
                         .font(GoatTokens.Typography.pill)
                 }
                 .foregroundStyle(palette.foreground.color)

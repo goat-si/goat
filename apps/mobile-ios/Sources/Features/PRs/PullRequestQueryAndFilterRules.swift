@@ -280,9 +280,9 @@ public enum PullRequestActivityKindFilter: String, CaseIterable, Identifiable, S
 
     public var label: String {
         switch self {
-        case .all: return "All activity"
-        case .comments: return "Comments"
-        case .commits: return "Commits"
+        case .all: return ForgeText.kindAll.string()
+        case .comments: return ForgeText.kindComments.string()
+        case .commits: return ForgeText.kindCommits.string()
         }
     }
 }

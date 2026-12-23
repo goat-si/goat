@@ -368,6 +368,8 @@ public protocol PullRequestExtendedOperationsProviding: Sendable {
         headSha: String
     ) async throws
 
+    func runPullRequestForgeAction(target: GoatPullRequestTarget, action: PullRequestForgeAction) async throws
+
     func reviewPullRequestDeployment(
         target: GoatPullRequestTarget,
         headSha: String,

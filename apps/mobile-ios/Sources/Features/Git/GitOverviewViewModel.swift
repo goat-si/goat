@@ -8,6 +8,7 @@ public enum GitOverviewMenuSelection: Equatable, Sendable {
     case replaceAndNavigate(GoatRoute)
     case openExternalURL(URL)
     case dismissAndRunAction(ThreadGitActionRequest)
+    case composePullRequest
     case showAlert(title: String, message: String)
 }
 
@@ -102,6 +103,12 @@ public final class GitOverviewViewModel {
 
     public func localizedMenuRows(locale: Locale = GoatL10n.activeLocale) -> [ThreadGitSheetMenuRow] {
         ThreadGitActionsLogic.buildSheetMenuRows(status: status, isBusy: isBusy, locale: locale)
+    }
+
+    public var canPublish: Bool { ThreadGitActionsLogic.canPublish(status) }
+
+    func makePublishModel() -> GitPublishViewModel {
+        GitPublishViewModel(thread: thread, client: client, folder: worktreePath, feedbackStore: feedbackStore)
     }
 
     public var openPullRequestRoute: GoatRoute? {
@@ -321,7 +328,9 @@ public final class GitOverviewViewModel {
         case .push:
             return resolveStackedAction(.push, confirmAction: .push)
         case .createPR:
-            return resolveStackedAction(.createPR, confirmAction: .createPR)
+            let selection = resolveStackedAction(.createPR, confirmAction: .createPR)
+            if case .dismissAndRunAction = selection { return .composePullRequest }
+            return selection
         case nil:
             return .none
         }
@@ -365,6 +374,18 @@ public final class GitOverviewViewModel {
         connectionErrorMessage = nil
         await resolveFallbackProjectIdIfNeeded()
         return outcome
+    }
+
+    var pullRequestDraft: ThreadGitPullRequestDraft {
+        guard let kept = feedbackStore.pullRequestDrafts[thread], kept.branch == status?.refName else { return ThreadGitPullRequestDraft() }
+        return kept.draft
+    }
+
+    func createPullRequest(_ draft: ThreadGitPullRequestDraft) async {
+        feedbackStore.pullRequestDrafts[thread] = (status?.refName, draft)
+        if await runAction(ThreadGitActionRequest(action: .createPR, pullRequest: draft)) != nil {
+            feedbackStore.pullRequestDrafts[thread] = nil
+        }
     }
 
     @discardableResult

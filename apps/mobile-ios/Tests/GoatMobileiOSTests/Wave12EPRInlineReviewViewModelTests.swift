@@ -323,7 +323,7 @@ final class Wave12EPRInlineReviewViewModelTests: XCTestCase, Wave12EFixtures {
         await service.setForcedError(.rpcFailure(message: ""))
         let resolved = await model.toggleResolved()
         XCTAssertFalse(resolved)
-        XCTAssertEqual(model.discussionError, "The provider could not complete this action.")
+        XCTAssertEqual(model.discussionError, "The provider couldn't complete this action.")
 
         let base = PreviewPRInlineReviewService.sampleContext
         let readOnly = PRInlineReviewContext(

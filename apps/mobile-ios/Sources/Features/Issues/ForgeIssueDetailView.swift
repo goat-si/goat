@@ -9,18 +9,22 @@ public struct ForgeIssueDetailView: View {
     @State private var viewModel: ForgeIssueDetailViewModel
     @State private var showCloseConfirmation = false
     @State private var showEditSheet = false
-    @State private var editTitle = ""
-    @State private var editBody = ""
+    @State private var linkedIssue: ForgeIssueLink?
     private let onMutated: (() -> Void)?
+    private let onOpenPullRequest: ((GoatRoute) -> Void)?
 
+    /// onOpenPullRequest closes the sheet the issue is in and then opens the pull request. Without it, pull request links
+    /// open in the browser.
     public init(
         environmentID: String,
         cwd: String,
         issueRef: ForgeIssueRef,
         threadID: String? = nil,
         client: any ForgeIssuesClientProtocol,
-        onMutated: (() -> Void)? = nil
+        onMutated: (() -> Void)? = nil,
+        onOpenPullRequest: ((GoatRoute) -> Void)? = nil
     ) {
+        self.onOpenPullRequest = onOpenPullRequest
         self._viewModel = State(initialValue: ForgeIssueDetailViewModel(
             environmentID: environmentID,
             cwd: cwd,
@@ -86,10 +90,8 @@ public struct ForgeIssueDetailView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    if let detail = viewModel.detail, viewModel.capabilities?.update == true {
+                    if viewModel.detail != nil, viewModel.capabilities?.update == true {
                         Button {
-                            editTitle = detail.title
-                            editBody = detail.body
                             showEditSheet = true
                         } label: {
                             Label(GoatL10n.string(.actionEdit, locale: effectiveLocale), systemImage: "pencil")
@@ -125,11 +127,30 @@ public struct ForgeIssueDetailView: View {
             Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) {}
         }
         .sheet(isPresented: $showEditSheet) {
-            editIssueSheet
+            ForgeIssueEditSheet(viewModel: viewModel, locale: effectiveLocale) { onMutated?() }
+        }
+        .navigationDestination(item: $linkedIssue) { link in
+            ForgeIssueDetailView(
+                environmentID: link.environmentID, cwd: link.cwd, issueRef: link.ref, client: viewModel.client,
+                onMutated: onMutated, onOpenPullRequest: onOpenPullRequest
+            )
         }
         .task(id: viewModel.issueRef.storageKey) {
             await viewModel.loadAll()
         }
+    }
+
+    private func openLink(_ url: URL) -> Bool {
+        switch viewModel.linkContext.destination(for: url) {
+        case .pullRequest(let route):
+            guard let onOpenPullRequest else { return false }
+            onOpenPullRequest(route)
+        case .issue(let link):
+            linkedIssue = link
+        case nil:
+            return false
+        }
+        return true
     }
 
     private func headerCard(_ detail: ForgeIssueDetail) -> some View {
@@ -196,6 +217,7 @@ public struct ForgeIssueDetailView: View {
                     isMutedProse: false,
                     insideBorderedSurface: true
                 )
+                .interceptsLinks(openLink)
             }
 
             if detail.bodyTruncated {
@@ -257,6 +279,7 @@ public struct ForgeIssueDetailView: View {
                                 isMutedProse: false,
                                 insideBorderedSurface: true
                             )
+                            .interceptsLinks(openLink)
                             if comment.truncated {
                                 HStack(spacing: 8) {
                                     Text(ForgeIssuesL10n.truncatedBodyNotice(locale: effectiveLocale))
@@ -332,83 +355,6 @@ public struct ForgeIssueDetailView: View {
                     Task {
                         if await viewModel.setState(.open, reason: .reopened) { onMutated?() }
                     }
-                }
-            }
-        }
-    }
-
-    private var editIssueSheet: some View {
-        let isTruncated = viewModel.detail?.bodyTruncated == true
-        let originalTitle = viewModel.detail?.title ?? ""
-        let originalBody = viewModel.detail?.body ?? ""
-        let titleChanged = editTitle != originalTitle
-        let bodyChanged = !isTruncated && editBody != originalBody
-        let canSave = !viewModel.isSubmitting
-            && !editTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && (titleChanged || bodyChanged)
-
-        return NavigationStack {
-            VStack(alignment: .leading, spacing: 12) {
-                if let actionError = viewModel.actionErrorMessage {
-                    Text(actionError)
-                        .font(GoatTokens.Typography.caption)
-                        .foregroundStyle(palette.danger.color)
-                }
-
-                TextField(ForgeIssuesL10n.createTitlePlaceholder(locale: effectiveLocale), text: $editTitle)
-                    .font(GoatTokens.Typography.body)
-                    .foregroundStyle(palette.foreground.color)
-                    .padding(12)
-                    .goatCardStyle(palette)
-
-                if isTruncated {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(ForgeIssuesL10n.truncatedBodyNotice(locale: effectiveLocale))
-                            .font(GoatTokens.Typography.caption)
-                            .foregroundStyle(palette.foregroundMuted.color)
-                        if let url = viewModel.detail?.safeHttpsURL {
-                            Button(ForgeIssuesL10n.openExternal(locale: effectiveLocale)) { openURL(url) }
-                                .font(GoatTokens.Typography.caption)
-                                .foregroundStyle(palette.focus.color)
-                        }
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .goatCardStyle(palette)
-                } else {
-                    TextEditor(text: $editBody)
-                        .font(GoatTokens.Typography.body)
-                        .foregroundStyle(palette.foreground.color)
-                        .scrollContentBackground(.hidden)
-                        .frame(minHeight: 180)
-                        .padding(10)
-                        .goatCardStyle(palette)
-                }
-
-                Spacer(minLength: 0)
-            }
-            .padding(GoatTokens.Layout.screenHorizontalPadding)
-            .background(palette.sheet.color.ignoresSafeArea())
-            .navigationTitle(GoatL10n.string(.actionEdit, locale: effectiveLocale))
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(GoatL10n.string(.actionCancel, locale: effectiveLocale)) { showEditSheet = false }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(GoatL10n.string(.actionSave, locale: effectiveLocale)) {
-                        Task {
-                            let nextTitle: String? = titleChanged ? editTitle : nil
-                            let nextBody: String? = bodyChanged ? editBody : nil
-                            if await viewModel.update(title: nextTitle, body: nextBody) {
-                                showEditSheet = false
-                                onMutated?()
-                            }
-                        }
-                    }
-                    .disabled(!canSave)
                 }
             }
         }

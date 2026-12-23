@@ -60,6 +60,7 @@ public enum PullRequestMarkdownDescriptionParser {
 public struct PullRequestOverviewContentView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.openURL) private var openURL
+    @Environment(\.locale) private var environmentLocale
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
 
     public let viewModel: PullRequestDetailViewModel
@@ -74,7 +75,10 @@ public struct PullRequestOverviewContentView: View {
     public init(viewModel: PullRequestDetailViewModel, showsIdentity: Bool = true) {
         self.viewModel = viewModel
         self.showsIdentity = showsIdentity
+        _isChecksExpanded = State(initialValue: viewModel.link.anchor == .checks)
     }
+
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
 
     private var canDrawDraftThread: Bool { PullRequestThreadNavigationHelper.canDrawDraft(navigator: navigator) }
 
@@ -87,10 +91,13 @@ public struct PullRequestOverviewContentView: View {
             if let detail = viewModel.detail {
                 if showsIdentity { PullRequestIdentityHeaderView(viewModel: viewModel) }
                 if let stack = viewModel.stack, !stack.layers.isEmpty { stackCard(stack, entry: detail.entry) }
-                statusAndMergeGroup(detail); PullRequestCandidateMetadataCard(viewModel: viewModel, detail: detail); labelsSection(detail); descriptionSection(detail); changedFilesSection(detail)
+                statusAndMergeGroup(detail); PullRequestCandidateMetadataCard(viewModel: viewModel, detail: detail); labelsSection(detail)
+                descriptionSection(detail).opensForgeLinks(from: viewModel.target, coordinator: viewModel.coordinator)
+                changedFilesSection(detail)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(PullRequestForgeConfirmationModifier(viewModel: viewModel, locale: locale))
         .sheet(item: $activeCheckLogItem) { check in
             PullRequestCheckLogSheetView(
                 target: viewModel.target,
@@ -113,7 +120,7 @@ public struct PullRequestOverviewContentView: View {
             Button { isStackExpanded.toggle() } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "square.stack.3d.up").font(.system(size: 15, weight: .medium)).foregroundStyle(palette.icon.color).accessibilityHidden(true)
-                    Text("Stack").font(GoatTokens.Typography.sectionTitle).foregroundStyle(palette.foreground.color)
+                    Text(ForgeText.stackTitle.string(locale)).font(GoatTokens.Typography.sectionTitle).foregroundStyle(palette.foreground.color)
                     Spacer(minLength: 4)
                     Text(PullRequestNumberFormatting.stackPositionSummary(position: pos, total: total)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits()
                     Image(systemName: isStackExpanded ? "chevron.up" : "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color).accessibilityHidden(true)
@@ -137,7 +144,7 @@ public struct PullRequestOverviewContentView: View {
                         }
                         Spacer(minLength: 4)
                         if layer.isCurrent {
-                            Text("Current").font(GoatTokens.Typography.badge).foregroundStyle(palette.foregroundMuted.color).padding(.horizontal, 8).padding(.vertical, 3).background(palette.groupedCard.color).clipShape(Capsule())
+                            Text(ForgeText.current.string(locale)).font(GoatTokens.Typography.badge).foregroundStyle(palette.foregroundMuted.color).padding(.horizontal, 8).padding(.vertical, 3).background(palette.groupedCard.color).clipShape(Capsule())
                         } else {
                             Text(PullRequestNumberFormatting.stackLayerStatusLabel(state: layer.state, isDraft: layer.isDraft)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
                             Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color).accessibilityHidden(true)
@@ -150,7 +157,7 @@ public struct PullRequestOverviewContentView: View {
                     }
                 }
                 hairline
-                Text("Base: \(stack.baseBranch). Open a layer to review it or merge the stack through that layer.")
+                Text(ForgeText.stackHint.format(locale, stack.baseBranch))
                     .font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
                     .padding(.horizontal, GoatTokens.Layout.cardPadding).padding(.vertical, 10)
             }
@@ -180,9 +187,14 @@ public struct PullRequestOverviewContentView: View {
                 onApproveWorkflows: { viewModel.requestConfirmation(for: .approveWorkflows) },
                 onOpenChecks: { openURL($0) },
                 onFixFailingChecks: fixChecksHandler,
-                onViewCheckLog: checkLogHandler
+                onViewCheckLog: checkLogHandler,
+                onRerunAllChecks: viewModel.canPerform(.rerunAllChecks) && !viewModel.isPerformingAction
+                    ? { viewModel.requestForgeAction(.rerunAllChecks, locale: locale) } : nil
             )
-            hairline; reviewersRow(detail); hairline; branchRow(detail); hairline; mergeSplitRow(detail)
+            .id(PullRequestLinkState.checksID)
+            hairline; reviewersRow(detail); hairline; branchRow(detail); hairline
+            PullRequestMergeQueueRow(viewModel: viewModel, locale: locale)
+            mergeSplitRow(detail)
         }
         .goatCardStyle(palette)
     }
@@ -194,14 +206,14 @@ public struct PullRequestOverviewContentView: View {
         let pending = reviewers.filter { $0.isRequested && $0.reviewState == nil }.count
         let isOpen = detail.entry.state == .open || detail.entry.state == .draft
         let canRequest = viewModel.canWrite && detail.capabilities.requestReviewers && isOpen
-        let summary = changes > 0 ? "\(changes) requested changes" : (approved > 0 ? "\(approved) approved" : (pending > 0 ? "\(pending) requested" : "No reviewers"))
+        let summary = changes > 0 ? ForgeText.reviewersChanges.format(locale, "\(changes)") : (approved > 0 ? ForgeText.reviewersApproved.format(locale, "\(approved)") : (pending > 0 ? ForgeText.reviewersRequested.format(locale, "\(pending)") : ForgeText.noReviewers.string(locale)))
 
         return VStack(alignment: .leading, spacing: 0) {
             Button { isReviewersExpanded.toggle() } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "person.2").font(.system(size: 15, weight: .medium)).foregroundStyle(palette.icon.color)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Reviewers").font(GoatTokens.Typography.rowTitle).foregroundStyle(palette.foreground.color)
+                        Text(ForgeText.reviewers.string(locale)).font(GoatTokens.Typography.rowTitle).foregroundStyle(palette.foreground.color)
                         Text(summary).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
                     }
                     Spacer(minLength: 4)
@@ -219,16 +231,16 @@ public struct PullRequestOverviewContentView: View {
                             Text(reviewer.name ?? reviewer.login).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).lineLimit(1)
                             Spacer(minLength: 4)
                             if reviewer.isOutdated {
-                                Text("Outdated").font(GoatTokens.Typography.badge).foregroundStyle(palette.foregroundMuted.color)
+                                Text(ForgeText.outdated.string(locale)).font(GoatTokens.Typography.badge).foregroundStyle(palette.foregroundMuted.color)
                                     .padding(.horizontal, 6).padding(.vertical, 2).background(palette.groupedCard.color).clipShape(Capsule())
                             }
                             reviewerVerdictPill(reviewer)
                         }
                     }
                     if canRequest {
-                        GoatSecondaryButton("Request review", systemImage: "person.badge.plus", isFullWidth: true) { navigator?.navigate(.pullRequestReviewers(viewModel.target)) }.padding(.top, 4)
+                        GoatSecondaryButton(ForgeText.requestReview.string(locale), systemImage: "person.badge.plus", isFullWidth: true) { navigator?.navigate(.pullRequestReviewers(viewModel.target)) }.padding(.top, 4)
                     } else if let url = URL(string: detail.entry.url) {
-                        GoatSecondaryButton("View reviewers on \(detail.entry.providerName)", systemImage: "arrow.up.right", isFullWidth: true) { openURL(url) }.padding(.top, 4)
+                        GoatSecondaryButton(ForgeText.viewReviewersOn.format(locale, detail.entry.providerName), systemImage: "arrow.up.right", isFullWidth: true) { openURL(url) }.padding(.top, 4)
                     }
                 }
                 .padding(.horizontal, GoatTokens.Layout.cardPadding).padding(.bottom, GoatTokens.Layout.cardPadding)
@@ -238,10 +250,10 @@ public struct PullRequestOverviewContentView: View {
 
     private func reviewerVerdictPill(_ reviewer: PullRequestReviewerEntry) -> some View {
         let visual: (String, Color) = switch reviewer.reviewState?.uppercased() {
-        case "APPROVED": ("Approved", palette.statusOnline.color)
-        case "CHANGES_REQUESTED": ("Changes requested", palette.danger.color)
-        case "COMMENTED": ("Commented", palette.foregroundMuted.color)
-        default: (reviewer.isRequested ? "Requested" : "Pending", palette.foregroundMuted.color)
+        case "APPROVED": (ForgeText.verdictApproved.string(locale), palette.statusOnline.color)
+        case "CHANGES_REQUESTED": (ForgeText.verdictChanges.string(locale), palette.danger.color)
+        case "COMMENTED": (ForgeText.verdictCommented.string(locale), palette.foregroundMuted.color)
+        default: (reviewer.isRequested ? ForgeText.requested.string(locale) : ForgeText.verdictPending.string(locale), palette.foregroundMuted.color)
         }
         return Text(visual.0).font(GoatTokens.Typography.badge).foregroundStyle(visual.1)
     }
@@ -249,16 +261,16 @@ public struct PullRequestOverviewContentView: View {
     private func branchRow(_ detail: PullRequestDetailRecord) -> some View {
         let entry = detail.entry
         let info: (String, Color, String) = switch entry.mergeability {
-        case .conflicting: ("exclamationmark.triangle.fill", palette.danger.color, "Conflicts with \(entry.baseBranch)")
-        case .mergeable: ("checkmark.circle.fill", palette.statusOnline.color, "No conflicts with \(entry.baseBranch)")
-        case .behind: ("arrow.triangle.branch", palette.warning.color, detail.behindBy > 0 ? "Branch (\(detail.behindBy) behind)" : "Branch")
-        case .blocked, .unknown: ("arrow.triangle.branch", palette.iconMuted.color, "Branch")
+        case .conflicting: ("exclamationmark.triangle.fill", palette.danger.color, ForgeText.conflictsWith.format(locale, entry.baseBranch))
+        case .mergeable: ("checkmark.circle.fill", palette.statusOnline.color, ForgeText.noConflictsWith.format(locale, entry.baseBranch))
+        case .behind: ("arrow.triangle.branch", palette.warning.color, detail.behindBy > 0 ? ForgeText.branchBehind.format(locale, "\(detail.behindBy)") : ForgeText.branch.string(locale))
+        case .blocked, .unknown: ("arrow.triangle.branch", palette.iconMuted.color, ForgeText.branch.string(locale))
         }
         let isOpen = entry.state == .open || entry.state == .draft
         let canUpdate = viewModel.canWrite && isOpen && !detail.capabilities.allowedUpdateMethods.isEmpty && (entry.mergeability == .behind || detail.behindBy > 0)
         let canResolveConflicts = isOpen && entry.mergeability == .conflicting && canDrawAgentAction
         let conflictsPrompt = "Resolve merge conflicts on \(entry.changeRequestSingular) #\(viewModel.target.number) in \(viewModel.target.repository)."
-        let menuTitle = canResolveConflicts && !canUpdate ? "Resolve" : "Update"
+        let menuTitle = canResolveConflicts && !canUpdate ? ForgeText.resolveAction.string(locale) : ForgeText.updateAction.string(locale)
 
         return HStack(spacing: 10) {
             Image(systemName: info.0).font(.system(size: 15, weight: .medium)).foregroundStyle(info.1)
@@ -269,7 +281,7 @@ public struct PullRequestOverviewContentView: View {
                     if canResolveConflicts { resolveConflictsMenuItem(prompt: conflictsPrompt) }
                     if canUpdate {
                         ForEach(detail.capabilities.allowedUpdateMethods, id: \.self) { method in
-                            Button { Task { await viewModel.runAction(.updateBranch(method: method)) } } label: { Label("Update with \(method)", systemImage: "arrow.triangle.2.circlepath") }
+                            Button { Task { await viewModel.runAction(.updateBranch(method: method)) } } label: { Label(ForgeText.updateWith.format(locale, "\(method)"), systemImage: "arrow.triangle.2.circlepath") }
                                 .disabled(viewModel.isPerformingAction)
                         }
                     }
@@ -285,7 +297,7 @@ public struct PullRequestOverviewContentView: View {
 
     private func resolveConflictsMenuItem(prompt: String) -> some View {
         Button { PullRequestThreadNavigationHelper.launchDraftThread(prompt: prompt, target: viewModel.target, navigator: navigator) } label: {
-            Label("Resolve conflicts", systemImage: "arrow.triangle.branch")
+            Label(ForgeText.resolveConflicts.string(locale), systemImage: "arrow.triangle.branch")
         }
     }
 
@@ -315,20 +327,20 @@ public struct PullRequestOverviewContentView: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             if !viewModel.isConnected {
-                GoatPrimaryButton("Reconnect to merge", systemImage: "arrow.triangle.merge", isFullWidth: true, isDisabled: true) {}
+                GoatPrimaryButton(ForgeText.reconnectToMerge.string(locale), systemImage: "arrow.triangle.merge", isFullWidth: true, isDisabled: true) {}
             } else if entry.state == .merged {
                 HStack(spacing: 8) {
                     Image(systemName: "arrow.triangle.merge").font(.system(size: 14, weight: .semibold)).foregroundStyle(palette.prMerged.color)
-                    Text("Merged into \(entry.baseBranch)").font(GoatTokens.Typography.rowTitle).foregroundStyle(palette.foreground.color)
+                    Text(ForgeText.mergedInto.format(locale, entry.baseBranch)).font(GoatTokens.Typography.rowTitle).foregroundStyle(palette.foreground.color)
                     Spacer(minLength: 4)
-                    if viewModel.canWrite { GoatSecondaryButton("Revert", isDestructive: true) { viewModel.requestConfirmation(for: .revert) } }
+                    if viewModel.canWrite { GoatSecondaryButton(ForgeText.revert.string(locale), isDestructive: true) { viewModel.requestConfirmation(for: .revert) } }
                 }
             } else if entry.state == .closed {
-                GoatPrimaryButton("Reopen \(entry.changeRequestSingular)", systemImage: "arrow.uturn.left.circle", isFullWidth: true, isDisabled: !viewModel.canWrite || viewModel.isPerformingAction) {
+                GoatPrimaryButton(ForgeText.reopenTerm.format(locale, ForgeText.term(entry.changeRequestSingular, locale: locale)), systemImage: "arrow.uturn.left.circle", isFullWidth: true, isDisabled: !viewModel.canWrite || viewModel.isPerformingAction) {
                     viewModel.requestConfirmation(for: .reopen)
                 }
             } else if isDraft {
-                GoatPrimaryButton("Mark ready for review", systemImage: "checkmark.circle", isFullWidth: true, isDisabled: !viewModel.canWrite || viewModel.isPerformingAction) {
+                GoatPrimaryButton(ForgeText.markReady.string(locale), systemImage: "checkmark.circle", isFullWidth: true, isDisabled: !viewModel.canWrite || viewModel.isPerformingAction) {
                     Task { await viewModel.runAction(.ready) }
                 }
             } else {
@@ -345,9 +357,9 @@ public struct PullRequestOverviewContentView: View {
                         if detail.capabilities.autoMerge && viewModel.canWrite {
                             Divider()
                             if detail.autoMergeMethod != nil {
-                                Button { viewModel.requestConfirmation(for: .disableAutoMerge) } label: { Label("Disable auto-merge", systemImage: "xmark.circle") }
+                                Button { viewModel.requestConfirmation(for: .disableAutoMerge) } label: { Label(ForgeText.disableAutoMerge.string(locale), systemImage: "xmark.circle") }
                             } else {
-                                Button { viewModel.requestConfirmation(for: .enableAutoMerge(method: method)) } label: { Label("Enable auto-merge", systemImage: "clock.arrow.circlepath") }
+                                Button { viewModel.requestConfirmation(for: .enableAutoMerge(method: method)) } label: { Label(ForgeText.enableAutoMerge.string(locale), systemImage: "clock.arrow.circlepath") }
                                     .disabled(viewModel.stack != nil || !stackEval.canMergeSingle)
                             }
                         }
@@ -357,14 +369,14 @@ public struct PullRequestOverviewContentView: View {
                             .background(palette.groupedCard.color).clipShape(Circle())
                             .overlay(Circle().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
                     }
-                    .accessibilityLabel("Merge options")
+                    .accessibilityLabel(ForgeText.mergeOptions.string(locale))
                 }
                 if viewModel.isConnected, detail.autoMergeMethod == nil, let blockedReason, !blockedReason.isEmpty {
                     Text(blockedReason).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
                 }
             }
             if viewModel.stackLoadError != nil && viewModel.supportsStackActions {
-                GoatSecondaryButton("Retry stack lookup", systemImage: "arrow.clockwise", isFullWidth: true, isDisabled: viewModel.isReloadingStack) {
+                GoatSecondaryButton(ForgeText.retryStack.string(locale), systemImage: "arrow.clockwise", isFullWidth: true, isDisabled: viewModel.isReloadingStack) {
                     Task { await viewModel.reloadStack() }
                 }
             }
@@ -385,7 +397,7 @@ public struct PullRequestOverviewContentView: View {
                     Button { navigator?.navigate(.pullRequestLabels(viewModel.target)) } label: {
                         HStack(spacing: 4) {
                             Image(systemName: labels.isEmpty ? "tag" : "pencil").font(.system(size: 12, weight: .medium))
-                            Text(labels.isEmpty ? "Add labels" : "Edit").font(GoatTokens.Typography.caption)
+                            Text(labels.isEmpty ? ForgeText.addLabels.string(locale) : GoatL10n.string(.actionEdit, locale: locale)).font(GoatTokens.Typography.caption)
                         }
                         .foregroundStyle(palette.foregroundMuted.color).padding(.horizontal, 10).padding(.vertical, 4)
                         .background(palette.groupedCard.color).clipShape(Capsule())
@@ -403,9 +415,9 @@ public struct PullRequestOverviewContentView: View {
         let isLong = lines.count > 8 || trimmed.count > 480
 
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Description").font(GoatTokens.Typography.sectionTitle).foregroundStyle(palette.foreground.color)
+            Text(ForgeText.descriptionTitle.string(locale)).font(GoatTokens.Typography.sectionTitle).foregroundStyle(palette.foreground.color)
             if trimmed.isEmpty {
-                Text("No description provided.").font(GoatTokens.Typography.body).foregroundStyle(palette.foregroundMuted.color)
+                Text(ForgeText.noDescription.string(locale)).font(GoatTokens.Typography.body).foregroundStyle(palette.foregroundMuted.color)
             } else {
                 let displayedBody = (isLong && !isDescriptionExpanded) ? lines.prefix(8).joined(separator: "\n") : detail.body
                 let segments = PullRequestMarkdownDescriptionParser.parse(displayedBody)
@@ -449,7 +461,7 @@ public struct PullRequestOverviewContentView: View {
                     }
                 }
                 if isLong {
-                    Button(isDescriptionExpanded ? "Show less" : "Show more") { isDescriptionExpanded.toggle() }
+                    Button(isDescriptionExpanded ? ForgeText.showLess.string(locale) : ForgeText.showMore.string(locale)) { isDescriptionExpanded.toggle() }
                         .font(GoatTokens.Typography.pill).foregroundStyle(palette.focus.color).buttonStyle(.plain)
                 }
             }
@@ -467,21 +479,21 @@ public struct PullRequestOverviewContentView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Changed files").font(GoatTokens.Typography.sectionTitle).foregroundStyle(palette.foreground.color)
+                    Text(ForgeText.changedFiles.string(locale)).font(GoatTokens.Typography.sectionTitle).foregroundStyle(palette.foreground.color)
                     Text(changedFilesSummary(detail)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits()
                 }
                 Spacer(minLength: 4)
                 PullRequestDiffStatsView(additions: detail.entry.additions, deletions: detail.entry.deletions)
                 Menu {
                     Button { viewModel.toggleHideTestFiles() } label: {
-                        Label("Hide test files", systemImage: viewModel.hideTestFiles ? "checkmark" : "line.3.horizontal.decrease")
+                        Label(ForgeText.hideTestFiles.string(locale), systemImage: viewModel.hideTestFiles ? "checkmark" : "line.3.horizontal.decrease")
                     }
                 } label: {
                     Image(systemName: "line.3.horizontal.decrease.circle")
                         .font(.system(size: 17, weight: .medium))
                         .foregroundStyle(viewModel.hideTestFiles ? palette.focus.color : palette.iconMuted.color).frame(width: 32, height: 32)
                 }
-                .accessibilityLabel("Filter changed files")
+                .accessibilityLabel(ForgeText.filterFiles.string(locale))
             }
 
             if !viewModel.changeBreakdown.isEmpty {
@@ -490,32 +502,33 @@ public struct PullRequestOverviewContentView: View {
             }
 
             if files.isEmpty {
-                Text(viewModel.hideTestFiles && !viewModel.diffFiles.isEmpty ? "All loaded files are hidden by the test filter." : "No changed files loaded.")
+                Text(viewModel.hideTestFiles && !viewModel.diffFiles.isEmpty ? ForgeText.allFilesHidden.string(locale) : ForgeText.noFilesLoaded.string(locale))
                     .font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).padding(.vertical, 8)
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(files.enumerated()), id: \.element.summary.id) { index, file in
                         if index > 0 { hairline }
                         changedFileRow(file, canToggleViewed: detail.capabilities.canToggleFilesViewed)
+                            .id(PullRequestLinkState.fileID(file.summary.path))
                     }
                 }
                 .goatCardStyle(palette)
             }
 
             if viewModel.nextDiffCursor != nil {
-                GoatSecondaryButton(viewModel.isLoadingMoreDiff ? "Loading files…" : "Load more files", isFullWidth: true, isDisabled: viewModel.isLoadingMoreDiff) {
+                GoatSecondaryButton(viewModel.isLoadingMoreDiff ? ForgeText.loadingFiles.string(locale) : ForgeText.loadMoreFiles.string(locale), isFullWidth: true, isDisabled: viewModel.isLoadingMoreDiff) {
                     Task { await viewModel.loadMoreDiffFiles() }
                 }
             }
         }
-        .id("pr-overview-files")
+        .id(PullRequestLinkState.filesID)
     }
 
     private func changedFilesSummary(_ detail: PullRequestDetailRecord) -> String {
         let total = max(detail.entry.changedFiles, viewModel.diffFiles.count)
-        var parts = [total == 1 ? "1 file" : "\(total) files"]
-        if !viewModel.viewedPaths.isEmpty { parts.append("\(viewModel.viewedPaths.count) viewed") }
-        if viewModel.hiddenTestFilesCount > 0 { parts.append("\(viewModel.hiddenTestFilesCount) tests hidden") }
+        var parts = [ForgeText.fileCount(total, locale: locale)]
+        if !viewModel.viewedPaths.isEmpty { parts.append(ForgeText.viewedCount.format(locale, "\(viewModel.viewedPaths.count)")) }
+        if viewModel.hiddenTestFilesCount > 0 { parts.append(ForgeText.testsHidden.format(locale, "\(viewModel.hiddenTestFilesCount)")) }
         return parts.joined(separator: " · ")
     }
 
@@ -532,7 +545,7 @@ public struct PullRequestOverviewContentView: View {
                         .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(isViewed ? palette.statusOnline.color : palette.iconMuted.color).frame(width: 28, height: 28)
                 }
-                .buttonStyle(.plain).accessibilityLabel(isViewed ? "Mark \(name) unviewed" : "Mark \(name) viewed")
+                .buttonStyle(.plain).accessibilityLabel((isViewed ? ForgeText.markUnviewed : .markViewed).format(locale, name))
             }
             Button { navigator?.navigate(.pullRequestFile(.init(target: viewModel.target, path: path))) } label: {
                 HStack(spacing: 8) {
@@ -558,231 +571,4 @@ public struct PullRequestOverviewContentView: View {
     }
 
     private var hairline: some View { Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth) }
-}
-
-public struct PullRequestChecksRow: View {
-    @Environment(\.goatPalette) private var palette
-    public let checks: [PrCheckRunItem]
-    public let rollupState: PrCheckRollupState
-    public let checksUrl: String?
-    public let providerName: String
-    public let canApproveWorkflows: Bool
-    @Binding public var isExpanded: Bool
-    public let onApproveWorkflows: () -> Void
-    public let onOpenChecks: (URL) -> Void
-    public let onFixFailingChecks: (() -> Void)?
-    public let onViewCheckLog: ((PrCheckRunItem) -> Void)?
-
-    public init(
-        checks: [PrCheckRunItem], rollupState: PrCheckRollupState, checksUrl: String?, providerName: String,
-        canApproveWorkflows: Bool, isExpanded: Binding<Bool>, onApproveWorkflows: @escaping () -> Void,
-        onOpenChecks: @escaping (URL) -> Void, onFixFailingChecks: (() -> Void)? = nil,
-        onViewCheckLog: ((PrCheckRunItem) -> Void)? = nil
-    ) {
-        self.checks = checks; self.rollupState = rollupState; self.checksUrl = checksUrl; self.providerName = providerName
-        self.canApproveWorkflows = canApproveWorkflows; self._isExpanded = isExpanded
-        self.onApproveWorkflows = onApproveWorkflows; self.onOpenChecks = onOpenChecks
-        self.onFixFailingChecks = onFixFailingChecks; self.onViewCheckLog = onViewCheckLog
-    }
-
-    public static func sortPriority(for item: PrCheckRunItem) -> Int {
-        if item.status != .completed && item.conclusion == .pending { return 2 }
-        return switch item.conclusion {
-        case .failure, .timedOut: 0
-        case .actionRequired: 1
-        case .pending: 2
-        case .cancelled: 3
-        case .neutral: 4
-        case .skipped: 5
-        case .success: 6
-        }
-    }
-
-    private var sortedChecks: [PrCheckRunItem] {
-        checks.sorted {
-            let lp = Self.sortPriority(for: $0), rp = Self.sortPriority(for: $1)
-            return lp == rp ? $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending : lp < rp
-        }
-    }
-
-    public var body: some View {
-        let rollup = rollupVisual
-        return VStack(alignment: .leading, spacing: 0) {
-            Button { isExpanded.toggle() } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: rollup.symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(rollup.tint)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(rollupState.label).font(GoatTokens.Typography.rowTitle).foregroundStyle(palette.foreground.color)
-                        if !checks.isEmpty { Text("\(checks.count) check\(checks.count == 1 ? "" : "s")").font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits() }
-                    }
-                    Spacer(minLength: 4)
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color)
-                }
-                .padding(GoatTokens.Layout.cardPadding).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            if isExpanded {
-                VStack(alignment: .leading, spacing: 8) {
-                    if let onFixFailingChecks {
-                        GoatSecondaryButton("Fix failing checks", systemImage: "wrench", isFullWidth: true, action: onFixFailingChecks)
-                    }
-                    ForEach(sortedChecks) { check in
-                        let visual = checkVisual(for: check)
-                        Button {
-                            if let onViewCheckLog, check.detailsURL != nil {
-                                onViewCheckLog(check)
-                            } else if let raw = check.detailsURL, let url = URL(string: raw) {
-                                onOpenChecks(url)
-                            }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: visual.symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(visual.tint)
-                                Text(check.name).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).lineLimit(1)
-                                Spacer(minLength: 4)
-                                if check.detailsURL != nil {
-                                    Image(systemName: onViewCheckLog != nil ? "doc.text" : "arrow.up.right")
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(palette.iconMuted.color)
-                                }
-                            }
-                            .padding(.vertical, 2).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain).disabled(check.detailsURL == nil)
-                    }
-                    if canApproveWorkflows { GoatPrimaryButton("Approve workflows", systemImage: "checkmark.shield", isFullWidth: true, action: onApproveWorkflows) }
-                    if let checksUrl, let url = URL(string: checksUrl) { GoatSecondaryButton("Open checks on \(providerName)", systemImage: "arrow.up.right", isFullWidth: true) { onOpenChecks(url) } }
-                }
-                .padding(.horizontal, GoatTokens.Layout.cardPadding).padding(.bottom, GoatTokens.Layout.cardPadding)
-            }
-        }
-    }
-
-    private var rollupVisual: (symbol: String, tint: Color) {
-        switch rollupState {
-        case .passing: ("checkmark.circle.fill", palette.statusOnline.color)
-        case .failing: ("xmark.circle.fill", palette.danger.color)
-        case .pending: ("clock.fill", palette.warning.color)
-        case .cancelled: ("slash.circle", palette.iconMuted.color)
-        case .empty: ("minus.circle", palette.iconMuted.color)
-        }
-    }
-
-    private func checkVisual(for item: PrCheckRunItem) -> (symbol: String, tint: Color) {
-        switch item.conclusion {
-        case .success: ("checkmark.circle.fill", palette.statusOnline.color)
-        case .failure, .timedOut: ("xmark.circle.fill", palette.danger.color)
-        case .actionRequired: ("exclamationmark.circle.fill", palette.warning.color)
-        case .pending: ("clock.fill", palette.warning.color)
-        case .cancelled, .neutral, .skipped: ("minus.circle", palette.iconMuted.color)
-        }
-    }
-}
-
-private struct PullRequestCheckLogSheetView: View {
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.dismiss) private var dismiss
-
-    let target: GoatPullRequestTarget
-    let check: PrCheckRunItem
-    let providerName: String
-    let loader: any PullRequestCheckLogLoading
-    let onOpenExternal: (URL) -> Void
-
-    @State private var isLoading = false
-    @State private var result: PullRequestCheckLogResult?
-    @State private var errorMessage: String?
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if isLoading && result == nil {
-                    GoatLoadingSkeletonView(label: "Loading check log…", rowCount: 4)
-                } else if let errorMessage, result == nil {
-                    GoatErrorStateView(
-                        title: "Couldn't load check log",
-                        message: errorMessage,
-                        onRetry: { Task { await load() } }
-                    )
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
-                            if let detail = result?.detail, !detail.isEmpty {
-                                Text(detail)
-                                    .font(GoatTokens.Typography.caption)
-                                    .foregroundStyle(palette.foregroundMuted.color)
-                            }
-                            if let log = result?.log, !log.isEmpty {
-                                Text(log)
-                                    .font(GoatTokens.Typography.mono)
-                                    .foregroundStyle(palette.foreground.color)
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(GoatTokens.Layout.cardPadding)
-                                    .background(palette.groupedCard.color)
-                                    .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
-                            } else {
-                                Text("No log output returned for this check run.")
-                                    .font(GoatTokens.Typography.body)
-                                    .foregroundStyle(palette.foregroundMuted.color)
-                            }
-                            if let raw = check.detailsURL, let url = URL(string: raw) {
-                                GoatSecondaryButton("Open on \(providerName)", systemImage: "arrow.up.right", isFullWidth: true) {
-                                    onOpenExternal(url)
-                                }
-                            }
-                        }
-                        .padding(GoatTokens.Layout.screenHorizontalPadding)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(palette.sheet.color.ignoresSafeArea())
-            .navigationTitle(check.name)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                        .foregroundStyle(palette.foreground.color)
-                }
-            }
-        }
-        .presentationBackground(palette.sheet.color)
-        #if os(iOS)
-        .presentationDetents([.fraction(0.75), .large])
-        .presentationDragIndicator(.visible)
-        #endif
-        .task(id: check.id) { await load() }
-    }
-
-    private func load() async {
-        guard let url = check.detailsURL, !url.isEmpty else {
-            errorMessage = "This check run does not provide a log URL."
-            return
-        }
-        isLoading = true
-        errorMessage = nil
-        defer { isLoading = false }
-        do {
-            result = try await loader.loadPullRequestCheckLog(target: target, checkURL: url)
-        } catch {
-            let raw = ((error as? any LocalizedError)?.errorDescription ?? error.localizedDescription)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            errorMessage = raw.isEmpty ? "Couldn't load the check log." : raw
-        }
-    }
-}
-
-private struct PullRequestFlowLayout: Layout {
-    var spacing: CGFloat = 6
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxW = proposal.width ?? .infinity; var x: CGFloat = 0, y: CGFloat = 0, h: CGFloat = 0
-        for s in subviews { let sz = s.sizeThatFits(.unspecified); if x + sz.width > maxW, x > 0 { x = 0; y += h + spacing; h = 0 }; x += sz.width + spacing; h = max(h, sz.height) }
-        return CGSize(width: maxW.isFinite ? maxW : x, height: y + h)
-    }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX, y = bounds.minY, h: CGFloat = 0
-        for s in subviews { let sz = s.sizeThatFits(.unspecified); if x + sz.width > bounds.maxX, x > bounds.minX { x = bounds.minX; y += h + spacing; h = 0 }; s.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(sz)); x += sz.width + spacing; h = max(h, sz.height) }
-    }
 }

@@ -18,17 +18,16 @@ public enum PullRequestDetailTab: String, CaseIterable, Identifiable, Sendable, 
 
     public func localizedTitle(locale: Locale) -> String {
         switch self {
-        case .overview: return "Overview"
-        case .guide: return "Guide"
-        case .activity: return "Activity"
+        case .overview: return ForgeText.tabOverview.string(locale)
+        case .guide: return ForgeText.tabGuide.string(locale)
+        case .activity: return ForgeText.tabActivity.string(locale)
         case .workflows: return PullRequestExtendedL10n.tabWorkflows(locale: locale)
         case .deployments: return PullRequestExtendedL10n.tabDeployments(locale: locale)
         }
     }
 
     public static func initialTab(for navigationUrl: String?) -> PullRequestDetailTab {
-        guard let url = navigationUrl?.lowercased() else { return .overview }
-        return (url.contains("#timeline") || url.contains("#commits")) ? .activity : .overview
+        PullRequestLinkAnchor(navigationUrl)?.tab ?? .overview
     }
 }
 
@@ -69,6 +68,8 @@ public final class PullRequestDetailViewModel {
     public var activityKind: PullRequestActivityKindFilter = .all
     public var newestFirst: Bool = true
     public var pendingConfirmation: PullRequestActionConfirmation?
+    var link: PullRequestLinkState
+    var pendingForgeConfirmation: PullRequestForgeConfirmation?
 
     public private(set) var detail: PullRequestDetailRecord?
     public private(set) var activity: PullRequestActivityRecord?
@@ -86,7 +87,7 @@ public final class PullRequestDetailViewModel {
     public private(set) var isLoading = false
     public private(set) var isRefreshing = false
     public private(set) var isLoadingMoreDiff = false
-    public private(set) var isPerformingAction = false
+    public internal(set) var isPerformingAction = false
     public private(set) var isGuideBusy = false
     public private(set) var isReloadingStack = false
     public private(set) var tabRefreshNonce = 0
@@ -120,6 +121,9 @@ public final class PullRequestDetailViewModel {
     ) {
         self.target = target
         self.coordinator = coordinator
+        let link = PullRequestLinkState(url: target.navigationUrl)
+        self.link = link
+        self.activityKind = link.anchor == .commits ? .commits : .all
         self.selectedTab = selectedTab ?? PullRequestDetailTab.initialTab(for: target.navigationUrl)
         self.detail = detail
         self.activity = activity
@@ -177,10 +181,12 @@ public final class PullRequestDetailViewModel {
 
     public var filteredActivity: (rows: [PullRequestTimelineRow], hiddenCount: Int) {
         guard let activity else { return ([], 0) }
+        var visibility = activityVisibility
+        if link.showsAllActivity { (visibility.bots, visibility.resolved) = (true, true) }
         return PullRequestActivityFilterRules.rows(
             from: activity,
             kind: activityKind,
-            visibility: activityVisibility,
+            visibility: visibility,
             newestFirst: newestFirst
         )
     }
@@ -264,7 +270,7 @@ public final class PullRequestDetailViewModel {
             coordinator.prStore.upsertDetail(loaded)
             loadErrorMessage = nil
         case .failure(let error):
-            if detail == nil { loadErrorMessage = Self.errorMessage(error, fallback: "Couldn't load this pull request.") }
+            if detail == nil { loadErrorMessage = Self.errorMessage(error, fallback: ForgeText.failedDetail.string()) }
         }
         if case .success(let loaded) = activityResult { activity = loaded }
         if case .success(let loaded) = diffResult {
@@ -280,17 +286,18 @@ public final class PullRequestDetailViewModel {
         if stackGen == stackGeneration {
             switch stackResult {
             case .success(let loaded): stack = loaded; isStackLoaded = true; stackLoadError = nil
-            case .failure(let error): isStackLoaded = false; stackLoadError = Self.errorMessage(error, fallback: "Couldn't check stack membership.")
+            case .failure(let error): isStackLoaded = false; stackLoadError = Self.errorMessage(error, fallback: ForgeText.failedStack.string())
             }
         }
         if case .success(let loaded) = threadsResult { linkedThreads = loaded }
         switch guideResult {
         case .success(let loaded): guideEnvelope = loaded; guideErrorMessage = nil
-        case .failure(let error): guideErrorMessage = Self.errorMessage(error, fallback: "Couldn't load the review guide.")
+        case .failure(let error): guideErrorMessage = Self.errorMessage(error, fallback: ForgeText.failedGuide.string())
         }
 
         if selectedTab == .guide && !showGuideTab { selectedTab = .overview }
         isLoading = false
+        resolveLink()
         if let current = detail, current.entry.state == .open || current.entry.state == .draft {
             await refreshLiveChecks()
         }
@@ -312,7 +319,7 @@ public final class PullRequestDetailViewModel {
         } catch {
             guard generation == stackGeneration else { return }
             isStackLoaded = false
-            stackLoadError = Self.errorMessage(error, fallback: "Couldn't check stack membership.")
+            stackLoadError = Self.errorMessage(error, fallback: ForgeText.failedStack.string())
         }
     }
 
@@ -342,7 +349,7 @@ public final class PullRequestDetailViewModel {
             reviewers: latest.reviewers, maintainerCanModify: latest.maintainerCanModify,
             autoMergeMethod: latest.autoMergeMethod, mergeBlockedReason: latest.mergeBlockedReason,
             behindBy: latest.behindBy, reactions: latest.reactions, capabilities: latest.capabilities,
-            isConnected: latest.isConnected
+            isConnected: latest.isConnected, mergeQueue: latest.mergeQueue
         )
     }
 
@@ -362,7 +369,7 @@ public final class PullRequestDetailViewModel {
         do {
             guideEnvelope = try await coordinator.client.loadPullRequestReviewGuide(target: target)
         } catch {
-            guideErrorMessage = Self.errorMessage(error, fallback: "Couldn't load the review guide.")
+            guideErrorMessage = Self.errorMessage(error, fallback: ForgeText.failedGuide.string())
         }
     }
 
@@ -373,7 +380,7 @@ public final class PullRequestDetailViewModel {
         do {
             guideEnvelope = try await coordinator.client.generatePullRequestReviewGuide(target: target)
         } catch {
-            guideErrorMessage = Self.errorMessage(error, fallback: "Couldn't generate the review guide.")
+            guideErrorMessage = Self.errorMessage(error, fallback: ForgeText.failedGenerateGuide.string())
         }
     }
 
@@ -382,12 +389,14 @@ public final class PullRequestDetailViewModel {
     public func toggleBotComments() {
         var next = activityVisibility
         next.bots.toggle()
+        link.showsAllActivity = false
         activityVisibility = next
     }
 
     public func toggleResolvedActivity() {
         var next = activityVisibility
         next.resolved.toggle()
+        link.showsAllActivity = false
         activityVisibility = next
     }
 
@@ -405,7 +414,7 @@ public final class PullRequestDetailViewModel {
             nextDiffCursor = page.nextCursor
             diffPage = page
         } catch {
-            showFeedback(Self.errorMessage(error, fallback: "Couldn't load more files."), isError: true)
+            showFeedback(Self.errorMessage(error, fallback: ForgeText.failedMoreFiles.string()), isError: true)
         }
     }
 
@@ -435,7 +444,7 @@ public final class PullRequestDetailViewModel {
                 pendingViewedOverrides.removeValue(forKey: path)
                 viewedPaths = applyPendingViewedOverrides(to: confirmedViewedPaths)
             }
-            showFeedback(Self.errorMessage(error, fallback: "Couldn't update viewed status."), isError: true)
+            showFeedback(Self.errorMessage(error, fallback: ForgeText.failedViewed.string()), isError: true)
         }
     }
 
@@ -454,66 +463,75 @@ public final class PullRequestDetailViewModel {
 
     // MARK: - Mutations & Confirmation
 
-    public func requestConfirmation(for action: PullRequestMutationAction) {
-        let singular = detail?.entry.changeRequestSingular ?? "pull request"
+    /// Ties a merge to the commit on screen. A merge queue picks the commit itself and the host refuses a head there,
+    /// as it does for auto-merge.
+    private func tiedToHead(_ action: PullRequestMutationAction) -> PullRequestMutationAction {
+        guard case .merge(let method, nil) = action, let detail, detail.mergeQueue?.enabled != true,
+              !detail.entry.headSha.isEmpty else { return action }
+        return .merge(method: method, headSha: detail.entry.headSha)
+    }
+
+    public func requestConfirmation(for requested: PullRequestMutationAction) {
+        let action = tiedToHead(requested)
+        let singular = ForgeText.term(detail?.entry.changeRequestSingular)
         let num = "#\(target.number)"
         switch action {
-        case .merge(let method):
+        case .merge(let method, _):
             pendingConfirmation = PullRequestActionConfirmation(
-                title: "Merge \(num)?", message: "Merge this \(singular) using \(method.rawValue.lowercased()).",
-                confirmTitle: "Merge (\(method.rawValue))", isDestructive: false, action: action
+                title: ForgeText.mergeTitle.format(GoatL10n.activeLocale, num), message: ForgeText.mergeBody.format(GoatL10n.activeLocale, singular, method.rawValue.lowercased()),
+                confirmTitle: ForgeText.mergeWith.format(GoatL10n.activeLocale, method.rawValue), isDestructive: false, action: action
             )
         case .mergeStack(_, let method, let expectedHeads):
             // S1-P1-9: Never ask the user to confirm a stack merge when the environment/transport cannot run it.
             guard supportsStackActions else {
-                showFeedback("This environment can display stacks but cannot merge them.", isError: true)
+                showFeedback(ForgeText.stackMergeUnsupported.string(), isError: true)
                 return
             }
             let layersText = expectedHeads.map { "#\($0.number)" }.joined(separator: " → ")
             let base = stack?.baseBranch ?? detail?.entry.baseBranch ?? "base"
-            let title = expectedHeads.count > 1 ? "Merge \(expectedHeads.count) stack layers?" : "Merge \(num)?"
-            let msg = "Merge \(layersText) into \(base) using \(method.rawValue.lowercased()). Layers above \(num) stay open."
-            let confirm = expectedHeads.count > 1 ? "\(method.rawValue) stack (\(expectedHeads.count))" : "Merge (\(method.rawValue))"
+            let title = expectedHeads.count > 1 ? ForgeText.mergeStackTitle.format(GoatL10n.activeLocale, "\(expectedHeads.count)") : ForgeText.mergeTitle.format(GoatL10n.activeLocale, num)
+            let msg = ForgeText.mergeStackBody.format(GoatL10n.activeLocale, layersText, base, method.rawValue.lowercased(), num)
+            let confirm = expectedHeads.count > 1 ? ForgeText.mergeStackWith.format(GoatL10n.activeLocale, method.rawValue, "\(expectedHeads.count)") : ForgeText.mergeWith.format(GoatL10n.activeLocale, method.rawValue)
             pendingConfirmation = PullRequestActionConfirmation(
                 title: title, message: msg, confirmTitle: confirm, isDestructive: false, action: action
             )
         case .enableAutoMerge(let method):
             pendingConfirmation = PullRequestActionConfirmation(
-                title: "Enable auto-merge?", message: "Automatically merge \(num) with \(method.rawValue.lowercased()) once checks pass.",
-                confirmTitle: "Enable auto-merge", isDestructive: false, action: action
+                title: ForgeText.enableAutoTitle.string(), message: ForgeText.enableAutoBody.format(GoatL10n.activeLocale, num, method.rawValue.lowercased()),
+                confirmTitle: ForgeText.enableAutoMerge.string(), isDestructive: false, action: action
             )
         case .disableAutoMerge:
             pendingConfirmation = PullRequestActionConfirmation(
-                title: "Disable auto-merge?", message: "Stop automatic merging for \(num).",
-                confirmTitle: "Disable auto-merge", isDestructive: false, action: action
+                title: ForgeText.disableAutoTitle.string(), message: ForgeText.disableAutoBody.format(GoatL10n.activeLocale, num),
+                confirmTitle: ForgeText.disableAutoMerge.string(), isDestructive: false, action: action
             )
         case .close:
             pendingConfirmation = PullRequestActionConfirmation(
-                title: "Close \(singular)?", message: "Close \(num) without merging.",
-                confirmTitle: "Close \(singular)", isDestructive: true, action: action
+                title: ForgeText.closeTitle.format(GoatL10n.activeLocale, singular), message: ForgeText.closeBody.format(GoatL10n.activeLocale, num),
+                confirmTitle: ForgeText.closeTerm.format(GoatL10n.activeLocale, singular), isDestructive: true, action: action
             )
         case .reopen:
             pendingConfirmation = PullRequestActionConfirmation(
-                title: "Reopen \(singular)?", message: "Reopen \(num) for review and merging.",
-                confirmTitle: "Reopen \(singular)", isDestructive: false, action: action
+                title: ForgeText.reopenTitle.format(GoatL10n.activeLocale, singular), message: ForgeText.reopenBody.format(GoatL10n.activeLocale, num),
+                confirmTitle: ForgeText.reopenTerm.format(GoatL10n.activeLocale, singular), isDestructive: false, action: action
             )
         case .revert:
             pendingConfirmation = PullRequestActionConfirmation(
-                title: "Revert \(singular)?", message: "Create a revert \(singular) for \(num).",
-                confirmTitle: "Revert", isDestructive: true, action: action
+                title: ForgeText.revertTitle.format(GoatL10n.activeLocale, singular), message: ForgeText.revertBody.format(GoatL10n.activeLocale, singular, num),
+                confirmTitle: ForgeText.revert.string(), isDestructive: true, action: action
             )
         case .deleteBranch:
-            let branch = detail?.entry.headBranch ?? "head branch"
+            let branch = detail?.entry.headBranch ?? ForgeText.headBranch.string()
             pendingConfirmation = PullRequestActionConfirmation(
-                title: "Delete branch?", message: "Delete \(branch) on the remote repository.",
-                confirmTitle: "Delete branch", isDestructive: true, action: action
+                title: ForgeText.deleteBranchTitle.string(), message: ForgeText.deleteBranchBody.format(GoatL10n.activeLocale, branch),
+                confirmTitle: ForgeText.deleteBranch.string(), isDestructive: true, action: action
             )
         case .approveWorkflows:
             let count = detail?.capabilities.waitingWorkflowsCount ?? 0
             pendingConfirmation = PullRequestActionConfirmation(
-                title: "Approve waiting workflows?",
-                message: count > 0 ? "Allow \(count) waiting workflow run(s) to execute on \(num)." : "Allow waiting workflow runs to execute on \(num).",
-                confirmTitle: "Approve workflows", isDestructive: false, action: action
+                title: ForgeText.approveTitle.string(),
+                message: count > 0 ? ForgeText.approveBodyCount.format(GoatL10n.activeLocale, "\(count)", num) : ForgeText.approveBody.format(GoatL10n.activeLocale, num),
+                confirmTitle: ForgeText.approveWorkflows.string(), isDestructive: false, action: action
             )
         case .ready, .draft, .updateBranch:
             Task { await runAction(action) }
@@ -526,10 +544,11 @@ public final class PullRequestDetailViewModel {
         await runAction(pending.action)
     }
 
-    public func runAction(_ action: PullRequestMutationAction) async {
+    public func runAction(_ requested: PullRequestMutationAction) async {
         guard !isPerformingAction else { return }
+        let action = tiedToHead(requested)
         if case .mergeStack = action, !supportsStackActions {
-            showFeedback("This environment can display stacks but cannot merge them.", isError: true)
+            showFeedback(ForgeText.stackMergeUnsupported.string(), isError: true)
             return
         }
         isPerformingAction = true
@@ -542,9 +561,11 @@ public final class PullRequestDetailViewModel {
             let singular = detail?.entry.changeRequestSingular ?? "pull request"
             showFeedback(Self.actionSuccessMessage(for: action, singular: singular), isError: false)
         } catch {
-            showFeedback(Self.errorMessage(error, fallback: "The provider couldn't complete this action."), isError: true)
-            if case .mergeStack = action {
-                await loadAll()
+            showFeedback(Self.errorMessage(error, fallback: ForgeText.failedAction.string()), isError: true)
+            // The usual reason is a newer commit, so show it before the person decides again.
+            switch action {
+            case .merge, .mergeStack: await loadAll()
+            default: break
             }
         }
     }
@@ -557,9 +578,9 @@ public final class PullRequestDetailViewModel {
         do {
             self.detail = try await coordinator.client.updatePullRequest(target: target, update: PullRequestFieldUpdate(maintainerCanModify: next))
             coordinator.bumpRefresh(for: target)
-            showFeedback(next ? "Maintainer edits enabled." : "Maintainer edits disabled.", isError: false)
+            showFeedback(next ? ForgeText.maintainerOn.string() : ForgeText.maintainerOff.string(), isError: false)
         } catch {
-            showFeedback(Self.errorMessage(error, fallback: "Couldn't update maintainer edit setting."), isError: true)
+            showFeedback(Self.errorMessage(error, fallback: ForgeText.failedMaintainer.string()), isError: true)
         }
     }
 
@@ -581,7 +602,7 @@ public final class PullRequestDetailViewModel {
             self.detail = try await coordinator.client.updatePullRequest(target: target, update: PullRequestFieldUpdate(body: lines.joined(separator: "\n")))
             coordinator.bumpRefresh(for: target)
         } catch {
-            showFeedback(Self.errorMessage(error, fallback: "Couldn't update checklist item."), isError: true)
+            showFeedback(Self.errorMessage(error, fallback: ForgeText.failedChecklist.string()), isError: true)
         }
     }
 
@@ -591,7 +612,7 @@ public final class PullRequestDetailViewModel {
             try await coordinator.client.setPullRequestReaction(target: target, subjectID: subjectID, content: content, reacted: reacted)
             applyReactionLocally(subjectID: subjectID, content: content, reacted: reacted)
         } catch {
-            showFeedback(Self.errorMessage(error, fallback: "Couldn't update reaction."), isError: true)
+            showFeedback(Self.errorMessage(error, fallback: ForgeText.failedReaction.string()), isError: true)
         }
     }
 
@@ -607,7 +628,7 @@ public final class PullRequestDetailViewModel {
                 reviewers: current.reviewers, maintainerCanModify: current.maintainerCanModify,
                 autoMergeMethod: current.autoMergeMethod, mergeBlockedReason: current.mergeBlockedReason,
                 behindBy: current.behindBy, reactions: Self.toggledReactions(current.reactions, content: content, reacted: reacted),
-                capabilities: current.capabilities, isConnected: current.isConnected
+                capabilities: current.capabilities, isConnected: current.isConnected, mergeQueue: current.mergeQueue
             )
         } else if let subjectID, let currentActivity = activity {
             let nextComments = currentActivity.comments.map { comment -> PullRequestActivityComment in
@@ -649,20 +670,20 @@ public final class PullRequestDetailViewModel {
         for action: PullRequestMutationAction,
         singular: String = "pull request"
     ) -> String {
-        let capitalized = singular.prefix(1).uppercased() + singular.dropFirst()
+        let term = ForgeText.term(singular)
         switch action {
-        case .merge: return "\(capitalized) merged."
-        case .mergeStack: return "Stack merged."
-        case .enableAutoMerge: return "Auto-merge enabled."
-        case .disableAutoMerge: return "Auto-merge disabled."
-        case .close: return "\(capitalized) closed."
-        case .reopen: return "\(capitalized) reopened."
-        case .ready: return "Marked ready for review."
-        case .draft: return "Converted to draft."
-        case .revert: return "Revert \(singular) created."
-        case .deleteBranch: return "Branch deleted."
-        case .approveWorkflows: return "Waiting workflows approved."
-        case .updateBranch: return "Branch updated."
+        case .merge: return ForgeText.didMerge.sentence(term)
+        case .mergeStack: return ForgeText.didMergeStack.string()
+        case .enableAutoMerge: return ForgeText.didEnableAuto.string()
+        case .disableAutoMerge: return ForgeText.didDisableAuto.string()
+        case .close: return ForgeText.didClose.sentence(term)
+        case .reopen: return ForgeText.didReopen.sentence(term)
+        case .ready: return ForgeText.didMarkReady.string()
+        case .draft: return ForgeText.didConvertToDraft.string()
+        case .revert: return ForgeText.didRevert.format(GoatL10n.activeLocale, term)
+        case .deleteBranch: return ForgeText.didDeleteBranch.string()
+        case .approveWorkflows: return ForgeText.didApproveWorkflows.string()
+        case .updateBranch: return ForgeText.didUpdateBranch.string()
         }
     }
 

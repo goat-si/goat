@@ -19,6 +19,12 @@ public final class GitBranchesViewModel {
     public private(set) var loadErrorMessage: String?
     public private(set) var allowsLoadRetry = true
 
+    /// Filters the lists at once. searchBranches then asks the computer, which also finds branches past the loaded pages.
+    public var branchQuery: String = ""
+    private var searchResults: [ThreadGitBranchEntry]?
+    private var searchCursor: String?
+    private var searchGeneration: UInt64 = 0
+
     public var newBranchName: String = ""
     private var worktreeBaseBranchOverride: String?
     public var worktreeBranchName: String = ""
@@ -69,8 +75,41 @@ public final class GitBranchesViewModel {
         }
     }
 
+    private var trimmedBranchQuery: String { branchQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var visibleBranches: [ThreadGitBranchEntry] {
+        let query = trimmedBranchQuery
+        guard !query.isEmpty else { return branches }
+        return (searchResults ?? branches).filter { $0.name.range(of: query, options: .caseInsensitive) != nil }
+    }
+
     public var localBranches: [ThreadGitBranchEntry] {
-        branches.filter { !$0.isRemote }
+        visibleBranches.filter { !$0.isRemote }
+    }
+
+    /// The host leaves out origin branches that already have a local one.
+    public var remoteBranches: [ThreadGitBranchEntry] {
+        visibleBranches.filter(\.isRemote)
+    }
+
+    public var hasMoreBranches: Bool {
+        (searchResults == nil ? nextCursor : searchCursor) != nil
+    }
+
+    public func searchBranches() async {
+        searchGeneration &+= 1
+        let generation = searchGeneration
+        let query = trimmedBranchQuery
+        guard !query.isEmpty, let remote = client as? any GoatGitRemoteClientProtocol else {
+            searchResults = nil
+            searchCursor = nil
+            return
+        }
+        // A failed search leaves the loaded branches, filtered on the phone.
+        let page = try? await remote.searchThreadGitBranches(thread: thread, query: query, cursor: nil)
+        guard generation == searchGeneration, !Task.isCancelled else { return }
+        searchResults = page?.branches
+        searchCursor = page?.nextCursor
     }
 
     public var canCreateBranch: Bool {
@@ -123,6 +162,7 @@ public final class GitBranchesViewModel {
                 ? GitL10n.checkedOutHere(locale: locale)
                 : GitL10n.checkedOutElsewhere(locale: locale)
         }
+        if branch.isRemote { return ForgeText.remoteBranchHint.string(locale) }
         return branch.isDefault
             ? GitL10n.defaultBranch(locale: locale)
             : GitL10n.localBranch(locale: locale)
@@ -148,10 +188,21 @@ public final class GitBranchesViewModel {
     }
 
     public func loadMore() async {
-        guard let cursor = nextCursor, !isFetchingNextPage else { return }
+        guard !isFetchingNextPage else { return }
+        let generation = searchGeneration
         isFetchingNextPage = true
         defer { isFetchingNextPage = false }
         do {
+            if let found = searchResults {
+                guard let cursor = searchCursor, let remote = client as? any GoatGitRemoteClientProtocol else { return }
+                let page = try await remote.searchThreadGitBranches(thread: thread, query: trimmedBranchQuery, cursor: cursor)
+                guard generation == searchGeneration else { return }
+                let known = Set(found.map(\.name))
+                searchResults = found + page.branches.filter { !known.contains($0.name) }
+                searchCursor = page.nextCursor
+                return
+            }
+            guard let cursor = nextCursor else { return }
             let page = try await client.loadThreadGitBranches(thread: thread, cursor: cursor)
             var existingNames = Set(branches.map(\.name))
             for entry in page.branches where existingNames.insert(entry.name).inserted {
@@ -287,8 +338,11 @@ public final class GitBranchesViewModel {
         return await runBranchMutation(label: GitL10n.switchingBranch()) {
             _ = try gitWriteStore.validateCheckoutBranch(name: branch.name)
             status = try await client.checkoutThreadGitBranch(thread: thread, branchName: branch.name)
+            // origin/fix/login becomes the local branch fix/login.
+            let localName = branch.isRemote ? branch.name.split(separator: "/").dropFirst().joined(separator: "/") : branch.name
+            if branch.isRemote { branches.removeAll { $0.isRemote && $0.name == branch.name } }
             reconcileLocalCurrentBranch(
-                activeBranchName: status?.refName ?? branch.name,
+                activeBranchName: status?.refName ?? localName,
                 activeWorktreePath: status?.worktreePath ?? previousWorktreePath
             )
             gitWriteStore.applySnapshot(status: status, branches: branches)
