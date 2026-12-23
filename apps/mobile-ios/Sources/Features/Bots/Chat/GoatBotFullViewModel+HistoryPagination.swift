@@ -201,7 +201,7 @@ extension GoatBotFullViewModel {
             if row.kind == .bot && row.isStreaming && row.id != "streaming-tail" {
                 next.removeAll { $0.id == "streaming-tail" }
             }
-            if row.kind == .bot && !row.isProactive {
+            if row.isBotMessage && !row.isProactive {
                 for idx in next.indices.reversed() {
                     if next[idx].kind == .user {
                         if next[idx].delivery == .sent {
@@ -338,7 +338,11 @@ extension GoatBotFullViewModel {
         feedIndexByRowID = index
         var listIndex: [String: Int] = [:]
         for (position, item) in chatListItems.enumerated() {
-            if case .row(let row, _) = item { listIndex[row.id] = position }
+            switch item {
+            case .row(let row, _): listIndex[row.id] = position
+            case .workResults(let rows, _): for row in rows { listIndex[row.id] = position }
+            case .dayStamp, .unreadDivider: break
+            }
         }
         chatListIndexByRowID = listIndex
     }

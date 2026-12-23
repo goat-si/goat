@@ -31,13 +31,14 @@ extension LiveGoatCoreClient {
     public func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws {
         let target = try resolveInboxRPCTarget(decisionID: decisionID)
         let outcome = action.providerDecision.rawValue
-        let clientRequestID = UUID().uuidString
         var payload: [String: Any] = [
             "threadId": target.rawThreadID,
             "requestId": target.requestID,
             "outcome": outcome,
         ]
         if let machine = target.remoteMachineWire { payload["machine"] = machine }
+        let command = payload
+        let clientRequestID = inboxAnswerKey(environmentID: target.environmentID, method: "resolve_request", payload: command)
         let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
         let resolvedRoute = try? resolveCanonicalRPCRoute(environmentID: target.environmentID, method: "resolve_request", paramsJSON: paramsJSON)
         if resolvedRoute == nil {
@@ -45,6 +46,8 @@ extension LiveGoatCoreClient {
             if payload["machine"] == nil, let machine = offlineTarget.machineWire {
                 payload["machine"] = machine
             }
+            // The outbox delivers it from here. It takes a key once, so a later answer needs its own.
+            defer { settleInboxAnswer(environmentID: target.environmentID, method: "resolve_request", payload: command) }
             let outboxPayloadJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
             _ = try bridge.enqueueOutbox(
                 entryID: "approval-\(target.requestID)-\(clientRequestID)",
@@ -57,12 +60,7 @@ extension LiveGoatCoreClient {
             )
             return
         }
-        _ = try await performCanonicalRPC(
-            environmentID: target.environmentID,
-            method: "resolve_request",
-            paramsJSON: paramsJSON,
-            clientRequestID: clientRequestID
-        )
+        try await sendInboxAnswer(environmentID: target.environmentID, method: "resolve_request", payload: payload)
     }
 
     public func answerDecision(decisionID: String, answer: String) async throws {
@@ -100,13 +98,7 @@ extension LiveGoatCoreClient {
                 payload["answers"] = [qID: trimmed]
             }
         }
-        let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
-        _ = try await performCanonicalRPC(
-            environmentID: target.environmentID,
-            method: "resolve_request",
-            paramsJSON: paramsJSON,
-            clientRequestID: UUID().uuidString
-        )
+        try await sendInboxAnswer(environmentID: target.environmentID, method: "resolve_request", payload: payload)
     }
 
     public func answerDecision(decisionID: String, answers: [String: ThreadUserInputAnswer]) async throws {
@@ -120,13 +112,7 @@ extension LiveGoatCoreClient {
         ]
         if let machine = target.remoteMachineWire { payload["machine"] = machine }
         try Self.populateAnswerRequestPayload(&payload, answers: answers, metaOptions: target.meta?.options)
-        let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
-        _ = try await performCanonicalRPC(
-            environmentID: target.environmentID,
-            method: "resolve_request",
-            paramsJSON: paramsJSON,
-            clientRequestID: UUID().uuidString
-        )
+        try await sendInboxAnswer(environmentID: target.environmentID, method: "resolve_request", payload: payload)
     }
 
     static func populateAnswerRequestPayload(
@@ -188,13 +174,14 @@ extension LiveGoatCoreClient {
 
     public func dismissDecisionQuestion(decisionID: String) async throws {
         let target = try resolveInboxRPCTarget(decisionID: decisionID)
-        let clientRequestID = UUID().uuidString
         var payload: [String: Any] = [
             "threadId": target.rawThreadID,
             "requestId": target.requestID,
             "outcome": ThreadApprovalDecision.cancel.rawValue,
         ]
         if let machine = target.remoteMachineWire { payload["machine"] = machine }
+        let command = payload
+        let clientRequestID = inboxAnswerKey(environmentID: target.environmentID, method: "resolve_request", payload: command)
         let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
         let resolvedRoute = try? resolveCanonicalRPCRoute(environmentID: target.environmentID, method: "resolve_request", paramsJSON: paramsJSON)
         if resolvedRoute == nil {
@@ -202,6 +189,8 @@ extension LiveGoatCoreClient {
             if payload["machine"] == nil, let machine = offlineTarget.machineWire {
                 payload["machine"] = machine
             }
+            // The outbox delivers it from here. It takes a key once, so a later answer needs its own.
+            defer { settleInboxAnswer(environmentID: target.environmentID, method: "resolve_request", payload: command) }
             let outboxPayloadJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
             _ = try bridge.enqueueOutbox(
                 entryID: "dismiss-\(target.requestID)-\(clientRequestID)",
@@ -214,12 +203,7 @@ extension LiveGoatCoreClient {
             )
             return
         }
-        _ = try await performCanonicalRPC(
-            environmentID: target.environmentID,
-            method: "resolve_request",
-            paramsJSON: paramsJSON,
-            clientRequestID: clientRequestID
-        )
+        try await sendInboxAnswer(environmentID: target.environmentID, method: "resolve_request", payload: payload)
     }
 
     private static func singleAnswerValue(_ answer: ThreadUserInputAnswer) -> String {

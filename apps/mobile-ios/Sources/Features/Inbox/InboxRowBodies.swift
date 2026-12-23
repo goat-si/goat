@@ -35,6 +35,8 @@ struct InboxRequestCard: View {
         card.fixedSize(horizontal: false, vertical: true)
     }
 
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
     private var links: InboxMarkdownLinks { InboxMarkdownLinks(routes: routes, threadID: item.threadID, machineID: item.machineID) }
 
     @ViewBuilder
@@ -82,7 +84,9 @@ struct InboxRequestCard: View {
                     .goatScaledFont(size: 14)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
-            switch item.kind {
+            if access.state != .ready {
+                InboxRequestStatusView(item: item, access: access, showsTitle: presentation != .row, onRetry: onRetry)
+            } else { switch item.kind {
             case .approval:
                 approvalBody
             case .userInput:
@@ -99,12 +103,13 @@ struct InboxRequestCard: View {
                 }
                 questionBody
             case .decision:
-                decisionBody
+                // A decision without choices is answered in words.
+                if item.decision?.options.isEmpty == true, !item.questions.isEmpty { questionBody } else { decisionBody }
             case .secret:
                 secretBody
             case .handoff:
                 handoffBody
-            }
+            } }
             if presentation == .row, let error = viewModel.itemErrors[item.id] {
                 Text(error)
                     .goatScaledFont(size: 12)
@@ -224,7 +229,7 @@ struct InboxRequestCard: View {
                     .goatScaledFont(size: 12)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
-            cannotOperateNote("This connection cannot respond to approvals.")
+            cannotOperateNote
         }
     }
 
@@ -234,7 +239,7 @@ struct InboxRequestCard: View {
         return VStack(alignment: .leading, spacing: 12) {
             ForEach(item.questions) { question in
                 VStack(alignment: .leading, spacing: 8) {
-                    if let header = question.header, !header.isEmpty {
+                    if let header = InboxRequestCopy.header(of: question, copyLocale), !header.isEmpty {
                         Text(header)
                             .goatScaledFont(size: 12, weight: .medium)
                             .foregroundStyle(palette.foregroundMuted.color)
@@ -256,7 +261,7 @@ struct InboxRequestCard: View {
             }
             if canAnswer {
                 InboxSubmitPill(
-                    title: waitingTitle(idle: "Submit answers"),
+                    title: waitingTitle(idle: InboxRequestCopy.submitAnswers(copyLocale), busy: InboxRequestCopy.waiting(copyLocale)),
                     isEnabled: hasAnswer && !questionControlsDisabled,
                     action: submitAnswers
                 )
@@ -275,7 +280,7 @@ struct InboxRequestCard: View {
                     .buttonStyle(.plain)
                     .disabled(questionControlsDisabled)
                 }
-                cannotOperateNote("This connection cannot submit answers.")
+                cannotOperateNote
             }
         }
         .modifier(SecretTextWarning(
@@ -341,16 +346,16 @@ struct InboxRequestCard: View {
                     }
                 }
             }
-            cannotOperateNote("This connection cannot answer decisions.")
+            cannotOperateNote
         }
     }
 
-    /// RN shows why the controls are off only when the connection cannot operate and the request is not paused
+    /// Shown only when the computer said that this phone may not operate, and the request is not paused
     /// (InboxTabScreen.tsx:1452-1456,1472-1476,1544-1548).
     @ViewBuilder
-    private func cannotOperateNote(_ text: String) -> some View {
-        if !item.canOperate && !item.isPaused {
-            Text(text)
+    private var cannotOperateNote: some View {
+        if access.isPermissionMissing && !item.isPaused {
+            Text(InboxRequestCopy.noPermission(item.kind, copyLocale))
                 .goatScaledFont(size: 12)
                 .foregroundStyle(palette.foregroundMuted.color)
         }
@@ -399,7 +404,7 @@ struct InboxRequestCard: View {
                 .buttonStyle(.plain)
                 .disabled(secretDisabled)
             }
-            cannotOperateNote("This connection cannot respond to secret requests.")
+            cannotOperateNote
             }
         }
     }
@@ -477,7 +482,7 @@ struct InboxRequestCard: View {
                     }
                 }
             }
-            cannotOperateNote("This connection cannot respond to handoffs.")
+            cannotOperateNote
             }
         }
     }
@@ -510,7 +515,7 @@ struct InboxRequestCard: View {
         } label: {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(option.label)
+                    Text(InboxRequestCopy.label(of: option, in: question, copyLocale))
                         .goatScaledFont(size: 14, weight: .medium)
                         .foregroundStyle(palette.foreground.color)
                     if let description = option.description, !description.isEmpty {

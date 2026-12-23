@@ -390,6 +390,7 @@ public struct InboxTabView: View {
     }
 }
 
+/// A low capsule in a full touch target, as the machine chip beside it.
 struct InboxKindChipLabel: View {
     @Environment(\.goatPalette) private var palette
     let title: String
@@ -407,7 +408,7 @@ struct InboxKindChipLabel: View {
                 .goatTabularDigits()
         }
         .padding(.horizontal, 14)
-        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+        .frame(minHeight: 34)
         .background(isActive ? palette.primary.color : RNWorkspaceSurfaces.rnGroupedCard(for: palette))
         .clipShape(Capsule())
         .overlay {
@@ -415,5 +416,7 @@ struct InboxKindChipLabel: View {
                 Capsule().stroke(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
             }
         }
+        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+        .contentShape(Rectangle())
     }
 }

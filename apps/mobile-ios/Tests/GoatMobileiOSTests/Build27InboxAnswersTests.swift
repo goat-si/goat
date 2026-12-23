@@ -295,6 +295,7 @@ final class Build27InboxAnswersTests: XCTestCase {
         try? await answer("dropped")
         var keys = host.answers().compactMap(\.key)
         XCTAssertEqual(keys.count, 3)
+        guard keys.count == 3 else { return }
         XCTAssertEqual(keys[0], keys[1], "the same answer again")
         XCTAssertNotEqual(keys[1], keys[2], "another answer is another command")
 
@@ -304,6 +305,8 @@ final class Build27InboxAnswersTests: XCTestCase {
         host.server.answerWith(ok: true)
         try await answer("resend")
         keys = host.answers().compactMap(\.key)
+        XCTAssertEqual(keys.count, 5)
+        guard keys.count == 5 else { return }
         XCTAssertNotEqual(keys[3], keys[4])
     }
 
@@ -325,7 +328,7 @@ final class Build27InboxAnswersTests: XCTestCase {
         for key in [
             "Submit answers", "Resend", "Drop", "Delivery uncertain", "Loading the request from %1$@…", "Answer this in GOAT on %1$@.",
             "Could not load the request from %1$@.", "This request can no longer be answered here. Open the thread to see what happened.",
-            "Waiting for thread update…", "This connection cannot respond to approvals.", "This connection cannot submit answers.",
+            "This connection cannot respond to approvals.", "This connection cannot submit answers.",
             "This connection cannot answer decisions.", "This connection cannot respond to secret requests.",
             "This connection cannot respond to handoffs.",
         ] {

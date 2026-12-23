@@ -66,7 +66,10 @@ extension InboxViewModel {
         let token = UUID()
         requestLoadTokens[item.id] = token
         if loadedRequests[item.id] == nil, requestProgress[item.id] != .answered { requestProgress[item.id] = .loading }
-        guard case .resolved(let threadID, let machineID) = resolveThreadOpen(for: item, in: nil) else { return }
+        guard case .resolved(let threadID, let machineID) = resolveThreadOpen(for: item, in: nil) else {
+            if requestProgress[item.id] == .loading { requestProgress[item.id] = .failed(.closed) }
+            return
+        }
         do {
             let request = try await loader.loadInboxRequest(
                 for: item, threadID: threadID, machineID: machineID, keeping: loadedRequests[item.id]?.requestID,

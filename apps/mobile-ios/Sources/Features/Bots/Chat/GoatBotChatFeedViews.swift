@@ -239,12 +239,7 @@ struct GoatBotBotReplyView: View {
                 isStreaming: row.isStreaming,
                 canQuote: viewModel.chatCanSend
             )
-            GoatBotAssistantBubbleCard(
-                position: position,
-                isFailure: row.isFailure,
-                isWide: true,
-                containerWidth: maxWidth
-            ) {
+            GoatBotAssistantBubbleCard(position: position, isFailure: row.isFailure, isWide: true, containerWidth: maxWidth) {
                 GoatBotCardReply(
                     parts: parts,
                     ink: ink,
@@ -284,6 +279,9 @@ struct GoatBotBotReplyView: View {
                             .accessibilityLabel(
                                 row.isFailure ? BotL10n.failedReply(row.text, GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : row.text
                             )
+                    }
+                    if let detail = row.failureDetail {
+                        GoatBotFailureDetailView(rowID: row.id, detail: detail, viewModel: viewModel, onWillToggleDisclosure: { onReplyToggle?(true) })
                     }
                     if !row.options.isEmpty {
                         GoatBotInlineQuestionOptionsView(
