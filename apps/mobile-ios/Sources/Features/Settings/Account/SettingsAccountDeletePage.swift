@@ -5,7 +5,11 @@ import SwiftUI
 public struct SettingsAccountDeletePage: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
     @Bindable private var model: SettingsAccountDeleteViewModel
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+    private func localized(_ english: GoatL10nSourceText) -> String { GoatL10n.sourceText(english, locale: effectiveLocale) }
 
     public init(model: SettingsAccountDeleteViewModel) {
         self.model = model
@@ -19,13 +23,13 @@ public struct SettingsAccountDeletePage: View {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle")
                             .foregroundStyle(palette.danger.color)
-                        Text("Before you delete")
+                        Text(localized("Before you delete"))
                             .font(.headline)
                             .foregroundStyle(palette.danger.color)
                     }
-                    Text(model.title == SettingsAccountCopy.completeTitle
-                         ? "Your previous cloud account deletion did not finish. Confirm below to retry completing it."
-                         : "Deleting your GOAT Cloud account is permanent and cannot be undone.")
+                    Text(model.isCompletingDeletion
+                         ? localized("Your previous cloud account deletion did not finish. Confirm below to retry completing it.")
+                         : localized("Deleting your GOAT Cloud account is permanent and cannot be undone."))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .fixedSize(horizontal: false, vertical: true)
@@ -41,13 +45,13 @@ public struct SettingsAccountDeletePage: View {
 
                 // Card 2: Permanently deleted
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Permanently deleted")
+                    Text(localized("Permanently deleted"))
                         .font(.body.weight(.semibold))
                         .foregroundStyle(palette.foreground.color)
-                    Text("• GOAT Cloud account and linked sign-in identity")
-                    Text("• Early Access and managed E2EE relay entitlement")
-                    Text("• Remote push tokens and mesh account binding")
-                    Text("• Offline computers may keep local sessions until they reconnect or you sign out locally.")
+                    Text(localized("• GOAT Cloud account and linked sign-in identity"))
+                    Text(localized("• Early Access and managed E2EE relay entitlement"))
+                    Text(localized("• Remote push tokens and mesh account binding"))
+                    Text(localized("• Offline computers may keep local sessions until they reconnect or you sign out locally."))
                 }
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
@@ -55,11 +59,11 @@ public struct SettingsAccountDeletePage: View {
 
                 // Card 3: Stays on your computer
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Stays on your computer")
+                    Text(localized("Stays on your computer"))
                         .font(.body.weight(.semibold))
                         .foregroundStyle(palette.foreground.color)
-                    Text("• Local projects and git repositories")
-                    Text("• Local thread history in ~/.goat2 (unless you delete local files separately)")
+                    Text(localized("• Local projects and git repositories"))
+                    Text(localized("• Local thread history in ~/.goat2 (unless you delete local files separately)"))
                 }
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
@@ -71,7 +75,7 @@ public struct SettingsAccountDeletePage: View {
                         Text(runs)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(palette.danger.color)
-                        Text("Active runs will keep working locally, but cloud relay and remote sync will disconnect immediately.")
+                        Text(localized("Active runs will keep working locally, but cloud relay and remote sync will disconnect immediately."))
                             .font(.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .fixedSize(horizontal: false, vertical: true)
@@ -89,17 +93,17 @@ public struct SettingsAccountDeletePage: View {
                 // Card 5: Confirmation form
                 VStack(alignment: .leading, spacing: 14) {
                     Toggle(isOn: $model.acknowledged) {
-                        Text("I understand that deleting my GOAT Cloud account is permanent and cannot be undone.")
+                        Text(localized("I understand that deleting my GOAT Cloud account is permanent and cannot be undone."))
                             .font(.subheadline)
                             .foregroundStyle(palette.foreground.color)
                     }
                     .tint(palette.primary.color)
                     .disabled(model.controlsDisabled)
-                    .accessibilityLabel("Confirm permanent account deletion")
+                    .accessibilityLabel(localized("Confirm permanent account deletion"))
 
                     if model.requiresEmail {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Type your account email (\(model.expectedEmail))")
+                            Text(localized("Type your account email (\(model.expectedEmail))"))
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(palette.foregroundMuted.color)
                             TextField(model.expectedEmail, text: $model.typedEmail)
@@ -111,27 +115,27 @@ public struct SettingsAccountDeletePage: View {
                                 #endif
                                 .disabled(model.controlsDisabled)
                                 .settingsBorderedInput()
-                                .accessibilityLabel("Account email confirmation")
+                                .accessibilityLabel(localized("Account email confirmation"))
                         }
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Type DELETE ACCOUNT to confirm")
+                        Text(localized("Type DELETE ACCOUNT to confirm"))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.foregroundMuted.color)
-                        TextField("DELETE ACCOUNT", text: $model.typedPhrase)
+                        TextField(SettingsAccountCopy.deletePhrase, text: $model.typedPhrase)
                             .autocorrectionDisabled()
                             #if os(iOS)
                             .textInputAutocapitalization(.characters)
                             #endif
                             .disabled(model.controlsDisabled)
                             .settingsBorderedInput()
-                            .accessibilityLabel("Type DELETE ACCOUNT")
+                            .accessibilityLabel(localized("Type DELETE ACCOUNT"))
                     }
 
                     if !model.steps.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Deletion steps")
+                            Text(localized("Deletion steps"))
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(palette.foreground.color)
                             ForEach(Array(model.steps.enumerated()), id: \.offset) { _, step in

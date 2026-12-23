@@ -59,6 +59,11 @@ struct GoatL10nSourceText: ExpressibleByStringInterpolation, Sendable {
 }
 
 extension GoatL10n {
+    /// The translation of English source text whose catalog entry covers every language. Without one it stays English.
+    static func sourceText(_ en: GoatL10nSourceText, locale: Locale? = nil) -> String {
+        sourceText(en, ko: en.text, locale: locale)
+    }
+
     /// The translation of English source text. Text without a catalog entry falls back to `ko` in Korean and to English
     /// in every other locale.
     static func sourceText(_ en: GoatL10nSourceText, ko: String, locale: Locale? = nil) -> String {

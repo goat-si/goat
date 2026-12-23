@@ -375,16 +375,14 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
             )
             return nil
 
-        case let .startOAuth(server, mobileScheme):
+        case let .startOAuth(server, mobileScheme, accountID):
+            var body: [String: Any] = ["server": server, "returnToMobileApp": true, "mobileScheme": mobileScheme]
+            body["accountId"] = accountID
             let res = try await performPenHttpJSON(
                 environmentID: connectedEnv,
                 method: "POST",
                 path: "/api/connectors/oauth/login",
-                body: [
-                    "server": server,
-                    "returnToMobileApp": true,
-                    "mobileScheme": mobileScheme,
-                ]
+                body: body
             )
             guard let rawURL = LiveGoatCoreClientBotSettingsStore.nonEmpty(res["authorizationUrl"]),
                   let url = Self.validatedStrictHttpsURL(rawURL) else {
@@ -480,32 +478,19 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
                 managedOAuthClient: (obj["managedOauthClient"] as? Bool) ?? false
             )
         }
+        let google = ConnectAppsGoogleRules(snapshot: snapshot)
         return SettingsConnectorCatalog(
             entries: entries,
             recommendedIDs: (snapshot["recommendedIds"] as? [Any] ?? []).compactMap { Store.nonEmpty($0) },
             phoneCanInstall: (snapshot["phoneCanInstallCatalog"] as? Bool) ?? false,
             reviewTools: (snapshot["reviewTools"] as? [String: Any] ?? [:]).compactMapValues { ($0 as? [Any])?.compactMap { Store.nonEmpty($0) } },
             ownClientIDs: Set((snapshot["ownClientIds"] as? [Any] ?? []).compactMap { Store.nonEmpty($0) }),
-            aiTransfer: parseGoogleAITransfer(snapshot["googleAiTransfer"]),
-            aiTransferPerBot: (snapshot["googleAiTransferPerBot"] as? [String: Any] ?? [:]).compactMapValues(parseGoogleAITransfer),
-            aiTransferPerProvider: (snapshot["googleAiTransferPerProvider"] as? [String: Any] ?? [:]).compactMapValues(parseGoogleAITransfer),
+            aiTransfer: google.computer,
+            aiTransferPerBot: google.perBot,
+            aiTransferUnlistedBot: google.unlistedBot,
+            aiTransferPerProvider: google.perProvider,
             botsAreKnown: botsAreKnown,
             googleDisconnectPurgeSupported: (snapshot["googleDisconnectPurgeSupported"] as? Bool) ?? false
-        )
-    }
-
-    /// Nil only when the computer sends nothing. A policy this version does not know gets the careful question, or stays
-    /// blocked when its name says so.
-    static func parseGoogleAITransfer(_ value: Any?) -> SettingsGoogleAITransfer? {
-        typealias Store = LiveGoatCoreClientBotSettingsStore
-        guard let obj = value as? [String: Any] else { return nil }
-        let policy = Store.nonEmpty(obj["policy"]) ?? ""
-        return SettingsGoogleAITransfer(
-            policy: .init(rawValue: policy) ?? (policy.hasSuffix("_blocked") ? .blocked : .personalPlan), reason: Store.nonEmpty(obj["reason"]),
-            providerID: Store.nonEmpty(obj["providerId"]), providerInstanceID: Store.nonEmpty(obj["providerInstanceId"]), accountID: Store.nonEmpty(obj["accountId"]),
-            planTier: Store.nonEmpty(obj["planTier"]), fingerprint: Store.nonEmpty(obj["fingerprint"]),
-            canAttestPaidKey: (obj["canAttestPaidGeminiKey"] as? Bool) ?? false,
-            paidKeyAttested: (obj["paidGeminiKeyAttested"] as? Bool) ?? false
         )
     }
 

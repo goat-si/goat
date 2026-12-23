@@ -73,9 +73,8 @@ struct BotFacePaint: Equatable {
 
     /// The colour the person gave GOAT, or nil for its own: `isNeutralMainFaceColor` in packages/bot-face/src/shapes.ts.
     static func goatColor(_ stored: String?) -> String? {
-        let color = stored?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        guard !["", "zinc", "#0169cc", "#18181b"].contains(color) else { return nil }
-        return BotFaceResolvedPresentation.resolveExplicitColorHex(color)
+        let color = BotPalette.resolve(stored)
+        return color.isNeutral || color.source == .fallback ? nil : color.hex
     }
 
     private static func white(_ alpha: CGFloat) -> CGColor { CGColor(srgbRed: 1, green: 1, blue: 1, alpha: alpha) }

@@ -181,7 +181,7 @@ final class M3IntiOSE2EFixesTests: XCTestCase {
         XCTAssertTrue(logs.snapshot().contains(where: { $0.contains("Active core client: LiveGoatCoreClient") }))
     }
 
-    func testResolveAllFiveOutcomesMultiAnswerAndDismissUseCanonicalWireFormat() async throws {
+    func testResolveOutcomesMultiAnswerAndDismissUseCanonicalWireFormat() async throws {
         let bridge = FakeNativeClientBridge()
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
         let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store, enableNetworkMonitor: false)
@@ -203,7 +203,6 @@ final class M3IntiOSE2EFixesTests: XCTestCase {
         let expectedOutcomes: [(InboxDecisionAction, String)] = [
             (.approve, "accept"),
             (.approveForSession, "acceptForSession"),
-            (.approveAlways, "acceptAlways"),
             (.deny, "decline"),
             (.cancel, "cancel"),
         ]
@@ -215,6 +214,14 @@ final class M3IntiOSE2EFixesTests: XCTestCase {
             XCTAssertEqual(params["requestId"] as? String, "req-a")
             XCTAssertEqual(params["threadId"] as? String, "thr-1")
         }
+
+        // The host refuses acceptAlways for an approval, so the phone does not send it.
+        let sentBefore = bridge.recordedRPCs.count
+        do {
+            try await client.resolveDecision(decisionID: "dec-a", action: .approveAlways)
+            XCTFail("acceptAlways is only for a sign-in")
+        } catch {}
+        XCTAssertEqual(bridge.recordedRPCs.count, sentBefore)
 
         try await client.answerDecision(
             decisionID: "dec-q",

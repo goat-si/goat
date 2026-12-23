@@ -23,62 +23,11 @@ public struct BotRosterEntry: Sendable, Equatable, Identifiable {
         self.kind = kind
         self.machineID = machineID
     }
-
-    /// True when this roster entry refers to `bot` on its owning machine.
-    public func matches(_ bot: BotRosterItem) -> Bool {
-        if !machineID.isEmpty && bot.machineID != machineID {
-            return false
-        }
-        if id == bot.id {
-            return true
-        }
-        if let scoped = HostScopedThreadID.parse(id) {
-            return scoped.environmentID == bot.machineID && scoped.threadID == bot.id
-        }
-        return false
-    }
-
-    /// Deduplicates by `(machineID, bot.id)` so distinct machines sharing raw bot IDs (e.g. `"goat"` or
-    /// `"reviewer"`) never overwrite or drop each other. Single-occurrence raw IDs stay unscoped for
-    /// pin-store compatibility; colliding raw IDs across machines use canonical `machineID::botID` keys.
-    public static func entries(from bots: [BotRosterItem]) -> [BotRosterEntry] {
-        var seenCanonical: Set<String> = []
-        let unique = bots.filter { bot in
-            let key = "\(bot.machineID)::\(bot.id)"
-            return seenCanonical.insert(key).inserted
-        }
-        guard let mainBot = unique.first(where: { $0.id == "bot-main" }) ?? unique.first else {
-            return []
-        }
-        let mainCanonicalKey = "\(mainBot.machineID)::\(mainBot.id)"
-        var rawIDCounts: [String: Int] = [:]
-        rawIDCounts.reserveCapacity(unique.count)
-        for bot in unique {
-            rawIDCounts[bot.id, default: 0] += 1
-        }
-        return unique.map { bot in
-            let canonicalKey = "\(bot.machineID)::\(bot.id)"
-            let entryID: String
-            if (rawIDCounts[bot.id] ?? 0) > 1,
-               !bot.machineID.isEmpty,
-               HostScopedThreadID.parse(bot.id) == nil {
-                entryID = HostScopedThreadID.format(environmentID: bot.machineID, threadID: bot.id)
-            } else {
-                entryID = bot.id
-            }
-            return BotRosterEntry(
-                id: entryID,
-                kind: canonicalKey == mainCanonicalKey ? .main : .member,
-                machineID: bot.machineID
-            )
-        }
-    }
 }
 
 public struct BotRosterSections: Sendable, Equatable {
-    public static let maxPinnedBots = 6
+    /// The faces of the loading skeleton: the bots pinned before the person chose any.
     public static let defaultPinnedBots = 3
-    public static let collapsedUnpinnedBots = 6
 
     public let defaultPinnedIds: [String]
     public let pinned: [BotRosterEntry]
@@ -108,37 +57,6 @@ public struct BotRosterSections: Sendable, Equatable {
         self.canPinMore = canPinMore
         self.collapsible = collapsible
         self.hidden = hidden
-    }
-
-    public static func resolve(
-        entries: [BotRosterEntry],
-        customPinnedIds: [String]?,
-        showAll: Bool,
-        hiddenIDs: Set<String> = []
-    ) -> BotRosterSections {
-        let hidden = entries.filter { $0.kind == .member && hiddenIDs.contains($0.id) }
-        let hiddenSet = Set(hidden.map(\.id))
-        let visibleEntries = entries.filter { !hiddenSet.contains($0.id) }
-        let defaultPinnedIds = visibleEntries.prefix(min(defaultPinnedBots, visibleEntries.count)).map(\.id)
-        let active = Set(customPinnedIds ?? defaultPinnedIds)
-        let matched = visibleEntries.filter { $0.kind == .main || active.contains($0.id) }
-        let pinned = Array(
-            (matched.filter { $0.kind == .main } + matched.filter { $0.kind != .main })
-                .prefix(maxPinnedBots)
-        )
-        let pinnedIDs = Set(pinned.map(\.id))
-        let unpinned = visibleEntries.filter { !pinnedIDs.contains($0.id) }
-        let visibleUnpinned = showAll ? unpinned : Array(unpinned.prefix(collapsedUnpinnedBots))
-        return BotRosterSections(
-            defaultPinnedIds: defaultPinnedIds,
-            pinned: pinned,
-            unpinned: unpinned,
-            visibleUnpinned: visibleUnpinned,
-            hiddenCount: max(0, unpinned.count - visibleUnpinned.count),
-            canPinMore: pinned.count < maxPinnedBots,
-            collapsible: unpinned.count > collapsedUnpinnedBots,
-            hidden: hidden
-        )
     }
 }
 

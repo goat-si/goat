@@ -140,30 +140,31 @@ public enum SettingsAccountLabels {
 }
 
 public enum SettingsAccountCopy {
-    public static let emptyTitle = "No paired machine connected"
-    public static let emptyDetail = "Pair a GOAT 2 computer first to view your account, manage mesh binding, or delete your account."
-    public static let emptyAction = "Pair a machine"
-    public static let checking = "Checking account status…"
-    public static let loadError = "Could not load account status."
-    public static let retry = "Retry"
-    public static let notSignedIn = "Not signed in"
-    public static let notSignedInDetail = "Sign in on your GOAT desktop app to connect your cloud account and relay."
-    public static let deletionHoldDetail = "Cloud relay remains disconnected on this machine until you sign in again."
-    public static let signOut = "Sign out"
-    public static let signingOut = "Signing out…"
-    public static let signOutValue = "Signs out this machine only; local projects and threads stay."
-    public static let refresh = "Refresh status"
-    public static let bound = "Bound to account"
-    public static let notBound = "Not bound"
-    public static let showID = "Show account ID"
-    public static let hideID = "Hide account ID"
-    public static let copyID = "Copy account ID"
+    public static var emptyTitle: String { GoatL10n.sourceText("No paired machine connected") }
+    public static var emptyDetail: String { GoatL10n.sourceText("Pair a GOAT 2 computer first to view your account, manage mesh binding, or delete your account.") }
+    public static var emptyAction: String { GoatL10n.sourceText("Pair a computer") }
+    public static var checking: String { GoatL10n.sourceText("Checking account status…") }
+    public static var loadError: String { GoatL10n.sourceText("Could not load account status.") }
+    public static var retry: String { GoatL10n.sourceText("Retry") }
+    public static var notSignedIn: String { GoatL10n.sourceText("Not signed in") }
+    public static var notSignedInDetail: String { GoatL10n.sourceText("Sign in on your GOAT desktop app to connect your cloud account and relay.") }
+    public static var deletionHoldDetail: String { GoatL10n.sourceText("Cloud relay remains disconnected on this machine until you sign in again.") }
+    public static var signOut: String { GoatL10n.sourceText("Sign out") }
+    public static var signingOut: String { GoatL10n.sourceText("Signing out…") }
+    public static var signOutValue: String { GoatL10n.sourceText("Signs out this machine only; local projects and threads stay.") }
+    public static var refresh: String { GoatL10n.sourceText("Refresh status") }
+    public static var bound: String { GoatL10n.sourceText("Bound to account") }
+    public static var notBound: String { GoatL10n.sourceText("Not bound") }
+    public static var showID: String { GoatL10n.sourceText("Show account ID") }
+    public static var hideID: String { GoatL10n.sourceText("Hide account ID") }
+    public static var copyID: String { GoatL10n.sourceText("Copy account ID") }
+    /// The computer checks this phrase, so it stays the same in every language.
     public static let deletePhrase = "DELETE ACCOUNT"
-    public static let deleteTitle = "Delete account"
-    public static let completeTitle = "Complete account deletion"
-    public static let reachComputer = "Could not reach your paired computer."
-    public static let stillFinishing = "Account deletion is still finishing. Checking live status…"
-    public static let couldNotFinish = "Could not finish deleting your account. Please try again."
+    public static var deleteTitle: String { GoatL10n.sourceText("Delete account") }
+    public static var completeTitle: String { GoatL10n.sourceText("Complete account deletion") }
+    public static var reachComputer: String { GoatL10n.sourceText("Could not reach your paired computer.") }
+    public static var stillFinishing: String { GoatL10n.sourceText("Account deletion is still finishing. Checking live status…") }
+    public static var couldNotFinish: String { GoatL10n.sourceText("Could not finish deleting your account. Please try again.") }
 }
 
 @MainActor
