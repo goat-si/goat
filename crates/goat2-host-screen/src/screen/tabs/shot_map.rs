@@ -393,6 +393,10 @@ impl SentCapture {
             body.pointer("/error/code").and_then(Value::as_str),
             Some(
                 "user_in_control"
+                    | "not_sent"
+                    | "browser_unavailable"
+                    | "helper_unavailable"
+                    | "browser_not_installed"
                     | "not_in_control"
                     | "params_not_allowed"
                     | "invalid_argument"

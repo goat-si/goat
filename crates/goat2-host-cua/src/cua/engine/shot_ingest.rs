@@ -66,9 +66,13 @@ pub(super) fn deliver(
     if shown.is_err()
         && let Some(bound) = bound
     {
-        // The agent has no picture of this capture, so nothing may count in it.
-        if let Some(shot) = bound.latest_screenshot.take() {
-            bound.screenshots.remove(&shot.region_id);
+        // The agent has no picture of this capture, so nothing may count in it. An ephemeral
+        // capture was never recorded, and an earlier picture stays.
+        if let Some(region_id) = value.get("regionId").and_then(Value::as_str) {
+            bound.screenshots.remove(region_id);
+            bound
+                .latest_screenshot
+                .take_if(|shot| shot.region_id == region_id);
         }
     }
     shown.map(Some)

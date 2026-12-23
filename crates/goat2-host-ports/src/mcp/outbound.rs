@@ -401,7 +401,8 @@ pub fn tool_result_with_policy(
 }
 
 /// [tool_result_with_policy] for a result over its cap: `redact` clears the complete value, then it
-/// is cut and given to `save` (as indented JSON), whose file the answer names.
+/// is cut and given to `save` (as indented JSON), whose file the answer names. A value that fits
+/// once it is cleared is returned whole.
 pub fn tool_result_saving(
     mut result: SurfaceResult,
     max_bytes: usize,
@@ -433,17 +434,19 @@ pub fn tool_result_saving(
         let paging = collect_paging_metadata(&value, result_paging);
         redact(&mut value);
         serialized = value.to_string();
-        let saved = serde_json::to_string_pretty(value.get("value").unwrap_or(&value))
-            .ok()
-            .and_then(|whole| save(&whole));
-        value = truncate_value_to_cap(
-            &value,
-            &serialized,
-            effective_max_bytes,
-            paging.as_ref(),
-            saved.as_ref(),
-        );
-        serialized = value.to_string();
+        if serialized.len() > effective_max_bytes {
+            let saved = serde_json::to_string_pretty(value.get("value").unwrap_or(&value))
+                .ok()
+                .and_then(|whole| save(&whole));
+            value = truncate_value_to_cap(
+                &value,
+                &serialized,
+                effective_max_bytes,
+                paging.as_ref(),
+                saved.as_ref(),
+            );
+            serialized = value.to_string();
+        }
     }
     let keep_structured = serialized.len() <= STRUCTURED_CONTENT_DUPLICATE_MAX_BYTES;
     let mut content = vec![ContentBlock::text(serialized)];
@@ -718,5 +721,24 @@ mod tests {
             |_| panic!("saved"),
         )
         .unwrap();
+        // One that fits once it is redacted comes back whole.
+        let out = tool_result_saving(
+            SurfaceResult::ok(json!({"secret": "s".repeat(2000), "kept": "all of it"})),
+            1024,
+            false,
+            |v| v["value"]["secret"] = json!("[redacted]"),
+            |_| panic!("saved"),
+        )
+        .unwrap();
+        let text = serde_json::to_value(&out.content).unwrap()[0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            v["value"],
+            json!({"secret": "[redacted]", "kept": "all of it"})
+        );
+        assert!(v.get("truncated").is_none());
     }
 }

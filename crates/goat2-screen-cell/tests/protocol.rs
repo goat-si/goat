@@ -1117,7 +1117,10 @@ fn a_picture_from_before_the_page_could_move_is_refused_in_every_call_shape() {
          const old = { observationId: a.observationId, regionId: a.regionId, x: 5, y: 6 }; \
          const out = [await code(() => tab.batch([{ method: 'click', args: { point: old } }])), \
            await code(() => tab.click({ x: 5, y: 6, coordinateSpace: 'screenshot', regionId: a.regionId })), \
-           await code(() => tab.click({ x: 5, y: 6, coordinateSpace: 'screenshot', regionId: b.regionId }))]; \
+           await code(() => tab.click({ x: 5, y: 6, coordinateSpace: 'screenshot', regionId: b.regionId })), \
+           await code(() => tab.click({ x: 5, y: 6, observationId: a.observationId, regionId: a.regionId })), \
+           await code(() => tab.click({ x: 7, y: 8, observationId: b.observationId, regionId: b.regionId }))]; \
+         await tab.emulate({ offline: true, latencyMs: 20 }); out.push(await code(() => tab.click([5, 6]))); \
          await tab.setViewport(390, 844); out.push(await code(() => tab.click([5, 6]))); return out",
         false,
         deadline(5000),
@@ -1136,6 +1139,15 @@ fn a_picture_from_before_the_page_could_move_is_refused_in_every_call_shape() {
     );
     let click = answer(&mut p, "click", json!({}));
     assert!(click.to_string().contains("\"r2\""), "{click}");
+    // Without a coordinateSpace, naming the picture is enough: these are its pixels.
+    let named = answer(&mut p, "click", json!({})).to_string();
+    assert!(
+        named.contains("\"coordinateSpace\":\"screenshot\"") && named.contains("\"r2\""),
+        "{named}"
+    );
+    answer(&mut p, "tab_emulate", json!({}));
+    let click = answer(&mut p, "click", json!({}));
+    assert!(click.to_string().contains("\"r2\""), "{click}");
     answer(&mut p, "tab_emulate", json!({}));
     let out = p.next();
     assert_eq!(out["status"], "completed", "{out}");
@@ -1144,6 +1156,9 @@ fn a_picture_from_before_the_page_could_move_is_refused_in_every_call_shape() {
         json!([
             "stale_reference",
             "stale_reference",
+            "sent",
+            "stale_reference",
+            "sent",
             "sent",
             "stale_reference"
         ])

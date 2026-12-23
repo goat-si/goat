@@ -125,6 +125,17 @@ async fn pixels_of_the_delivered_window_picture_reach_the_point_they_show() {
 
     let half = shoot(json!({"scale": 0.5})).await;
     assert_eq!(half.value["pixelWidth"], 800);
+    // An ephemeral capture that is not delivered was never recorded: the earlier picture stays.
+    let outside_window = json!({"x": 5000, "y": 0, "width": 50, "height": 50});
+    let refused = engine
+        .call(
+            bound_ctx(),
+            AppMethod::Screenshot,
+            json!({"ephemeral": true, "crop": outside_window}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), "invalid_argument");
     send(AppMethod::Click, json!({"x": 100, "y": 50})).await;
     assert_sent_to(&last_shot_call(&dir, "click"), ("x", "y"), (200.0, 100.0));
 
@@ -171,5 +182,22 @@ async fn pixels_of_the_delivered_window_picture_reach_the_point_they_show() {
         .await
         .unwrap_err();
     assert_eq!(outside.code(), "invalid_argument");
+    assert_eq!(last_shot_call(&dir, "click"), clicks);
+
+    // A recorded capture that is not delivered leaves no picture for a point that names none.
+    shoot(json!({})).await;
+    engine
+        .call(
+            bound_ctx(),
+            AppMethod::Screenshot,
+            json!({"crop": outside_window}),
+        )
+        .await
+        .unwrap_err();
+    let refused = engine
+        .call(bound_ctx(), AppMethod::Click, json!({"x": 5, "y": 5}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), "stale_reference");
     assert_eq!(last_shot_call(&dir, "click"), clicks);
 }

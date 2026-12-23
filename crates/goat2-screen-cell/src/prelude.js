@@ -1311,7 +1311,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
       observationDirty = true;
       if (method !== 'click' && method !== 'right_click') retire();
     }
-    if (method === 'tab_emulate') retire();
+    // Network options leave the page where it is; every other one may lay it out again.
+    if (method === 'tab_emulate' && Object.keys(arg).some((key) => !['offline', 'latencyMs', 'targetRef'].includes(key))) retire();
     const withRegion =
       !tab &&
       __pointerMethods.has(method) &&
@@ -1587,7 +1588,9 @@ const __target = (binding, note, owner, extraProps = {}) => {
     else if ('x' in arg || 'y' in arg) {
       if (!Number.isFinite(arg.x) || !Number.isFinite(arg.y))
         throw new ScreenError('invalid_argument', 'Coordinates need numeric x and y; nothing was sent.', true);
-      resolved = { x: arg.x, y: arg.y, ...(tab && !('coordinateSpace' in arg) ? { coordinateSpace: 'css' } : {}) };
+      // A point that names a picture was read from it; any other bare point is a CSS viewport point.
+      const space = arg.regionId === undefined ? 'css' : 'screenshot';
+      resolved = { x: arg.x, y: arg.y, ...(tab && !('coordinateSpace' in arg) ? { coordinateSpace: space } : {}) };
     } else throw new ScreenError('invalid_argument', 'Legacy input needs a selector or coordinates; nothing was sent.', true);
     const { selector: _selector, ...rest } = arg;
     return dispatch(method, { ...rest, ...resolved });

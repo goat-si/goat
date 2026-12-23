@@ -159,6 +159,12 @@ page could move are refused in batches and by explicit region id, a viewport cha
 is not delivered is forgotten, a stopped capture leaves the scale unknown, only a whole tree is compared, results over
 the limit are redacted before they are cut, and a console kept in part says so.
 
+Round 2 on the fixed branch found 0 P0, 0 P1 and 5 P2, also fixed. The one that could click the wrong place: a tab point
+with a region id beside x and y, and no coordinateSpace, was read as CSS pixels. It now counts in the picture it names.
+The others refused or dropped more than needed: an ephemeral capture that is not delivered keeps the earlier picture, a
+capture that was never sent keeps the known scale, a result that fits once it is redacted is returned whole, and
+network emulation no longer retires the picture.
+
 ## Open Gaps
 
 - NOT RUN: app windows against a real desktop driver (macOS, Linux or Windows). A scripted driver stands in.

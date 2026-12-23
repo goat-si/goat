@@ -348,9 +348,17 @@ fn a_capture_without_an_answer_leaves_the_scale_unknown() {
     let known = held();
     assert!(matches!(known, Some(TabScale::Known { .. })));
     // Refused before it was taken: nothing changed.
-    let refusal = json!({"error": {"code": "user_in_control"}});
-    SentCapture::begin(&tabs, &tab).failed(&tabs, &refusal);
-    assert_eq!(held(), known);
+    for code in [
+        "user_in_control",
+        "not_sent",
+        "browser_unavailable",
+        "helper_unavailable",
+        "browser_not_installed",
+    ] {
+        let refusal = json!({"error": {"code": code}});
+        SentCapture::begin(&tabs, &tab).failed(&tabs, &refusal);
+        assert_eq!(held(), known, "{code}");
+    }
     // Dropped by a stop, or failed later: the backend may have recorded another scale.
     drop(SentCapture::begin(&tabs, &tab));
     assert_eq!(held(), Some(TabScale::Unknown));
