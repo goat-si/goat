@@ -32,6 +32,42 @@ final class Build26BotsConnectorsTests: XCTestCase {
         XCTAssertEqual(model.composerText, "")
     }
 
+    func testAnEditWhileOfflineOrAfterAnotherDevicesEditSaysSo() async {
+        let calls = Build26ChatCalls(), model = model(calls)
+        model.replaceRows([queuedRow()])
+        await model.editMessageAction(rowID: "in-1")
+        model.composerText = "Mine"
+        model.bot?.isConnected = false
+        await model.submitQueuedEdit()
+        XCTAssertEqual(model.banner, BotL10n.computerOffline("Studio", GoatL10n.activeLocale))
+        XCTAssertEqual(model.composerText, "Mine")
+
+        model.bot?.isConnected = true
+        var theirs = queuedRow()
+        theirs.text = "Theirs"
+        model.replaceRows([theirs])
+        await model.submitQueuedEdit()
+        XCTAssertEqual(model.banner, BotL10n.queuedEditConflict(GoatL10n.activeLocale))
+        var log = await calls.log
+        XCTAssertEqual(log, [])
+        await model.submitQueuedEdit()
+        log = await calls.log
+        XCTAssertEqual(log, ["edit in-1 Mine"], "Sending again replaces it knowingly")
+    }
+
+    func testAnEditKeepsTheComputerOfAThreadLink() async {
+        let calls = Build26ChatCalls(), model = model(calls), far = "11111111-2222-4333-8444-555555555555"
+        var row = queuedRow()
+        row.text = "Read [Thread: Far](thread:\(far):thr_9)"
+        model.replaceRows([row])
+        await model.editMessageAction(rowID: "in-1")
+        XCTAssertEqual(model.shownComposerText, "Read @Far")
+        let wire = ComposerContextSerializer.prepareForSend(
+            text: model.composerText, currentEnvironmentID: "env-1", threadRegistry: ComposerThreadMentionRegistry()
+        ).text
+        XCTAssertEqual(wire, "Read [Thread: Far](thread:\(far):thr_9)")
+    }
+
     func testLeavingAnEditChangesNothing() async {
         let calls = Build26ChatCalls(), model = model(calls)
         model.replaceRows([queuedRow()])
@@ -239,6 +275,14 @@ final class Build26BotsConnectorsTests: XCTestCase {
         XCTAssertEqual(String(GoatBotUserText.attributed(row.displayText).characters), "Fix audio please")
         XCTAssertEqual(row.plainText, "@Fix audio please")
         XCTAssertEqual(row.draftText, "[Fix audio](goat-thread://v1/thr_1) please")
+    }
+
+    func testABotsThreadLinkOpensToo() throws {
+        let text = "See [Thread: Fix audio](thread:env-2:thr_1)."
+        let link = URL(string: "goat-thread://v1/env-2::thr_1")
+        let document = GoatBotReplyDocument.document(text, isStreaming: false)
+        XCTAssertTrue(String(describing: document).contains("goat-thread://v1/env-2::thr_1"), "\(document)")
+        XCTAssertEqual(GoatBotTaskSummaryView.words(text, palette: .light).runs.compactMap(\.link), [try XCTUnwrap(link)])
     }
 
     func testAThreadLinkOpensOnTheComputerThatHasIt() {

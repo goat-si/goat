@@ -52,6 +52,17 @@ extension BotL10n {
              zh: "机器人已开始处理这条消息。请将你的文字作为新消息发送。")
     }
 
+    static func queuedEditConflict(_ locale: Locale) -> String {
+        text(locale, en: "The queue changed on another device. Check the message, then send again.",
+             de: "Die Warteschlange wurde auf einem anderen Gerät geändert. Prüfe die Nachricht und sende sie erneut.",
+             es: "La cola cambió en otro dispositivo. Revisa el mensaje y envíalo de nuevo.",
+             fr: "La file d’attente a changé sur un autre appareil. Vérifiez le message, puis renvoyez-le.",
+             ja: "別のデバイスでキューが変更されました。メッセージを確認して、もう一度送信してください。",
+             ko: "다른 기기에서 대기열이 변경되었습니다. 메시지를 확인한 뒤 다시 보내세요.",
+             ptBR: "A fila mudou em outro dispositivo. Confira a mensagem e envie de novo.",
+             ru: "Очередь изменена на другом устройстве. Проверьте сообщение и отправьте его снова.",
+             zh: "队列已在其他设备上更改。请检查消息，然后重新发送。")
+    }
     static func savedMessages(_ locale: Locale) -> String {
         text(locale, en: "Showing saved messages. New ones follow when the computer answers.",
              de: "Gespeicherte Nachrichten. Neue folgen, sobald der Computer antwortet.",

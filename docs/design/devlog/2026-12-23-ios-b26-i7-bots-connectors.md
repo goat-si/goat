@@ -21,6 +21,8 @@ never overwrite what another device changed.
   the message meanwhile, the words stay in the composer as a new message and a notice says so.
 - **Requests:** secret, handoff and resend have cards and answers of their own, from one parser for the loaded page and live
   lines. A kind this app does not know can only be dismissed. A failed secret answer never repeats the host's words.
+- **Changed elsewhere:** a queued edit, a tool list and connector instructions compare with what the computer has before they
+  are saved. A difference is said once; saving again replaces it. A queued edit also sends `expectedQueueRevision`.
 - **Links:** a pull request or issue opens in the app only when a project here has that repository, the bot's own computer
   first. Everything else opens in the browser. From Bot Home the sheet closes before the destination opens.
 - **Tools and cache:** a save changes one list or the time, and sends the rest as the computer has it at that moment. A list in
@@ -45,6 +47,11 @@ never overwrite what another device changed.
 
 - Red run: 15 old behaviours put back in a scratch copy, one per item where the old code could be restored in place. 22 of 58
   Build 26 tests failed, and each of the 15 was caught.
+- Review round 1 of `0d3e67fe70` (independent, read only): FAIL with one P0 and two P1. Renaming a chat tab never reached the
+  host, because the app's wrapped client did not pass the call on; Web's `thread:` links were plain text in bot replies; a
+  setting for all connectors sat inside one connector. All findings, P2 and P3 included, are fixed in the next commit.
+  `Build26AppClientTests` now makes the new calls through the wrapped client.
+- Second red run: six of those fixes removed one by one in a scratch copy, six tests failed, one for each.
 - The pulse test alone: 20 of 20 runs passed on a loaded Mac.
 - Ratchets: every row at or under its ceiling. Discipline on the branch: 0 findings.
 

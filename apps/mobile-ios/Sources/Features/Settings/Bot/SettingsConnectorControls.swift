@@ -6,6 +6,8 @@ struct SettingsConnectorDetailControls: View {
     @Bindable var model: SettingsBotConnectorsModel
     let connector: SettingsBotConnector
     @State private var instructions = ""
+    /// What the computer had when the text was filled in.
+    @State private var savedInstructions = ""
     @State private var accountID = ""
     @State private var accountLabel = ""
     @State private var removing: SettingsConnectorAccount?
@@ -19,7 +21,12 @@ struct SettingsConnectorDetailControls: View {
             toolPermissionsSection
         }
         .padding(.top, 8)
-        .task(id: connector.id) { instructions = connector.customInstructions ?? "" }
+        .onChange(of: connector.customInstructions ?? "", initial: true) { _, current in
+            // Words being typed stay. Save then says that the computer has others.
+            guard instructions == savedInstructions else { return }
+            instructions = current
+            savedInstructions = current
+        }
     }
 
     private var instructionsSection: some View {
@@ -38,7 +45,16 @@ struct SettingsConnectorDetailControls: View {
             HStack {
                 Spacer(minLength: 8)
                 Button {
-                    Task { _ = await model.performDetail(.updateConnector(connectorID: connector.id, customInstructions: instructions, accountAction: nil)) }
+                    let text = instructions
+                    Task {
+                        switch await model.saveInstructions(text, connectorID: connector.id, editedFrom: savedInstructions) {
+                        case .saved(let stored):
+                            if instructions == text { instructions = stored }
+                            savedInstructions = stored
+                        case .changedElsewhere(let current): savedInstructions = current
+                        case .failed: break
+                        }
+                    }
                 } label: {
                     SettingsPrimaryPillLabel(title: SettingsConnectorL10n.save(effectiveLocale), compact: true)
                 }
@@ -137,21 +153,6 @@ struct SettingsConnectorDetailControls: View {
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
-                Spacer(minLength: 8)
-                Menu {
-                    Button(SettingsConnectorL10n.hostDefaults(effectiveLocale)) {
-                        Task { _ = await model.performDetail(.setDefaultWriteTier(nil)) }
-                    }
-                    Button(SettingsConnectorL10n.ask(effectiveLocale)) {
-                        Task { _ = await model.performDetail(.setDefaultWriteTier("needs_approval")) }
-                    }
-                    Button(SettingsConnectorL10n.autoReview(effectiveLocale)) {
-                        Task { _ = await model.performDetail(.setDefaultWriteTier("auto_review")) }
-                    }
-                } label: {
-                    SettingsOutlinedPillLabel(title: defaultWriteTierLabel, compact: true)
-                }
-                .disabled(model.busy)
             }
             ForEach(connector.connectorTools) { tool in
                 toolRow(tool)
@@ -219,7 +220,7 @@ struct SettingsConnectorDetailControls: View {
                     Task { _ = await model.performDetail(.setToolTier(connectorID: connector.id, toolName: tool.toolName, tier: "blocked")) }
                 }
             } label: {
-                SettingsOutlinedPillLabel(title: tierLabel(currentTier), compact: true)
+                SettingsOutlinedPillLabel(title: SettingsConnectorL10n.tier(currentTier, effectiveLocale), compact: true)
             }
             .disabled(model.busy)
         }
@@ -230,28 +231,12 @@ struct SettingsConnectorDetailControls: View {
         connector.connectorTools.filter { effectiveDefaultTier(for: $0) == "needs_approval" }.count
     }
 
-    private var defaultWriteTierLabel: String {
-        guard let tier = connector.defaultWriteTier else { return SettingsConnectorL10n.hostDefaults(effectiveLocale) }
-        return tierLabel(tier)
-    }
-
     private func effectiveDefaultTier(for tool: SettingsConnectorToolSummary) -> String {
         if let tier = connector.toolTiers.first(where: { $0.toolName == tool.toolName })?.tier { return tier }
         if tool.actionClass == "read_only" { return "always_allow" }
         if let tier = connector.defaultWriteTier { return tier }
         if tool.actionClass == "external_send" || tool.actionClass == "high_risk_one_shot" { return "needs_approval" }
         return "host_default"
-    }
-
-    private func tierLabel(_ tier: String) -> String {
-        switch tier {
-        case "always_allow": return SettingsConnectorL10n.alwaysAllow(effectiveLocale)
-        case "auto_review": return SettingsConnectorL10n.autoReview(effectiveLocale)
-        case "needs_approval": return SettingsConnectorL10n.ask(effectiveLocale)
-        case "blocked": return SettingsConnectorL10n.blocked(effectiveLocale)
-        case "host_default": return SettingsConnectorL10n.hostDefaults(effectiveLocale)
-        default: return tier
-        }
     }
 
     private func actionClassLabel(_ value: String) -> String {
@@ -262,5 +247,42 @@ struct SettingsConnectorDetailControls: View {
         case "high_risk_one_shot": return SettingsConnectorL10n.highRisk(effectiveLocale)
         default: return value
         }
+    }
+}
+
+/// One setting for every connector on the computer (web ToolApprovalTierPicker.tsx DefaultWriteTierControl).
+struct SettingsConnectorDefaultWriteTier: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    @Bindable var model: SettingsBotConnectorsModel
+    let tier: String?
+
+    var body: some View {
+        let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(SettingsConnectorL10n.defaultWrite(locale))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(palette.foreground.color)
+                Text(SettingsConnectorL10n.defaultWriteHint(locale))
+                    .font(.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Menu {
+                ForEach(["host_default", "needs_approval", "auto_review"], id: \.self) { choice in
+                    Button(SettingsConnectorL10n.tier(choice, locale)) {
+                        Task { _ = await model.performDetail(.setDefaultWriteTier(choice == "host_default" ? nil : choice)) }
+                    }
+                }
+            } label: {
+                SettingsOutlinedPillLabel(title: SettingsConnectorL10n.tier(tier ?? "host_default", locale), compact: true)
+            }
+            .disabled(model.busy)
+            .accessibilityLabel(SettingsConnectorL10n.defaultWrite(locale))
+            .accessibilityValue(SettingsConnectorL10n.tier(tier ?? "host_default", locale))
+        }
+        .settingsPanelCard(palette, padding: 12)
     }
 }

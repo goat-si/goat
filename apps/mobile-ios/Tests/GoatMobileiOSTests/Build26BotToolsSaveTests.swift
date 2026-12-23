@@ -22,16 +22,16 @@ final class Build26BotToolsSaveTests: XCTestCase {
 
     func testSavingOneListSendsBothAsTheComputerHasThem() async throws {
         let hub = try await hub(["tools": ["mcpServers": ["linear"], "skills": ["except": ["deploy"]]]])
-        try await hub.client.saveSettingsBotTools(environmentID: Self.environment, botID: "helper", kind: .mcpServers, selection: .names(["linear", "github"]))
+        try await hub.client.saveSettingsBotTools(environmentID: Self.environment, botID: "helper", kind: .mcpServers, selection: .names(["linear", "github"]), editedFrom: .names(["linear"]))
         XCTAssertEqual(sent(hub), ["botId": "helper", "tools": ["mcpServers": ["linear", "github"], "skills": ["except": ["deploy"]]]])
 
-        try await hub.client.saveSettingsBotTools(environmentID: Self.environment, botID: "helper", kind: .skills, selection: .all)
+        try await hub.client.saveSettingsBotTools(environmentID: Self.environment, botID: "helper", kind: .skills, selection: .all, editedFrom: .except(["deploy"]))
         XCTAssertEqual(sent(hub), ["botId": "helper", "tools": ["mcpServers": ["linear"], "skills": "all"]])
     }
 
     func testABotWithoutLimitsKeepsTheOtherListOpen() async throws {
         let hub = try await hub([:])
-        try await hub.client.saveSettingsBotTools(environmentID: Self.environment, botID: "helper", kind: .skills, selection: .except(["deploy"]))
+        try await hub.client.saveSettingsBotTools(environmentID: Self.environment, botID: "helper", kind: .skills, selection: .except(["deploy"]), editedFrom: .all)
         XCTAssertEqual(sent(hub), ["botId": "helper", "tools": ["mcpServers": "all", "skills": ["except": ["deploy"]]]])
     }
 
@@ -40,7 +40,7 @@ final class Build26BotToolsSaveTests: XCTestCase {
         let old = try await hub([:], status: [:])
         for hub in [future, old] {
             do {
-                try await hub.client.saveSettingsBotTools(environmentID: Self.environment, botID: "helper", kind: .skills, selection: .names([]))
+                try await hub.client.saveSettingsBotTools(environmentID: Self.environment, botID: "helper", kind: .skills, selection: .names([]), editedFrom: .all)
                 XCTFail("The save went through")
             } catch {}
             XCTAssertTrue(hub.calls("update_bot").isEmpty)
@@ -49,6 +49,25 @@ final class Build26BotToolsSaveTests: XCTestCase {
         XCTAssertFalse(snapshot.supportsTools)
         XCTAssertFalse(snapshot.supportsExcept)
         XCTAssertFalse(snapshot.supportsCache)
+    }
+
+    func testAListChangedElsewhereIsNotReplacedUnseen() async throws {
+        let hub = try await hub(["tools": ["mcpServers": ["linear"], "skills": "all"]])
+        let model = SettingsBotToolsModel(environmentID: Self.environment, service: hub.client)
+        await model.refresh()
+        await Build22BotsFullParityTests().emit([["type": "bot_changed", "subId": "c", "bot": [
+            "botId": "helper", "role": "member", "name": "Helper", "sessionThreadId": "thr-helper",
+            "tools": ["mcpServers": ["linear", "github"], "skills": "all"],
+        ]]], hub)
+        let first = await model.save(.names(["linear", "slack"]), kind: .mcpServers, botID: "helper", editedFrom: .names(["linear"]))
+        XCTAssertFalse(first)
+        XCTAssertTrue(hub.calls("update_bot").isEmpty)
+        XCTAssertEqual(model.error, BotL10n.toolsChanged(GoatL10n.activeLocale))
+        let current = try XCTUnwrap(model.snapshot?.bots.first { $0.id == "helper" }?.tools.mcpServers)
+        XCTAssertEqual(current, .names(["linear", "github"]), "The page now has the computer's list")
+        let second = await model.save(.names(["linear", "slack"]), kind: .mcpServers, botID: "helper", editedFrom: current)
+        XCTAssertTrue(second, "Saving again replaces it knowingly")
+        XCTAssertEqual(sent(hub), ["botId": "helper", "tools": ["mcpServers": ["linear", "slack"], "skills": "all"]])
     }
 
     func testTheCacheTimeKeepsTheChoiceToCompact() async throws {

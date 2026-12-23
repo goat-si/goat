@@ -28,9 +28,13 @@ extension LiveGoatCoreClient {
     public func goatBotEditQueued(botID: String, chatID: String, inputID: String, text: String) async throws {
         let target = try confirmedBotTarget(botID, thread: chatID)
         let wireText = ComposerContextSerializer.prepareForSend(text: text, currentEnvironmentID: target.botEnvironmentID).text
-        _ = try await sendToBotChat(
-            botID: botID, chatID: chatID, method: "edit_queued", payload: ["threadId": chatID, "inputId": inputID, "text": wireText]
-        )
+        var payload: [String: Any] = ["threadId": chatID, "inputId": inputID, "text": wireText]
+        // The host refuses the edit when the queue has moved past what this phone last heard.
+        let revision = [target.botEnvironmentID, target.transportEnvironmentID].lazy.compactMap {
+            self.frames.threadList.lifecycleRecord(forScopedID: HostScopedThreadID.format(environmentID: $0, threadID: chatID))?.queueRevision
+        }.first
+        if let revision { payload["expectedQueueRevision"] = revision }
+        _ = try await sendToBotChat(botID: botID, chatID: chatID, method: "edit_queued", payload: payload)
     }
 
     private func sendToBotChat(botID: String, chatID: String, method: String, payload: [String: Any]) async throws -> String? {

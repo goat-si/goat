@@ -10,7 +10,12 @@ extension GoatBotChatRow {
     var plainText: String { kind == .user ? ThreadUserMessageText.plain(GoatBotThreadLinks.native(text, namingMachine: true)) : text }
 
     /// The words as a draft, with capabilities as links again.
-    var draftText: String { kind == .user ? ThreadUserMessageText.draft(GoatBotThreadLinks.native(text, namingMachine: false)) : text }
+    var draftText: String { draftText(namingMachine: false) }
+
+    /// `namingMachine` keeps the computer of a thread link, for words that go back to the same message.
+    func draftText(namingMachine: Bool) -> String {
+        kind == .user ? ThreadUserMessageText.draft(GoatBotThreadLinks.native(text, namingMachine: namingMachine)) : text
+    }
 }
 
 /// The words of a person's bubble. Everything stays as typed except references: a thread is a link, any other is `@label`.

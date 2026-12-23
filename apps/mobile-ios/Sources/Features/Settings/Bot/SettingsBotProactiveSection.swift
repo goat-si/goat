@@ -57,7 +57,7 @@ struct SettingsBotProactiveSection: View {
             Section("Morning schedule") {
                 HStack {
                     TextField("Morning briefing time", text: $time).disabled(inactive)
-                    Button("Save") { Task { await model.saveTime(time) } }.disabled(inactive)
+                    Button(GoatBotHomeL10n.save(locale: copyLocale)) { Task { await model.saveTime(time) } }.disabled(inactive)
                 }
                 // A tap in the field must not run Save (pass-10 P10T2-10).
                 .buttonStyle(.settingsRowAction)
@@ -71,11 +71,11 @@ struct SettingsBotProactiveSection: View {
                         .textInputAutocapitalization(.never)
                         #endif
                         .disabled(inactive)
-                    Button("Save") { Task { await model.update { $0.timezone = timezone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : timezone.trimmingCharacters(in: .whitespacesAndNewlines) } } }
+                    Button(GoatBotHomeL10n.save(locale: copyLocale)) { Task { await model.update { $0.timezone = timezone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : timezone.trimmingCharacters(in: .whitespacesAndNewlines) } } }
                         .disabled(inactive)
                 }.buttonStyle(.settingsRowAction)
             }
-            Section("Contextual nudges") {
+            Section(SettingsBotProactiveL10n.nudges(copyLocale)) {
                 HStack {
                     Text(SettingsBotProactiveL10n.cooldown(copyLocale))
                     TextField("30", text: $cooldown)
@@ -83,7 +83,7 @@ struct SettingsBotProactiveSection: View {
                         .keyboardType(.numberPad)
                         #endif
                         .disabled(inactive)
-                    Button("Save") {
+                    Button(GoatBotHomeL10n.save(locale: copyLocale)) {
                         let value = min(1440, max(5, Int(cooldown) ?? 30))
                         cooldown = String(value)
                         Task { await model.update { $0.nudgeCooldownMinutes = value } }
@@ -100,6 +100,10 @@ struct SettingsBotProactiveSection: View {
                         ForEach(snapshot.workMachines) { machine in
                             Text(machine.label).tag(machine.id)
                         }
+                        // A computer that left the fleet stays readable; the picker would show nothing for it.
+                        if let gone = snapshot.removedWorkMachineID {
+                            Text(SettingsBotProactiveL10n.removedMachine(gone, copyLocale)).tag(gone).selectionDisabled()
+                        }
                     }.disabled(disabled)
                 } else {
                     Text(SettingsBotProactiveL10n.workMachineUnsupported(copyLocale)).font(.footnote)
@@ -111,13 +115,13 @@ struct SettingsBotProactiveSection: View {
                 toggle("Slack passive sweep", description: "Read opted-in Slack channels privately. Never auto-replies.", value: settings.sources.slackEnabled, disabled: inactive) { $0.sources.slackEnabled = $1 }
                 HStack {
                     TextField("Slack channel IDs", text: $slackIDs).disabled(inactive)
-                    Button("Save") { Task { await model.update { $0.sources.slackChannelIDs = parseIDs(slackIDs) } } }.disabled(inactive)
+                    Button(GoatBotHomeL10n.save(locale: copyLocale)) { Task { await model.update { $0.sources.slackChannelIDs = parseIDs(slackIDs) } } }.disabled(inactive)
                 }
                 .buttonStyle(.settingsRowAction)
                 toggle("Discord passive sweep", description: "Read opted-in Discord channels privately. Never auto-replies.", value: settings.sources.discordEnabled, disabled: inactive) { $0.sources.discordEnabled = $1 }
                 HStack {
                     TextField("Discord channel IDs", text: $discordIDs).disabled(inactive)
-                    Button("Save") { Task { await model.update { $0.sources.discordChannelIDs = parseIDs(discordIDs) } } }.disabled(inactive)
+                    Button(GoatBotHomeL10n.save(locale: copyLocale)) { Task { await model.update { $0.sources.discordChannelIDs = parseIDs(discordIDs) } } }.disabled(inactive)
                 }
                 .buttonStyle(.settingsRowAction)
                 Text("Discord passive bot token (write-only) · \(snapshot.discordTokenConfigured ? "Configured" : "Not configured")")

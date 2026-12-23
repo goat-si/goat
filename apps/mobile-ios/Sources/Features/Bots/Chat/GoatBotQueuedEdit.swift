@@ -4,12 +4,14 @@ import SwiftUI
 struct GoatBotQueuedEdit: Equatable {
     let rowID: String
     let fileCount: Int
+    /// The words the edit started from. Another device may change them meanwhile.
+    let original: String
 }
 
 extension GoatBotFullViewModel {
     func beginQueuedEdit(_ row: GoatBotChatRow) {
-        queuedEdit = GoatBotQueuedEdit(rowID: row.id, fileCount: row.attachments.count)
-        composerText = row.draftText
+        queuedEdit = GoatBotQueuedEdit(rowID: row.id, fileCount: row.attachments.count, original: row.text)
+        composerText = row.draftText(namingMachine: true)
         requestComposerFocusForCustomAnswer()
     }
 
@@ -21,13 +23,23 @@ extension GoatBotFullViewModel {
     }
 
     func submitQueuedEdit() async {
-        guard let edit = queuedEdit, let bot, let chatID, chatCanSend else { return }
+        guard let edit = queuedEdit, let bot, let chatID else { return }
         let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        guard rows.contains(where: { $0.id == edit.rowID && $0.delivery == .queued }) else {
+        guard chatCanSend else {
+            banner = BotL10n.computerOffline(bot.machineName, GoatL10n.activeLocale)
+            return
+        }
+        guard let queued = rows.first(where: { $0.id == edit.rowID && $0.delivery == .queued }) else {
             // The bot took the message meanwhile. The words stay, as a message of their own.
             queuedEdit = nil
             banner = BotL10n.queuedEditTooLate(GoatL10n.activeLocale)
+            return
+        }
+        guard queued.text == edit.original else {
+            // Said once. Sending again replaces the other device's words.
+            queuedEdit = GoatBotQueuedEdit(rowID: edit.rowID, fileCount: queued.attachments.count, original: queued.text)
+            banner = BotL10n.queuedEditConflict(GoatL10n.activeLocale)
             return
         }
         guard modelSwitchState.queuedActionsInFlight.insert(edit.rowID).inserted else { return }
@@ -50,7 +62,8 @@ extension GoatBotFullViewModel {
             if composerText == typed { composerText = "" }
         } catch {
             guard captured == generation, !(error is CancellationError) else { return }
-            banner = Self.message(for: error)
+            let message = Self.message(for: error)
+            banner = message.lowercased().contains("queue revision mismatch") ? BotL10n.queuedEditConflict(GoatL10n.activeLocale) : message
         }
     }
 }

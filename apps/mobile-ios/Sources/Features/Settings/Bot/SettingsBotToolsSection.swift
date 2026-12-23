@@ -3,7 +3,11 @@ import SwiftUI
 struct SettingsBotToolsHost: View {
     @State private var model: SettingsBotToolsModel
     init(makeModel: () -> SettingsBotToolsModel) { _model = State(initialValue: makeModel()) }
-    var body: some View { SettingsBotToolsSection(model: model).task { await model.refresh() } }
+    var body: some View { SettingsBotToolsSection(model: model).task { await model.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange).receive(on: DispatchQueue.main)) { _ in
+            guard model.snapshot != nil else { return }
+            Task { await model.refresh() }
+        } }
 }
 
 /// The tools each bot may use, and its cache time (web ToolsCard.tsx, FastRepliesCacheCard.tsx). A bot without limits is one
@@ -99,6 +103,8 @@ struct SettingsBotToolsEditor: View {
     @State private var mode: Mode
     @State private var text: String
     @State private var asksToStopWork = false
+    /// The list this edit started from. The page behind keeps following the computer.
+    @State private var original: SettingsBotToolSelection
 
     init(model: SettingsBotToolsModel, bot: SettingsBotToolsSnapshot.Bot, kind: SettingsBotToolKind, supportsExcept: Bool) {
         self.model = model
@@ -112,6 +118,7 @@ struct SettingsBotToolsEditor: View {
         case .except: .except
         }
         _mode = State(initialValue: mode)
+        _original = State(initialValue: saved)
         _text = State(initialValue: saved.names.joined(separator: "\n"))
     }
 
@@ -155,9 +162,9 @@ struct SettingsBotToolsEditor: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(BotL10n.toolsSave(locale)) {
-                        if next.narrows(bot.tools[kind], kind: kind) { asksToStopWork = true } else { save() }
+                        if next.narrows(original, kind: kind) { asksToStopWork = true } else { save() }
                     }
-                    .disabled(problem != nil || next == bot.tools[kind] || !model.canEdit)
+                    .disabled(problem != nil || next == original || !model.canEdit)
                 }
             }
             .confirmationDialog(BotL10n.toolsStopWarning(bot.name, locale), isPresented: $asksToStopWork, titleVisibility: .visible) {
@@ -167,6 +174,10 @@ struct SettingsBotToolsEditor: View {
     }
 
     private func save() {
-        Task { if await model.save(next, kind: kind, botID: bot.id) { dismiss() } }
+        Task {
+            if await model.save(next, kind: kind, botID: bot.id, editedFrom: original) { return dismiss() }
+            // After a refused save the page has the computer's list. Saving again replaces that one, knowingly.
+            if let current = model.snapshot?.bots.first(where: { $0.id == bot.id })?.tools[kind] { original = current }
+        }
     }
 }

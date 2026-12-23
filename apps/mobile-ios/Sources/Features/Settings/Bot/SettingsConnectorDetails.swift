@@ -80,6 +80,7 @@ struct SettingsConnectorDetails: View {
                         )
                 } else {
                     VStack(spacing: 10) {
+                        SettingsConnectorDefaultWriteTier(model: model, tier: connectors.first?.defaultWriteTier)
                         ForEach(connectors) { connector in
                             SettingsConnectorItem(model: model, connector: connector, bot: selectedBot)
                         }

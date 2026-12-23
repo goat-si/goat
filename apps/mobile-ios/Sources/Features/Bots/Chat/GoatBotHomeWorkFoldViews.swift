@@ -21,7 +21,7 @@ struct GoatBotTaskSummaryView: View {
     /// The bot writes Markdown. Its links open through the sheet's own link handler, as they do in the chat.
     static func words(_ summary: String, palette: GoatColorPalette) -> AttributedString {
         ThreadInlineMarkdownRenderer.attributedString(
-            for: summary, palette: palette, baseFont: .subheadline, baseColor: palette.foreground.color, canOpenFeedFile: false
+            for: GoatBotThreadLinks.native(summary, namingMachine: true), palette: palette, baseFont: .subheadline, baseColor: palette.foreground.color, canOpenFeedFile: false
         )
     }
 

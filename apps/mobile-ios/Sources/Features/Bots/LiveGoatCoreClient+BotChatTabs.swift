@@ -31,8 +31,8 @@ extension LiveGoatCoreClient {
     }
 }
 
-extension LiveGoatCoreClient: GoatBotChatTabRenaming {
-    public func renameChatTab(botID: String, chatID: String, title: String) async throws {
-        try await goatBotRenameChatTab(botID: botID, chatID: chatID, title: title)
+extension MobileBotForwarding {
+    public func goatBotRenameChatTab(botID: String, chatID: String, title: String) async throws {
+        try await mobileLiveClient(self).goatBotRenameChatTab(botID: botID, chatID: chatID, title: title)
     }
 }

@@ -55,6 +55,17 @@ extension BotL10n {
              ru: "Не удалось сохранить изменение. Повторите попытку.",
              zh: "无法保存更改。请重试。")
     }
+    static func toolsChanged(_ locale: Locale) -> String {
+        text(locale, en: "This list changed on another device. Save again to replace it.",
+             de: "Diese Liste wurde auf einem anderen Gerät geändert. Sichere erneut, um sie zu ersetzen.",
+             es: "Esta lista cambió en otro dispositivo. Guarda de nuevo para reemplazarla.",
+             fr: "Cette liste a changé sur un autre appareil. Enregistrez à nouveau pour la remplacer.",
+             ja: "このリストは別のデバイスで変更されました。置き換えるには、もう一度保存してください。",
+             ko: "이 목록이 다른 기기에서 변경되었습니다. 바꾸려면 다시 저장하세요.",
+             ptBR: "Esta lista mudou em outro dispositivo. Salve de novo para substituí-la.",
+             ru: "Этот список изменён на другом устройстве. Сохраните ещё раз, чтобы заменить его.",
+             zh: "此列表已在其他设备上更改。再次保存即可替换。")
+    }
     static func toolsTooMany(_ max: Int, _ locale: Locale) -> String {
         text(locale, en: "Up to \(max) names in each list.",
              de: "Höchstens \(max) Namen pro Liste.",

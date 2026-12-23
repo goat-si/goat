@@ -22,10 +22,15 @@ struct SettingsBotToolsSnapshot: Equatable, Sendable {
 
 enum SettingsBotToolKind: Sendable, CaseIterable { case mcpServers, skills }
 
+/// The computer has another list than the one the person changed.
+struct SettingsBotToolsChanged: Error {}
+
 protocol SettingsBotToolsServing: Sendable {
     func loadSettingsBotTools(environmentID: String) async throws -> SettingsBotToolsSnapshot
-    /// Changes one list. The other goes along as the computer has it at that moment.
-    func saveSettingsBotTools(environmentID: String, botID: String, kind: SettingsBotToolKind, selection: SettingsBotToolSelection) async throws
+    /// Changes one list, if the computer still has the one the change started from. The other list goes along as it is there.
+    func saveSettingsBotTools(
+        environmentID: String, botID: String, kind: SettingsBotToolKind, selection: SettingsBotToolSelection, editedFrom original: SettingsBotToolSelection
+    ) async throws
     func saveSettingsBotCacheWindow(environmentID: String, botID: String, minutes: Int?) async throws
 }
 
@@ -114,13 +119,14 @@ extension LiveGoatCoreClient: SettingsBotToolsServing {
     }
 
     func saveSettingsBotTools(
-        environmentID: String, botID: String, kind: SettingsBotToolKind, selection: SettingsBotToolSelection
+        environmentID: String, botID: String, kind: SettingsBotToolKind, selection: SettingsBotToolSelection, editedFrom original: SettingsBotToolSelection
     ) async throws {
         try await updateBot(environmentID: environmentID, botID: botID) { envID, profile in
             guard self.frames.botSettings.botWork.keepsBotTools(environmentID: envID) else {
                 throw GoatCoreError.rpcFailure(message: BotL10n.toolsUpdateNeeded(GoatL10n.activeLocale))
             }
             let saved = Self.parseSettingsBotProfile(profile)?.tools ?? .everything
+            guard saved[kind] == original || saved.wire == nil else { throw SettingsBotToolsChanged() }
             guard saved.wire != nil, let tools = saved.replacing(kind, with: selection).wire else {
                 throw GoatCoreError.rpcFailure(message: BotL10n.toolsUnknownForm(GoatL10n.activeLocale))
             }
@@ -165,9 +171,11 @@ extension MobileBotForwarding {
         try await mobileLiveClient(self).loadSettingsBotTools(environmentID: environmentID)
     }
     func saveSettingsBotTools(
-        environmentID: String, botID: String, kind: SettingsBotToolKind, selection: SettingsBotToolSelection
+        environmentID: String, botID: String, kind: SettingsBotToolKind, selection: SettingsBotToolSelection, editedFrom original: SettingsBotToolSelection
     ) async throws {
-        try await mobileLiveClient(self).saveSettingsBotTools(environmentID: environmentID, botID: botID, kind: kind, selection: selection)
+        try await mobileLiveClient(self).saveSettingsBotTools(
+            environmentID: environmentID, botID: botID, kind: kind, selection: selection, editedFrom: original
+        )
     }
     func saveSettingsBotCacheWindow(environmentID: String, botID: String, minutes: Int?) async throws {
         try await mobileLiveClient(self).saveSettingsBotCacheWindow(environmentID: environmentID, botID: botID, minutes: minutes)

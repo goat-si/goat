@@ -50,6 +50,38 @@ final class Build26ConnectorsTests: XCTestCase {
         XCTAssertEqual(connector.defaultWriteTier, "future_default")
     }
 
+    func testInstructionsChangedElsewhereAreNotReplacedUnseen() async {
+        var stored = "Reply in Korean."
+        var sent: [SettingsConnectorDetailAction] = []
+        let model = SettingsBotConnectorsModel(
+            load: { .available(connectors: [SettingsBotConnector(
+                id: "mail", displayName: "Mail", enabled: true, onboardingState: "connected", health: "healthy", customInstructions: stored
+            )]) },
+            canOpen: { _ in false },
+            onOpen: { _ in },
+            performDetail: { action in
+                sent.append(action)
+                if case .updateConnector(_, let text?, _) = action { stored = text.trimmingCharacters(in: .whitespaces) }
+            }
+        )
+        await model.refresh()
+        stored = "Reply in German."
+        let first = await model.saveInstructions("Be brief. ", connectorID: "mail", editedFrom: "Reply in Korean.")
+        XCTAssertEqual(first, .changedElsewhere("Reply in German."))
+        XCTAssertEqual(sent, [])
+        XCTAssertEqual(model.error, SettingsConnectorL10n.instructionsChanged(GoatL10n.activeLocale))
+        let second = await model.saveInstructions("Be brief. ", connectorID: "mail", editedFrom: "Reply in German.")
+        XCTAssertEqual(second, .saved("Be brief."), "What the computer stored")
+        XCTAssertEqual(sent, [.updateConnector(connectorID: "mail", customInstructions: "Be brief. ", accountAction: nil)])
+    }
+
+    func testCountsAreWrittenInEveryLanguage() {
+        for language in GoatSupportedLocale.allCases {
+            let text = SettingsConnectorL10n.toolSummary(Locale(identifier: language.rawValue), tools: 12, ask: 3)
+            XCTAssertTrue(text.contains("12") && text.contains("3") && !text.contains("(tools)"), text)
+        }
+    }
+
     func testSuccessfulRevokeRemovesTheReadOnlyAllowRow() async throws {
         let allow = SettingsConnectorBotReadOnlyAllow(botID: "helper", connectorID: "mail", accountID: "personal", toolName: "list_messages")
         var current = snapshot(connector(allows: [allow]))

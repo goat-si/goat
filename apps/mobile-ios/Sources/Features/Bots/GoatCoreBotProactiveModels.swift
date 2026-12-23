@@ -87,6 +87,7 @@ public struct SettingsBotProactiveSnapshot: Equatable, Sendable {
         self.canOperate = canOperate; self.discordTokenConfigured = discordTokenConfigured; self.settings = settings; self.audit = audit
         self.supportsWorkMachines = supportsWorkMachines; self.workMachineID = workMachineID; self.workMachines = workMachines
     }
+    var removedWorkMachineID: String? { workMachineID.flatMap { id in workMachines.contains { $0.id == id } ? nil : id } }
     func replacing(settings: SettingsBotProactiveSettings) -> Self {
         .init(environmentID: environmentID, computer: computer, connected: connected, canWrite: canWrite, canOperate: canOperate,
               discordTokenConfigured: discordTokenConfigured, settings: settings, audit: audit, settingsLoaded: settingsLoaded,

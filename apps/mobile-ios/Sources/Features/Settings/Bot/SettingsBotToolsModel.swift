@@ -37,9 +37,11 @@ final class SettingsBotToolsModel {
         return nil
     }
 
-    func save(_ selection: SettingsBotToolSelection, kind: SettingsBotToolKind, botID: String) async -> Bool {
+    func save(
+        _ selection: SettingsBotToolSelection, kind: SettingsBotToolKind, botID: String, editedFrom original: SettingsBotToolSelection
+    ) async -> Bool {
         guard Self.problem(selection, locale: GoatL10n.activeLocale) == nil else { return false }
-        return await change { try await $0.saveSettingsBotTools(environmentID: $1, botID: botID, kind: kind, selection: selection) }
+        return await change { try await $0.saveSettingsBotTools(environmentID: $1, botID: botID, kind: kind, selection: selection, editedFrom: original) }
     }
 
     func setCacheWindow(_ minutes: Int?, botID: String) async {
@@ -54,6 +56,10 @@ final class SettingsBotToolsModel {
             try await body(service, environmentID)
             await refresh()
             return true
+        } catch is SettingsBotToolsChanged {
+            await refresh()
+            self.error = BotL10n.toolsChanged(GoatL10n.activeLocale)
+            return false
         } catch {
             self.error = SettingsBotErrorFormatter.message(error, fallback: BotL10n.toolsSaveFailed(GoatL10n.activeLocale))
             return false
