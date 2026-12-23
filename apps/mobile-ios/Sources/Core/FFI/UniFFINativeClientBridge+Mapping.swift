@@ -281,8 +281,10 @@ final class LiveToolOutputRouter: @unchecked Sendable {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let token = UUID()
             continuation.onTermination = { [weak self] _ in
-                guard let self else { return }
-                self.lock.withLock { _ = self.subscribers.removeValue(forKey: token) }
+                StreamEnd.handle { [weak self] in
+                    guard let self else { return }
+                    self.lock.withLock { _ = self.subscribers.removeValue(forKey: token) }
+                }
             }
             lock.withLock {
                 subscribers[token] = Subscriber(environmentID: environmentID, threadID: threadID, itemID: itemID, continuation: continuation)

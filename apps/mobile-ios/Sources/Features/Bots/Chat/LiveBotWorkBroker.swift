@@ -52,7 +52,7 @@ final class LiveBotWorkBroker: @unchecked Sendable {
     func subscribe(environmentID: String, botID: String) -> AsyncStream<BotWorkLiveState> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let id = UUID()
-            continuation.onTermination = { [weak self] _ in self?.unsubscribe(id) }
+            continuation.onTermination = { [weak self] _ in StreamEnd.handle { [weak self] in self?.unsubscribe(id) } }
             lock.withLock {
                 subscribers[id] = Subscriber(environmentID: environmentID, botID: botID, continuation: continuation)
                 continuation.yield(stateLocked(environmentID: environmentID, botID: botID))

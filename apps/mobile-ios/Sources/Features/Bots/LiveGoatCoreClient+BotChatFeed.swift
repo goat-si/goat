@@ -82,6 +82,7 @@ final class LiveBotChatFeed: @unchecked Sendable {
     // MARK: Stream
 
     func attach(_ continuation: Continuation, reloads next: GoatBotChatReloads, readsAtOnce: Bool) {
+        continuation.onTermination = { _ in StreamEnd.handle { self.end() } }
         let reloadsNow = lock.withLock { () -> Bool in
             stream = continuation
             reloads = next

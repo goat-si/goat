@@ -34,7 +34,6 @@ extension LiveGoatCoreClient {
                     return false
                 }
             }
-            continuation.onTermination = { _ in feed.end() }
             // The chat opened with a short page; the messages before it follow. A load whose feed went to another load may have
             // missed a change since its page.
             let missedChanges = opened == nil && frames.botSettings.botChats.takeOverlap(botID: botID, chatID: chatID)
