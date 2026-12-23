@@ -169,10 +169,8 @@ async fn a_vault_that_does_not_open_in_time_does_not_hold_up_the_card() {
     slow.patience = Duration::from_millis(20);
     let first = offer(&slow, SecretRequestKind::Secret, SITE).await;
     let second = offer(&slow, SecretRequestKind::Secret, SITE).await;
-    let picked = slow.picked(&ThreadId::new("own"), "any", SITE).await;
     drop(go);
     assert_eq!([first, second], [locked.clone(), locked]);
-    assert!(picked.is_err());
     // The first one holds the only thread. It may not even have started on a busy machine.
     assert!(opened.load(std::sync::atomic::Ordering::SeqCst) <= 1);
 }

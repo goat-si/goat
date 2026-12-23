@@ -47,8 +47,9 @@ pub struct SavedItems {
     open: OpenVault,
     allowed: ThreadMayUseVault,
     patience: Duration,
-    /// One lookup at a time. A key store that hangs holds one thread and not one for each try.
-    turn: Arc<Semaphore>,
+    /// One lookup for an offer and one for a pick at a time, so a key store that hangs holds two threads at most.
+    offers: Arc<Semaphore>,
+    picks: Arc<Semaphore>,
 }
 
 impl SavedItems {
@@ -63,14 +64,9 @@ impl SavedItems {
             open,
             allowed,
             patience: OFFER_TIMEOUT,
-            turn: Arc::new(Semaphore::new(1)),
+            offers: Arc::new(Semaphore::new(1)),
+            picks: Arc::new(Semaphore::new(1)),
         }
-    }
-
-    /// The lookup keeps this until it ends, also when nobody waits for it any more.
-    async fn turn(&self) -> Option<OwnedSemaphorePermit> {
-        let turn = Arc::clone(&self.turn).acquire_owned();
-        tokio::time::timeout(self.patience, turn).await.ok()?.ok()
     }
 
     /// The items saved for `site_origin`. Nothing at all for a thread that may not use the Vault.
@@ -97,11 +93,9 @@ impl SavedItems {
         let Some(origin) = normalize_secret_origin(site) else {
             return Offer::skipped(VaultSkipReason::InsecureOrigin);
         };
-        let Some(turn) = self.turn().await else {
-            return Offer::skipped(VaultSkipReason::VaultLocked);
-        };
         let open = Arc::clone(&self.open);
-        let listed = tokio::task::spawn_blocking(move || {
+        let list = move |turn: OwnedSemaphorePermit| {
+            // Kept until the lookup ends, also when nobody waits for it any more.
             let _turn = turn;
             let mut entries = open()?.list()?;
             entries.retain(|entry| saved_for_origin(entry.domain.as_deref(), &origin));
@@ -113,9 +107,14 @@ impl SavedItems {
                 provider: Some(goat2_contracts::LOCAL_VAULT_PROVIDER.to_owned()),
             });
             Ok::<_, VaultError>(choices.take(MAX_CHOICES).collect::<Vec<_>>())
-        });
+        };
+        let listed = async {
+            let turn = Arc::clone(&self.offers).acquire_owned().await.ok()?;
+            let listed = tokio::task::spawn_blocking(move || list(turn)).await;
+            listed.ok()?.ok()
+        };
         match tokio::time::timeout(self.patience, listed).await {
-            Ok(Ok(Ok(choices))) => Offer {
+            Ok(Some(choices)) => Offer {
                 skip: match choices.len() {
                     0 => Some(VaultSkipReason::NoSecret),
                     1 => None,
@@ -139,7 +138,8 @@ impl SavedItems {
             return Err(());
         }
         let origin = site_origin.and_then(normalize_secret_origin).ok_or(())?;
-        let turn = self.turn().await.ok_or(())?;
+        // Without a limit: a system prompt for another pick can take a person a while.
+        let turn = (Arc::clone(&self.picks).acquire_owned().await).map_err(|_| ())?;
         let (open, id) = (Arc::clone(&self.open), id.to_owned());
         tokio::task::spawn_blocking(move || {
             let _turn = turn;

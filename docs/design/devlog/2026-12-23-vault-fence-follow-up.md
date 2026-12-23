@@ -26,7 +26,10 @@ From the second security review of `9c2ac23346`.
 - [x] A planted link or file can make every later session refuse.
 - [ ] A link planted in or as another data folder can still take a folder away: a work folder that `~/.goat2-release` leads
   to is hidden, and one that `~/.goat2-release/skills` leads to is read-only. A person may have moved the folder there, so
-  this needs a decision.
+  this needs a decision. On Linux a session in the hidden work folder does not start.
+- [ ] **Before Enforced.** Linux: when the disk of a data folder is also mounted elsewhere, for example `/home` as
+  `/data/home`, the folder stays readable there (`goat2-sandbox/src/linux/vault_fence_enter.rs:209`, from reading). Read
+  `/proc/self/mountinfo`, and refuse or cover the other name too.
 - [x] The launcher trusts `LD_*`, `DYLD_*` and `GLIBC_TUNABLES`. The host has to remove them.
 - [x] A hard link to the launcher or host stays writable.
 - [x] macOS: also deny `mach-task-read` and `mach-task-inspect` for other processes.

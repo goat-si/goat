@@ -18,9 +18,9 @@ Base: `3c7479401e`. Paths are below `crates/`.
   empty `HC_SOCKET`. Otherwise a development host started in one would use the terminal server of the running GOAT.
 - **Installation.** `install_paths` protects the whole install folder, so a version that an update adds during a session cannot
   be changed. A link that starts a host counts only when it leads into the installation.
-- **Planted files.** Links and files in data folders other than the host's own can no longer stop later sessions. What cannot
-  be shown stays hidden, also when another data folder cannot be read. A link there never makes a writable folder of the
-  host's own read-only. The host's own folder still refuses.
+- **Planted files.** Links and files in data folders other than the host's own can no longer stop later sessions, with the one
+  exception under "Decisions". What cannot be shown stays hidden, also when another data folder cannot be read. A link there
+  never makes a writable folder of the host's own read-only. The host's own folder still refuses.
 - **Second names.** The launcher refuses when the host or the launcher has a hard link that the agent could write to.
 - **Loader variables.** `LD_*`, `DYLD_*` and `GLIBC_TUNABLES` are removed before the launcher starts. `workflow.run` uses this now.
 - **macOS.** Reading and inspecting the memory of other programs through task ports is denied too.
@@ -32,7 +32,8 @@ Base: `3c7479401e`. Paths are below `crates/`.
   MCP servers and upload addresses, and nothing else. The main port stays open to agents until SV-6B.
 - **Memory.** Release builds turn off core dumps, `/proc` access (Linux) and debuggers (macOS) when the host starts. Before,
   this waited for the first Vault key.
-- **MCP cache key.** It lies in `keys/mcp-lazy.key`. The old one is deleted with its records and not reused, because agents could read it.
+- **MCP cache key.** It lies in `keys/mcp-lazy.key`. The old one is deleted with its records and not reused, because agents
+  could read it.
 - **Saved items.** `open_secret_intake` answers with `vaultChoices` and `vaultSkip`. An answer with the provider `local_vault` is
   resolved for the exact site of the request.
 
@@ -44,22 +45,23 @@ Base: `3c7479401e`. Paths are below `crates/`.
 - The vault holds one value per item, so sign-ins, cards and codes get `field_kind` and no items.
 - A thread without `personalVaults` is offered nothing and gets nothing.
 - Without the port for agents the host does not start. Agents would have no tools, and nobody would see why.
-- The lookup has two seconds, and there is one at a time, so that a key store that hangs holds one thread. After that the reply says `vault_locked`, because the card stays locked until it arrives.
+- The lookup has two seconds. After that the reply says `vault_locked`, because the card stays locked until it arrives. There is
+  one lookup at a time for offers and one for picks, so that a key store that hangs holds two threads at most.
 - `cache` stays hidden as a whole. Shown to every session, one agent could change the cached tool list of another. On-demand
   MCP servers get a folder per session in SV-6B.
 - The starter commit `e47f225c89` was read and not merged. Only its listener is used. Its crash dump code repeated
   `goat2-host-secrets/src/process_hardening.rs`. Its engine start waits for SV-6B, because it records Enforced as soon as the
   launcher answers.
-
 - A link from another data folder to a place outside all data folders still counts: the place is hidden, or read-only. An agent
   can plant one and so take a work folder from later sessions. Ignoring it would show the data of a GOAT whose folder a person
   moved to another disk. Secrecy goes first until SV-6B decides.
 
 ## Known limits
 
+- Linux: a data folder whose disk is also mounted elsewhere stays readable under that other path. This is older than SV-6A, and
+  the checklist has it as a condition for Enforced.
 - `automatic_vault_use_allowed` returns true, as before. Automatic use is off because `secret.fetch` asks a person each time.
   SV-6B has to connect it to the fence.
-
 - The apps show saved items only when the host announces `host_status.secretIntake`. It does not yet. SV-5 connects that and
   makes the phone apps read the two fields.
 - An agent that is not fenced can read the token in `host.json`, connect as the window of this computer and answer its own

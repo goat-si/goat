@@ -130,10 +130,11 @@ pub fn load_or_create_cache_key(data_dir: &Path) -> io::Result<[u8; KEY_LEN]> {
     let records = data_dir.join(LAZY_CACHE_DIR);
     create_private_dir(&records)?;
     let old_key = records.join(OLD_KEY_FILE);
-    if old_key.symlink_metadata().is_ok()
-        && let Err(err) = remove_records(&records).and_then(|()| std::fs::remove_file(&old_key))
-    {
-        tracing::warn!(error = %err.kind(), "the old MCP lazy cache key could not be removed");
+    if old_key.symlink_metadata().is_ok() {
+        remove_records(&records);
+        if let Err(err) = std::fs::remove_file(&old_key) {
+            tracing::warn!(error = %err.kind(), "the old MCP lazy cache key could not be removed");
+        }
     }
     let dir = &data_dir.join(KEY_DIR);
     create_private_dir(dir)?;
@@ -173,17 +174,14 @@ pub fn load_or_create_cache_key(data_dir: &Path) -> io::Result<[u8; KEY_LEN]> {
     }
 }
 
-fn remove_records(dir: &Path) -> io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
+/// As far as possible. What is left must not keep the old key in place.
+fn remove_records(dir: &Path) {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    for path in entries.map(|entry| entry.path()) {
         if path.extension().is_some_and(|ext| ext == "json") {
-            match std::fs::remove_file(&path) {
-                Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
-                _ => {}
-            }
+            let _ = std::fs::remove_file(&path);
         }
     }
-    Ok(())
 }
 
 fn read_key(path: &Path) -> io::Result<Option<[u8; KEY_LEN]>> {
@@ -336,12 +334,16 @@ mod tests {
         std::fs::create_dir_all(&cache).unwrap();
         std::fs::write(cache.join("key"), [9; KEY_LEN]).unwrap();
         std::fs::write(cache.join("0a1b.json"), "{}").unwrap();
+        std::fs::create_dir(cache.join("folder.json")).unwrap();
         let first = load_or_create_cache_key(dir.path()).unwrap();
         assert_ne!(
             first, [9; KEY_LEN],
             "a key that agents could read is not used"
         );
-        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
+        let left: Vec<_> = (std::fs::read_dir(&cache).unwrap())
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["folder.json"]);
         std::fs::write(cache.join("2c3d.json"), "{}").unwrap();
         assert_eq!(first, load_or_create_cache_key(dir.path()).unwrap());
         assert!(cache.join("2c3d.json").exists(), "a record of the new key");
