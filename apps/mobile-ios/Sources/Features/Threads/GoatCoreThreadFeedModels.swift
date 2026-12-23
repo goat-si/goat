@@ -199,8 +199,6 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
     /// Target machine metadata parsed from `thread_created.targetMachine` (`nodeId` + `name`) or `targetPeerNodeId`.
     public let targetMachineNodeID: String?
     public let targetMachineName: String?
-    /// Threads launched or messaged by this activity (`thread_created` or GOAT thread/task tool calls) for `TurnThreadCardsView`.
-    public let turnThreadTargets: [ThreadFeedTurnThreadTarget]
     /// Inline child/launched thread cards projected from `thread_created` or GOAT `thread.launch` / `create_threads` / `task.create` / `thread.send` calls.
     public let turnThreadCards: [ThreadFeedTurnThreadCard]
     /// The steps of a `todo_list` item, for `ThreadTasksProgressBannerView`.
@@ -244,7 +242,6 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         screenCell: ThreadScreenCellData? = nil,
         targetMachineNodeID: String? = nil,
         targetMachineName: String? = nil,
-        turnThreadTargets: [ThreadFeedTurnThreadTarget] = [],
         turnThreadCards: [ThreadFeedTurnThreadCard] = [],
         taskList: ThreadFeedTaskList? = nil
     ) {
@@ -284,7 +281,6 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         self.screenCell = screenCell
         self.targetMachineNodeID = targetMachineNodeID
         self.targetMachineName = targetMachineName
-        self.turnThreadTargets = turnThreadTargets
         self.turnThreadCards = turnThreadCards
         self.taskList = taskList
     }
