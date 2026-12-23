@@ -406,7 +406,7 @@ public final class ThreadsViewModel {
         if let hit = cachedLayouts.first(where: { entry in
             guard entry.key == cacheKey else { return false }
             if let lower = entry.lowerSnoozeBound, currentNow < lower { return false }
-            if let upper = entry.upperSnoozeBound, currentNow >= upper { return false }
+            if let upper = entry.upperSnoozeBound, !(currentNow < upper) { return false }
             return true
         }) {
             return hit.layout
@@ -439,7 +439,7 @@ public final class ThreadsViewModel {
         var upperBound: Date?
         for thread in threads {
             guard let snooze = lifecycle.lifecycle(for: thread.id).snoozedUntil else { continue }
-            if snooze <= currentNow {
+            if !(currentNow < snooze) {
                 if lowerBound == nil || snooze > lowerBound! { lowerBound = snooze }
             } else {
                 if upperBound == nil || snooze < upperBound! { upperBound = snooze }

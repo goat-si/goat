@@ -87,12 +87,6 @@ extension NewTaskFlowStore {
             }
         }
     }
-
-    /// The machine's own setting for new worktrees, as far as the phone read it (RN `newWorktreesStartFromOrigin`). A
-    /// machine starts them from the remote unless its owner turned that off.
-    func startsNewWorktreesFromRemote(_ environmentId: String?) -> Bool {
-        environmentId.flatMap { ServerControlsConfirmedCache.shared.get($0)?.newWorktreesStartFromOrigin } ?? true
-    }
 }
 
 extension NewTaskFlowStore {

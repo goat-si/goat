@@ -89,7 +89,8 @@ extension NewTaskDraftViewModel {
         var record = record
         if let previous = record.pendingSubmission {
             do {
-                let committed = try await flow.client.newThreadEnqueueStatus(messageId: previous.messageId)
+                var committed = try await flow.client.newThreadEnqueueStatus(messageId: previous.messageId)
+                if committed == nil { committed = try await repeatedStart(previous, environmentID: project.environmentId) }
                 // Read the draft again: it may have changed while the outbox answered.
                 guard let latest = flow.store.record(draftId) else {
                     isSubmitting = false
@@ -179,7 +180,7 @@ extension NewTaskDraftViewModel {
         )
 
         do {
-            let ref = try await flow.client.enqueueNewThread(request)
+            let ref = try await start(request)
             isSubmitting = false
             flow.store.completeSubmission(draftId, messageId: pending.messageId)
             if !project.isScratch, project.id != newTaskNoProjectStartLocationID {
@@ -192,11 +193,35 @@ extension NewTaskDraftViewModel {
             onOpenThread(ref)
             return ref
         } catch {
+            if error is NewTaskStartRefused {
+                flow.store.abandonSubmission(draftId, messageId: pending.messageId)
+                syncFromStore()
+            }
             isSubmitting = false
             alert = NewTaskDraftAlert(
                 title: "Could not queue task",
                 message: Self.resolvedErrorMessage(error, fallback: "The task could not be saved to the outbox.")
             )
+            return nil
+        }
+    }
+
+    private func start(_ request: NewTaskEnqueueRequest) async throws -> GoatThreadRef {
+        guard let replay = flow.client as? any NewTaskStartReplayClient else { return try await flow.client.enqueueNewThread(request) }
+        let store = flow.store, draftId = draftId
+        return try await replay.enqueueNewThread(request) { params in
+            try store.recordStart(draftId, messageId: request.messageId, params: params)
+        }
+    }
+
+    /// Settles a start whose answer was lost by sending exactly that request again. Nil when nothing was sent, or when the
+    /// computer refused it: then the draft goes out as a new request.
+    private func repeatedStart(_ previous: NewTaskPendingSubmission, environmentID: String) async throws -> GoatThreadRef? {
+        guard previous.startParams != nil, let replay = flow.client as? any NewTaskStartReplayClient else { return nil }
+        do {
+            return try await replay.replayNewThread(previous, environmentID: environmentID)
+        } catch is NewTaskStartRefused {
+            flow.store.abandonSubmission(draftId, messageId: previous.messageId)
             return nil
         }
     }

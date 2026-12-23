@@ -14,21 +14,23 @@ public struct NewTaskStoredConfiguration: Codable, Sendable, Equatable {
         }
     }
     private var modelID, modelLabel: String
+    /// The account the person picked. Nil in drafts of earlier builds.
+    private var providerInstanceID: String?
     private var effort: ReasoningEffortLevel
     private var runtimeMode: ComposerRuntimeMode
     private var interactionMode: ComposerInteractionMode
     private var options: [Option]
-    private enum CodingKeys: String, CodingKey { case modelID, modelLabel, effort, runtimeMode, interactionMode; case options = "optionSelections" }
+    private enum CodingKeys: String, CodingKey { case modelID, modelLabel, providerInstanceID, effort, runtimeMode, interactionMode; case options = "optionSelections" }
 
     public init(_ c: ComposerConfiguration) {
-        modelID = c.modelID; modelLabel = c.modelLabel; effort = c.effort; runtimeMode = c.runtimeMode; interactionMode = c.interactionMode
+        modelID = c.modelID; modelLabel = c.modelLabel; providerInstanceID = c.providerInstanceID; effort = c.effort; runtimeMode = c.runtimeMode; interactionMode = c.interactionMode
         options = c.optionSelections.map { item in
             let v: Value = switch item.value { case .string(let s): .string(s); case .bool(let b): .bool(b) }
             return Option(id: item.id, value: v)
         }
     }
     public var configuration: ComposerConfiguration {
-        ComposerConfiguration(modelID: modelID, modelLabel: modelLabel, effort: effort, runtimeMode: runtimeMode, interactionMode: interactionMode,
+        ComposerConfiguration(modelID: modelID, modelLabel: modelLabel, providerInstanceID: providerInstanceID, effort: effort, runtimeMode: runtimeMode, interactionMode: interactionMode,
                               optionSelections: options.map { item in
                                   let v: ProviderOptionValue = switch item.value { case .string(let s): .string(s); case .bool(let b): .bool(b) }
                                   return ProviderOptionSelection(id: item.id, value: v)
@@ -47,6 +49,8 @@ public struct NewTaskPendingSubmission: Codable, Sendable, Equatable {
     public var revision: Int
     public var submittedText: String?
     public var submittedAttachmentIDs: [String]?
+    /// The start_thread parameters exactly as they went out, with the IDs of the uploaded files. Nil until they do.
+    public var startParams: String?
     public init(threadId: String, commandId: String, messageId: String, createdAt: Date, revision: Int, submittedText: String? = nil, submittedAttachmentIDs: [String]? = nil) {
         self.threadId = threadId; self.commandId = commandId; self.messageId = messageId; self.createdAt = createdAt
         self.revision = revision; self.submittedText = submittedText; self.submittedAttachmentIDs = submittedAttachmentIDs
@@ -206,6 +210,26 @@ public final class NewTaskDraftStore: @unchecked Sendable {
             return p
         }
         notify(); return pending
+    }
+
+    /// Keeps what is about to be sent, so that a lost answer can be settled by sending the same request again.
+    func recordStart(_ draftId: String, messageId: String, params: String) throws {
+        try lock.withLock {
+            guard var rec = drafts[draftId], rec.pendingSubmission?.messageId == messageId else { return }
+            let before = rec
+            rec.pendingSubmission?.startParams = params; drafts[draftId] = rec
+            do { try writeLocked() } catch { drafts[draftId] = before; throw error }
+        }
+    }
+
+    /// The task did not start: the draft is an ordinary one again, and its next send gets new IDs.
+    func abandonSubmission(_ draftId: String, messageId: String) {
+        lock.withLock {
+            guard var rec = drafts[draftId], rec.pendingSubmission?.messageId == messageId else { return }
+            rec.pendingSubmission = nil; drafts[draftId] = rec
+            try? writeLocked()
+        }
+        notify()
     }
 
     @discardableResult

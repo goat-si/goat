@@ -68,6 +68,8 @@ final class LiveThreadListFacts: @unchecked Sendable {
     private var repositoryRootsByEnv: [String: [String: String]] = [:]
     private var programsByEnv: [String: [String: TerminalProgramState]] = [:]
     private var unreadMarks = ThreadManualUnreadMarks.shared
+    private var worktreesFromRemoteByEnv: [String: Bool] = [:]
+    private var projectDefaultsByEnv: [String: [String: NewTaskProjectDefault]] = [:]
 
     var manualUnread: ThreadManualUnreadMarks {
         get { lock.withLock { unreadMarks } }
@@ -78,6 +80,7 @@ final class LiveThreadListFacts: @unchecked Sendable {
     func record(frameType: String, root: [String: Any], environmentID: String, terminalNodeID: String?) {
         switch frameType {
         case "projects": recordProjects(root, environmentID: environmentID)
+        case "settings": recordSettings(root, environmentID: environmentID)
         case "terminal_status": recordTerminalStatus(root, environmentID: environmentID, nodeID: terminalNodeID)
         default: break
         }
@@ -87,6 +90,8 @@ final class LiveThreadListFacts: @unchecked Sendable {
         lock.withLock {
             repositoryRootsByEnv.removeValue(forKey: environmentID)
             programsByEnv.removeValue(forKey: environmentID)
+            worktreesFromRemoteByEnv.removeValue(forKey: environmentID)
+            projectDefaultsByEnv.removeValue(forKey: environmentID)
         }
     }
 
@@ -101,7 +106,33 @@ final class LiveThreadListFacts: @unchecked Sendable {
             roots["\(environmentID):\(id)"] = path
         }
         lock.withLock { repositoryRootsByEnv[environmentID] = roots }
+        recordProjectDefaults(projects, environmentID: environmentID)
     }
+
+    // MARK: New Task defaults
+
+    /// Also called with the projects of a machine that is reached through another one.
+    func recordProjectDefaults(_ projects: [[String: Any]], environmentID: String) {
+        var defaults: [String: NewTaskProjectDefault] = [:]
+        for project in projects {
+            guard let id = Self.text(project["id"]) else { continue }
+            defaults[id] = NewTaskProjectDefault(wire: project["defaultModelSelection"] as? [String: Any])
+        }
+        lock.withLock { projectDefaultsByEnv[environmentID] = defaults }
+    }
+
+    func projectDefault(environmentID: String, projectID: String) -> NewTaskProjectDefault? {
+        lock.withLock { projectDefaultsByEnv[environmentID]?[projectID] }
+    }
+
+    /// A relayed settings frame names the machine it is about.
+    private func recordSettings(_ root: [String: Any], environmentID: String) {
+        guard let value = (root["settings"] as? [String: Any])?["newWorktreesStartFromOrigin"] as? Bool else { return }
+        let owner = Self.text((root["machine"] as? [String: Any])?["nodeId"]) ?? environmentID
+        lock.withLock { worktreesFromRemoteByEnv[owner] = value }
+    }
+
+    func startsNewWorktreesFromRemote(environmentID: String) -> Bool? { lock.withLock { worktreesFromRemoteByEnv[environmentID] } }
 
     /// Each project's repository root on its machine, by `"<envID>:<projectID>"`.
     func repositoryRoots() -> [String: String] {

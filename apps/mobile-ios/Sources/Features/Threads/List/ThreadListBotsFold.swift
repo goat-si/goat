@@ -116,7 +116,8 @@ struct ThreadBotsFoldHold: Equatable {
     }
 
     mutating func expire(now: Date) {
-        entries.removeAll { $0.until.map { $0 <= now } ?? false }
+        // Some iOS 27.2 betas lack Foundation's Date <= and >=, and calling one crashes. < and > are safe.
+        entries.removeAll { $0.until.map { !(now < $0) } ?? false }
     }
 }
 

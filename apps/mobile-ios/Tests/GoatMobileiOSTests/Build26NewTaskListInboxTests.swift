@@ -51,6 +51,8 @@ final class Build26NewTaskListInboxTests: XCTestCase {
             switch method {
             case "list_refs": (true, #"{"refs":[{"name":"main","current":true,"isDefault":true}],"nextCursor":null}"#, nil)
             case "start_thread": starts.next()
+            case "create_attachment_upload_url":
+                (true, #"{"attachmentUpload":{"attachmentId":"att-1","relativeUrl":"/api/attachments/upload/tok_1","expiresAt":9999999999999}}"#, nil)
             default: (true, "{}", nil)
             }
         }
