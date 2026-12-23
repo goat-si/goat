@@ -1,5 +1,6 @@
 // Remote & headless provider sign-in helpers and UI components (extracted from ProviderDetail.tsx to
 // stay well under the file-size ratchet while matching GOAT 2's Recessed Precision surface tokens).
+import "../i18n/groups/providers.ts";
 import { hasDesktopOpener, openInDesktopBrowser } from "../auth/signInTab.ts";
 import { getWebLocale, useWebT } from "../i18n/index.ts";
 import { safeHttpUrl } from "../lib/safeHttpUrl.ts";

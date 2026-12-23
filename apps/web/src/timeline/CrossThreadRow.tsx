@@ -65,7 +65,11 @@ export function CrossThreadRow(props: CrossThreadRowProps) {
             </span>
           ) : null}
           {props.machine !== null ? (
-            <span className="max-w-[25%] shrink-0 truncate text-2xs text-muted-foreground" data-cross-thread-machine="">
+            <span
+              className="shrink-0 truncate text-2xs text-muted-foreground"
+              style={{ maxWidth: "25%" }}
+              data-cross-thread-machine=""
+            >
               · {props.machine}
             </span>
           ) : null}

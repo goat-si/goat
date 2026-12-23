@@ -1,0 +1,16 @@
+{
+  "providers.health.accountDeactivated": "提供商已关闭此账户或其订阅。",
+  "providers.health.appeal": "申诉",
+  "providers.health.atLimit": "已达限额",
+  "providers.health.billingRefused": "提供商因账单原因拒绝了请求。",
+  "providers.health.creditsActive": "套餐限额已用完。此账户正在使用额外额度。",
+  "providers.health.creditsProtected": "套餐限额已用完。未经你允许，GOAT 不会为了额外额度选择此账户。",
+  "providers.health.duplicate": "与 {account} 登录的是同一个账户。",
+  "providers.health.modelLimit": "{model} 模型已达到限额。其他模型仍可使用。",
+  "providers.health.needsReauth": "提供商不再接受此登录。请重新登录。",
+  "providers.health.onCredits": "额外额度",
+  "providers.health.orgDisabled": "提供商已停用此账户所属的组织。",
+  "providers.health.quotaExhausted": "此账户的限额已用完。",
+  "providers.health.rateLimited": "提供商正在限制此账户的请求。",
+  "providers.health.someModelsLimit": "部分模型已达到限额。其他模型仍可使用。"
+}

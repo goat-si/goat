@@ -1,0 +1,17 @@
+{
+  "providers.grokDualAuth.legacyBinaryLabel": "Legacy-Grok-CLI-Pfad",
+  "providers.grokDualAuth.legacyBinaryPlaceholder": "/Pfad/zu/grok-legacy (optional)",
+  "providers.grokDualAuth.legacyBinarySet": "Benutzerdefinierte Legacy-Binärdatei fixiert",
+  "providers.grokDualAuth.legacySlot": "Legacy-Grok-Abonnement-Slot",
+  "providers.grokDualAuth.legacySwitchHint": "Ohne erneute Anmeldung zwischen dem Unified-Slot (Grok Build / Cursor) und dem Legacy-Grok-Abonnement-Slot wechseln. Laufende Threads bleiben an ihren Slot gebunden.",
+  "providers.grokDualAuth.legacySwitchLabel": "Legacy-Grok-Abonnement verwenden",
+  "providers.grokDualAuth.ocxDetected": "OpenCodex-Proxy erkannt (schreibgeschützt). GOAT 2 verwendet isolierte Auth-Slots und ändert niemals ~/.opencodex oder ~/.grok.",
+  "providers.grokDualAuth.privateInferenceHint": "Fail-Closed: Externe Anbieter-MCP-Server werden an der Host-Grenze blockiert.",
+  "providers.grokDualAuth.privateInferenceLabel": "Private-Inference- / Bedrock-Modus",
+  "providers.grokDualAuth.sectionTitle": "Grok Build & Legacy-Abonnement",
+  "providers.grokDualAuth.signInSlot": "Anmelden",
+  "providers.grokDualAuth.slotActive": "Aktiv",
+  "providers.grokDualAuth.slotNotSignedIn": "Nicht angemeldet",
+  "providers.grokDualAuth.slotSignedIn": "Angemeldet",
+  "providers.grokDualAuth.unifiedSlot": "Unified-Slot (Grok Build / Cursor)"
+}

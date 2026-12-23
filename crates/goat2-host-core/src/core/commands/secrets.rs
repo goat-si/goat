@@ -88,7 +88,9 @@ pub(super) fn vault_command_error(err: crate::secrets::VaultError) -> CommandErr
             "resource_exhausted",
         ),
         VaultError::Unavailable => (AgentSurfaceErrorCode::Unavailable, "not_available"),
-        VaultError::Storage => (AgentSurfaceErrorCode::Internal, "internal"),
+        VaultError::Storage | VaultError::UnlistedValues => {
+            (AgentSurfaceErrorCode::Internal, "internal")
+        }
     };
     CommandError {
         code,

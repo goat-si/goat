@@ -74,6 +74,19 @@ import ns_preview from "./fr/preview.json";
 import ns_previewSessions from "./fr/previewSessions.json";
 import ns_proofTimeline from "./fr/proofTimeline.json";
 import ns_providers from "./fr/providers.json";
+import ns_providers_account from "./fr/providers.account.json";
+import ns_providers_addAccount from "./fr/providers.addAccount.json";
+import ns_providers_auth from "./fr/providers.auth.json";
+import ns_providers_details from "./fr/providers.details.json";
+import ns_providers_firstRun from "./fr/providers.firstRun.json";
+import ns_providers_grokDualAuth from "./fr/providers.grokDualAuth.json";
+import ns_providers_health from "./fr/providers.health.json";
+import ns_providers_install from "./fr/providers.install.json";
+import ns_providers_limit from "./fr/providers.limit.json";
+import ns_providers_models from "./fr/providers.models.json";
+import ns_providers_policy from "./fr/providers.policy.json";
+import ns_providers_repair from "./fr/providers.repair.json";
+import ns_providers_sidebar from "./fr/providers.sidebar.json";
 import ns_pullRequest from "./fr/pullRequest.json";
 import ns_pullRequestPanel from "./fr/pullRequestPanel.json";
 import ns_pulls from "./fr/pulls.json";
@@ -224,6 +237,19 @@ const catalog = {
   ...ns_previewSessions,
   ...ns_proofTimeline,
   ...ns_providers,
+  ...ns_providers_account,
+  ...ns_providers_addAccount,
+  ...ns_providers_auth,
+  ...ns_providers_details,
+  ...ns_providers_firstRun,
+  ...ns_providers_grokDualAuth,
+  ...ns_providers_health,
+  ...ns_providers_install,
+  ...ns_providers_limit,
+  ...ns_providers_models,
+  ...ns_providers_policy,
+  ...ns_providers_repair,
+  ...ns_providers_sidebar,
   ...ns_pullRequest,
   ...ns_pullRequestPanel,
   ...ns_pulls,
