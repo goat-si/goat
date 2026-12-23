@@ -114,7 +114,7 @@ internal class LiveGoatCoreClientRuntime(
     /** Threads whose inherited history is too large for one frame of their computer. */
     internal val withoutInherited = ConcurrentHashMap.newKeySet<String>()
     /** Sockets that were asked for an answer and still have time to give it. */
-    internal val probingSockets = ConcurrentHashMap.newKeySet<String>()
+    internal val probingSockets = HashMap<String, LiveGoatCoreClientRuntimeRouting.SocketProbe>()
     @Volatile internal var onInboundBinaryFrame: ((environmentId: String, payload: ByteArray) -> Boolean)? = null
 
     internal val reconnect: LiveGoatCoreClientReconnect = LiveGoatCoreClientReconnect(

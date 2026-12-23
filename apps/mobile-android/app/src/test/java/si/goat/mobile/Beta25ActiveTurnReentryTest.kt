@@ -6,7 +6,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.UriHandler
 import java.time.Duration
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -51,6 +54,10 @@ import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.richcontent.MessageLinkHandler
+import si.goat.mobile.features.richcontent.RichContentScope
+import si.goat.mobile.features.richcontent.RichContentWebLinks
+import si.goat.mobile.features.richcontent.livehtml.openExternalHttpLink
 import si.goat.mobile.features.richcontent.markdown.InlineMarkdownColors
 import si.goat.mobile.features.richcontent.markdown.LINK_TAG
 import si.goat.mobile.features.richcontent.markdown.RustMarkdownLink
@@ -454,6 +461,16 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
     }
 
     @Test
+    fun r8_aReportOlderThanTheNewestLineDoesNotEndTheNextTurn() = open { bridge, client ->
+        running(bridge)
+        bridge.frame(event(6, """"type":"run.finished","runId":"r1""""))
+        bridge.frame(event(8, """"type":"run.started","runId":"r2","inputIds":[]"""))
+        bridge.frame(caughtUp(6, """"fold":{"activeRunId":null}"""))
+        assertEquals("r2", client.now().runBoundaries.single { it.finishedAtEpochMs == null }.runId)
+        assertTrue(client.now().isStreaming)
+    }
+
+    @Test
     fun r12_aLongTurnWorksAlsoWithoutItsStart() = open { bridge, client ->
         val tools = (101..130).joinToString {
             """{"seq":$it,"type":"item.completed","runId":"r1","at":"2026-12-20T10:00:00Z","item":{"id":"c-$it","type":"command_execution","status":"completed","command":"ls $it"}}"""
@@ -538,6 +555,50 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
     }
 
     // ---- R9, R11, R16, R18: the connection ----
+
+    @Test
+    fun r8_theLateCardOfAnEarlierTurnDoesNotEndTheNextOne() = open { bridge, client ->
+        running(bridge)
+        bridge.frame(event(6, """"type":"run.finished","runId":"r1""""))
+        bridge.frame(event(8, """"type":"run.started","runId":"r2","inputIds":[]"""))
+        bridge.frame(append("a-2", "Hel", 0))
+        fun idleCard(seq: Int) = bridge.frame(
+            """{"type":"card_changed","subId":"c","card":{"id":"$raw","title":"T","status":"idle","appliedSeq":$seq,"updatedAt":"2026-12-20T10:00:06Z"}}""",
+        )
+        idleCard(6)
+        assertEquals("r2", client.now().runBoundaries.single { it.finishedAtEpochMs == null }.runId)
+        assertEquals("Hel", client.runtime.streamingDeltaFlows.getValue(thread).value)
+        idleCard(8)
+        assertTrue(client.now().runBoundaries.none { it.finishedAtEpochMs == null })
+    }
+
+    @Test
+    fun r9_aChangeAfterAnAnswerIsTestedToo() = open { bridge, client ->
+        loaded(bridge)
+        val socket = client.runtime.attachedSockets.getValue(HUB).socketId
+        client.onNetworkAvailable()
+        advanceTimeBy(200)
+        bridge.frame("""{"type":"agent_cursor","threadId":"thr-other"}""")
+        advanceTimeBy(2_800)
+        client.onNetworkAvailable()
+        advanceTimeBy(5_100)
+        assertTrue("The answer came over the network before", bridge.closedSocketIds.any { it.first == socket })
+    }
+
+    @Test
+    fun r9_aChangeBeforeTheAnswerIsTestedAfterIt() = open { bridge, client ->
+        loaded(bridge)
+        val socket = client.runtime.attachedSockets.getValue(HUB).socketId
+        client.onNetworkAvailable()
+        advanceTimeBy(100)
+        client.onNetworkAvailable()
+        advanceTimeBy(100)
+        bridge.frame("""{"type":"agent_cursor","threadId":"thr-other"}""")
+        advanceTimeBy(4_900)
+        assertTrue("It answered once", bridge.closedSocketIds.none { it.first == socket })
+        advanceTimeBy(5_100)
+        assertTrue(bridge.closedSocketIds.any { it.first == socket })
+    }
 
     @Test
     fun r9_anotherNetworkTestsAConnectionThatLooksFine() = open { bridge, client ->
@@ -683,7 +744,7 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
         val token = "a".repeat(43)
         val refused = listOf(
             "goat2://pair?pen=$token", "goat2://PAIR/?pen=$token", "goat2://%70air?pen=$token", "goat2:pair?pen=$token", "goat2://connections/new", "goat2://settings/environment-new",
-            "goat2://approve/req-1", "goat2://oauth/callback?code=1", "goat2://threads/env-1/t2/git-confirm",
+            "goat2://approve/req-1", "goat2://oauth/callback?code=1", "goat2://threads/env-1/t2/git-confirm", "goat2://decisions",
         )
         fun links(href: String) = inlineMarkdown("[open]($href)", colors, canOpenAppLink = { true }, canOpenThreadLink = { true })
             .let { text -> text.getStringAnnotations(LINK_TAG, 0, text.length).map { it.item } }
@@ -697,13 +758,49 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
         check("Rust")
     }
 
+    /** Android hands web links of goat.si and trygoat.ai back to this app, where they open the same pages. */
+    @Test
+    fun aMessageOpensNoWebLinkThatPairsHereEither() {
+        val colors = InlineMarkdownColors(Color.Blue, Color.Black, Color.LightGray)
+        val refused = listOf(
+            "https://goat.si/pair?pen=${"a".repeat(43)}", "HTTPS://GOAT.SI/pair", "http://goat.si/pair", "https://app.goat.si/connections/new",
+            "https://trygoat.ai/settings/environment-new", "https://app.trygoat.ai/threads/env-1/t2/git-confirm?confirmAction=push",
+        )
+        val harmless = listOf("https://goat.si/threads/env-1/t2", "https://goat.si/blog", "https://example.com/pair")
+        fun links(markdown: String) = inlineMarkdown(markdown, colors, canOpenAppLink = { true }, canOpenThreadLink = { true })
+            .let { text -> text.getStringAnnotations(LINK_TAG, 0, text.length).map { it.item } }
+
+        for (href in refused) for (markdown in listOf("[docs]($href)", "<$href>", "See $href now")) assertEquals(markdown, emptyList<String>(), links(markdown))
+        for (href in harmless) for (markdown in listOf("[docs]($href)", "<$href>", "See $href now")) assertEquals(markdown, listOf(href), links(markdown))
+        RustRichMarkdownBridge.setRuntimeParserOverrideForTests { text, _ -> rustDocument(text.substringAfter('(').substringBeforeLast(')'), blockedReason = null) }
+        for (href in refused) assertEquals("Rust: $href", emptyList<String>(), links("[docs]($href)"))
+        for (href in harmless) assertEquals("Rust: $href", listOf(href), links("[docs]($href)"))
+
+        // A page, a picture or a card in the message has links of its own, which only meet the tap.
+        val opened = ArrayList<String>()
+        val browser = object : UriHandler { override fun openUri(uri: String) { opened += uri } }
+        val taps = MessageLinkHandler(browser, scope = null, navigator = { null }, lookups = CoroutineScope(Dispatchers.Unconfined))
+        (refused + harmless).forEach(taps::openUri)
+        assertEquals(harmless, opened)
+        val activities = shadowOf(app())
+        for (href in refused) {
+            assertTrue("Nobody else opens it: $href", RichContentWebLinks.open(app(), null, RichContentScope(PreviewGoatCoreClient(), HUB, raw, "Mac"), href))
+            RichContentWebLinks.openBrowser(app(), href)
+            openExternalHttpLink(app(), href)
+        }
+        assertEquals(null, activities.nextStartedActivity)
+        RichContentWebLinks.openBrowser(app(), harmless.first())
+        assertEquals(harmless.first(), activities.nextStartedActivity?.dataString)
+        assertNull("The app itself refuses hidden letters", MainActivity.resolveIncomingDeepLinkUrl("https://goat.si/%70air"))
+    }
+
     /** What Rust answers today: it refuses the whole goat2 scheme. */
-    private fun rustDocument(href: String): RustRichMarkdownDocument {
+    private fun rustDocument(href: String, blockedReason: String? = "UNSUPPORTED_SCHEME"): RustRichMarkdownDocument {
         val span = RustMarkdownSpan(0, 0, 0, 4)
         val text = RustRichMarkdownText(
             text = "open",
             runs = listOf(RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, 0, linkIndex = 0, displayUtf16Start = 0, displayUtf16End = 4)),
-            links = listOf(RustMarkdownLink(RustMarkdownLinkKind.INLINE, href, blockedReason = "UNSUPPORTED_SCHEME")),
+            links = listOf(RustMarkdownLink(RustMarkdownLinkKind.INLINE, href, blockedReason = blockedReason)),
         )
         return RustRichMarkdownDocument(listOf(RustRichMarkdownBlock(1L, span, listOf(RustRichMarkdownBlockNode(null, 0, span, RustRichMarkdownNodeKind.Paragraph(text))))))
     }

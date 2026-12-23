@@ -108,33 +108,47 @@ internal object LiveGoatCoreClientRuntimeRouting {
         probeConnectedSockets(rt, probeTimeoutMs)
     }
 
+    /** A question that waits for an answer. [isWantedAgain]: the network changed meanwhile, so its answer proves nothing about the new one. */
+    internal class SocketProbe(val baselineInboundMs: Long) { var isWantedAgain = false }
+
     /** Asks every connected computer for an answer, and replaces the connection of one that stays silent. */
     fun probeConnectedSockets(rt: LiveGoatCoreClientRuntime, probeTimeoutMs: Long) {
-        val snapshot = rt.attachedSockets.entries.toList()
-        if (snapshot.isEmpty()) return
-        for ((envId, attached) in snapshot) {
-            if (!rt.probingSockets.add(attached.socketId)) continue
-            val baselineInboundMs = rt.lastInboundFrameMsByEnv[envId] ?: 0L
-            val probeSeq = rt.zombieProbeCounter.getAndIncrement()
-            val probeSubId = "probe-$envId-$probeSeq"
-            val probeFrame = JSONObject()
-                .put("type", LiveGoatCoreClient.TOPIC_SUBSCRIBE_HOST_STATUS)
-                .put("subId", probeSubId)
-            if (!rt.sendFireAndForgetFrame(envId, probeFrame)) {
-                rt.probingSockets.remove(attached.socketId)
-                teardownZombieSocket(rt, envId, attached, "zombie_probe_send_failed")
-                continue
+        for ((envId, attached) in rt.attachedSockets.entries.toList()) probeSocket(rt, envId, attached, probeTimeoutMs)
+    }
+
+    private fun probeSocket(rt: LiveGoatCoreClientRuntime, envId: String, attached: LiveGoatCoreClientRuntime.AttachedSocket, probeTimeoutMs: Long) {
+        val lastInboundMs = rt.lastInboundFrameMsByEnv[envId] ?: 0L
+        val probe = SocketProbe(lastInboundMs)
+        synchronized(rt.probingSockets) {
+            // One question at a time, unless the last one is answered already.
+            val open = rt.probingSockets[attached.socketId]
+            if (open != null && lastInboundMs <= open.baselineInboundMs) {
+                open.isWantedAgain = true
+                return
             }
-            rt.scope.launch {
-                try { delay(probeTimeoutMs) } finally { rt.probingSockets.remove(attached.socketId) }
-                if (rt.attachedSockets[envId] != attached) return@launch
-                val latestInbound = rt.lastInboundFrameMsByEnv[envId] ?: 0L
-                if (latestInbound <= baselineInboundMs) {
-                    GoatCoreLog.w("Foreground zombie socket detected env=$envId socket=${attached.socketId}; recycling")
-                    teardownZombieSocket(rt, envId, attached, "zombie_probe_timeout")
-                } else {
-                    rt.unsubscribeOnHost(envId, probeSubId)
-                }
+            rt.probingSockets[attached.socketId] = probe
+        }
+        fun close() = synchronized(rt.probingSockets) {
+            if (rt.probingSockets[attached.socketId] === probe) rt.probingSockets.remove(attached.socketId)
+            probe.isWantedAgain
+        }
+        val probeSubId = "probe-$envId-${rt.zombieProbeCounter.getAndIncrement()}"
+        val probeFrame = JSONObject().put("type", LiveGoatCoreClient.TOPIC_SUBSCRIBE_HOST_STATUS).put("subId", probeSubId)
+        if (!rt.sendFireAndForgetFrame(envId, probeFrame)) {
+            close()
+            teardownZombieSocket(rt, envId, attached, "zombie_probe_send_failed")
+            return
+        }
+        rt.scope.launch {
+            var isWantedAgain = false
+            try { delay(probeTimeoutMs) } finally { isWantedAgain = close() }
+            if (rt.attachedSockets[envId] != attached) return@launch
+            if ((rt.lastInboundFrameMsByEnv[envId] ?: 0L) <= probe.baselineInboundMs) {
+                GoatCoreLog.w("Foreground zombie socket detected env=$envId socket=${attached.socketId}; recycling")
+                teardownZombieSocket(rt, envId, attached, "zombie_probe_timeout")
+            } else {
+                rt.unsubscribeOnHost(envId, probeSubId)
+                if (isWantedAgain) probeSocket(rt, envId, attached, probeTimeoutMs)
             }
         }
     }

@@ -123,7 +123,7 @@ internal class LiveGoatCoreClientFrames(
     internal val cardsStore = LiveGoatCoreClientCardsStore(
         workspaceFlow, threadFlows, streamingDeltaFlows, latestSeqByThread, threadModels,
         onFleetUpdated, { onCardsCaughtUp }, { onCardsCursorUpdated }, ::localNodeIdToEnvironmentIdSnapshot,
-        clockMs, coalesceScope, cardsPublishDebounceMs, coalesceYieldOnly,
+        clockMs, coalesceScope, cardsPublishDebounceMs, coalesceYieldOnly, newestLine = coverage::newest,
     )
 
     internal val threadFrames = LiveGoatCoreClientThreadFrames(

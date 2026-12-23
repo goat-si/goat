@@ -18,6 +18,7 @@ import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.richcontent.markdown.ThreadLinkTarget
 import si.goat.mobile.features.richcontent.markdown.ForgeLinks
+import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
 import si.goat.mobile.features.richcontent.markdown.openInAppMarkdownLink
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.LocalGoatNavigator
@@ -36,9 +37,10 @@ internal object RichContentWebLinks {
 
     fun isWeb(url: String): Boolean = WEB.containsMatchIn(url)
 
-    /** True when the app itself showed [url], or said why it cannot. False leaves it to the browser. */
+    /** True when the app itself showed [url], said why it cannot, or refuses it. False leaves it to the browser. */
     fun open(context: Context, navigator: GoatNavigator?, scope: RichContentScope, url: String): Boolean {
         if (!isWeb(url)) return false
+        if (isWebLinkNeverFromAMessage(url)) return true
         if (navigator != null && ForgeLinks.open(navigator, scope, url)) return true
         return when (val target = loopback(scope, url)) {
             null -> false
@@ -70,7 +72,7 @@ internal object RichContentWebLinks {
         }
     }
 
-    fun openBrowser(context: Context, url: String): Boolean =
+    fun openBrowser(context: Context, url: String): Boolean = !isWebLinkNeverFromAMessage(url) &&
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
 }
 
@@ -108,6 +110,7 @@ internal class MessageLinkHandler(
     private val onThreadUnavailable: (ThreadLinkTarget) -> Unit = {},
 ) : UriHandler {
     override fun openUri(uri: String) {
+        if (isWebLinkNeverFromAMessage(uri)) return
         if (RichContentWebLinks.isWeb(uri)) {
             if (scope?.onOpenWebLink?.invoke(uri) != true) openOutside(uri)
             return
