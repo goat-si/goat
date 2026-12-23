@@ -27,10 +27,13 @@ budgets than the baseline.
 | The old 2D choreography, the z mark, the paired eye art and their helpers are removed from `packages/goat2-client` | The web face was their last user after goat2 retired the React Native app (#7118) |
 | The worker redraws when the browser gives a lost canvas back, and the still face shows in between | A resting face asks for no frame, so it stayed invisible after a restart of Chrome's GPU process. Swapping in the still face at every rest would jump: a failed, working or waiting face rests in another pose |
 | A face that stops with the page's rest (#7150) goes back to its still picture and starts again from it (coordinator, 2026-12-24) | The rest can last for hours in a background window. A paused canvas would show a closed eye or the back of the head all that time |
+| News in the welcome flow (a machine joins, an agent connects) counts as a change on screen, so it wakes a page that rests | Adding a machine takes longer than 20 s, so the guide mostly stood still for it |
+| The star's face went up by 1.5 units in `packages/bot-face/src/shapes.ts`, eyes and mouth together | Its mouth lay on the lower edge of the body. The mouth hangs at a fixed distance below the eyes in both engines, so a place of its own would need a new rig field and code in both |
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
+| `fix/bot-face-web-followup` | lane F3 | welcome guide on a resting page and its clock, the star's face | see the pull request |
 | `feat/bot-face-3d-web` | lane F3 | web and desktop face, first run, motion documents | see the pull request |
 
 ## Verification Proofs
