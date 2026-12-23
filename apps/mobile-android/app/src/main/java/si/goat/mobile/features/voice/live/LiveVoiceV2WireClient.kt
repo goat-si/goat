@@ -25,6 +25,8 @@ sealed interface LiveVoiceWsFrame {
 }
 
 interface LiveVoiceWebSocketConnection {
+    /** False when this connection cannot bring the host's work cards, so nothing may wait for an answer on one. */
+    val showsWork: Boolean get() = true
     val incomingFrames: Flow<LiveVoiceWsFrame>
     suspend fun sendText(payload: String): Boolean
     suspend fun sendAudio(pcm16Bytes: ByteArray): Boolean
@@ -226,6 +228,7 @@ object LiveVoiceV2Codec {
             is LiveV2ClientControl.Decide -> "decide" to JSONObject().put("requestId", validId(control.requestId) ?: return null).put("approve", control.approve)
             is LiveV2ClientControl.CancelJob -> "cancel_job" to JSONObject().put("jobId", validId(control.jobId) ?: return null)
             is LiveV2ClientControl.Playback -> if (control.heardMs in 0L..MAX_U32) "playback" to JSONObject().put("outputGeneration", validId(control.outputGeneration) ?: return null).put("heardMs", control.heardMs) else return null
+            is LiveV2ClientControl.ProviderEvent -> "provider_event" to (encodeLiveV2ProviderEvent(control.event) ?: return null)
         }
         return JSONObject().put("sessionId", binding.sessionId).put("epoch", binding.epoch).put("scopeRevision", binding.scopeRevision)
             .put("clientEventId", clientEventId).put("kind", kind).put("args", args)

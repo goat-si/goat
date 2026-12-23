@@ -68,6 +68,7 @@ import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.voice.CoveringWindows
+import si.goat.mobile.features.voice.KeepScreenAwake
 import si.goat.mobile.features.voice.VoicePillWindow
 import si.goat.mobile.features.voice.callPillAboveSheet
 import si.goat.mobile.features.voice.rememberCoveringWindows
@@ -88,6 +89,8 @@ fun LiveVoiceCallHost(
     val windows = rememberCoveringWindows(active = current != null || ended != null || notice != null)
     val call = current
     val summary = ended
+    LiveVoiceMediaStage()
+    KeepScreenAwake(rememberLiveVoiceActive(call?.controller))
     if (windows != null && call != null) {
         if (call.expanded) {
             ExpandedCall(call, store, windows, onOpenThread, modifier)
