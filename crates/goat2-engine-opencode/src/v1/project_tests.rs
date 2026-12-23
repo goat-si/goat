@@ -140,10 +140,10 @@ fn image_attachments_follow_the_text_as_blocks_and_never_paths() {
 #[test]
 fn google_workspace_tools_stay_tool_rows_whatever_their_name_contains() {
     for name in [
-        "gmail_edit_draft",
-        "google-docs_write_text",
-        "google_drive_web_view",
-        "gmail_shell",
+        "gmail_goat_edit_draft",
+        "google-docs_goat_write_text",
+        "google_drive_goat_web_view",
+        "gmail_goat_shell",
     ] {
         let row = project_tool(
             &tool(

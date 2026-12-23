@@ -330,10 +330,10 @@ fn outputs_over_the_read_bound_are_omitted() {
 #[test]
 fn google_workspace_tools_stay_tool_rows_whatever_their_name_contains() {
     for name in [
-        "gmail_edit_draft",
-        "google-docs_write_text",
-        "google_drive_web_view",
-        "gmail_shell",
+        "gmail_goat_edit_draft",
+        "google-docs_goat_write_text",
+        "google_drive_goat_web_view",
+        "gmail_goat_shell",
     ] {
         let row = result(&success(text("x"), None), &with(name, json!({})));
         assert_eq!(row["type"], "dynamic_tool", "{name}");

@@ -40,7 +40,7 @@ The range spreads between threads, and is computed until nothing changes:
 - a fork taken at or after the start is affected from its first line
 
 A call is recognised from stored metadata: the connector marker written with the row, else the tool name
-(`mcp__<id>__tool`, `mcp::<id>::tool`, `<id>.tool`, `<id>/tool`, `<id>:tool`). Connectors installed under another name are matched
+(`<id>_goat` as the server, in any form an engine writes). Connectors installed under another name are matched
 through their catalogue preset.
 
 | Kept | Removed or replaced by the tombstone |
@@ -242,6 +242,12 @@ Done:
 
 Not reachable yet: nothing calls the three store methods until work items 2 and 3. A row whose tool name was lost still
 keeps its output until the ledger signal (B4) exists.
+
+**Correction, same day.** The first commit recognised `gmail.search` and rejected `gmail_goat.search`. GOAT gives every
+connector's server the suffix `_goat` (`goat_mcp_provider_name`), so the barrier would not have worked for a real call. The
+tests passed because their names were invented. Now only names with the suffix count, one constant is used by both sides,
+and a test in `goat2-host-gateway` builds the names with the real function. A plain `gmail.*` tool is a server the person
+set up in the engine. It is not GOAT's connector and is never purged.
 
 Checks on 2026-12-23, Linux, synthetic data:
 

@@ -45,10 +45,17 @@ pub fn google_workspace_connector(id: &str) -> Option<&'static str> {
         .find(|known| *known == id)
 }
 
-/// The Google Workspace connector a stored tool name belongs to. Engines write the server and the
-/// tool as `<server>.<tool>`, `mcp__<server>__<tool>`, `mcp::<server>::<tool>` or
-/// `<server>_<tool>`, some with `_` for the `-` of the server. The whole server name must match:
-/// `gmail-archive.search` and `google_drive_backup.list` are other servers.
+/// What GOAT adds to a connector's id to name its MCP server to an engine
+/// (`goat_mcp_provider_name` in goat2-host-gateway).
+pub const MCP_PROVIDER_NAME_SUFFIX: &str = "_goat";
+
+/// The Google Workspace connector a stored tool name belongs to.
+///
+/// GOAT names a connector's server `<id>_goat` to every engine. Engines then write
+/// `<server>.<tool>`, `mcp__<server>__<tool>`, `mcp::<server>::<tool>` or `<server>_<tool>`, some with
+/// `_` for the `-` of the id and some with a short hash after the server. A server without the
+/// suffix (`gmail.search`) is one the person set up in the engine: it is not GOAT's connector, and a
+/// disconnect must not touch what it returned.
 pub fn google_connector_of_tool_name(name: &str) -> Option<&'static str> {
     let lower = name.trim().to_ascii_lowercase();
     let rest = ["mcp__", "mcp::"]
@@ -59,27 +66,16 @@ pub fn google_connector_of_tool_name(name: &str) -> Option<&'static str> {
         [(*id).to_owned(), id.replace('-', "_")]
             .iter()
             .filter_map(|server| rest.strip_prefix(server.as_str()))
-            .any(separated_tool)
+            .filter_map(|rest| rest.strip_prefix(MCP_PROVIDER_NAME_SUFFIX))
+            .any(|rest| {
+                let tool = rest.trim_start_matches(SEPARATORS);
+                tool.len() < rest.len() && !tool.is_empty()
+            })
     })
 }
 
-/// Whether `rest`, the text after a server name, is a separator and a tool name.
-fn separated_tool(rest: &str) -> bool {
-    if ["__", "::", ".", "/", ":"]
-        .into_iter()
-        .filter_map(|separator| rest.strip_prefix(separator))
-        .any(|tool| !tool.is_empty())
-    {
-        return true;
-    }
-    // One underscore may also continue a longer server name, which a stronger separator then ends.
-    rest.strip_prefix('_').is_some_and(|tool| {
-        !tool.is_empty()
-            && !tool.starts_with('_')
-            && !tool.contains(['.', '/', ':'])
-            && !tool.contains("__")
-    })
-}
+/// Characters between a server's name and its tool's name.
+const SEPARATORS: [char; 4] = ['_', ':', '.', '/'];
 
 /// The Google Workspace connectors a tool row came from: the marker written with it, else its name.
 pub fn google_connector_sources(item: &TurnItem) -> Vec<&'static str> {
@@ -162,33 +158,34 @@ mod tests {
     #[test]
     fn every_engine_spelling_names_its_connector() {
         for (name, id) in [
-            ("gmail.search_messages", "gmail"),
-            ("mcp__gmail__search_messages", "gmail"),
-            ("mcp::google-drive::list", "google-drive"),
-            ("mcp__google_calendar__list_events", "google-calendar"),
-            ("google-docs_read", "google-docs"),
-            ("google_sheets_get_values", "google-sheets"),
-            ("google-slides/get", "google-slides"),
-            ("Gmail:search", "gmail"),
+            ("gmail_goat.search_messages", "gmail"),
+            ("mcp__gmail_goat__search_messages", "gmail"),
+            ("mcp__gmail_goat_0123abcd__search_messages", "gmail"),
+            ("mcp::google-drive_goat::list", "google-drive"),
+            ("mcp__google_calendar_goat__list_events", "google-calendar"),
+            ("google-docs_goat_read", "google-docs"),
+            ("google_sheets_goat_get_values", "google-sheets"),
+            ("google-slides_goat/get", "google-slides"),
+            ("Gmail_goat:search", "gmail"),
         ] {
             assert_eq!(google_connector_of_tool_name(name), Some(id), "{name}");
         }
     }
 
     #[test]
-    fn other_servers_and_tools_are_not_google() {
+    fn a_persons_own_server_and_other_servers_are_not_the_connector() {
         for name in [
-            "gmail",
-            "gmail.",
-            "mcp__gmail__",
-            "gmail-archive.search",
-            "mcp__gmail-archive__search",
-            "google_drive_backup.list",
-            "mcp__google_drive_backup__list",
-            "google.search",
-            "notgmail.search",
+            "gmail.search_messages",
+            "mcp__gmail__search_messages",
+            "gmail_search",
+            "gmail_goat",
+            "mcp__gmail_goat__",
+            "gmail-archive_goat.search",
+            "google_drive_backup_goat.list",
+            "google_goat.search",
+            "notgmail_goat.search",
             "goat.gmail_search",
-            "github.search",
+            "github_goat.search",
         ] {
             assert_eq!(google_connector_of_tool_name(name), None, "{name}");
         }
@@ -196,11 +193,11 @@ mod tests {
 
     #[test]
     fn a_google_row_keeps_its_name_and_source_only() {
-        let mut item = row(Some("gmail.search_messages"));
+        let mut item = row(Some("gmail_goat.search_messages"));
         assert!(strip_google_tool_data(&mut item));
         let wire = serde_json::to_value(&item).unwrap();
         assert!(!wire.to_string().contains("CANARY"), "{wire}");
-        assert_eq!(wire["toolName"], "gmail.search_messages");
+        assert_eq!(wire["toolName"], "gmail_goat.search_messages");
         assert_eq!(wire["outputOmitted"], true);
         assert_eq!(
             wire["outputMeta"],
@@ -234,7 +231,7 @@ mod tests {
 
     #[test]
     fn another_connector_is_left_alone() {
-        let mut item = row(Some("github.search"));
+        let mut item = row(Some("github_goat.search"));
         let before = item.clone();
         assert!(!strip_google_tool_data(&mut item));
         assert_eq!(item, before);

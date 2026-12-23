@@ -57,8 +57,8 @@ fn a_google_output_never_reaches_the_disk_and_the_thread_continues_after_a_resta
                     input("i1", "find my lunch"),
                     started("r1", &["i1"]),
                     accepted("r1"),
-                    tool("r1", "call-1", "gmail.search_messages"),
-                    tool("r1", "call-2", "mcp__google-calendar__list_events"),
+                    tool("r1", "call-1", "gmail_goat.search_messages"),
+                    tool("r1", "call-2", "mcp__google-calendar_goat__list_events"),
                     answer("r1", "a1", "You have lunch at noon."),
                     finished("r1", RunOutcome::Completed),
                 ],
@@ -103,7 +103,7 @@ fn another_connectors_output_is_still_kept() {
                 input("i1", "x"),
                 started("r1", &["i1"]),
                 accepted("r1"),
-                tool("r1", "call-1", "github.search"),
+                tool("r1", "call-1", "github_goat.search"),
             ],
         )
         .unwrap();

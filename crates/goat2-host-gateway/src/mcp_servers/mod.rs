@@ -109,7 +109,7 @@ pub fn supported_transports_for_driver(driver: &EngineDriver) -> &'static [McpTr
 /// Provider-facing MCP server key for a configured external MCP server name (GOAT v1
 /// `goatMcpProviderName`, `packages/contracts/src/mcpServers.ts:74` @ `916b5ccc1b2`).
 pub fn goat_mcp_provider_name(name: &str) -> String {
-    format!("{name}_goat")
+    format!("{name}{}", goat2_contracts::MCP_PROVIDER_NAME_SUFFIX)
 }
 
 /// Why a configured external MCP server was skipped while resolving a session's MCP bundle.
@@ -994,3 +994,27 @@ impl McpServerStore {
 mod header_names_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod google_name_tests {
+    use super::goat_mcp_provider_name;
+
+    /// The names GOAT really gives the servers are the ones the store recognises.
+    #[test]
+    fn the_store_recognises_the_names_engines_are_given() {
+        for id in goat2_contracts::GOOGLE_WORKSPACE_CONNECTOR_IDS {
+            let server = goat_mcp_provider_name(id);
+            for name in [
+                format!("{server}.list"),
+                format!("mcp__{server}__list"),
+                format!("{server}_list"),
+            ] {
+                assert_eq!(
+                    goat2_contracts::google_connector_of_tool_name(&name),
+                    Some(id),
+                    "{name}"
+                );
+            }
+        }
+    }
+}
