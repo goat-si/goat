@@ -145,8 +145,12 @@ describe("Labs: Rust Pen", () => {
 
   it("reads settings without penImpl as the default, on", async () => {
     let onSettings: ((s: HostSettings | null) => void) | undefined;
+    let onStatus: ((s: { penImpl?: PenImplStatus } | null) => void) | undefined;
     const source = penImplSource({
-      watchHostStatus: () => () => {},
+      watchHostStatus: (cb: typeof onStatus) => {
+        onStatus = cb;
+        return () => {};
+      },
       watchSettings: (cb: (s: HostSettings | null) => void) => {
         onSettings = cb;
         return () => {};
@@ -155,6 +159,11 @@ describe("Labs: Rust Pen", () => {
     } as unknown as Parameters<typeof penImplSource>[0]);
     source.subscribe(() => {});
     onSettings?.({} as HostSettings);
+    expect(source.setting()).toBe("rust");
+    // a host from before the default changed: absent was Go there
+    onStatus?.({ penImpl: { active: "go", source: "default" } });
+    expect(source.setting()).toBe("go");
+    onStatus?.({ penImpl: { active: "go", source: "default", fallbackReason: "startFailed" } });
     expect(source.setting()).toBe("rust");
     onSettings?.({ penImpl: "go" } as HostSettings);
     expect(source.setting()).toBe("go");

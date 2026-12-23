@@ -444,6 +444,12 @@ pub async fn refresh_windows_task_with(
     if let Err(e) = started {
         if repoint {
             let original_xml = normalize_task_xml(&task.xml);
+            // The task ignores /Run while an instance is running, and the one just started restarts its daemon after a
+            // crash: without /End the restored program would never start and the failed one could keep daemon.lock.
+            let _ = commands
+                .run("schtasks", os(&["/End", "/TN", &task.name], None))
+                .await;
+            ready.wait_gone().await;
             let restored = match apply_task_xml(commands, &task.name, &tmp_xml, &original_xml).await
             {
                 Ok(()) => run_windows_task(commands, &task.name).await,
@@ -562,6 +568,30 @@ impl NodeReady for ImplProbeReady<'_> {
                     return false;
                 }
                 tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        })
+    }
+
+    fn wait_gone<'b>(&'b self) -> ProbeFuture<'b, ()> {
+        Box::pin(async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let answer = tokio::time::timeout(
+                    self.timeout.max(Duration::from_millis(5)),
+                    self.probe.identify(),
+                )
+                .await;
+                // a socket that hangs is still held by it
+                let gone = matches!(
+                    (self.expected, answer),
+                    (_, Ok(NodeAnswer::Absent(_)))
+                        | (PenImpl::Rust, Ok(NodeAnswer::Go(_)))
+                        | (PenImpl::Go, Ok(NodeAnswer::Rust(_)))
+                );
+                if gone || tokio::time::Instant::now() >= deadline {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
         })
     }

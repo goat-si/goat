@@ -376,9 +376,20 @@ pub struct SwitchContext<'a> {
     /// Whether a Rust that cannot take this node gives way to Go ([SwitchStep::FallBack]); false when
     /// `GOAT_PEN_IMPL=rust` forced it, which stays in standby and fails closed.
     pub may_fall_back: bool,
+    /// Whether Go may run as the host's child although a service is installed ([SwitchStep::SpawnOwn]).
+    pub may_run_own: bool,
 }
 
 impl SwitchContext<'_> {
+    /// The goat2-pen-rust service could not be pointed back at Go and nothing usable runs (the reason is reported already).
+    fn go_without_service(&self) -> SwitchStep {
+        if self.may_run_own {
+            SwitchStep::SpawnOwn
+        } else {
+            SwitchStep::Standby
+        }
+    }
+
     /// Rust cannot take this node and trying again will not help: give way to Go when allowed, else stay in standby
     /// (the reason is reported already).
     fn give_up_rust(&self, reason: PenImplFallbackReason, why: String) -> SwitchStep {
@@ -397,6 +408,10 @@ pub enum SwitchStep {
     Attach(NodeStatus),
     /// Go on as if nothing answered (the stop marker and service checks, then a spawn).
     Spawn,
+    /// Start Go as the host's child although a service of this node is installed: that service runs goat2-pen-rust and
+    /// could not be pointed back, so waiting for it would leave this machine without Pen. Only with
+    /// [SwitchContext::may_run_own].
+    SpawnOwn,
     /// Stay stopped, start nothing, and run the step again after one probe interval.
     Standby,
     /// Rust was selected by default and cannot take this node: the host moves to Go. Only with
@@ -717,7 +732,7 @@ pub async fn switch_step(
                 if service.is_rust() {
                     return match back_to_go(cx, probe, service).await {
                         ReconcileOutcome::Switched(status) => SwitchStep::Attach(status),
-                        ReconcileOutcome::Failed(_) => SwitchStep::Standby,
+                        ReconcileOutcome::Failed(_) => cx.go_without_service(),
                         ReconcileOutcome::NotNeeded => step,
                     };
                 }
@@ -730,10 +745,16 @@ pub async fn switch_step(
         NodeAnswer::Unverified(_) => {
             if !stop_marker {
                 let service = installed.await;
-                if service.is_rust()
-                    && let ReconcileOutcome::Switched(status) = back_to_go(cx, probe, service).await
-                {
-                    return gone(SwitchStep::Attach(status));
+                if service.is_rust() {
+                    match back_to_go(cx, probe, service).await {
+                        ReconcileOutcome::Switched(status) => {
+                            return gone(SwitchStep::Attach(status));
+                        }
+                        ReconcileOutcome::Failed(_) if cx.may_run_own => {
+                            return SwitchStep::SpawnOwn;
+                        }
+                        ReconcileOutcome::Failed(_) | ReconcileOutcome::NotNeeded => {}
+                    }
                 }
             }
             return if goat2_mesh::pen::rust_daemon_reported(home) {
@@ -756,7 +777,7 @@ pub async fn switch_step(
                         ReconcileOutcome::Switched(status) => SwitchStep::Attach(status),
                         ReconcileOutcome::Failed(_) => match step {
                             SwitchStep::Attach(status) => SwitchStep::Attach(status),
-                            _ => SwitchStep::Standby,
+                            _ => cx.go_without_service(),
                         },
                         ReconcileOutcome::NotNeeded => step,
                     };

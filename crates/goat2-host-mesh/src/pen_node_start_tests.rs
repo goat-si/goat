@@ -32,9 +32,8 @@ fn run_child(name: &str, binaries: &[&str], settings: Option<&str>, forced: Opti
         .env("PATH", &bin)
         .env("HOME", dir.path())
         .env(CHILD, &data);
-    if let Some(v) = forced {
-        c.env(PEN_IMPL_ENV, v);
-    }
+    // empty counts as unset; without it the testkit would pick Go for a process that links it
+    c.env(PEN_IMPL_ENV, forced.unwrap_or(""));
     let out = c.output().unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(

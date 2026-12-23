@@ -196,3 +196,41 @@ fn standby_and_lost_counts_respect_a_stopped_node_and_a_stable_run() {
         Some(PenImplFallbackReason::StartFailed)
     );
 }
+
+/// Review P1: after a fallback, an installed Go service that never comes back (its job could not be loaded again) is not
+/// waited for; without a fallback it is, as always.
+#[tokio::test]
+async fn after_a_fallback_a_service_that_stays_away_gives_way_to_a_child() {
+    for after_fallback in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        let (mut c, _) = config(home.path(), true);
+        c.pen_impl = PenImpl::Go;
+        c.fallback = None;
+        c.external_service_managed = true;
+        c.after_fallback = after_fallback;
+        let interval = c.health_probe_interval;
+        let spawner = Arc::new(Failing {
+            spawns: AtomicUsize::new(0),
+            starts: true,
+        });
+        let sup = PenSupervisor::start_with_spawner_and_probe(
+            c,
+            spawner.clone(),
+            Arc::new(Says(absent())),
+        );
+        if after_fallback {
+            // it exits at once here, and is started again although the service is installed
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while spawner.spawns.load(Ordering::SeqCst) < 2 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("goat2-pen ran as a child");
+        } else {
+            tokio::time::sleep(interval * 10 * MAX_RUST_STANDBY_PROBES).await;
+            assert_eq!(spawner.spawns.load(Ordering::SeqCst), 0);
+        }
+        sup.stop().await;
+    }
+}

@@ -151,6 +151,7 @@ pub(super) async fn switch_step(
         binary: &c.binary,
         commands: &crate::pen_node::SystemCommands,
         may_fall_back: c.fallback.is_some(),
+        may_run_own: c.pen_impl == goat2_mesh::pen::PenImpl::Go,
     };
     // whose service this node has (Phase 4a-1): the launchd job, systemd unit or Windows logon task, Go's or Rust's
     let installed = crate::pen_node::installed_service(

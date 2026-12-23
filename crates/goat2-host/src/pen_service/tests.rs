@@ -1219,9 +1219,8 @@ fn a_failing_default_rust_pen_gives_way_to_a_running_go_pen_unless_forced() {
             .env("PATH", &bin)
             .env("HOME", root.path())
             .env("PEN_FALLBACK_ROOT", root.path());
-        if let Some(v) = forced {
-            cmd.env("GOAT_PEN_IMPL", v);
-        }
+        // empty counts as unset; without it the testkit would pick Go for this process
+        cmd.env("GOAT_PEN_IMPL", forced.unwrap_or(""));
         let out = cmd.output().unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(

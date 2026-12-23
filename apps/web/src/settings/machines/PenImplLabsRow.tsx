@@ -28,13 +28,19 @@ type PenImplClient = Pick<HostClient, "watchHostStatus" | "watchSettings" | "upd
 
 const sources = new WeakMap<PenImplClient, PenImplLabsSource>();
 
+/** What a settings feed without penImpl means: Rust, except on a host from before Phase 4b, whose default was Go. Only that
+ * one says it runs Go by default without having fallen back. */
+function absentChoice(status: PenImplStatus | null): PenImplChoice {
+  return status?.active === "go" && status.source === "default" && status.fallbackReason === undefined ? "go" : "rust";
+}
+
 /** The row's source on a host client (one per client): host_status.penImpl, HostSettings.penImpl and
  * update_settings({ penImpl }). */
 export function penImplSource(client: PenImplClient): PenImplLabsSource {
   const existing = sources.get(client);
   if (existing) return existing;
   let status: PenImplStatus | null = null;
-  let setting: PenImplChoice | null = null;
+  let stored: PenImplChoice | undefined | null = null;
   const source: PenImplLabsSource = {
     subscribe: (cb) => {
       const stopStatus = client.watchHostStatus((s) => {
@@ -42,7 +48,7 @@ export function penImplSource(client: PenImplClient): PenImplLabsSource {
         cb();
       });
       const stopSetting = client.watchSettings((s) => {
-        setting = s === null ? null : (s.penImpl ?? "rust");
+        stored = s === null ? null : s.penImpl;
         cb();
       });
       return () => {
@@ -51,7 +57,7 @@ export function penImplSource(client: PenImplClient): PenImplLabsSource {
       };
     },
     status: () => status,
-    setting: () => setting,
+    setting: () => (stored === undefined ? absentChoice(status) : stored),
     save: async (choice) => {
       const result = await client.updateSettings({ penImpl: choice });
       return result.ok ? { ok: true } : { ok: false, message: result.error?.message ?? "" };
@@ -106,6 +112,16 @@ export function penImplNoteKey(status: PenImplStatus, setting: PenImplChoice): W
     return setting === "rust" ? "settings.machines.penImpl.restartRust" : "settings.machines.penImpl.restartGo";
   }
   return status.active === "rust" ? blocked : "settings.machines.penImpl.runningGo";
+}
+
+/** What Settings › Developer says about Pen: the program that runs, and why when it is not a healthy Rust or the opt-out. */
+export function penDiagnostics(status: PenImplStatus): { readonly program: string; readonly noteKey: WebTranslationKey | null; readonly detail: string | null } {
+  const troubled = status.fallbackReason !== undefined || status.blocked !== undefined;
+  return {
+    program: status.active === "rust" ? "goat2-pen-rust" : "goat2-pen",
+    noteKey: troubled ? penImplNoteKey(status, "rust") : null,
+    detail: status.fallbackDetail ?? null,
+  };
 }
 
 export function PenImplLabsRow({ source }: { readonly source: PenImplLabsSource }) {

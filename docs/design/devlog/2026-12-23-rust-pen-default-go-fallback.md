@@ -42,7 +42,7 @@ Read against the base. "Differs" rows were fixed here or are listed under open g
 | `daemon.log` | `logcap.go` | `runtime/logcap.rs` | Equal, 4 MiB cap |
 | Shutdown | `daemon.go:661` | `runtime/daemon.rs:169` | Equal exit codes. Rust bounds its drain at 5 s |
 
-The comparison was made by reading code. The tests listed below cover the parts named there.
+The comparison was made by reading code. The tests under Verification cover the parts named there.
 
 ## Defects found and fixed
 
@@ -55,7 +55,12 @@ The comparison was made by reading code. The tests listed below cover the parts 
 3. **An older Rust daemon that no service runs was never updated.** It now yields once per host process and the bundled one starts.
 4. **A daemon in step with the host was reported as a problem.** With Rust as the default that would have put a warning in every
    user's diagnostics. The note is now reported only when the versions differ.
-5. **The mobile test host relied on an unset variable meaning Go.** `scripts/mobile-paired-e2e.ts` now passes its choice both ways.
+5. **A failed swap could leave a machine without Pen.** The independent review found three cases, and the fallback would have made
+   them automatic. (a) After a rollback to Go that failed, a Rust service that came up late was told to stop and nothing took its
+   place. The host now runs Go as its own child then. (b) On Windows the failed Rust task kept running, so the restored Go task
+   could not start. The host now ends it and waits for it to go first. (c) If the Go service could not be loaded again, the host
+   waited for it forever. After a fallback it now waits 6 probes and then runs Go as its own child.
+6. **The mobile test host relied on an unset variable meaning Go.** `scripts/mobile-paired-e2e.ts` now passes its choice both ways.
 
 ## How a host chooses
 
@@ -75,10 +80,11 @@ apart from someone who never chose, so they move to Rust.
 |---|---|
 | `binaryMissing` | No executable `goat2-pen-rust` at start, or it disappears while a Go daemon runs |
 | `startFailed` | The host's child fails 3 times in a row, a daemon goes away 3 times soon after starting, or nothing usable answers in 6 probes (30 s) |
-| `swapFailed` | Moving the installed service failed and was undone, or the running Go daemon is not the host's to replace |
+| `swapFailed` | Moving the installed service failed (the host tries to put the old definition back), or the running Go daemon is not the host's to replace |
 
 - The move happens at most once per host process and only from Rust to Go. The next start tries Rust again.
-- All readers of the selection change together. The service task, links and Raft dialer start again on Go.
+- The supervisor, service task, member links and Raft dialer start again on Go. The OpenCodex child link picks its Pen when it is
+  restored after host start. One already running keeps the Rust program until it restarts.
 - A node the person stopped (`down` or `left`) never counts as a failure.
 - Without a Go executable, a Rust that does not start is tried again as before.
 - With `GOAT2_MANAGED_PEN=off` the host follows a Go daemon that the person runs.
@@ -91,8 +97,9 @@ only the three old ones.
 ## Settings
 
 The switch is on for everyone who never touched it. Off opts out to Go, and the text says a later update removes Go. A fallback
-shows its reason, the host's own words and a button to Settings diagnostics. That page does not list Pen problems yet, which is why
-the row carries the full text itself. The row says nothing while Rust runs normally. Text in all nine languages.
+shows its reason, the host's own words and a button to Settings diagnostics. That page now names the running Pen and repeats a
+problem. The text it copies leaves the host's words out, because they can name file paths. On a host from before this change, a
+missing setting still shows as Go. The row says nothing while Rust runs normally. Text in all nine languages.
 
 ## Verification
 
@@ -105,8 +112,10 @@ VERIFICATION_PLACEHOLDER
 2. A service with extra arguments, or a GOAT that runs from an AppImage or a mounted disk image, is not rewritten. It stays on Go with
    `swapFailed`.
 3. If the swap of a service fails at every start, Pen is interrupted for up to about 20 s at each host start before Go is back.
-4. If a person points the service back at Go with `goat2-pen up` while the host runs, the host follows Go until its next start.
-5. `install-goat2-server.{sh,ps1}` do not create `goat2-pen-rust` in `~/.local/bin`. The server updater does at the first update, and
+4. When the host had to run Go as its own child although a service is installed, Pen stops when GOAT quits. The service definition
+   is tried again at the next host start.
+5. If a person points the service back at Go with `goat2-pen up` while the host runs, the host follows Go until its next start.
+6. `install-goat2-server.{sh,ps1}` do not create `goat2-pen-rust` in `~/.local/bin`. The server updater does at the first update, and
    its cleanup keeps every version a service names.
 
 ## Phase 4c checklist

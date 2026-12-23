@@ -405,6 +405,7 @@ fn context<'a>(
         binary,
         commands,
         may_fall_back: false,
+        may_run_own: false,
     }
 }
 
@@ -1128,6 +1129,104 @@ async fn windows_task_restores_original_xml_when_start_fails() {
     assert_eq!(written.len(), 2, "expected forward write + rollback write");
     assert_eq!(parse_task_exec(&written[0]).unwrap().0, rust_bin);
     assert_eq!(parse_task_exec(&written[1]).unwrap().0, go_bin);
+}
+
+/// A Rust task that starts but never answers is ended, and gone, before the Go task is put back: Task Scheduler ignores
+/// /Run while an instance runs.
+#[tokio::test(start_paused = true)]
+async fn windows_task_rollback_ends_the_failed_instance_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let go_bin = dir.path().join("goat2-pen.exe");
+    let rust_bin = dir.path().join("goat2-pen-rust.exe");
+    write_exe(&go_bin, "go-exe");
+    write_exe(&rust_bin, "rust-exe");
+    let task = WindowsTask {
+        name: "goat2-pen-hung".into(),
+        home: dir.path().to_path_buf(),
+        xml: sample_task_xml(&go_bin.display().to_string(), WINDOWS_TASK_ARGS),
+    };
+    let cmds = Cmds::new("unused");
+    let probe = ScriptedProbe::always(NodeAnswer::Unverified("hangs".into()));
+    let ready = ImplProbeReady::new(&probe, Duration::from_millis(50), PenImpl::Rust, None);
+    let started = tokio::time::Instant::now();
+    refresh_windows_task_with(
+        &task,
+        &rust_bin,
+        dir.path(),
+        &Temporary {
+            appdir: None,
+            read_only: |_| false,
+        },
+        &cmds,
+        &ready,
+    )
+    .await
+    .unwrap_err();
+    let verbs: Vec<String> = cmds
+        .calls()
+        .iter()
+        .filter_map(|c| c.split_whitespace().nth(1).map(str::to_owned))
+        .collect();
+    assert_eq!(
+        verbs,
+        ["/End", "/Create", "/Run", "/End", "/Create", "/Run"]
+    );
+    assert!(
+        started.elapsed() >= Duration::from_secs(30),
+        "20 s for the start and 10 s for the hung instance to go"
+    );
+}
+
+/// Review P0: after a fallback the service could not be pointed back at Go and that one attempt is used. When Rust then
+/// answers after all it yields, and Go runs as the host's child instead of nothing.
+#[tokio::test(start_paused = true)]
+async fn a_used_up_rollback_runs_go_as_the_hosts_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let pen_home = dir.path().join("pen");
+    let go_bin = dir.path().join("goat2-pen");
+    write_exe(&go_bin, "go");
+    let file = ServiceFile {
+        manager: Manager::Launchd,
+        path: dir.path().join("si.goat.goat2.pen.plist"),
+        name: "si.goat.goat2.pen",
+    };
+    let installed = || InstalledService::Rust(ServiceKind::File(file.clone(), dir.path().into()));
+    let cmds = Cmds::new("/Users/u/.local/bin/goat2-pen-rust");
+    let report = |_: Option<String>| {};
+    let cx = SwitchContext {
+        may_run_own: true,
+        ..context(PenImpl::Go, &pen_home, &go_bin, &report, &cmds)
+    };
+    let silent = ScriptedProbe::always(NodeAnswer::Absent("slow login".into()));
+    let absent = || NodeAnswer::Absent("slow login".into());
+    let step = switch_step(&cx, &silent, absent(), false, async { installed() }).await;
+    assert_eq!(step, SwitchStep::SpawnOwn, "the rollback failed");
+    let calls = cmds.calls().len();
+
+    let late = ScriptedProbe::always(NodeAnswer::Rust(rust_status(820)))
+        .on_yield(NodeAnswer::Absent("yielded".into()));
+    let step = switch_step(
+        &cx,
+        &late,
+        NodeAnswer::Rust(rust_status(820)),
+        false,
+        async { installed() },
+    )
+    .await;
+    assert_eq!(step, SwitchStep::SpawnOwn);
+    assert_eq!(late.yields.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        cmds.calls().len(),
+        calls,
+        "no second rollback of the service"
+    );
+    // a node the person stopped still starts nothing of its own
+    let step = switch_step(&cx, &silent, absent(), true, async { installed() }).await;
+    assert_eq!(
+        step,
+        SwitchStep::Spawn,
+        "the supervisor's marker check holds it"
+    );
 }
 
 /// Auto-update (vA -> vB) while Rust Pen is enabled: an installed Rust Pen service running an older version
