@@ -330,6 +330,37 @@ final class Build26NewTaskListInboxTests: XCTestCase {
         XCTAssertNotEqual(calls.last?.params["runtimeMode"] as? String, calls.first?.params["runtimeMode"] as? String)
     }
 
+    func testABranchTheAppFilledInIsNoChangeOfSettings() async throws {
+        let (client, bridge, answers) = makeClient()
+        deliverProject(to: client)
+        answers.answer([(false, nil, "RPC 'start_thread' timed out after 15000ms."), (true, #"{"threadId":"thr-first"}"#, nil)])
+        let model = await openDraft(client)
+        model.text = "Go"
+        model.configuration = ComposerConfiguration(modelID: "default")
+        XCTAssertNil(model.workspace.branch)
+        _ = await model.send()
+        await model.loadInitialBranchIfNeeded()
+        XCTAssertEqual(model.workspace.branch?.name, "main")
+        let sent = await model.send()
+        XCTAssertEqual(sent?.threadId, "thr-first")
+        XCTAssertNil(model.alert)
+        XCTAssertEqual(starts(bridge).count, 2)
+    }
+
+    func testAMovedDraftUsesTheAccountTheOtherComputerHas() async throws {
+        let (client, _, _) = makeClient()
+        deliverProject(to: client)
+        deliverProviders([provider("claude-work")], to: client)
+        let model = await openDraft(client)
+        model.configuration = ComposerConfiguration(modelID: "opus", providerInstanceID: "claude-home")
+        XCTAssertEqual(model.configuration?.providerInstanceID, "claude-work")
+        XCTAssertNil(model.unavailableModelReason)
+        deliverProviders([provider("claude-work"), provider("claude-home", signedIn: false)], to: client)
+        await model.flow.loadContext()
+        XCTAssertEqual(model.configuration?.providerInstanceID, "claude-home", "an account that is only signed out is not swapped")
+        XCTAssertNotNil(model.unavailableModelReason)
+    }
+
     // MARK: - DV-08: a checkout over a slow connection
 
     func testSwitchingAndCreatingABranchWaitsAsLongAsOtherSlowGitCalls() async throws {

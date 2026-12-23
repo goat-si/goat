@@ -112,22 +112,29 @@ extension Build26NewTaskListInboxTests {
 
     // MARK: - TH-18: dismissing an optional question
 
-    private func question(dismissible: Bool) -> [String: Any] {
-        ["type": "inbox", "subId": "i", "items": [[
-            "id": "item-1", "kind": "user_input", "status": "open", "source": "pending_request", "requestId": "req-1", "title": "Which color?",
-            "from": ["threadId": "thr-1", "threadTitle": "Paint"], "createdAt": "2026-12-23T01:00:00Z",
-            "pending": ["requestId": "req-1", "kind": "user_input", "dismissible": dismissible,
-                        "questions": [["id": "q1", "question": "Which color?", "options": [["label": "Red"], ["label": "Blue"]]]]],
+    /// An inbox item as the host builds it (goat2-host-core bot/decisions.rs, goat2-contracts DecisionPending).
+    private func request(_ kind: String, _ extra: [String: Any] = [:]) -> [String: Any] {
+        let pending: [String: Any] = [
+            "threadId": "thr-1", "requestId": "req-1",
+            "questions": [["id": "q1", "header": "Color", "question": "Which color?", "options": [["label": "Red"], ["label": "Blue"]]]],
+        ]
+        return ["type": "inbox", "subId": "i", "items": [[
+            "id": "pending:thr-1:req-1", "kind": kind, "status": "open", "source": "pending_request", "counted": true, "title": "Which color?", "context": "",
+            "from": ["threadId": "thr-1", "threadTitle": "Paint"], "createdAt": "2026-12-23T01:00:00Z", "updatedAt": "2026-12-23T01:00:00Z",
+            "dock": ["threadId": "thr-1", "requestId": "req-1"], "pending": pending.merging(extra) { $1 },
         ]]]
     }
 
-    func testOnlyAnOptionalQuestionCanBeDismissed() async throws {
+    func testAQuestionCanBeDismissedAndAResendHoldCannot() async throws {
         let (client, bridge, _) = makeClient()
-        emit(question(dismissible: false), to: client)
+        emit(request("resend"), to: client)
         let item = try XCTUnwrap(client.frames.liveInboxItems().first)
-        XCTAssertFalse(client.frames.threadList.facts.isDismissible(inboxItemID: item.id))
-        emit(question(dismissible: true), to: client)
-        XCTAssertTrue(client.frames.threadList.facts.isDismissible(inboxItemID: item.id))
+        XCTAssertTrue(item.canOperate)
+        XCTAssertFalse(client.canDismissQuestion(itemID: item.id), "the host refuses cancel for it")
+        emit(request("question", ["dismissible": false]), to: client)
+        XCTAssertFalse(client.canDismissQuestion(itemID: item.id), "a host that says no is followed")
+        emit(request("question"), to: client)
+        XCTAssertTrue(client.canDismissQuestion(itemID: item.id))
         try await client.dismissDecisionQuestion(decisionID: item.id)
         let sent = bridge.recordedRPCs.last { $0.method == "resolve_request" }.flatMap { LiveGoatCoreClientProjections.parseJSONObject($0.paramsJSON) }
         XCTAssertEqual(sent?["outcome"] as? String, "cancel")
@@ -181,6 +188,15 @@ extension Build26NewTaskListInboxTests {
         _ = await draft.send()
         let records = try XCTUnwrap(starts(bridge).first?.params["contextRecords"] as? [[String: Any]])
         XCTAssertEqual(records.map { $0["threadId"] as? String }, ["thr_wave"], "the agent gets the thread to read")
+    }
+
+    func testALinkedModelKeepsItsAccount() async throws {
+        let (client, _, _) = makeClient()
+        deliverProject(to: client)
+        deliverProviders([provider("claude-home"), provider("claude-work")], to: client)
+        let draft = await openDraft(client)
+        draft.flow.fill(draftId: "draft", environmentId: Self.env, request: NewTaskLinkedDraftRequest(provider: "claude-work", model: "opus"))
+        XCTAssertEqual(draft.flow.store.record("draft")?.configuration?.configuration.providerInstanceID, "claude-work")
     }
 
     // MARK: - CT-32: dictation after an emoji
