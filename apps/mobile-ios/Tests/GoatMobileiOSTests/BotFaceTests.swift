@@ -215,6 +215,23 @@ final class BotFaceTests: XCTestCase {
         XCTAssertFalse(PairingGuideFace.looksDown(model), "It looks at the person when it worked")
     }
 
+    func testQuestionsWaitWhileTheFirstPairingRunsAndTheFaceIsHappy() async {
+        let model = pairing()
+        await model.load()
+        func holds(_ hasCelebrated: Bool = false, still: Bool = false) -> Bool {
+            PairingGuideFace.holdsQuestions(model, hasCelebrated: hasCelebrated, reduceMotion: still)
+        }
+        XCTAssertFalse(holds())
+        model.penView = .checking
+        XCTAssertTrue(holds(), "The computer may connect before the page knows it")
+        model.penView = .paired(machineNodeId: nil)
+        XCTAssertTrue(holds())
+        XCTAssertFalse(holds(true), "The hop is over")
+        XCTAssertFalse(holds(still: true), "Nothing moves")
+        model.penView = nil
+        XCTAssertFalse(holds(), "The person cancelled")
+    }
+
     func testTheGuideLeavesTheScanCardOnTheScreen() {
         func face(_ card: CGFloat, _ text: DynamicTypeSize = .large) -> CGFloat? {
             var room = PairingGuideFace.Room(screen: 700)

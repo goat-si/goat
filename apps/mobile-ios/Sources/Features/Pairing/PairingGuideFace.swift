@@ -16,8 +16,8 @@ struct PairingGuideFace: View {
         var screen: CGFloat = 0
         /// Where the scan card ends on the page without the face.
         private(set) var card: CGFloat = 0
-        private var width: CGFloat = 0
-        private var text: DynamicTypeSize?
+        private(set) var width: CGFloat = 0
+        private(set) var text: DynamicTypeSize?
         private var isOfTheStart = false
 
         /// Once the face is decided, only another page width or text size is news, also while the person scans or pairs. A sign-in
@@ -42,7 +42,8 @@ struct PairingGuideFace: View {
     let viewModel: PairingViewModel
     let size: CGFloat
     @State private var isAwake = false
-    @State private var isCelebrating = false
+    @State private var hasCelebrated = false
+    @State private var id = UUID()
     @State private var cues = BotFaceCues()
 
     var body: some View {
@@ -61,15 +62,18 @@ struct PairingGuideFace: View {
         }
         .onChange(of: viewModel.penError) { _, error in if error != nil { cues.send(.nod) } }
         .task(id: Self.isPaired(viewModel)) {
-            guard Self.isPaired(viewModel) else { return }
-            isCelebrating = true
+            guard Self.isPaired(viewModel) else { return hasCelebrated = false }
             try? await Task.sleep(for: .seconds(4))
-            isCelebrating = false
+            if Self.isPaired(viewModel) { hasCelebrated = true }
         }
+        .onChange(of: Self.holdsQuestions(viewModel, hasCelebrated: hasCelebrated, reduceMotion: reduceMotion), initial: true) { _, holds in
+            FirstPairingGreeting.shared.set(holds, for: id)
+        }
+        .onDisappear { FirstPairingGreeting.shared.set(false, for: id) }
     }
 
     private var state: BotFaceMotionState {
-        Self.state(viewModel, isAwake: isAwake || reduceMotion, isCelebrating: isCelebrating)
+        Self.state(viewModel, isAwake: isAwake || reduceMotion, isCelebrating: Self.isPaired(viewModel) && !hasCelebrated)
     }
 
     static func state(_ viewModel: PairingViewModel, isAwake: Bool, isCelebrating: Bool) -> BotFaceMotionState {
@@ -83,6 +87,11 @@ struct PairingGuideFace: View {
         if isPaired(viewModel) { return false }
         if case .code = viewModel.penView { return true }
         return viewModel.isCameraActive || viewModel.advancedExpanded && !viewModel.penPairingActive
+    }
+
+    /// The computer can connect a moment before the page says that it is paired, so this begins with the pairing.
+    static func holdsQuestions(_ viewModel: PairingViewModel, hasCelebrated: Bool, reduceMotion: Bool) -> Bool {
+        !reduceMotion && (viewModel.penPairingActive || isPaired(viewModel) && !hasCelebrated)
     }
 
     static func isPaired(_ viewModel: PairingViewModel) -> Bool {
