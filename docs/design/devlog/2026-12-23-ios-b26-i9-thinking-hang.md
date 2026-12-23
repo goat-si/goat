@@ -56,7 +56,7 @@ Base: `aac231cf0d` with I4 (`14c02c4483`), I8 (`09adb85f25`) and I2 (`8ee8693571
 - Full `swift test` at `ac80459bcb`: 5,533 XCTest, 86 skipped, 2 failures, and 871 Swift Testing passed. The base with the three
   leaves fails the same two: `Build24BotsTests.testTheWorkDotStopsWhenTheAppGoesAway` and
   `Build24IntegrationTests.testTheThreadsTabShowsNoMadeUpFace`.
-- One of four full runs also failed
+- One of five full runs also failed
   `Build20ComposerQueueOutboxTests.testS2_P0_2_NativeDispatchHonorsBackoffReconcilesStaleInFlightAndRequeuesAbortedBatch`. It passed 10 of
   10 runs alone and in both later full runs. Probable cause: the drain of the new connection still runs when the test asks for one.
 - With the real Rust client (host bindings in a scratch package): all 30 fake-bridge and 5 Rust tests of this lane pass.
