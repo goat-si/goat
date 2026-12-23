@@ -330,7 +330,7 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
             onClick={onNewBot}
             {...sidebarPrewarm.propsFor("\0new-bot")}
           >
-            <ComposeBotIcon size={15} />
+            <ComposeBotIcon size={16} />
           </button>
         </HintTooltip>
       </div>

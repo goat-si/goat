@@ -113,7 +113,7 @@ internal fun GoatBotEntryBody(
                 allowProbedNoRender = entry.allowProbedNoRender,
             ),
         )
-        is GoatBotEntry.PeerMessage -> GoatBotPeerMessageRow(entry)
+        is GoatBotEntry.PeerMessage -> GoatBotPeerMessageRow(entry, isFound)
         is GoatBotEntry.Event -> if (GoatBotSessionCleared.isSessionClearedEntryId(entry.id)) {
             GoatBotSessionClearedDividerRow(entryId = entry.id)
         } else if (entry.isNotice) {

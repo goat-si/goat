@@ -204,6 +204,17 @@
         "urgency": {
           "$ref": "#/$defs/ProactiveUrgencyTier"
         },
+        "watch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProactiveItemWatch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The watch rule that found it, when only a rule did."
+        },
         "whySurfaced": {
           "description": "Short explanation shown in the Provenance Drawer (\"Why this surfaced\").",
           "type": "string"
@@ -381,6 +392,22 @@
       ],
       "type": "string"
     },
+    "ProactiveItemWatch": {
+      "description": "The rule that found an item. A web item has the source kind `threads`, which every older reader knows, so\nthat a phone or a second machine without this field still reads the whole message.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ProactiveWatchKind"
+        },
+        "ruleId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ruleId",
+        "kind"
+      ],
+      "type": "object"
+    },
     "ProactiveProvenance": {
       "description": "Transparent receipt explaining why a briefing fired and what it covered.",
       "properties": {
@@ -554,6 +581,14 @@
         "digest",
         "nudge",
         "interrupt"
+      ],
+      "type": "string"
+    },
+    "ProactiveWatchKind": {
+      "description": "What kind of rule found an item.",
+      "enum": [
+        "keyword",
+        "web"
       ],
       "type": "string"
     }

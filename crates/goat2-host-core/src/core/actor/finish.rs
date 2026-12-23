@@ -498,6 +498,7 @@ impl Actor {
         // it starts a stream again (on_engine's turn check). Nothing is awaited from here to the
         // append.
         self.host.stream_clear(&self.id);
+        let private_output = self.settle_private_output();
         if let Some(usage) = run.usage.as_deref()
             && let Some(card) = self.host.inner.store.card(&self.id)
         {
@@ -580,11 +581,17 @@ impl Actor {
                         access_ceiling: ceiling,
                         user_messages: run.digest_capture.user_messages.clone(),
                         final_assistant_answer: Some(final_answer).filter(|answer| {
-                            run.digest_capture.allow_assistant_answer(webhook)
+                            !private_output
+                                && run.digest_capture.allow_assistant_answer(webhook)
                                 && !answer.trim().is_empty()
                         }),
                         explicit_decisions: Vec::new(),
-                        touched_paths: run.digest_capture.touched_paths.clone(),
+                        // A saved attachment or document can carry its private title as a file name.
+                        touched_paths: if private_output {
+                            Vec::new()
+                        } else {
+                            run.digest_capture.touched_paths.clone()
+                        },
                         observed_at: chrono::Utc::now(),
                         session_model: Some(card.engine.model_selection.clone()),
                         session_context_tokens: run.usage.as_deref().map(|u| {

@@ -76,6 +76,10 @@
       "types": "./src/appState/poolBrain.ts",
       "import": "./src/appState/poolBrain.ts"
     },
+    "./bot-roster": {
+      "types": "./src/botRoster.ts",
+      "import": "./src/botRoster.ts"
+    },
     "./bot-channels": {
       "types": "./src/appState/botChannels.ts",
       "import": "./src/appState/botChannels.ts"

@@ -10,11 +10,22 @@ use super::{
 };
 use crate::api::{CommandReply, Reason, command_error};
 use crate::bot::HostBots;
+use crate::bot::proactive::channels::Refusal;
 use crate::bot::proactive::checkpoint::unclaim_cause;
 use crate::bot::proactive::drafts::{
     prepare_draft_send, send_confirmed_draft, update_discord_passive_token,
 };
 use crate::bot::proactive::store::source_kind_str;
+use crate::bot::proactive::watches;
+
+fn refused_rule(why: Refusal) -> crate::api::CommandError {
+    let reason = match why.reason {
+        "invalid_request" => Reason::InvalidRequest,
+        "not_saved" => Reason::Internal,
+        _ => Reason::NotAllowed,
+    };
+    command_error(reason, why.message)
+}
 
 /// Handles all authenticated owner `ClientFrame::ProactiveAction` requests.
 pub async fn handle_action(host: &Host, action: ProactiveAction) -> CommandReply {
@@ -24,6 +35,10 @@ pub async fn handle_action(host: &Host, action: ProactiveAction) -> CommandReply
         .store(host)
         .map_err(|e| command_error(Reason::Internal, e))?;
     let now = now_ms();
+    // May read a web address, so before the ticket.
+    let rule_change = watches::prepare(host, &action, now)
+        .await
+        .map_err(refused_rule)?;
 
     let _ticket = if !matches!(
         &action,
@@ -45,7 +60,26 @@ pub async fn handle_action(host: &Host, action: ProactiveAction) -> CommandReply
     } else {
         None
     };
+    if let Some((change, read)) = rule_change {
+        watches::save(host, &change, read, now_ms()).map_err(refused_rule)?;
+        publish_status_change(host, &store);
+        let status = build_status_snapshot(host, &store, now_ms())
+            .map_err(|e| command_error(Reason::Internal, e))?;
+        return Ok(CommandValue {
+            proactive: Some(Box::new(ProactiveActionResult {
+                status: Some(status),
+                ..Default::default()
+            })),
+            ..Default::default()
+        });
+    }
     match action {
+        // Done above.
+        ProactiveAction::AddWatch { .. }
+        | ProactiveAction::SetWatchMuted { .. }
+        | ProactiveAction::RemoveWatch { .. } => {
+            Err(command_error(Reason::Internal, "the rule was not changed"))
+        }
         ProactiveAction::GetStatus => {
             let status = build_status_snapshot(host, &store, now)
                 .map_err(|e| command_error(Reason::Internal, e))?;

@@ -300,6 +300,10 @@ pub struct FfiNormalizedHostFrame {
     pub has_replay_gap: bool,
     pub requires_resync: bool,
     pub raw_json: String,
+    /// Whether a `browser_tab_owners_caught_up` replay named every open tab, as the host sent it. Nil when the host left it
+    /// out, and for every other frame. Only true allows removing a tab the replay did not name.
+    #[uniffi(default = None)]
+    pub tabs_complete: Option<bool>,
 }
 
 impl From<NormalizedHostFrame> for FfiNormalizedHostFrame {
@@ -327,6 +331,7 @@ impl From<NormalizedHostFrame> for FfiNormalizedHostFrame {
             has_replay_gap: value.has_replay_gap,
             requires_resync: value.requires_resync,
             raw_json: value.raw_json,
+            tabs_complete: value.tabs_complete,
         }
     }
 }
