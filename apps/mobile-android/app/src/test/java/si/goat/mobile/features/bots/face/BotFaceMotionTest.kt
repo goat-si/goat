@@ -200,6 +200,7 @@ class BotFaceMotionTest {
         engines.live.single().restMs = 3_600_000.0
         repeat(4) { tick(16_666_667) }
         assertEquals("row", engines.live.single().seed)
+        assertTrue("the head stays down", failed.hasShaken)
 
         // Coming back on screen is not a new failure.
         row.leave()
@@ -207,6 +208,7 @@ class BotFaceMotionTest {
         failed.update(wish(BotFaceState.FAILED, 34f, BotFacePlace.LIST))
         assertTrue(engines.live.isEmpty())
         failed.update(wish(BotFaceState.IDLE, 34f, BotFacePlace.LIST))
+        assertFalse(failed.hasShaken)
         failed.update(wish(BotFaceState.FAILED, 34f, BotFacePlace.LIST))
         assertEquals("failed", engines.live.single().seed)
     }

@@ -99,7 +99,10 @@ internal fun MovingFace(
             // Its own layer, so a new picture does not redraw what is around it. The layer does not clip a jump.
             .graphicsLayer(),
     ) {
-        val picture = if (motion.turn == 0) still else { motion.pictures; motion.picture }
+        val isLive = motion.turn != 0
+        // Reading the count here, and only here, makes a new picture redraw this canvas.
+        if (isLive) motion.pictures
+        val picture = if (isLive || (motion.hasShaken && !reduceMotion)) motion.picture else still
         drawIntoCanvas { paint.draw(it.nativeCanvas, picture, this.size.width) }
         overlay(paint.bounds)
     }

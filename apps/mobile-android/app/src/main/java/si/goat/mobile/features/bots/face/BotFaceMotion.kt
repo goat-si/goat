@@ -4,6 +4,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import kotlin.math.ceil
@@ -44,6 +45,10 @@ internal class BotFaceMotion(
         private set
     val picture = BotFacePicture()
 
+    /** A failed face stays as its shake left it, with its head down. The still picture of the state holds the head up. */
+    var hasShaken by mutableStateOf(false)
+        private set
+
     fun answersTouch(sizeDp: Float): Boolean = sizeRule(sizeDp).touch
 
     private var wish: BotFaceWish? = null
@@ -53,7 +58,6 @@ internal class BotFaceMotion(
 
     /** The state on screen before the last change. An engine that starts now moves from there. */
     private var shown: BotFaceState? = null
-    private var hasShaken = false
 
     private var lastFrame = NEVER
     private var isResting = false

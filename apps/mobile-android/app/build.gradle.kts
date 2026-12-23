@@ -835,6 +835,7 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.Wave12GFinalReviewUiTest",
     "si.goat.mobile.Wave12GQrApprovalLauncherUiTest",
     "si.goat.mobile.Wave12GRoundTwoCardTest",
+    "si.goat.mobile.features.pairing.FirstConnectionFaceTest",
     "si.goat.mobile.features.richcontent.genui.card.GenUiCardInteractionsRobolectricTest",
     "si.goat.mobile.features.richcontent.genui.card.GenUiCardSurfaceRobolectricTest",
     "si.goat.mobile.features.usage.UsageAccountScreenTest",
