@@ -67,6 +67,8 @@ final class FrameCapture {
   private var targetsByKey: [String: FrameTarget] = [:]
   private var busy: Set<String> = []
   private var told: [String: String] = [:]
+  /// Read and written on `queue` only.
+  private var repeats = FrameRepeatGate()
   private var terminationObserver: NSObjectProtocol?
 
   init() {
@@ -161,6 +163,7 @@ final class FrameCapture {
     targetsByKey = [:]
     busy = []
     told = [:]
+    repeats.forgetAll()
     framesId = nil
     privateModeOverride = nil
   }
@@ -249,7 +252,6 @@ final class FrameCapture {
     let capturedAt = Int((Date().timeIntervalSince1970 * 1000).rounded(.down))
     captureImage(window, maxWidth: target.maxWidth) { [weak self] image in
       guard let self else { return }
-      let data = image.flatMap { jpeg($0) }
       self.queue.async {
         // A replaced request's capture neither clears the new one's busy flag nor says anything.
         // Also bail if termination already removed this target so captureFailed cannot overwrite windowGone.
@@ -266,9 +268,18 @@ final class FrameCapture {
         if let refusal = self.postCaptureWindowRefusal(target, bundleId: bundleId) {
           return self.unavailable(target, refusal, framesId: framesId)
         }
-        guard let image, let data else {
+        guard let image else {
           return self.unavailable(target, "captureFailed", framesId: framesId)
         }
+        // Only a picture every check above let through is hashed, and a still window costs no
+        // encoding and no message.
+        let hash = framePixelHash(image)
+        let nowMs = DispatchTime.now().uptimeNanoseconds / 1_000_000
+        if self.repeats.isRepeat(target.key, hash: hash, nowMs: nowMs) { return }
+        guard let data = jpeg(image) else {
+          return self.unavailable(target, "captureFailed", framesId: framesId)
+        }
+        self.repeats.emitted(target.key, hash: hash, nowMs: nowMs)
         self.told[target.key] = nil
         emit([
           "type": "frame", "framesId": framesId, "key": target.key,
@@ -550,6 +561,8 @@ final class FrameCapture {
   }
 
   private func unavailable(_ target: FrameTarget, _ reason: String, framesId: Int) {
+    // Every refusal, a closed window and a failed capture: the viewer no longer shows the last frame.
+    repeats.forget(target.key)
     guard told[target.key] != reason else { return }
     told[target.key] = reason
     emit(["type": "frameUnavailable", "framesId": framesId, "key": target.key, "reason": reason])

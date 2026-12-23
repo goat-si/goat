@@ -872,7 +872,7 @@ pub async fn run_observe(
         bound.latest_screenshot = Some(captured.shot_basis);
         bound.latest_not_clickable = false;
         bound.points_stale = None;
-        note_paint_freeze(bound, &state, &picture, &mut metadata);
+        note_occluded_web_area(bound, &state, &mut metadata);
     }
     let timing = timing(driver, started_at, reader.driver_ms, parse_ms, render_ms);
     let window_title = string(state.get("window_title"))

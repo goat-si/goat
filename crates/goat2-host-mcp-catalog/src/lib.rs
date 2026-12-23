@@ -75,19 +75,19 @@ type RefusedResult = { ok: false; verdict: "refused"; recoverable: true; effectS
 // suspected_noop: sent, but its effect was not seen; later inputs still run; observe when the next step depends on it.
 // warnings: driver notes that may change what you believe (focus restoration, disabled actions).
 // screen.debug = true adds diagnostic details to every input in this cell; verify: true on a supported app input reads evidence and adds details for that call.
-// RefusedResult (2-tier refusal pass-through): Tier 2 operational and unknown/unmapped driver refusals (driver_refused, not_editable, window_not_key, input_busy, control_unsupported, or unfamiliar codes) return RefusedResult non-throwing by default so the cell can adapt or try fallbacks without aborting (pass { throwOnRefusal: true } to opt in to throwing ScreenError). Tier 1 hard-blocks (permission_denied, stopped_by_person, user_intervened, screen_locked, private, app_excluded, policy/confirmation guards) and malformed calls throw ScreenError.
+// RefusedResult: Tier 2 operational and unknown/unmapped driver refusals (driver_refused, not_editable, window_not_key, input_busy, control_unsupported, or unfamiliar codes) return RefusedResult by default, so the cell can adapt ({ throwOnRefusal: true } throws ScreenError instead). Tier 1 hard-blocks (permission_denied, stopped_by_person, user_intervened, screen_locked, private, app_excluded, policy/confirmation guards) and malformed calls throw ScreenError.
 type ReadTime = { ms?: number; phases?: { driverMs: number; parseMs: number; renderMs: number; bridgeMs: number } };
 // Observation targetRef, targetGeneration, surfaceGeneration and phases are readable but non-enumerable (lost in spread, JSON and screen.values copies); screen.debug = true makes them enumerable and adds phases.hops to app reads when proxy timing is available.
 // ReadTime (observe, screenshot): host time of the read (driver call or a tab's browser snapshot; tree parsing; rendering; the rest); absent if it would not fit the reply.
-type Shot = { imageRef: string; pixelWidth: number; pixelHeight: number; sourceWidth?: number; sourceHeight?: number; scale?: number; crop?: Rect; hash?: string; unchanged?: string; omitted?: boolean; [k: string]: unknown };
-type Rect = { x: number; y: number; width: number; height: number }; type ShotOptions = { scale?: number; crop?: Rect; detail?: "auto" | "high"; format?: "png" | "jpeg"; quality?: number; dedupe?: boolean };
+type Shot = { imageRef: string; pixelWidth: number; pixelHeight: number; sourceWidth?: number; sourceHeight?: number; scale?: number; crop?: Rect; hash?: string; unchanged?: string | true; unchangedFromImageRef?: string; omitted?: boolean; [k: string]: unknown };
+type Rect = { x: number; y: number; width: number; height: number }; type ShotOptions = { scale?: number; crop?: Rect; detail?: "auto" | "high"; format?: "png" | "jpeg"; quality?: number; dedupe?: boolean; skipUnchanged?: boolean };
 // The picture returns as an image beside the cell's JSON under its imageRef; [x, y] count its pixels from the top-left. omitted: over the cell's image limit.
-// ShotOptions: scale 0.1-2 (delivered pixels per CSS pixel or window point); crop in CSS viewport pixels or window points; long edge 1280, or 2048 with detail "high"; dedupe: a picture you already have comes back as unchanged, without bytes.
+// ShotOptions: scale 0.1-2 (delivered pixels per CSS pixel or window point); crop in CSS viewport pixels or window points; long edge 1280, or 2048 with detail "high"; dedupe: a picture you already have comes back as unchanged, without bytes; skipUnchanged (apps only): a window that still looks like its last picture you have answers { unchanged: true, unchangedFromImageRef } without a new picture.
 // [x, y] is a pixel of the latest picture as delivered, scaled or cropped too: never convert it. sourceWidth/sourceHeight: the captured pixels it shows.
 // A key (option, query or tab condition) a method below does not take is refused unsent (invalid_argument), naming those it takes.
 // Diagnostic value: observed evidence and window reports when available.
 // confirmed: the effect is proven. unverifiable: sent, its effect unproven and maybe already done — NEVER confirmation that text/action landed,
-// so verify with observe()/waitFor()/readback before claiming success, and never resend blindly. Tier 2 / unknown driver refusals return RefusedResult unless { throwOnRefusal: true } is passed; Tier 1 hard-blocks and malformed calls throw
+// so verify with observe()/waitFor()/readback before claiming success, and never resend blindly. Tier 1 hard-blocks and malformed calls throw
 // ScreenError { code, message, nothingSent, effectStarted?, nextStep?, safety?, refused?, detail? };
 // after nothingSent the cell goes on as before. GOAT refuses on its own only with strict input guards on (Settings > Computer use):
 // a failed write that may have landed stops later input, and chat sends without { send: true },
@@ -180,9 +180,9 @@ interface App extends TargetBase { menu(path: string[], o?: { send?: boolean; ve
   windowId?: number; launched: boolean } // launched: screen.app started or reopened it
 declare const screen: {
   // Native apps and browser dialogs only; web pages go through tab()/openTab(), never app().
-  // app() without window_id: a running app with one window on screen binds it, never opening another; several
+  // app() without window_id: a running app with one window on screen binds it; several
   // windows or processes are ambiguous; for a minimized or hidden window, pass the window_id screen.discover() lists.
-  // A closed app is launched in the background and its first window bound in the same call; a running
+  // A closed app launches in the background and its first window is bound; a running
   // one is never relaunched, so with no window yet it throws: call app() again once one shows. The window is sought
   // for 5 to 7 s; then it throws, the app still running. Several
   // installed copies: a running one wins, else /Applications. A name shared by apps with different ids is ambiguous.
@@ -191,10 +191,10 @@ declare const screen: {
   app(q: string | { bundle_id?: string; bundleId?: string; name?: string; path?: string; window_id?: number; windowId?: number }): Promise<App>;
   phone(q?: string | { deviceId?: string; device_id?: string; target?: string; host?: string }): Promise<Phone>; // physical iPhone (USB/Wi-Fi), iOS Simulator, Android/foldable; read-only until claimControl() (0 args)
   launch(q: { bundle_id?: string; bundleId?: string; name?: string; path?: string }): Promise<{ pid: number; windows: object[] }>; // starts it, binds nothing
-  menuBarExtras(o?: { pid?: number; owner_pid?: number }): Promise<object>; // lists menu bar extras (macOS, read-only)
+  menuBarExtras(o?: { pid?: number; owner_pid?: number }): Promise<object>; // macOS, read-only
   tab(q: string | { tabId?: string; url?: string; mentionId?: string; identity?: string } | object): Promise<Tab>; // accepts a listTabs() summary entry directly; reuse a matching open tab
   openTab(q: { url: string; profileId?: string; incognito?: true }): Promise<Tab>; // profileId: a browser profile the person set up; incognito: the in-memory profile (the tab opens only if the profile is confirmed); http(s) only; serve local files over http://127.0.0.1; an address that does not connect throws and closes its tab, or names it if it could not
-  listTabs(): Promise<object[]>; // lists live browser tabs without listing desktop apps
+  listTabs(): Promise<object[]>; // live browser tabs
   contactSheet(shots: Shot[] | { shot: Shot; label?: string }[] | Record<string, Shot>, o?: { columns?: number; cellWidth?: number; maxWidth?: number }): Promise<Shot>; // up to 16 screenshots of this cell as one labeled picture (width 1280, at most 2048); return it alone to compare states or widths. Its pixels cannot be clicked
   discover(): Promise<{ apps: unknown; windows: unknown; tabs: unknown; unavailable: object }>; // app and window rows another thread now uses carry inUse: true and holderThreadId (it may have just finished); holdersUnknown: true: some rows were not checked
   state: object; // state values survive later turns until reset; targets survive cells of one turn, but targets must be bound again each turn; rebinding the same unmoved window returns the same target within a turn. A refused stale target names why and the call to bind it again.
@@ -205,7 +205,7 @@ declare const screen: {
 type PhoneTarget = ElementHandle | string | { ref: string; snapshotId?: string }; // @eN string, { ref, snapshotId? }, or obs.ref(n) handle
 interface Phone { kind: "phone"; identity: string; deviceId?: string; environment: string; generation: number; controlEpoch?: number; capabilities: string[];
   describe(): Promise<object>; // geometry, orientation, lock and control state
-  observe(o?: { includeMedia?: boolean; screenshot?: boolean; maxElements?: number }): Promise<object & { snapshotId?: string; ref(idOrIndex: number | string): ElementHandle }>;
+  observe(o?: { includeMedia?: boolean; screenshot?: boolean; maxElements?: number; skipUnchanged?: boolean }): Promise<object & { unchanged?: true; unchangedFromImageRef?: string; snapshotId?: string; ref(idOrIndex: number | string): ElementHandle }>;
   tap(t: PhoneTarget | { x: number; y: number }, o?: { coordSpace?: "logical" | "screenshot"; holdMs?: number }): Promise<object>; // both options are for { x, y }; holdMs (1..10000, press and hold) is refused on a ref
   type(t: PhoneTarget, text: string): Promise<object>; // TARGET FIRST, TEXT SECOND (opposite of tab.type/app.type!)
   swipe(from: { x: number; y: number }, to: { x: number; y: number }, o?: { durationMs?: number; motion?: "flick" | "place"; edge?: "none" | "top" | "bottom" | "left" | "right"; coordSpace?: "logical" | "screenshot" }): Promise<object>; // durationMs is clamped to 60..5000
@@ -274,24 +274,24 @@ pub const SCREEN_TARGET_API_TAB: &str = r#"// screen.run topic=tab (contract scr
 
 /// Detailed desktop / `App` topic notes for `goat_describe { path: "screen.run", topic: "app" }`.
 pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract screen-target/36): native apps & browser dialogs via screen.app().
-// app() without windowId: a running app with one window on screen binds it, never opening another; several windows or processes are ambiguous; for a minimized/hidden one pass windowId from screen.discover().
+// app() without windowId: a running app with one window on screen binds it; several are ambiguous; for a minimized/hidden one pass windowId from screen.discover().
 // A closed app launches in the background and its first window is bound; a running one is never relaunched (no window throws; windowless macOS apps: app.menu(["File", "New"])).
-// Several installed copies: a running one wins, else /Applications; path (launch_path from discover) picks a copy on macOS. bundle_id / window_id also work.
+// Several installed copies: a running one wins, else /Applications; path (launch_path from discover) picks a copy on macOS.
 // { window: [x, y] }: macOS app window points from window top-left (until it moves/resizes); Linux/Windows apps take points only in click as [x, y] screenshot pixels.
-// App.screenshot({ scale?, crop?: { x, y, width, height } (window points), detail?: "high", format?, quality?, dedupe? }): long edge 1280. [x, y]: pixels of the latest picture, never converted.
-// App Condition: { role?, name?, value?, enabled?, selected? } | { window: "exists" | "gone" | "hidden" }. "gone" is met only when the driver proves the window closed.
+// App.screenshot({ scale?, crop?: { x, y, width, height } (window points), detail?: "high", format?, quality?, dedupe?, skipUnchanged? }): long edge 1280. skipUnchanged: { unchanged: true, unchangedFromImageRef } and no picture while the window looks the same. [x, y]: pixels of the latest picture, never converted.
+// App Condition: { role?, name?, value?, enabled?, selected? } | { window: "exists" | "gone" | "hidden" }. "gone" needs the driver to prove the window closed.
 // indexedText marks: [on] or [off] ends the line of a switch, checkbox or toggle, [selected] that of a selected row, tab or radio button; no mark on a toggle = mixed or not reported.
-// waitFor({ gone: true, role?, name? }) requires a complete check; else { met: false, reason: "still_present" | "incomplete_read" }. Narrow with { role: "AXStaticText", value } or { name, value }.
+// waitFor({ gone: true, role?, name? }) needs a complete check, else { met: false, reason: "still_present" | "incomplete_read" }. Narrow with { role: "AXStaticText", value } or { name, value }.
 // Large windows: call app.observe() before numeric indices in the same cell; app.observe({ depth: 1..10 }) maps to depth with "(+K)" omitted counts; app.observe({ within: n }) shows [n]'s subtree from the same read; app.observe({ after: n }) paginates; app.observe({ query: { role?, name?, text?, id? } }) searches up to 4,096 elements (never top-level text/name).
 // Batch decided steps in one window with Promise.all([...]): one group, in order; awaiting in a loop sends each alone. With strict input guards on, later steps skip after a failed one.
 // Bind newly opened windows from res.note ("windows opened [...]"), cell windowsOpened, or next observe().otherWindows (Done has NO windows property): screen.app({ bundleId, windowId }).
-// Foreground: ONLY App.press supports delivery_mode / deliveryMode: "foreground" (and NOT with send: true); click/type/setValue/drag/menu reject it unsent. For other actions, or when a covered Chromium/Electron window stops painting, await app.bringToFront(), act, then await app.endForeground() (computer_use.request foreground:true only if strict guards require approval). While held, single-window inputs (click/rightClick/drag/scroll/type/press, non-macOS setValue; not moveCursor, send:true or batched steps) that return pre-dispatch background_unavailable auto-escalate once per call to foreground until endForeground(). On user_interacting / foreground_user_active wait retryAfterMs or ~3 s, then re-observe.
+// Foreground: ONLY App.press supports delivery_mode / deliveryMode: "foreground" (NOT with send: true); click/type/setValue/drag/menu reject it unsent. For other actions, or when a covered Chromium/Electron window stops painting, await app.bringToFront(), act, then await app.endForeground() (computer_use.request foreground:true only if strict guards require approval). While held, single-window inputs (click/rightClick/drag/scroll/type/press, non-macOS setValue; not moveCursor, send:true or batched steps) that return pre-dispatch background_unavailable auto-escalate once per call to foreground until endForeground(). On user_interacting / foreground_user_active wait retryAfterMs or ~3 s, then re-observe.
 // Modifiers: cmd/option on macOS; ctrl/alt on Windows and Linux. Set macOS pop-up buttons via setValue. Windows pixel clicks need proven window geometry (stale_basis/stale_reference after move/resize/DPI change -> re-screenshot); non-HMENU apps (WinUI 3/UWP/WPF/Ribbon/Chromium) can refuse app.menu(...) with background_unavailable (recover via observe() controls, shortcuts or bringToFront()); Linux Wayland may too (same recovery).
 // screen.menuBarExtras({ pid?, owner_pid? }) lists menu bar extras (macOS; no clicks).
 // App.selectText (macOS): selects text by number/id/role+name, never a point; occurrence/prefix/suffix disambiguate; selection: "text" | "cursor_before" | "cursor_after".
-// App.findText(text, { accuracy?, languages?, caseSensitive?, timeoutMs? }) (macOS 14+): reads labels observe() omits (canvas, Electron, webview); try before screenshot(). If unique and matches[0].line fits, click(matches[0].target). timedOut proves nothing; warming: model loading, retry later.
+// App.findText(text, { accuracy?, languages?, caseSensitive?, timeoutMs? }) (macOS 14+): reads labels observe() omits (canvas, webview); try before screenshot(). If unique and matches[0].line fits, click(matches[0].target). timedOut proves nothing; warming: model loading, retry later.
 // click/type/press/setValue/drag/menu: waitForSettle: true | { quietMs?: 80, noisyCeilingMs?: 600, timeoutMs?: 1000 } returns once the window is quiet, or at the ceiling (Done.settle.reason "noisy_ceiling").
-// App verify: true reads window list before/after (plus acted element when uniquely named), relisting up to 3x (100 ms apart).
+// App verify: true compares the window list before/after (plus the acted element when uniquely named).
 // Another machine: screen.app({ host, bundleId?, name?, windowId? }) binds an app on that trusted machine (host = its name or device id); later calls go there. Its person decides: remoteLiveAccess.desktop off -> live_access_off, view -> reads only (live_access_view_only on input), control -> all; computer use off there -> computer_use_disabled; workers -> remote_app_not_allowed. Secrets never cross machines (remote_secret_refused)."#;
 
 /// Detailed mobile / `Phone` topic notes for `goat_describe { path: "screen.run", topic: "phone" }`.
@@ -302,7 +302,7 @@ pub const SCREEN_TARGET_API_PHONE: &str = r#"// screen.run topic=phone (contract
 // ARG-ORDER TRAP: phone.type(target, text) is TARGET FIRST, TEXT SECOND (opposite of tab.type/app.type). target = "@eN" | { ref, snapshotId? } | obs.ref(n) (never { x, y }).
 // Methods:
 // - phone.describe(): geometry, orientation, lock/control state.
-// - phone.observe({ includeMedia?, screenshot?, maxElements? }): maxElements 1..512; returns { snapshotId, elements, ..., ref(idOrIndex) }. A cell keeps only its latest screenshot unless you return each or call screen.emitImage(obs).
+// - phone.observe({ includeMedia?, screenshot?, maxElements?, skipUnchanged? }): maxElements 1..512; returns { snapshotId, elements, ..., ref(idOrIndex) }. With screenshot: true, skipUnchanged: true a screen that looks the same answers unchanged: true, unchangedFromImageRef and no picture. A cell keeps only its latest screenshot unless you return each or call screen.emitImage(obs).
 // - phone.tap(target, { coordSpace?, holdMs? }): a target or { x, y }. For { x, y }: coordSpace "logical" | "screenshot"; holdMs 1..10000 presses and holds (refused on a ref).
 // - phone.type(target, text): read back with phone.observe({ screenshot: true }) before submit.
 // - phone.swipe({ x, y }, { x, y }, { durationMs?, motion?: "flick" | "place", edge?: "none" | "top" | "bottom" | "left" | "right", coordSpace? }): lasts 60..5000 ms (clamped).

@@ -112,6 +112,15 @@ impl CellState<'_> {
                     args.remove("targetRef");
                     args.remove("debug");
                 }
+                let shot_source = binding.as_ref().map(shot_dedupe::app_source);
+                {
+                    let held = images.lock().unwrap();
+                    bindings.lock().unwrap().settle_skip_unchanged(
+                        shot_source.as_deref(),
+                        &mut args,
+                        &held,
+                    );
+                }
                 let needs_binding = matches!(method, screen::app_port::AppMethod::BindApp)
                     || (matches!(method, screen::app_port::AppMethod::LaunchApp)
                         && args["bind"] == true);
@@ -302,16 +311,16 @@ impl CellState<'_> {
                             {
                                 json!({"error":{"code":"image_too_large","message":"The screenshot exceeded the cell's image limit.","effectStarted":landed,"safety":{"possibleCommit":landed}}})
                             } else {
+                                let image_ref = image.image_ref.clone();
                                 held.push(image);
                                 let dedupe = shot_dedupe::wants_dedupe(frame.get("args"));
-                                bindings
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .settle_shot(
-                                        &mut formatted.response["result"]["v"],
-                                        &mut held,
-                                        dedupe,
-                                    );
+                                let mut table = bindings.lock().unwrap_or_else(|e| e.into_inner());
+                                table.settle_shot(
+                                    &mut formatted.response["result"]["v"],
+                                    &mut held,
+                                    dedupe,
+                                );
+                                table.note_last_shot(shot_source, &image_ref, &held);
                                 formatted.response
                             }
                         } else {

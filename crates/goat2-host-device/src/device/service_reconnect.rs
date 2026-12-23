@@ -131,6 +131,10 @@ impl DeviceService {
         host_id: &str,
         device_id: &str,
     ) -> Result<bool, DeviceError> {
+        // A companion phone is in no adb: there is nothing to look at or to wait for.
+        if is_companion_phone(device_id) {
+            return Ok(false);
+        }
         if host_id != LOCAL_DEVICE_HOST_ID
             || operations::is_android_emulator_serial(device_id)
             || !self.is_enabled_and_active()

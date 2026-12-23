@@ -37,8 +37,6 @@ it("shows the actual state, saves explicit changes and allows skipping", async (
   expect(state.update).toHaveBeenLastCalledWith(expect.anything(), { memorySyncEnabled: false });
   act(() => el.querySelector<HTMLButtonElement>('[data-welcome-continue]')!.click());
   expect(next).toHaveBeenCalledOnce();
-  expect(el.textContent).toContain("History import is not available");
-  expect(el.textContent).toContain("Usage data consent is not available");
 });
 
 it("preserves the current state on failure and allows retry", async () => {
@@ -65,4 +63,10 @@ it("shows existing sharing without changing it on continue", () => {
   expect(el.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(true);
   act(() => el.querySelector<HTMLButtonElement>('[data-welcome-continue]')!.click());
   expect(next).toHaveBeenCalledOnce(); expect(state.update).not.toHaveBeenCalled();
+});
+
+it("shows only what works: no history or usage placeholders", () => {
+  const { el } = mount(); feed(true);
+  expect(el.querySelector('input[type="checkbox"]')).not.toBeNull();
+  expect(el.textContent).not.toMatch(/not available|Conversation history|Usage data/);
 });

@@ -113,7 +113,26 @@ pub(crate) fn router_with_state(state: ProxyState) -> Router {
             state.tickets.clone(),
             state.input_tickets.clone(),
         );
-    Router::new()
+    let router = Router::new();
+    #[cfg(feature = "native-rust-ios")]
+    let router = router
+        .route(
+            super::ANDROID_BRIDGE_PATH,
+            get(super::android_bridge_http::get_direct_bridge),
+        )
+        .route(
+            "/api/device/android/bridge/pair",
+            post(super::android_bridge_http::post_pair)
+                .options(preflight_post)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/device/android/bridge/unpair",
+            post(super::android_bridge_http::post_unpair)
+                .options(preflight_post)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        );
+    router
         .route("/api/device/state", get(get_state).options(preflight_get))
         .route("/api/device/events", get(sse_events).options(preflight_get))
         .route("/api/device/list", post(post_list).options(preflight_post))

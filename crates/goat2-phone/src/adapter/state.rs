@@ -553,7 +553,7 @@ impl Goat2PhoneAdapter {
             }
             Err(err) => return Err(err),
         };
-        if self.has_active_sidecar().await {
+        if !device_id.is_some_and(crate::is_companion_id) && self.has_active_sidecar().await {
             let targets: Vec<String> = match device_id {
                 Some(id) => vec![id.to_owned()],
                 None => self
@@ -918,6 +918,10 @@ impl Goat2PhoneAdapter {
                         "elements": [],
                     }),
                 };
+            }
+            if include_image && !use_sidecar {
+                self.attach_in_process_image(&device_id, &mut receipt.detail)
+                    .await;
             }
         }
         receipt

@@ -17,9 +17,14 @@ use std::{
 
 /// The bridge subcommand that runs the proxy.
 pub const LAZY_STDIO_SUBCOMMAND: &str = "lazy-stdio";
-/// Folder under the host data dir that holds schema cache records and their digest key.
+/// Folder under the host data dir that holds schema cache records.
 pub const LAZY_CACHE_DIR: &str = "cache/mcp-lazy";
-const KEY_FILE: &str = "key";
+/// Folder under the host data dir that holds the digest key of the records. The Vault fence hides it
+/// (goat2-sandbox `FENCE_SECRET_NAMES`).
+const KEY_DIR: &str = "keys";
+const KEY_FILE: &str = "mcp-lazy.key";
+/// Where the key was before, beside the records.
+const OLD_KEY_FILE: &str = "key";
 const KEY_LEN: usize = 32;
 
 /// Where and how opted-in stdio servers are wrapped for one session.
@@ -117,8 +122,21 @@ fn cache_digest<'a>(
         .collect()
 }
 
-/// Reads the cache digest key in `dir`, creating the folder (0700) and a random key (0600) when missing.
-pub fn load_or_create_cache_key(dir: &Path) -> io::Result<[u8; KEY_LEN]> {
+/// Reads the cache digest key of the host with this data dir, creating a random one (0600) when missing. Also makes
+/// the folder of the records. A key that lies beside them is removed and not taken over, because every program that
+/// reads the records could read it too. The records go first: with their names and the key, someone could test guesses for
+/// the secrets of a server. They are made again.
+pub fn load_or_create_cache_key(data_dir: &Path) -> io::Result<[u8; KEY_LEN]> {
+    let records = data_dir.join(LAZY_CACHE_DIR);
+    create_private_dir(&records)?;
+    let old_key = records.join(OLD_KEY_FILE);
+    if old_key.symlink_metadata().is_ok() {
+        remove_records(&records);
+        if let Err(err) = std::fs::remove_file(&old_key) {
+            tracing::warn!(error = %err.kind(), "the old MCP lazy cache key could not be removed");
+        }
+    }
+    let dir = &data_dir.join(KEY_DIR);
     create_private_dir(dir)?;
     let path = dir.join(KEY_FILE);
     if let Some(key) = read_key(&path)? {
@@ -153,6 +171,16 @@ pub fn load_or_create_cache_key(dir: &Path) -> io::Result<[u8; KEY_LEN]> {
             read_key(&path)?.ok_or_else(|| io::Error::other("MCP lazy cache key is unreadable"))
         }
         Err(err) => Err(err),
+    }
+}
+
+/// As far as possible. What is left must not keep the old key in place.
+fn remove_records(dir: &Path) {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    for path in entries.map(|entry| entry.path()) {
+        if path.extension().is_some_and(|ext| ext == "json") {
+            let _ = std::fs::remove_file(&path);
+        }
     }
 }
 
@@ -301,19 +329,34 @@ mod tests {
     #[test]
     fn cache_key_is_created_once_with_private_permissions() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = dir.path().join("cache").join("mcp-lazy");
-        let first = load_or_create_cache_key(&cache).unwrap();
-        assert_eq!(first, load_or_create_cache_key(&cache).unwrap());
+        let cache = dir.path().join(LAZY_CACHE_DIR);
+        let keys = dir.path().join("keys");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("key"), [9; KEY_LEN]).unwrap();
+        std::fs::write(cache.join("0a1b.json"), "{}").unwrap();
+        std::fs::create_dir(cache.join("folder.json")).unwrap();
+        let first = load_or_create_cache_key(dir.path()).unwrap();
+        assert_ne!(
+            first, [9; KEY_LEN],
+            "a key that agents could read is not used"
+        );
+        let left: Vec<_> = (std::fs::read_dir(&cache).unwrap())
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["folder.json"]);
+        std::fs::write(cache.join("2c3d.json"), "{}").unwrap();
+        assert_eq!(first, load_or_create_cache_key(dir.path()).unwrap());
+        assert!(cache.join("2c3d.json").exists(), "a record of the new key");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode(&cache.join(KEY_FILE)), 0o600);
-            assert_eq!(mode(&cache), 0o700);
+            assert_eq!(mode(&keys.join("mcp-lazy.key")), 0o600);
+            assert_eq!(mode(&keys), 0o700);
         }
-        std::fs::write(cache.join(KEY_FILE), b"short").unwrap();
+        std::fs::write(keys.join("mcp-lazy.key"), b"short").unwrap();
         assert!(
-            load_or_create_cache_key(&cache).is_err(),
+            load_or_create_cache_key(dir.path()).is_err(),
             "a damaged key is an error"
         );
     }

@@ -18,6 +18,7 @@ checks=(
   "OverlayOrder.swift:OverlayFollowTests.swift"
   "HelperSafety.swift:HelperSafetyTests.swift"
   "FrameScale.swift:FrameScaleTests.swift"
+  "FramePixelHash.swift:FramePixelHashTests.swift"
   "WindowAXWindowMatch.swift:WindowAXWindowMatchTests.swift"
   "PidOwnership.swift:PidOwnershipTests.swift"
   "DisplayLayoutGuard.swift:DisplayLayoutGuardTests.swift"
