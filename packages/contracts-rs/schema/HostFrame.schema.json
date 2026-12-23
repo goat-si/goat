@@ -30269,6 +30269,27 @@
       ],
       "type": "string"
     },
+    "ScreenTabDomCeilingMs": {
+      "description": "dom_settle: how long a parsed page may keep changing before it counts as noisy, in milliseconds (50..=5000).",
+      "format": "uint32",
+      "maximum": 5000,
+      "minimum": 50,
+      "type": "integer"
+    },
+    "ScreenTabDomQuietMs": {
+      "description": "dom_settle: how long the DOM must stay unchanged, in milliseconds (20..=1000).",
+      "format": "uint32",
+      "maximum": 1000,
+      "minimum": 20,
+      "type": "integer"
+    },
+    "ScreenTabDomSettleMs": {
+      "description": "dom_settle: the longest wait in milliseconds (50..=10000).",
+      "format": "uint32",
+      "maximum": 10000,
+      "minimum": 50,
+      "type": "integer"
+    },
     "ScreenTabDownloadWaitMs": {
       "description": "waitFor download timeout in milliseconds (0..=120000).",
       "format": "uint32",
@@ -31843,6 +31864,33 @@
         },
         {
           "additionalProperties": false,
+          "description": "Wait until the page's DOM stops changing (read only, counts only). quietMs without a change settles it; a\nparsed page still changing after noisyCeilingMs answers noisy, and timeoutMs ends the wait.",
+          "properties": {
+            "noisyCeilingMs": {
+              "$ref": "#/$defs/ScreenTabDomCeilingMs"
+            },
+            "op": {
+              "const": "dom_settle",
+              "type": "string"
+            },
+            "quietMs": {
+              "$ref": "#/$defs/ScreenTabDomQuietMs"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "timeoutMs": {
+              "$ref": "#/$defs/ScreenTabDomSettleMs"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Wait for a download the tab started (each download answers one wait).",
           "properties": {
             "filename": {
@@ -32117,7 +32165,8 @@
               "export_har",
               "route",
               "unroute",
-              "clear_storage"
+              "clear_storage",
+              "dom_settle"
             ]
           },
           "type": "string"
