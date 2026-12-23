@@ -272,8 +272,11 @@ final class BotFaceTests: XCTestCase {
 
 /// iOS that does not answer.
 private final class SilentNotifications: LocalNotificationControlling {
+    private let answers = AsyncStream.makeStream(of: SettingsNotificationPermission.self)
+
+    /// Ends only when the test cancels its task.
     func currentPermission() async -> SettingsNotificationPermission {
-        try? await Task.sleep(for: .seconds(3600))
+        for await answer in answers.stream { return answer }
         return .undetermined
     }
 
