@@ -11,7 +11,7 @@ final class FileEditModel {
     private let scope: FilesScope
     private let client: any GoatWorkspaceFilesClientProtocol
     private(set) var original: String
-    private var version: String?
+    private(set) var version: String?
     private var textFormat: WorkspaceFileTextFormat?
     /// Line endings are plain newlines here. The host restores the file's own from the text format.
     var draft: String {
@@ -186,9 +186,13 @@ extension FileScreenViewModel {
         lineSelection = nil
         mode = .source
         // Another window may have started on this file since this screen opened.
-        if let kept = drafts.editor(scope: scope, path: path), kept.isDirty || kept.isSaving {
-            editor = kept
-            return
+        if let kept = drafts.editor(scope: scope, path: path) {
+            if kept.isDirty || kept.isSaving || kept.version == loadedFile.version {
+                editor = kept
+                return
+            }
+            // Nothing was typed there, and it started from an older text.
+            kept.discard()
         }
         let editor = FileEditModel(
             scope: scope, path: editablePath, file: loadedFile, client: filesClient,

@@ -139,6 +139,8 @@ final class FileScreenViewModel {
         self.presentation = presentation
         mode = presentation.mode
         editor = drafts.editor(scope: scope, path: path)
+        // The editor hides the preview, and the text that was saved is shown as text.
+        if editor != nil { mode = .source }
     }
 
     /// A new line for the open file: the screen scrolls to it, and a mode chosen for the old line resets to the new

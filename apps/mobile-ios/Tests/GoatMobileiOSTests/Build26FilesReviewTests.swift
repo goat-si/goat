@@ -381,6 +381,49 @@ final class Build26FilesReviewTests: XCTestCase {
         XCTAssertEqual(second.sourceLines, ["mine"])
     }
 
+    /// Two windows on one file: both opened it before either started to edit.
+    func testTwoWindowsThatEditOneFileShareTheText() async throws {
+        let (disk, drafts) = (Disk("mine"), FileDraftStore())
+        let (first, _) = try await open("notes.txt", disk, drafts: drafts)
+        let (second, _) = try await open("notes.txt", disk, drafts: drafts)
+        first.beginEditing()
+        second.beginEditing()
+        XCTAssertTrue(first.editor === second.editor)
+
+        disk.change("newer")
+        let (third, _) = try await open("notes.txt", disk, drafts: FileDraftStore())
+        XCTAssertEqual(third.sourceLines, ["newer"])
+        await second.load()
+        second.editor = nil
+        second.beginEditing()
+        XCTAssertEqual(second.editor?.draft, "newer", "an untouched editor of an older text is not taken over")
+        first.followEditor()
+        XCTAssertNil(first.editor)
+    }
+
+    func testAKeptDraftOfAPageIsSavedAsText() async throws {
+        let (disk, drafts) = (Disk("<p>Hi</p>"), FileDraftStore())
+        let (first, _) = try await open("index.html", disk, drafts: drafts)
+        first.mode = .source
+        await first.load()
+        first.beginEditing()
+        first.editor?.draft = "<p>Ho</p>"
+        first.screenDisappeared()
+        let (second, _) = try await open("index.html", disk, drafts: drafts)
+        await second.saveEdits()
+        XCTAssertNil(second.editor)
+        XCTAssertEqual(second.mode, .source, "the preview mode would draw the page's source as Markdown")
+        XCTAssertEqual(second.sourceLines, ["<p>Ho</p>"])
+    }
+
+    func testMarksLandOnTheirCharacters() {
+        var text = AttributedString("하나 two 셋 two")
+        text.markCharacters([10..<13, 3..<6, 12..<40], background: .red)
+        let marked = text.runs.filter { $0.backgroundColor != nil }.map { String(text[$0.range].characters) }
+        XCTAssertEqual(marked, ["two", "wo"])
+        XCTAssertEqual(String(text.characters), "하나 two 셋 two")
+    }
+
     /// Links in chat name files by their full path.
     func testAFileOpenedByItsFullPathCanBeEdited() async throws {
         let disk = Disk("mine")
