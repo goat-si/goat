@@ -220,6 +220,12 @@ final class BotCrossThreadUXTests: XCTestCase {
         XCTAssertEqual(count([send("Air", "node-2"), send("Air", "node-3")]), 2)
         XCTAssertEqual(send("Studio", "node-2").machineHints(in: here), ["node-2", "Studio"])
         XCTAssertEqual(count([send(nil, "node-2"), send("Air", nil), send("Air", "node-2")]), 1, "the third says the first two are one")
+        let bridge = ThreadFeedTurnThreadCard(threadID: "thr_a", childKind: .subthread, via: .send, hostLabel: "Air", nodeID: "node-2")
+        func from(_ host: String?, _ node: String?, _ text: String) -> ThreadFeedTurnThreadCard {
+            ThreadFeedTurnThreadCard(threadID: "thr_a", childKind: .subthread, via: .send, hostLabel: host, nodeID: node, sent: said(text))
+        }
+        let one = TurnThreadCardsExtractor.withoutRepeats([from(nil, "node-2", "One"), from("Air", nil, "Two"), bridge], in: here, reported: [])
+        XCTAssertEqual(one.map { $0.sent?.messagePreview }, ["Two"], "the later message is the one shown")
     }
 
     func testACardWithNothingToSayGoesWhenAnotherCardNamesItsThread() {
@@ -472,6 +478,23 @@ final class BotCrossThreadUXTests: XCTestCase {
         model.composerText = "Ask @Ops에게"
         model.pickSuggestion(try XCTUnwrap(model.composerSuggestions.first { $0.kind == .bot }))
         XCTAssertEqual(model.composerText.trimmingCharacters(in: .whitespaces), "Ask [Ops](goat-thread://v1/thr_ops)에게", "the particle stays")
+    }
+
+    /// The main bot of a computer that is offline: the list has the other computers' bots only.
+    func testTheMainBotOfAnUnavailableComputerNeverBecomesAnotherComputers() async {
+        let model = GoatBotFullViewModel(
+            service: ScriptedGoatBotService(bots: [bot("main", "GOAT", machine: "env-a")]), clock: GoatBotFullFixtures.clock,
+            now: { GoatBotFullFixtures.referenceDate }
+        )
+        model.requestedMachineID = "env-b"
+        await model.start()
+        await GoatBotFullTestHarness.settle(model)
+        XCTAssertNil(model.bot)
+        XCTAssertTrue(model.botUnavailable)
+        XCTAssertFalse(model.showsChatChrome)
+        XCTAssertEqual(model.selectTargetBot(from: [bot("main", "GOAT", machine: "env-a"), bot("main", "GOAT", machine: "env-b")])?.machineID, "env-b")
+        model.requestedMachineID = nil
+        XCTAssertEqual(model.selectTargetBot(from: [bot("main", "GOAT", machine: "env-a")])?.machineID, "env-a", "no computer named: the first main bot")
     }
 
     func testASessionCommandIsNotSentToAnotherBot() async throws {
