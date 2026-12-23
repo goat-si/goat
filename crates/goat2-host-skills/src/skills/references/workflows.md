@@ -74,7 +74,7 @@ Common patterns for `goat_screen_run` cells against `screen.tab()`, `screen.app(
 - GOAT checks every step before it sends the first one. A batch throws with nothing sent when a step fills a secret, copies, cuts or pastes, types into a password field, asks for foreground delivery, or presses a shortcut that quits, locks or switches apps. Send such a step as a call of its own.
 - It stops at the first step that fails. `steps` holds one result per step (`not_run` for those it did not reach) and `completedSteps` says how many ran before the stop. Never repeat a step whose result does not say `nothingSent: true`: observe, then continue from there.
 - `settle: true` waits until the window stops changing, and `observeDiff: true` returns one `app.observe()` as `observation` (or `observationError` when that read failed; the steps still ran).
-- A step that seemed to do nothing (`suspected_noop`) or a value the app did not take also ends the batch, so a click never follows a field that stayed empty. Only inside a run of `press` steps can later keys still go out.
+- A step that seemed to do nothing (`suspected_noop`) or a value the app did not take also ends the batch, so a click does not follow a field that stayed empty. Take a whole `app.observe()` before the batch: after a filtered or cut read GOAT cannot check a value the driver left `unverifiable`. Only inside a run of `press` steps can later keys still go out.
 - When the first step's element went stale and nothing was sent, GOAT can read the window once, find the elements again and send the batch once more. Any other stale step ends the batch: observe and continue from there.
 
 ## Controls with the same label (`rowAnchor`, `nearLabel`)

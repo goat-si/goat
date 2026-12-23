@@ -101,7 +101,10 @@ the tree and gives the rows it kept new tokens, and an anchor was then judged on
 them is refused as stale until the next whole read. An element of a read that left rows out is no longer looked for again in a batch.
 
 Known limit: a target without an anchor follows the one control that looks the same when it was the only one of its kind in both reads, as
-stale recovery always did. The guide tells agents to use `rowAnchor` when an earlier step can change the list.
+stale recovery always did. After a filtered or cut read a dropped value stays `unverifiable` and the batch goes on, as single calls do. The
+guide asks for a whole read before a batch and tells agents to use `rowAnchor` when an earlier step can change the list.
+
+The closing review of `a7d637e9d3` is a pass with no P0 and no P1. After it only this entry and one guide sentence changed.
 
 ## Verification
 
