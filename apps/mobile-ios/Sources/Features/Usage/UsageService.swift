@@ -11,6 +11,8 @@ public protocol UsageServiceProtocol: Sendable {
     func loadUsage(window: UsageWindow, forceRefresh: Bool) async throws -> UsageSnapshot
     /// On-demand scoped ledger query for a single remote fleet peer (`query_usage { machine }`).
     func loadPeerUsage(peer: UsagePeer, window: UsageWindow, forceRefresh: Bool) async -> UsagePeerLedgerQueryResult
+    /// Asks these computers to check their providers' limits again. Returns the ids of the ones that could not.
+    func refreshLimits(on targets: [UsageLimitsRefreshTarget]) async throws -> Set<String>
     func consumeResetCredit(accountID: String) async throws -> UsageResetCreditOutcome
     func consumeResetCredit(accountID: String, environmentID: String?, creditID: String?) async throws -> UsageResetCreditResult
 }
@@ -38,12 +40,17 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
     private static let snapshotCacheTTLSeconds: TimeInterval = 60.0
     private static let maxConcurrentHostQueries = 4
 
-    private let client: any GoatCoreClientProtocol
+    let client: any GoatCoreClientProtocol
+    private let widgetPublisher: (any UsageWidgetPublishing)?
     private let cacheLock = NSLock()
     private var cachedWorkspace: (fetchedAt: Date, snapshot: WorkspaceSnapshot)?
 
-    public init(client: any GoatCoreClientProtocol) {
+    public init(
+        client: any GoatCoreClientProtocol,
+        widgetPublisher: (any UsageWidgetPublishing)? = AppGroupUsageWidgetPublisher.live
+    ) {
         self.client = client
+        self.widgetPublisher = widgetPublisher
     }
 
     public func loadUsage(window: UsageWindow) async throws -> UsageSnapshot {
@@ -141,6 +148,7 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
         }
 
         let environments = orderedRecords.compactMap { $0 }
+        widgetPublisher?.publish(environments: environments, now: Date())
         let peers = liveClient?.liveUsageFleetPeers(excludingMachineIDs: pairedEnvIDs) ?? []
 
         // Count live person-routed inbox items per canonical machine for Fleet overview `needsAttention`.

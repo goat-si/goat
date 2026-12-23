@@ -47,7 +47,7 @@ struct WorkspaceRetainedSlots: View {
         case .bots:
             BotsTabView(workspace: viewModel)
         case .threads:
-            ThreadsTabView(workspace: viewModel)
+            ThreadsTabView(workspace: viewModel, viewModel: viewModel.threadsListModel)
         case .inbox:
             InboxTabView(workspace: viewModel)
         case .library:

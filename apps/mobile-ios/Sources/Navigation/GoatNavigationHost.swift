@@ -91,6 +91,7 @@ struct GoatPresentedLayerView: View {
                     .goatRouteDestinations()
             }
             .goatPresentations(navigator, level: level + 1)
+            .modifier(GoatLinkAlertModifier(navigator: navigator, level: level + 1))
             .environment(navigator)
         }
     }

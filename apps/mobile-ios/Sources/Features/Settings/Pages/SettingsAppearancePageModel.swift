@@ -5,7 +5,7 @@ import SwiftUI
 @Observable
 @MainActor
 public final class SettingsAppearancePageModel {
-    private let preferences: SettingsPreferences
+    let preferences: SettingsPreferences
     private let rustPreferences: RustPreferencesStore
     private let onOpen: (SettingsRouteRequest) -> Void
     private let hostAppearanceServing: (any SettingsHostAppearanceServing)?

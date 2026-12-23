@@ -90,6 +90,8 @@ public final class GoatNavigator {
         didSet { deliverPendingPromptLink() }
     }
     @ObservationIgnored public internal(set) var pendingPromptLink: Result<NewThreadLink, PromptLinkError>?
+    /// Why the last tapped link opened nothing, shown over the topmost layer until it is dismissed.
+    public var linkAlert: GoatLinkAlert?
     /// True when the window shows the workspace in columns (iPad split). Set by the shell from its layout rule.
     public var usesColumns = false
     /// The Settings page the Settings tab opens beside its list in columns when it has none remembered

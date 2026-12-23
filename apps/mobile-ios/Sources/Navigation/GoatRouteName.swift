@@ -27,6 +27,8 @@ public enum GoatRouteName: String, CaseIterable, Sendable, Hashable, Identifiabl
     case pullRequestInlineComment = "PullRequestInlineComment"
     case pullRequestReview = "PullRequestReview"
     case pullRequestEdit = "PullRequestEdit"
+    /// Native only: one issue as its own page. RN shows an issue inside its Issues list.
+    case issueDetail = "IssueDetail"
     case goatBot = "GoatBot"
     case thread = "Thread"
     case newTaskProject = "NewTaskProject"
