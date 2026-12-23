@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-bot-face/src/rig.rs
 // The shape of rig/face-rig.json, the data both engines read. Lengths are units of the "2 2 20 20" box, angles are
 // degrees, times are seconds, unless a name says otherwise. scripts/build-rig.ts writes the file.
 import data from "../../rig/face-rig.json" with { type: "json" };

@@ -21,6 +21,8 @@ use goat2_engine_api::private_fs::is_private;
 
 const THREAD: &str = "thread-orchestrator";
 const REQUEST: &str = "turn-item:secret-request:1";
+mod discard;
+
 const SCOPE: &str = "project-1";
 const ORIGIN: &str = "https://example.com";
 const START: i64 = 1_800_000_000_000;
@@ -936,10 +938,10 @@ async fn a_file_request_moves_its_value_to_an_owner_only_file_once() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64;
-    let clock = Arc::new(AtomicI64::new(mtime + SECRET_REF_TTL_MS));
+    let clock = Arc::new(AtomicI64::new(mtime + SECRET_FILE_TTL_MS));
     Harness::with_store(options(), Arc::new(MemoryStore::default()), clock.clone());
     assert!(file.exists());
-    clock.store(mtime + SECRET_REF_TTL_MS + 1, Ordering::SeqCst);
+    clock.store(mtime + SECRET_FILE_TTL_MS + 1, Ordering::SeqCst);
     Harness::with_store(options(), Arc::new(MemoryStore::default()), clock);
     assert!(!file.exists());
 }
@@ -958,7 +960,8 @@ async fn a_failed_file_write_keeps_the_value_so_the_request_can_retry() {
     // A non-empty directory where the partial file goes makes the write fail.
     let partial = directory
         .path()
-        .join("files")
+        .join("secret-files")
+        .join(thread().as_str())
         .join(format!("{name}.partial"));
     std::fs::create_dir_all(partial.join("block")).unwrap();
     assert_eq!(
@@ -1923,7 +1926,11 @@ async fn a_failed_file_rename_leaves_no_partial_copy_and_the_request_can_retry()
         .to_owned();
     // A non-empty directory where the file goes: the partial is fully written, then the rename
     // fails.
-    let target = directory.path().join("files").join(&name);
+    let target = directory
+        .path()
+        .join("secret-files")
+        .join(thread().as_str())
+        .join(&name);
     std::fs::create_dir_all(target.join("block")).unwrap();
     assert_eq!(
         reason(h.service.save_to_file(&thread(), &request_id()).await),
@@ -1931,7 +1938,8 @@ async fn a_failed_file_rename_leaves_no_partial_copy_and_the_request_can_retry()
     );
     let partial = directory
         .path()
-        .join("files")
+        .join("secret-files")
+        .join(thread().as_str())
         .join(format!("{name}.partial"));
     assert!(!partial.exists(), "the partial copy was removed");
     assert!(h.store.values().iter().any(|v| v.contains("cf_token")));
@@ -2122,7 +2130,7 @@ async fn a_fill_error_carrying_the_value_is_redacted_in_debug() {
     let failed = h
         .service
         .use_login(target(&secret_ref, &me, ORIGIN), |item| async move {
-            Err::<LoginDelivery, _>(item.password)
+            Err::<LoginDelivery, _>(item.password.clone())
         })
         .await
         .unwrap_err();

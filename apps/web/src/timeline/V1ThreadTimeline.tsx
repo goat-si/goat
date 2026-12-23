@@ -71,6 +71,7 @@ import { ScrollToEndButton } from "./TimelineOverlays.tsx";
 import { CHAT_LANE_PADDING } from "./chatLanePadding.ts";
 import { LazyThreadFind } from "./LazyThreadFind.tsx";
 import { findableItems } from "./findableItems.ts";
+import { useOlderLinesReader } from "./olderLinesReader.ts";
 import { useTimelineFollow } from "./useTimelineFollow.ts";
 import { SCROLL_TO_END_GAP_PX, useScrollToEndClearance } from "./useScrollToEndClearance.ts";
 import { useThreadFindStore } from "../components/chat/threadFindStore.ts";
@@ -559,6 +560,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     scrollToEnd: handleScrollToEnd,
     isPostSendGuarded,
   } = useTimelineFollow({ threadKey, listRef, pending, suspended: isThreadFindActive });
+  useOlderLinesReader(client, threadId, threadKey);
   const scrollToEndVisible = showScrollToEnd && contentOverflows && !isThreadFindActive;
   // The bottom fade (lift-entry.css) hints at more conversation below; at the end, or while live follow pins the end,
   // it would only fade the last message (#6317).

@@ -19613,6 +19613,42 @@ export const thread_card__latest_run_outcome = {
   "updatedAt": "2026-11-28T10:00:00Z"
 } satisfies ThreadCard;
 
+export const thread_card__needs_you_request_id = {
+  "appliedSeq": 1,
+  "archivedAt": "2026-11-28T12:00:00Z",
+  "botId": null,
+  "cardSeq": 1,
+  "children": {
+    "running": 1,
+    "total": 1
+  },
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": null,
+  "epoch": "example",
+  "followUpMode": "steer",
+  "id": "example",
+  "kind": "bot",
+  "latestAnswerExcerpt": "example",
+  "needsYou": {
+    "kind": "resend",
+    "requestId": "resend:run-1",
+    "summary": "The engine could not start."
+  },
+  "parent": null,
+  "projectId": null,
+  "status": "idle",
+  "title": "example",
+  "updatedAt": "2026-11-28T10:00:00Z"
+} satisfies ThreadCard;
+
 export const thread_card__part5 = {
   "appliedSeq": 1,
   "archivedAt": null,

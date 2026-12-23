@@ -6,7 +6,7 @@
 //! for (v1 project, :371), and a ref saved for a sign-in page fills only that page's origin
 //! (:397-406). Login and card items are bound to the asking thread too (:462-470) and are handed
 //! only to a fill callback, never returned. A `file` request moves its value to an owner-only file
-//! for the agent's own shell (:543-596).
+//! for the agent's own shell (:543-596), for at most an hour ([files]).
 //!
 //! What reaches the thread (and so `goat.jsonl`, the model and every client) goes through
 //! [SecretRequestLedger::record], whose only input is the value-free [SecretRequest]. Values live in
@@ -30,14 +30,24 @@ use serde::{Deserialize, Serialize};
 use tracing::Instrument;
 
 use super::authenticator::{AuthenticatorSetup, parse_setup_key};
-use super::store::{SecretStore, StoreError, write_exclusive};
+use super::store::{SecretStore, StoreError};
+use files::{TurnFiles, write_value_file};
 
 mod answer;
+#[cfg(test)]
+mod answer_slot_tests;
+mod files;
+#[cfg(test)]
+mod files_tests;
 mod fill;
+#[cfg(test)]
+mod origin_tests;
 
 const SECRET_REF_PREFIX: &str = "secret-ref:";
 /// v1 `SECRET_REF_TTL_MS` (:40).
 pub const SECRET_REF_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+/// How long a value delivered as a file may stay on disk (v1 kept it as long as a ref).
+pub const SECRET_FILE_TTL_MS: i64 = 60 * 60 * 1000;
 /// v1 `SIGN_IN_SECRET_MIN_LENGTH` (`secretRequest.ts:110-111`), in UTF-16 units like v1.
 pub const SIGN_IN_SECRET_MIN_LENGTH: usize = 4;
 /// A login with an authenticator keeps its code for ten minutes after the login fill (:497-504).
@@ -171,7 +181,7 @@ impl std::fmt::Debug for AppLoginSecret {
 }
 
 /// v1 `LoginItem` (:74-78).
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoginItem {
     pub username: String,
     pub password: String,
@@ -193,6 +203,25 @@ struct CardItem {
     cvc: String,
     name: String,
 }
+
+impl Drop for LoginItem {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.username);
+        zeroize::Zeroize::zeroize(&mut self.password);
+    }
+}
+impl zeroize::ZeroizeOnDrop for LoginItem {}
+
+impl Drop for CardItem {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.number);
+        zeroize::Zeroize::zeroize(&mut self.expiry_month);
+        zeroize::Zeroize::zeroize(&mut self.expiry_year);
+        zeroize::Zeroize::zeroize(&mut self.cvc);
+        zeroize::Zeroize::zeroize(&mut self.name);
+    }
+}
+impl zeroize::ZeroizeOnDrop for CardItem {}
 
 /// v1 `LoginDelivery` (:93): what a fill achieved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -493,6 +522,16 @@ impl AnswerSlot {
             .clone();
         Self { name, lock }
     }
+
+    /// Whether an answer to this request is being taken in right now. Counts live handles: two
+    /// answers ending together can leave the map's own entry behind.
+    fn is_taken(name: &str) -> bool {
+        answer_slots()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(name)
+            .is_some_and(|lock| Arc::strong_count(lock) > 1)
+    }
 }
 
 impl Drop for AnswerSlot {
@@ -573,7 +612,7 @@ pub struct SecretRequests {
     /// Process-wide, as v1's module-level limits (`secretResolver.ts:11-14`).
     admission: Arc<ReadAdmission>,
     salt: String,
-    files_dir: Option<PathBuf>,
+    turn_files: Option<TurnFiles>,
     /// v1 `consumeLock` (:345-346). Held only around store calls, never across an await or a
     /// fill, so a held login fill never blocks another ref (v1 test "a held login fill does not
     /// block an unrelated secret"). The store's own lock ([SecretStore::consume_lock]), so every
@@ -606,11 +645,15 @@ fn is_js_space(c: char) -> bool {
     )
 }
 
-/// v1 `normalizeSecretOrigin` (`secretRequest.ts:100-108`): the http(s) origin of a URL or origin
-/// string, or `None`.
+/// v1 `normalizeSecretOrigin` (`secretRequest.ts:100-108`), narrowed: the origin of an https URL,
+/// or of an http URL on this machine (localhost, 127.0.0.1, [::1]). `None` for anything else, so a
+/// value is never bound to a page that sends it unencrypted.
 pub fn normalize_secret_origin(value: &str) -> Option<String> {
     let url = url::Url::parse(value.trim_matches(is_js_space)).ok()?;
-    matches!(url.scheme(), "https" | "http").then(|| url.origin().ascii_serialization())
+    let allowed = url.scheme() == "https"
+        || (url.scheme() == "http"
+            && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")));
+    allowed.then(|| url.origin().ascii_serialization())
 }
 
 impl SecretRequests {
@@ -635,21 +678,20 @@ impl SecretRequests {
     ) -> Result<Self, StoreError> {
         let salt = store.get_or_create_random(SALT_NAME, 32)?;
         let salt = salt.iter().map(|b| format!("{b:02x}")).collect::<String>();
-        // Beside the store's own files so the same owner-only directory rules apply (v1 :150-151).
-        let store_dir = store.directory().map(Path::to_path_buf);
+        let turn_files = store.directory().map(TurnFiles::for_store);
         let consume_lock = store.consume_lock();
-        let files_dir = store_dir.as_ref().map(|dir| dir.join("files"));
         let service = Self {
             store,
             ledger,
             reader,
             admission,
             salt,
-            files_dir,
+            turn_files,
             consume_lock,
             now,
         };
         service.sweep();
+        service.schedule_existing_files();
         Ok(service)
     }
 
@@ -720,6 +762,9 @@ impl SecretRequests {
             thread_id = %input.thread_id,
             answer = answer_type(&input.answer)
         );
+        // A handle, not the lock itself (answer_inner locks it later): from the start,
+        // [Self::discard_answer] sees an answer that has not stored yet.
+        let _in_progress = AnswerSlot::take(self.name_of(&input.thread_id, &input.request_id));
         self.answer_inner(input).instrument(span).await
     }
 }
@@ -786,64 +831,6 @@ fn answer_type(answer: &SecretRequestAnswer) -> &'static str {
         SecretRequestAnswer::Decline => "decline",
         SecretRequestAnswer::Reference { .. } => "reference",
     }
-}
-
-/// v1 :580-593: the files directory owner-only (0700; the owner-only DACL on Windows), a fresh `.partial` opened exclusively owner-only, then
-/// renamed into place.
-fn write_value_file(dir: &Path, file: &Path, value: &[u8]) -> std::io::Result<()> {
-    goat2_engine_api::private_fs::create_private_dir_all(dir)?;
-    let mut partial = file.as_os_str().to_owned();
-    partial.push(".partial");
-    let partial = PathBuf::from(partial);
-    match std::fs::remove_file(&partial) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    // A write, mode or rename failure removes the partial copy at once: nothing of the value
-    // stays outside the store (v1 left it to the retry or the sweep).
-    let written =
-        write_exclusive(&partial, value, false).and_then(|()| std::fs::rename(&partial, file));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&partial);
-    }
-    written
-}
-
-/// v1 `sweepExpiredFiles` (:625-641): files (and partials) older than the TTL by mtime.
-fn sweep_files(dir: &Path, now: i64) -> usize {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    let mut removed = 0;
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        let partial = name.ends_with(".partial");
-        let hex = name.strip_suffix(".partial").unwrap_or(name);
-        if hex.len() != 32 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-            continue;
-        }
-        // A partial copy is left only by a write that ended badly: gone after a minute, not a day.
-        let keep_for = if partial {
-            super::store::STALE_TEMPORARY_MS
-        } else {
-            SECRET_REF_TTL_MS
-        };
-        let modified = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as i64);
-        if modified.is_some_and(|mtime| now - mtime <= keep_for) {
-            continue;
-        }
-        if std::fs::remove_file(entry.path()).is_ok() {
-            removed += 1;
-        }
-    }
-    removed
 }
 
 #[cfg(test)]

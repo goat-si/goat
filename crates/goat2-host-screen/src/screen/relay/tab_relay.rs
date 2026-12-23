@@ -157,6 +157,8 @@ impl TabRelay {
             environment: OnceLock::new(),
             state: Arc::default(),
             owners_tx: tokio::sync::broadcast::channel(4096).0,
+            list_changed: tokio::sync::watch::channel(0).0,
+            started_at: Instant::now(),
             live_frames_signal: OnceLock::new(),
             surface_icon_store: OnceLock::new(),
             tab_favicons: Mutex::new(HashMap::new()),
@@ -274,7 +276,36 @@ impl TabRelay {
         blocked_hosts: bool,
         tabs_available: bool,
     ) -> u64 {
+        self.attach_desktop(
+            epoch,
+            sink,
+            DesktopCaps {
+                guide,
+                blocked_hosts,
+                tabs_available,
+                tab_list: false,
+                tabs_listed: false,
+            },
+        )
+    }
+
+    /// [Self::attach] with everything the attach listed. A new desktop process closes the tabs of the one before it,
+    /// and a desktop that lists its tabs starts doing so ([tab_list]).
+    pub fn attach_desktop(
+        &self,
+        epoch: ScreenRelayEpoch,
+        sink: RelaySink,
+        caps: DesktopCaps,
+    ) -> u64 {
+        let DesktopCaps {
+            guide,
+            blocked_hosts,
+            tabs_available,
+            tab_list,
+            ..
+        } = caps;
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.begin_list(&mut state, &epoch, tab_list);
         if state.current.is_some() {
             self.unknown_owners(&mut state);
         }
@@ -401,7 +432,10 @@ impl TabRelay {
             // complete set. Fence all records for this host lifetime rather than guess.
             state.owners_poisoned = true;
             self.unknown_owners(state);
-            state.owners.retain(|key, _| state.tabs.contains_key(key));
+            let (tabs, headless) = (&state.tabs, &state.list.headless);
+            state
+                .owners
+                .retain(|key, _| tabs.contains_key(key) || headless.contains(key));
         }
         let owner = if state.owners_poisoned {
             BrowserTabOwner::Indeterminate
@@ -457,6 +491,7 @@ impl TabRelay {
         if closed {
             let _ = self.owners_tx.send(record);
             state.owners.remove(&key);
+            state.list.headless.remove(&key);
         } else {
             state.owners.insert(key, record.clone());
             let _ = self.owners_tx.send(record);
@@ -464,11 +499,12 @@ impl TabRelay {
     }
 
     pub(super) fn unknown_owners(&self, state: &mut State) {
+        // A headless tab is in another browser: a desktop that goes away changes nothing about it.
         let live: Vec<_> = state
             .owners
-            .values()
-            .filter(|entry| !entry.closed)
-            .map(|entry| entry.tab_ref.clone())
+            .iter()
+            .filter(|(key, entry)| !entry.closed && !state.list.headless.contains(*key))
+            .map(|(_, entry)| entry.tab_ref.clone())
             .collect();
         for tab in live {
             self.publish_owner(
@@ -494,19 +530,7 @@ impl TabRelay {
     ) -> (Vec<TabOwner>, tokio::sync::broadcast::Receiver<TabOwner>) {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let rx = self.owners_tx.subscribe();
-        let key = self.thread_key(thread);
-        let owners = state
-            .owners
-            .values()
-            .filter(|entry| {
-                !entry.closed
-                    && key
-                        .as_ref()
-                        .is_some_and(|key| entry.tab_ref.thread_id.as_str() == key.as_str())
-            })
-            .cloned()
-            .collect();
-        (owners, rx)
+        (self.thread_records(&state, thread, |_| true), rx)
     }
 
     /// An answer from the connection with attachment seq. An answer from another connection, for
@@ -816,8 +840,9 @@ impl TabRelay {
             if state.refusal(tab_ref).is_some() {
                 return true;
             }
-            state.learn(tab_ref, matches!(reset, Some(ScreenTabReset::Closed)));
             let closed = matches!(reset, Some(ScreenTabReset::Closed));
+            state.learn(tab_ref, closed);
+            state.name_tab(tab_ref);
             let owner = match controller {
                 Some(ScreenTabController::Agent) if !closed => BrowserTabOwner::Agent,
                 Some(ScreenTabController::Human) if !closed => BrowserTabOwner::Person,

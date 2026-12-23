@@ -10,6 +10,7 @@
 //   Oilpan through the unified heap). No --js-flags / --expose-gc switch is ever set, so no other renderer (a guest
 //   <webview> in a browser partition included) gets a GC hook, and guestPreload.cts has no reclaim channel.
 import {
+  IDLE_RECLAIM,
   createIdleMemoryReclaimer,
   parseMemorySample,
   parseRendererActivity,
@@ -75,7 +76,10 @@ export interface IdleMemoryReclaim<E extends ReclaimIpcEvent> {
   activity(event: E, payload: unknown): void;
   /** goat2:renderer-memory-sample */
   sample(event: E, payload: unknown): void;
-  /** Immediate pressure-driven reclaim across all live attached windows (H-23 watchdog). */
+  /**
+   * Pressure-driven reclaim across all live attached windows (H-23 watchdog); answers how many gave memory back now. A
+   * warning clears a web cache worth clearing. Critical runs each window's full reclaim within that window's cooldown.
+   */
   reclaimOnMemoryPressure(severity: "warning" | "critical"): Promise<number>;
   reclaimerFor(contents: unknown): IdleMemoryReclaimer | null;
 }
@@ -227,10 +231,13 @@ export function createIdleMemoryReclaim<E extends ReclaimIpcEvent>(options: Idle
       let count = 0;
       for (const entry of [...entries.values()]) {
         if (entry.contents.isDestroyed()) continue;
-        await probe(entry, "clear-web-cache");
         if (severity === "critical") {
-          await collectGarbage(entry.contents);
+          if (await entry.reclaimer.pressure()) count += 1;
+          continue;
         }
+        const held = await probe(entry, "sample");
+        if (held === null || held.webCacheReclaimableBytes < IDLE_RECLAIM.webCacheBytes) continue;
+        await probe(entry, "clear-web-cache");
         count += 1;
       }
       return count;

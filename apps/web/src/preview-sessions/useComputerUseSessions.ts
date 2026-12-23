@@ -2,8 +2,8 @@ import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from "r
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import { isKnownTurnItem, type ScreenCellImageRef, type ScreenTargetLabel } from "@goat2/contracts-rs";
 import { extractBrowserTabIdFromCursorTargetId, extractRuntimeTabId, isBrowserTabCursorTargetId, isPhoneCursorTargetId } from "../host/agentCursor.ts";
-import { useOptionalHostClient } from "../host/HostProvider.tsx";
-import { deriveThread, emptyState, type HostState } from "../host/store.ts";
+import { deriveThreadCached, useOptionalHostClient } from "../host/HostProvider.tsx";
+import { emptyState, type HostState } from "../host/store.ts";
 import { changedCardKeys, isPublishedReplacement } from "../host/cardRevisions.ts";
 import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -101,8 +101,9 @@ const readNoActive = () => NO_ACTIVE;
  * their views; `ids` lists only local ones, the threads this hook subscribes itself (a remote card shows once its view
  * is loaded by the thread that shows it).
  * PERF-P0-05: a result changes only with what its readers use from a card (id, title, run, archive, fence, machine)
- * or with a view, so a running thread's routine frame (updatedAt, seqs, latest answer, context usage) keeps the result
- * and its cards as they were when it was made.
+ * or with the parts of a view they use (its lines, running items and checkpoint fold), so a running thread's routine
+ * frame (updatedAt, seqs, latest answer, context usage) or its streamed text keeps the result, its cards and its views as
+ * they were when it was made: a reader of state.threads here must not read a view's streaming text.
  */
 export function createActiveProjection() {
   let lastSnapshot: WeakRef<HostSnapshotLike> | undefined;
@@ -166,7 +167,7 @@ export function createActiveProjection() {
       const card = cards[key];
       if (!card) continue;
       const view = snapshot.state.threads[key];
-      nextInputs.push(key, card.id, card.activeRunId, card.title, card.archivedAt, card.fenced ?? null, card.machine ?? null, view, view?.running, view?.lines);
+      nextInputs.push(key, card.id, card.activeRunId, card.title, card.archivedAt, card.fenced ?? null, card.machine ?? null, view !== undefined, view?.running, view?.lines, view?.checkpointFold);
     }
     if (inputs.length === nextInputs.length && nextInputs.every((value, i) => value === inputs[i])) return result;
     inputs = nextInputs;
@@ -287,7 +288,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
     const images = screenCellImagesByToolItem(view.lines);
     const engines = browserEnginesByToolItem(view.lines);
     const latestImages = new Map<string, ScreenCellImageRef>();
-    const openHandoff = deriveThread(view).openRequests.find((req) => req.kind === "handoff");
+    const openHandoff = deriveThreadCached(view).openRequests.find((req) => req.kind === "handoff");
     const handoffReason = openHandoff
       ? (openHandoff.handoff?.title.trim() || openHandoff.summary.trim() || undefined)
       : undefined;
@@ -638,10 +639,19 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
       }
     }
   }
+  // Per-thread watches: only a thread whose run started or ended is watched or released. Releasing them all on every change
+  // evicted most of their transcripts (closed threads are kept for a few only), and the host sent them again in full.
+  const watches = useRef(new Map<string, () => void>());
   useEffect(() => {
     if (!client) return;
-    const unwatch = activeIds ? activeIds.split("\0").map((id) => client.watchThread(id)) : [];
-    return () => { for (const stop of unwatch) stop(); };
+    const held = watches.current;
+    const wanted = new Set(activeIds ? activeIds.split("\0") : []);
+    for (const [id, stop] of held) {
+      if (wanted.has(id)) continue;
+      held.delete(id);
+      stop();
+    }
+    for (const id of wanted) if (!held.has(id)) held.set(id, client.watchThread(id));
   }, [client, activeIds]);
   useEffect(() => {
     if (!client) return;
@@ -653,7 +663,14 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
       });
     });
     const reset = client.subscribeAgentCursorReset((threadId) => setCursors((previous) => threadId === null ? [] : previous.filter((entry) => entry.threadId !== threadId)));
-    return () => { off(); reset(); };
+    const held = watches.current;
+    return () => {
+      off();
+      reset();
+      // Unmounted, or another client: its watches are taken again above.
+      for (const stop of held.values()) stop();
+      held.clear();
+    };
   }, [client]);
   // oxlint-disable-next-line goat/react-effect-budget -- prunes ended-run cursors and schedules one exact-expiry timer for completed CUA preview cards
   useEffect(() => {

@@ -101,6 +101,8 @@ pub trait BrowserLiveFramePort: Send + Sync {
     fn resolve_closable_tab(&self, thread_id: &ThreadId, tab_id: &str) -> Option<ScreenTabRef> {
         self.resolve_live_tab(thread_id, Some(tab_id))
     }
+    /// A close named a tab that no longer resolves: tell the clients that still show it.
+    fn note_tab_gone(&self, _thread_id: &ThreadId, _tab_id: &str) {}
     async fn send_live_frame(
         &self,
         thread_id: &ThreadId,
@@ -137,6 +139,10 @@ impl BrowserLiveFramePort for FallbackTabPort {
 
     fn resolve_closable_tab(&self, thread_id: &ThreadId, tab_id: &str) -> Option<ScreenTabRef> {
         FallbackTabPort::resolve_closable_tab(self, thread_id, tab_id)
+    }
+
+    fn note_tab_gone(&self, thread_id: &ThreadId, tab_id: &str) {
+        FallbackTabPort::note_tab_gone(self, thread_id, tab_id);
     }
 
     async fn send_live_frame(

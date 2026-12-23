@@ -321,13 +321,13 @@ pub(super) async fn handle_secret_fill(
             let thread_id = thread.as_str().to_owned();
             let fill_origin = origin.clone();
             let outcome = secrets
-                .use_login(fill_target, |login| {
+                .use_login(fill_target, |mut login| {
                     let refused_slot = &refused_before_send;
                     let reported_slot = &reported;
                     async move {
                         let (Some(username), Some(password)) = (
-                            ScreenRelaySecretValue::new(login.username),
-                            ScreenRelaySecretValue::new(login.password),
+                            ScreenRelaySecretValue::new(std::mem::take(&mut login.username)),
+                            ScreenRelaySecretValue::new(std::mem::take(&mut login.password)),
                         ) else {
                             *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((
                                 refused(

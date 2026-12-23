@@ -198,6 +198,50 @@ extern "C" fn isolate_pen_before_main() {
 #[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
 static ISOLATE_PEN_BEFORE_MAIN: extern "C" fn() = isolate_pen_before_main;
 
+/// Gives this process, and every host it starts, a secret vault that lives in memory only
+/// (GOAT2_VAULT_BACKEND=ephemeral-memory-only), and removes inherited vault keys. A test of another backend passes it
+/// to ManagedSecretsVault::open_with_backend, or sets the variable on its own command.
+///
+/// Why: the default backend is the system keyring. Tests that open a vault would fill the developer's real macOS
+/// keychain with test keys and raise its dialogs, and would find no keyring at all on headless Linux CI.
+///
+/// Like [isolate_git_config], it already ran before `main` in every test binary that links this crate. `cargo run`
+/// and the packaged host do not link it and keep the real backend.
+pub fn isolate_vault() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: as in isolate_git_config, the first call runs before main, while the process has one thread.
+        unsafe {
+            for name in [
+                "GOAT2_VAULT_KEY_SECRET",
+                "GOAT2_VAULT_PASSPHRASE_SECRET",
+                "GOAT2_KEYCHAIN_MASTER_KEY_HEX",
+                "GOAT2_REQUIRE_OS_KEYCHAIN",
+            ] {
+                std::env::remove_var(name);
+            }
+            std::env::set_var("GOAT2_VAULT_BACKEND", "ephemeral-memory-only");
+        }
+    });
+}
+
+extern "C" fn isolate_vault_before_main() {
+    isolate_vault();
+}
+
+/// Runs [isolate_vault] before `main` (same initializer table as [ISOLATE_GIT_BEFORE_MAIN]).
+#[used]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android", target_os = "freebsd"),
+    unsafe(link_section = ".init_array")
+)]
+#[cfg_attr(
+    target_vendor = "apple",
+    unsafe(link_section = "__DATA,__mod_init_func")
+)]
+#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
+static ISOLATE_VAULT_BEFORE_MAIN: extern "C" fn() = isolate_vault_before_main;
+
 extern "C" fn keep_tracing_callsites_before_main() {
     keep_tracing_callsites_live();
 }

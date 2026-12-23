@@ -5,6 +5,7 @@
 // 2b subset of the v1 PreviewManager service :3362-3473, incl. startRecording / stopRecording / saveRecording /
 // subscribeRecordingInputs). GOAT 2: subscribeRecordingPrivate, and a closed tab's recording ends with the tab.
 import { redactAxTreePasswords } from "@goat2/browser-core";
+import { createAgentTabIdleThrottle } from "./AgentTabIdleThrottle.ts";
 import { createAnnotationCapture } from "./AnnotationCapture.ts";
 import type { BeforeUnloadPrompt, JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
 import { createControlSessions } from "./ControlSession.ts";
@@ -134,7 +135,9 @@ export const createPreviewManager = (
     store.set(tabId, next);
     store.emitIfCurrent(tabId, next);
   };
+  const idleThrottle = createAgentTabIdleThrottle({ port, store, busy: (tabId) => input.isAgentInjectingInput(tabId) || tabs.hasOpenDialog(tabId) });
   const clearAgentActivity = (tabId: string, emitFalse = false): void => {
+    idleThrottle.forget(tabId);
     const timer = agentRenderingGraceTimers.get(tabId);
     if (timer !== undefined) {
       port.clearTimeout(timer);
@@ -149,6 +152,7 @@ export const createPreviewManager = (
     if (emitFalse) publishAgentActive(tabId, false);
   };
   const handleAgentActivityChange = (tabId: string, active: boolean): void => {
+    idleThrottle.activity(tabId, active);
     if (active) {
       const pendingTimer = agentRenderingGraceTimers.get(tabId);
       if (pendingTimer !== undefined) {
@@ -210,7 +214,7 @@ export const createPreviewManager = (
     requireWebContents: (tabId) => tabs.requireWebContents(tabId),
     isClosing: (tabId) => tabs.isClosing(tabId),
     resolvePopup: (tabId) => tabs.getPopup(tabId),
-    mustStayAwake,
+    mustStayAwake: (tabId) => mustStayAwake(tabId) && !idleThrottle.resting(tabId),
   });
   const liveFrames = createLiveFrameCapture({
     port,
@@ -315,6 +319,7 @@ export const createPreviewManager = (
   const registerWebview = async (tabId: string, webContentsId: number): Promise<void> => {
     detachFindListener(tabId);
     await tabs.registerWebview(tabId, webContentsId);
+    if (automation.isAgentTab(tabId)) idleThrottle.guestRegistered(tabId);
     if (store.get().get(tabId)?.webContentsId !== webContentsId) return;
     const wc = port.fromId(webContentsId);
     if (wc && !wc.isDestroyed()) attachFindListener(tabId, wc);
@@ -387,7 +392,7 @@ export const createPreviewManager = (
   const axWarm = new Map<string, ReturnType<typeof setTimeout>>();
   const automation = createAutomationPorts({
     egress,
-    onAgentActivityChange: handleAgentActivityChange,
+    onAgentActivityChange: handleAgentActivityChange, onAgentTouch: idleThrottle.touch,
     tabs: {
       state: (tabId) => {
         const stored = store.get().get(tabId);

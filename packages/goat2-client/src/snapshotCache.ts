@@ -13,6 +13,8 @@ import { foldedTurnsFrom } from "./threadSync.ts";
 export const SNAPSHOT_CACHE_DEBOUNCE_MS = 2_000;
 /** How long a debounced write may wait for an idle moment before it runs anyway. */
 export const SNAPSHOT_CACHE_IDLE_TIMEOUT_MS = 1_000;
+/** How often a lazy save is written while requests keep coming (a steady card feed asks on every push). */
+export const SNAPSHOT_CACHE_LAZY_MS = 30_000;
 /** Maximum cards cached (waiting, running, pinned, bot, then the most recently updated ones; cardCache.ts). */
 export const CACHE_CARDS_MAX = 200;
 /** Maximum thread transcripts cached (never serializes up to 200 watched threads). */
@@ -40,6 +42,8 @@ export interface SnapshotCacheStoreOptions<TimerHandle, IdleHandle> {
 export interface SnapshotCacheStore<Snapshot> {
   load(): Snapshot | null;
   save(snapshot: Snapshot): void;
+  /** Builds and writes at most once per SNAPSHOT_CACHE_LAZY_MS; null from build keeps the stored copy. */
+  saveLazily(build: () => Snapshot | null): void;
   /** Drops the pending write and what is stored (a host that refused this device, P1-01.5). */
   clear(): void;
   /** The refusal remembered across restarts, offline too, until the host accepts this device again. */
@@ -62,18 +66,28 @@ export function createSnapshotCacheStore<Snapshot, TimerHandle = unknown, IdleHa
   let timer: { handle: TimerHandle } | null = null;
   let idleRun: { handle: IdleHandle } | null = null;
   let flushBound = false;
+  let lazy: { build: () => Snapshot | null; timer: TimerHandle } | null = null;
 
   const cancelScheduled = () => {
     if (timer !== null) { timers.clearTimeout(timer.handle); timer = null; }
     if (idleRun !== null && idle) { idle.cancel(idleRun.handle); idleRun = null; }
   };
+  const dropLazy = () => {
+    if (lazy !== null) timers.clearTimeout(lazy.timer);
+    lazy = null;
+  };
   const flush = () => {
     cancelScheduled();
-    if (pending === null) return;
-    const { snapshot } = pending;
+    // A waiting lazy save is newer than the pending snapshot (a direct save drops the lazy one before it).
+    const waiting = lazy;
+    dropLazy();
+    let built: Snapshot | null = null;
+    try { built = waiting?.build() ?? null; } catch { /* best effort: the stored copy stays, and the next save tries again */ }
+    const next = built !== null ? { snapshot: built } : pending;
     pending = null;
-    saveStoredJson(storage, key, snapshot);
+    if (next !== null) saveStoredJson(storage, key, next.snapshot);
   };
+  const bind = () => { if (!flushBound && bindFlush) flushBound = bindFlush(flush); };
   const attempt = (op: (port: StoragePort) => void) => { try { op(storage()); } catch { /* best effort */ } };
   const runWhenIdle = () => {
     timer = null;
@@ -86,13 +100,21 @@ export function createSnapshotCacheStore<Snapshot, TimerHandle = unknown, IdleHa
     load: () => loadStoredJson<Snapshot | null>(storage, key, () => null),
     save(snapshot) {
       pending = { snapshot };
+      // This snapshot is newer than anything a waiting lazy save was asked for.
+      dropLazy();
       if (debounceMs <= 0) { flush(); return; }
-      if (!flushBound && bindFlush) flushBound = bindFlush(flush);
+      bind();
       cancelScheduled();
       timer = { handle: timers.setTimeout(runWhenIdle, debounceMs) };
     },
+    saveLazily(build) {
+      bind();
+      if (lazy !== null) lazy.build = build;
+      else lazy = { build, timer: timers.setTimeout(runWhenIdle, SNAPSHOT_CACHE_LAZY_MS) };
+    },
     clear() {
       pending = null;
+      dropLazy();
       cancelScheduled();
       attempt((port) => port.removeItem(key));
     },
