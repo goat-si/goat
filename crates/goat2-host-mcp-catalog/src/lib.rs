@@ -178,9 +178,9 @@ interface App extends TargetBase { menu(path: string[], o?: { send?: boolean; ve
   windowId?: number; launched: boolean } // launched: screen.app started or reopened it
 type AppStep = { method: string; target?: Target; [arg: string]: unknown }; // click, rightClick, type, setValue, press, scroll, menu, selectText, plus text, value, key, path, ...; no points
 type AppBatch = { ok: boolean; verdict: string; completedSteps: number; halted: boolean; nothingSent: boolean; steps: object[]; settle?: object; observation?: Observation };
-// batch checks every step before the first is sent and stops at the first that fails; steps has one result each.
-// It throws, nothing sent, on secret fills, copy/cut/paste, password fields, foreground delivery and quit, lock or app-switch keys. This machine only.
-// Repeated labels (apps): { name: "Delete", rowAnchor: "Bob" } or { name, nearLabel }, text beside it; else ambiguous_target, nothing sent.
+// batch checks every step before the first is sent and stops at the first failure; steps has one result each.
+// It throws, nothing sent, on secret fills, copy/cut/paste, password fields, foreground input and quit, lock or app-switch keys. This machine only.
+// Repeated labels (apps): { name: "Delete", rowAnchor: "Bob" } or { name, nearLabel }, text beside it; else ambiguous_target.
 declare const screen: {
   // Native apps and browser dialogs only; web pages in any browser go through tab()/openTab(), never app().
   // app() without window_id: a running app with one window on screen binds it, never opening another; several
