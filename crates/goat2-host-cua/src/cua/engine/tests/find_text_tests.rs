@@ -409,7 +409,7 @@ for line in sys.stdin:
     elif req["method"] == "findWindowText" and params["query"] == "slow":
         open({asked:?}, "w").close()
         while not os.path.exists({go:?}):
-            time.sleep(0.01)
+            time.sleep(0.01)  # discipline-allow: test-fixed-sleep polls until the test opens the gate
         send({{"id": req["id"], "result": {{"budgetMs": params["budgetMs"]}}}})
     elif req["method"] == "findWindowText":
         send({{"id": req["id"], "error": {{"code": "private", "message": "x"}}}})
@@ -447,11 +447,14 @@ for line in sys.stdin:
         }
     };
     let dropped = tokio::spawn(ask("slow", Duration::from_secs(60)));
-    let limit = std::time::Instant::now() + Duration::from_secs(10);
-    while !asked.exists() {
-        assert!(std::time::Instant::now() < limit, "the service never got the request");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !asked.exists() {
+            // discipline-allow: test-fixed-sleep polls for the service's own sign, within a bound
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the service never got the request");
     dropped.abort();
     let late = ask("other", Duration::from_millis(200)).await;
     assert_eq!(
