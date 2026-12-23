@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
@@ -63,6 +64,7 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
@@ -159,12 +161,17 @@ class Beta21ComposerBannersSlashBgWorkTest {
     fun p111_anActiveGoalCanBePausedAndCleared() {
         val client = HostClient(running(), card = """"activeRunId":"run-1","goal":{"objective":"Ship the beta","status":"active","checks":2}""")
         mountedThread(client = client) {
-            waitUntil { findByText("Ship the beta") != null }
-            assertNotNull(findByText("Pursuing goal · 2 checks"))
-            assertNull(findByDescription("Resume goal"))
-            clickDescription("Pause goal")
+            waitUntil { findByText("Pursuing goal") != null }
+            clickText("Pursuing goal")
+            assertNotNull("The sheet shows all of the goal", findByText("Ship the beta"))
+            assertNull(findByText("Resume"))
+            clickText("Pause")
             waitUntil { client.calls("goal_control").size == 1 }
-            clickDescription("Clear goal")
+            waitUntil { findByText("Clear goal")?.config?.contains(SemanticsProperties.Disabled) == false }
+            clickText("Clear goal")
+            assertNotNull("Clear asks first", findByText("Clear this goal?"))
+            assertEquals("Nothing is cleared yet", 1, client.calls("goal_control").size)
+            clickLastText("Clear goal")
             waitUntil { client.calls("goal_control").size == 2 }
             assertEquals(listOf("pause", "clear"), client.calls("goal_control").map { it.getString("action") })
         }
@@ -175,8 +182,9 @@ class Beta21ComposerBannersSlashBgWorkTest {
         val client = HostClient(idle(), card = """"goal":{"objective":"Ship the beta","status":"paused"}""")
         mountedThread(client = client) {
             waitUntil { findByText("Goal paused") != null }
-            assertNull(findByDescription("Pause goal"))
-            clickDescription("Resume goal")
+            clickText("Goal paused")
+            assertNull(findByText("Pause"))
+            clickText("Resume")
             waitUntil { client.calls("goal_control").isNotEmpty() }
             assertEquals("resume", client.calls("goal_control").single().getString("action"))
         }
@@ -219,7 +227,7 @@ class Beta21ComposerBannersSlashBgWorkTest {
         assertFalse(hasTextContaining("Persistence mode"))
         assertFalse(hasTextContaining("goal"))
         assertNull(findByText("Retry"))
-        assertNull(findByDescription("Stop background work"))
+        assertFalse(hasTextContaining("Running:"))
     }
 
     @Test
@@ -320,14 +328,15 @@ class Beta21ComposerBannersSlashBgWorkTest {
     @Test
     fun p181_anIdleParentShowsItsRunningChildAndCanOpenAndStopIt() {
         val client = HostClient(idle(), childRunning = true)
-        val navigator = navigator(GoatRouteName.ThreadBackgroundWork)
+        val navigator = navigator(GoatRouteName.Thread)
         mountedThread(client = client, navigator = navigator) {
-            waitUntil { findByDescription("Stop background work") != null }
-            clickText("Waiting · Write the tests")
-            assertEquals(GoatRoute.ThreadBackgroundWork(GoatThreadRef(env, rawThread)), navigator.topRoute)
-            clickDescription("Stop background work")
-            waitUntil { client.stopped.size == 2 }
-            assertEquals(listOf(client.childKey, threadKey), client.stopped.toList())
+            waitUntil { findByDescription("Stop the agents") != null }
+            clickText("Agents 1/1")
+            clickText("Write the tests")
+            assertEquals(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(env, "thr-child"))), navigator.topRoute)
+            clickDescription("Stop the agents")
+            waitUntil { client.stopped.isNotEmpty() }
+            assertEquals("Only the agent", listOf(client.threadKey(env, "thr-child")), client.stopped.toList())
             assertNotNull("Stop stays pending until the work is gone", findByText("Stopping…"))
         }
     }
@@ -338,17 +347,19 @@ class Beta21ComposerBannersSlashBgWorkTest {
         val goal = """"goal":{"status":"active","objective":"Card is loaded"}"""
         val reconnecting = HostClient(idle(), card = """"activeRunId":"run-1",$process,$goal""", childRunning = true)
         mountedThread(client = reconnecting) {
-            waitUntil { findByText("Card is loaded") != null }
-            assertNull("The card names a run before the snapshot does", findByDescription("Stop background work"))
+            waitUntil { hasTextContaining("Goal set") }
+            clickDescription("Stop the agents")
+            waitUntil { reconnecting.stopped.isNotEmpty() }
+            assertEquals("The card names a run before the snapshot does", listOf(reconnecting.threadKey(env, "thr-child")), reconnecting.stopped.toList())
         }
         val client = HostClient(running(), card = "$process,$goal")
         val done = idle()
         mountedThread(client = client) {
-            waitUntil { findByText("Card is loaded") != null }
-            assertNull("Stop here would end the turn", findByDescription("Stop background work"))
+            waitUntil { hasTextContaining("Pursuing goal") }
+            assertNull("Stop here would end the turn", findByDescription("Stop the background work"))
             client.thread.value = done
-            waitUntil { findByText("Running · npm run dev") != null }
-            clickDescription("Stop background work")
+            waitUntil { hasTextContaining("Running: npm run dev") }
+            clickDescription("Stop the background work")
             waitUntil { client.stopped.isNotEmpty() }
             assertEquals(listOf(threadKey), client.stopped.toList())
         }
@@ -515,7 +526,7 @@ class Beta21ComposerBannersSlashBgWorkTest {
         val operations = ThreadOperationsController(client, threadKey, GoatThreadRef(env, rawThread), backgroundScope, feedback::add)
         operations.stopBackgroundWork(listOf(ThreadBackgroundTask(client.childKey, "Write the tests", true, client.childKey)))
         runCurrent()
-        assertEquals("The other targets are still stopped", listOf(client.childKey, threadKey), client.stopped.toList())
+        assertEquals("The other targets are still stopped", listOf(threadKey, client.childKey), client.stopped.toList())
         assertEquals(listOf("Could not stop Write the tests (Busy)"), feedback)
         assertTrue(operations.pending.value.stoppingTaskIds.isEmpty())
     }
@@ -726,10 +737,12 @@ class Beta21ComposerBannersSlashBgWorkTest {
         }
     }
 
+    @OptIn(ExperimentalComposeUiApi::class)
     private class Harness(private val root: RootForTest) {
         fun idle() = repeat(6) {
             Snapshot.sendApplyNotifications()
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            roots().forEach { it.measureAndLayoutForTest() }
         }
 
         fun shownDialogs(): Int = ShadowDialog.getShownDialogs().count { it.isShowing }
@@ -748,12 +761,16 @@ class Beta21ComposerBannersSlashBgWorkTest {
             if (view is ViewGroup) for (i in 0 until view.childCount) roots(view.getChildAt(i), out)
         }
 
-        private fun nodes(): List<SemanticsNode> {
-            fun walk(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::walk)
+        private fun roots(): List<RootForTest> {
             val all = mutableListOf(root)
             ShadowDialog.getShownDialogs().filter { it.isShowing }.forEach { roots(it.window?.decorView, all) }
             popupRoots().forEach { roots(it, all) }
-            return all.distinct().flatMap { walk(it.semanticsOwner.rootSemanticsNode) }
+            return all.distinct()
+        }
+
+        private fun nodes(): List<SemanticsNode> {
+            fun walk(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::walk)
+            return roots().flatMap { walk(it.semanticsOwner.rootSemanticsNode) }
         }
 
         private fun popupRoots(): List<View> =
@@ -769,6 +786,7 @@ class Beta21ComposerBannersSlashBgWorkTest {
             nodes().firstOrNull { text in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
 
         fun clickText(text: String) = click(requireNotNull(findByText(text)) { "No text '$text'" })
+        fun clickLastText(text: String) = click(nodes().last { n -> n.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == text } })
         fun clickDescription(text: String) = click(requireNotNull(findByDescription(text)) { "No description '$text'" })
 
         private fun click(node: SemanticsNode) {

@@ -654,6 +654,7 @@ async fn an_escalation_is_answered_by_no_other_device() {
             goat2_host_peer::rpc::PeerRpcBody::UiThreadControl {
                 frame: serde_json::from_value(frame).unwrap(),
                 from_phone: false,
+                device: None,
             },
         ),
         &hub.mesh.access,

@@ -104,7 +104,7 @@ export declare const V1BotFaceAt: ComponentType<{
   readonly imageCrop?: string | null | undefined;
   readonly main: boolean;
   readonly size: number;
-  readonly place: "rail" | "list" | "header";
+  readonly place: "rail" | "list" | "header" | "guide";
   readonly state: "idle" | "reading" | "working" | "connecting" | "waiting" | "failed" | "finished" | "sleeping";
   readonly title?: string | undefined;
   readonly seed?: string | null | undefined;

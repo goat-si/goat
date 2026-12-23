@@ -29,6 +29,7 @@ import si.goat.mobile.features.adaptive.resolveThreadCopyTarget
 import si.goat.mobile.features.adaptive.writeThreadCopyTarget
 import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
 import si.goat.mobile.features.liveview.overlay.resolve
+import si.goat.mobile.features.threads.GoalControlAction
 import si.goat.mobile.features.threads.ThreadControlOperationsClient
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadListItemMetadata
@@ -675,7 +676,7 @@ internal fun ThreadRouteHeader(
     val goalActions = resolveDefaultGoalMenuActions(
         canControlGoal = canControlGoal,
         goalState = goalState.takeUnless { it == ThreadGoalMenuState.NONE } ?: operationalCard?.goal?.menuState ?: ThreadGoalMenuState.NONE,
-        onControl = { action -> controlCoordinator?.goalControl(action) },
+        onControl = { action -> if (action == GoalControlAction.CLEAR && operations != null) operations.askToClearGoal() else controlCoordinator?.goalControl(action) },
     )
 
     val model = resolveThreadRouteHeaderModel(

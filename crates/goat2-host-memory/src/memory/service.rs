@@ -61,9 +61,11 @@ mod pressure;
 mod semantic;
 mod store_ops;
 mod sync;
+mod vector_build;
 
 use policy::*;
 use sync::*;
+use vector_build::*;
 
 /// Periodic GC interval for sync journal cleanup and incremental SQLite vacuum.
 const PERIODIC_GC_INTERVAL: Duration = Duration::from_secs(60);
@@ -412,169 +414,6 @@ impl Drop for AtomicFlagResetGuard {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum VectorRebuildOutcome {
-    /// Rebuilt in memory and atomically persisted + installed at matching `mutation_epoch`.
-    Committed { chunks: u32, cleared_stale: u32 },
-    /// Existing vector index is already compatible and no files are stale.
-    UpToDate { chunks: u32 },
-    /// A store mutation (forget/write/remove/revert/sync) occurred during embedding; the stale
-    /// in-memory build was discarded without writing to disk or modifying `vector_index`.
-    Superseded,
-    /// Embedder is not ready or rebuild was cancelled.
-    Skipped,
-}
-
-/// Rebuilds `.index/bekko-vectors.{bin,meta.json}` without holding `store` across ONNX embedding
-/// and without holding the embedder mutex across micro-batches:
-/// 1. Snapshots `(root, mutation_epoch, stale_files, chunks)` briefly under `store`.
-/// 2. Embeds in-memory in 16-chunk micro-batches, acquiring the embedder mutex only per batch and
-///    checking `cancel` between batches (writes nothing to disk).
-/// 3. Under `store`, verifies `mutation_epoch` is unchanged before committing to disk and swapping
-///    in memory — guaranteeing a concurrent Permanent Forget or edit can never be undone!
-fn rebuild_vectors_unlocked(
-    store: &Arc<Mutex<MemoryStore>>,
-    mm: &Arc<BekkoModelManager>,
-    cancel: &AtomicBool,
-    only_if_needed: bool,
-) -> Result<VectorRebuildOutcome, MemoryError> {
-    let _build_guard = mm
-        .vector_build_lock
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    if cancel.load(Ordering::Relaxed) || !mm.is_vector_ready() {
-        return Ok(VectorRebuildOutcome::Skipped);
-    }
-    let (root, snapshot_epoch, snapshot_stale, chunks, reason) = {
-        let s = store.lock().unwrap_or_else(|p| p.into_inner());
-        let current_count = s.vector_index().chunk_count();
-        let snapshot_stale = mm.status().stale_files;
-        let needs = if only_if_needed {
-            let idx = s.vector_index();
-            snapshot_stale > 0
-                || !idx.is_available()
-                || mm.with_ready_embedder(|emb| emb.is_some_and(|e| !idx.is_compatible_with(e)))
-        } else {
-            true
-        };
-        if !needs {
-            return Ok(VectorRebuildOutcome::UpToDate {
-                chunks: current_count,
-            });
-        }
-        let chunks = s.collect_vector_chunks()?;
-        let idx = s.vector_index();
-        let reason = if idx.version_mismatch() {
-            "version_bump"
-        } else if !idx.is_available() {
-            "missing_or_invalid_index"
-        } else if snapshot_stale > 0 {
-            "changed_files"
-        } else if mm.with_ready_embedder(|emb| emb.is_some_and(|e| !idx.is_compatible_with(e))) {
-            "provider_changed"
-        } else {
-            "requested"
-        };
-        (
-            s.root().to_path_buf(),
-            s.mutation_epoch(),
-            snapshot_stale,
-            chunks,
-            reason,
-        )
-    };
-
-    let Some((model_id, model_sha256, dimension, provider)) = mm.with_ready_embedder(|emb| {
-        emb.map(|e| {
-            (
-                e.model_id().to_owned(),
-                e.model_sha256().to_owned(),
-                e.dimension(),
-                e.execution_provider().unwrap_or("unknown").to_owned(),
-            )
-        })
-    }) else {
-        return Ok(VectorRebuildOutcome::Skipped);
-    };
-
-    let items = chunks
-        .iter()
-        .map(|chunk| &chunk.path)
-        .collect::<BTreeSet<_>>()
-        .len();
-    let started = Instant::now();
-    let mut build_status = goat2_contracts::MemoryVectorBuildStatus {
-        reason: reason.to_owned(),
-        provider: provider.clone(),
-        items: items.min(u32::MAX as usize) as u32,
-        chunks: chunks.len().min(u32::MAX as usize) as u32,
-        outcome: "building".to_owned(),
-        duration_ms: None,
-        error: None,
-    };
-    mm.update_vector_build(build_status.clone());
-    tracing::info!(reason, items, "semantic vector index build started");
-    let result: Result<VectorRebuildOutcome, MemoryError> = (|| {
-        let built = goat2_memory::semantic::VectorIndex::build_in_memory_batched(
-            &root,
-            &model_id,
-            &model_sha256,
-            dimension,
-            &chunks,
-            Some(cancel),
-            |texts| {
-                mm.with_ready_embedder(|emb| match emb {
-                    Some(e) => e.embed(texts),
-                    None => Err(MemoryError::IndexUnavailable(
-                        "embedder unloaded during vector rebuild".to_owned(),
-                    )),
-                })
-            },
-        )?;
-
-        if cancel.load(Ordering::Relaxed) {
-            return Ok(VectorRebuildOutcome::Skipped);
-        }
-
-        let mut s = store.lock().unwrap_or_else(|p| p.into_inner());
-        match s.commit_rebuilt_vector_index(snapshot_epoch, built)? {
-            Some(chunks) => Ok(VectorRebuildOutcome::Committed {
-                chunks,
-                cleared_stale: snapshot_stale,
-            }),
-            None => Ok(VectorRebuildOutcome::Superseded),
-        }
-    })();
-    let duration_ms = started.elapsed().as_millis() as u64;
-    // ONNX Runtime freed each run's tensors to glibc, which keeps them (PERF-P0-01).
-    goat2_host_kit::heap::release_free_heap();
-    build_status.duration_ms = Some(duration_ms.min(u32::MAX as u64) as u32);
-    build_status.outcome = match &result {
-        Ok(VectorRebuildOutcome::Committed { .. }) => "committed",
-        Ok(VectorRebuildOutcome::Superseded) => "superseded",
-        Ok(VectorRebuildOutcome::Skipped) => "cancelled",
-        Ok(VectorRebuildOutcome::UpToDate { .. }) => "up_to_date",
-        Err(_) => "failed",
-    }
-    .to_owned();
-    if let Err(err) = &result {
-        build_status.error = Some(err.to_string());
-    }
-    mm.update_vector_build(build_status);
-    match &result {
-        Ok(VectorRebuildOutcome::Committed { chunks, .. }) => {
-            tracing::info!(provider = %provider, items, chunks, duration_ms, outcome = "committed", "semantic vector index build finished")
-        }
-        Ok(other) => {
-            tracing::info!(provider = %provider, items, chunks = chunks.len(), duration_ms, outcome = ?other, "semantic vector index build finished")
-        }
-        Err(err) => {
-            tracing::info!(provider = %provider, items, chunks = chunks.len(), duration_ms, error = %err, "semantic vector index build failed")
-        }
-    }
-    result
-}
-
 impl MemoryService {
     /// Opens `<data_dir>/memory/` for `device_id` with initial `memory_enabled` and
     /// `memory_sync_enabled` flags.
@@ -761,12 +600,10 @@ impl MemoryService {
             .unwrap_or_else(|p| p.into_inner()) = Some(resolver);
     }
 
-    /// Records that an engine session started, keeping the Bekko embedder warm while active and
-    /// triggering a non-blocking single-flight background prewarm if artifacts are already on disk
-    /// (recovering automatically after an idle auto-unload).
+    /// Counts an engine session (status only). A session start neither starts the embedding worker nor
+    /// keeps it: turn recall ([`Self::trigger_turn_prewarm`]), search and file changes do.
     pub fn on_session_started(&self) {
         self.model_manager.on_session_started();
-        self.maybe_schedule_background_prewarm();
     }
 
     /// Records that an engine session ended (the idle auto-unload counts from the last embedding call).

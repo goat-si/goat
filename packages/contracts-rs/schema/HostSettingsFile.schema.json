@@ -141,7 +141,7 @@
           "type": "boolean"
         },
         "automaticAccountSwitching": {
-          "description": "Let GOAT move work off an account that cannot take it. Default true (owner 2026-12-23).",
+          "description": "Let new work that names no account pass over accounts whose limits are used up. Off, it stops at the first\nof them and is refused until the limit ends; signed-out and paused accounts are passed over either way.\nDefault true (owner 2026-12-23).",
           "type": "boolean"
         },
         "automaticGitFetchInterval": {

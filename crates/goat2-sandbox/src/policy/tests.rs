@@ -457,6 +457,7 @@ fn ask_rules_cannot_name_what_no_approval_may_open() {
         "/etc",
         "/home/ask-test",
         "/home/ask-test/.ssh/id_ed25519",
+        "/home/ask-test/.goat2/secret-files/thr_1/0a1b",
         "/home/ask-test/.SSH/id_ed25519",
         "/home/ask-test/.aws",
         "/home/ask-test/.netrc",

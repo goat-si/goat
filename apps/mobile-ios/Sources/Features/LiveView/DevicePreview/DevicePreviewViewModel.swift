@@ -38,9 +38,9 @@ public final class DevicePreviewViewModel {
 
     public let threadId: String
     public let isRemoteThread: Bool
-    private let client: any DevicePreviewClientProtocol
+    let client: any DevicePreviewClientProtocol
     private let nowProvider: @Sendable () -> UInt64
-    private let sleeper: Sleeper
+    let sleeper: Sleeper
 
     public private(set) var loadState: DevicePreviewLoadState = .idle
     public private(set) var snapshot: DeviceServiceSnapshot?
@@ -55,6 +55,9 @@ public final class DevicePreviewViewModel {
     public private(set) var stalledMessage: String?
     public private(set) var actionError = false
     public private(set) var isShuttingDown = false
+    public internal(set) var isRemoving = false
+    /// False until the computer says it can take a device out of a thread, so an older one never shows the action.
+    public internal(set) var offersRemove = false
     public private(set) var pendingCommands: [DeviceInputCommand] = []
     public private(set) var deliveredCommandCount = 0
     /// Set when the thread has no device left; the screen closes itself (RN onClose).
@@ -131,6 +134,8 @@ public final class DevicePreviewViewModel {
 
     // MARK: Loading and selection
 
+    @ObservationIgnored private var listRevision: UInt64 = 0
+
     /// Loads the thread's devices and opens the selected one. A load that answers after stop() or after its task
     /// was cancelled changes nothing.
     public func load() async {
@@ -140,21 +145,38 @@ public final class DevicePreviewViewModel {
             let loaded = try await client.loadSnapshot(threadId: threadId)
             let reading = await client.liveAccess()
             guard !Task.isCancelled, !isStopped else { return }
-            snapshot = loaded
-            previews = ThreadDevicePreviews.previews(snapshot: loaded, threadId: threadId)
-            liveAccessGate = DeviceLiveAccessGate.gate(reading: reading, remoteThread: isRemoteThread)
-            loadState = .loaded
-            let target = ThreadDevicePreviews.selected(previews, key: selectedKey)
-            selectedKey = target?.key
-            if target == nil { shouldClose = true }
-            if let target, !liveAccessGate.isBlocked {
-                if target.key != activeStreamKey || streamStatus == .idle { restartStream(key: target.key) }
-            } else {
-                stopStream()
-            }
+            apply(loaded, reading: reading)
+            if !offersRemove, !previews.isEmpty { offersRemove = await client.canRemoveDevices() }
         } catch {
             guard !Task.isCancelled, !isStopped else { return }
             loadState = .failed(Self.message(for: error))
+        }
+    }
+
+    /// Reads the list again without a loading state. A list that cannot be read says nothing about the devices.
+    public func recheck() async {
+        let asked = listRevision
+        guard loadState == .loaded, !isStopped, !isRemoving, !isShuttingDown,
+              let loaded = try? await client.loadSnapshot(threadId: threadId) else { return }
+        let reading = await client.liveAccess()
+        // A list read since then is newer, for example after a device was taken out of the thread.
+        guard asked == listRevision, loadState == .loaded, !Task.isCancelled, !isStopped, !isRemoving, !isShuttingDown else { return }
+        apply(loaded, reading: reading)
+    }
+
+    private func apply(_ loaded: DeviceServiceSnapshot, reading: DeviceLiveAccessReading) {
+        listRevision &+= 1
+        snapshot = loaded
+        previews = ThreadDevicePreviews.previews(snapshot: loaded, threadId: threadId)
+        liveAccessGate = DeviceLiveAccessGate.gate(reading: reading, remoteThread: isRemoteThread)
+        loadState = .loaded
+        let target = ThreadDevicePreviews.selected(previews, key: selectedKey)
+        selectedKey = target?.key
+        if target == nil { shouldClose = true }
+        if let target, !liveAccessGate.isBlocked {
+            if target.key != activeStreamKey || streamStatus == .idle { restartStream(key: target.key) }
+        } else {
+            stopStream()
         }
     }
 
@@ -230,6 +252,7 @@ public final class DevicePreviewViewModel {
                 unauthorizedRefreshed = true
             }
         case .stalled(let message):
+            if message != nil, stalledMessage == nil { Task { await recheck() } }
             stalledMessage = message
             if message != nil { setInputConnected(false) }
         }
@@ -415,7 +438,7 @@ public final class DevicePreviewViewModel {
             try await client.shutdown(deviceKey: key)
         } catch {
             isShuttingDown = false
-            alert = DevicePreviewAlert(title: "Could not shut down device", message: Self.message(for: error))
+            alert = DevicePreviewAlert(title: DevicePreviewL10n.string(.shutDownFailed), message: Self.message(for: error))
             return
         }
         isShuttingDown = false
@@ -427,7 +450,7 @@ public final class DevicePreviewViewModel {
         do {
             try await client.retryHost(hostId: host.id)
         } catch {
-            alert = DevicePreviewAlert(title: "Retry \(host.label)", message: Self.message(for: error))
+            alert = DevicePreviewAlert(title: String(format: DevicePreviewL10n.string(.retryHost), host.label), message: Self.message(for: error))
             return
         }
         await load()
@@ -437,7 +460,7 @@ public final class DevicePreviewViewModel {
         do {
             try await client.inspectTools()
         } catch {
-            alert = DevicePreviewAlert(title: "Check device tool versions", message: Self.message(for: error))
+            alert = DevicePreviewAlert(title: DevicePreviewL10n.string(.checkVersions), message: Self.message(for: error))
             return
         }
         await load()
@@ -445,7 +468,7 @@ public final class DevicePreviewViewModel {
 
     public func showToolVersions() {
         alert = DevicePreviewAlert(
-            title: "Device tool versions",
+            title: DevicePreviewL10n.string(.versions),
             message: DeviceToolVersionText.dialogMessage(snapshot: snapshot, hostId: selectedPreview?.session.hostId)
         )
     }
@@ -546,6 +569,8 @@ public final class DevicePreviewViewModel {
         stopStream()
         activeStreamKey = key
         streamStatus = .error(message)
+        // The usual reason is a device that is gone.
+        Task { await recheck() }
     }
 
     private func clearFrame() {

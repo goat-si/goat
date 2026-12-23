@@ -152,6 +152,7 @@ pub(super) fn boxed_ui_thread_control<'a>(
     req_id: String,
     mut frame: goat2_contracts::ClientFrame,
     from_phone: bool,
+    device: Option<Box<goat2_host_peer::rpc::EnvelopeDevice>>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PeerRpcResponse> + Send + 'a>> {
     Box::pin(async move {
         if matches!(&frame, goat2_contracts::ClientFrame::ResolveRequest { request_id, .. } if crate::bot::escalation::is_request(request_id))
@@ -189,6 +190,11 @@ pub(super) fn boxed_ui_thread_control<'a>(
                 "Phone origin is only supported for workspace controls",
                 false,
             );
+        }
+        if let Some(device) = device {
+            let reply =
+                crate::core::commands::secret_intake::from_peer(host, &peer.node_id, device, frame);
+            return encode_ui_reply(req_id, Box::pin(reply).await);
         }
         let workspace_binding = match Box::pin(validate_peer_workspace_control(host, &frame)).await
         {
@@ -349,8 +355,22 @@ pub(super) fn route_peer_rpc_body<'a>(
     access: Option<&'a Arc<PeerAccess>>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PeerRpcResponse> + Send + 'a>> {
     match body {
-        PeerRpcBody::UiThreadControl { frame, from_phone } => {
-            boxed_ui_thread_control(host, peer, access, req_id, frame, from_phone)
+        PeerRpcBody::UiThreadControl {
+            frame,
+            from_phone,
+            device,
+        } => {
+            if let Err(message) = goat2_host_peer::rpc::envelope_device(&frame, device.as_deref()) {
+                let refused = PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::InvalidRequest,
+                    "invalid_request",
+                    message,
+                    false,
+                );
+                return Box::pin(std::future::ready(refused));
+            }
+            boxed_ui_thread_control(host, peer, access, req_id, frame, from_phone, device)
         }
         PeerRpcBody::UiThreadPanel {
             frame,
@@ -365,6 +385,19 @@ pub(super) fn route_peer_rpc_body<'a>(
         )),
         PeerRpcBody::UiSettings { frame } => Box::pin(handle_peer_rpc_ui_settings(
             host, peer, access, req_id, frame,
+        )),
+        PeerRpcBody::UiPatchProviderAccounts {
+            client_request_id,
+            driver,
+            edit,
+        } => Box::pin(handle_peer_rpc_patch_accounts(
+            host,
+            peer,
+            access,
+            req_id,
+            client_request_id,
+            driver,
+            edit,
         )),
         PeerRpcBody::UiProjects { frame } => Box::pin(handle_peer_rpc_ui_projects(
             host, peer, access, req_id, frame,
@@ -426,6 +459,44 @@ pub(super) fn route_peer_rpc_body<'a>(
             }
         }),
         body => Box::pin(handle_peer_rpc_body(host, peer, req_id, body, access)),
+    }
+}
+
+/// One change to this machine's account settings from another machine.
+async fn handle_peer_rpc_patch_accounts(
+    host: &Host,
+    peer: &Peer,
+    access: Option<&Arc<PeerAccess>>,
+    req_id: String,
+    client_request_id: String,
+    driver: String,
+    edit: goat2_contracts::ProviderAccountEdit,
+) -> PeerRpcResponse {
+    if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
+        return PeerRpcResponse::err(
+            req_id,
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Peer is not permitted to manage settings on this machine",
+            false,
+        );
+    }
+    let reply = crate::ws::remote_settings::execute_peer_patch_provider_accounts(
+        host,
+        client_request_id,
+        driver,
+        edit,
+    )
+    .await;
+    match serde_json::to_value(reply) {
+        Ok(value) => PeerRpcResponse::ok(req_id, value),
+        Err(_) => PeerRpcResponse::err(
+            req_id,
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            "The account edit result could not be encoded",
+            true,
+        ),
     }
 }
 

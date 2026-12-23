@@ -9,6 +9,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import si.goat.mobile.core.rpc.Beta18NoReplySuppression
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.OutboxMessageItem
@@ -68,6 +71,10 @@ internal fun filterVisibleFeedRows(
     }
 }
 
+/** Where [isTarget] is in the list, counted from the newest row. The list leaves some of [rows] out, so their own index does not fit. */
+internal fun feedListIndexOf(rows: List<ThreadFeedRow>, isTarget: (ThreadFeedRow) -> Boolean): Int =
+    filterVisibleFeedRows(rows).asReversed().indexOfFirst(isTarget)
+
 /**
  * Decides whether `ThreadFeedList`'s `LazyColumn(reverseLayout = true)` must immediately anchor to
  * index `0` so newly opened/populated or shrunk feeds never render blank/culled rows until an IME
@@ -85,7 +92,6 @@ internal fun shouldRecoverFeedScrollAnchor(
     currentBottomKey: String? = null,
 ): Boolean {
     if (currentRowCount <= 0) return false
-    if (firstVisibleItemIndex >= currentRowCount) return true
     if (totalItemsCount > 0 && visibleItemsCount == 0) return true
     // On first mount/open (0 -> N rows), only anchor to 0 if `listState` does not already hold an
     // active in-bounds scrolled-up position (guards against re-entry yanking after composition exit).
@@ -107,6 +113,10 @@ internal fun shouldRecoverFeedScrollAnchor(
     return false
 }
 
+/** The row to bring back: the newest one for a person who is at the end, otherwise the one nearest to where the reader was. */
+internal fun feedRecoveryTarget(firstVisibleItemIndex: Int, rowCount: Int, isOpening: Boolean, isPinned: Boolean): Int =
+    if (isOpening || isPinned) 0 else firstVisibleItemIndex.coerceIn(0, maxOf(0, rowCount - 1))
+
 /**
  * Keeps `ThreadFeedList`'s `LazyColumn(reverseLayout = true)` anchored so opening a thread,
  * streaming/appending tail rows while at the bottom, or shrinking/replacing rows never leaves the
@@ -126,7 +136,7 @@ internal fun FeedScrollAnchorGuard(
     val currentlyEmptyViewport by remember(listState) {
         derivedStateOf {
             val info = listState.layoutInfo
-            info.totalItemsCount > 0 && info.visibleItemsInfo.isEmpty()
+            info.totalItemsCount > 0 && info.visibleItemsInfo.none { it.size > 0 }
         }
     }
     val currentlyAtBottom by remember(listState) {
@@ -150,15 +160,17 @@ internal fun FeedScrollAnchorGuard(
             currentRowCount = rowCount,
             firstVisibleItemIndex = listState.firstVisibleItemIndex,
             totalItemsCount = layoutInfo.totalItemsCount,
-            visibleItemsCount = layoutInfo.visibleItemsInfo.size,
+            // A streaming answer without words yet has no height, and nobody sees it.
+            visibleItemsCount = layoutInfo.visibleItemsInfo.count { it.size > 0 },
             isScrollInProgress = listState.isScrollInProgress,
             wasPinnedToBottom = lastSettledAtBottom || currentlyAtBottom,
             previousBottomKey = prevBottomKey,
             currentBottomKey = bottomRowKey,
         )
         if (recover) {
-            listState.scrollToItem(0)
-            lastSettledAtBottom = true
+            val target = feedRecoveryTarget(listState.firstVisibleItemIndex, rowCount, isOpening = prevRowCount == 0, isPinned = lastSettledAtBottom || currentlyAtBottom)
+            listState.scrollToItem(target)
+            lastSettledAtBottom = target == 0
         } else if (!listState.isScrollInProgress) {
             lastSettledAtBottom = currentlyAtBottom
         }
@@ -195,24 +207,30 @@ internal fun uploadedAttachmentSignature(attachments: List<ComposerAttachment>):
     return uploadedIds.sorted().joinToString(",")
 }
 
+/** The request that sent the message in this row, or null when nobody named one. */
+private fun requestOf(row: ThreadFeedRow): String? = when (row) {
+    is ThreadFeedRow.PendingMessage -> row.item.clientRequestId?.trim()?.ifEmpty { null }
+    is ThreadFeedRow.Message -> if (row.message.item.kind == ThreadMessageKind.USER) AcceptedRequestIds.requestOf(row.message.item.id) else null
+    else -> null
+}
+
 /**
- * Suppresses in-flight local outbox entries (`OutboxStatus.SENDING`) whose server-echoed
- * [ThreadFeedRow.Message] already arrived in the same snapshot window, preventing transient
- * double photo bubbles and feed jumps.
+ * Takes messages out of the outbox part of the feed whose copy from the computer already shows, so nobody sees one twice.
  *
- * Never suppresses `OutboxStatus.FAILED` (retryable), `OutboxStatus.QUEUED`, or host-owned
- * server-queued items (`isServerQueuedInputId`). Text-only suppression requires the echoed user
- * message to sit at the chronological tail of the feed (no assistant reply/work after it) and
- * consumes the match 1-for-1 so repeated prompts in later turns never disappear.
+ * The request id decides, whatever came after the message. Without one the uploaded files do, and then the text of the last
+ * row, each match once. A failed message ([OutboxStatus.FAILED]) stays, because it offers Retry, and so does one that waits in
+ * the computer's own queue. A message that waits for another try goes only by its request id.
  */
 internal fun suppressEchoedOutboxItems(
     existingRows: List<ThreadFeedRow>,
     outbox: List<OutboxMessageItem>,
 ): List<OutboxMessageItem> {
     if (outbox.isEmpty() || existingRows.isEmpty()) return outbox
+    val shownRequests = existingRows.mapNotNullTo(HashSet(), ::requestOf)
     val echoedAttachmentCounts = HashMap<String, Int>()
     for (row in existingRows) {
         if (row !is ThreadFeedRow.Message || row.message.item.kind != ThreadMessageKind.USER) continue
+        if (requestOf(row) != null) continue
         val sig = uploadedAttachmentSignature(row.message.item.attachments) ?: continue
         echoedAttachmentCounts[sig] = (echoedAttachmentCounts[sig] ?: 0) + 1
     }
@@ -223,16 +241,16 @@ internal fun suppressEchoedOutboxItems(
     val tailUserText = (tailContentRow as? ThreadFeedRow.Message)
         ?.message
         ?.item
-        ?.takeIf { it.kind == ThreadMessageKind.USER && it.attachments.isEmpty() }
+        ?.takeIf { it.kind == ThreadMessageKind.USER && it.attachments.isEmpty() && AcceptedRequestIds.requestOf(it.id) == null }
         ?.body
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
     var consumedTailTextEcho = false
 
     return outbox.filterNot { pending ->
-        if (pending.status != OutboxStatus.SENDING || ThreadControlCoordinator.isServerQueuedInputId(pending.id)) {
-            return@filterNot false
-        }
+        if (pending.status == OutboxStatus.FAILED || ThreadControlCoordinator.isServerQueuedInputId(pending.id)) return@filterNot false
+        if (pending.clientRequestId != null && pending.clientRequestId in shownRequests) return@filterNot true
+        if (pending.status != OutboxStatus.SENDING) return@filterNot false
         val pendingSig = uploadedAttachmentSignature(pending.attachments)
         if (pendingSig != null) {
             val remaining = echoedAttachmentCounts[pendingSig] ?: 0
@@ -255,6 +273,7 @@ internal fun suppressEchoedOutboxItems(
 }
 
 private fun stableAttachmentRowKeyOrNull(row: ThreadFeedRow): String? {
+    requestOf(row)?.let { return "user-req:$it" }
     val attachments = when (row) {
         is ThreadFeedRow.PendingMessage -> row.item.attachments
         is ThreadFeedRow.Message -> if (row.message.item.kind == ThreadMessageKind.USER) row.message.item.attachments else emptyList()
@@ -265,9 +284,8 @@ private fun stableAttachmentRowKeyOrNull(row: ThreadFeedRow): String? {
 }
 
 /**
- * Produces strictly unique, transition-stable `LazyColumn` keys across optimistic-to-server photo
- * replacement: when a `PendingMessage` carries server-uploaded attachment IDs and is replaced by
- * its echoed server `USER` message carrying the same attachment IDs, both share one stable key so
+ * Produces strictly unique, transition-stable `LazyColumn` keys from sending to echo: when a `PendingMessage`
+ * is replaced by the computer's `USER` message of the same request, or with the same uploaded files, both share one stable key so
  * Compose reuses the `ThreadUserMessageRow` / `MessageImageCollage` subtree in-place with zero
  * teardown or blank-white flash.
  */
@@ -378,4 +396,73 @@ internal fun resolvePlainUserRowInput(
         }
     }
     else -> null
+}
+
+/**
+ * Says when the list goes to its end for a message this person just sent here. Everything else that changes the newest message
+ * leaves a reader where he is: the computer's copy of a message, one taken back from the queue, one from another device, and one that
+ * comes with an earlier page.
+ */
+internal class ThreadOwnSends(rows: List<ThreadFeedRow>) {
+    private val seen = HashSet<String>()
+
+    /** When the newest message was written that was here before. */
+    private var newestAt = Long.MIN_VALUE
+
+    init {
+        hasNew(rows)
+    }
+
+    /** True once for each new message. */
+    fun hasNew(rows: List<ThreadFeedRow>): Boolean {
+        val before = newestAt
+        rows.forEach { row -> if (row is ThreadFeedRow.Message) newestAt = maxOf(newestAt, row.message.createdAt) }
+        return rows.count { row -> ownSend(row)?.let(seen::add) == true && !(row is ThreadFeedRow.Message && row.message.createdAt < before) } > 0
+    }
+
+    private fun ownSend(row: ThreadFeedRow): String? {
+        val request = requestOf(row)
+        return when (row) {
+            is ThreadFeedRow.PendingMessage -> (request ?: row.item.id).takeUnless { ThreadControlCoordinator.isServerQueuedInputId(row.item.id) }
+            // A quick answer can put the computer's copy on screen before the waiting one was drawn.
+            is ThreadFeedRow.Message -> request?.takeIf(SentRequests::contains)
+            else -> null
+        }
+    }
+}
+
+/**
+ * Keeps the words still under a person who scrolled up inside the newest row while it is written. The list is laid out from its end, so a
+ * reply that grows would push them up, and one that is drawn shorter for a moment would pull them down. The difference goes into the
+ * scroll offset before the frame is drawn. It goes on the newest row itself: the list measures its rows without its own modifiers.
+ */
+internal fun Modifier.keepReadingPlace(listState: LazyListState, row: FeedRowGrowth): Modifier = this then Modifier.layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    row.measured(placeable.height)
+    layout(placeable.width, placeable.height) {
+        placeable.place(0, 0)
+        // Not while measuring: the list writes its own offset when it is done with its rows.
+        val growth = row.take()
+        if (growth != 0) {
+            Snapshot.withoutReadObservation {
+                val offset = listState.firstVisibleItemScrollOffset
+                if (listState.firstVisibleItemIndex == 0 && offset > 0 && !listState.isScrollInProgress) {
+                    listState.requestScrollToItem(0, (offset + growth).coerceAtLeast(1))
+                }
+            }
+        }
+    }
+}
+
+/** How much a row grew since it was placed last. */
+internal class FeedRowGrowth {
+    private var height = 0
+    private var growth = 0
+
+    fun measured(next: Int) {
+        if (height > 0) growth += next - height
+        height = next
+    }
+
+    fun take(): Int = growth.also { growth = 0 }
 }

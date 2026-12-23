@@ -59,6 +59,8 @@ mod client_frame_host_settings;
 #[macro_use]
 mod client_frame_providers_bots;
 #[macro_use]
+mod client_frame_secret_intake;
+#[macro_use]
 mod client_frame_threads_git;
 #[macro_use]
 mod client_frame_thread_reads;

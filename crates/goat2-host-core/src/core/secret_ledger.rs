@@ -70,10 +70,17 @@ pub(crate) fn secret_scope(host: &Host, thread_id: &ThreadId) -> Result<String, 
         .store
         .card(thread_id)
         .ok_or_else(|| LedgerError("thread not found".to_owned()))?;
-    Ok(match &card.project_id {
+    let scope = match &card.project_id {
         Some(project_id) => format!("project:{}", project_id.as_str()),
         None => format!("thread:{}", thread_id.as_str()),
-    })
+    };
+    // Every use of a stored secret asks for its scope first, so this one check covers them all.
+    if let Some(intake) = host.secret_intake() {
+        intake
+            .check_scope(&scope, host.secret_now_ms())
+            .map_err(|error| LedgerError(error.to_string()))?;
+    }
+    Ok(scope)
 }
 
 /// Active run of `thread_id` according to live host runtime state exclusively.

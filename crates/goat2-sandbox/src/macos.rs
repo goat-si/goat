@@ -51,7 +51,11 @@ pub fn escape_sbpl_string(input: &str) -> Result<String, SandboxError> {
     Ok(out)
 }
 
-fn push_with_macos_firmlinks(out: &mut Vec<String>, seen: &mut BTreeSet<String>, path: &str) {
+pub(crate) fn push_with_macos_firmlinks(
+    out: &mut Vec<String>,
+    seen: &mut BTreeSet<String>,
+    path: &str,
+) {
     if seen.insert(path.to_string()) {
         out.push(path.to_string());
     }
@@ -460,6 +464,12 @@ pub fn apply_seatbelt_for_homes(
     policy: &SandboxPolicy,
     homes: &[String],
 ) -> Result<(), SandboxError> {
+    load_seatbelt_profile(compile_seatbelt_profile_for_homes(policy, homes)?)
+}
+
+/// Apply profile text to the current process.
+#[cfg(target_os = "macos")]
+pub(crate) fn load_seatbelt_profile(profile: String) -> Result<(), SandboxError> {
     use std::ffi::CString;
 
     unsafe extern "C" {
@@ -471,7 +481,6 @@ pub fn apply_seatbelt_for_homes(
         fn sandbox_free_error(errorbuf: *mut libc::c_char);
     }
 
-    let profile = compile_seatbelt_profile_for_homes(policy, homes)?;
     let c_profile = CString::new(profile).map_err(|_| {
         SandboxError::SbplEscapeError("compiled SBPL profile contained an interior NUL".to_string())
     })?;
@@ -639,6 +648,9 @@ mod tests {
                 .contains("(deny file-read* (literal \"/Users/alice/.cargo/credentials.toml\"))\n")
         );
         assert!(profile.contains("(deny file-read* (subpath \"/Users/alice/.goat2/secrets\"))\n"));
+        assert!(
+            profile.contains("(deny file-read* (subpath \"/Users/alice/.goat2/secret-files\"))\n")
+        );
     }
 
     #[test]

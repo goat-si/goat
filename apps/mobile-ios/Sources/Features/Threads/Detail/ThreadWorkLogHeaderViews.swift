@@ -192,7 +192,7 @@ public struct ThreadWorkToggleRowView: View {
 
     private func toggle() {
         haptics?.selectionTick()
-        withAnimation(ThreadWorkLogMetrics.disclosureAnimation) { onToggle() }
+        onToggle()
     }
 }
 
@@ -280,7 +280,7 @@ public struct ThreadRunFoldRowView: View {
             } else {
                 Button {
                     haptics?.selectionTick()
-                    withAnimation(ThreadWorkLogMetrics.disclosureAnimation) { onToggle() }
+                    onToggle()
                 } label: {
                     HStack(spacing: 8) {
                         Text(model.label)
@@ -374,7 +374,7 @@ public struct ThreadSubagentGroupView: View {
             if model.subagents.count > 1 {
                 Button {
                     haptics?.selectionTick()
-                    withAnimation(ThreadWorkLogMetrics.disclosureAnimation) { onToggle() }
+                    onToggle()
                 } label: {
                     HStack(spacing: 12) {
                         avatars

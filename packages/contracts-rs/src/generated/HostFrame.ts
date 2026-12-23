@@ -265,6 +265,10 @@ remoteProviderSetup?: boolean,
  */
 remoteProviderFlows?: boolean,
 /**
+ * This host takes `open_secret_intake` and `answer_secret_envelope`.
+ */
+secretIntake?: boolean,
+/**
  * This host also routes machine-targeted `subscribe_storage_cleanup` and
  * `run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).
  * Clients send those frames with `machine` only when this is true: an older host drops
@@ -716,6 +720,11 @@ threadFind?: boolean,
  * in-thread conversation rewind & turn branching). Omitted when false.
  */
 conversationBranching?: boolean,
+/**
+ * True when this host answers patch_provider_accounts, for its own accounts and for those of another
+ * machine. Omitted when false, as a host before this field sends.
+ */
+multiAccountSettings?: boolean,
 /**
  * Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
  * importable state. Absent on Dev hosts or when no Dev data dir exists.

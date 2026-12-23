@@ -138,7 +138,7 @@ final class FileScreenViewModel {
         let presentation = FilePresentation(path: path, line: line)
         self.presentation = presentation
         mode = presentation.mode
-        editor = drafts.editor(scope: scope, path: path)
+        editor = drafts.editor(scope: scope, path: path, client: client as? any GoatWorkspaceFilesClientProtocol)
         // The editor hides the preview, and the text that was saved is shown as text.
         if editor != nil { mode = .source }
     }

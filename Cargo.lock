@@ -2141,6 +2141,7 @@ dependencies = [
  "goat2-host-ws",
  "goat2-memory",
  "goat2-mesh",
+ "goat2-pen-proto",
  "goat2-sandbox",
  "goat2-secret-redaction",
  "goat2-thread-store",
@@ -2367,6 +2368,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2954,6 +2956,7 @@ dependencies = [
  "goat2-host-service",
  "goat2-host-testkit",
  "goat2-mesh",
+ "goat2-pen-proto",
  "goat2-secret-redaction",
  "goat2-thread-store",
  "libc",

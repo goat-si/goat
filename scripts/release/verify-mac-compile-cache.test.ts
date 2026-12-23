@@ -10,6 +10,7 @@ import {
   GOAT2_APPLE_TEAM_ID,
   GOAT2_CLI_BINARIES,
   GOAT2_PEN_BINARIES,
+  GOAT2_SANDBOX_BINARY,
   GOAT2_SERVER_HELPERS,
   cliArchiveFileName,
   cliArchiveStem,
@@ -87,6 +88,7 @@ function makeInfoPlistXml(version: string, sha: string, bundleId: string, asarHa
   <key>GOAT2Commit</key><string>${sha}</string>
   <key>GOAT2Dirty</key><false/>
   <key>NSMicrophoneUsageDescription</key><string>Mic</string>
+  <key>NSCameraUsageDescription</key><string>Shows the screen of an iPhone or iPad connected by USB.</string>
   ${macAsarIntegrityPlistEntry(asarHash)}
 </dict></plist>`;
 }
@@ -95,6 +97,7 @@ const VALID_ENTITLEMENTS_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
   <key>com.apple.security.cs.allow-jit</key><true/>
   <key>com.apple.security.device.audio-input</key><true/>
+  <key>com.apple.security.device.camera</key><true/>
 </dict></plist>`;
 
 async function seedMacDir(dir: string): Promise<void> {
@@ -117,7 +120,7 @@ async function seedFullMockMacApp(
   await writeFile(join(appDir, "Contents", "Helpers", "GOAT 2 Computer Use (Nightly).app", "Contents", "Info.plist"), "helper");
   const asarHash = await stageAppAsarWithChunks(appDir, chunks);
   const machBuf = buildMinimalMachOBuffer("arm64");
-  for (const bin of [...GOAT2_CLI_BINARIES, "hc", ...GOAT2_PEN_BINARIES]) {
+  for (const bin of [...GOAT2_CLI_BINARIES, "hc", ...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY]) {
     await writeFile(join(appDir, "Contents", "Resources", "bin", bin), machBuf);
   }
   await writeFile(join(appDir, "Contents", "Resources", "release-public-key.pem"), TEST_PUB_PEM, "utf8");
@@ -161,7 +164,7 @@ function mockMacVerifyRunner(cacheMode: "valid" | "missing-chunk" | "stray" | "w
       return { exitCode: 0, stdout: "", stderr: `CodeDirectory v=20500 flags=0x10000(runtime)\nAuthority=Developer ID Application: GOAT Inc. (${GOAT2_APPLE_TEAM_ID})\nTeamIdentifier=${GOAT2_APPLE_TEAM_ID}\n` };
     }
     if (program === "codesign" && args[0] === "-d" && args[1] === "--entitlements") {
-      return { exitCode: 0, stdout: VALID_ENTITLEMENTS_XML, stderr: "" };
+      return { exitCode: 0, stdout: (args.at(-1) ?? "").endsWith(".app") ? VALID_ENTITLEMENTS_XML : "", stderr: "" };
     }
     if (program === "plutil") {
       const plistPath = args[args.length - 1] ?? "";
@@ -186,12 +189,12 @@ function mockMacVerifyRunner(cacheMode: "valid" | "missing-chunk" | "stray" | "w
       const rootDir = join(dest, cliStem);
       await mkdir(rootDir, { recursive: true });
       const machBuf = buildMinimalMachOBuffer("arm64");
-      for (const bin of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, "hc"]) await writeFile(join(rootDir, bin), machBuf, { mode: 0o755 });
+      for (const bin of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, "hc"]) await writeFile(join(rootDir, bin), machBuf, { mode: 0o755 });
       await writeFile(join(rootDir, "LICENSE"), "MIT\n");
       await writeFile(join(rootDir, "NOTICE"), "Notice\n");
       await writeFile(join(rootDir, "runtime-manifest.json"), JSON.stringify({
         schemaVersion: 1, version: NIGHTLY_VERSION, channel: "nightly", commit: TEST_SHA,
-        platform: "darwin", arch: "arm64", binaries: [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES],
+        platform: "darwin", arch: "arm64", binaries: [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY],
       }));
       await seedServerPieces(rootDir, "darwin", "arm64", machBuf, TEST_PUB_PEM);
       return { exitCode: 0, stdout: "", stderr: "" };
@@ -260,7 +263,7 @@ describe("packageMacRelease pre-notarization compile cache and hygiene checks (P
     const binDir = join(resDir, "bin");
     await mkdir(binDir, { recursive: true });
     await writeFile(join(appPath, "Contents", "Info.plist"), "<plist version=\"1.0\"><dict/></plist>");
-    for (const bin of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, "hc"]) {
+    for (const bin of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, "hc"]) {
       await writeFile(join(binDir, bin), `#!/bin/sh\necho ${bin}\n`, { mode: 0o755 });
     }
     await mkdir(join(resDir, "herdr-core"), { recursive: true });

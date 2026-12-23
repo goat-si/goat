@@ -67,6 +67,7 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
             let machines = botSettingsMachineSnapshot()
             guard machines.records[home] != nil, machines.statuses[home] != .online else { return state }
             state.isHomeOffline = true
+            state.isHomeConnecting = machines.statuses[home] == .connecting
             state.homeMove = homeMove(from: home, machines: machines)
             return state
         }

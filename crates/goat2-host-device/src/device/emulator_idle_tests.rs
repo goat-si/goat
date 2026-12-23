@@ -409,3 +409,17 @@ async fn simulator_ownership_idle_reclaims_owned_only() {
     );
     svc.shutdown_all().await;
 }
+
+#[tokio::test]
+async fn an_emulator_that_took_over_the_port_is_never_stopped_as_idle() {
+    let f = fixture(Some(TIMEOUT)).await;
+    f.svc.release_thread_if("t", || true).await;
+    let t0 = Instant::now();
+    f.svc.reclaim_idle_emulators_at(t0).await;
+    // No listing runs between the swap and the sweep.
+    assert!(f.fake.hub().rename_device(OWNED, "someone-elses"));
+    f.svc.reclaim_idle_emulators_at(t0 + TIMEOUT).await;
+    f.svc.reclaim_idle_emulators_at(t0 + 3 * TIMEOUT).await;
+    assert!(f.killed().is_empty(), "{:?}", f.killed());
+    f.svc.shutdown_all().await;
+}

@@ -375,8 +375,9 @@ internal class LiveGoatCoreClientRpc(
             return "Host rejected '$method'${errorCode?.let { " (code $it)" }.orEmpty()}."
         }
 
+        /** Not terminal_list: a list asked for after a close may not share the answer to one from before it. */
         private val SINGLE_FLIGHT_READ_METHODS: Set<String> = setOf(
-            "read_page", "terminal_list", "search_threads", "query_usage", "list_refs",
+            "read_page", "search_threads", "query_usage", "list_refs",
             "git_status", "git_diff", "git_log", "git_list_branches", "git_list_refs",
             "list_files", "read_file", "search_files", "diff_snapshot", "diff_file", "diff_review_comments",
             "pull_request_list", "pull_request_get", "pull_request_linked_threads",

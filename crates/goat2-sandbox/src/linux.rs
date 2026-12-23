@@ -255,6 +255,8 @@ pub mod bwrap;
 pub(crate) mod protect_ns;
 /// Syscall numbers per supported Linux architecture.
 pub mod syscalls;
+/// The Vault fence for full-access agents.
+pub mod vault_fence;
 
 /// Compile a validated [`SandboxPolicy`] into a [`LinuxSandboxPlan`] for the
 /// specified Linux architecture (denying `tgkill` unconditionally when no self PID

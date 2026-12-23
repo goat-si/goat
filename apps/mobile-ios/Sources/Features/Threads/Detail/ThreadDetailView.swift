@@ -16,7 +16,6 @@ public struct ThreadDetailView: View {
     @State private var chrome: ThreadChromeViewModel
     @State private var floating = ThreadFloatingControlModel()
     @State private var worktreeSetup = ThreadWorktreeSetupController()
-    @State private var floatingWidth: CGFloat = 0
     /// The open find bar's height with its top inset, kept above the band when the feed is short (P16N-02).
     @State private var findBarHeight: CGFloat = 0
     /// The composer's open '@' or '/' menu height (ComposerPopoverHeightKey).
@@ -70,7 +69,7 @@ public struct ThreadDetailView: View {
         ) {
             feedBody
                 .environment(\.goatActiveThreadRef, sentAttachmentThreadRef)
-                .environment(\.sentAttachmentLoader, SentAttachmentAccess.loader(viewModel.client, for: sentAttachmentThreadRef))
+                .environment(\.sentAttachmentLoader, viewModel.sentAttachmentLoader(host: SentAttachmentAccess.loader(viewModel.client, for: sentAttachmentThreadRef)))
                 .environment(\.threadFeedAttachmentURL, viewModel.threadFeedAttachmentURLResolver())
                 .environment(\.threadFeedAttachmentURLLoader, viewModel.makeThreadFeedAttachmentURLLoader())
                 .environment(\.threadFeedAttachmentURLInvalidator, viewModel.makeThreadFeedAttachmentURLInvalidator())
@@ -89,16 +88,9 @@ public struct ThreadDetailView: View {
                 // RN floats the working control over the feed above the composer and insets the list by its
                 // coverage (`ThreadDetailScreen.tsx:1603-1665`); the feed scrolls under the band.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    let background = backgroundStatus
                     ThreadFloatingControlBand(
-                        state: ThreadFloatingControlLogic.withBackgroundStop(floatingState, status: background),
+                        state: floatingState,
                         actions: floatingActions,
-                        status: background.flatMap { $0.kind == .background && $0.placement == .capsule ? $0 : nil },
-                        statusMaxWidth: ThreadFloatingControlLogic.backgroundLabelMaxWidth(
-                            availableWidth: Double(floatingWidth), control: floatingState, stopping: backgroundStopping
-                        ),
-                        onOpenStatus: openBackgroundWork,
-                        onWidth: { floatingWidth = ThreadFloatingControlLogic.availableWidth(measured: $0) },
                         lift: ThreadFloatingControlLogic.popoverLift(
                             popoverHeight: composerPopoverHeight, composerHidden: viewModel.isComposerSlotHidden,
                             pendingSlotHeight: max(0, composerTop - feedBottom)
@@ -114,20 +106,6 @@ public struct ThreadDetailView: View {
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.columnSpace)).maxY } action: { feedBottom = $0 }
         } pending: {
-            // RN shows the background card first in the composer cards when the capsule has no room
-            // (ComposerStatusBanners.tsx:374-392).
-            // A base status may keep the capsule while the work moves here (floating-working-status.ts:515-519).
-            if let background = backgroundStatus, !background.cardBackgroundItems.isEmpty {
-                ThreadBackgroundWorkCard(
-                    title: floating.backgroundWork.flatMap(presentThreadBackgroundWork)?.title ?? background.label,
-                    items: background.cardBackgroundItems,
-                    waiting: floating.backgroundWork?.items.contains(where: \.waiting) ?? false,
-                    stopping: backgroundStopping,
-                    canOperateThread: floating.backgroundWork?.canOperateThread ?? false,
-                    onOpen: openBackgroundWork,
-                    onStop: stopBackgroundWork
-                )
-            }
             // Worktree setup progress/failure card (`B18-THR-01`).
             if let setupSnapshot = worktreeSetup.visibleSnapshot(for: currentLoadedDetail) {
                 ThreadWorktreeSetupCardView(
@@ -156,6 +134,11 @@ public struct ThreadDetailView: View {
                 ThreadTasksProgressBannerView(snapshot: tasks)
             }
         } composer: {
+            // The goal, the agents and the background work in one line, outside the cards' scroll so it never scrolls away.
+            ThreadStatusLineMount(
+                viewModel: viewModel, floating: floating, thread: floatingThread, isDraft: chrome.snapshot.isDraft,
+                destinations: resolvedDestinations
+            )
             // A question alone takes input on its card. An approval keeps the feedback editor mounted and visible.
             // Composer hooks (P8B1-03, P8B1-11). Media Studio comes from the composer's own navigator read (#6652);
             // Status, Fork and Clear stay nil until their screens and client calls exist, which hides their rows.
@@ -384,12 +367,10 @@ public struct ThreadDetailView: View {
         input.followsEnd = viewModel.scrollState.isPinnedToBottom
         input.devicePreviewCount = floating.devicePreviewCount
         input.browserTabCount = floating.browserTabCount
-        input.agents = floating.agents
         input.queuedCount = viewModel.outboxEntries.count
         input.isRemoteMachineThread = ThreadFloatingControlLogic.isRemoteMachineThread(viewModel.threadID)
         input.canOpenDevicePreview = entries.openDevicePreview != nil
         input.canOpenBrowserPreview = entries.openBrowserPreview != nil
-        input.canOpenAgents = entries.openAgents != nil
         input.canOpenQueue = entries.openQueue != nil
         return ThreadFloatingControlLogic.state(input)
     }
@@ -407,7 +388,8 @@ public struct ThreadDetailView: View {
             openBrowserPreview: open(onMachine(entries.openBrowserPreview)),
             openAgents: open(onMachine(entries.openAgents)),
             openQueue: open(onMachine(entries.openQueue)),
-            stop: stopBackgroundWork,
+            // Stop sits on the status line.
+            stop: {},
             scrollToEnd: {
                 // RN `handleScrollToEnd` plays a selection haptic (ThreadDetailScreen.tsx:1382-1383).
                 GoatHaptics.shared.trigger(.selectionTick)
@@ -426,30 +408,11 @@ public struct ThreadDetailView: View {
         )
     }
 
-    /// The background status (RN `ThreadDetailScreen.tsx:885-912`), shown only while its sheet can open.
-    /// The band's room above a pending card (P16N-02), from the same state and status the band draws.
+    /// The band's room above a pending card (P16N-02), from the same state the band draws.
     private var bandReserve: CGFloat {
-        let background = backgroundStatus
-        let capsuleStatus = background.flatMap { $0.kind == .background && $0.placement == .capsule ? $0 : nil }
-        return ThreadFloatingControlLogic.pendingTopReserve(
-            ThreadFloatingControlLogic.withBackgroundStop(floatingState, status: background), hasStatus: capsuleStatus != nil,
-            findBarHeight: chrome.findViewModel == nil ? 0 : findBarHeight,
+        ThreadFloatingControlLogic.pendingTopReserve(
+            floatingState, hasStatus: false, findBarHeight: chrome.findViewModel == nil ? 0 : findBarHeight,
             capsuleHeight: floatingCapsuleHeight
-        )
-    }
-
-    private var backgroundStatus: FloatingWorkingStatus? {
-        let pending = !ThreadPendingRequests.approvals(in: viewModel.messages).isEmpty
-            || !ThreadPendingRequests.questions(in: viewModel.messages).isEmpty
-        return ThreadFloatingControlLogic.backgroundStatus(
-            work: floating.backgroundWork,
-            isDraft: chrome.snapshot.isDraft,
-            isReady: ThreadFloatingControlLogic.isBackgroundReady(viewModel.loadState),
-            hasPendingRequest: pending,
-            stopping: backgroundStopping,
-            availableWidth: Double(floatingWidth),
-            control: floatingState,
-            canOpenSheet: resolvedDestinations.floating.openBackgroundWork != nil
         )
     }
 
@@ -468,19 +431,6 @@ public struct ThreadDetailView: View {
             machineID: viewModel.machineID,
             loadedMachineID: loadedMachineID
         )
-    }
-
-    private var backgroundStopping: Bool { floating.isBackgroundStopPending(thread: floatingThread) }
-
-    private var openBackgroundWork: () -> Void {
-        let open = resolvedDestinations.floating.openBackgroundWork
-        let environmentID = floatingThread.environmentId
-        return { viewModel.requestKeyboardDismissal(); open?(environmentID) }
-    }
-
-    private var stopBackgroundWork: () -> Void {
-        let thread = floatingThread
-        return { Task { await floating.stopBackgroundWork(thread: thread, client: viewModel.client) } }
     }
 
     private var localModelPickerPresented: Binding<Bool> {
@@ -766,7 +716,9 @@ public struct ThreadDetailView: View {
             if let loaded = currentLoadedDetail {
                 // Queued outbox messages end the thread inside the feed (RN renderMessageEntry.tsx:550-585).
                 let detail = viewModel.branchVisibleDetail(viewModel.feedDetail ?? loaded)
-                if let placeholder = ThreadFeedPlaceholderView.loadedContent(for: detail) {
+                if let placeholder = ThreadFeedPlaceholderView.loadedContent(for: detail) ?? ThreadFeedPlaceholderView.hiddenContent(
+                    for: detail, rows: viewModel.feedState.rows(for: viewModel.feedState.resolved(for: detail, steerOrder: viewModel.turnControl.steerOrder))
+                ) {
                     ThreadFeedNonScrollingContent { ThreadFeedPlaceholderView(title: placeholder.title, detail: placeholder.detail) }
                 } else {
                     // Feed hook (lane s7 owns ThreadFeedScrollView).

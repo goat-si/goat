@@ -249,17 +249,14 @@ struct ThreadMediaViewer: View {
             .scrollDisabled(zoomed)
             #endif
             .offset(y: dragOffset)
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 20)
-                    .onChanged { value in
-                        // A PDF scrolls vertically itself; its page does not swipe to close.
-                        guard !zoomed, current?.scrollsItself != true, abs(value.translation.height) > abs(value.translation.width) else { return }
-                        dragOffset = value.translation.height
-                    }
-                    .onEnded { value in
-                        if !zoomed, current?.scrollsItself != true, abs(value.translation.height) > 120 { dismiss() } else { withAnimation(.snappy) { dragOffset = 0 } }
-                    }
-            )
+            // A PDF scrolls vertically itself; its page does not swipe to close.
+            .mediaDismissPan(isEnabled: closesOnDrag) { drag in
+                switch drag {
+                case .changed(let translation) where closesOnDrag: dragOffset = translation
+                case .ended(let translation, _) where closesOnDrag && abs(translation) > 120: dismiss()
+                default: withAnimation(.snappy) { dragOffset = 0 }
+                }
+            }
             .onChange(of: index) { _, _ in
                 zoomed = false
                 dragOffset = 0
@@ -271,6 +268,7 @@ struct ThreadMediaViewer: View {
     }
 
     private var current: ThreadMediaItem? { items.first { $0.id == index } }
+    private var closesOnDrag: Bool { !zoomed && current?.scrollsItself != true }
 
     @ViewBuilder
     private func page(_ item: ThreadMediaItem) -> some View {
@@ -568,7 +566,8 @@ private struct ThreadZoomableImage: View {
                                         isPanning = false
                                         basePan = zoomState.panOffset
                                     }
-                                }
+                                },
+                            including: MediaViewerPan.imagePanMask(isZoomed: zoomState.isZoomed)
                         )
                         .onTapGesture(count: 2) {
                             withAnimation(.snappy) {

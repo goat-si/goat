@@ -22,6 +22,9 @@ pub enum ThreadCommandKind {
     /// answer_secret_request: `ui_thread_control.secret_answers/1`. The sending host forwards it
     /// before its dedupe cache and log, like the owner's own secret path.
     SecretAnswer,
+    /// open_secret_intake, answer_secret_envelope: `ui_thread_control.secret_envelopes/1`. Forwarded like a
+    /// secret answer, with the phone it came from.
+    SecretEnvelope,
     /// A side chat start (start_thread with sideChatOf) and fork_thread:
     /// `ui_thread_control.side_chat_fork/1`. The owner creates the side chat or fork next to the
     /// thread and keeps its own receipt; the sending host keeps none.
@@ -128,6 +131,10 @@ macro_rules! forwarded {
             ClientFrame::AnswerSecretRequest { machine: $bind, .. } => {
                 $body(ThreadCommandKind::SecretAnswer)
             }
+            ClientFrame::OpenSecretIntake { machine: $bind, .. }
+            | ClientFrame::AnswerSecretEnvelope { machine: $bind, .. } => {
+                $body(ThreadCommandKind::SecretEnvelope)
+            }
             // A start names a machine for a launch too (UiStartThread); only a side chat start is a
             // command on an existing thread of that machine.
             ClientFrame::StartThread {
@@ -224,6 +231,10 @@ mod tests {
             (
                 serde_json::json!({"type": "answer_secret_request", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "requestId": "q", "answer": {"type": "decline"}}),
                 ThreadCommandKind::SecretAnswer,
+            ),
+            (
+                serde_json::json!({"type": "open_secret_intake", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "requestId": "q"}),
+                ThreadCommandKind::SecretEnvelope,
             ),
             (
                 serde_json::json!({"type": "start_thread", "reqId": "r", "clientRequestId": "c", "kind": "user", "title": "Side 1", "sideChatOf": "t", "machine": machine}),

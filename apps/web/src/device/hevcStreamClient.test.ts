@@ -649,7 +649,8 @@ describe('HEVC stream client', () => {
       await tick();
       latestDecoder.init.error(new DOMException('transient hardware decode error'));
       expect(onReconnecting).toHaveBeenCalledTimes(2);
-      vi.advanceTimersByTime(500);
+      // The first outage was seconds ago: a few frames do not start the retry budget over.
+      vi.advanceTimersByTime(1000);
       expect(sockets).toHaveLength(3);
 
       // 4. Feed another 160 frames on socket 3 -> continuous decoding, 0 leaked VideoFrames.
@@ -672,7 +673,7 @@ describe('HEVC stream client', () => {
       await tick();
       vi.advanceTimersByTime(1_000);
       expect(onReconnecting).toHaveBeenCalledTimes(3);
-      vi.advanceTimersByTime(500);
+      vi.advanceTimersByTime(2000);
       expect(sockets).toHaveLength(4);
 
       client.stop();

@@ -310,3 +310,63 @@ fn handshake_error_with_exit_surfaces_pre_init_exit_status() {
     );
     assert!(msg.contains("fatal: config broken"), "{msg}");
 }
+
+/// A cut answer names a file in the thread's own tool output folder: the client file reader serves it,
+/// and nothing of another thread or beside that folder.
+#[test]
+fn acp_client_reads_serve_the_threads_saved_tool_output_only() {
+    use goat2_engine_api::output_cap::{spill_dir, write_spill};
+    let threads = std::env::temp_dir().join(format!("acp-spill-read-{}", launch_nonce()));
+    let (own, other) = (threads.join("thr_own"), threads.join("thr_other"));
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    // As the session starts: the folder is not there yet.
+    let roots = readable_roots_for_client_read(&[], &[spill_dir(&own)]);
+    let saved = write_spill(&own, "mcp-1.json", b"line 1\nline 2\n").unwrap();
+    let foreign = write_spill(&other, "mcp-1.json", b"other").unwrap();
+    std::fs::write(own.join("card.json"), "{}").unwrap();
+    let flavor = crate::agents::antigravity::Antigravity::default();
+    let read = |path: &std::path::Path| {
+        flavor
+            .read_text_file(
+                &json!({"sessionId": "s1", "path": path.to_string_lossy()}),
+                None,
+                &[],
+                &roots,
+            )
+            .expect("antigravity serves fs/read_text_file")
+            .response
+    };
+    assert_eq!(
+        read(&saved).expect("readable")["content"],
+        "line 1\nline 2\n"
+    );
+    assert!(read(&foreign).is_err());
+    assert!(read(&own.join("card.json")).is_err());
+    std::fs::remove_dir_all(&threads).unwrap();
+}
+
+/// The agent can write in its thread folder: a link in place of the tool output folder opens nothing.
+#[cfg(unix)]
+#[test]
+fn acp_client_reads_refuse_a_linked_tool_output_folder() {
+    use goat2_engine_api::output_cap::spill_dir;
+    let base = std::env::temp_dir().join(format!("acp-spill-link-{}", launch_nonce()));
+    let outside = base.join("outside");
+    std::fs::create_dir_all(outside.join("tool-output")).unwrap();
+    for (thread, link, target) in [
+        ("thr_a", "scratch/tool-output", outside.clone()),
+        ("thr_b", "scratch", outside.clone()),
+    ] {
+        let own = base.join(thread);
+        let roots = [spill_dir(&own)];
+        std::fs::create_dir_all(own.join(link).parent().unwrap()).unwrap();
+        assert_eq!(readable_roots_for_client_read(&[], &roots).len(), 1);
+        std::os::unix::fs::symlink(target, own.join(link)).unwrap();
+        assert!(
+            readable_roots_for_client_read(&[], &roots).is_empty(),
+            "{link}"
+        );
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}

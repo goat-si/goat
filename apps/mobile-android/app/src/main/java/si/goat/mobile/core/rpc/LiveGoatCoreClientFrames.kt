@@ -547,6 +547,7 @@ internal class LiveGoatCoreClientFrames(
             "notification_dismissed" -> handleNotificationDismissed(environmentId, root)
             "error" -> {
                 terminalState.subscriptionErrors.accept(root)
+                browserTabOwnerListeners.forEach { listener -> runCatching { listener(environmentId, root) } }
                 val errReqId = routed?.reqId ?: root.optNullableString("reqId").orEmpty()
                 val errMsg = routed?.errorMessage ?: root.optString("message", "")
                 val errCode = routed?.errorCode ?: root.optString("code", "unknown")

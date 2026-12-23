@@ -39,6 +39,8 @@ pub struct McpState {
     keys: Mutex<Option<crate::mcp::keys::KeysHandle>>,
     /// The last reason the keys store was refused, so the host reports each reason once.
     keys_refusal: Mutex<Option<String>>,
+    /// Threads whose cells may hold an answer that stays out of files ([Self::mark_private_cells]).
+    private_cells: Mutex<std::collections::HashSet<ThreadId>>,
     /// Host-managed asynchronous background processes (`process.run` / `read` / `list` / `stop`).
     bg_processes: Arc<goat2_host_terminal::bg_process::BgProcessManager>,
     /// Outbound webhooks (B-07), fed board alerts by its listener on [Self::board]'s effect hub.
@@ -70,6 +72,7 @@ impl McpState {
             reply_inbox_clock: Instant::now(),
             external_mailboxes,
             cell_recovery: Default::default(),
+            private_cells: Default::default(),
             mcp_servers,
             oauth,
             connectors,
@@ -160,6 +163,22 @@ impl McpState {
     pub fn with_reply_inbox<R>(&self, f: impl FnOnce(&mut crate::api::ReplyInbox) -> R) -> R {
         let mut inbox = self.reply_inbox.lock().unwrap_or_else(|p| p.into_inner());
         f(&mut inbox)
+    }
+
+    /// From now until this host stops, no cell answer of the thread goes to a file
+    /// ([crate::api::McpHost::mark_private_cells]).
+    pub fn mark_private_cells(&self, thread: &ThreadId) {
+        self.private_cells
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(thread.clone());
+    }
+
+    pub fn has_private_cells(&self, thread: &ThreadId) -> bool {
+        self.private_cells
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(thread)
     }
 
     /// The clock the reply inboxes run on.

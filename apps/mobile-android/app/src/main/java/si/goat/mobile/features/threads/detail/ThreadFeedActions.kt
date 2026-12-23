@@ -25,6 +25,8 @@ data class ThreadFeedActions(
     /** Forks at the end of a run: the host looks the id up among run ids, so a feed item id is refused. */
     val onFork: ((runId: String) -> Unit)?,
     val onOpenThread: ((threadId: String) -> Unit)?,
+    /** Opens the chat of a bot this phone holds. */
+    val onOpenBot: ((CrossThreadBot) -> Unit)? = null,
     val onForkNewWorktree: ((runId: String) -> Unit)? = null,
     val onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Unit)? = null,
     val onOpenBoard: (() -> Unit)? = null,
@@ -40,6 +42,8 @@ data class ThreadFeedActions(
     val workspaceFlow: StateFlow<WorkspaceSnapshot>? = null,
     val metadataFlow: StateFlow<Map<String, ThreadListItemMetadata>>? = null,
     val currentEnvironmentId: String? = null,
+    /** The computer the thread runs on, when the paired one only relays it. */
+    val currentMachine: String? = null,
     val resolveDeliverySource: ((threadId: String?, machine: String?) -> ThreadDeliverySourceResolution?)? = null,
     val onRetryFileChangeDiff: ((rowId: String) -> Unit)? = null,
     val onRetryTurnItemDetail: ((rowId: String) -> Unit)? = null,

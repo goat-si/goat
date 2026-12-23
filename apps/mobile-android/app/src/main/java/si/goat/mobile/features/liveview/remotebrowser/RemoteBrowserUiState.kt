@@ -5,6 +5,15 @@ import si.goat.mobile.features.liveview.overlay.Wave11FText
 
 private val REASONS_WITHOUT_A_TAB = setOf("windowGone", "windowUnknown")
 
+/** The agent's run ended by itself. The host calls that "stopped", like a stop by a person used to be called. */
+internal const val REMOTE_BROWSER_FINISHED_REASON = "finished"
+
+/** There is no page, window or stream here, so nothing on this screen could act on one. */
+private val REASONS_WITHOUT_AN_ITEM = REASONS_WITHOUT_A_TAB + setOf(
+    "disconnected", "stopped", REMOTE_BROWSER_FINISHED_REASON, "host_unsupported", "unsupported", "remote_unsupported",
+    "permission_denied", "not_authorized",
+)
+
 data class RemoteBrowserUiState(
     val control: RemoteBrowserControlState,
     val liveAccess: RemoteBrowserLiveAccess = RemoteBrowserLiveAccess.CONTROL,
@@ -29,6 +38,12 @@ data class RemoteBrowserUiState(
     val browserStopped: Boolean = false,
     val desktopStopped: Boolean = false,
     val stopAckAtMs: Long? = null,
+    /** The computer's own word on whether a person stopped computer use there. Null while it has not said. */
+    val emergencyStopped: Boolean? = null,
+    /** An agent of this thread uses a browser, the screen or a device right now. */
+    val agentStepRunning: Boolean = false,
+    /** The person closed the last tab here, so the screen has nothing left to show. */
+    val leaveRequested: Boolean = false,
     val pendingReleaseCount: Int = 0,
     val takeInFlight: Boolean = false,
     /** The tab a close is under way for; one close runs at a time (web hostBrowserTabClose.ts:7). */
@@ -38,12 +53,20 @@ data class RemoteBrowserUiState(
     /** RN BrowserPreviewRouteScreen.tsx:323-337: stopped and OFF take precedence over stream reasons. */
     val unavailableReason: String?
         get() = when {
-            desktopStopped -> "stopped"
+            desktopStopped || (control.surface == RemoteBrowserSurface.DESKTOP && emergencyStopped == true) -> "stopped"
             liveAccess == RemoteBrowserLiveAccess.OFF -> "live_access_off"
+            streamUnavailableReason == "stopped" && !browserStopped -> REMOTE_BROWSER_FINISHED_REASON
             streamUnavailableReason != null -> streamUnavailableReason
             control.surface == RemoteBrowserSurface.BROWSER && ownersReady && tabs.isEmpty() && frame == null -> "windowGone"
             else -> null
         }
+
+    val hasNothingToControl: Boolean
+        get() = frame == null && unavailableReason in REASONS_WITHOUT_AN_ITEM
+
+    /** A picture, or a page or window that is open and only covered for now. */
+    val hasLiveItem: Boolean
+        get() = unavailableReason.let { reason -> if (reason == null) frame != null else reason !in REASONS_WITHOUT_AN_ITEM && reason != "live_access_off" }
 
     val hasControlLease: Boolean
         get() = control.controller == RemoteBrowserController.YOU && control.canOperate
@@ -93,12 +116,18 @@ data class RemoteBrowserUiState(
             (unavailableReason == "windowGone" || (unavailableReason == "windowUnknown" && selectedTabId.isNullOrBlank()))
 
     val showsAddressBar: Boolean
-        get() = !showsOpenPageForm && control.surface == RemoteBrowserSurface.BROWSER &&
+        get() = !showsOpenPageForm && !hasNothingToControl && control.surface == RemoteBrowserSurface.BROWSER &&
             phoneMayOperate && hostAdvertisesControl && liveAccess != RemoteBrowserLiveAccess.VIEW
 
+    val canStop: Boolean
+        get() = hostAdvertisesStop && phoneMayOperate && unavailableReason != "disconnected" && !desktopStopped && !browserStopped
+
+    /**
+     * Stop ends all agent control on that computer, so the button shows only where an agent acts on something visible.
+     * A tap still counts when the step ends in the same moment, see [canStop].
+     */
     val showStop: Boolean
-        get() = hostAdvertisesStop && phoneMayOperate &&
-            unavailableReason != "disconnected" && !desktopStopped && !browserStopped
+        get() = canStop && hasLiveItem && agentStepRunning
 
     val unavailableMessage: Wave11FText?
         get() = unavailableReason?.let { describeRemoteBrowserUnavailable(it, control.surface) }

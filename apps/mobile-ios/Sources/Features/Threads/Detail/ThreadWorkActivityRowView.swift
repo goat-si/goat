@@ -356,7 +356,7 @@ public struct ThreadWorkActivityRowView: View {
         if !isExpanded, usesInlineDiffSurface, !hasInlineWireDiff {
             triggerInlineDiffLoad(forceRetry: false)
         }
-        withAnimation(ThreadWorkLogMetrics.disclosureAnimation) { onToggle() }
+        onToggle()
     }
 
     private func triggerTurnItemDetailLoad(forceRetry: Bool) {

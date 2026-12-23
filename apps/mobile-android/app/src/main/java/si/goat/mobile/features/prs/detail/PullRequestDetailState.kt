@@ -45,6 +45,8 @@ data class PullRequestConfirmation(
     val destructive: Boolean = false,
     val action: PullRequestAction,
     val mergeMethod: PullRequestMergeMethod? = null,
+    /** The pull request as it was when a merge was asked for. A push can change the page while the question is open. */
+    val seen: PullRequestDetail? = null,
 )
 
 data class PullRequestAlert(val title: String, val message: String)
@@ -373,6 +375,7 @@ internal object PullRequestConfirmations {
             confirmLabel = confirmLabel,
             action = action,
             mergeMethod = method,
+            seen = pr,
         )
     }
 }

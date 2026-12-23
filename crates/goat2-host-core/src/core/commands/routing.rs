@@ -31,8 +31,12 @@ pub(super) fn box_bot_channel_command<'a>(
 pub(super) fn box_managed_secret_command<'a>(
     host: &'a Host,
     frame: Command,
+    caller_run: Option<CallerRun>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
-    Box::pin(handle_managed_secret_command(host, frame))
+    Box::pin(async move {
+        let person = secrets::NotFromRun::check(caller_run.as_ref())?;
+        handle_managed_secret_command(host, person, frame).await
+    })
 }
 
 /// Defense in depth: a settings/provider command targeting another machine must be routed via
@@ -309,11 +313,14 @@ pub(super) fn box_remote_secret_answer<'a>(
 #[inline(never)]
 pub(super) fn box_answer_secret_request<'a>(
     host: &'a Host,
+    person: secrets::NotFromRun,
     thread_id: ThreadId,
     request_id: goat2_contracts::RequestId,
     answer: goat2_contracts::SecretRequestAnswer,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
-    Box::pin(answer_secret_request(host, thread_id, request_id, answer))
+    Box::pin(answer_secret_request(
+        host, person, thread_id, request_id, answer,
+    ))
 }
 
 #[inline(never)]
@@ -505,7 +512,7 @@ pub(crate) fn handle_for_connection<'a>(
             return box_bot_channel_command(host, frame).await;
         }
         if is_managed_secret_command(&frame) {
-            return box_managed_secret_command(host, frame).await;
+            return box_managed_secret_command(host, frame, None).await;
         }
         box_handle_merge_back_inner(host, frame, None, conn_id, conn_alive, restrict_workspace)
             .await
@@ -592,7 +599,7 @@ pub fn handle_merge_back_for<'a>(
         return box_bot_channel_command(host, frame);
     }
     if is_managed_secret_command(&frame) {
-        return box_managed_secret_command(host, frame);
+        return box_managed_secret_command(host, frame, caller_run);
     }
     box_handle_merge_back_inner(host, frame, caller_run, 0, None, false)
 }
@@ -776,7 +783,7 @@ pub(super) async fn remote_control_command(
     {
         send_owner::check_forwarded_owner(host, &machine.node_id, expected)?;
     }
-    crate::mcp::remote_dispatch::ui_thread_control(host, &machine, frame, from_phone)
+    crate::mcp::remote_dispatch::ui_thread_control(host, &machine, frame, from_phone, None)
         .await
         .map_err(Refused::passing_error)
 }

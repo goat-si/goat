@@ -9,11 +9,14 @@ export function WelcomeMachines({
   machines = 1,
   onContinue,
   onBack,
+  onJoined,
 }: {
   readonly tailscale: string;
   readonly machines?: number;
   readonly onContinue: () => void;
   readonly onBack?: (() => void) | undefined;
+  /** A machine joined while this step was open. */
+  readonly onJoined?: (() => void) | undefined;
 }) {
   const t = useWebT();
   const [justJoined, setJustJoined] = useState(false);
@@ -21,6 +24,7 @@ export function WelcomeMachines({
     allowDispatch: false,
     onJoined: () => {
       setJustJoined(true);
+      onJoined?.();
     },
   });
   const connectedCount = justJoined ? Math.max(machines, 2) : machines;

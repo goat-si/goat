@@ -1,0 +1,423 @@
+package si.goat.mobile.features.liveview
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import si.goat.mobile.features.liveview.overlay.Wave11FText
+import si.goat.mobile.Beta22TestScreen
+import si.goat.mobile.R
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.rpc.DEVICE_ROUTE_MISSING
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewDestination
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewKey
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewSource
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewViewModel
+import si.goat.mobile.features.liveview.overlay.LiveDevicePreviewSource
+import si.goat.mobile.features.liveview.overlay.LiveWave11FThreadServices
+import si.goat.mobile.features.liveview.overlay.Wave11FBrowserFloatCard
+import si.goat.mobile.features.liveview.overlay.Wave11FBrowserFloatCardModel
+import si.goat.mobile.features.liveview.overlay.Wave11FComputerUseHistoryDialog
+import si.goat.mobile.features.liveview.overlay.parseDevicePreviews
+import si.goat.mobile.features.liveview.overlay.resolve
+import si.goat.mobile.features.liveview.remotebrowser.LiveViewProblemException
+import si.goat.mobile.features.liveview.remotebrowser.REMOTE_BROWSER_DOCK_TAG
+import si.goat.mobile.features.liveview.remotebrowser.REMOTE_BROWSER_FINISHED_REASON
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserClient
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserFrame
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserInput
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserKey
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserLiveAccess
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserOpenResult
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserScreen
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTab
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTabOwner
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserUiState
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserViewModel
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.preview.liveview.PreviewDevicePreviewSource
+
+/** Beta .26: Browser, Computer and Phone Use show what is open now, and nothing that was closed. */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = android.app.Application::class)
+class Beta26LiveViewTest {
+    private val context: Context get() = ApplicationProvider.getApplicationContext()
+
+    // ---- Devices ----
+
+    /** What each computer has: a device list, and which of them are open in a thread. */
+    private class Computers(override val liveViewDispatcher: CoroutineDispatcher) : GoatCoreClient by PreviewGoatCoreClient(), LiveViewHostRpc {
+        val open = mutableMapOf<String, MutableList<String>>()
+        val asked = mutableListOf<String>()
+        var pictures = 0
+        val posts = mutableListOf<Triple<String?, String, JSONObject>>()
+        var postAnswer: (String) -> CoreValueResult<String> = { CoreValueResult.Success("{}") }
+
+        override suspend fun performLiveViewRpc(environmentId: String?, method: String, params: JSONObject, clientRequestId: String?): CoreValueResult<String> =
+            CoreValueResult.Failure("none", isUnavailable = true)
+        override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
+        override suspend fun performDeviceHttpGet(environmentId: String?, path: String): CoreValueResult<String> {
+            asked += environmentId.orEmpty()
+            val sessions = open[environmentId] ?: return CoreValueResult.Failure("away", isUnavailable = true)
+            val listed = sessions.joinToString { """{"threadId":"t","hostId":"local","deviceId":"$it","platform":"android"}""" }
+            return CoreValueResult.Success("""{"devices":[{"id":"Pixel","platform":"android"}],"sessions":[$listed]}""")
+        }
+        override suspend fun performDeviceHttpPost(environmentId: String?, path: String, bodyJson: String): CoreValueResult<String> {
+            posts += Triple(environmentId, path, JSONObject(bodyJson))
+            return postAnswer(path).also { if (it is CoreValueResult.Success) open[environmentId]?.remove(JSONObject(bodyJson).optString("deviceId")) }
+        }
+        override suspend fun fetchDeviceHttpBytes(environmentId: String?, path: String): CoreValueResult<Pair<ByteArray, String>> =
+            CoreValueResult.Failure("no picture").also { pictures++ }
+    }
+
+    private fun devices(body: suspend TestScope.(Computers, LiveDevicePreviewSource) -> Unit) = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val computers = Computers(dispatcher)
+            body(computers, LiveDevicePreviewSource(computers, clockMs = { testScheduler.currentTime }))
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun anEmptyListOfOpenDevicesIsEmpty() {
+        val devices = """"devices":[{"id":"Pixel","platform":"android"}]"""
+        assertTrue(parseDevicePreviews(JSONObject("{$devices,\"sessions\":[]}"), "a::t").isEmpty())
+        assertEquals("only an old host leaves the field out", listOf("Pixel"), parseDevicePreviews(JSONObject("{$devices}"), "a::t").map { it.deviceId })
+    }
+
+    @Test
+    fun theListFollowsTheComputerWhileTheThreadIsOnScreen() = devices { computers, source ->
+        computers.open["a"] = mutableListOf("Pixel")
+        val shown = source.devicesOf("a::t")
+        val watch = source.watchDevices("a::t")
+        try {
+            runCurrent()
+            assertEquals(listOf("Pixel"), shown.value?.map { it.deviceId })
+            computers.open["a"]!!.clear()
+            advanceTimeBy(10_000L)
+            runCurrent()
+            assertEquals(emptyList<String>(), shown.value?.map { it.deviceId })
+        } finally {
+            watch.close()
+        }
+        val before = computers.asked.size
+        advanceTimeBy(60_000L)
+        assertEquals("nothing is asked in the background", before, computers.asked.size)
+    }
+
+    @Test
+    fun oneComputersAnswerNeverChangesAnothers() = devices { computers, source ->
+        computers.open["a"] = mutableListOf("Pixel")
+        computers.open["b"] = mutableListOf()
+        val watches = listOf(source.watchDevices("a::t"), source.watchDevices("b::t"))
+        try {
+            runCurrent()
+            assertEquals(listOf("Pixel"), source.devicesOf("a::t").value?.map { it.deviceId })
+            assertEquals(emptyList<String>(), source.devicesOf("b::t").value?.map { it.deviceId })
+            source.clientOf("a::t").shutdown(DevicePreviewKey("local", "Pixel"))
+            assertEquals("a" to "/api/device/shutdown", computers.posts.single().let { it.first to it.second })
+            assertEquals("the list is read again after a shutdown", emptyList<String>(), source.devicesOf("a::t").value?.map { it.deviceId })
+        } finally {
+            watches.forEach { it.close() }
+        }
+    }
+
+    @Test
+    fun aDeviceLeavesOnlyItsThread() = phone { computers, vm ->
+        vm.removeFromThread()
+        val (computer, path, body) = computers.posts.single()
+        assertEquals("a" to "/api/device/close", computer to path)
+        assertEquals(listOf("t", "local", "Pixel"), listOf("threadId", "hostId", "deviceId").map(body::getString))
+        assertTrue(vm.uiState.value.previews.isEmpty())
+    }
+
+    @Test
+    fun aComputerWithoutTheRouteHidesTheAction() = phone { computers, vm ->
+        computers.postAnswer = { CoreValueResult.Failure("HTTP 404", isUnavailable = true, errorCode = DEVICE_ROUTE_MISSING) }
+        vm.removeFromThread()
+        assertFalse(vm.uiState.value.canRemoveFromThread)
+        assertEquals(context.getString(R.string.b26_device_remove_unsupported), vm.uiState.value.errorMessage?.resolve(context.resources))
+        assertEquals("the device is still there", listOf("Pixel"), vm.uiState.value.previews.map { it.deviceId })
+    }
+
+    @Test
+    fun anUnreachableComputerKeepsTheActionForAnotherTry() = phone { computers, vm ->
+        computers.postAnswer = { CoreValueResult.Failure("away", isUnavailable = true) }
+        vm.removeFromThread()
+        assertTrue(vm.uiState.value.canRemoveFromThread)
+        assertFalse(vm.uiState.value.removing)
+        assertNotNull(vm.uiState.value.errorMessage)
+    }
+
+    @Test
+    fun aMissingPictureIsSaidInThePersonsLanguage() = phone { _, vm ->
+        assertEquals(Wave11FText.Res(R.string.b26_device_no_picture), vm.uiState.value.errorMessage)
+    }
+
+    @Test
+    fun aRefusedDeviceActionIsSaidInThePersonsLanguage() = devices { computers, source ->
+        for ((answer, text) in listOf(
+            CoreValueResult.Failure("Host is not connected.", isUnavailable = true) to R.string.b26_live_unreachable,
+            CoreValueResult.Failure("not over the tunnel", isUnavailable = true, errorCode = DEVICE_ROUTE_MISSING) to R.string.b26_device_unsupported,
+            CoreValueResult.Failure("Device request failed (HTTP 500).") to R.string.w11f_device_could_not_send_action,
+        )) {
+            computers.postAnswer = { answer }
+            val problem = runCatching { source.clientOf("a::t").retryHost("local") }.exceptionOrNull()
+            assertEquals(answer.message, Wave11FText.Res(text), (problem as? LiveViewProblemException)?.text)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ko")
+    fun theHistoryOfComputerUseHasNoEnglishOfItsOwn() {
+        val screen = Beta22TestScreen { GoatNativeTheme { Wave11FComputerUseHistoryDialog(emptyList(), onDismiss = {}) } }
+        try {
+            screen.settle()
+            assertTrue("${screen.texts()}", screen.texts().isNotEmpty() && screen.texts().none { text -> text.any { it in 'a'..'z' } })
+        } finally {
+            screen.close()
+        }
+    }
+
+    private fun phone(body: suspend TestScope.(Computers, DevicePreviewViewModel) -> Unit) = devices { computers, source ->
+        computers.open["a"] = mutableListOf("Pixel")
+        val vm = DevicePreviewViewModel(client = source.clientOf("a::t"), threadId = "a::t")
+        val feed = source.connect("a::t", vm)
+        runCurrent()
+        assertEquals(listOf("Pixel"), vm.uiState.value.previews.map { it.deviceId })
+        try {
+            body(computers, vm)
+        } finally {
+            feed.close()
+        }
+    }
+
+    @Test
+    fun thePictureComesWhenTheComputerAnswersLater() = devices { computers, source ->
+        val vm = DevicePreviewViewModel(client = source.clientOf("a::t"), threadId = "a::t")
+        val open = listOf(source.connect("a::t", vm), source.watchDevices("a::t"))
+        try {
+            advanceTimeBy(1_000L)
+            assertEquals("the screen says so, with Retry", Wave11FText.Res(R.string.b26_live_unreachable), vm.uiState.value.loadError)
+            // The first quiet try fails as well.
+            advanceTimeBy(7_000L)
+            computers.open["a"] = mutableListOf("Pixel")
+            advanceTimeBy(10_000L)
+            runCurrent()
+            assertEquals(listOf("Pixel"), vm.uiState.value.previews.map { it.deviceId })
+            assertTrue("nobody has to tap Retry", computers.pictures > 0)
+        } finally {
+            open.forEach { it.close() }
+        }
+    }
+
+    @Test
+    fun anOpenDeviceScreenAsksForTheListOnlyWhileItIsWatched() = devices { computers, source ->
+        computers.open["a"] = mutableListOf()
+        val vm = DevicePreviewViewModel(client = source.clientOf("a::t"), threadId = "a::t")
+        val feed = source.connect("a::t", vm)
+        try {
+            advanceTimeBy(60_000L)
+            assertEquals(1, computers.asked.size)
+        } finally {
+            feed.close()
+        }
+        val watches = mutableListOf<String>()
+        val shown = PreviewDevicePreviewSource()
+        val screen = Beta22TestScreen {
+            GoatNativeTheme {
+                DevicePreviewDestination(
+                    threadId = "a::t",
+                    source = object : DevicePreviewSource by shown {
+                        override fun watchDevices(threadId: String): AutoCloseable {
+                            watches += threadId
+                            return AutoCloseable { watches -= threadId }
+                        }
+                    },
+                    onClose = {},
+                )
+            }
+        }
+        screen.settle()
+        assertEquals(listOf("a::t"), watches)
+        screen.close()
+        assertTrue(watches.isEmpty())
+    }
+
+    // ---- Browser tabs ----
+
+    private fun owner(tab: String, owner: String? = null, closed: Boolean = false) =
+        JSONObject().put("type", "browser_tab_owner").put("subId", "s1").put("threadId", "t").put("tabId", tab).put("closed", closed).apply { owner?.let { put("owner", it) } }
+    private val listed = JSONObject().put("type", "browser_tab_owners_caught_up").put("subId", "s1").put("threadId", "t")
+
+    private fun services(vararg frames: JSONObject) = LiveWave11FThreadServices(PreviewGoatCoreClient()).also { s -> frames.forEach { s.onBrowserTabOwnerFrame("a", it) } }
+
+    @Test
+    fun aCloseThatWasLostInALagIsFoundByTheNextList() {
+        val tabs = services(owner("one"), owner("two"), listed)
+        val shown = tabs.browserTabs("a", "t")
+        assertEquals(listOf("one", "two"), shown.value.map { it.tabId })
+        // The host dropped frames, among them "one closed", and lists again under the same subscription.
+        listOf(JSONObject().put("type", "error").put("code", "owner_stream_lagged").put("subId", "s1"), owner("two"), listed)
+            .forEach { tabs.onBrowserTabOwnerFrame("a", it) }
+        assertEquals(listOf("two"), shown.value.map { it.tabId })
+        tabs.close()
+    }
+
+    @Test
+    fun aTabNobodyVouchesForIsNotShownAsOpen() {
+        val tabs = services(owner("old", "unknown"), owner("mine", "person"), owner("its", "agent"), listed)
+        assertEquals(listOf("mine", "its"), tabs.browserTabs("a", "t").value.map { it.tabId })
+        assertEquals(listOf(RemoteBrowserTabOwner.PERSON, RemoteBrowserTabOwner.AGENT), tabs.browserTabs("a", "t").value.map { it.owner })
+        tabs.close()
+    }
+
+    @Test
+    fun aTabClosedHereStaysClosedWhenTheHostStillListsIt() {
+        val tabs = services(owner("one"), owner("two"), listed)
+        tabs.recordBrowserTabClosed("a", "t", "one")
+        listOf(owner("one"), owner("two"), listed).forEach { tabs.onBrowserTabOwnerFrame("a", it) }
+        assertEquals(listOf("two"), tabs.browserTabs("a", "t").value.map { it.tabId })
+        tabs.close()
+    }
+
+    private class Page : RemoteBrowserClient {
+        val closed = mutableListOf<String>()
+        private fun state(threadId: String, tabId: String?) = RemoteBrowserControlState(threadId, RemoteBrowserSurface.BROWSER, tabId)
+        override suspend fun takeControl(threadId: String, surface: RemoteBrowserSurface, tabId: String?) = state(threadId, tabId)
+        override suspend fun releaseControl(threadId: String, surface: RemoteBrowserSurface, tabId: String?) = Unit
+        override suspend fun sendInput(threadId: String, surface: RemoteBrowserSurface, tabId: String?, generation: Long, input: RemoteBrowserInput) = Unit
+        override suspend fun pressKey(threadId: String, surface: RemoteBrowserSurface, tabId: String?, generation: Long, key: RemoteBrowserKey) = Unit
+        override suspend fun openAddress(threadId: String, tabId: String?, url: String) = RemoteBrowserOpenResult(state(threadId, tabId), tabId)
+        override suspend fun openNewTab(threadId: String, url: String) = RemoteBrowserOpenResult(state(threadId, "new"), "new")
+        override suspend fun closeTab(threadId: String, tabId: String) { closed += tabId }
+        override suspend fun emergencyStop(threadId: String, surface: RemoteBrowserSurface, reason: String) = Unit
+    }
+
+    private fun browser(tabId: String? = "one", surface: RemoteBrowserSurface = RemoteBrowserSurface.BROWSER, body: (Page, RemoteBrowserViewModel) -> Unit) =
+        runTest(UnconfinedTestDispatcher()) {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            try {
+                val page = Page()
+                val vm = RemoteBrowserViewModel(page, RemoteBrowserControlState("t", surface, tabId))
+                vm.setCapabilities(phoneMayOperate = true, hostAdvertisesControl = true, hostAdvertisesStop = true)
+                vm.setLiveAccess(RemoteBrowserLiveAccess.CONTROL)
+                body(page, vm)
+            } finally {
+                Dispatchers.resetMain()
+            }
+        }
+
+    private fun tabs(vararg ids: String) = ids.map { RemoteBrowserTab(it, RemoteBrowserTabOwner.AGENT) }
+    private fun picture(seq: Long = 1L) = RemoteBrowserFrame.Image(seq = seq, width = 100, height = 80, bytes = ByteArray(0))
+
+    @Test
+    fun closingATabMovesToTheNextAndTheLastOneLeaves() = browser { page, vm ->
+        vm.onTabs(tabs("one", "two", "three"), ownersReady = true)
+        vm.selectTab("three")
+        vm.onTabs(tabs("one", "two", "three", "xtra"), ownersReady = true)
+        assertEquals("a new tab does not take over", "three", vm.uiState.value.selectedTabId)
+        vm.closeTab("three")
+        assertEquals("one", vm.uiState.value.selectedTabId)
+        assertFalse(vm.uiState.value.leaveRequested)
+        vm.onTabs(tabs("one"), ownersReady = true)
+        vm.closeTab("one")
+        assertEquals(listOf("three", "one"), page.closed)
+        assertTrue(vm.uiState.value.leaveRequested)
+    }
+
+    // ---- Stop, and a run that is over ----
+
+    @Test
+    fun stopShowsOnlyWhileAnAgentActsOnSomethingOpen() = browser { _, vm ->
+        vm.onTabs(tabs("one"), ownersReady = true)
+        vm.onFrame(picture())
+        assertFalse("a page alone", vm.uiState.value.showStop)
+        vm.setAgentStepRunning(true)
+        assertTrue(vm.uiState.value.showStop)
+        vm.onTabs(emptyList(), ownersReady = true)
+        assertFalse("a step alone", vm.uiState.value.showStop)
+    }
+
+    @Test
+    fun aRunThatEndedByItselfIsNotAnEmergencyStop() = browser(tabId = null, surface = RemoteBrowserSurface.DESKTOP) { _, vm ->
+        vm.onFrame(RemoteBrowserFrame.Unavailable("stopped"))
+        assertEquals(REMOTE_BROWSER_FINISHED_REASON, vm.uiState.value.unavailableReason)
+        assertEquals(context.getString(R.string.b26_live_finished), vm.uiState.value.unavailableMessage?.resolve(context.resources))
+        vm.setEmergencyStopped(true)
+        assertEquals("stopped", vm.uiState.value.unavailableReason)
+        vm.setEmergencyStopped(false)
+        assertEquals("resumed on the computer", REMOTE_BROWSER_FINISHED_REASON, vm.uiState.value.unavailableReason)
+    }
+
+    @Test
+    fun theDockIsQuietWithoutAPageAndBackWithOne() {
+        val vm = RemoteBrowserViewModel(Page(), RemoteBrowserControlState("t", RemoteBrowserSurface.BROWSER, null))
+        vm.setCapabilities(phoneMayOperate = true, hostAdvertisesControl = true, hostAdvertisesStop = true)
+        vm.setLiveAccess(RemoteBrowserLiveAccess.CONTROL)
+        vm.onTabs(emptyList(), ownersReady = true)
+        val screen = Beta22TestScreen { GoatNativeTheme { RemoteBrowserScreen(vm) } }
+        try {
+            screen.settle()
+            assertTrue("${screen.texts()}", screen.has(context.getString(R.string.b26_live_no_tabs)))
+            assertFalse(screen.hasTag(REMOTE_BROWSER_DOCK_TAG))
+            vm.onTabs(tabs("one"), ownersReady = true)
+            vm.onFrame(picture())
+            screen.settle()
+            assertTrue(screen.hasTag(REMOTE_BROWSER_DOCK_TAG))
+        } finally {
+            screen.close()
+        }
+    }
+
+    @Test
+    fun theThreadsCardClosesItsPageAndSaysWhenItCannot() {
+        var closes = 0
+        var refuse = true
+        var opened = 0
+        val card = Wave11FBrowserFloatCardModel("one", null, GoatRoute.ThreadBrowserPreview(GoatThreadRef("a", "t"), "one"))
+        val live = RemoteBrowserUiState(RemoteBrowserControlState("t", RemoteBrowserSurface.BROWSER, "one"))
+        val screen = Beta22TestScreen {
+            GoatNativeTheme { Wave11FBrowserFloatCard(card, live, onOpen = { opened++ }, onClose = { closes++; if (refuse) error("no") }) }
+        }
+        try {
+            screen.settle()
+            assertEquals(48f to 48f, screen.sizesOf("browser-float-close").single())
+            screen.clickTag("browser-float-close")
+            assertTrue(screen.has(context.getString(R.string.b21_a14_close_tab_failed)))
+            refuse = false
+            screen.clickTag("browser-float-close")
+            assertFalse(screen.has(context.getString(R.string.b21_a14_close_tab_failed)))
+            assertEquals(2 to 0, closes to opened)
+        } finally {
+            screen.close()
+        }
+    }
+}

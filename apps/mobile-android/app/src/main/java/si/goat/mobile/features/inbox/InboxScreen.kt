@@ -263,8 +263,8 @@ private fun InboxContent(
                         if (index > 0) HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.border)
                         val pending = actionState.pending[item.id]
                         if (pending != null) {
-                            GoatInboxUndo(item.title, stringResource(if (pending.decision == "decline") R.string.inbox_queue_declined_undo else R.string.inbox_queue_approved_undo),
-                                stringResource(R.string.inbox_queue_undo_item, item.title)) {
+                            GoatInboxUndo(pending.item.title, stringResource(if (pending.decision == "decline") R.string.inbox_queue_declined_undo else R.string.inbox_queue_approved_undo),
+                                stringResource(R.string.inbox_queue_undo_item, pending.item.title)) {
                                 if (actions.undo(item.id)) { expanded = item.id; actions.updatePresentation { it.copy(focusedId = item.id) } }
                             }
                             return@forEachIndexed

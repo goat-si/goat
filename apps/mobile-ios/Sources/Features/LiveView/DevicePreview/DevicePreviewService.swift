@@ -11,10 +11,19 @@ public protocol DevicePreviewClientProtocol: Sendable {
     func openStream(deviceKey: String) async throws -> AsyncStream<DeviceStreamEvent>
     func send(_ command: DeviceInputCommand, deviceKey: String) async throws
     func shutdown(deviceKey: String) async throws
+    /// Whether the computer lets a phone take a device out of a thread. Older ones do not.
+    func canRemoveDevices() async -> Bool
+    /// Ends the thread's session with the device and leaves the device running.
+    func removeFromThread(threadId: String, deviceKey: String) async throws
     /// RN deviceEnvironment.list({ retryHostId }).
     func retryHost(hostId: String) async throws
     /// RN deviceEnvironment.list({ inspectOnly: true }).
     func inspectTools() async throws
+}
+
+public extension DevicePreviewClientProtocol {
+    func canRemoveDevices() async -> Bool { false }
+    func removeFromThread(threadId: String, deviceKey: String) async throws { throw DevicePreviewError.unsupported }
 }
 
 // MARK: - Deterministic in-memory client (tests and explicit Preview mode)
@@ -26,6 +35,7 @@ public actor PreviewDevicePreviewClient: DevicePreviewClientProtocol {
         case openStream(String)
         case send(DeviceInputCommand, deviceKey: String)
         case shutdown(String)
+        case remove(String, threadId: String)
         case retryHost(String)
         case inspectTools
     }
@@ -41,6 +51,8 @@ public actor PreviewDevicePreviewClient: DevicePreviewClientProtocol {
     private var loadFailure: DevicePreviewError?
     private var streamFailure: DevicePreviewError?
     private var actionFailure: DevicePreviewError?
+    private var removesDevices = true
+    public private(set) var loadCount = 0
     public private(set) var calls: [Call] = []
 
     private let followsRequestedThread: Bool
@@ -65,6 +77,7 @@ public actor PreviewDevicePreviewClient: DevicePreviewClientProtocol {
     public func setLoadFailure(_ error: DevicePreviewError?) { loadFailure = error }
     public func setStreamFailure(_ error: DevicePreviewError?) { streamFailure = error }
     public func setActionFailure(_ error: DevicePreviewError?) { actionFailure = error }
+    public func setRemovesDevices(_ removes: Bool) { removesDevices = removes }
     public func holdNextSend() { holdSend = true }
     public var isSendHeld: Bool { heldSend != nil }
     public func holdNextLoad() { holdLoad = true }
@@ -94,6 +107,9 @@ public actor PreviewDevicePreviewClient: DevicePreviewClientProtocol {
     }
 
     public func loadSnapshot(threadId: String) async throws -> DeviceServiceSnapshot {
+        loadCount += 1
+        // A held list tells what was there when it was asked for.
+        let snapshot = snapshot
         if holdLoad {
             holdLoad = false
             await withCheckedContinuation { heldLoad = $0 }
@@ -143,6 +159,18 @@ public actor PreviewDevicePreviewClient: DevicePreviewClientProtocol {
         if let actionFailure { throw actionFailure }
         // Like the host: the device's sessions end and its stream closes.
         snapshot.sessions.removeAll { ThreadDevicePreviews.key(hostId: $0.hostId, deviceId: $0.deviceId) == deviceKey }
+        continuations.removeValue(forKey: deviceKey)?.finish()
+    }
+
+    public func canRemoveDevices() async -> Bool { removesDevices }
+
+    public func removeFromThread(threadId: String, deviceKey: String) async throws {
+        calls.append(.remove(deviceKey, threadId: threadId))
+        if let actionFailure { throw actionFailure }
+        snapshot.sessions.removeAll {
+            (followsRequestedThread || $0.threadId == threadId)
+                && ThreadDevicePreviews.key(hostId: $0.hostId, deviceId: $0.deviceId) == deviceKey
+        }
         continuations.removeValue(forKey: deviceKey)?.finish()
     }
 

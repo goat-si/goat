@@ -206,6 +206,9 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
         {
             return Err(PhysicalIosError::DeveloperModeDisabled);
         }
+        if !s.devices.iter().any(|d| d.udid.eq_ignore_ascii_case(udid)) {
+            return Err(PhysicalIosError::NotFound);
+        }
         Ok(())
     }
 
@@ -3269,6 +3272,45 @@ async fn device_open_refuses_physical_ipad_with_developer_mode_off() {
             .await
             .is_empty(),
         "no session may be registered when Developer Mode is off"
+    );
+    f.finish().await;
+}
+
+/// The cached list can outlive an unplug: opening that phone is refused, and its row leaves the panel.
+#[tokio::test]
+async fn opening_an_unplugged_phone_is_refused_and_drops_its_row() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    f.service.list(false, None).await.unwrap();
+    let listed = async || {
+        let state = f.service.state().await;
+        state.devices.iter().any(|d| d.id == UDID)
+    };
+    assert!(listed().await);
+    f.backend
+        .state
+        .lock()
+        .unwrap()
+        .devices
+        .retain(|d| d.udid != UDID);
+    let err = f
+        .service
+        .open(super::DeviceOpenInput {
+            thread_id: "thr-unplugged".into(),
+            host_id: None,
+            device_id: UDID.into(),
+            platform: super::DevicePlatform::Ios,
+            boot: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason, "not_found");
+    assert!(!listed().await);
+    assert!(
+        f.service
+            .sessions_for_thread("thr-unplugged")
+            .await
+            .is_empty()
     );
     f.finish().await;
 }

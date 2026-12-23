@@ -1,7 +1,7 @@
 # Bot Motion & Live Orbs Specification
 
-> **Status:** **2026-12-18 Recessed Precision Canon** — Owner-locked specification shipped on `goat2` (`#6234`, `#6249`, `#6260`, `#6277`, and Wave 3C offscreen orb pause gate). Supersedes the 2026-11-29 `FACE FINAL` static-head / flat-fill rule.
-> **Applies to:** `packages/goat2-client/src/shared/{botFaceHead.ts,botFaceMotion.ts}`, `packages/goat2-client/runtime/goatBot/face.ts`, `packages/bot-face/src/shapes.ts`, `apps/web/src/components/goatBot/GoatBotFace.tsx`, `apps/web/src/face/`, `apps/mobile/src/features/goat-bot/GoatBotFace.tsx`, `apps/web/src/voice/{LiveVoiceOrbCanvas.tsx,liveVoiceOrb.css,orbMotion.ts,liveVoiceStateMachine.ts}`, and `apps/mobile/src/features/voice-input/LivePresenceOrb.tsx`.
+> **Status:** **2026-12-18 Recessed Precision Canon** — Owner-locked specification shipped on `goat2` (`#6234`, `#6249`, `#6260`, `#6277`, and Wave 3C offscreen orb pause gate). Supersedes the 2026-11-29 `FACE FINAL` static-head / flat-fill rule. Section 2 was rewritten on 2026-12-23 for the 3D face engine.
+> **Applies to:** `packages/goat2-client/src/shared/{botFaceHead.ts,botFaceMotion.ts}`, `packages/goat2-client/runtime/goatBot/face.ts`, `packages/bot-face/src/shapes.ts`, `packages/bot-face/{src/engine/,rig/}`, `apps/web/src/components/goatBot/GoatBotFace.tsx`, `apps/web/src/face/`, `apps/web/src/onboarding/welcomeFace.ts`, `apps/mobile/src/features/goat-bot/GoatBotFace.tsx`, `apps/web/src/voice/{LiveVoiceOrbCanvas.tsx,liveVoiceOrb.css,orbMotion.ts,liveVoiceStateMachine.ts}`, and `apps/mobile/src/features/voice-input/LivePresenceOrb.tsx`.
 
 > `apps/mobile/` paths below refer to the archived React Native app (tag `archive-rn-mobile-legacy-20261223`).
 
@@ -17,7 +17,7 @@
 
 ### 1.2 Seamless Contour & Matte Velvet Material (`FE-GRADIENT-02` Avatar Exemption)
 
-- **Single Union Contour (`GOAT_BOT_UNIFIED_CONTOUR`):** Merge the dome, left/right ears, and left/right horns into one continuous closed silhouette path on `viewBox="2 2 20 20"` (zero visible seam between ears and head, **0px outer border stroke**). Keep `GOAT_BOT_HEAD_PATH` exported for backward compatibility in Phase 13.
+- **Single Union Contour (`GOAT_BOT_UNIFIED_CONTOUR`), still faces:** Merge the dome, left/right ears, and left/right horns into one continuous closed silhouette path on `viewBox="2 2 20 20"` (zero visible seam between ears and head, **0px outer border stroke**).
 - **Pure Obsidian (Light) / Porcelain (Dark) Material — Zero CSS `filter`, Zero Muddy Blue-Gray:**
 
 | Layer / Size Tier | Light (Matte Obsidian) | Dark (Clean Porcelain) | Notes |
@@ -26,52 +26,62 @@
 | **L1 Velvet Dome (`>= 28px`: radial gradient `cx=38% cy=30% r=68% fx=36% fy=26%`)** | `#2B2D32` (0%) -> `#121316` (48%) -> `#08090B` / `#0A0B0D` core (100%) | `#FFFFFF` (0%) -> `#F1F2F5` (48%) -> `#D3D7E0` (100%) | Static SVG `<radialGradient>`; zero CSS `filter` |
 | **L2 Lower Ambient Sheen (`>= 28px`: `cx=62% cy=86% r=54%`)** | `rgb(255 255 255 / 0.06)` -> `transparent` | `rgb(255 255 255 / 0.45)` -> `transparent` | Subtle depth cue only; zero outer outline stroke |
 | **L0 Ground Contact Ellipse (`>= 56px` hero only)** | `rgb(0 0 0 / 0.14)` -> `transparent` | `rgb(0 0 0 / 0.48)` -> `transparent` | Soft grounding shadow under hero figure only |
-| **Eyes Layer (`--g3d-eye`)** | `#FFFFFF` | `#0E1014` | Independent left/right compositor layers (`§2`) |
+| **Eyes Layer (`--g3d-eye`)** | `#FFFFFF` | `#0E1014` | Same colour still and moving (`§2`) |
 
 - **Needs-You Dot Ring:** Uses `--face-surface` bound to the parent surface (never hardcoded white) so the cutout ring matches rail, sidebar, selected keycap, and canvas.
 
 ---
 
-## 2. Grok-Style Unit-Sphere Eye Projection & Body Motion
+## 2. The 3D Face and How It Moves
 
-> **Baseline Delta (`origin/goat2` `ec9365eff2d`):** `apps/web/src/components/goatBot/GoatBotFace.tsx:46-67` already runs compositor-only WAAPI body + eyes transforms, but currently renders both eyes in one shared `<span data-face-eyes>` layer. Phase 14 splits the eyes into independent compositor layers (`eye-l`, `eye-r`) to enable true spherical perspective foreshortening.
+One engine turns a bot's state and the person's touch into a 3D face, for GOAT and all 16 member shapes. Its data is `packages/bot-face/rig/face-rig.json`, the TypeScript engine is `packages/bot-face/src/engine/`, and the contract is [the PRD](design/2026-12-23-bot-face-3d-prd.md). Web and desktop use it. The native apps keep their own motion until their engine lands.
 
-### 2.1 Spherical Projection Math (`cos(λ) / cos(λ₀)`)
+### 2.1 Head and Eyes
 
-On the `viewBox="2 2 20 20"` head centered at `(12, 12.4)` with resting eye centers at `LEFT = (8.9, 12.4)` and `RIGHT = (15.1, 12.4)` (half-separation `x₀ = 3.1` SVG units):
+- **The head turns.** It may spin, flip, nod and roll without a limit on the angle. GOAT's horns and ears are solid parts that pass in front of the head and behind it. A member shape is a puffed-up outline that narrows as it turns and shows its mirrored back.
+- **The eyes lie on a ball.** They move first and the head follows about 0.2 s later. Turned away they pass the edge and disappear, and they never leave the outline.
+- **Eye size.** A small glance keeps the eye's shape. In an inspect move long eyes become round, and only the eye on the side the bot looks toward grows, up to 1.4 times. Winking, sad, happy and sleeping eyes never change size.
+- **Outline.** The still face is one joined contour. The moving face is drawn as layers in the order back, body, eyes, front, near, and one fill joins them without a gap.
+- **Light.** The dome gradient and the lower sheen are placed once in face units and shared by the layers. The sheen is never painted over the eyes. `--g3d-near` tints a horn or ear that comes close.
 
-- **Locked Reference Geometry:** Base eye longitude **`λ₀ = 26°`**, effective projection sphere radius **`R = x₀ / sin(λ₀) = 3.1 / sin(26°) ≈ 7.07` SVG units**. (Using the naive viewBox radius `10` yields only `1.046×` / `0.781×` and fails the perspective target; `λ₀ = 26°` and `R ≈ 7.07` are binding.)
-- **Horizontal Gaze Turn `Δψ`:** Each eye sits at resting longitude `λ_L0 = -λ₀` and `λ_R0 = +λ₀`. Turning gaze by `Δψ` shifts each eye to `λ = λ_i0 + Δψ`, producing:
-  - Horizontal displacement (smooth spherical convergence): `Δx_i = R · (sin(λ_i0 + Δψ) - sin(λ_i0))`
-  - Horizontal perspective width scale (exponential-map foreshortening): `scaleX_i = cos(λ_i0 + Δψ) / cos(λ₀)`
-- **Verified Target Ratios:**
-  - At `Δψ = +24°` (gazing right): near (left) eye crosses near the front pole (`λ = -2°`) and **naturally enlarges to `scaleX ≈ 1.112×`** while advancing further than the far eye; far (right) eye (`λ = +50°`) **narrows to `scaleX ≈ 0.715×`**.
-  - At `Δψ = +26°` (full right scan): near eye reaches pole (`λ = 0°`, `scaleX ≈ 1.113×`), far eye (`λ = +52°`) narrows to `scaleX ≈ 0.685×` (`~0.69×–0.72×` operating band).
-- **Independent Eye Layers Required:** Left (`transform-origin: 8.9px 12.4px`) and right (`transform-origin: 15.1px 12.4px`) eyes animate on separate compositor-only layers (`transform` / `opacity` only; zero layout, paint, or CSS `filter`).
-- **Subtle Body Coupling:** The head wrapper (`transform-origin: 50% 58%`–`62%`) may apply bounded compositor-only `translate3d` / `rotate` (`<= ±3.2°`) / `scale` (`working` subtle breath `1 -> 1.015`) synchronized with eye gaze, superseding the old "head never moves" rule while keeping zero jitter.
+### 2.2 States
 
-### 2.2 Bot States: Shipped Baselines (`origin/goat2` `ec9365eff2d`) vs. Phase 14 Targets
+State timings (`FACE_HOLD_MS = 1.2s`, `FINISHED_MS = 4s`, `SLEEP_AFTER_MS = 2h`) live in `packages/goat2-client/runtime/goatBot/face.ts`.
 
-Shared head art and motion curves live in `packages/goat2-client/src/shared/{botFaceHead.ts,botFaceMotion.ts}`; state hold timings (`FACE_HOLD_MS = 1.2s`, `FINISHED_MS = 4s`, `SLEEP_AFTER_MS = 2h`) live in `packages/goat2-client/runtime/goatBot/face.ts:44-46`:
+| State | When (`goatBotFace`) | What it does |
+|---|---|---|
+| `waiting` | Open ask or worker needs you | Hops once to call, then tilts and nods. Carries the `--signal-needs` dot, which stays in place while the head moves |
+| `failed` | Last run failed, nothing newer | Ears droop and the head goes down with one slow shake, then it is still |
+| `reading` | Person's message is newest | Reads a line in four steps and drops to the next |
+| `working` | Bot thread or worker running | Looks around, inspects, tilts. Now and then a flip or a spin |
+| `connecting` | Waiting on provider handshake | Half-closed eyes, still |
+| `finished` | Run just completed (`4s` window) | Hops, then spins once if it made no full turn in the last 15 s |
+| `idle` | Otherwise | Glances, looks up, inspects, flicks an ear. Completely still between moves |
+| `sleeping` | Inactive for 2 hours | Closed lids that curve down, head tilted and lowered, ears hanging. It breathes twice, then rests and stirs about once a minute. No z mark |
 
-| State | When (`goatBotFace`) | Eyes / Pose | Shipped Baseline (`botFaceMotion.ts`) & Phase 14 Target |
-|---|---|---|---|
-| `waiting` | Open ask or worker needs you | One open, one bent shut + `--signal-needs` dot | Shipped: attentive perk-up & tilt (`3.4s` cycle). Phase 14: dot enters `160ms`. |
-| `failed` | Last run failed, nothing newer | Crossed strokes | Still (`priority = 0`). |
-| `reading` | Person's message is newest | Lowered capsules | Shipped: horizontal/vertical scan + head tilt (`2.8s` cycle). Phase 14: spherical left-right scan (`2.8s`, near eye `~1.11×`, far eye `~0.69–0.70×`). |
-| `working` | Bot thread or worker running | Narrowed focused eyes | Shipped: seeded variants (`3.0s` / `3.2s` cycle, `botFaceMotion.ts:122,146`). Phase 14: spherical gaze + blink + subtle body breath `1 -> 1.015` (`3.0–3.8s` cycle). |
-| `connecting` *(Phase 14 target)* | Waiting on provider handshake | Half-lid (`scaleY 0.42`, `opacity 0.72`) | Phase 14 target: still (`Waiting for <provider>`). |
-| `finished` | Run just completed (`4s` window) | Happy arcs | Shipped: joyful bounce (`2.2s` cycle). Phase 14: `280ms` spring settle, then `idle`. |
-| `idle` | Otherwise | Open capsules | Shipped: seeded single/double blink + glance (`6.4–7.2s` cycle). |
-| `sleeping` | Inactive for 2 hours | Shut lines + `'z'` mark | Shipped: calm slow breathing (`4.8s` cycle). |
+- Moves come from a shuffled bag seeded by the bot id, so no move repeats back to back and two bots do not move together.
+- By itself a face makes at most one full turn in 15 s. After 60 s in one state pauses get three times longer, in `working` eight times.
+- A state change swaps the eyes inside a blink. There is no fade.
+
+| Rendered size | Behaviour | Frames per second |
+|---|---|---|
+| Up to 20 px | Still, one flat colour | 0 |
+| 21 to 27 px | Eyes, blinks and small head turns. A full turn becomes a nod | 30 |
+| 28 to 55 px | Every state, no touch | 30 |
+| 56 px and up (hero) | Everything, with the ground shadow and touch | 60 |
+
+**Touch, hero size only.** A pointer nearby draws the bot's look, and over the face the eyes become round. A click plays a nod, hop, spin or headbutt, and four quick ones make it dizzy. A drag turns the head. Typing in the bot's composer makes it look at the text, and sending makes it nod if it is still on screen. A face inside a button or link keeps that control's click and cannot be dragged. An upward or downward swipe scrolls the page.
+
+**First run.** In the welcome flow GOAT is the guide (`apps/web/src/onboarding/welcomeFace.ts`). It wakes up, looks at the field or list of the step, and nods or hops when something is done. A step never waits for a move, and buttons work from the first frame.
 
 ### 2.3 Hard Motion Invariants (`INV-10`)
 
-1. **Single-Owner Arbiter (`<= 1` Moving Face Per Runtime Screen):** `createFaceMotionArbiter()` ranks eligible faces by **state priority first** (`faceMotionStatePriority(state) * 10 + FACE_MOTION_RANK`, where `reading`/`working: 3 > waiting`/`finished: 2 > idle`/`sleeping: 1 > failed: 0` and placement `header: 2 > list: 1 > rail: 0`; see `apps/web/src/face/useBotFace.ts:99-108` and `apps/mobile/src/features/goat-bot/useMobileGoatBotFace.ts:137`), then recency, so at most one face animates per runtime screen via WAAPI (`transform` only). Dedicated bot picker/creation previews (`apps/web/src/bot-home/BotFacePicker.tsx:412`, `apps/web/src/bot-home/NewBot.tsx:111`) are the sole explicit `alwaysAnimate` exception (still gated by visibility and reduced motion). Every other face renders its current state still.
-2. **Visibility & Reduced Motion:** A face moves only while on-screen (`IntersectionObserver`), window/app is active, and reduced motion is off (`prefers-reduced-motion: reduce` and `html[data-reduced-motion="true"]`). Under reduced motion, static eye art still communicates every state. On web, `idle` and `sleeping` faces are ambient motion and stand still while the page rests (20 s without input or a change on screen, `html[data-motion-rest="true"]`); every other state keeps moving until the page rests **and** another window has the focus (`apps/web/src/motion/motionRest.ts`).
-3. **Mobile Native Animated Contract (Bot Faces):** `apps/mobile/src/features/goat-bot/GoatBotFace.tsx` preserves **Native `Animated`** gated by `useAppActive + focus + visible + !reducedMotion`. Never introduce Reanimated infinite loops on bot faces.
-4. **State-Change Fade:** A state transition fades in over `150ms` (never on initial mount).
-5. **No Spinner Beside a Face:** A working face is the activity signal; never render a loading spinner or pulsing typing dots next to a face.
+1. **One moving face per screen.** `createFaceMotionArbiter()` ranks faces by state first (`faceMotionStatePriority(state) * 10 + FACE_MOTION_RANK`: `reading`/`working` 3, `waiting`/`finished` and a run that has just failed 2, `idle`/`sleeping` 1, an old failure 0. Place: `header` 2, `list` 1, `rail` 0. The guide of the welcome flow goes before every face behind its dialog), then by the most recent start. A face under the person's hand goes first until 3 s after the last input, then gives the slot back. The large previews in the bot picker and the new-bot dialog (`alwaysAnimate`) are the only exception. They stop off screen and with reduced motion like any other face.
+2. **When a face stops.** No frames and no timers off screen, in a hidden tab or background app, or with reduced motion (`prefers-reduced-motion: reduce` and `html[data-reduced-motion="true"]`). No frames while the engine rests between moves: one timer wakes it. With reduced motion every state shows its rest picture. On web, `idle` and `sleeping` faces are ambient motion and also stop while the page rests (20 s without input or a change on screen, `html[data-motion-rest="true"]`). Every other state keeps moving until the page rests **and** another window has the focus (`apps/web/src/motion/motionRest.ts`). A face that stops this way fades to its still picture, because the rest can last for hours, and starts again from it when the page wakes.
+3. **Still faces are plain SVG.** They never create an engine. On web the engine and its data load in their own worker chunk after the first paint, when a face first has to move. Until then, and whenever that fails, the still face is shown. The still sleeping face is generated from the engine (`apps/web/scripts/build-sleep-art.ts`), so nothing jumps when a face starts to move.
+4. **Off the main thread.** The moving face draws on a canvas in a worker (`apps/web/src/face/face.worker.ts`). It never re-renders React per frame, and a frame that would look the same is not drawn. When the browser loses the canvas, the still face shows until it is drawn again. This is the one place where motion may repaint instead of moving a compositor layer.
+5. **Budgets on web.** Main thread at most 8 ms per second above an empty page for a hero face and 5 ms for a list face, start-up at most 2 KB gzip, the engine chunk at most 25 KB gzip.
+6. **No spinner beside a face, no circle behind it, no CSS `filter` on it.** A working face is the activity signal.
 
 ---
 

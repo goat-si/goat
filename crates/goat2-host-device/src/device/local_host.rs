@@ -22,6 +22,7 @@ use super::toolchain::{
     diagnose_local_host, ensure_device_hub, inspect_tool_versions, is_device_hub_installed,
     platform_availability, prune_old_tool_versions, resolve_helper_paths, resolve_node_executable,
 };
+use super::warn_limit::{WarnLimiter, exit_code};
 use super::{
     DeviceError, DeviceHostDiagnostics, DeviceHostKind, DeviceHostStatus, DeviceHostSummary,
     DevicePlatform, LOCAL_DEVICE_HOST_ID, LOCAL_DEVICE_HOST_LABEL, device_tool_install_message,
@@ -65,6 +66,7 @@ pub struct LocalDeviceHost {
     direct_boot_lock: Arc<Mutex<()>>,
     runtime: Arc<Mutex<LocalHostRuntime>>,
     http: reqwest::Client,
+    warnings: WarnLimiter,
 }
 
 impl LocalDeviceHost {
@@ -76,6 +78,7 @@ impl LocalDeviceHost {
             direct_boot_lock: Arc::new(Mutex::new(())),
             runtime: Arc::new(Mutex::new(LocalHostRuntime::default())),
             http,
+            warnings: WarnLimiter::default(),
         }
     }
 
@@ -147,28 +150,32 @@ impl LocalDeviceHost {
 
     pub async fn hub_origin(&self) -> Option<String> {
         let mut rt = self.runtime.lock().await;
-        if let Some(ref mut hub) = rt.hub {
-            if is_child_alive(&mut hub.child) {
-                return Some(hub.origin.clone());
-            }
-            rt.hub = None;
+        self.forget_exited_hub(&mut rt);
+        rt.hub.as_ref().map(|hub| hub.origin.clone())
+    }
+
+    /// Drops a hub that ended on its own, noting its exit code (never its output) in the host log.
+    fn forget_exited_hub(&self, rt: &mut LocalHostRuntime) {
+        let Some(hub) = rt.hub.as_mut() else { return };
+        let exited = match hub.child.try_wait() {
+            Ok(None) => return,
+            Ok(Some(status)) => exit_code(status),
+            Err(_) => None,
+        };
+        rt.hub = None;
+        if self.warnings.admit("exited", "hub") {
+            tracing::warn!(exit_code = exited, "device hub exited");
         }
-        None
     }
 
     pub async fn current_ready(&self) -> Option<LocalHostReady> {
         let mut rt = self.runtime.lock().await;
-        if let Some(ref mut hub) = rt.hub {
-            if is_child_alive(&mut hub.child) {
-                return Some(LocalHostReady {
-                    origin: hub.origin.clone(),
-                    node_path: Some(hub.node_path.clone()),
-                    helpers: hub.helpers.clone(),
-                });
-            }
-            rt.hub = None;
-        }
-        None
+        self.forget_exited_hub(&mut rt);
+        rt.hub.as_ref().map(|hub| LocalHostReady {
+            origin: hub.origin.clone(),
+            node_path: Some(hub.node_path.clone()),
+            helpers: hub.helpers.clone(),
+        })
     }
 
     /// The emulator arguments the running hub got, `None` while no hub runs.
@@ -524,6 +531,63 @@ mod tests {
         .unwrap();
         assert!(attempts.load(Ordering::SeqCst) >= 2);
         server.abort();
+    }
+
+    /// B10: a hub that dies on its own leaves its exit code in the host log, once.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn b10_a_hub_that_exits_on_its_own_is_logged_with_its_exit_code() {
+        let log = crate::device::log_capture::LogCapture::start();
+        let tmp = tempfile::tempdir().unwrap();
+        let host = LocalDeviceHost::new(tmp.path().to_path_buf());
+        for round in 0..2 {
+            let ready = tmp.path().join(format!("ready-{round}"));
+            let go = tmp.path().join(format!("go-{round}"));
+            let mut cmd = Command::new("/bin/sh");
+            cmd.arg("-c")
+                .arg(r#"printf ready > "$1"; while [ ! -f "$2" ]; do sleep 0.05; done; exit 7"#)
+                .arg("hub")
+                .args([&ready, &go])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let (child, tree) =
+                goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut cmd, |cmd| {
+                    goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+                })
+                .unwrap();
+            let pid = child.id().unwrap();
+            host.runtime.lock().await.hub = Some(RunningHub {
+                child,
+                tree,
+                pid,
+                origin: "http://127.0.0.1:9".to_owned(),
+                node_path: PathBuf::from("/bin/sh"),
+                version: "0".to_owned(),
+                helpers: DeviceHelperPaths::default(),
+                emulator_extra_args: None,
+            });
+            let start_deadline = Instant::now() + Duration::from_secs(10);
+            while !ready.is_file() {
+                assert!(Instant::now() < start_deadline, "fake hub never started");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(host.hub_origin().await.is_some());
+            assert!(log.warnings().is_empty() || round > 0);
+
+            std::fs::write(&go, b"").unwrap();
+            let exit_deadline = Instant::now() + Duration::from_secs(10);
+            while host.hub_origin().await.is_some() {
+                assert!(Instant::now() < exit_deadline, "fake hub never exited");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        let lines = log.warnings_with("device hub exited");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("exit_code=7"), "{}", lines[0]);
+        for secret in ["SECRET", "127.0.0.1", "/bin/sh"] {
+            assert!(!lines[0].contains(secret), "{}", lines[0]);
+        }
     }
 
     #[cfg(unix)]

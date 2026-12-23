@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, watch};
 use tokio_tungstenite::tungstenite::{Message as UpMessage, client::IntoClientRequest};
 
+use super::stream_end::{StreamEnd, StreamReport, log_stream_end, upstream_error_code};
 use super::{
     PhysicalActionRequest, PhysicalInputCommand, PhysicalIosError, PhysicalIosService,
     PhysicalLiveTouchEvent, StopMediaOutcome, validate_udid,
@@ -229,7 +230,7 @@ fn authenticate(
     ))
 }
 
-fn error_response(guard: &HttpGuard, headers: &HeaderMap, err: PhysicalIosError) -> Response {
+fn error_body(err: &PhysicalIosError) -> Value {
     let mut body = json!({"ok": false, "code": err.code(), "message": err.public_message()});
     // Additive: the sanitized device-side reason of an `upstream_error`.
     if let Some(detail) = err.public_detail() {
@@ -247,6 +248,10 @@ fn error_response(guard: &HttpGuard, headers: &HeaderMap, err: PhysicalIosError)
     if err.retryable() {
         body["retryable"] = Value::Bool(true);
     }
+    body
+}
+fn error_response(guard: &HttpGuard, headers: &HeaderMap, err: PhysicalIosError) -> Response {
+    let body = error_body(&err);
     let mut response = (err.http_status(), Json(body)).into_response();
     if err.retryable() {
         response.headers_mut().insert(
@@ -266,6 +271,35 @@ fn stream_format_query(query: Option<&str>) -> Option<&str> {
         .filter_map(|pair| pair.split_once('=').or(Some((pair, ""))))
         .find(|(key, _)| *key == "format")
         .map(|(_, value)| value)
+}
+/// A browser cannot read the HTTP answer that refuses a WebSocket, so a viewer that asks for it
+/// (`refusals=frame`) gets the refusal as one text frame on an accepted socket.
+fn wants_refusal_frame(query: Option<&str>) -> bool {
+    query.is_some_and(|q| q.split('&').any(|pair| pair == "refusals=frame"))
+}
+/// The stream code of a refused open: a device without live video keeps its own code here, so the
+/// viewer can tell it from a device service that is down.
+fn stream_refusal_code(err: &PhysicalIosError) -> &'static str {
+    match err {
+        PhysicalIosError::SidecarUnavailable(reason) if reason == super::HEVC_UNAVAILABLE => {
+            "video_stream_unavailable"
+        }
+        _ => err.code(),
+    }
+}
+async fn send_stream_refusal(mut socket: WebSocket, err: PhysicalIosError) {
+    let mut body = error_body(&err);
+    body["code"] = Value::String(stream_refusal_code(&err).to_owned());
+    let _ = tokio::time::timeout(STREAM_WS_DRAIN_TIMEOUT, async {
+        if socket
+            .send(Message::Text(body.to_string().into()))
+            .await
+            .is_ok()
+        {
+            let _ = socket.send(Message::Close(None)).await;
+        }
+    })
+    .await;
 }
 fn json_result<T: serde::Serialize>(
     result: Result<T, PhysicalIosError>,
@@ -583,7 +617,7 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
         },
     };
     if is_ws {
-        let mut revocations = service.subscribe_revocations();
+        let mut revocations = service.subscribe_device_revocations(&id);
         let agent_epoch = service.agent_revocation_epoch();
         if matches!(principal, PhysicalIosPrincipal::Agent { .. })
             && !matches!(authenticate(&state, &headers, parts.uri.query(), true, allow_input_ticket, expected_input_scope.as_deref()), Ok((ref current, _)) if current == &principal)
@@ -604,6 +638,7 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
                 );
             }
         }
+        let mut refusal = None;
         let stream = if action == "stream.hevc" {
             let format =
                 match super::normalize_stream_format(stream_format_query(parts.uri.query())) {
@@ -612,7 +647,21 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
                 };
             match service.open_stream_for(&id, Some(format), source).await {
                 Ok(v) => Some(v),
-                Err(e) => return error_response(&state.http_guard, &headers, e),
+                Err(e) => {
+                    log_stream_end(
+                        &id,
+                        StreamReport::refused(stream_refusal_code(&e)),
+                        Duration::ZERO,
+                    );
+                    // Only an authenticated, permitted viewer gets this far.
+                    if !matches!(principal, PhysicalIosPrincipal::MediaTicket { .. })
+                        || !wants_refusal_frame(parts.uri.query())
+                    {
+                        return error_response(&state.http_guard, &headers, e);
+                    }
+                    refusal = Some(e);
+                    None
+                }
             }
         } else {
             None
@@ -635,9 +684,12 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
             return error_response(&state.http_guard, &headers, PhysicalIosError::Forbidden);
         }
         return upgrade.on_upgrade(move |socket| async move {
-            if let Some((endpoint, viewer)) = stream {
+            if let Some(err) = refusal {
+                send_stream_refusal(socket, err).await;
+            } else if let Some((endpoint, viewer)) = stream {
                 let _viewer = viewer;
-                stream_socket(
+                let started = Instant::now();
+                let report = stream_socket(
                     socket,
                     endpoint,
                     ticket_stop,
@@ -645,6 +697,7 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
                     &mut media_revocations,
                 )
                 .await;
+                log_stream_end(&id, report, started.elapsed());
             } else {
                 let conn_id = NEXT_INPUT_CONN_ID.fetch_add(1, Ordering::Relaxed);
                 input_socket(
@@ -1085,9 +1138,9 @@ async fn stream_socket(
     socket: WebSocket,
     endpoint: super::SidecarWsEndpoint,
     ticket: Option<watch::Receiver<bool>>,
-    revocations: &mut watch::Receiver<u64>,
+    revocations: &mut super::Revocations,
     media_revocations: &mut Option<watch::Receiver<u64>>,
-) {
+) -> StreamReport {
     stream_socket_with_keyframe_timeout(
         socket,
         endpoint,
@@ -1096,24 +1149,24 @@ async fn stream_socket(
         media_revocations,
         STREAM_WS_KEYFRAME_STALL_TIMEOUT,
     )
-    .await;
+    .await
 }
 
 async fn stream_socket_with_keyframe_timeout(
     mut socket: WebSocket,
     endpoint: super::SidecarWsEndpoint,
     mut ticket: Option<watch::Receiver<bool>>,
-    revocations: &mut watch::Receiver<u64>,
+    revocations: &mut super::Revocations,
     media_revocations: &mut Option<watch::Receiver<u64>>,
     keyframe_stall_timeout: Duration,
-) {
+) -> StreamReport {
     let Some(req) = build_upstream_request(&endpoint) else {
-        return;
+        return StreamReport::new(StreamEnd::UpstreamConnectFailed);
     };
     let upstream = tokio::select! {
-        _ = revocations.changed() => return,
-        _ = media_revoked(media_revocations) => return,
-        _ = ticket_revoked(&mut ticket) => return,
+        _ = revocations.changed() => return StreamReport::new(StreamEnd::Revoked),
+        _ = media_revoked(media_revocations) => return StreamReport::new(StreamEnd::Revoked),
+        _ = ticket_revoked(&mut ticket) => return StreamReport::new(StreamEnd::Revoked),
         result = tokio::time::timeout(
             STREAM_WS_CONNECT_TIMEOUT,
             tokio_tungstenite::connect_async_with_config(req, None, true),
@@ -1127,7 +1180,7 @@ async fn stream_socket_with_keyframe_timeout(
                 });
                 let _ = socket.send(Message::Text(err.to_string().into())).await;
                 let _ = socket.send(Message::Close(None)).await;
-                return;
+                return StreamReport::new(StreamEnd::UpstreamConnectFailed);
             }
         },
     };
@@ -1186,27 +1239,27 @@ async fn stream_socket_with_keyframe_timeout(
     ping_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     ping_timer.tick().await;
     let mut pong_deadline: Option<tokio::time::Instant> = None;
-    let mut graceful_drain = false;
     let mut consecutive_keyframe_redials: u8 = 0;
+    let mut report = StreamReport::new(StreamEnd::ClientClosed);
 
-    loop {
+    let end = loop {
         let keyframe_deadline = queue
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .awaiting_keyframe_deadline(keyframe_stall_timeout);
         tokio::select! {
             biased;
-            _ = revocations.changed() => break,
-            _ = media_revoked(media_revocations) => break,
-            _ = ticket_revoked(&mut ticket) => break,
-            _ = &mut writer_task => return,
+            _ = revocations.changed() => break StreamEnd::Revoked,
+            _ = media_revoked(media_revocations) => break StreamEnd::Revoked,
+            _ = ticket_revoked(&mut ticket) => break StreamEnd::Revoked,
+            _ = &mut writer_task => return report,
             _ = async {
                 if let Some(deadline) = pong_deadline {
                     tokio::time::sleep_until(deadline).await;
                 } else {
                     std::future::pending::<()>().await;
                 }
-            } => break,
+            } => break StreamEnd::ClientPongTimeout,
             _ = async {
                 if let Some(deadline) = keyframe_deadline {
                     tokio::time::sleep_until(deadline).await;
@@ -1225,10 +1278,10 @@ async fn stream_socket_with_keyframe_timeout(
                         .unwrap_or_else(|p| p.into_inner())
                         .push_text(Message::Text(err.to_string().into()));
                     notify.notify_one();
-                    graceful_drain = true;
-                    break;
+                    break StreamEnd::KeyframeStalled;
                 }
                 consecutive_keyframe_redials = consecutive_keyframe_redials.saturating_add(1);
+                report.redials = report.redials.saturating_add(1);
                 // Viewer fell behind and dropped P-frames, and upstream did not emit a fresh IDR
                 // in time. Re-dial upstream so agent-iphone immediately pushes cached VPS/SPS/PPS
                 // + IDR without closing the browser WebSocket or burning its wsTicket.
@@ -1243,11 +1296,10 @@ async fn stream_socket_with_keyframe_timeout(
                     ) => true,
                 };
                 if !close_ok {
-                    break;
+                    break StreamEnd::Revoked;
                 }
                 let Some(redial_req) = build_upstream_request(&endpoint) else {
-                    graceful_drain = true;
-                    break;
+                    break StreamEnd::RedialFailed;
                 };
                 match tokio::select! {
                     biased;
@@ -1259,7 +1311,7 @@ async fn stream_socket_with_keyframe_timeout(
                         tokio_tungstenite::connect_async_with_config(redial_req, None, true),
                     ) => Some(res),
                 } {
-                    None => break,
+                    None => break StreamEnd::Revoked,
                     Some(Ok(Ok((ws, _)))) => {
                         let (new_tx, new_rx) = ws.split();
                         up_tx = new_tx;
@@ -1269,10 +1321,7 @@ async fn stream_socket_with_keyframe_timeout(
                             .unwrap_or_else(|p| p.into_inner())
                             .reset_keyframe_wait();
                     }
-                    Some(_) => {
-                        graceful_drain = true;
-                        break;
-                    }
+                    Some(_) => break StreamEnd::RedialFailed,
                 }
             }
             _ = ping_timer.tick() => {
@@ -1294,7 +1343,7 @@ async fn stream_socket_with_keyframe_timeout(
                         .push_control(Message::Pong(p));
                     notify.notify_one();
                 }
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break StreamEnd::ClientClosed,
                 _ => {}
             },
             msg = rx.next() => {
@@ -1307,6 +1356,7 @@ async fn stream_socket_with_keyframe_timeout(
                                 (queued, q.awaiting_keyframe)
                             };
                             if queued {
+                                report.frames = report.frames.saturating_add(1);
                                 if !still_awaiting {
                                     consecutive_keyframe_redials = 0;
                                 }
@@ -1315,6 +1365,7 @@ async fn stream_socket_with_keyframe_timeout(
                         }
                     }
                     Some(Ok(UpMessage::Text(t))) => {
+                        report.code = upstream_error_code(&t).or(report.code);
                         queue
                             .lock()
                             .unwrap_or_else(|p| p.into_inner())
@@ -1335,7 +1386,7 @@ async fn stream_socket_with_keyframe_timeout(
                             ) => true,
                         };
                         if !pong_ok {
-                            break;
+                            break StreamEnd::Revoked;
                         }
                         queue
                             .lock()
@@ -1350,21 +1401,16 @@ async fn stream_socket_with_keyframe_timeout(
                             .push_control(Message::Pong(b));
                         notify.notify_one();
                     }
-                    Some(Ok(UpMessage::Close(_))) | None => {
-                        graceful_drain = true;
-                        break;
-                    }
+                    Some(Ok(UpMessage::Close(_))) | None => break StreamEnd::UpstreamClosed,
                     Some(Ok(UpMessage::Frame(_))) => continue,
-                    Some(Err(_)) => {
-                        graceful_drain = true;
-                        break;
-                    }
+                    Some(Err(_)) => break StreamEnd::UpstreamFailed,
                 }
             }
         }
-    }
+    };
+    report.end = end;
 
-    if graceful_drain {
+    if end.drains() {
         queue
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1398,6 +1444,7 @@ async fn stream_socket_with_keyframe_timeout(
         notify.notify_one();
         writer_task.abort();
     }
+    report
 }
 struct InputSocketContext {
     service: Arc<PhysicalIosService>,
@@ -1413,7 +1460,7 @@ async fn input_socket(
     mut socket: WebSocket,
     ctx: InputSocketContext,
     mut ticket: Option<watch::Receiver<bool>>,
-    revocations: &mut watch::Receiver<u64>,
+    revocations: &mut super::Revocations,
     media_revocations: &mut Option<watch::Receiver<u64>>,
 ) {
     let InputSocketContext {
@@ -1561,7 +1608,8 @@ mod stream_proxy_p0_tests {
             "/ws",
             axum::routing::get(move |ws: WebSocketUpgrade| async move {
                 ws.on_upgrade(move |socket| async move {
-                    let (_tx, mut revocations) = watch::channel(0u64);
+                    let (_hub, mut revocations) =
+                        super::super::revocation::RevocationHub::for_test();
                     let mut media_revocations = None;
                     stream_socket(
                         socket,
@@ -1710,7 +1758,8 @@ mod stream_proxy_p0_tests {
             "/ws",
             axum::routing::get(move |ws: WebSocketUpgrade| async move {
                 ws.on_upgrade(move |socket| async move {
-                    let (_tx, mut revocations) = watch::channel(0u64);
+                    let (_hub, mut revocations) =
+                        super::super::revocation::RevocationHub::for_test();
                     let mut media_revocations = None;
                     stream_socket_with_keyframe_timeout(
                         socket,
@@ -1861,7 +1910,8 @@ mod stream_proxy_p0_tests {
             "/ws",
             axum::routing::get(move |ws: WebSocketUpgrade| async move {
                 ws.on_upgrade(move |socket| async move {
-                    let (_tx, mut revocations) = watch::channel(0u64);
+                    let (_hub, mut revocations) =
+                        super::super::revocation::RevocationHub::for_test();
                     let mut media_revocations = None;
                     stream_socket(
                         socket,
@@ -1919,7 +1969,8 @@ mod stream_proxy_p0_tests {
             "/ws",
             axum::routing::get(move |ws: WebSocketUpgrade| async move {
                 ws.on_upgrade(move |socket| async move {
-                    let (_tx, mut revocations) = watch::channel(0u64);
+                    let (_hub, mut revocations) =
+                        super::super::revocation::RevocationHub::for_test();
                     let mut media_revocations = None;
                     stream_socket_with_keyframe_timeout(
                         socket,

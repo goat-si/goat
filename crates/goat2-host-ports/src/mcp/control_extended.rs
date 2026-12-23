@@ -478,7 +478,9 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 70] = [
         writable_by: "person_only",
         readable_by_agent: false,
         allowed_values: None,
-        reason: Some("A person chooses which account a provider uses."),
+        reason: Some(
+            "A person chooses which account a provider uses. An agent changes one with provider.use, which has its own approval.",
+        ),
     },
     SettingSchemaSpec {
         key: "providerAccountOrder",
@@ -487,7 +489,9 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 70] = [
         writable_by: "person_only",
         readable_by_agent: false,
         allowed_values: None,
-        reason: Some("A person chooses the order of their accounts."),
+        reason: Some(
+            "A person chooses the order of their accounts. An agent changes it with provider.update, which has its own approval.",
+        ),
     },
     SettingSchemaSpec {
         key: "pausedAccounts",
@@ -496,7 +500,9 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 70] = [
         writable_by: "person_only",
         readable_by_agent: false,
         allowed_values: None,
-        reason: Some("A person decides which of their accounts are paused."),
+        reason: Some(
+            "A person decides which of their accounts are paused. An agent pauses one with provider.update, which has its own approval.",
+        ),
     },
     SettingSchemaSpec {
         key: "automaticAccountSwitching",

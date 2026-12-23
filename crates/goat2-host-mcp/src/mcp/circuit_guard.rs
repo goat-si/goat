@@ -89,6 +89,7 @@ pub(crate) fn circuit_key_for_call(
             | "provider.set_enabled"
             | "provider.update"
             | "provider.set_default"
+            | "provider.use"
             | "provider.add"
             | "provider.remove"
             | "provider.install"

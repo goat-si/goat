@@ -78,6 +78,18 @@ enum ThreadDetailCopy {
     static func modelHeld(_ model: String, _ locale: Locale? = nil) -> String {
         text("model_held", "%@ starts after this turn.", locale, model)
     }
+    static func mayHaveStarted(_ locale: Locale? = nil) -> String {
+        text(
+            "local_may_have_started",
+            "These messages may already run in another thread. Look at the thread list first. Work locally then starts them again.", locale
+        )
+    }
+
+    static func workHidden(_ locale: Locale? = nil) -> String { text("work_hidden", "Tool calls are hidden", locale) }
+    static func workHiddenDetail(_ locale: Locale? = nil) -> String {
+        text("work_hidden_detail", "This thread has nothing else to show yet. Settings > Threads > Tool calls brings them back.", locale)
+    }
+
     static func switchModelNow(_ locale: Locale? = nil) -> String { text("model_switch_now", "Stop turn and switch", locale) }
 
     // MARK: - Approval of a call in a script

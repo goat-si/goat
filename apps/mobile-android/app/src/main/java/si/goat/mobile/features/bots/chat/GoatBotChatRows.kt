@@ -137,6 +137,7 @@ internal fun GoatBotProseRow(
     onQuote: ((String) -> Unit)? = null,
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
+    failureDetail: String? = null,
 ) {
     val colors = GoatTheme.colors
     val context = LocalContext.current
@@ -153,7 +154,7 @@ internal fun GoatBotProseRow(
     val performAction: (GoatBotMessageActionKind) -> Unit = { action ->
         when (action) {
             GoatBotMessageActionKind.COPY -> {
-                if (copyBotMessageToClipboard(context, text)) {
+                if (copyBotMessageToClipboard(context, if (failureDetail == null) text else "$text\n\n$failureDetail")) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     onCopyFeedback?.invoke(GoatBotMessageActionsCopy.COPIED)
                 } else {
@@ -210,7 +211,7 @@ internal fun GoatBotProseRow(
                     loadAvatarImage = loadAvatarImage,
                 )
                 Text(
-                    text = "$botName · Update",
+                    text = stringResource(R.string.b26_bot_update_header, botName),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                 )
@@ -267,6 +268,7 @@ internal fun GoatBotProseRow(
                             .fillMaxWidth()
                             .semantics { contentDescription = "$botName: $text" },
                     )
+                    if (failureDetail != null) GoatBotFailureDetails(entryId, failureDetail)
                 } else {
                     // Suppress inner SelectionContainer so bubble long-press opens the message action
                     // sheet (with partial selection in GoatBotSelectTextSheet) while nested links keep taps.
@@ -429,6 +431,13 @@ internal fun GoatBotUserBubble(
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    entry.routedTo?.let { other ->
+                        Text(
+                            text = stringResource(R.string.b27_bot_target_sending_to, other.name),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.foregroundMuted,
+                        )
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),

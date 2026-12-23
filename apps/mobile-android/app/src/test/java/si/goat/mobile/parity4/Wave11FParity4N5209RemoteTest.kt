@@ -24,6 +24,11 @@ class Wave11FParity4N5209RemoteTest {
     private val allowedNonUiLiterals: Map<String, String> = listOf(
         // Empty / formatting / separator tokens
         AllowedLiteral("", "Empty draft / clear string"),
+        AllowedLiteral("browser", "Computer use target on the wire"),
+        AllowedLiteral("phone", "Computer use target on the wire"),
+        AllowedLiteral("desktop", "Computer use target on the wire"),
+        AllowedLiteral("finished", "Reason of a run that ended by itself, shown as b26_live_finished"),
+        AllowedLiteral("remote-browser-dock", "Test tag"),
         AllowedLiteral(" · ", "Metadata bullet separator matching RN threadDevicePreviews.ts:99"),
         AllowedLiteral(":", "URL scheme separator"),
         AllowedLiteral("://", "URL scheme authority separator"),

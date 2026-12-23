@@ -480,6 +480,7 @@ async fn host_status_and_phone_hello_advertise_fleet_thread_pages() {
     let status = read_until(&mut ws, |f| f["type"] == "host_status").await;
     assert_eq!(status["type"], "host_status");
     assert_eq!(status["fleetThreadPages"], true);
+    assert!(status.get("secretIntake").is_none());
 
     let hello = phone_hello_for(&PhoneServices::default(), true, false);
     assert!(

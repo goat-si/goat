@@ -1,5 +1,6 @@
 //! Prompt payloads, compaction bookkeeping, the start-ack watchdog and settlement probes.
 use super::*;
+use goat2_engine_api::{image_tokens::image_tokens, output_cap::approx_tokens};
 
 pub(super) fn compact_command(inputs: &[EngineInput]) -> Option<Option<String>> {
     match inputs {
@@ -118,12 +119,15 @@ pub(super) fn watch_start_ack(
         }
     });
 }
+/// The prompt's text, its images as Pi takes them, and an estimate of the tokens both cost. An image is
+/// priced by its pixels: its base64 text is only how it travels.
 pub(super) async fn prompt_payload(
     inputs: &[EngineInput],
     thread: &ThreadId,
     cwd: &std::path::Path,
     resolver: Option<&AttachmentResolver>,
-) -> Result<(String, Vec<Value>), String> {
+) -> Result<(String, Vec<Value>, u64), String> {
+    let mut image_cost = 0u64;
     let mut message = inputs
         .iter()
         .map(|i| i.text.as_str())
@@ -157,6 +161,7 @@ pub(super) async fn prompt_payload(
                         path.display()
                     )
                 })?;
+                image_cost = image_cost.saturating_add(image_tokens(&bytes));
                 images.push(
                     json!({"type":"image", "data":base64(&bytes), "mimeType":attachment.mime_type}),
                 );
@@ -177,7 +182,8 @@ pub(super) async fn prompt_payload(
         }
         message.push_str(&context);
     }
-    Ok((message, images))
+    let tokens = image_cost.saturating_add(approx_tokens(message.len()) as u64);
+    Ok((message, images, tokens))
 }
 
 pub(super) fn retry_probe(
@@ -265,3 +271,7 @@ pub(super) async fn start_probe(
         retry_probe(shared, client, tx, id, 1, PROBE_RETRY_DELAY);
     }
 }
+
+#[cfg(test)]
+#[path = "prompt_tests.rs"]
+mod tests;

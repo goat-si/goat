@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicLong
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.devtools.terminal.TerminalAccess
 import si.goat.mobile.features.devtools.terminal.TerminalBuffer
+import si.goat.mobile.features.devtools.terminal.TerminalClosures
 import si.goat.mobile.features.devtools.terminal.TerminalKey
 import si.goat.mobile.features.devtools.terminal.TerminalRawOutput
 import si.goat.mobile.features.devtools.terminal.TerminalSubscriptionRoutes
@@ -51,6 +52,9 @@ internal class LiveTerminalFrameState(
 
     val routes = TerminalSubscriptionRoutes()
 
+    /** The terminals closed here. Late frames and lists do not bring them back. */
+    val closures = TerminalClosures()
+
     /** Told how far the output on screen reaches, so that a lost connection resumes from there. */
     @Volatile
     var onPosition: (TerminalKey, TerminalCursor) -> Unit = { _, _ -> }
@@ -83,6 +87,9 @@ internal class LiveTerminalFrameState(
 
     /** Where a new subscription can continue: the end of the output this phone still holds, or null to get all of it. */
     fun resumePosition(sessionId: String): TerminalCursor? = synchronized(lock) { buffers[locateLocked(sessionId)]?.shownUntil }
+
+    private fun ownerOfOpenTerminal(environmentId: String, terminalId: String, root: JSONObject): TerminalKey? =
+        routes.ownerOf(environmentId, terminalId, root)?.takeUnless(closures::isClosed)
 
     private fun locateLocked(sessionId: String): TerminalKey {
         TerminalKey.parse(sessionId)?.let { key ->
@@ -253,7 +260,9 @@ internal class LiveTerminalFrameState(
         for ((item, gen) in updated) publish(item, gen)
     }
 
+    /** A terminal this phone just opened. */
     fun seedSession(environmentId: String, session: TerminalSessionItem): TerminalSessionItem {
+        closures.reopened(TerminalKey(session.environmentId.ifBlank { environmentId }, session.sessionId))
         seedSessions(environmentId, listOf(session))
         return getSession(TerminalKey(session.environmentId.ifBlank { environmentId }, session.sessionId).address) ?: session
     }
@@ -300,7 +309,10 @@ internal class LiveTerminalFrameState(
         }.keys.toList()
     }
 
-    fun clearEnvironment(environmentId: String) = forget { buffers.keys.filter { it.environmentId == environmentId } }
+    fun clearEnvironment(environmentId: String) {
+        closures.clearEnvironment(environmentId)
+        forget { buffers.keys.filter { it.environmentId == environmentId } }
+    }
 
     private fun forget(selectLocked: () -> List<TerminalKey>) {
         val (keys, gen) = synchronized(lock) {
@@ -342,7 +354,7 @@ internal class LiveTerminalFrameState(
         val nowMs = clockMs()
         var immediatePublish: Pair<TerminalSessionItem, Long>? = null
         synchronized(lock) {
-            val key = routes.ownerOf(environmentId, terminalId, root) ?: return
+            val key = ownerOfOpenTerminal(environmentId, terminalId, root) ?: return
             val buf = getOrCreateBufferLocked(key, root)
             noteReplayLocked(environmentId, key, buf, root.terminalText("subId"))
             val prevCursor = buf.session.cursor
@@ -454,7 +466,7 @@ internal class LiveTerminalFrameState(
         val exitCode = root.terminalExitCodeOrNull()
         val programMeta = parseTerminalProgramMeta(root)
         val (updated, gen) = synchronized(lock) {
-            val key = routes.ownerOf(environmentId, terminalId, root) ?: return
+            val key = ownerOfOpenTerminal(environmentId, terminalId, root) ?: return
             val buf = getOrCreateBufferLocked(key, root)
             flushBufferOutputLocked(buf, clockMs())
             val mappedStatus = mapTerminalWireStatus(wireStatus, live)
@@ -474,7 +486,7 @@ internal class LiveTerminalFrameState(
         val exitCode = root.terminalExitCodeOrNull()
         val reason = root.terminalText("reason").orEmpty()
         val (updated, gen) = synchronized(lock) {
-            val key = routes.ownerOf(environmentId, terminalId, root) ?: return
+            val key = ownerOfOpenTerminal(environmentId, terminalId, root) ?: return
             val buf = getOrCreateBufferLocked(key, root)
             flushBufferOutputLocked(buf, clockMs())
             val nextStatus = when (reason.lowercase()) {
@@ -505,7 +517,7 @@ internal class LiveTerminalFrameState(
         val rows = root.optInt("rows", 0)
         if (cols <= 0 || rows <= 0) return
         val (updated, gen) = synchronized(lock) {
-            val key = routes.ownerOf(environmentId, terminalId, root) ?: return
+            val key = ownerOfOpenTerminal(environmentId, terminalId, root) ?: return
             val buf = getOrCreateBufferLocked(key, root)
             noteReplayLocked(environmentId, key, buf, root.terminalText("subId"))
             endReplayLocked(environmentId, key, buf, root.terminalText("subId"))

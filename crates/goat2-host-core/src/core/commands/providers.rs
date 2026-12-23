@@ -195,7 +195,8 @@ pub async fn patch_existing_provider_instance_idempotent(
     }
     reply?;
     let (next_enabled, effective_code_mode) = patch_res?;
-    if next_enabled && enabled == Some(true) {
+    // The change dropped what the last check found. Without a new check, readers of the list wait for one.
+    if next_enabled {
         let probing = host.clone();
         let id = instance_id;
         let task = tokio::spawn(async move {

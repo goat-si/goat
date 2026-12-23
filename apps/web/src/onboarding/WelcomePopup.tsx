@@ -9,6 +9,8 @@ import { setWelcomeOpen } from "./identityEditorStore.ts";
 import { OnboardingIdentity, type OnboardingIdentitySaveResult } from "./OnboardingIdentity.tsx";
 import { WelcomeMachines } from "./WelcomeMachines.tsx";
 import { WelcomeProviders } from "./WelcomeProviders.tsx";
+import { welcomeStatus } from "./welcomeProviders.logic.ts";
+import { useProviderEntries } from "../providers/context.tsx";
 import { WelcomePreferences } from "./WelcomePreferences.tsx";
 import { WelcomeShell } from "./WelcomeShell.tsx";
 import { readWelcomeSettings, writeWelcomeSettings } from "./welcomeSettings.ts";
@@ -85,6 +87,10 @@ export function WelcomePopup({ client, identity, save, replay, onClose, onHome }
   };
   const [retry, setRetry] = useState(0);
   const [saving, setSaving] = useState(false);
+  // For the guide face only: the name card shows its own progress and error, and the machines card its new machine.
+  const [name, setName] = useState<"saving" | "failed" | null>(null);
+  const [joined, setJoined] = useState(false);
+  const agents = useProviderEntries()?.filter((entry) => welcomeStatus(entry) === "connected").length ?? null;
   const [error, setError] = useState<string | null>(null);
   // oxlint-disable-next-line goat/react-effect-budget -- Track welcome modal visibility for CodeJoinGate and load persisted progress on mount/retry.
   useEffect(() => {
@@ -149,7 +155,7 @@ export function WelcomePopup({ client, identity, save, replay, onClose, onHome }
     })().finally(() => setSaving(false));
   };
   const effectiveStep: Step = (step === "identity" || step === "machines") && !identity ? "providers" : step;
-  return <div data-goat2-welcome-popup="" style={{ display: "contents" }}><WelcomeShell onClose={dismiss} machineName={identity?.machineName ?? null} stage={effectiveStep === "loading" || effectiveStep === "error" || effectiveStep === "greeting" ? 0 : effectiveStep === "identity" ? 1 : effectiveStep === "machines" ? 2 : effectiveStep === "ready" ? 4 : 3}>
+  return <div data-goat2-welcome-popup="" style={{ display: "contents" }}><WelcomeShell onClose={dismiss} saving={saving || name === "saving"} failed={error !== null || name === "failed" || effectiveStep === "error"} machines={Math.max(identity?.machines ?? 1, joined ? 2 : 1)} agents={agents} machineName={identity?.machineName ?? null} stage={effectiveStep === "loading" || effectiveStep === "error" || effectiveStep === "greeting" ? 0 : effectiveStep === "identity" ? 1 : effectiveStep === "machines" ? 2 : effectiveStep === "ready" ? 4 : 3}>
     {effectiveStep === "loading" ? <p role="status">{t("welcome.flow.saving")}</p> : null}
     {effectiveStep === "error" ? <div role="alert" style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 12 }}><p style={{ margin: 0 }}>{t("welcome.flow.saveError")}</p><button type="button" data-onboarding-btn="secondary" style={secondaryButtonStyle} onClick={() => { setStepRaw("loading"); setRetry((n) => n + 1); }}>{t("welcome.flow.retry")}</button></div> : null}
     {effectiveStep === "greeting" ? (
@@ -162,8 +168,8 @@ export function WelcomePopup({ client, identity, save, replay, onClose, onHome }
         </button>
       </div>
     ) : null}
-    {effectiveStep === "identity" && identity ? <OnboardingIdentity identity={identity} mode="first_run" embedded onSave={async (input) => { const result = await save(input); if (result.ok && !dismissed.current) setStep("machines"); return result; }} /> : null}
-    {effectiveStep === "machines" && identity ? <WelcomeMachines tailscale={identity.tailscale} machines={identity.machines} onContinue={() => setStep("providers")} onBack={!identityConfirmed ? () => setStep("identity") : undefined} /> : null}
+    {effectiveStep === "identity" && identity ? <OnboardingIdentity identity={identity} mode="first_run" embedded onSave={async (input) => { setName("saving"); const result = await save(input).catch((failure: unknown) => { setName("failed"); throw failure; }); setName(result.ok ? null : "failed"); if (result.ok && !dismissed.current) setStep("machines"); return result; }} /> : null}
+    {effectiveStep === "machines" && identity ? <WelcomeMachines tailscale={identity.tailscale} machines={identity.machines} onJoined={() => setJoined(true)} onContinue={() => setStep("providers")} onBack={!identityConfirmed ? () => setStep("identity") : undefined} /> : null}
     {effectiveStep === "providers" ? <WelcomeProviders onContinue={() => setStep("preferences")} onBack={!replay && identity ? () => setStep("machines") : undefined} /> : null}
     {effectiveStep === "preferences" ? <WelcomePreferences onContinue={() => replay ? onClose() : setStep("ready")} onBack={() => setStep("providers")} /> : null}
     {effectiveStep === "ready" ? <div data-welcome-step="ready"><p className="welcome-bubble">{t("welcome.flow.ready")}</p>{error !== null ? <WelcomeSaveError error={error} /> : null}<div className="welcome-actions"><button type="button" data-onboarding-btn="secondary" style={secondaryButtonStyle} disabled={saving} onClick={() => setStep("preferences")}>{t("onboarding.action.back")}</button><button type="button" data-onboarding-btn="primary" style={primaryButtonStyle} disabled={saving} onClick={() => void finish()}>{t(saving ? "welcome.flow.saving" : "welcome.flow.start")}</button></div></div> : null}

@@ -236,6 +236,8 @@ impl Host {
         if self.inner.acp_registry.set(registry.clone()).is_err() {
             return;
         }
+        // Before the providers see the registry: it caches the factories it builds.
+        registry.set_tool_output_sink(self.tool_output_sink());
         self.inner
             .providers
             .set_registry(Arc::new(registry.clone()));
@@ -332,6 +334,19 @@ impl Host {
             })
             .as_ref()
             .ok()
+    }
+
+    /// Intake of sealed answers. None until [Self::set_secret_intake], and on a host whose record did not open.
+    pub fn secret_intake(&self) -> Option<&Arc<goat2_host_mesh::secret_intake::SecretIntake>> {
+        self.inner.secrets.secret_intake().get()
+    }
+
+    /// Installs the intake once. False: it was already installed.
+    pub fn set_secret_intake(
+        &self,
+        intake: Arc<goat2_host_mesh::secret_intake::SecretIntake>,
+    ) -> bool {
+        self.inner.secrets.secret_intake().set(intake).is_ok()
     }
 
     /// Password-manager reference reader wired into this host.
