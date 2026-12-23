@@ -46,6 +46,7 @@ import si.goat.mobile.designsystem.components.GoatRosterTextInput
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.bots.BotFaceContractBridge
+import si.goat.mobile.features.bots.readableBotAccent
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.BotText
 import si.goat.mobile.features.bots.GoatBotHostLink
@@ -215,7 +216,7 @@ private fun ColumnScope.FaceEditor(
     }
     if (roster != null) BotsAvatarTabs(roster.botCreationCapabilities(environmentId), tab, !busy) { tab = it }
     if (tab == "face") {
-        val accent = BotFaceContractBridge.isExplicitHexColor(form.color)?.let { Color(android.graphics.Color.parseColor(it)) }
+        val accent = BotFaceContractBridge.isExplicitHexColor(form.color)?.let { readableBotAccent(Color(android.graphics.Color.parseColor(it)), colors) }
         botFaceShapes.keys.chunked(4).forEach { shapes ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 shapes.forEach { shape ->

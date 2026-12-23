@@ -338,7 +338,7 @@ fn proactive_full_mute_list_is_reported() {
         mute: Some((ProactiveSourceKind::Github, "a/new".into())),
         ..Default::default()
     };
-    let refused = apply(&full, &change, &[], &Words::default(), 0).unwrap_err();
+    let refused = apply(&full, &change, &[], &[], &Words::default(), 0).unwrap_err();
     assert!(refused.message.contains("full"));
 }
 

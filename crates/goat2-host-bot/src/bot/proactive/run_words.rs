@@ -25,6 +25,16 @@ pub(super) struct Words {
 }
 
 impl Words {
+    /// The person's own messages in the run.
+    pub(super) fn person(&self) -> &[String] {
+        &self.person
+    }
+
+    /// Those, and the bot's reply right before them.
+    pub(super) fn said(&self) -> impl Iterator<Item = &String> {
+        self.person.iter().chain(&self.bot_before)
+    }
+
     pub(super) fn name(&self, name: &str, id: &str) -> bool {
         self.person
             .iter()

@@ -524,6 +524,12 @@ fn refusal_text(code: &str) -> (&'static str, Option<&'static str>) {
             "That machine has no such phone booted or connected.",
             Some("Boot a simulator or emulator there, or pass another deviceId."),
         ),
+        "device_unauthorized" => (
+            "That phone has not allowed USB debugging for the machine it is attached to.",
+            Some(
+                "Ask the person there to unlock the phone and accept the \"Allow USB debugging\" prompt.",
+            ),
+        ),
         "skill_disabled" => ("Phone Use is turned off on that machine.", None),
         "device_support_disabled" | "device_agent_access_disabled" => (
             "Agent device access is off on that machine.",

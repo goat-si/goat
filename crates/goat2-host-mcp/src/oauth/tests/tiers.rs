@@ -11,9 +11,9 @@ use goat2_host_ports::connectors::registry::ToolSurfaceDescriptor;
 
 use super::*;
 
-struct CountingClassifier {
-    calls: AtomicUsize,
-    answer: Value,
+pub(super) struct CountingClassifier {
+    pub(super) calls: AtomicUsize,
+    pub(super) answer: Value,
 }
 
 impl AutoReviewClassifier for CountingClassifier {
@@ -27,9 +27,9 @@ impl AutoReviewClassifier for CountingClassifier {
     }
 }
 
-struct Rig {
-    e: Env,
-    svc: std::sync::Arc<ConnectorService>,
+pub(super) struct Rig {
+    pub(super) e: Env,
+    pub(super) svc: std::sync::Arc<ConnectorService>,
     url: String,
     token: String,
     client: reqwest::Client,
@@ -44,7 +44,7 @@ fn tool(name: &str, read_only: bool) -> ToolSurfaceDescriptor {
     }
 }
 
-async fn rig(classifier: Option<std::sync::Arc<CountingClassifier>>) -> Rig {
+pub(super) async fn rig(classifier: Option<std::sync::Arc<CountingClassifier>>) -> Rig {
     let e = env().await;
     let svc = ConnectorService::open(e.dir.path()).unwrap();
     let mut rec = svc
@@ -87,11 +87,11 @@ async fn rig(classifier: Option<std::sync::Arc<CountingClassifier>>) -> Rig {
     }
 }
 
-fn call(id: u64, tool: &str, args: Value) -> Value {
+pub(super) fn call(id: u64, tool: &str, args: Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":tool,"arguments":args}})
 }
 
-async fn post(r: &Rig, body: &Value) -> (u16, Value) {
+pub(super) async fn post(r: &Rig, body: &Value) -> (u16, Value) {
     let resp = r
         .client
         .post(&r.url)

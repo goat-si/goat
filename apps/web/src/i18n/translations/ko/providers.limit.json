@@ -1,0 +1,9 @@
+{
+  "providers.limit.noAccount": "쓸 수 있는 다른 계정 없음",
+  "providers.limit.noAccountHint": "다른 계정이 한도에 도달했거나, 일시정지 또는 로그아웃됐거나, 이 모델을 제공하지 않아요.",
+  "providers.limit.otherProvider": "다른 모델 선택",
+  "providers.limit.paidApi": "유료 API로 계속",
+  "providers.limit.resetCredit": "한도 초기화 사용",
+  "providers.limit.useAccount": "이 스레드에서 {account} 계정 사용",
+  "providers.limit.wait": "초기화까지 기다리기"
+}

@@ -167,12 +167,18 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                     .into());
                 }
             }
+            // A person who turns an ended routine on again wants it to run: the end that passed goes.
+            let tasks = host.scheduled_tasks();
+            let ended = enabled == Some(true)
+                && (tasks.get_task(&scheduled_task_id).ok().flatten())
+                    .is_some_and(|task| task.expired_at(tasks.now_ms()));
             let req = crate::scheduled_tasks::UpdateTaskRequest {
                 id: scheduled_task_id,
                 caller_project_id: None,
                 title,
                 prompt,
                 enabled,
+                expires_at_ms: ended.then_some(None),
                 bound_thread_id,
                 fresh_session,
                 schedule: stored_schedule,
@@ -212,7 +218,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
         } => {
             validate_ws_task_id(&scheduled_task_id).map_err(Refused::from)?;
             let wakes = svc
-                .delete_task_with_wakes(&scheduled_task_id, None)
+                .delete_task_with_wakes(&scheduled_task_id, None, |_| Ok(()))
                 .map_err(|e| Refused::from(schedule_command_error(e)))?;
             let Some(wakes) = wakes else {
                 return Err(command_error(

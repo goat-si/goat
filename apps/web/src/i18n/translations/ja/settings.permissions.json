@@ -3,6 +3,7 @@
   "settings.permissions.computerUseLink.description": "ヘルパーの共有状態、トラブルシューティングの手順、スレッドごとのアプリの許可を確認します。",
   "settings.permissions.computerUseLink.open": "コンピューター操作を開く",
   "settings.permissions.computerUseLink.title": "コンピューター操作のヘルパーと許可済みアプリ",
+  "settings.permissions.copyFailed": "コピーできませんでした。テキストを選択して手動でコピーしてください。",
   "settings.permissions.disabled": "このホストではコンピューター操作がオフです。「設定 › コンピューター操作」で再度有効にしてください。",
   "settings.permissions.grant.granted": "許可済み",
   "settings.permissions.grant.missing": "未付与",

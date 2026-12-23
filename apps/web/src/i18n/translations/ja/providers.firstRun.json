@@ -1,0 +1,8 @@
+{
+  "providers.firstRun.addAll": "{count} 件をすべて追加",
+  "providers.firstRun.browse": "すべてのプロバイダーを見る",
+  "providers.firstRun.introFound": "プロバイダーは、GOAT があなたの代わりに実行するコーディングエージェントです（Codex や Claude など）。この{machineMid}で次のものが見つかりました。",
+  "providers.firstRun.introNone": "プロバイダーは、GOAT があなたの代わりに実行するコーディングエージェントです（Codex や Claude など）。この{machineMid}ではまだ見つかっていません。",
+  "providers.firstRun.introUnchecked": "プロバイダーは、GOAT があなたの代わりに実行するコーディングエージェントです（Codex や Claude など）。追加するときに、インストール済みかどうかを GOAT が確認します。",
+  "providers.firstRun.title": "プロバイダーはまだありません"
+}

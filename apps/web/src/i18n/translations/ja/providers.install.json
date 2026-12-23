@@ -1,0 +1,13 @@
+{
+  "providers.install.auto": "{name} は GOAT がインストールします。所要時間は約 1 分です。",
+  "providers.install.downloading": "{name} をダウンロード中…",
+  "providers.install.downloadingPercent": "{name} をダウンロード中… {percent}%",
+  "providers.install.failed": "{name} のインストールに失敗しました。",
+  "providers.install.manual": "{name} をインストールしてから、もう一度確認してください。",
+  "providers.install.notInstalled": "この{machineMid}に {name} がインストールされていません。",
+  "providers.install.reinstalling": "再インストール中",
+  "providers.install.unpacking": "{name} を展開中…",
+  "providers.install.unpackingPercent": "{name} を展開中… {percent}%",
+  "providers.install.verifying": "{name} を確認中…",
+  "providers.install.verifyingPercent": "{name} を確認中… {percent}%"
+}

@@ -16,6 +16,8 @@
   "settings.devices.expiresIn": "Expira em {time}",
   "settings.devices.inviteConnectionLost": "A conexão com o GOAT caiu, então este código de pareamento pode não funcionar mais. Escolha “{action}” para mostrar um novo.",
   "settings.devices.inviteEnded": "Este código de pareamento não funciona mais. Escolha “{action}” para mostrar um novo.",
+  "settings.devices.inviteExpired": "Este código de pareamento expirou.",
+  "settings.devices.inviteGenerateNew": "Gerar novo código",
   "settings.devices.inviteReplaced": "Um código de pareamento mais recente substituiu este. Escolha “{action}” para mostrar um novo.",
   "settings.devices.lanFailed": "Este computador não conseguiu aceitar conexões nesta rede: {message}",
   "settings.devices.lanOfferAction": "Ativar e parear",

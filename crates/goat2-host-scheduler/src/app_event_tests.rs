@@ -232,6 +232,30 @@ async fn an_email_delivery_to_a_relay_endpoint_runs_the_app_event_routine_inside
 }
 
 #[tokio::test]
+async fn an_app_event_routine_past_its_end_starts_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path()).await;
+    let relay = catalog_item(AppEventProvider::Email, "relay-1");
+    install(&host, true, vec![relay]);
+    let id = create(&host, AppEventProvider::Email, "relay-1", strict_email()).await;
+    let runner = host.scheduled_tasks().runner();
+    let email = |id: &str| email_delivery(id, "relay-1", "ops@example.com", true);
+    // One email is waiting when the end comes, another arrives after it.
+    runner.accept_webhook(&host, &email("d1")).await.unwrap();
+    {
+        let mut store = host.scheduled_tasks().store().lock().unwrap();
+        let mut task = store.get_task(&id).unwrap().unwrap();
+        task.expires_at_ms = Some(1);
+        store.update_task(&task).unwrap();
+    }
+    let _ = runner.accept_webhook(&host, &email("d2")).await;
+    runner.drain_once(&host, "epoch-1").await;
+    let task = host.scheduled_tasks().get_task(&id).unwrap().unwrap();
+    assert_eq!(task.run_count, 0, "{:?}", task.recent_runs);
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_unsigned_endpoint_cannot_assert_sender_verification_in_the_body() {
     let dir = tempfile::tempdir().unwrap();
     let host = host_in(dir.path()).await;

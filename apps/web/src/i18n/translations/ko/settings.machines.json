@@ -17,6 +17,7 @@
   "settings.machines.details": "세부 정보",
   "settings.machines.detailsCopied": "복사됨",
   "settings.machines.detailsCopy": "복사",
+  "settings.machines.detailsCopyFailed": "복사하지 못했어요. 텍스트를 선택해 직접 복사하세요.",
   "settings.machines.detailsEndpoint": "호스트 주소",
   "settings.machines.detailsLastSeen": "최근 접속",
   "settings.machines.detailsMcpUrl": "MCP URL",

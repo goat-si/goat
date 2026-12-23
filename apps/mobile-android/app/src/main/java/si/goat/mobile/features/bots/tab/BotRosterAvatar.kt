@@ -33,6 +33,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import si.goat.mobile.features.bots.BotAvatarChoice
+import si.goat.mobile.features.bots.readableBotAccent
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.GoatBotRosterClient
 import si.goat.mobile.features.bots.botAvatarChoice
@@ -194,7 +195,7 @@ internal fun BotRosterAvatar(
 
     // Graceful bot shape / initial fallback (never permanent "!" latch).
     val colors = GoatTheme.colors
-    val accent = botAvatarColor(bot)?.let { Color(it) }
+    val accent = botAvatarColor(bot)?.let { readableBotAccent(Color(it), colors) }
     when (val avatar = botAvatarChoice(bot)) {
         is BotAvatarChoice.Shape -> BotDrawnFace(
             avatar.value, accent, size, seed = bot.id,

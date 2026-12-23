@@ -1,0 +1,14 @@
+{
+  "providers.policy.autoSwitch": "한도에 도달하면 다음 계정으로 전환",
+  "providers.policy.autoSwitchTerms": "에이전트가 시작하는 작업처럼 계정을 지정하지 않은 작업에 적용돼요. 내 스레드는 고른 계정에 그대로 있어요. 기본은 켜짐이에요. 여러 계정으로 한도를 넘기는 것을 약관에서 금지하는 프로바이더가 있을 수 있어요. 약관을 확인하고, 금지한다면 꺼 주세요.",
+  "providers.policy.excludeApiKeys": "API 키 계정 제외",
+  "providers.policy.excludeApiKeysNote": "사용한 만큼 요금이 청구되는 계정으로는 자동 전환하지 않아요.",
+  "providers.policy.extraCredits": "Codex 추가 크레딧 사용 허용",
+  "providers.policy.extraCreditsNote": "끄면 요금제 한도를 넘긴 계정을 GOAT가 고르지 않아요. 이미 그 계정을 쓰는 스레드는 크레딧을 쓸 수 있어요.",
+  "providers.policy.running": "이미 실행 중인 스레드",
+  "providers.policy.runningAsk": "물어보기",
+  "providers.policy.runningKeep": "쓰던 계정 유지",
+  "providers.policy.runningNote": "기본 계정이 바뀔 때 어떻게 할지 정해요. 선택은 저장되지만, 이 버전에서는 스레드가 쓰던 계정에 그대로 있어요.",
+  "providers.policy.runningRestart": "새 계정으로 이동",
+  "providers.policy.title": "계정 규칙"
+}

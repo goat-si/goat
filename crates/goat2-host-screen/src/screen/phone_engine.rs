@@ -37,6 +37,8 @@ mod gestures;
 mod guards;
 #[path = "phone_engine_handlers.rs"]
 mod handlers;
+#[path = "phone_engine_rebind.rs"]
+mod rebind;
 #[path = "phone_engine_recovery.rs"]
 mod recovery;
 #[path = "phone_engine_refusals.rs"]

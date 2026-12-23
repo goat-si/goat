@@ -159,6 +159,14 @@ data class ProviderAccountRecord(
     val probed: Boolean = true,
     val version: String? = null,
     val message: String? = null,
+    /** Where the credentials come from (goat2-contracts probe.rs ProviderAuthSource), null when the computer does not say. */
+    val authSource: String? = null,
+    val planTier: String? = null,
+    val authLabel: String? = null,
+    /** Tells two accounts with one email apart. */
+    val accountKey: String? = null,
+    /** An address of its own that requests go to instead of the provider's. */
+    val endpoint: String? = null,
 ) {
     val effectiveAuthState: ProviderAuthState
         get() = authFlow ?: ProviderAuthState.idle(instanceId)
@@ -249,6 +257,11 @@ object ProviderAuthWireCodec {
                     probed = probe != null,
                     version = probe?.optCleanString("installedVersion") ?: probe?.optCleanString("version"),
                     message = probe?.optCleanString("message"),
+                    authSource = probeAuth?.optCleanString("source"),
+                    planTier = probeAuth?.optCleanString("planTier"),
+                    authLabel = probeAuth?.optCleanString("label"),
+                    accountKey = probeAuth?.optCleanString("workspaceId") ?: probeAuth?.optCleanString("profileId"),
+                    endpoint = probeAuth?.optCleanString("endpoint"),
                 ),
             )
         }

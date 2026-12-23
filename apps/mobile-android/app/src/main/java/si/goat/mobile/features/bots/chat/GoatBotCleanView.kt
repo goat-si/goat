@@ -48,19 +48,10 @@ internal object GoatBotCleanView {
                 }
                 is GoatBotEntry.Bot -> {
                     val isStreaming = entry.id.startsWith("streaming-")
-                    if (entry.options.isEmpty()) {
-                        if (isStreaming && GoatBotReplySanitizer.couldBeSuppressedStreamingPrefix(entry.text)) {
-                            continue
-                        }
-                        if (!isStreaming && GoatBotReplySanitizer.isSuppressedBotReply(entry.text)) {
-                            continue
-                        }
-                    }
-                    val sanitized = GoatBotReplySanitizer.sanitizeBotAssistantText(entry.text, streaming = isStreaming)
-                    if (entry.options.isEmpty() && sanitized.isBlank()) {
-                        continue
-                    }
-                    out.add(if (sanitized == entry.text) entry else entry.copy(text = sanitized))
+                    val shown = GoatBotReplyText.shown(entry.text, isStreaming)
+                        // A question stays, whatever its words are.
+                        ?: if (entry.options.isEmpty()) continue else ThreadRemoteReportsParser.visibleAssistantReply(entry.text, isStreaming)
+                    out.add(if (shown == entry.text) entry else entry.copy(text = shown))
                 }
                 is GoatBotEntry.Event -> {
                     val cleaned = cleanEventEntry(entry) ?: continue
@@ -97,9 +88,6 @@ internal object GoatBotCleanView {
         }
         return MEMORY_RECALL_REGEX.containsMatchIn(text.trim())
     }
-
-    internal fun isSuppressedSilentBotReply(text: String): Boolean =
-        GoatBotReplySanitizer.isSuppressedBotReply(text)
 
     private fun isHiddenCleanViewUserEntry(text: String): Boolean {
         if (isRemoteReportsEnvelope(text)) return true

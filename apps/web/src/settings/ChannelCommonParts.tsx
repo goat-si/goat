@@ -1,7 +1,7 @@
 // Shared design-system UI primitives for unified Bot Channels (Slack, Discord, Telegram).
 // Follows DESIGN.md (Recessed Precision / Layered Neutral): monochrome ink primaries, semantic tokens only,
 // zero side-accent bars, zero nested cards, >= 12px typography floor, 400/500/600 weights only.
-import { useEffect, useId, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import type { ChannelConnectionConfig, ChannelPlatform } from "@goat2/client/bot-channels";
 import type {
   ChannelAttachmentCapability, ChannelBotBinding, ChannelConnectionMode,
@@ -9,8 +9,10 @@ import type {
   ChannelScope, ChannelScopeOption,
 } from "@goat2/contracts-rs";
 import { registerSignInReconciler } from "../auth/signInReconcile.ts";
-import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { useDeadlinePassed } from "../hooks/useDeadline.ts";
+import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
 import { HostErrorText } from "../i18n/HostErrorText";
+import { deadlineAfter } from "../lib/clock.ts";
 import { Button, Chevron, ErrorLine, FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { openExternalUrl } from "../surfaces.ts";
 import type { BotChannelHostPort } from "./botChannelHostAdapter.ts";
@@ -367,6 +369,42 @@ export function ChannelBotBindingsEditor({ bindings, availableBots, scopeOptions
   );
 }
 
+const COPIED_MS = 2_000;
+
+/** The code's expiry in the reader's language; a time the host sent in another form is shown as it came. */
+function formatLinkCodeExpiry(expiresAt: string, locale: WebLocale): string {
+  const date = new Date(expiresAt);
+  if (Number.isNaN(date.getTime())) return expiresAt;
+  return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(date);
+}
+
+/** The question asked before a disruptive action, with the way back first. */
+function InlineConfirm({ question, busy, confirmLabel, busyLabel, dataAttr, opener, onCancel, onConfirm }: {
+  readonly question: string;
+  readonly busy: boolean;
+  readonly confirmLabel: string;
+  readonly busyLabel?: string | undefined;
+  readonly dataAttr: Readonly<Record<string, string>>;
+  /** The button that asked, by selector in its container: Cancel gives it the keyboard focus back. */
+  readonly opener: { readonly within: string; readonly button: string };
+  readonly onCancel: () => void;
+  readonly onConfirm: () => void;
+}) {
+  const t = useWebT();
+  return (
+    <div role="alert" {...dataAttr} style={{ ...rowBetween, ...boxStyle(DANGER_BORDER), boxSizing: "border-box", width: "100%" }}>
+      <span style={{ ...text(12, INK), overflowWrap: "anywhere" }}>{question}</span>
+      <div style={rowCenter}>
+        <button type="button" disabled={busy} style={SECONDARY_BUTTON}
+          onClick={(event) => { event.currentTarget.closest(opener.within)?.querySelector<HTMLElement>(opener.button)?.focus(); onCancel(); }}>
+          {t("settings.channels.actions.cancel")}
+        </button>
+        <Button danger disabled={busy} onClick={onConfirm} label={confirmLabel}>{busyLabel ?? confirmLabel}</Button>
+      </div>
+    </div>
+  );
+}
+
 export function ChannelLinkedUsersCard({
   platform, mode, linkedUsers, linkCode, generating, unlinkingUserId, error, disabled, onGenerateCode, onUnlinkUser,
 }: {
@@ -382,7 +420,13 @@ export function ChannelLinkedUsersCard({
   readonly onUnlinkUser: (externalUserId: string) => void;
 }) {
   const t = useWebT();
-  const [copied, setCopied] = useState(false);
+  const locale = useWebLocale();
+  const [copyResult, setCopyResult] = useState<{ readonly command: string; readonly ok: boolean; readonly until: number } | null>(null);
+  const copyRequest = useRef(0);
+  const generateRef = useRef<HTMLButtonElement>(null);
+  const [confirmUnlinkUserId, setConfirmUnlinkUserId] = useState<string | null>(null);
+  // Gone from the list (unlinked here or elsewhere): a person linked again later is not already half unlinked.
+  if (confirmUnlinkUserId !== null && !linkedUsers.some((user) => user.externalUserId === confirmUnlinkUserId)) setConfirmUnlinkUserId(null);
   const command = linkCode
     ? platform === "telegram"
       ? `/start ${linkCode.code}`
@@ -396,7 +440,17 @@ export function ChannelLinkedUsersCard({
         ? "settings.channels.discord.linkingManagedHint"
         : "settings.channels.discord.linkingByobHint"
       : null;
-  const copyCommand = async () => { if (command && (await copySlackText(command))) setCopied(true); };
+  // Kept with the command it copied, so a new code starts clean. "Copied" passes; a failure stays until the next try.
+  const shownCopy = copyResult?.command === command ? copyResult : null;
+  const copyExpired = useDeadlinePassed(shownCopy?.ok ? shownCopy.until : null);
+  const copied = shownCopy?.ok === true && !copyExpired;
+  const copyCommand = async () => {
+    if (!command) return;
+    const request = ++copyRequest.current;
+    if (shownCopy?.ok === false) setCopyResult(null);
+    const ok = await copySlackText(command);
+    if (copyRequest.current === request) setCopyResult({ command, ok, until: deadlineAfter(COPIED_MS) });
+  };
 
   return (
     <div data-channel-linked-users="" style={colGap(8)}>
@@ -405,7 +459,7 @@ export function ChannelLinkedUsersCard({
           <span style={text(13, INK, 500)}>{t("settings.channels.linking.title")}</span>
           <StatusPill label={t("settings.channels.linking.count", { count: linkedUsers.length })} tone="muted" />
         </div>
-        <button type="button" data-channel-generate-link-code="" disabled={disabled || generating} onClick={onGenerateCode} style={SECONDARY_BUTTON}>
+        <button ref={generateRef} type="button" data-channel-generate-link-code="" disabled={disabled || generating} onClick={onGenerateCode} style={SECONDARY_BUTTON}>
           {generating ? t("settings.channels.linking.generating") : t("settings.channels.linking.generate")}
         </button>
       </div>
@@ -413,7 +467,7 @@ export function ChannelLinkedUsersCard({
         <div role="status" data-channel-link-code="" style={{ ...boxStyle(BORDER_STRONG), ...colGap(6) }}>
           <div style={rowBetween}>
             <span style={text(12, INK, 500)}>{t("settings.channels.linking.codeTitle")}</span>
-            <span style={{ ...text(12, MUTED), fontVariantNumeric: "tabular-nums" }}>{t("settings.channels.linking.expires", { time: linkCode.expiresAt })}</span>
+            <span style={{ ...text(12, MUTED), fontVariantNumeric: "tabular-nums" }}>{t("settings.channels.linking.expires", { time: formatLinkCodeExpiry(linkCode.expiresAt, locale) })}</span>
           </div>
           <div style={rowCenter}>
             <code data-channel-link-command="" style={{ ...codeChipStyle, fontSize: 13, fontWeight: 600, padding: "3px 8px" }}>{command}</code>
@@ -426,6 +480,9 @@ export function ChannelLinkedUsersCard({
               </button>
             ) : null}
           </div>
+          {shownCopy?.ok === false ? (
+            <div role="alert" data-channel-link-copy-failed="" style={text(12, DANGER)}>{t("settings.channels.oauth.copyFailed")}</div>
+          ) : null}
           {discordLinkHintKey ? (
             <div data-discord-link-hint="" style={text(12, MUTED)}>
               {t(discordLinkHintKey)}
@@ -443,9 +500,18 @@ export function ChannelLinkedUsersCard({
                 {user.displayName ? <span style={text(13, INK, 500)}>{user.displayName}</span> : null}
                 <span style={{ ...text(12, MUTED), fontFamily: MONO }}>{user.externalUserId}</span>
               </div>
-              <Button danger disabled={disabled || unlinkingUserId !== null} onClick={() => onUnlinkUser(user.externalUserId)} label={t("settings.channels.linking.unlink")}>
+              <Button danger disabled={disabled || unlinkingUserId !== null} onClick={() => setConfirmUnlinkUserId(user.externalUserId)} label={t("settings.channels.linking.unlink")}>
                 {unlinkingUserId === user.externalUserId ? t("settings.channels.linking.unlinking") : t("settings.channels.linking.unlink")}
               </Button>
+              {confirmUnlinkUserId === user.externalUserId ? (
+                <InlineConfirm
+                  dataAttr={{ "data-channel-unlink-confirm": user.externalUserId }} busy={disabled || unlinkingUserId !== null}
+                  question={t("settings.channels.linking.unlinkConfirm", { name: user.displayName || user.externalUserId })}
+                  opener={{ within: '[role="listitem"]', button: "button" }}
+                  confirmLabel={t("settings.channels.linking.unlink")} onCancel={() => setConfirmUnlinkUserId(null)}
+                  onConfirm={() => { generateRef.current?.focus(); setConfirmUnlinkUserId(null); onUnlinkUser(user.externalUserId); }}
+                />
+              ) : null}
             </div>
           ))}
         </div>
@@ -509,7 +575,7 @@ export function ChannelConnectionCard({
   const t = useWebT();
   const [busyAction, setBusyAction] = useState<"ping" | "reconnect" | "disconnect" | "remove" | "save" | "tools" | null>(null);
   const [feedback, setFeedback] = useState<{ readonly tone: "neutral" | "error"; readonly text: string } | null>(null);
-  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [confirming, setConfirming] = useState<"disconnect" | "remove" | null>(null);
   const [routingOpen, setRoutingOpen] = useState(false);
   const [scope, setScope] = useState<ChannelScope>(connection.channelScope);
   const [allowedIds, setAllowedIds] = useState<readonly string[]>(connection.allowedScopeIds);
@@ -524,6 +590,9 @@ export function ChannelConnectionCard({
 
   const label = connection.displayName?.trim() || connection.botHandle?.trim() || connection.externalScopeId || connection.connectionId;
   const busy = busyAction !== null;
+  const alreadyOff = !connection.enabled && connection.status === "disabled";
+  // Turned off here or elsewhere: the question is answered, and must not come back when the connection does.
+  if (confirming === "disconnect" && alreadyOff) setConfirming(null);
 
   const toggleRouting = async () => {
     const nextOpen = !routingOpen;
@@ -555,6 +624,7 @@ export function ChannelConnectionCard({
           : await port.disconnect(connection.platform, connection.connectionId);
         onUpdated(res.connection);
         setLinkedUsers(res.linkedUsers);
+        setConfirming(null);
         setFeedback({ tone: "neutral", text: t(kind === "reconnect" ? "settings.channels.actions.reconnected" : "settings.channels.actions.disconnected") });
       } else {
         const res = await port.removeConnection(connection.platform, connection.connectionId);
@@ -684,28 +754,34 @@ export function ChannelConnectionCard({
           <button type="button" data-channel-action="reconnect" disabled={busy} onClick={() => void runAction("reconnect")} style={SECONDARY_BUTTON}>
             {busyAction === "reconnect" ? t("settings.channels.actions.reconnecting") : t("settings.channels.actions.reconnect")}
           </button>
-          <button type="button" data-channel-action="disconnect" disabled={busy || (!connection.enabled && connection.status === "disabled")} onClick={() => void runAction("disconnect")} style={SECONDARY_BUTTON}>
+          <button type="button" data-channel-action="disconnect" disabled={busy || alreadyOff} onClick={() => setConfirming("disconnect")} style={SECONDARY_BUTTON}>
             {busyAction === "disconnect" ? t("settings.channels.actions.disconnecting") : t("settings.channels.actions.disconnect")}
           </button>
           <button type="button" data-channel-action="routing" aria-expanded={routingOpen} disabled={busy} onClick={() => void toggleRouting()} style={SECONDARY_BUTTON}>
             {routingOpen ? t("settings.channels.routing.toggleHide") : t("settings.channels.routing.toggleShow")}
           </button>
         </div>
-        <Button danger disabled={busy} onClick={() => setConfirmRemove(true)} label={t("settings.channels.actions.remove")}>
+        <Button danger disabled={busy} onClick={() => setConfirming("remove")} label={t("settings.channels.actions.remove")}>
           {t("settings.channels.actions.remove")}
         </Button>
       </div>
 
-      {confirmRemove ? (
-        <div role="alert" data-channel-remove-confirm={connection.connectionId} style={{ ...rowBetween, ...boxStyle(DANGER_BORDER) }}>
-          <span style={text(12, INK)}>{t("settings.channels.actions.removeConfirm", { name: label })}</span>
-          <div style={rowCenter}>
-            <button type="button" disabled={busy} onClick={() => setConfirmRemove(false)} style={SECONDARY_BUTTON}>{t("settings.channels.actions.cancel")}</button>
-            <Button danger disabled={busy} onClick={() => void runAction("remove")} label={t("settings.channels.actions.removeConfirmButton")}>
-              {busyAction === "remove" ? t("settings.channels.actions.removing") : t("settings.channels.actions.removeConfirmButton")}
-            </Button>
-          </div>
-        </div>
+      {confirming === "disconnect" ? (
+        <InlineConfirm
+          dataAttr={{ "data-channel-disconnect-confirm": connection.connectionId }} busy={busy}
+          opener={{ within: "article", button: '[data-channel-action="disconnect"]' }}
+          question={t("settings.channels.actions.disconnectConfirm", { name: label })} confirmLabel={t("settings.channels.actions.disconnect")}
+          busyLabel={busyAction === "disconnect" ? t("settings.channels.actions.disconnecting") : undefined}
+          onCancel={() => setConfirming(null)} onConfirm={() => void runAction("disconnect")}
+        />
+      ) : confirming === "remove" ? (
+        <InlineConfirm
+          dataAttr={{ "data-channel-remove-confirm": connection.connectionId }} busy={busy}
+          opener={{ within: "article", button: "[data-danger-button]" }}
+          question={t("settings.channels.actions.removeConfirm", { name: label })} confirmLabel={t("settings.channels.actions.removeConfirmButton")}
+          busyLabel={busyAction === "remove" ? t("settings.channels.actions.removing") : undefined}
+          onCancel={() => setConfirming(null)} onConfirm={() => void runAction("remove")}
+        />
       ) : null}
 
       {feedback ? (

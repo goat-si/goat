@@ -168,6 +168,7 @@
   "botHome.proactive.source.github": "GitHub",
   "botHome.proactive.source.slack": "Slack",
   "botHome.proactive.source.threads": "스레드",
+  "botHome.proactive.source.web": "웹",
   "botHome.proactive.turnOff": "끄기",
   "botHome.proactive.turnedOffToast": "프로액티브 알림을 껐어요",
   "botHome.proactive.undo": "되돌리기",

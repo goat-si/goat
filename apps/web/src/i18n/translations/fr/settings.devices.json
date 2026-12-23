@@ -16,6 +16,8 @@
   "settings.devices.expiresIn": "Expire dans {time}",
   "settings.devices.inviteConnectionLost": "La connexion à GOAT a été interrompue : ce code d’association ne fonctionne peut-être plus. Choisissez « {action} » pour en afficher un nouveau.",
   "settings.devices.inviteEnded": "Ce code d’association ne fonctionne plus. Choisissez « {action} » pour en afficher un nouveau.",
+  "settings.devices.inviteExpired": "Ce code d’association a expiré.",
+  "settings.devices.inviteGenerateNew": "Générer un nouveau code",
   "settings.devices.inviteReplaced": "Un code d’association plus récent a remplacé celui-ci. Choisissez « {action} » pour en afficher un nouveau.",
   "settings.devices.lanFailed": "Cet ordinateur n'a pas pu accepter de connexions sur ce réseau : {message}",
   "settings.devices.lanOfferAction": "Activer et associer",

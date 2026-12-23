@@ -682,8 +682,11 @@ internal object BotFaceContractBridge {
         return deriveBotFaceFallback(botId)
     }
 
+    /** The hex of a saved color: a name of the palette, or a hex with 3 or 6 digits (packages/bot-face/src/shapes.ts resolveFaceColorHex). Null for anything else. */
     internal fun isExplicitHexColor(raw: String?): String? {
-        val trimmed = raw?.trim().orEmpty()
+        val saved = raw?.trim().orEmpty()
+        COLORS.firstOrNull { it.first.equals(saved, ignoreCase = true) }?.let { return it.second }
+        val trimmed = if (saved.length == 4 && saved[0] == '#') "#" + saved.drop(1).map { "$it$it" }.joinToString("") else saved
         if (trimmed.length != 7 || trimmed[0] != '#') return null
         for (i in 1..6) {
             val c = trimmed[i]
