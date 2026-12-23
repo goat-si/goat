@@ -47,6 +47,10 @@ data class FilesBrowserUiState(
     val richMediaState: WorkspaceRichMediaState = WorkspaceRichMediaState.Idle,
     /** All the host sent of the open text file; the preview pages through it. */
     val fileText: WorkspaceFileText? = null,
+    /** The open file as it can be edited, or null when it cannot. */
+    val fileRevision: WorkspaceFileRevision? = null,
+    /** Null while the find bar is closed. */
+    val find: FileFindState? = null,
     val searchResults: List<FileSearchMatchItem> = emptyList(),
     val isSearching: Boolean = false,
     val isRefreshing: Boolean = false,

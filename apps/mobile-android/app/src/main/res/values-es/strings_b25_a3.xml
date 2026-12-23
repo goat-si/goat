@@ -1,0 +1,400 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Beta .25: files, Git, issues, pull requests and Media Studio. -->
+<resources>
+    <string name="b25_media_relayed">Vincula %1$s directamente para cambiar sus claves o elementos guardados, o para crear ediciones y vídeos.</string>
+    <string name="b25_save">Guardar</string>
+    <string name="b25_go">Ir</string>
+    <string name="b25_open_in_browser">Abrir en el navegador</string>
+    <string name="b25_files_edit">Editar</string>
+    <string name="b25_files_find">Buscar en el archivo</string>
+    <string name="b25_files_go_to_line">Ir a la línea</string>
+    <string name="b25_files_line_number">Número de línea</string>
+    <string name="b25_files_no_matches">Sin coincidencias</string>
+    <string name="b25_files_previous_match">Coincidencia anterior</string>
+    <string name="b25_files_next_match">Coincidencia siguiente</string>
+    <string name="b25_files_close_find">Cerrar la búsqueda</string>
+    <string name="b25_files_close_editor">Cerrar el editor</string>
+    <string name="b25_files_unsaved">Cambios sin guardar</string>
+    <string name="b25_files_contents_of">Contenido de %1$s</string>
+    <string name="b25_files_discard_title">¿Descartar los cambios?</string>
+    <string name="b25_files_discard_message">Los cambios de este archivo no se han guardado.</string>
+    <string name="b25_files_discard">Descartar</string>
+    <string name="b25_files_keep_editing">Seguir editando</string>
+    <string name="b25_files_changed_title">Este archivo cambió en el ordenador</string>
+    <string name="b25_files_changed_message">Sobrescríbelo con tu texto, o descarta tu texto y usa la versión del ordenador.</string>
+    <string name="b25_files_changed_locked">Ya no se puede editar aquí. Copia tu texto antes de cerrar el editor.</string>
+    <string name="b25_files_overwrite">Sobrescribir</string>
+    <string name="b25_files_use_latest">Usar la versión del ordenador</string>
+    <string name="b25_files_deleted_title">Este archivo se eliminó en el ordenador</string>
+    <string name="b25_files_deleted_message">Vuelve a crearlo con tu texto o sigue editando.</string>
+    <string name="b25_files_create_again">Crear de nuevo</string>
+    <string name="b25_git_search_branches">Buscar ramas</string>
+    <string name="b25_git_no_matching_branches">No hay ramas que coincidan</string>
+    <string name="b25_git_remote_branches">Ramas remotas</string>
+    <string name="b25_git_no_remote_branches">No hay más ramas remotas</string>
+    <string name="b25_git_branch_remote">Solo en el remoto. Al cambiar a ella se crea una rama local.</string>
+    <string name="b25_git_pr_title">Título</string>
+    <string name="b25_git_pr_description">Descripción</string>
+    <string name="b25_git_pr_base">Rama base</string>
+    <string name="b25_git_pr_generated">Se escribe automáticamente si está vacío</string>
+    <string name="b25_git_pr_base_default">Rama predeterminada</string>
+    <string name="b25_git_pr_draft">Crear como borrador</string>
+    <string name="b25_git_pr_create">Enviar y crear</string>
+    <string name="b25_git_publish">Publicar en GitHub</string>
+    <string name="b25_git_publish_hint">Crea un repositorio de GitHub y envía esta carpeta a él.</string>
+    <string name="b25_git_publish_unfinished">La publicación se quedó a medias. Reanúdala.</string>
+    <string name="b25_git_publish_checking">Comprobando la cuenta de GitHub…</string>
+    <string name="b25_git_publish_sign_in">Este ordenador no ha iniciado sesión en GitHub. Inicia sesión allí primero.</string>
+    <string name="b25_git_publish_account">Cuenta de GitHub %1$s</string>
+    <string name="b25_git_publish_repository">Repositorio</string>
+    <string name="b25_git_publish_private">Repositorio privado</string>
+    <string name="b25_git_publish_action">Publicar</string>
+    <string name="b25_git_publishing">Publicando…</string>
+    <string name="b25_git_publish_resume">Reanudar la publicación</string>
+    <string name="b25_git_published">Repositorio publicado</string>
+    <string name="b25_git_published_no_commit">Aún no hay ningún commit que enviar. Haz un commit y luego envíalo.</string>
+    <string-array name="b25_pr_text">
+        <item>\u0020aprobó</item>
+        <item>\u0020comentó</item>
+        <item>\u0020solicitó cambios</item>
+        <item>\u0020inició una discusión</item>
+        <item>#{0} · Sin conexión</item>
+        <item>1 archivo modificado</item>
+        <item>1 archivo</item>
+        <item>1 parada</item>
+        <item>1 archivo de prueba oculto</item>
+        <item>1 archivo visible</item>
+        <item>Un contrato que comprobar</item>
+        <item>Una decisión de producto</item>
+        <item>Un riesgo que valorar</item>
+        <item>Un compromiso que sopesar</item>
+        <item>Acción necesaria</item>
+        <item>Actividad</item>
+        <item>La actividad no está disponible en este servidor.</item>
+        <item>Tipo de actividad, {0}</item>
+        <item>Añadir una reacción</item>
+        <item>Añadir comentario</item>
+        <item>Añadir etiquetas</item>
+        <item>Añade los commits tal cual. La rama debe contener la base.</item>
+        <item>Añade los commits sin un commit de fusión.</item>
+        <item>Atender los comentarios</item>
+        <item>Toda la actividad</item>
+        <item>Todas las comprobaciones superadas</item>
+        <item>Permitir ediciones de los mantenedores</item>
+        <item>¿Permitir que se ejecuten los flujos de trabajo de esta solicitud de fusión? Revisa antes sus cambios.</item>
+        <item>¿Permitir que se ejecuten los flujos de trabajo de esta pull request? Revisa antes sus cambios.</item>
+        <item>Una decisión de accesibilidad</item>
+        <item>Un agente está leyendo el cambio y escribiendo el recorrido. Puedes salir y volver cuando esté listo.</item>
+        <item>Aprobar flujos de trabajo</item>
+        <item>Aprobada</item>
+        <item>Aprobado antes del último commit</item>
+        <item>Aprobado por {0}</item>
+        <item>Hilo archivado</item>
+        <item>Hacer una pregunta</item>
+        <item>Adjuntos</item>
+        <item>Fusión automática pendiente</item>
+        <item>Fusión automática pendiente ({0})</item>
+        <item>Esperando revisión</item>
+        <item>Base: {0}. Abre una capa para revisarla o fusiona la pila hasta esa capa.</item>
+        <item>Comentarios de bots</item>
+        <item>Rama</item>
+        <item>Rama, {0}</item>
+        <item>Cancelado</item>
+        <item>Archivos modificados</item>
+        <item>Cambios solicitados</item>
+        <item>Marcado</item>
+        <item>Buscando una guía guardada…</item>
+        <item>Comprobando pertenencia a la pila…</item>
+        <item>Comprobando pila…</item>
+        <item>Comprobaciones completadas</item>
+        <item>Las comprobaciones requieren atención</item>
+        <item>Comprobaciones en curso</item>
+        <item>Comprobaciones, {0}</item>
+        <item>Cerrar solicitud de fusión</item>
+        <item>Cerrar solicitud de cambios</item>
+        <item>¿Cerrar esta solicitud de fusión sin fusionar sus cambios?</item>
+        <item>¿Cerrar esta pull request sin fusionar sus cambios?</item>
+        <item>Cerrado</item>
+        <item>Código</item>
+        <item>Contraer descripción</item>
+        <item>Contraído</item>
+        <item>Combina los commits en uno solo.</item>
+        <item>Comentado</item>
+        <item>Comentarios</item>
+        <item>Commits</item>
+        <item>Conflictos con {0}</item>
+        <item>Contexto</item>
+        <item>Continuar el hilo</item>
+        <item>Convertir en borrador</item>
+        <item>Copiar la rama base {0}</item>
+        <item>Copiar la rama de origen {0}</item>
+        <item>Copiar enlace</item>
+        <item>No se pudo actualizar la guía</item>
+        <item>No se pudo guardar el acceso de los mantenedores</item>
+        <item>No se pudo guardar la descripción</item>
+        <item>No se pudo iniciar la guía de revisión.</item>
+        <item>No se pudo escribir la guía</item>
+        <item>No se pudo comprobar la pertenencia a la pila. Actualiza antes de fusionar.</item>
+        <item>No se pudo completar la fusión</item>
+        <item>No se pudo cargar esta solicitud de fusión</item>
+        <item>No se pudo cargar esta pull request</item>
+        <item>No se pudo abrir un hilo</item>
+        <item>No se pudo guardar la reacción</item>
+        <item>No se pudo actualizar esta solicitud de fusión</item>
+        <item>No se pudo actualizar esta pull request</item>
+        <item>Crear un commit de fusión</item>
+        <item>Crear solicitud de fusión de reversión</item>
+        <item>Crear pull request de reversión</item>
+        <item>Actual</item>
+        <item>Eliminar rama</item>
+        <item>¿Eliminar {0} de {1}? Las ramas locales y worktrees no cambian.</item>
+        <item>Eliminando…</item>
+        <item>Descripción</item>
+        <item>Desactivar fusión automática</item>
+        <item>¿Desactivar la fusión automática?</item>
+        <item>Discusión</item>
+        <item>Respuesta a la discusión</item>
+        <item>Documentación</item>
+        <item>Borrador</item>
+        <item>Editar</item>
+        <item>Editar comentario</item>
+        <item>Editar descripción</item>
+        <item>Editar etiquetas</item>
+        <item>Editar título</item>
+        <item>Activar fusión automática</item>
+        <item>¿Activar la fusión automática?</item>
+        <item>Fin de la guía</item>
+        <item>Los extractos permanecen ocultos hasta que la guía se reescriba para el HEAD actual.</item>
+        <item>Expandir descripción</item>
+        <item>Expandido</item>
+        <item>Explicar esta MR</item>
+        <item>Explicar esta PR</item>
+        <item>Fallido</item>
+        <item>Fusión fast-forward</item>
+        <item>Filtrar actividad, {0} ocultos</item>
+        <item>Filtrar archivos de la revisión</item>
+        <item>Finalizar revisión</item>
+        <item>Finalizar recorrido</item>
+        <item>Corregir comprobaciones fallidas</item>
+        <item>Generado</item>
+        <item>Un recorrido por el cambio, con fragmentos de código y notas sobre lo que conviene mirar con detalle.</item>
+        <item>Guía</item>
+        <item>Opciones de la guía</item>
+        <item>Tiene conflictos</item>
+        <item>Ocultar archivos de prueba</item>
+        <item>Conserva los commits y añade un commit de fusión.</item>
+        <item>Cargar más archivos</item>
+        <item>Cargar más respuestas</item>
+        <item>Cargando los archivos modificados</item>
+        <item>Cargando la guía…</item>
+        <item>Cargando los detalles de la pull request</item>
+        <item>Cargando parada…</item>
+        <item>Cargando {0}…</item>
+        <item>Cargando...</item>
+        <item>Acciones del agente para la MR</item>
+        <item>Los mantenedores pueden enviar cambios a esta rama. Si tu bifurcación tiene flujos de trabajo, también pueden acceder a sus secretos.</item>
+        <item>Marca como listas para revisión todas las capas que se van a fusionar.</item>
+        <item>Marcar listo para revisión</item>
+        <item>Marca este borrador como listo para revisión antes de fusionar.</item>
+        <item>Fusionar</item>
+        <item>Fusionar #{0} en {1} mediante {2}.</item>
+        <item>Fusionar #{0} mediante {1} cuando se cumplan sus requisitos. Esto puede ocurrir de inmediato.</item>
+        <item>Fusionar solicitud de fusión</item>
+        <item>Opciones de fusión</item>
+        <item>Fusionar solicitud de cambios</item>
+        <item>Estado de la solicitud de fusión, {0}</item>
+        <item>Fusión no disponible</item>
+        <item>Fusionar {0} en {1} mediante {2}. Las capas superiores a #{3} permanecerán abiertas.</item>
+        <item>¿Fusionar {0} capas de la pila?</item>
+        <item>Fusionado</item>
+        <item>Mocks</item>
+        <item>Más acciones</item>
+        <item>Hay más actividad en el proveedor.</item>
+        <item>Neutro</item>
+        <item>Hay cambios nuevos desde esta guía</item>
+        <item>Más recientes</item>
+        <item>Más recientes primero</item>
+        <item>Siguiente parada</item>
+        <item>Siguiente · {0} de {1}</item>
+        <item>Ninguna actividad coincide con estos filtros.</item>
+        <item>No se han registrado comprobaciones</item>
+        <item>No se han notificado comprobaciones.</item>
+        <item>Sin conflictos</item>
+        <item>Sin conflictos con {0}</item>
+        <item>No se proporcionó una descripción.</item>
+        <item>Aún no se han cargado archivos que no sean de prueba</item>
+        <item>No hay cambios de texto.</item>
+        <item>Nadie asignado</item>
+        <item>Sin datos</item>
+        <item>Notas sobre esta parada</item>
+        <item>Más antiguos</item>
+        <item>Más antiguos primero</item>
+        <item>Solo cambiaron archivos de prueba</item>
+        <item>Abierta</item>
+        <item>¿Abrir una nueva solicitud de fusión que revierta estos cambios?</item>
+        <item>¿Abrir una nueva pull request que revierta estos cambios?</item>
+        <item>Abrir el adjunto {0}</item>
+        <item>Abrir comprobaciones en el proveedor</item>
+        <item>Abrir en {0}</item>
+        <item>Abrir la discusión resuelta en {0}</item>
+        <item>Abrir la discusión sin resolver en {0}</item>
+        <item>Abrir {0} en la línea {1} del diff completo</item>
+        <item>Desactualizado</item>
+        <item>Resumen</item>
+        <item>Acciones del agente para la PR</item>
+        <item>Correcto</item>
+        <item>Pendiente</item>
+        <item>Publicando…</item>
+        <item>Estado de la pull request, {0}</item>
+        <item>Preguntas a considerar</item>
+        <item>Conexión de solo lectura</item>
+        <item>Rebasar</item>
+        <item>Rebasar y fusionar</item>
+        <item>Vuelve a conectarte o pide a alguien con acceso de escritura que lo reintente.</item>
+        <item>Vuelve a conectar para eliminar esta rama.</item>
+        <item>Reconectar para fusionar</item>
+        <item>Vuelve a conectarte para fusionar.</item>
+        <item>Actualiza la pila antes de fusionar.</item>
+        <item>Actualiza la pila para cargar sus últimas revisiones antes de fusionar.</item>
+        <item>Antes {0}</item>
+        <item>Reabrir solicitud de fusión</item>
+        <item>Reabrir solicitud de cambios</item>
+        <item>Reabre las capas cerradas antes de fusionar esta pila.</item>
+        <item>Reabre esta solicitud de fusión antes de fusionar.</item>
+        <item>¿Reabrir esta solicitud de fusión?</item>
+        <item>Reabre esta pull request antes de fusionar.</item>
+        <item>¿Reabrir esta pull request?</item>
+        <item>Responder</item>
+        <item>Respuesta publicada.</item>
+        <item>Responder…</item>
+        <item>Raíz del repositorio</item>
+        <item>Solicitar una revisión</item>
+        <item>Solicitar revisión</item>
+        <item>Resolver</item>
+        <item>Resolver conflictos</item>
+        <item>Resuelve los conflictos para fusionar</item>
+        <item>Resuelve los conflictos de la rama antes de fusionar.</item>
+        <item>Resuelta</item>
+        <item>Resueltos o descartados</item>
+        <item>Volver a cargar los archivos</item>
+        <item>Reintentar consulta de pila</item>
+        <item>Guía de revisión</item>
+        <item>Las guías de revisión están desactivadas en este servidor.</item>
+        <item>Revisiones</item>
+        <item>Revisiones aprobadas</item>
+        <item>Reescribir la guía</item>
+        <item>Reescribiendo la guía</item>
+        <item>Reescribiendo…</item>
+        <item>Guardando...</item>
+        <item>Hilo resuelto</item>
+        <item>Resuelto: {0}</item>
+        <item>Compartir…</item>
+        <item>Mostrar menos</item>
+        <item>Mostrar más</item>
+        <item>Mostrar archivos de prueba</item>
+        <item>Omitido</item>
+        <item>Squash</item>
+        <item>Combinar commits y fusionar</item>
+        <item>Pila</item>
+        <item>Pila, {0} de {1}</item>
+        <item>Pila, {0} de {1}, mostrando la pila guardada</item>
+        <item>Iniciar un hilo nuevo</item>
+        <item>Empezar el recorrido</item>
+        <item>Iniciado {0}</item>
+        <item>Para empezar a trabajar desde esta MR necesitas acceso de escritura al control de código.</item>
+        <item>Para empezar a trabajar desde esta PR necesitas acceso de escritura al control de código.</item>
+        <item>Evitar que el proveedor fusione automáticamente esta solicitud de fusión.</item>
+        <item>Evitar que el proveedor fusione automáticamente esta pull request.</item>
+        <item>Parada {0}</item>
+        <item>Parada {0}: {1}</item>
+        <item>Enviar revisión</item>
+        <item>Enviar revisión · {0}</item>
+        <item>Los archivos de prueba están ocultos en esta revisión.</item>
+        <item>Incluye archivos de prueba</item>
+        <item>Pruebas</item>
+        <item>El proveedor no pudo completar esta acción.</item>
+        <item>No hay capas abiertas que fusionar hasta esta solicitud de fusión.</item>
+        <item>No hay capas abiertas que fusionar hasta esta pull request.</item>
+        <item>Esta discusión ya no está disponible.</item>
+        <item>Este entorno puede mostrar pilas, pero no fusionarlas.</item>
+        <item>Esta conexión de entorno es de solo lectura.</item>
+        <item>Esta guía se reescribió. Vuelve atrás para iniciar el nuevo recorrido.</item>
+        <item>Esta solicitud de fusión ya se ha fusionado.</item>
+        <item>Esta solicitud de fusión ya no está en la pila. Actualízala.</item>
+        <item>Este proveedor no admite fusiones aquí.</item>
+        <item>Las pilas de este proveedor no se pueden fusionar aquí. Fusiona primero la capa abierta más baja.</item>
+        <item>Esta pull request ya se ha fusionado.</item>
+        <item>Esta pull request ya no está en la pila. Actualízala.</item>
+        <item>Este repositorio no tiene métodos de fusión disponibles.</item>
+        <item>Intentar de nuevo</item>
+        <item>Vuelve a intentarlo en un momento.</item>
+        <item>Inténtalo de nuevo.</item>
+        <item>No disponible</item>
+        <item>Sin marcar</item>
+        <item>Autor desconocido</item>
+        <item>Revisor desconocido</item>
+        <item>Marcar como no resuelto</item>
+        <item>Sin resolver</item>
+        <item>Actualizado</item>
+        <item>Actualizar rama</item>
+        <item>Actualizar con fusión</item>
+        <item>Actualizar con rebase</item>
+        <item>Actualizado hace {0}</item>
+        <item>Actualizando…</item>
+        <item>Ver el commit {0}, {1}</item>
+        <item>Ver el diff de {0}, {1} adiciones, {2} eliminaciones</item>
+        <item>Ver el diff de {0}, {1} adiciones, {2} eliminaciones, visto</item>
+        <item>Ver diff del archivo</item>
+        <item>Ver revisores en el proveedor</item>
+        <item>Seguir MR</item>
+        <item>Seguir PR</item>
+        <item>Ajuste de línea</item>
+        <item>Trabajar en la MR</item>
+        <item>Trabajar en la PR</item>
+        <item>Procesando…</item>
+        <item>Escribir la guía</item>
+        <item>Para escribir una guía se necesita conexión y acceso de escritura.</item>
+        <item>Escribiendo la guía…</item>
+        <item>Tú</item>
+        <item>Puedes seguir leyendo esta guía mientras el agente escribe la actualización.</item>
+        <item>Puedes leer la guía anterior o reescribirla para los últimos cambios.</item>
+        <item>Tu cuenta no puede fusionar esta solicitud de fusión.</item>
+        <item>Tu cuenta no puede fusionar esta pull request.</item>
+        <item>por detrás de {0}</item>
+        <item>merge request</item>
+        <item>control de código</item>
+        <item>el resumen</item>
+        <item>por 1 archivo</item>
+        <item>por {0} archivos</item>
+        <item>pulgar abajo</item>
+        <item>pulgar arriba</item>
+        <item>{0} y {1}</item>
+        <item>{0} aprobaciones</item>
+        <item>{0} pendientes de acción</item>
+        <item>{0} por detrás de {1}</item>
+        <item>{0} archivos modificados</item>
+        <item>{0} comprobación fallida</item>
+        <item>{0} comprobaciones fallidas</item>
+        <item>{0} completadas</item>
+        <item>{0} archivos</item>
+        <item>{0} ocultos</item>
+        <item>{0} requieren atención</item>
+        <item>{0} requiere atención</item>
+        <item>{0} de {1}</item>
+        <item>{0} de {1} superadas</item>
+        <item>{0} pendientes</item>
+        <item>{0} reaccionó con {1}</item>
+        <item>{0} revisor</item>
+        <item>{0} revisores</item>
+        <item>{0} pila ({1})</item>
+        <item>{0} paradas</item>
+        <item>{0} archivos de prueba ocultos</item>
+        <item>{0} vistos</item>
+        <item>{0} archivos visibles</item>
+        <item>{0} esperando aprobación</item>
+        <item>{0} · fusión automática desactivada</item>
+        <item>{0} · fusión automática activada</item>
+        <item>{0}, Revisión solicitada</item>
+        <item>{0}:{1}–{2} no está en el diff cargado.</item>
+    </string-array>
+</resources>
