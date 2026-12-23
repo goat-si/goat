@@ -121,7 +121,11 @@ public protocol CloudAccountClient: Sendable {
 
 public enum CloudAccountCopy {
     public static let headerSignedIn = "GOAT Account"
-    public static let headerSignedOut = "Connect with Google"
+    /// Names no provider: the card signs in with Google and with Apple.
+    public static var headerSignedOut: String { GoatL10n.string(.settingsSignIn) }
+    public static var deleteAccount: String { GoatL10n.string(forKey: "settings_delete_account", defaultValue: "Delete account") }
+    /// The web page about deleting an account. Settings > Account deletes in the app, but only through a paired computer.
+    public static let deleteAccountURL = URL(string: "https://trygoat.ai/account/delete/")!
     public static let subtitleSignedOut = "Find your signed-in machines automatically"
     public static let emptyMachines = "No online machines found on this account yet. Sign into GOAT Desktop with the same account or scan a QR code below."
     public static let signedOutHelper = "Opens a secure browser sign-in and returns you to GOAT when it finishes. New phones require 1-click approval on Desktop. QR pairing below always works without an account."

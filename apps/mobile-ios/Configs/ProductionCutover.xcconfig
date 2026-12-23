@@ -4,7 +4,7 @@
 // Matches RN apps/mobile production entitlements (U9ATA49N28.si.goat.goat2.mobile)
 // so LegacyExpoSecureStoreReader and ApprovalSigningKeys preserve all credentials in-place.
 PRODUCT_BUNDLE_IDENTIFIER = si.goat.goat2.mobile
-GOAT_DISPLAY_NAME = GOAT 2
+GOAT_DISPLAY_NAME = GOAT2
 GOAT_URL_SCHEME = goat2
 GOAT_PEN_CHANNEL = release
 // Info.plist expands build settings (not entitlements-only $(AppIdentifierPrefix)), so use $(DEVELOPMENT_TEAM).

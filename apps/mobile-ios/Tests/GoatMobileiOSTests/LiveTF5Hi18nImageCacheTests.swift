@@ -92,7 +92,7 @@ final class LiveTF5Hi18nImageCacheTests: XCTestCase {
         XCTAssertEqual(sections[1].rows[1].value, "시스템 기본값")
         XCTAssertEqual(sections[2].rows.map(\.title), ["GOAT Bot", "채널", "커넥터", "결정 요청함"])
         XCTAssertEqual(sections[3].rows.suffix(2).map(\.title), ["보관된 스레드", "메모리 · Studio"])
-        XCTAssertEqual(sections[4].rows.map(\.title), ["GOAT 2 정보"])
+        XCTAssertEqual(sections[4].rows.map(\.title), ["GOAT2 정보"])
 
         // Both Korean and English search terms match localized Settings rows.
         XCTAssertEqual(SettingsHubModel.filtered(sections, query: "모양").first?.rows.map(\.id), ["SettingsAppearance"])

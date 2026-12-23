@@ -94,7 +94,7 @@ extension GoatRouteName {
         case .settingsEnvironmentMaintenance: return "Maintenance"
         case .settingsNotifications: return GoatL10n.string(.notificationsTitle, locale: locale)
         case .settingsThreads: return "Thread behavior"
-        case .settingsAbout: return "About GOAT 2"
+        case .settingsAbout: return "About GOAT2"
         case .settingsEnvironmentNew: return isKo ? GoatL10n.string(.pairingAddHost, locale: locale) : "Add Environment"
         case .settingsArchive: return GoatL10n.string(.threadsArchivedTitle, locale: locale)
         case .settingsNavigation: return "Navigation tabs"
