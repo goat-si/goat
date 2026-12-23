@@ -324,6 +324,8 @@ data class SettingsConnector(
     val signedIn: Boolean = false,
     /** False when the computer did not say what the selected bot may do, so no level is shown as chosen. */
     val accessKnown: Boolean = true,
+    /** Its sign-in needs a clear yes first and, until GOAT has its own Google client, the person's own client. */
+    val googleWorkspace: Boolean = false,
 )
 
 data class SettingsConnectorApproval(

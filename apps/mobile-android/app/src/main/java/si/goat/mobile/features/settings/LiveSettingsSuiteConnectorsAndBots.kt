@@ -29,6 +29,7 @@ import si.goat.mobile.features.settings.bot.addBackupModelCall
 import si.goat.mobile.features.settings.bot.botHasPatch
 import si.goat.mobile.features.settings.bot.channelsHomeComputer
 import si.goat.mobile.features.settings.bot.connectorAccessOf
+import si.goat.mobile.features.settings.bot.isGoogleWorkspaceConnector
 import si.goat.mobile.features.settings.bot.keepBackupModels
 import si.goat.mobile.features.settings.bot.removeBackupModelCall
 import si.goat.mobile.features.settings.bot.syncLiveBotSettings
@@ -37,6 +38,7 @@ import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.bot.ConnectorDetailsStore
 import si.goat.mobile.features.settings.bot.ConnectorDetails
+import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsLoad
 
 /**
  * The live service of the client the app shows now. Preview and demo clients resolve to null, so a settings screen
@@ -358,13 +360,14 @@ internal fun LiveSettingsSuiteService.buildRemoveBackupModelCallImpl(envId: Stri
  */
 internal fun LiveSettingsSuiteService.isRelayedImpl(envId: String): Boolean = runtime.resolveTransportAndMachine(envId).second != null
 
-internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: String) {
+/** Reads the connectors of one computer for the Settings pages, and returns the same answer for Connect apps. */
+internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: String): ConnectAppsLoad {
     if (isRelayedImpl(envId)) {
         cachedConnectorsByEnv.remove(envId)
         cachedApprovalsByEnv.remove(envId)
         cachedConnectorGrantsByEnv.remove(envId)
         ConnectorDetailsStore.of(this).remove(envId)
-        return
+        return ConnectAppsLoad.Relayed
     }
     val snapPair = performHostHttp(envId, "GET", "/api/connectors/snapshot")
     if (snapPair != null && snapPair.first in 200..299) {
@@ -378,12 +381,14 @@ internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: Strin
             val hashMap = cachedConnectorSurfaceHashByEnv.computeIfAbsent(envId) { ConcurrentHashMap() }
             hashMap.clear()
             hashMap.putAll(parsed.surfaceHashes)
-            return
+            return ConnectAppsLoad.Ready(parsed.apps)
         }
     }
+    val unread = if (snapPair == null || snapPair.first == 503) ConnectAppsLoad.Offline
+    else ConnectAppsLoad.Failed(LiveSettingsSuiteParsers.extractHttpError(snapPair.second, "").ifBlank { null })
     // The settings know nothing about health, so they never replace a list the computer sent before.
-    if (cachedConnectorsByEnv[envId] != null && cachedConnectorSurfaceHashByEnv[envId] != null) return
-    val mcpObj = runtime.frames.hostSettingsFor(envId)?.optJSONObject("mcpServers") ?: return
+    if (cachedConnectorsByEnv[envId] != null && cachedConnectorSurfaceHashByEnv[envId] != null) return unread
+    val mcpObj = runtime.frames.hostSettingsFor(envId)?.optJSONObject("mcpServers") ?: return unread
     val list = buildList {
         val keys = mcpObj.keys()
         while (keys.hasNext()) {
@@ -403,6 +408,7 @@ internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: Strin
         }
     }
     if (list.isNotEmpty()) cachedConnectorsByEnv[envId] = list
+    return unread
 }
 
 /** The bot whose access the Connectors page shows. */
@@ -535,33 +541,47 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorReconsentOrOAuthImpl
     ) { loadSnapshot() }
 }
 
+/** The computer sends the browser back to this app only when the app's own scheme is one it knows. */
+internal fun connectorLoginBody(connectorId: String): JSONObject {
+    val scheme = BuildConfig.APP_SCHEME.trim().takeIf { it in CONNECTOR_MOBILE_SCHEMES }
+    return JSONObject().put("server", connectorId).put("returnToMobileApp", scheme != null).apply {
+        if (scheme != null) put("mobileScheme", scheme)
+    }
+}
+
+/** Opens the sign-in page the computer answered with. False without a browser, null when the answer names no safe page. */
+internal fun LiveSettingsSuiteService.openConnectorSignInImpl(connectorId: String, raw: String): Boolean? {
+    val authUrl = runCatching { JSONObject(raw) }.getOrNull()?.optNullableString("authorizationUrl")?.takeIf { it.startsWith("https://") } ?: return null
+    cachedConnectorOAuthUrlById[connectorId] = authUrl
+    ConnectorOAuthReturns.expect(authUrl)
+    return openBrowserUrl(authUrl)
+}
+
 internal suspend fun LiveSettingsSuiteService.applyConnectorOAuthLoginImpl(
     envId: String?,
     connectorId: String,
 ): M4CResult<SettingsSuiteSnapshot> {
     val target = envId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
-    val scheme = BuildConfig.APP_SCHEME.trim().takeIf { it in CONNECTOR_MOBILE_SCHEMES }
-    val body = JSONObject().put("server", connectorId).put("returnToMobileApp", scheme != null).apply {
-        if (scheme != null) put("mobileScheme", scheme)
+    // Google data needs the person's clear yes first, which only Connect apps asks for. This way in never opens Google's page.
+    if (cachedConnectorsByEnv[target]?.firstOrNull { it.id == connectorId }?.googleWorkspace ?: isGoogleWorkspaceConnector(connectorId)) {
+        return M4CResult.Failure(M4CServiceError.ValidationFailed(text(R.string.connect_apps_google_elsewhere, "Sign in to this app from Connect apps.")))
     }
     return postConnectorHttp(
         target,
         "/api/connectors/oauth/login",
-        body,
+        connectorLoginBody(connectorId),
         fallbackForStatus = { status ->
             if (status == 412) "Configure GOAT2_MCP_OAUTH_MOBILE_REDIRECT_URI on your computer or complete OAuth on GOAT Desktop and use the manual callback fallback."
             else "Could not start connector OAuth sign-in."
         },
     ) { raw ->
-        val authUrl = runCatching { JSONObject(raw) }.getOrNull()?.optNullableString("authorizationUrl")?.takeIf { it.startsWith("https://") }
-            ?: return@postConnectorHttp M4CResult.Failure(M4CServiceError.ValidationFailed("Host did not return a valid OAuth sign-in URL."))
-        cachedConnectorOAuthUrlById[connectorId] = authUrl
-        ConnectorOAuthReturns.expect(authUrl)
-        if (!openBrowserUrl(authUrl)) {
-            M4CResult.Failure(
+        when (openConnectorSignInImpl(connectorId, raw)) {
+            null -> M4CResult.Failure(M4CServiceError.ValidationFailed("Host did not return a valid OAuth sign-in URL."))
+            false -> M4CResult.Failure(
                 M4CServiceError.ValidationFailed("Could not open a browser for connector sign-in. Complete OAuth on GOAT Desktop or use the manual callback fallback."),
             )
-        } else loadSnapshot()
+            true -> loadSnapshot()
+        }
     }
 }
 
