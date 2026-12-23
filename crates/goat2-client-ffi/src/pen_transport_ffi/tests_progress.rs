@@ -208,6 +208,33 @@ async fn compression_is_what_the_host_granted() {
 }
 
 #[tokio::test]
+async fn an_answer_nobody_can_read_grants_nothing() {
+    for (with_zstd, expected) in [
+        (true, PenCompression::Declined),
+        (false, PenCompression::NotOffered),
+    ] {
+        let manager = manager();
+        let slot = slot(&manager);
+        let mut host = open(&manager, &slot).await;
+        manager
+            .offer_transport_capabilities("s".into(), "r".into(), with_zstd, false, true)
+            .expect("offer");
+        let reply = r#"{"type":"transport_negotiated","reqId":"r","granted":"client_ws.zstd/1"}"#;
+        host.write_all(&text_frame(reply)).await.expect("reply");
+        let is_settled = || slot.terminal_binary.lock().expect("lock").is_settled();
+        let settled = async {
+            while !is_settled() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), settled)
+            .await
+            .expect("the reply was read");
+        assert_eq!(manager.compression("s".into()), Some(expected));
+    }
+}
+
+#[tokio::test]
 async fn an_offer_without_zstd_is_no_offer_of_compression() {
     let manager = manager();
     let _slot = slot(&manager);

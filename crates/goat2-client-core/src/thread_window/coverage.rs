@@ -70,17 +70,28 @@ impl ThreadCoverage {
         Some(ResumePoint { epoch, seq })
     }
 
-    /// A newest page arrived or was read from this phone. It ends every gap: it reaches back over it, or it replaced what
-    /// was before.
-    pub fn page(&mut self, epoch: Option<&str>, newest: Option<u64>, source: PageSource) {
-        self.gap = None;
+    /// A newest page arrived or was read from this phone. `lines` is what that page holds, without the lines it was joined
+    /// with. It closes a gap as far as it reaches back over it. When it replaced what was shown before, call
+    /// [ThreadCoverage::dropped_older_lines] too.
+    pub fn page(&mut self, epoch: Option<&str>, lines: Option<SeqRange>, source: PageSource) {
+        let was_certain = self.epoch.is_some() && !self.is_unproven;
         let is_new_log = self.enter(epoch);
+        let starts_over = match source {
+            PageSource::Saved => true,
+            PageSource::FirstFromHost => epoch.is_none() || !was_certain,
+            PageSource::LaterFromHost => false,
+        };
+        if starts_over {
+            self.gap = None;
+        } else if let Some(lines) = lines {
+            self.filled(lines);
+        }
         match source {
             PageSource::Saved => self.is_unproven = epoch.is_none(),
             PageSource::FirstFromHost => self.is_unproven = false,
             PageSource::LaterFromHost => {}
         }
-        let Some(newest) = newest else {
+        let Some(SeqRange { to: newest, .. }) = lines else {
             return;
         };
         self.newest = if source == PageSource::FirstFromHost || is_new_log {
@@ -101,8 +112,9 @@ impl ThreadCoverage {
         let known_before = self.newest;
         let is_first_replay = std::mem::take(&mut self.awaits_replay) && known_before > 0;
         let gap = is_first_replay
-            .then(|| SeqRange::new(known_before + 1, lines.from.saturating_sub(1)))
-            .flatten();
+            .then(|| SeqRange::new(known_before.saturating_add(1), lines.from.saturating_sub(1)))
+            .flatten()
+            .map(|new| self.with_open_gap(new));
         if gap.is_some() {
             self.gap = gap;
         }
@@ -127,10 +139,14 @@ impl ThreadCoverage {
             newest
         };
         if let Some(new) = gap {
-            // A second gap opens above lines that are still missing: everything from the first one on is.
-            let from = self.gap.map_or(new.from, |open| open.from.min(new.from));
-            self.gap = SeqRange::new(from, new.to);
+            self.gap = Some(self.with_open_gap(new));
         }
+    }
+
+    /// A second gap opens above lines that are still missing: everything from the first one on is.
+    fn with_open_gap(&self, new: SeqRange) -> SeqRange {
+        let from = self.gap.map_or(new.from, |open| open.from.min(new.from));
+        SeqRange { from, to: new.to }
     }
 
     /// A part of the gap arrived. Parts come newest first, so one closes the gap from its end. A part that does not reach

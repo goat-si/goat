@@ -227,11 +227,20 @@ fn is_place_in_app(rest: &str) -> bool {
     if path.starts_with('/') || !is_known(head) || !page.iter().all(|part| is_link_segment(part)) {
         return false;
     }
-    let page: Vec<String> = page
-        .iter()
-        .map(|part| percent_decode(part).to_ascii_lowercase())
+    // The apps decode a path before or after they split it, so an encoded `/` counts as one here.
+    let page = percent_decode(&percent_decode(&page.join("/"))).to_ascii_lowercase();
+    let steps: Vec<&str> = page
+        .split('/')
+        .map(str::trim)
+        .filter(|step| !step.is_empty())
         .collect();
-    !head.eq_ignore_ascii_case("settings") || !BLOCKED_SETTINGS.contains(&page.join("/").as_str())
+    let is_blocked_setting = BLOCKED_SETTINGS.iter().any(|blocked| {
+        let blocked: Vec<&str> = blocked.split('/').collect();
+        steps.starts_with(&blocked)
+    });
+    // `git-confirm` brings the action to confirm with it, such as a push.
+    !steps.contains(&"git-confirm")
+        && !(head.eq_ignore_ascii_case("settings") && is_blocked_setting)
 }
 
 /// A part of a path that stays one part when it is decoded, also twice, and never leads to its parent.
@@ -805,6 +814,16 @@ mod tests {
             "settings/environment%2Dnew",
             "Settings/Environment-New",
             "settings/account/delete",
+            // The iOS app decodes a path before it trims the slashes.
+            "settings/account/delete%2F",
+            "settings/account%2Fdelete",
+            "settings/%2Faccount/delete",
+            "settings/account/delete%252F",
+            "settings/environment-new%2F?pen=abc",
+            "settings/environment-new%20?pen=abc",
+            "settings/environment-new/x",
+            "threads/env-1/thr-1/git-confirm?confirmAction=push",
+            "threads/env-1/thr-1/Git%2DConfirm%2F?confirmAction=push",
             "settings/auth",
             "settings/waitlist",
             "approve/req-1",

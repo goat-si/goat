@@ -209,6 +209,17 @@ pub(super) fn observe_socket_text_grant(
         dict_mismatch: bool,
     }
     let Ok(reply) = serde_json::from_str::<Reply>(text) else {
+        // An answer to this offer that nobody can read grants nothing, and no other one follows.
+        let is_answer = serde_json::from_str::<Value>(text).is_ok_and(|reply| {
+            reply["type"] == "transport_negotiated" && reply["reqId"] == expected_req_id.as_str()
+        });
+        if is_answer {
+            let has_offered_zstd = term.has_offered_zstd;
+            term.withdraw_offer(&expected_req_id);
+            term.has_offered_zstd = has_offered_zstd;
+            term.settled = true;
+            *neg = SocketNegotiationState::default();
+        }
         return;
     };
     if reply.msg_type != "transport_negotiated" || reply.req_id != expected_req_id {

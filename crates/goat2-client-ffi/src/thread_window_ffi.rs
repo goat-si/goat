@@ -117,9 +117,9 @@ pub enum FfiThreadPageReason {
     EmptyReply,
     /// Kept: a newer reply was faster.
     LateReply,
-    /// Kept: the older lines are from another log.
+    /// Kept: the lines are from another log. Load the newest page again.
     OtherLog,
-    /// Kept: the older lines were not requested from where the saved page starts.
+    /// Kept: the lines do not touch the page where they were requested.
     NotAdjacent,
 }
 
@@ -209,6 +209,7 @@ pub fn thread_page_join_newest(
 }
 
 /// Puts older lines in front of the page this phone holds. `requested_before` is the `before` of the request they answer.
+/// While the page does not name its log, request `before = min_seq + 1`: the line both have shows a rewritten log.
 #[uniffi::export]
 pub fn thread_page_join_older(
     held_json: String,
@@ -218,6 +219,22 @@ pub fn thread_page_join_older(
     let (held, held_at) =
         decode(held_json.as_bytes()).ok_or_else(|| invalid("the held page is no page"))?;
     let joined = join::join_older(held, decode_reply(&older_json)?, requested_before);
+    Ok(export(joined, held_at))
+}
+
+/// Puts lines into the page this phone holds that lie inside it: a folded turn, or lines a replay left out. `requested` is
+/// the whole range. When that took several requests, pass all of it with the last one, which unfolds the turn.
+#[uniffi::export]
+pub fn thread_page_join_range(
+    held_json: String,
+    part_json: String,
+    requested: FfiSeqRange,
+) -> Result<FfiThreadPageJoin, FfiThreadWindowError> {
+    let (held, held_at) =
+        decode(held_json.as_bytes()).ok_or_else(|| invalid("the held page is no page"))?;
+    let requested = SeqRange::new(requested.from_seq, requested.to_seq)
+        .ok_or_else(|| invalid("the requested range is empty"))?;
+    let joined = join::join_range(held, decode_reply(&part_json)?, requested);
     Ok(export(joined, held_at))
 }
 
@@ -285,7 +302,11 @@ pub fn thread_inherited_for_display(
 
 // ---- Saved pages ----
 
-/// How often a save starts again because another one was faster.
+/// Page saves take turns, so that two of one thread do not overtake each other until one gives up. No file lock is held
+/// while a save waits here.
+static PAGE_SAVES: Mutex<()> = Mutex::new(());
+
+/// How often a save starts again because something else wrote the row, such as [ConversationCache::save_thread_baseline].
 const MAX_SAVE_ATTEMPTS: u32 = 5;
 
 fn page_scope(environment_id: String, thread_id: String) -> Result<String, ConversationCacheError> {
@@ -299,8 +320,8 @@ fn page_scope(environment_id: String, thread_id: String) -> Result<String, Conve
 }
 
 impl ConversationCache {
-    /// Reads the saved page, joins it and writes the result, unless `join` has nothing to write. Another save in between
-    /// makes it start again from the page that one wrote.
+    /// Reads the saved page, joins it and writes the result, unless `join` has nothing to write. Another write in between
+    /// makes it start again from the page that one left.
     fn update_thread_page(
         &self,
         generation: u64,
@@ -314,6 +335,7 @@ impl ConversationCache {
         } else {
             CacheReadClass::Speculative
         };
+        let _turn = PAGE_SAVES.lock().unwrap_or_else(PoisonError::into_inner);
         let mut attempt = 1;
         loop {
             let cache = self.cache_for(generation, is_essential)?;
@@ -376,14 +398,17 @@ impl ConversationCache {
             }))
     }
 
-    /// Joins the newest page the host sent with the saved one, saves the result and returns it. `saved_at_ms` is now, in
-    /// Unix milliseconds. The saved copy keeps the newest 256 KiB, the returned one is whole.
+    /// Joins the newest page the host sent with the saved copy, and returns it joined with `held_json`, the page on the
+    /// screen. Without one the result is the saved copy before it is cut to the newest 256 KiB. `saved_at_ms` is now, in
+    /// Unix milliseconds.
+    #[allow(clippy::too_many_arguments)]
     pub fn save_newest_thread_page(
         &self,
         generation: u64,
         kind: CacheWriteClass,
         environment_id: String,
         thread_id: String,
+        held_json: Option<String>,
         page_json: String,
         saved_at_ms: u64,
     ) -> Result<FfiThreadPageJoin, ConversationCacheError> {
@@ -400,29 +425,52 @@ impl ConversationCache {
             };
             Some((joined, at))
         })?;
-        joined.ok_or_else(|| ConversationCacheError::Storage {
+        let joined = joined.ok_or_else(|| ConversationCacheError::Storage {
             reason: "a newest page always has a result".into(),
-        })
+        })?;
+        // The saved copy can be shorter than the page on the screen, so that one is joined for itself.
+        let Some((held, held_at)) = held_json.and_then(|json| decode(json.as_bytes())) else {
+            return Ok(joined);
+        };
+        let shown = join::join_newest(Some(held), incoming);
+        let is_kept = matches!(shown.outcome, JoinOutcome::KeptSaved(_));
+        Ok(export(
+            shown,
+            if is_kept { held_at } else { Some(saved_at_ms) },
+        ))
     }
 
-    /// Puts older lines in front of the saved page, saves the result and returns it. `nil` when nothing is saved.
-    /// `requested_before` is the `before` of the request they answer. The page keeps its age.
+    /// Puts older lines in front of `held_json`, the page on the screen, and returns it. The saved copy takes them too when
+    /// they touch it, and keeps its age. `requested_before` is the `before` of the request they answer, see
+    /// [thread_page_join_older].
+    #[allow(clippy::too_many_arguments)]
     pub fn save_older_thread_page(
         &self,
         generation: u64,
         kind: CacheWriteClass,
         environment_id: String,
         thread_id: String,
+        held_json: String,
         older_json: String,
         requested_before: u64,
-    ) -> Result<Option<FfiThreadPageJoin>, ConversationCacheError> {
+    ) -> Result<FfiThreadPageJoin, ConversationCacheError> {
         let scope = page_scope(environment_id, thread_id)?;
         let older = decode_reply(&older_json).map_err(invalid_page)?;
-        self.update_thread_page(generation, kind, &scope, |saved| {
-            let (saved, held_at) = saved?;
-            let joined = join::join_older(saved, older.clone(), requested_before);
-            Some((joined, held_at))
-        })
+        let (held, held_at) = decode(held_json.as_bytes())
+            .ok_or_else(|| invalid_page(invalid("the held page is no page")))?;
+        let shown = join::join_older(held.clone(), older.clone(), requested_before);
+        if !matches!(shown.outcome, JoinOutcome::KeptSaved(_)) {
+            self.update_thread_page(generation, kind, &scope, |saved| {
+                let (saved, saved_at) = saved?;
+                // Inherited parts have no numbers that show a hole. They fit only where the screen and the copy agree.
+                if older.inherited.is_some() && saved.inherited != held.inherited {
+                    return None;
+                }
+                let joined = join::join_older(saved, older.clone(), requested_before);
+                Some((joined, saved_at))
+            })?;
+        }
+        Ok(export(shown, held_at))
     }
 }
 
@@ -493,7 +541,8 @@ impl ThreadCoverageTracker {
         Arc::default()
     }
 
-    /// A newest page arrived or was read from this phone.
+    /// A newest page arrived or was read from this phone. `meta` is of the page itself, before it is joined
+    /// ([thread_page_meta]). When the join replaced what was shown, call `older_lines_dropped` too.
     pub fn page_shown(
         &self,
         thread_key: String,
@@ -501,7 +550,9 @@ impl ThreadCoverageTracker {
         source: FfiThreadPageSource,
     ) {
         self.update(thread_key, |thread| {
-            thread.page(meta.epoch.as_deref(), meta.max_seq, source.into());
+            let lines = meta.min_seq.zip(meta.max_seq);
+            let lines = lines.and_then(|(from, to)| SeqRange::new(from, to));
+            thread.page(meta.epoch.as_deref(), lines, source.into());
         });
     }
 

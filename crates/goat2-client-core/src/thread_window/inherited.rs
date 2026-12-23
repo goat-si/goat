@@ -95,6 +95,9 @@ pub fn join_newest_inherited(
 
 /// Puts an older part in front of the held ones. It also says where to go on. `None` for `older` means the request did not
 /// ask for inherited history.
+///
+/// A held part that came again with other lines goes, and so does everything before it: the new cursor continues before the
+/// part as it is now, so the host sends the rest again.
 pub fn join_older_inherited(
     held: Option<InheritedPages>,
     older: Option<InheritedPages>,
@@ -102,7 +105,14 @@ pub fn join_older_inherited(
     let Some(mut older) = older else {
         return held;
     };
-    if let Some(held) = held {
+    if let Some(mut held) = held {
+        let is_outdated = |segment: &Value| {
+            let is_again = |new: &Value| segment_key(new) == segment_key(segment) && new != segment;
+            older.segments.iter().any(is_again)
+        };
+        if let Some(last) = held.segments.iter().rposition(is_outdated) {
+            held.segments.drain(..=last);
+        }
         let new = |segment: &Value| !has_all(&held.segments, std::slice::from_ref(segment));
         older.segments.retain(new);
         older.segments.extend(held.segments);
@@ -143,7 +153,7 @@ pub fn without_open_requests(mut inherited: InheritedPages) -> InheritedPages {
     for segment in &mut inherited.segments {
         let thread = segment["threadId"].as_str().unwrap_or_default().to_owned();
         for key in LINE_KEYS {
-            let Some(lines) = segment[key].as_array_mut() else {
+            let Some(lines) = segment.get_mut(key).and_then(Value::as_array_mut) else {
                 continue;
             };
             lines.retain(|line| {

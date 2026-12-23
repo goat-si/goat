@@ -34,7 +34,7 @@ pub enum KeepReason {
     Late,
     /// Older lines of another log than the saved page.
     OtherLog,
-    /// Older lines that were not requested from where the saved page starts.
+    /// The lines do not touch the saved page where they were requested.
     NotAdjacent,
 }
 
@@ -129,11 +129,12 @@ pub fn join_newest(saved: Option<ThreadPage>, incoming: ThreadPage) -> PageJoin 
 
 /// Puts older lines in front of the saved page. `requested_before` is the `before` of the request they answer: the host
 /// sends the lines right below it.
+///
+/// While a page does not name its log, request one line the saved page has too (`before` is its first line plus 1). A line
+/// that differs shows that the log was rewritten. Without a shared line nothing here can tell.
 pub fn join_older(mut saved: ThreadPage, older: ThreadPage, requested_before: u64) -> PageJoin {
     let kept = |saved, reason| PageJoin::new(saved, JoinOutcome::KeptSaved(reason));
-    if let (Some(saved_epoch), Some(older_epoch)) = (&saved.epoch, &older.epoch)
-        && saved_epoch != older_epoch
-    {
+    if contradicts(&saved, &older) {
         return kept(saved, KeepReason::OtherLog);
     }
     let old = saved.range();
@@ -162,6 +163,51 @@ pub fn join_older(mut saved: ThreadPage, older: ThreadPage, requested_before: u6
     saved.lines = merge_lines(older.lines.into_iter().filter(is_new), saved.lines);
     saved.inherited = join_older_inherited(saved.inherited, older.inherited);
     PageJoin::new(saved, JoinOutcome::Joined)
+}
+
+/// Puts lines into the page that lie inside it: the lines of a folded turn, or the ones a replay left out. `requested` is
+/// the whole range they answer. When that took several requests, pass all of it with the last one, because a turn stays
+/// folded until its whole range is here.
+pub fn join_range(mut held: ThreadPage, part: ThreadPage, requested: SeqRange) -> PageJoin {
+    let kept = |held, reason| PageJoin::new(held, JoinOutcome::KeptSaved(reason));
+    if contradicts(&held, &part) {
+        return kept(held, KeepReason::OtherLog);
+    }
+    if part.range().is_none() {
+        return kept(held, KeepReason::Empty);
+    }
+    let Some(old) = held.range() else {
+        return kept(held, KeepReason::NotAdjacent);
+    };
+    if requested.to < old.from || requested.from > old.to {
+        return kept(held, KeepReason::NotAdjacent);
+    }
+    // Lines past the end arrive through the subscription.
+    let last = requested.to.min(old.to);
+    let is_asked =
+        |line: &Value| line_seq(line).is_some_and(|seq| (requested.from..=last).contains(&seq));
+    if requested.from < old.from {
+        held.has_more = part.has_more;
+    }
+    held.lines = merge_lines(part.lines.into_iter().filter(is_asked), held.lines);
+    held.folded_turns.retain(|turn| {
+        let ends = (turn["fromSeq"].as_u64(), turn["toSeq"].as_u64());
+        !matches!(ends, (Some(from), Some(to)) if from >= requested.from && to <= requested.to)
+    });
+    PageJoin::new(held, JoinOutcome::Joined)
+}
+
+/// Whether two pages are certainly not from one log: they name different ones, or they do not name it and their first
+/// shared line differs.
+fn contradicts(held: &ThreadPage, part: &ThreadPage) -> bool {
+    if let (Some(held), Some(part)) = (&held.epoch, &part.epoch) {
+        return held != part;
+    }
+    let held_lines = by_seq(&held.lines);
+    let shares = by_seq(&part.lines)
+        .keys()
+        .any(|seq| held_lines.contains_key(seq));
+    shares && !starts_on_a_shared_line(&held.lines, &part.lines)
 }
 
 /// Whether a saved page may be shown for a thread whose card names this epoch and newest line. A page of another log, or

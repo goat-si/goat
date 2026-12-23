@@ -1,10 +1,10 @@
 use serde_json::{Value, json};
 
 use super::coverage::{PageSource, ResumePoint, ThreadCoverage};
-use super::inherited::{InheritedPages, without_open_requests};
+use super::inherited::{InheritedPages, join_older_inherited, without_open_requests};
 use super::join::{
     JoinOutcome, KeepReason, PageJoin, ReplaceReason, is_saved_page_current, join_newest,
-    join_older,
+    join_older, join_range,
 };
 use super::link_quality::{LinkPath, LinkQuality, LinkSample, LinkTier};
 use super::open_state::{
@@ -210,6 +210,65 @@ fn older_lines_stay_out_when_they_do_not_belong_in_front() {
 }
 
 #[test]
+fn older_lines_that_share_a_line_prove_their_log() {
+    let saved = page("a", None, 50..=80);
+    // Asked for with `before: 51`, so line 50 comes again.
+    let joined = join_older(saved.clone(), page("a", Some("e1"), 20..=50), 51);
+    assert_eq!(joined.outcome, JoinOutcome::Joined);
+    assert_eq!(content(&joined), from_log("a", 20..=80));
+    let kept = join_older(saved.clone(), page("b", None, 20..=50), 51);
+    assert_eq!(kept.outcome, JoinOutcome::KeptSaved(KeepReason::OtherLog));
+    assert_eq!(kept.page, saved);
+}
+
+// ---- Joining lines inside a page ----
+
+#[test]
+fn lines_inside_a_page_fill_it_and_unfold_their_turn() {
+    let mut held = page("a", Some("e1"), 1..=60);
+    held.lines
+        .retain(|line| !(11..=19).contains(&line["seq"].as_u64().expect("seq")));
+    held.folded_turns = vec![
+        json!({"runId": "r1", "fromSeq": 10, "toSeq": 20}),
+        json!({"runId": "r2", "fromSeq": 30, "toSeq": 40}),
+    ];
+    let joined = join_range(held.clone(), page("a", Some("e1"), 10..=20), range(10, 20));
+    assert_eq!(joined.outcome, JoinOutcome::Joined);
+    assert_eq!(content(&joined), from_log("a", 1..=60));
+    assert_eq!(joined.page.folded_turns, held.folded_turns[1..]);
+    // A part of the turn leaves it folded, because lines are still missing.
+    let part = join_range(held.clone(), page("a", None, 15..=20), range(15, 20));
+    assert_eq!(part.page.folded_turns, held.folded_turns);
+
+    for (part, asked, reason) in [
+        (
+            page("b", Some("e2"), 10..=20),
+            range(10, 20),
+            KeepReason::OtherLog,
+        ),
+        (
+            page("b", None, 10..=20),
+            range(10, 20),
+            KeepReason::OtherLog,
+        ),
+        (
+            page("a", Some("e1"), 70..=80),
+            range(70, 80),
+            KeepReason::NotAdjacent,
+        ),
+        (
+            parse(json!({"lines": []})),
+            range(10, 20),
+            KeepReason::Empty,
+        ),
+    ] {
+        let kept = join_range(held.clone(), part, asked);
+        assert_eq!(kept.outcome, JoinOutcome::KeptSaved(reason));
+        assert_eq!(kept.page, held);
+    }
+}
+
+#[test]
 fn a_saved_page_counts_only_for_the_log_the_card_names() {
     let current = |epoch, newest| is_saved_page_current(Some("e1"), Some(100), epoch, newest);
     assert!(current(Some("e1"), Some(100)));
@@ -275,6 +334,31 @@ fn a_fork_keeps_the_older_parts_it_loaded() {
 }
 
 #[test]
+fn a_part_of_a_fork_that_is_read_again_decides_where_to_continue() {
+    let part =
+        |from: u64, to: u64| segment("p", to, (from..=to).map(|seq| line("p", seq)).collect());
+    let pages = |segments: Vec<Value>, next: u64| {
+        inherited(
+            json!({"status": "resolved", "segments": segments, "nextCursor": {"through": next}}),
+        )
+    };
+    let held = pages(vec![part(10, 14), part(15, 20)], 9);
+    // The host sent more lines at once this time, and its cursor continues before them.
+    let again = pages(vec![part(12, 20)], 11);
+    let joined = join_older_inherited(Some(held.clone()), Some(again.clone()));
+    assert_eq!(joined, Some(again));
+    // The same part again takes nothing away.
+    let same = join_older_inherited(Some(held.clone()), Some(pages(vec![part(15, 20)], 14)));
+    assert_eq!(same.expect("pages").segments, held.segments);
+}
+
+#[test]
+fn inherited_history_of_an_unexpected_shape_is_left_alone() {
+    let odd = inherited(json!({"segments": [1, "x", null, {"lines": 5}]}));
+    assert_eq!(without_open_requests(odd.clone()), odd);
+}
+
+#[test]
 fn a_fork_never_offers_a_request_another_thread_left_open() {
     let opened = |id: &str, item: &str| json!({"seq": 1, "type": "request.opened", "requestId": id, "runId": "r", "itemId": item});
     let item = |id: &str, kind: &str| json!({"seq": 2, "type": "item.completed", "runId": "r", "item": {"id": id, "type": kind}});
@@ -321,7 +405,7 @@ fn a_fork_never_offers_a_request_another_thread_left_open() {
 #[test]
 fn a_replay_that_skips_lines_opens_a_gap() {
     let mut thread = ThreadCoverage::default();
-    thread.page(Some("e1"), Some(100), PageSource::FirstFromHost);
+    thread.page(Some("e1"), Some(range(1, 100)), PageSource::FirstFromHost);
     thread.subscribed(false);
     let received = thread.received(range(131, 160));
     assert_eq!(received.known_before, 100);
@@ -349,7 +433,7 @@ fn a_replay_that_skips_lines_opens_a_gap() {
 fn a_replay_that_touches_the_page_joins_it() {
     for from in [60, 101] {
         let mut thread = ThreadCoverage::default();
-        thread.page(None, Some(100), PageSource::FirstFromHost);
+        thread.page(None, Some(range(1, 100)), PageSource::FirstFromHost);
         thread.subscribed(false);
         let received = thread.received(range(from, 120));
         assert!(received.joins_page && received.gap.is_none());
@@ -361,7 +445,7 @@ fn a_replay_that_touches_the_page_joins_it() {
     }
     // With a position the host names the gap itself.
     let mut thread = ThreadCoverage::default();
-    thread.page(Some("e1"), Some(100), PageSource::Saved);
+    thread.page(Some("e1"), Some(range(1, 100)), PageSource::Saved);
     thread.subscribed(true);
     assert_eq!(thread.received(range(151, 160)).gap, None);
     thread.caught_up("e1", 160, Some(range(101, 150)));
@@ -369,37 +453,63 @@ fn a_replay_that_touches_the_page_joins_it() {
     // The connection dropped before the gap was filled, and more lines are missing now.
     thread.caught_up("e1", 260, Some(range(161, 250)));
     assert_eq!(thread.gap(), Some(range(101, 250)));
-    thread.page(Some("e1"), Some(262), PageSource::LaterFromHost);
+    // A newest page closes only what it reaches back over.
+    let later = PageSource::LaterFromHost;
+    thread.page(Some("e1"), Some(range(255, 262)), later);
+    assert_eq!(
+        (thread.gap(), thread.newest()),
+        (Some(range(101, 250)), 262)
+    );
+    thread.page(Some("e1"), Some(range(201, 262)), later);
+    assert_eq!(thread.gap(), Some(range(101, 200)));
+    thread.page(Some("e1"), None, later);
+    assert_eq!(thread.gap(), Some(range(101, 200)));
+    thread.page(Some("e1"), Some(range(90, 262)), later);
     assert_eq!((thread.gap(), thread.newest()), (None, 262));
+}
+
+#[test]
+fn a_second_replay_keeps_the_first_gap_open() {
+    let mut thread = ThreadCoverage::default();
+    thread.page(None, Some(range(1, 10)), PageSource::Saved);
+    for (first, last, gap) in [(20, 30, range(11, 19)), (40, 50, range(11, 39))] {
+        thread.subscribed(false);
+        assert_eq!(thread.received(range(first, last)).gap, Some(gap));
+        assert_eq!(thread.gap(), Some(gap));
+    }
+    // The end of the number range is no reason to stop working.
+    thread.page(None, Some(range(1, u64::MAX)), PageSource::Saved);
+    thread.subscribed(false);
+    assert_eq!(thread.received(range(5, 6)).gap, None);
 }
 
 #[test]
 fn numbers_of_an_old_log_do_not_count_in_a_new_one() {
     let mut thread = ThreadCoverage::default();
-    thread.page(Some("e1"), Some(500), PageSource::Saved);
+    thread.page(Some("e1"), Some(range(1, 500)), PageSource::Saved);
     thread.caught_up("e2", 40, None);
     assert_eq!(thread.newest(), 40);
-    thread.page(Some("e3"), Some(12), PageSource::LaterFromHost);
+    thread.page(Some("e3"), Some(range(1, 12)), PageSource::LaterFromHost);
     assert_eq!(thread.newest(), 12);
     // Nobody named the log, so the first page of the host decides.
     let mut thread = ThreadCoverage::default();
-    thread.page(None, Some(500), PageSource::Saved);
-    thread.page(None, Some(30), PageSource::FirstFromHost);
+    thread.page(None, Some(range(1, 500)), PageSource::Saved);
+    thread.page(None, Some(range(1, 30)), PageSource::FirstFromHost);
     assert_eq!(thread.newest(), 30);
     // An overtaken page of the same log does not take the thread back.
-    thread.page(None, Some(25), PageSource::LaterFromHost);
+    thread.page(None, Some(range(1, 25)), PageSource::LaterFromHost);
     assert_eq!(thread.newest(), 30);
 }
 
 #[test]
 fn a_page_of_an_unknown_log_is_no_place_to_resume() {
     let mut thread = ThreadCoverage::default();
-    thread.page(None, Some(100), PageSource::Saved);
+    thread.page(None, Some(range(1, 100)), PageSource::Saved);
     assert_eq!(thread.resume_point(), None);
     // The end of a replay names the log of the replay, not the one the saved page came from.
     thread.caught_up("e1", 180, None);
     assert_eq!(thread.resume_point(), None);
-    thread.page(None, Some(181), PageSource::FirstFromHost);
+    thread.page(None, Some(range(1, 181)), PageSource::FirstFromHost);
     let epoch = "e1".to_owned();
     assert_eq!(thread.resume_point(), Some(ResumePoint { epoch, seq: 181 }));
 }
