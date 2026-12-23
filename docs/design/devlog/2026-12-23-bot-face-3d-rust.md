@@ -40,3 +40,20 @@ prints it.
 
 NOT RUN: the growth of the phone library, the time across the FFI on a phone, and the Swift and Kotlin bindings inside
 the apps. The machine this was built on does not pass `scripts/dev-machine-check.sh`, so it makes no release builds.
+
+## Library size (branch `fix/bot-face-rig-tables`)
+
+The first version embedded the rig as JSON and parsed it at run time. The Android lane measured what that adds to the
+installed, stripped library, against a limit of 150 KB per ABI: 246,424 bytes on armeabi-v7a, 325,512 on arm64-v8a,
+418,552 on x86 and 383,440 on x86_64. Most of it was the parser.
+
+- `build.rs` now writes the rig as constants of the types in `src/rig.rs`. The JSON file stays the one source. A field
+  that is new, missing or of another kind, an unknown name, or a number with over three decimals fails the build.
+- Outlines are thousandths in 16 bits and tracks thousandths in 32 bits. Every number of the file is a whole number of
+  thousandths, and dividing by 1000 gives the very number the parser read. Pictures are the same to the last bit.
+- Lists are a start and a count in a few flat tables. The only pointers left are the 16 shape names.
+- The tables take 22,802 bytes. The JSON text took 54,441.
+- The crate has no run-time dependency. `serde` and `serde_json` serve `build.rs` and the tests.
+
+NOT RUN: the installed size per ABI after this change. The build machine makes no release builds. The Android lane
+measures it.

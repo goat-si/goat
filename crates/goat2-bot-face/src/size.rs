@@ -2,7 +2,7 @@
 //! What a face does at each size.
 
 use crate::math::finite;
-use crate::rig::{Rig, SizeRule as RigSize, rig};
+use crate::rig::{SIZES, SizeRule as RigSize};
 
 /// What a face of one size does.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -17,7 +17,7 @@ pub struct SizeRule {
 
 /// The rule for a face drawn this many px wide.
 pub fn face_size_rule(size_px: f64) -> SizeRule {
-    let rule = size_rule(rig(), size_px);
+    let rule = size_rule(size_px);
     SizeRule {
         fps: rule.fps,
         touch: rule.touch,
@@ -25,8 +25,8 @@ pub fn face_size_rule(size_px: f64) -> SizeRule {
     }
 }
 
-pub(crate) fn size_rule(rig: &'static Rig, size_px: f64) -> &'static RigSize {
+pub(crate) fn size_rule(size_px: f64) -> &'static RigSize {
     let px = finite(size_px).floor();
-    let fits = rig.sizes.iter().rev().find(|size| px >= size.min_px);
-    fits.unwrap_or(&rig.sizes[0])
+    let fits = SIZES.iter().rev().find(|size| px >= size.min_px);
+    fits.unwrap_or(&SIZES[0])
 }
