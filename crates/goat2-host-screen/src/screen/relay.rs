@@ -56,6 +56,11 @@ pub const PERMISSION_GUIDE_CAPABILITY: &str = "permission_guide";
 /// non-empty, an attachment without it gets no tab request (refused blocked_hosts_unsupported, nothing sent).
 pub const BLOCKED_HOSTS_CAPABILITY: &str = "blocked_browser_hosts";
 
+/// Advertised by an attached desktop when it cannot host or bootstrap browser tabs (e.g. quitting or hidden-window
+/// bootstrap failed; #7090). `is_attached()` stays true for non-tab capabilities like permission guides, while
+/// `tabs_available()` returns false so `availability.tab` never falsely reports available.
+pub const TABS_UNAVAILABLE_CAPABILITY: &str = "tabs_unavailable";
+
 /// Local environment id shared by host screen_relay and web's right-panel preview (`GOAT2_ENVIRONMENT_ID`).
 pub const LOCAL_SCREEN_ENVIRONMENT_ID: &str = "goat2-local";
 
@@ -338,6 +343,8 @@ struct Attachment {
     guide: bool,
     /// The attach listed [BLOCKED_HOSTS_CAPABILITY].
     blocked_hosts: bool,
+    /// False when the attach listed [TABS_UNAVAILABLE_CAPABILITY] (#7090).
+    tabs_available: bool,
     /// Guides this attachment may still show (shown or unanswered), each closed at most once.
     open_guides: VecDeque<String>,
 }
@@ -701,6 +708,9 @@ impl TabPort for TabRelay {
                 // Checked under the lock that admits the send: an event that lands meanwhile is
                 // seen either here or not at all before this request is queued.
                 |state, current| {
+                    if current.is_some_and(|a| !a.tabs_available) {
+                        return Some(TabSend::Unavailable);
+                    }
                     if unsupported && current.is_some_and(|a| !a.blocked_hosts) {
                         return Some(refused(ScreenTabRefusalReason::BlockedHostsUnsupported));
                     }

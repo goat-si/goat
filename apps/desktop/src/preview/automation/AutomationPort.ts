@@ -976,22 +976,10 @@ export class DispatchExpiredError extends Error {
   }
 }
 
-/**
- * The one clock every relay deadline on the desktop is measured on (P3-S): monotonic, so a wall-clock step cannot
- * extend a deadline. The relay adapter, the port, TabLife and the busy-page probe all read it; a deadlineAt is on this
- * clock in this process only (the renderer gets a separate stamp, see Manager.ts).
- */
-export const deadlineClock = (): number => performance.now();
-
-/**
- * Relay request ids the host cancelled while this desktop served them (screen_tab_cancel, GOAT 1 #1303): the cell
- * behind the request stopped waiting, so nothing more of it may reach the page. ScreenRelay adds an id when the
- * cancel arrives and removes it when the request settles, so the set holds only requests still being served.
- */
-const cancelledRelayRequests = new Set<string>();
-export const cancelRelayRequest = (requestId: string): void => void cancelledRelayRequests.add(requestId);
-export const settleRelayRequest = (requestId: string): void => void cancelledRelayRequests.delete(requestId);
-
-/** Whether a relay request may no longer act: its deadlineAt (on deadlineClock) passed, or the host cancelled it. */
-export const relayDeadlinePassed = (requestId: string, deadlineAt: number | undefined): boolean =>
-  cancelledRelayRequests.has(requestId) || (deadlineAt !== undefined && deadlineClock() >= deadlineAt);
+export {
+  cancelRelayRequest,
+  deadlineClock,
+  onRelayRequestCancelled,
+  relayDeadlinePassed,
+  settleRelayRequest,
+} from "./relayDeadline.ts";

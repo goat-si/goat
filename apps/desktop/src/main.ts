@@ -100,28 +100,10 @@ import { mainWindowWebPreferences } from "./window/mainWindowWebPreferences.ts";
 import { idleReclaimEnabled } from "./window/idleMemoryReclaim.ts";
 import { createIdleMemoryReclaim } from "./window/idleMemoryReclaimWindow.ts";
 import { startMainCompileCache } from "./runtime/compileCache.ts";
-import type { BrowserPermissionResponseDecision } from "./preview/BrowserPermissions.ts";
-import {
-  PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL,
-  PREVIEW_PERMISSION_DOCK_READY_CHANNEL,
-  PREVIEW_PERMISSION_LIST_CHANNEL,
-  PREVIEW_PERMISSION_REQUEST_CHANNEL,
-  PREVIEW_PERMISSION_RESPOND_CHANNEL,
-  PREVIEW_PERMISSION_SETTLED_CHANNEL,
-  PREVIEW_PROMPT_READY_CHANNEL,
-  PREVIEW_PROMPT_REQUEST_CHANNEL,
-  PREVIEW_PROMPT_SETTLED_CHANNEL,
-} from "./preview/channels.ts";
+import { PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL, PREVIEW_PERMISSION_DOCK_READY_CHANNEL, PREVIEW_PERMISSION_LIST_CHANNEL, PREVIEW_PERMISSION_RESPOND_CHANNEL, PREVIEW_PROMPT_READY_CHANNEL } from "./preview/mainChannels.ts";
 import { LOCAL_PREVIEW_CUSTOM_SCHEME } from "./preview/localPreviewScheme.ts";
 import { DOC_VIEWER_CUSTOM_SCHEME } from "./security/docViewerScheme.ts";
-import type { ScreenRelayTarget } from "./screen/ScreenRelay.ts";
-import {
-  inspectorAllowed,
-  installInspectorGuard,
-  publishInspectorDecision,
-  scrubNodeOptions,
-} from "./inspectorGuard.ts";
-import type { InstallChoice } from "./updates/DesktopUpdates.ts";
+import { inspectorAllowed, installInspectorGuard, publishInspectorDecision, scrubNodeOptions } from "./inspectorGuard.ts";
 import { backgroundRelaunch } from "./updates/updatePresence.ts";
 import { openLaunchArguments, revealReturnedWindow } from "./app/oauthReturn.ts";
 import { hostEndpointOf } from "./app/hostEndpoint.ts";
@@ -129,14 +111,7 @@ import { appOwnerId } from "./app/appOwnerId.ts";
 import { readBuildInfo, versionLabelOf } from "./app/readBuildInfo.ts";
 import { hostReady, windowTitle } from "./app/hostWindowTitle.ts";
 import { createScreenRelayTargetLookup } from "./app/screenRelayTarget.ts";
-import {
-  attachMacSwipe,
-  attachMainWindowBounds,
-  attachPreviewWebviews,
-  displayBounds,
-  reveal as revealWindow,
-  createInitialWindowReveal,
-} from "./window/attachMainWindow.ts";
+import { attachMacSwipe, attachMainWindowBounds, attachMainWindowLifecycleLogs, attachPreviewWebviews, createHiddenWindowTracker, displayBounds, reveal as revealWindow, createInitialWindowReveal } from "./window/attachMainWindow.ts";
 import { createFullscreenExitController } from "./window/fullscreenExit.ts";
 import { attachAppWindowLifecycle, zoomAppWindow } from "./window/appWindowLifecycle.ts";
 import { createDevelopmentLoadController, createRendererRecovery } from "./window/rendererLoadPolicy.ts";
@@ -163,6 +138,7 @@ let subsystemsInstalled = false;
 /** Set when the app quits before the subsystems were installed: whenReady then installs nothing and opens no window. */
 let subsystemsAbandoned = false;
 let lazy!: Subsystems;
+let agentTabHost: ReturnType<Subsystems["createAgentTabHost"]> | undefined;
 let previewManager!: ReturnType<Subsystems["createPreviewManager"]>;
 let screenRelay!: ReturnType<Subsystems["createScreenRelay"]>;
 let shellEnvironment!: InstanceType<Subsystems["DesktopShellEnvironment"]>;
@@ -295,6 +271,7 @@ const backgroundThrottling = createBackgroundThrottlingController({ log });
 const screenRelayTarget = createScreenRelayTargetLookup(DATA_DIR);
 
 const appWindows = new Set<BrowserWindow>();
+const hiddenWindows = createHiddenWindowTracker();
 const liveAppWindows = (): BrowserWindow[] => [...appWindows].filter((win) => !win.isDestroyed());
 /** The main window and every thread popout: one zoom level per origin, so a zoom re-centres all their traffic lights. */
 const allAppWindows = (): BrowserWindow[] => [...liveAppWindows(), ...mainIpc.threadPopoutWindows()];
@@ -581,12 +558,16 @@ function pickTrayAction(action: TrayAction): void {
 }
 
 function revealReturn(win: BrowserWindow): void {
+  hiddenWindows.applyMaximizeBeforeReveal(win);
   revealReturnedWindow(win, process.platform, (options) => app.focus(options));
   if (!win.isDestroyed()) backgroundThrottling.reconcile(win);
 }
-
 function reveal(win: BrowserWindow): void {
+  hiddenWindows.applyMaximizeBeforeReveal(win);
   revealWindow(win, (target) => backgroundThrottling.reconcile(target));
+}
+function createHiddenWindow(): BrowserWindow {
+  return hiddenWindows.createHidden(() => createWindow());
 }
 
 function zoomMain(direction: MainWindowZoomDirection): void {
@@ -604,6 +585,7 @@ function runMainContentsCommand(command: MainWindowContentsCommand): void {
 }
 
 function createWindow(): BrowserWindow {
+  const stayHidden = hiddenWindows.takeNextHidden();
   const saved = DesktopAppSettings.readMainWindowState(windowStateFile);
   const initialBounds = resolveInitialMainWindowBounds(saved.mainWindowBounds, displayBounds(log));
   const shouldUseDarkColors = nativeTheme.shouldUseDarkColors;
@@ -634,6 +616,8 @@ function createWindow(): BrowserWindow {
   });
   const materialController = material.attach(win);
   appWindows.add(win);
+  if (stayHidden) hiddenWindows.track(win, saved.mainWindowMaximized === true);
+  agentTabHost?.noteWindowOpened();
   rememberWindowBackground(win.webContents, windowBackgroundFile, () => nativeTheme.shouldUseDarkColors, log);
   // The first window starts the first-paint cap; its ready-to-show opens the gate (SB-01).
   afterFirstPaint.arm();
@@ -642,12 +626,13 @@ function createWindow(): BrowserWindow {
   mainIpc.threadPopoutsMainWindowChanged();
   idleReclaim.attach(win);
   const contentsId = win.webContents.id;
-  win.once("closed", () => {
-    appWindows.delete(win);
-    backgroundThrottling.detachWindow(win);
-    powerGuard.releaseOwner(contentsId);
-    // P15: thread popouts never outlive the main window (the next one starts without them).
-    mainIpc.closeThreadPopouts();
+  attachMainWindowLifecycleLogs(win, {
+    stayHidden, liveWindowCount: () => liveAppWindows().length, log,
+    onClosed: () => {
+      appWindows.delete(win); hiddenWindows.clear(win); backgroundThrottling.detachWindow(win); powerGuard.releaseOwner(contentsId);
+      // P15: thread popouts never outlive the main window (the next one starts without them).
+      mainIpc.closeThreadPopouts();
+    },
   });
   attachPreviewWebviews(win, {
     guestPreload: GUEST_PRELOAD,
@@ -659,7 +644,7 @@ function createWindow(): BrowserWindow {
     trackGuestFullscreen: (guest) => fullscreenExit.trackGuestWebContents(guest, win),
   });
   const revealOnLaunch = createInitialWindowReveal(win, saved.mainWindowMaximized,
-    startedInBackground.take, (target) => backgroundThrottling.reconcile(target));
+    startedInBackground.take, (target) => backgroundThrottling.reconcile(target), stayHidden);
   win.once("ready-to-show", () => {
     afterFirstPaint.painted("ready-to-show");
     revealOnLaunch();
@@ -709,7 +694,7 @@ function createWindow(): BrowserWindow {
       if (!win.isDestroyed()) win.webContents.reload();
     }, reloadInMs);
   });
-  attachMainWindowBounds(win, { windowStateFile, log, displayBounds: () => displayBounds(log) });
+  attachMainWindowBounds(win, { windowStateFile, log, displayBounds: () => displayBounds(log), shouldPersist: () => !hiddenWindows.isHidden(win) });
   windowLoader.load(win);
   return win;
 }
@@ -755,6 +740,7 @@ const mainIpc = createMainIpcHandlers({
   supervisor: () => supervisor,
   permissionDock: () => permissionDock,
   promptBridge: () => promptBridge,
+  isHiddenBackgroundWindow: (win) => hiddenWindows.isHidden(win),
   localPreviewProtocol: () => localPreviewProtocol,
   externalLauncher: () => externalLauncher,
   lazy: () => lazy,
@@ -802,7 +788,9 @@ function subsystemInstallDeps(): DesktopSubsystemInstallDeps {
     log, backgroundThrottling, hostEnv, powerGuard, supervisor, mainWindow,
     getPromptBridge: () => promptBridge, getBrowserSessions: () => browserSessions, getBrowserDownloads: () => browserDownloads,
     syncTrayComputerUseFromSafety, isDevChannel: IS_DEV_CHANNEL, channel: CHANNEL,
-    trustedInvoke, liveAppWindows, isAppUrl, activateTrayWindow, checkMacAccessibilityAccess,
+    trustedInvoke, liveAppWindows, isAppUrl, createHiddenWindow,
+    isSubsystemsInstalled: () => subsystemsInstalled, applicationUrl, isDevelopment: !app.isPackaged,
+    activateTrayWindow, checkMacAccessibilityAccess,
     livePermissionDockContents: () => mainIpc.livePermissionDockContents(), livePromptContents: () => mainIpc.livePromptContents(),
     reclaimRenderersOnPressure: (severity) => idleReclaim.reclaimOnMemoryPressure(severity),
     getAvailableEditors: () => externalLauncher.getAvailableEditors(),
@@ -814,6 +802,7 @@ function installSubsystems(m: Subsystems): void {
   lazy = m;
   const deps = subsystemInstallDeps();
   const early = m.buildEarlyDesktopSubsystems(m, deps);
+  agentTabHost = early.agentTabHost;
   previewManager = early.previewManager;
   screenRelay = early.screenRelay;
   shellEnvironment = early.shellEnvironment;
@@ -939,6 +928,10 @@ const boot = () => {
   app.on("activate", () => {
     startedInBackground.take();
     if (subsystemsInstalled && liveAppWindows().length === 0) createWindow();
+    else if (subsystemsInstalled) {
+      const win = mainWindow();
+      if (win && !win.isDestroyed() && (!win.isVisible() || win.isMinimized())) reveal(win);
+    }
   });
 };
 const ud = app.getPath("userData"), sl = join(ud, "updates/swap.lock"), go = (x: boolean) => (x ? app.exit(0) : boot());
@@ -982,6 +975,7 @@ const mainQuit = createMainQuit({
   localPreview: () => localPreviewProtocol,
   previewManager: () => previewManager,
   desktopRuntime: () => desktopRuntime,
+  onQuittingChange: (quitting) => agentTabHost?.setQuitting(quitting),
 });
 mainQuit.registerBeforeQuit();
 app.on("will-quit", (event) => {

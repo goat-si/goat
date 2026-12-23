@@ -687,7 +687,7 @@ impl WsHost for Host {
                     .map(|m| u32::try_from(m).unwrap_or(u32::MAX)),
             },
             screen_relay_ready: self.inner.screen.screen_relay().serves()
-                && self.inner.screen.screen_relay().is_attached(),
+                && self.inner.screen.screen_relay().tabs_available(),
             provider_routes: self.inner.providers.routes(),
             git_text_generation: crate::git_text::ready(self),
             folders_not_responding: crate::core::folders_not_responding(),

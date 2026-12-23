@@ -41894,6 +41894,10 @@
           "description": "True when this host serves the screen relay to the desktop (P3-S; GOAT2_SCREEN_RELAY on\nand relay protocol 2). The desktop attaches only when this is true. Omitted when false,\nas a host before this field sends.",
           "type": "boolean"
         },
+        "screenRelayCapUpdate": {
+          "description": "True when this host updates capabilities in place on a repeated `desktop_screen_attach`\nfrom the same connection and epoch (including `tabs_unavailable`) without detaching live\ntabs, pending calls or permission guides (#7090). Omitted when false; desktop sends\ncapability updates only when this is true so older hosts never detach destructively.",
+          "type": "boolean"
+        },
         "screenRelayOwnerMetadata": {
           "description": "The relay accepts redacted browser-owner metadata on tab events.",
           "type": "boolean"

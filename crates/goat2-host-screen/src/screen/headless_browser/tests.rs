@@ -252,7 +252,7 @@ fn fallback_availability_json_covers_all_states() {
     );
 
     // 2. Desktop detached + headless browser ready -> available: true
-    let port_ready = FallbackTabPort::new(make_relay(false), Some(direct(fake_browser)));
+    let port_ready = FallbackTabPort::new(make_relay(false), Some(direct(fake_browser.clone())));
     assert_eq!(
         port_ready.availability_json(),
         json!({"kind": "tab", "available": true})
@@ -272,8 +272,37 @@ fn fallback_availability_json_covers_all_states() {
         json!({"kind": "tab", "available": false, "reason": "helper_unavailable"})
     );
 
+    // 5. Desktop attached with tabs_unavailable (#7090): never falsely reports available: true when no headless exists,
+    //    while keeping is_attached() true for non-tab capabilities like permission_guide.
+    let relay_tabs_unavailable = make_relay(true);
+    let _seq_unavail = relay_tabs_unavailable.attach_with_tab_availability(
+        goat2_contracts::screen_relay::ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef")
+            .unwrap(),
+        Arc::new(|_, _| true),
+        true,
+        true,
+        false,
+    );
+    assert!(relay_tabs_unavailable.is_attached());
+    assert!(!relay_tabs_unavailable.tabs_available());
+    assert!(relay_tabs_unavailable.serves_permission_guide());
+    let port_desktop_tabs_unavail = FallbackTabPort::new(relay_tabs_unavailable.clone(), None);
+    assert!(!port_desktop_tabs_unavail.desktop_ready());
+    assert_eq!(
+        port_desktop_tabs_unavail.availability_json(),
+        json!({"kind": "tab", "available": false, "reason": "helper_unavailable"})
+    );
+    // With a ready headless browser, FallbackTabPort reports available: true via headless fallback.
+    let port_desktop_tabs_unavail_with_headless =
+        FallbackTabPort::new(relay_tabs_unavailable, Some(direct(fake_browser)));
+    assert!(!port_desktop_tabs_unavail_with_headless.desktop_ready());
+    assert_eq!(
+        port_desktop_tabs_unavail_with_headless.availability_json(),
+        json!({"kind": "tab", "available": true})
+    );
+
     // Every reason the port reports is a known ScreenSurfaceAvailability reason in the contract.
-    for port in [&port_no_browser, &port_none] {
+    for port in [&port_no_browser, &port_none, &port_desktop_tabs_unavail] {
         let parsed: goat2_contracts::ScreenSurfaceAvailability =
             serde_json::from_value(port.availability_json()).expect("contract shape");
         assert!(

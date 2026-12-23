@@ -123,6 +123,9 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
             "The tab's page changed or requires a fresh observation; call tab.observe() first (or rebind with screen.tab(...) if the tab's guest was replaced) before acting on it."
         }
         "tab_limit" => "Close a tab this thread no longer needs, then open the new one.",
+        "unavailable" => {
+            "The desktop browser window or surface is unavailable right now; nothing was sent. Retry shortly or ask the person to open the GOAT desktop app."
+        }
         "route_limit" => {
             "The tab already has 32 routes; remove one with tab.unroute(pattern), or all with tab.unroute(), then add the new one."
         }

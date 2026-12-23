@@ -63,6 +63,8 @@ export { attachMainWindowNavigation, isAllowedDesktopSubframeUrl } from "./windo
 export { installThreadPopouts } from "./window/threadPopouts.ts";
 export { parseThreadPopoutRef, parseThreadPopoutRequest, threadOpenKey } from "./window/threadPopoutWindow.ts";
 export { createStageModeTilingController, parseStageModeTilingRequest } from "./window/stageModeTiling.ts";
+export { createAgentTabHost } from "./window/agentTabHost.ts";
+export { isRetryableDevelopmentRendererLoadFailure } from "./window/rendererLoadPolicy.ts";
 export {
   buildEarlyDesktopSubsystems,
   buildLateDesktopSubsystems,

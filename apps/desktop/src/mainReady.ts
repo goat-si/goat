@@ -9,7 +9,7 @@ import {
   safeInstallDesktopTray,
   syncWindowsStartMenuShortcutAumid,
 } from "./notifications/desktopPlatformIdentity.ts";
-import { MENU_ACTION_CHANNEL } from "./preview/channels.ts";
+import { MENU_ACTION_CHANNEL } from "./preview/mainChannels.ts";
 import { resetAppearanceFromMenu } from "./window/appearanceSafeMode.ts";
 import type { MainWindowContentsCommand, MainWindowZoomDirection } from "./window/DesktopApplicationMenu.ts";
 

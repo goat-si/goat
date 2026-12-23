@@ -1477,6 +1477,140 @@ fn supported_relay_os_includes_macos_windows_and_linux() {
     assert!(!is_supported_relay_os("freebsd"));
 }
 
+/// #7090: updating capabilities in place on the same attachment & epoch toggles `tabs_available`
+/// and wakes `on_change` WITHOUT dropping pending written requests, poisoning live tab owners,
+/// or orphaning open permission guides.
+#[tokio::test]
+async fn update_attachment_caps_preserves_pending_requests_owners_and_guides() {
+    let relay = Arc::new(relay());
+    let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let woken_ref = woken.clone();
+    relay.set_on_change(Box::new(move || {
+        woken_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }));
+
+    let written_ids: Arc<Mutex<Vec<String>>> = Arc::default();
+    let closed_guides: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (frame_tx, mut frame_rx) = tokio::sync::mpsc::unbounded_channel::<(HostFrame, WriteGate)>();
+    let ids_ref = written_ids.clone();
+    let closed_ref = closed_guides.clone();
+    let writer = tokio::spawn(async move {
+        while let Some((mut frame, gate)) = frame_rx.recv().await {
+            if gate.admit(&mut frame).is_some() {
+                match frame {
+                    HostFrame::ScreenTabRequest { id, .. }
+                    | HostFrame::ShowPermissionGuide { id, .. } => {
+                        ids_ref.lock().unwrap().push(id.as_str().to_owned());
+                    }
+                    HostFrame::ClosePermissionGuide { id } => {
+                        closed_ref.lock().unwrap().push(id.as_str().to_owned());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+    let epoch = ScreenRelayEpoch::new(EPOCH).unwrap();
+    let sink: RelaySink = Arc::new(move |frame, gate| frame_tx.send((frame, gate)).is_ok());
+    let seq = relay.attach_with_tab_availability(epoch.clone(), sink, true, true, true);
+    assert!(relay.is_attached());
+    assert!(relay.tabs_available());
+    assert_eq!(woken.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // 1. Record a live agent-owned tab.
+    let key = ScreenRelayThreadKey::new("env:t").unwrap();
+    let live_tab = tab("env:t", "tab-live", 1);
+    assert!(relay.event_with_controller(
+        seq,
+        &key,
+        &live_tab,
+        &ScreenTabEventKind::State,
+        None,
+        Some(&ScreenTabController::Agent),
+    ));
+
+    // 2. Open a permission guide and mark it shown so it is tracked in open_guides.
+    let relay_guide = relay.clone();
+    let guide_task = tokio::spawn(async move {
+        relay_guide
+            .show_permission_guide(
+                PermissionGuidePermission::Accessibility,
+                PermissionGuideTarget {
+                    bundle_path: goat2_contracts::screen_relay::PermissionGuideBundlePath::new(
+                        "/Applications/GOAT.app",
+                    )
+                    .unwrap(),
+                    name: goat2_contracts::screen_relay::PermissionGuideName::new("GOAT").unwrap(),
+                },
+                soon(),
+            )
+            .await
+    });
+    while written_ids.lock().unwrap().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    let guide_id = written_ids.lock().unwrap()[0].clone();
+    assert!(relay.guide_reply(
+        seq,
+        &ScreenRelayRequestId::new(guide_id.clone()).unwrap(),
+        PermissionGuideOutcome::Shown {},
+    ));
+    assert_eq!(guide_task.await.unwrap().open_id(), Some(guide_id.as_str()));
+
+    // 3. Start an in-flight written tab request.
+    let relay_req = relay.clone();
+    let req_task = tokio::spawn(async move {
+        relay_req
+            .send(&ThreadId::new("t"), ScreenTabRequest::ListTabs {}, soon())
+            .await
+    });
+    while written_ids.lock().unwrap().len() < 2 {
+        tokio::task::yield_now().await;
+    }
+    let req_id = written_ids.lock().unwrap()[1].clone();
+
+    // 4. Flip tabs_available -> false in place on the same (seq, epoch).
+    assert!(relay.update_attachment_caps(seq, &epoch, true, true, false));
+    assert!(relay.is_attached());
+    assert!(!relay.tabs_available());
+    assert!(relay.serves_permission_guide());
+    assert_eq!(woken.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+    // 5. Existing owner was NOT poisoned to Indeterminate.
+    let (owners, _) = relay.watch_owners(&ThreadId::new("t"));
+    assert_eq!(owners.len(), 1);
+    assert_eq!(owners[0].owner, BrowserTabOwner::Agent);
+
+    // 6. Pending written request STILL accepts its reply (never dropped as NoAnswer).
+    assert!(relay.reply(seq, &ScreenRelayRequestId::new(req_id).unwrap(), ok(),));
+    assert!(req_task.await.unwrap().is_answered_ok());
+
+    // 7. New tab send while tabs_available == false returns Unavailable without writing.
+    let unavail = relay
+        .send(&ThreadId::new("t"), ScreenTabRequest::ListTabs {}, soon())
+        .await;
+    assert!(matches!(unavail, TabSend::Unavailable), "{unavail:?}");
+
+    // 8. Open permission guide was NOT dropped and can still be closed.
+    relay.close_permission_guide(&guide_id);
+    while closed_guides.lock().unwrap().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(*closed_guides.lock().unwrap(), vec![guide_id]);
+
+    // 9. Wrong epoch or stale seq returns false without mutating current attachment.
+    let other_epoch = ScreenRelayEpoch::new("fedcba9876543210fedcba9876543210").unwrap();
+    assert!(!relay.update_attachment_caps(seq, &other_epoch, true, true, true));
+    assert!(!relay.update_attachment_caps(seq + 1, &epoch, true, true, true));
+    assert!(!relay.tabs_available());
+
+    // 10. Flipping tabs_available -> true restores availability and wakes on_change.
+    assert!(relay.update_attachment_caps(seq, &epoch, true, true, true));
+    assert!(relay.tabs_available());
+    assert_eq!(woken.load(std::sync::atomic::Ordering::SeqCst), 3);
+    writer.abort();
+}
+
 impl TabSend {
     fn is_answered_ok(&self) -> bool {
         matches!(self, TabSend::Answered(ScreenTabOutcome::Ok { .. }))

@@ -16,13 +16,6 @@ import { createAuthFlowActivationTracker, evaluateAuthCallbackGate } from "./app
 import { setDesktopUiStrings } from "./i18n/desktopText.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
 import type { NotificationIpcMain } from "./notifications/desktopNotificationIpc.ts";
-import {
-  PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL,
-  PREVIEW_PERMISSION_DOCK_READY_CHANNEL,
-  PREVIEW_PERMISSION_LIST_CHANNEL,
-  PREVIEW_PERMISSION_RESPOND_CHANNEL,
-  PREVIEW_PROMPT_READY_CHANNEL,
-} from "./preview/channels.ts";
 import type { BrowserPermissionResponseDecision } from "./preview/BrowserPermissions.ts";
 import type { HostState } from "./hostSupervisor.ts";
 import type { ThreadPopouts, ThreadPopoutWindowOptions } from "./window/threadPopouts.ts";
@@ -40,6 +33,7 @@ export interface MainIpcBindings {
   readonly supervisor: () => { readonly state: HostState };
   readonly permissionDock: () => ReturnType<Subsystems["createBrowserPermissionDockBridge"]>;
   readonly promptBridge: () => ReturnType<Subsystems["createBrowserPromptBridge"]>;
+  readonly isHiddenBackgroundWindow?: (win: Electron.BrowserWindow) => boolean;
   readonly localPreviewProtocol: () => ReturnType<Subsystems["createLocalPreviewProtocol"]>;
   readonly externalLauncher: () => ReturnType<Subsystems["createExternalLauncher"]>;
   readonly lazy: () => Subsystems;
@@ -115,33 +109,19 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     }
     return live;
   };
+  const isActivePayload = (p: unknown): boolean =>
+    typeof p === "object" && p !== null && !Array.isArray(p) && (p as Record<string, unknown>)["active"] === true;
   const onPermissionDockReady = (event: Electron.IpcMainEvent, payload: unknown) => {
     if (!b.trustedInvoke(event)) return;
-    const active =
-      typeof payload === "object" &&
-      payload !== null &&
-      !Array.isArray(payload) &&
-      (payload as Record<string, unknown>)["active"] === true;
     trackRendererLifecycle(event.sender);
-    if (active) {
-      permissionDockReadyContents.add(event.sender);
-    } else if (permissionDockReadyContents.delete(event.sender) && livePermissionDockContents().length === 0) {
-      b.permissionDock().cancelPending();
-    }
+    if (isActivePayload(payload)) permissionDockReadyContents.add(event.sender);
+    else if (permissionDockReadyContents.delete(event.sender) && livePermissionDockContents().length === 0) b.permissionDock().cancelPending();
   };
   const onPromptReady = (event: Electron.IpcMainEvent, payload: unknown) => {
     if (!b.trustedInvoke(event)) return;
-    const active =
-      typeof payload === "object" &&
-      payload !== null &&
-      !Array.isArray(payload) &&
-      (payload as Record<string, unknown>)["active"] === true;
     trackRendererLifecycle(event.sender);
-    if (active) {
-      promptReadyContents.add(event.sender);
-    } else if (promptReadyContents.delete(event.sender) && livePromptContents().length === 0) {
-      b.promptBridge().cancelPending("no-listener");
-    }
+    if (isActivePayload(payload)) promptReadyContents.add(event.sender);
+    else if (promptReadyContents.delete(event.sender) && livePromptContents().length === 0) b.promptBridge().cancelPending("no-listener");
   };
   const VALID_PERMISSION_RESPONSE_DECISIONS: ReadonlySet<string> = new Set([
     "allow-once",
@@ -470,14 +450,15 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     b.powerGuard().set(key, mode, event.sender.id);
   };
 
+  const shouldRevealExisting = (win: Electron.BrowserWindow | undefined): win is Electron.BrowserWindow =>
+    win !== undefined && !win.isDestroyed() && (win.isVisible() || win.isMinimized() || b.isHiddenBackgroundWindow?.(win) === true);
+
   /** A thread or settings link for the main window's page; queued until that page listens (a cold start included). */
   function deliverDeepLink(link: DesktopRendererDeepLink): void {
     const existingWin = b.mainWindow();
     const win = existingWin ?? (b.subsystemsInstalled() ? b.createWindow() : undefined);
-    // Only reveal an already-created window that has painted; a fresh cold-start window reveals on ready-to-show.
-    if (existingWin !== undefined && !existingWin.isDestroyed() && (existingWin.isVisible() || existingWin.isMinimized())) {
-      b.reveal(existingWin);
-    }
+    // Only reveal an already-created window that has painted (or a hidden background window); a fresh cold-start window reveals on ready-to-show.
+    if (shouldRevealExisting(existingWin)) b.reveal(existingWin);
     if (win !== undefined && !win.isDestroyed() && b.isAppUrl(win.webContents.getURL()) && deepLinkReadyContents.has(win.webContents)) {
       win.webContents.send(IPC_CHANNELS.DEEP_LINK, link);
       return;
@@ -491,9 +472,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     if (validPath === null) return false;
     const existingWin = b.mainWindow();
     const win = existingWin ?? (b.subsystemsInstalled() ? b.createWindow() : undefined);
-    if (existingWin !== undefined && !existingWin.isDestroyed() && (existingWin.isVisible() || existingWin.isMinimized())) {
-      b.reveal(existingWin);
-    }
+    if (shouldRevealExisting(existingWin)) b.reveal(existingWin);
     if (win !== undefined && !win.isDestroyed() && b.isAppUrl(win.webContents.getURL()) && openFileReadyContents.has(win.webContents)) {
       win.webContents.send(IPC_CHANNELS.OPEN_FILE, validPath);
       return true;

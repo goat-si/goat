@@ -30,7 +30,7 @@ import { createAgentActivityTracker, finalizeAgentTabOpen } from "./AutomationTa
 import { importLocalStorageInIsolatedWorld, type LocalStorageImportInput } from "./localStorageImport.ts";
 import { dispatchVirtualClipboardPaste, type VirtualClipboardPasteInput } from "./virtualClipboardPaste.ts";
 
-export { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, parseThreadKey, runtimeTabIdFor, type AgentTabRenderer, type AutomationCdpSession, type AutomationTabSource, type ObserveSources } from "./AutomationPortsContract.ts";
+export { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, parseThreadKey, runtimeTabIdFor, type AgentTabRenderer, type AgentTabRendererReadyResult, type AutomationCdpSession, type AutomationTabSource, type ObserveSources } from "./AutomationPortsContract.ts";
 
 export type AutomationPorts = ReturnType<typeof createAutomationPorts>;
 
@@ -395,6 +395,35 @@ export function createAutomationPorts(deps: {
           threadLedger().settleOpen(requestId, refused);
           return refused;
         }
+        if (deps.renderer.ensureReady) {
+          let ready: { readonly ok: true } | { readonly ok: false; readonly reason: "unavailable" | "expired" | "disconnected"; readonly diagnostic: string };
+          try {
+            ready = await deps.renderer.ensureReady({ requestId, ...(deadlineAt === undefined ? {} : { deadlineAt }) });
+          } catch {
+            ready = { ok: false, reason: "unavailable", diagnostic: "The desktop renderer could not be prepared; nothing was sent." };
+          }
+          if (disposed || destroyed) {
+            const refused = refusal("disconnected", "This automation port was disposed.");
+            threadLedger().settleOpen(requestId, refused);
+            return refused;
+          }
+          if (relayDeadlinePassed(requestId, deadlineAt)) {
+            const expired = refusal("expired", "The deadline passed before the browser acted.");
+            threadLedger().settleOpen(requestId, expired);
+            return expired;
+          }
+          if (!ready.ok) {
+            const refused = refusal(ready.reason, ready.diagnostic);
+            threadLedger().settleOpen(requestId, refused);
+            return refused;
+          }
+          const openAfterReady = [...agentTabs.values()].filter((each) => !each.closed);
+          if (openAfterReady.filter((each) => each.threadKey === threadKey).length >= MAX_AGENT_TABS_PER_THREAD || openAfterReady.length >= MAX_AGENT_TABS) {
+            const refused = refusal("tab_limit", "Too many agent tabs are open; close one first.");
+            threadLedger().settleOpen(requestId, refused);
+            return refused;
+          }
+        }
         const loopbackOrigin = canonicalLoopbackOrigin(checkedUrl.normalized);
         const openAt = now();
         const tab: AgentTab = { threadKey, tabId, seen: false, generation: 1, surfaceGeneration: 0, controller: "agent", humanInputActive: false, webContentsId: null, url: null, authorizedLoopbackOrigin: loopbackOrigin, inFlightAgentNavOrigin: loopbackOrigin, closed: false, kept: false, lastTouchAt: openAt, lastEffectStartedAt: openAt };
@@ -414,14 +443,18 @@ export function createAutomationPorts(deps: {
           }),
         );
         // A profile tab opens on about:blank and loads the page only after its partition was read back (AutomationLeapfrogActions.ts).
-        if (deps.renderer.open({ threadKey, tabId, url: profile ? "about:blank" : url, ...(profile ? { profileId: rendererProfileId(profile) } : {}), ...(deadlineAt === undefined ? {} : { deadlineAt }) }) === false) {
-          // Main dropped it: the deadline passed before anything reached the renderer (lane G P3 on 9b56f62c).
+        const openDispatch = deps.renderer.open({ threadKey, tabId, url: profile ? "about:blank" : url, ...(profile ? { profileId: rendererProfileId(profile) } : {}), ...(deadlineAt === undefined ? {} : { deadlineAt }) });
+        if (openDispatch === false || openDispatch === "unavailable") {
+          // Main dropped it before anything reached the renderer: expired or no ready renderer (nothingSent: true).
           tab.closed = true;
           agentTabs.delete(runtimeTabId);
           pendingOpens.delete(runtimeTabId);
-          const expired = refusal("expired", "The deadline passed before the browser acted.");
-          threadLedger().settleOpen(requestId, expired);
-          return expired;
+          const refused =
+            openDispatch === false
+              ? refusal("expired", "The deadline passed before the browser acted.")
+              : refusal("unavailable", "No desktop renderer window is ready to open an agent tab; nothing was sent.");
+          threadLedger().settleOpen(requestId, refused);
+          return refused;
         }
         let timer: ReturnType<typeof setTimeout> | undefined;
         const waited = await Promise.race([

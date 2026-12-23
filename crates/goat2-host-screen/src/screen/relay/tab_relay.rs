@@ -256,6 +256,18 @@ impl TabRelay {
         guide: bool,
         blocked_hosts: bool,
     ) -> u64 {
+        self.attach_with_tab_availability(epoch, sink, guide, blocked_hosts, true)
+    }
+
+    /// [Self::attach_with_caps], also recording whether the desktop can currently host or bootstrap browser tabs (#7090).
+    pub fn attach_with_tab_availability(
+        &self,
+        epoch: ScreenRelayEpoch,
+        sink: RelaySink,
+        guide: bool,
+        blocked_hosts: bool,
+        tabs_available: bool,
+    ) -> u64 {
         let mut state = self.state.lock().unwrap();
         if state.current.is_some() {
             self.unknown_owners(&mut state);
@@ -272,6 +284,7 @@ impl TabRelay {
             pending: HashMap::new(),
             guide,
             blocked_hosts,
+            tabs_available,
             open_guides: VecDeque::new(),
         }));
         // Track 6A-2: a capable desktop gets the current policy before any request (its floor reset with this attach).
@@ -288,6 +301,50 @@ impl TabRelay {
         seq
     }
 
+    /// Updates capabilities on the existing attachment `seq` in place when the same desktop process
+    /// re-announces capabilities on the same connection (`epoch` matches), preserving pending requests,
+    /// live tab owners and open permission guides without tearing down or poisoning the attachment (#7090).
+    /// Returns `false` if `seq` is no longer the current attachment or `epoch` differs.
+    pub fn update_attachment_caps(
+        &self,
+        seq: u64,
+        epoch: &ScreenRelayEpoch,
+        guide: bool,
+        blocked_hosts: bool,
+        tabs_available: bool,
+    ) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let Some(current) = state
+            .current
+            .as_mut()
+            .filter(|a| a.seq == seq && a.epoch == *epoch)
+        else {
+            return false;
+        };
+        let became_policy_capable = !current.blocked_hosts && blocked_hosts;
+        let changed = current.guide != guide
+            || current.blocked_hosts != blocked_hosts
+            || current.tabs_available != tabs_available;
+        current.guide = guide;
+        current.blocked_hosts = blocked_hosts;
+        current.tabs_available = tabs_available;
+        if became_policy_capable
+            && let Some(live) = state.current.as_ref()
+            && !self.queue_policy(live, self.browser_policy())
+        {
+            drop(state.current.take());
+            self.unknown_owners(&mut state);
+        }
+        drop(state);
+        if changed {
+            if !blocked_hosts {
+                self.attach_signal.notify_one();
+            }
+            self.changed();
+        }
+        true
+    }
+
     /// The connection with this attachment closed.
     pub fn detach(&self, seq: u64) {
         let mut state = self.state.lock().unwrap();
@@ -302,6 +359,16 @@ impl TabRelay {
 
     pub fn is_attached(&self) -> bool {
         self.state.lock().unwrap().current.is_some()
+    }
+
+    /// True while a desktop is attached AND has not advertised [TABS_UNAVAILABLE_CAPABILITY] (#7090).
+    pub fn tabs_available(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .current
+            .as_ref()
+            .is_some_and(|a| a.tabs_available)
     }
 
     /// This relay's owner sequence lifetime, stable across desktop reattachments.

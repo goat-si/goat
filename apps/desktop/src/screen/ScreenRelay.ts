@@ -126,6 +126,8 @@ export interface ScreenRelayTarget {
 
 export interface ScreenRelayDeps {
   readonly permissionGuideAvailable?: boolean;
+  /** #7090: whether this desktop can currently host/bootstrap browser tabs (defaults to true). */
+  readonly canHostTabs?: () => boolean;
   readonly guide?: { showPermissionGuide(id: string, permission: "accessibility" | "screen-recording", source: "host", options: { target: { bundlePath: string; name: string }; expired: () => boolean }): Promise<GuideResult>; closePermissionGuide(id: string): void };
   readonly automation: { readonly epoch: string; portFor(threadKey: string): AutomationPort };
   readonly connect: (url: string, options?: RelayConnectOptions) => RelaySocket;
@@ -453,7 +455,11 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
   let attaches = 0;
   let attachReqId: string | null = null;
   let attached = false;
+  let hostSupportsCapUpdate = false;
   let stopped = false;
+  let tabsAvailable = deps.canHostTabs ? deps.canHostTabs() : true;
+  let lastSentTabsAvailable: boolean | null = null;
+  let pendingTabAvailabilitySync = false;
   /** The host refused this attach (switched off, credential or version): wait for a new host start (a changed target). */
   let refusedTarget = false;
   /** Request ids answered expired (a repeat with a fresh budget stays expired). */
@@ -531,7 +537,10 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     const old = socket;
     socket = null;
     attached = false;
+    hostSupportsCapUpdate = false;
     attachReqId = null;
+    lastSentTabsAvailable = null;
+    pendingTabAvailabilitySync = false;
     closePorts();
     if (old) {
       old.onopen = old.onmessage = old.onclose = old.onerror = null;
@@ -643,6 +652,11 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
         }
       }
       reply(outcome);
+      const desired = deps.canHostTabs ? deps.canHostTabs() : tabsAvailable;
+      if (hostSupportsCapUpdate && (pendingTabAvailabilitySync || desired !== lastSentTabsAvailable) && serving.size === 0 && socket === own && attached && attachReqId === null) {
+        pendingTabAvailabilitySync = false;
+        if (desired !== lastSentTabsAvailable) attachTo?.(own);
+      }
     });
   };
   const onGuide = (own: RelaySocket, frame: Record<string, unknown>) => {
@@ -700,7 +714,18 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     if (frame === null || typeof frame !== "object") return;
     switch (frame["type"]) {
       case "host_status": {
-        if (frame["subId"] !== STATUS_SUB || attached || attachReqId !== null) return;
+        if (frame["subId"] !== STATUS_SUB) return;
+        if (frame["screenRelayCapUpdate"] === true) {
+          hostSupportsCapUpdate = true;
+        }
+        if (attached || attachReqId !== null) {
+          const desired = deps.canHostTabs ? deps.canHostTabs() : tabsAvailable;
+          if (hostSupportsCapUpdate && attached && attachReqId === null && (pendingTabAvailabilitySync || desired !== lastSentTabsAvailable)) {
+            pendingTabAvailabilitySync = false;
+            if (desired !== lastSentTabsAvailable) attachTo?.(own);
+          }
+          return;
+        }
         if (frame["screenRelay"] === true) {
           attachTo?.(own);
           return;
@@ -717,10 +742,18 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
         if (frame["reqId"] !== attachReqId) return;
         attachReqId = null;
         if (frame["ok"] === true) {
+          const wasAttached = attached;
           attached = true;
-          resetAgentBrowserPolicyFloor();
-          backoff = retry.min;
-          deps.log("screen relay: attached to the host");
+          if (!wasAttached) {
+            resetAgentBrowserPolicyFloor();
+            backoff = retry.min;
+            deps.log("screen relay: attached to the host");
+          }
+          const desired = deps.canHostTabs ? deps.canHostTabs() : tabsAvailable;
+          if (hostSupportsCapUpdate && (pendingTabAvailabilitySync || desired !== lastSentTabsAvailable) && socket === own && attachReqId === null) {
+            pendingTabAvailabilitySync = false;
+            if (desired !== lastSentTabsAvailable) attachTo?.(own);
+          }
           return;
         }
         const given = (frame["error"] as { reason?: unknown } | undefined)?.reason;
@@ -789,6 +822,15 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     attachTo = (own2: RelaySocket) => {
       attaches += 1;
       attachReqId = `screen-relay-attach-${attaches}`;
+      const canHost = deps.canHostTabs ? deps.canHostTabs() : tabsAvailable;
+      tabsAvailable = canHost;
+      lastSentTabsAvailable = canHost;
+      const capabilities = [
+        // blocked_browser_hosts: this desktop enforces the host's agent browser policy (Track 6A-2).
+        "blocked_browser_hosts",
+        ...(deps.permissionGuideAvailable ? ["permission_guide"] : []),
+        ...(canHost ? [] : ["tabs_unavailable"]),
+      ];
       send(own2, {
         type: "desktop_screen_attach",
         reqId: attachReqId,
@@ -796,8 +838,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
         epoch: deps.automation.epoch,
         relayCredential: current.credential,
         machine: deps.machine.slice(0, 256) || "GOAT desktop",
-        // blocked_browser_hosts: this desktop enforces the host's agent browser policy (Track 6A-2).
-        capabilities: deps.permissionGuideAvailable ? ["blocked_browser_hosts", "permission_guide"] : ["blocked_browser_hosts"],
+        capabilities,
       });
     };
     own.onmessage = (event) => onMessage(own, event.data);
@@ -830,6 +871,18 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     },
     get attached(): boolean {
       return attached;
+    },
+    /** Updates whether this desktop can host/bootstrap browser tabs and updates capabilities in place when supported (#7090). */
+    setTabHostAvailable(available: boolean): void {
+      if (available === tabsAvailable && available === lastSentTabsAvailable) return;
+      tabsAvailable = available;
+      if (stopped || socket === null) return;
+      if (!attached || !hostSupportsCapUpdate || attachReqId !== null) {
+        pendingTabAvailabilitySync = true;
+        return;
+      }
+      pendingTabAvailabilitySync = false;
+      if (available !== lastSentTabsAvailable) attachTo?.(socket);
     },
     /** App quit: close the connection and every port; nothing reconnects. */
     stop(): void {

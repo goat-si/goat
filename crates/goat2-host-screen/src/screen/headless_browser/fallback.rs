@@ -282,7 +282,7 @@ impl FallbackTabPort {
     }
 
     pub fn desktop_ready(&self) -> bool {
-        self.desktop.serves() && self.desktop.is_attached()
+        self.desktop.serves() && self.desktop.tabs_available()
     }
 
     pub fn headless_ready(&self) -> bool {
