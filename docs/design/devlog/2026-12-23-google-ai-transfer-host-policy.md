@@ -1,7 +1,7 @@
 # Google Workspace AI-transfer policy, enforced by the host
 
-Status: PLAN, revision 2. Audit round 1 failed revision 1 with six P0 and nine P1 findings. This
-revision answers them and waits for round 2. Work class C4.
+Status: BUILD, revision 3. Both audit rounds failed the plan. Revision 3 takes in every P0 and P1, and
+the final diff review checks them again. Work class C4.
 Base: `bd137fffd7ce9f511e8278e1b5246780856409d6` (`goat2`).
 
 ## Goal
@@ -23,7 +23,9 @@ provider, Gemini included, keep working. The host decides; clients only show the
 
 ## Wire contract (additive)
 
-`ConnectorsSnapshot.googleAiTransfer?` and `googleAiTransferPerBot?` (bot id to state). State fields:
+`ConnectorsSnapshot.googleAiTransfer?`, `googleAiTransferPerBot?` (bot id to state) and
+`googleAiTransferPerProvider?` (provider instance or reserved id to state, so a person can consent for
+any receiver, background models, voice and media included). State fields:
 
 | Field | Meaning |
 |---|---|
@@ -84,7 +86,8 @@ Pure logic in `goat2-host-connectors`, for a whole provider instance. First matc
 7. Everything else: `personal_plan_confirm`.
 
 Key detection includes `GOOGLE_GENERATIVE_AI_API_KEY`. A missing, cached or timed-out probe counts as
-unknown. Voice and media Gemini keys use the reserved ids `live-voice:gemini` and `media-gen:gemini`.
+unknown. Every voice and media key has a reserved id, for example `live-voice:gemini` or
+`live-voice:openai`, and needs its own consent.
 
 ## Stored records
 
@@ -99,13 +102,40 @@ No raw key, email or token is stored, logged or returned.
 
 ## One check, one lock
 
-- `admit_content(source taint, receiver)` is the only way content moves to another thread or model. It
-  writes the receiver's taint first, then checks the receiver's provider. If the write fails, nothing moves.
-- At turn start the host stores the final model selection and sign-in fingerprint for that run and
-  process. The gateway checks this record, never the thread card, and refuses when it is missing.
-- One read/write lock covers policy. Consent, attestation and credential changes take the write side.
-  Every provider write and upstream dispatch rechecks under the read side.
-- When policy tightens or an account changes, affected sessions stop before the change takes effect.
+`admit_content(source taint, receiver)` is the only way content moves to another thread or model:
+
+1. Check the receiver's provider against the receiver's taint plus the incoming taint.
+2. If refused, write nothing and deliver nothing, so a refused read never taints an ordinary chat.
+3. If allowed, write the receiver's taint durably, then deliver. If that write fails, deliver nothing.
+
+At turn start the host stores the final model selection and sign-in fingerprint for that run and
+process. The gateway checks this record, never the thread card.
+
+The policy lock is held only for short state changes:
+
+- It is never held across an upstream call, model call, actor message, engine start or steer.
+- Turns take the read side only inside the send gate, across the provider write, after the memory fence.
+- The gateway checks, writes taint, notes the policy version and releases. It rechecks before returning
+  the answer and ends a streaming answer if the version changed.
+- A steer checks, sends, rechecks, and stops the session if the version changed.
+- A tighter policy is written first, then sessions stop outside the lock. If a stop times out, the
+  denial stays. A credential change denies the instance, runs the sign-in barrier, changes the
+  credential, then clears the denial.
+
+A thread with no taint never needs a fingerprint, a key store or a finished probe. A session restarts
+only on a confirmed credential or account change. An unknown identity refuses Workspace transfers only.
+
+## Ordinary and older threads
+
+1. New threads start with an explicit empty set and are never scanned.
+2. The host keeps a marker for "a Google Workspace server has existed here", seeded from settings, the
+   connector registry, OAuth records and a background log scan. When seeding ends without a marker,
+   unknown means clean.
+3. With the marker, an older thread is tainted when a stored server or tool name matches the six
+   connectors. A server that cannot be identified and matches nothing counts as clean.
+4. A chat on a refused provider leaves out unknown memory, board, search and remote items and goes on.
+5. Scans run in the background, outside the lock. If a needed scan is not finished, only that turn is
+   refused, with a message to retry. An unreadable log counts as tainted only with the marker.
 
 ## Enforcement
 
@@ -116,20 +146,20 @@ No raw key, email or token is stored, logged or returned.
 | Peer MCP proxy | refuse the six connectors, matched by id, preset and upstream URL, because the request does not say which model gets the answer |
 | Approved draft send | record taint only. The answer goes to the person |
 | Unmanaged servers | leave out HTTP and stdio servers recognised as Google Workspace unless the gateway handles them. Taint the thread when an engine reports a matching tool item |
-| Older threads | scan the log and follow fork, side chat, parent and merge sources. An unreadable log or a server that cannot be identified counts as tainted |
+| Older threads | follow the rules above, and follow fork, side chat, parent and merge sources |
 | Model switch | refuse at the switch, deferred bot switch included |
 | Turn start | early check, final check in `turn_start_refusal` after model routing, then a send gate at the provider write with its own refusal reason, installed even when there is no memory policy |
 | Steer and goal resume | record incoming taint, check the running turn's record, then send |
-| Running session | its fingerprint must equal the current one. Any credential or environment change restarts it |
+| Running session | a confirmed credential or account change restarts it. Workspace transfers need a matching fingerprint |
 | Forks | initial taint inside `ThreadCreated`, source taint merged again just before creation, saved-launch retry included |
 | Side chats | merge the parent's taint after reading the parent text, on every turn and steer |
-| Between threads | children, sends, results, reports, merge back, thread mentions, bot brief, `thread.read`, `thread.search`, `thread.wait`, boards and memory recall use `admit_content`. Old board and memory entries count as unknown |
-| Other machines | refuse a peer that cannot carry taint, remote launch and bot conversation copies included |
+| Between threads | children, sends, results, reports, merge back, thread mentions, bot brief, `thread.read`, `thread.search`, `thread.wait`, boards and memory recall use `admit_content`. A refused child result reaches the parent as a short "withheld" notice |
+| Other machines | refuse tainted content to a peer without the taint capability, bot conversation copies included. Clean launches and sends go on |
 | Background models | title, git and PR text, prompt suggestions, extraction, dreaming, proactive messages, auto review, schedule filter, Artifacts AI and cache keep-warm take a taint argument. Refused targets leave the candidate list. With none left the job is skipped, and auto review asks a person |
 | Voice and media | check the stored key before session context, added context, speech or media requests |
 | Scheduled routines | every firing starts a normal turn, so the turn and tool checks above apply, team routines included |
 | MCP event triggers | an event from a Workspace connector puts its payload in the prompt, so it taints the run before the input is queued |
-| Proactive checks | they read threads, GitHub, Slack and Discord and call no MCP connector; a test keeps it so. `harvest_threads` skips tainted and unscanned threads before reading their title or question, so they give no item, no `project_memory_updates` entry and no text to the message writer. The read position still moves past them |
+| Proactive checks | they read threads, GitHub, Slack and Discord and call no MCP connector; a test keeps it so. `harvest_threads`, `snapshot_recent_open_threads` and the unanswered-question reader share one filter that skips tainted and unscanned threads before reading their title or question, so they give no item, no `project_memory_updates` entry and no text to the message writer. The read position still moves past them |
 
 ## Known limits
 
@@ -139,6 +169,9 @@ No raw key, email or token is stored, logged or returned.
 - A project MCP server loaded by an engine itself can send Workspace data before the host sees the
   tool item. Later turns and switches are then checked.
 - Data already sent cannot be recalled.
+- An older thread that used a removed server with a custom name and unfamiliar tool names is not found.
+  The owner has to accept this limit.
+- OpenCode 2 stays blocked until its real provider response is captured.
 
 ## Small additions
 
@@ -152,15 +185,16 @@ No raw key, email or token is stored, logged or returned.
 
 One PR, one commit per slice, each with tests that fail before the change.
 
-1. Contracts, classifier, stores, snapshot fields and the two commands.
-2. Taint event, fold, older-thread scan, forks and side chats.
-3. Run record, lock, turn, steer and session checks.
-4. Gateway, unmanaged servers, peer proxy and the quota error.
-5. Content between threads and machines.
-6. Background models, voice and media.
-7. Antigravity telemetry flag.
+1. Contracts, probe fields, classifier, server matching, stores and the policy lock.
+2. Taint event, host marker, scan and `admit_content`.
+3. Run record, send gate, session stops, then the two commands.
+4. Forks, side chats, turns and steering.
+5. Auto review, gateway, quota error, unmanaged servers and peer proxy.
+6. Content between threads and machines, proactive checks included.
+7. Background models, voice and media.
+8. Antigravity telemetry flag.
 
-The PR is not ready until all seven are in, because a partial set would look enforced and still leak.
+The PR is not ready until all eight are in, because a partial set would look enforced and still leak.
 
 ## Out of scope
 
@@ -169,6 +203,10 @@ The PR is not ready until all seven are in, because a partial set would look enf
 
 ## Audit log
 
+- Round 2 (2026-12-23, same reviewer, read only): FAIL. P0: unknown counted as tainted would block normal
+  Gemini chats. P1: lock deadlock and long holds, stops before the denial, refused reads tainting the
+  receiver, slow probes restarting sessions, no way to consent for most receivers, voice and media keys
+  without consent, older peers losing clean work. All eight are in revision 3, with the new build order.
 - Round 1 (2026-12-23, independent reviewer, read only): FAIL. P0: loopback treated as local, model
   prefix trusted for OpenCode and Pi, no record of the running model, side chats rereading the parent,
   peer proxy blind to the receiving model, missing paths between threads. All six and the nine P1
