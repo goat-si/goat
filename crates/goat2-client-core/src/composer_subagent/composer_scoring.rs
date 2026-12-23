@@ -52,7 +52,7 @@ fn is_hangul_choseong_query(token: &str) -> bool {
 }
 
 /// Composes decomposed Hangul, the part of Unicode NFC that file names from macOS need.
-fn compose_hangul(raw: &str) -> String {
+pub(super) fn compose_hangul(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         let code = ch as u32;

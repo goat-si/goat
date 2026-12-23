@@ -44,13 +44,16 @@ import si.goat.mobile.navigation.GoatThreadTarget
 private const val TARGET_WAIT_MS = 1_500L
 private const val NOTICE_CLOCK_MS = 60_000L
 
+/** The thread id as its computer names it. */
+internal val InboxQueueItem.rawThreadId: String get() = HostScopedThreadId.parse(threadId, environmentId.orEmpty()).threadId
+
 /** Whether a link points at this request. Parts the link does not know are not compared. */
 internal fun InboxQueueItem.isRequestOf(target: GoatDecisionTarget): Boolean {
-    val environments = setOfNotNull(environmentId, machineId, fromHost)
+    val environments = setOfNotNull(environmentId, machineId)
     val targetThread = target.threadId?.let { HostScopedThreadId.parse(it).threadId }
     return (target.requestId == null || target.requestId == requestId || target.requestId == id) &&
         (target.environmentId == null || target.environmentId in environments) &&
-        (targetThread == null || targetThread == InboxFleetFanInDedup.rawThreadId(this) || targetThread == threadId)
+        (targetThread == null || targetThread == rawThreadId || targetThread == threadId)
 }
 
 internal fun GoatNavigator.openInboxThread(environmentId: String, threadId: String) {

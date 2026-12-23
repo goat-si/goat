@@ -471,7 +471,7 @@ fn to_wire_context_record(
     }
 }
 
-fn derived_input(
+pub(super) fn derived_input(
     kind: ComposerContextRecordKind,
     primary_id: String,
     mention_id: String,
@@ -518,8 +518,10 @@ fn render_readable_wire_reference(record: &WireContextRecord) -> String {
             thread_id,
             title,
             machine,
+            bot_id,
             ..
         } => {
+            let noun = if bot_id.is_some() { "Bot" } else { "Thread" };
             let display = escape_readable_markdown_label(
                 title
                     .as_deref()
@@ -529,10 +531,10 @@ fn render_readable_wire_reference(record: &WireContextRecord) -> String {
             let safe_id = encode_link_part(thread_id.trim());
             match machine {
                 Some(m) => format!(
-                    "[Thread: {display}](thread:{}:{safe_id})",
+                    "[{noun}: {display}](thread:{}:{safe_id})",
                     encode_link_part(m.node_id.trim())
                 ),
-                None => format!("[Thread: {display}](thread:{safe_id})"),
+                None => format!("[{noun}: {display}](thread:{safe_id})"),
             }
         }
         WireContextRecord::App {

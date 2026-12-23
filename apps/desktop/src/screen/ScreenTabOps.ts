@@ -97,6 +97,8 @@ export const READ_OPS: ReadonlySet<string> = new Set([
   "verify_state",
   "list_tabs",
   "select_tab",
+  "claim_external_tab",
+  "release_claimed_tabs",
   "status",
   "read_page",
   "wait_for",

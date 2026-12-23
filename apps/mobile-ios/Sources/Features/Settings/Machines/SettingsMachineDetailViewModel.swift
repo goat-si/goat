@@ -365,11 +365,13 @@ public final class SettingsMachineDetailViewModel {
             id: machine.id,
             label: machine.label,
             address: machine.hostAddress,
-            statusText: isConnectionEnabled ? machine.statusText : "Disabled",
+            statusText: isConnectionEnabled ? machine.statusText : GoatL10n.sourceText("Disabled"),
             showsHubBadge: records.count >= 2 && machine.id == hubID,
-            accessibilityLabel: connectionExpanded ? "Collapse details for \(machine.label)" : "Expand details for \(machine.label)",
+            accessibilityLabel: connectionExpanded
+                ? GoatL10n.sourceText("Collapse details for \(machine.label)") : GoatL10n.sourceText("Expand details for \(machine.label)"),
             machineSymbol: machine.machineSymbol,
-            enabled: isConnectionEnabled
+            enabled: isConnectionEnabled,
+            isConnected: isConnectionEnabled && machine.isOnline
         )
     }
 

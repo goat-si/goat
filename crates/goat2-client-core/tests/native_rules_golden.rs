@@ -2,6 +2,7 @@
 //! were ported from served the retired React Native app. The web app keeps its own default branch confirmation and history
 //! page sizes, which "counterpartElsewhere" in scripts/client-parity-pairs.json names.
 
+use goat2_client_core::composer_subagent::read_typed_bot_address;
 use goat2_client_core::domains::bot_session::projections::run_status_presentation;
 use goat2_client_core::domains::conversation_find::wire::{
     HISTORY_CONTEXT_MESSAGES, HISTORY_HITS_PER_THREAD, HISTORY_PAGE_SIZE,
@@ -65,6 +66,16 @@ fn pull_request_query(input: &Value) -> Value {
     })
 }
 
+fn typed_bot_address(input: &Value) -> Value {
+    let read = |key: &str| input[key].clone();
+    json!(read_typed_bot_address(
+        text(input, "text"),
+        &serde_json::from_value::<Vec<_>>(read("bots")).expect("bots"),
+        input["currentBotId"].as_str(),
+        &serde_json::from_value::<Vec<_>>(read("otherNames")).expect("otherNames"),
+    ))
+}
+
 #[test]
 fn native_rules_give_the_recorded_answers() {
     golden::replay(
@@ -74,6 +85,7 @@ fn native_rules_give_the_recorded_answers() {
             ("historyConstants", history_constant),
             ("pullRequestQuery", pull_request_query),
             ("runStatus", run_status),
+            ("typedBotAddress", typed_bot_address),
         ],
     );
 }

@@ -9,12 +9,18 @@ Common patterns for `goat_screen_run` cells against `screen.tab()`, `screen.app(
 - Bind an admitted desktop app window with `await screen.app({ bundleId, windowId })` (snake_case `bundle_id` / `window_id` aliases are also accepted). Without `windowId`, `screen.app({ bundleId })` binds a running app's only on-screen window, or launches a closed app in the background and binds its first window (`screen.launch({ bundleId })` only starts the app). Call `await app.observe()` before using numeric element indices in the same cell. Use `await screen.menuBarExtras()` to inspect menu bar extras (macOS, read-only).
 - For mobile devices (physical iPhone USB/Wi-Fi, iOS Simulator, Android / foldable multi-display), bind with `const phone = await screen.phone()` (or `screen.phone({ deviceId })`), call `await phone.claimControl()` (0 args) before mutations, and note the **arg-order trap**: `phone.type(target, text)` is target-first (opposite of `tab.type(text, target)` and `app.type(text, target)`). See `references/phone.md`.
 - Screenshots: `screen.screenshot()` via `goat_call` returns an `imageRef`, whereas inside `goat_screen_run` returning `await tab.observe({ screenshot: true })` (preferred over standalone `tab.screenshot()`) or `await app.screenshot()` delivers visible image blocks directly in the tool result. A completed cell that returns no screenshot still gets its latest capture; to get several, return them or pass each to `screen.emitImage(shot)` (a screenshot, an observation with one, or its `imageRef`). A failed or stopped cell attaches none, and a cell that filled a secret attaches only the screenshots it returned or emitted.
+- Looking again at the same window: `await app.screenshot({ skipUnchanged: true })` returns `{ unchanged: true, unchangedFromImageRef }` and no picture while the window looks like the last screenshot you received, so a wait or a check after an input costs no image. If you do not have the picture it names, take the screenshot without skipUnchanged. `unchanged: true` right after an input means the window shows no change yet: observe or wait before you repeat the input. On a phone the same is `await phone.observe({ screenshot: true, skipUnchanged: true })`.
 
 ## Large windows
 
 - Map a large window to a shallow depth first: `await app.observe({ depth: 2 })` or `await app.observe({ depth: 3 })` shows `(+K)` counts of omitted children.
 - Drill into one subtree from that read with `await app.observe({ within: n })`, continue paging with `await app.observe({ after: n })`, keep only controls and fields with `await app.observe({ interactiveOnly: true })`, or search up to 4,096 elements with `await app.observe({ query: { role, name, text, id } })` (always nest search fields inside `query`, never top-level `observe({ text })` or `observe({ name })`).
 - Request a full read with `await app.observe({ diff: false })` whenever you need a fresh complete numbering. Always check `complete`, `truncated`, and read evidence; a missed item in an incomplete search proves nothing.
+- Check a step cheaply with `await app.observe({ mode: "diff", deltaOnly: true })`. It returns `{ unchanged, added, changed, removed, basis, axRevision?, treeAgeMs?, text }` against your latest observation, and takes no other option.
+  - After any input it always reads the window and returns only what changed. A small change stays small; a large one comes back whole with `resetReason`.
+  - Repeated with no input in between, it can answer without reading the window: `basis: "notifications"` means the app reported no accessibility change since the tree read `treeAgeMs` ago (at most 1,000 ms). Apps do not report every change, so this is not proof that an action worked. `basis: "tree"` means the window was read.
+  - `axRevision` is present once the macOS helper watches the app. Windows with web content, Windows and Linux always read the window.
+  - Numbers in `added` and `changed` are current; `removed` lists old numbers. With `renumbered: true`, take `{ diff: false }` before using a number you did not just receive.
 
 ## Dialogs, sheets, and opened windows
 
@@ -24,7 +30,14 @@ Common patterns for `goat_screen_run` cells against `screen.tab()`, `screen.app(
 
 ## Menus
 
-- Invoke native app menus with `await app.menu(["File", "Open"])`, then observe the result before making the next decision. On Windows, modern non-HMENU apps (WinUI 3, UWP, WPF, Ribbon, Chromium) can refuse `app.menu(...)` with `background_unavailable`; switch to UIA controls from `app.observe()`, keyboard shortcuts, or `await app.bringToFront()` -> act -> `await app.endForeground()`.
+- Invoke native app menus with `await app.menu(["File", "Open"])`, then observe the result before making the next decision. Prefer it to clicking through a menu. On macOS it normally runs the item in the background while the menus stay closed, and the person's window keeps the focus.
+- `menu_item_disabled` (macOS) means the item is off right now and the command did not run. Do not call `app.bringToFront()` or click the menu for it. Observe, then use the window's own control for the same command, or give the command what it needs (a selection, focus, a mode) and call `app.menu(...)` again.
+- On Windows, modern non-HMENU apps (WinUI 3, UWP, WPF, Ribbon, Chromium) can refuse `app.menu(...)` with `background_unavailable`; switch to UIA controls from `app.observe()`, keyboard shortcuts, or `await app.bringToFront()` -> act -> `await app.endForeground()`.
+
+## Switches, checkboxes and selected rows
+
+- An app read ends the line of a switch, checkbox or toggle button with `[on]` or `[off]`, and the line of a selected row, tab or radio button with `[selected]`. Read the mark first and click only when the state is not the one you want: a click on a toggle that is already right turns it the wrong way.
+- After the click, the next `await app.observe()` shows the new mark. A toggle without a mark is mixed or did not report its state, so check its value or a screenshot.
 
 ## Chat apps
 

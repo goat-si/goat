@@ -783,7 +783,7 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
         XCTAssertEqual(aprItem.parentTitle, "Coordinator")
         XCTAssertEqual(aprItem.escalation, InboxEscalation(by: "Worker", reason: "Needs signoff"))
         XCTAssertEqual(aprItem.approval?.externalSendWarning, "External webhook")
-        XCTAssertEqual(aprItem.approval?.options.map(\.decision), [.accept, .acceptAlways, .decline])
+        XCTAssertEqual(aprItem.approval?.options.map(\.decision), [.accept, .decline], "the host refuses acceptAlways for an approval")
         XCTAssertEqual(aprMeta.requestID, "req-apr-1")
 
         // 3. codex-hooks notice is non-operable (must open thread instead).

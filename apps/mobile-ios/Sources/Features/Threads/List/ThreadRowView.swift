@@ -272,7 +272,7 @@ struct ThreadRowView: View, Equatable {
         .accessibilityAction(.default) { onOpen() }
         .threadRowPullRequestAction(pullRequest, open: onOpenPullRequest)
         .threadRowDismissWokeAction(canDismissWoke && ThreadRowTrailing.showsWoke(row) && !isSlim) { onAction(.dismissWoke) }
-        .contextMenu { ThreadRowMenuContent(entries: ThreadRowActionResolver.layoutMenu(menu, nested: true), onAction: onAction) }
+        .contextMenu { ThreadRowMenuContent(entries: ThreadRowActionResolver.layoutMenu(menu, nested: true, locale: effectiveLocale), onAction: onAction) }
         .swipeActions(edge: .trailing, allowsFullSwipe: swipe.primary != nil) {
             if let primary = swipe.primary {
                 Button(role: primary.destructive ? .destructive : nil) {

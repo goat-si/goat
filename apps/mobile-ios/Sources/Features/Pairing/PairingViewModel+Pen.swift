@@ -119,7 +119,7 @@ extension PairingViewModel {
             guard isCurrentPen(attempt) else { return }
             penView = nil
             lastPairingCode = nil
-            penError = PairingCopy.penError(error as? PenPairingFailure ?? .message((error as? any LocalizedError)?.errorDescription ?? "Failed to pair with this machine."))
+            penError = PairingCopy.penError(error as? PenPairingFailure ?? .message((error as? any LocalizedError)?.errorDescription ?? GoatL10n.sourceText("Failed to pair with this machine.")))
             signal(.error)
             return
         }
@@ -269,10 +269,10 @@ extension PairingViewModel {
             }
         }()
         return (
-            "Cancel pairing?",
+            GoatL10n.sourceText("Cancel pairing?"),
             inCode
-                ? "Leaving now will cancel this verification code. You will need a new QR code from GOAT Desktop to pair."
-                : "Leaving now will cancel this pairing attempt."
+                ? GoatL10n.sourceText("Leaving now will cancel this verification code. You will need a new QR code from GOAT Desktop to pair.")
+                : GoatL10n.sourceText("Leaving now will cancel this pairing attempt.")
         )
     }
 
@@ -290,7 +290,7 @@ extension PairingViewModel {
             pairedMachinesLoaded = true
             if changed { await onMachinesChanged?() }
         } catch {
-            pairedMachinesError = (error as? any LocalizedError)?.errorDescription ?? "Could not load paired machines."
+            pairedMachinesError = (error as? any LocalizedError)?.errorDescription ?? GoatL10n.sourceText("Could not load paired machines.")
         }
     }
 
@@ -303,7 +303,7 @@ extension PairingViewModel {
             try await services.pen.recoverMachineIdentities()
             await refreshPairedMachines()
         } catch {
-            pairedMachinesError = (error as? any LocalizedError)?.errorDescription ?? "Could not finish machine setup."
+            pairedMachinesError = (error as? any LocalizedError)?.errorDescription ?? GoatL10n.sourceText("Could not finish machine setup.")
         }
     }
 

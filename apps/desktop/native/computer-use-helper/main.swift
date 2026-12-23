@@ -475,6 +475,7 @@ final class DriverService {
           throw HelperError(code: err.rawValue, message: "Structured text read refused.")
         }
       case "selectDropdownOption": result = try selectDropdownOption(params)
+      case "pressClosedMenuItem": result = try pressClosedMenuItem(params)
       case "axWatchdogStats": result = AXWatchdog.shared.stats().toDictionary()
       case "menubarShortcuts":
         guard let pid = params["pid"] as? Int, pid > 0, let pid32 = Int32(exactly: pid) else {
@@ -788,6 +789,7 @@ final class DriverService {
           driver: McpWire(driver.input, failure: end),
           provider: McpWire(provider, failure: end),
           manifest: manifest,
+          readManifest: { [path = attachment.session.spec.manifestPath] in readNativeManifest(path) },
           flags: McpModeFlags(
             compact: attachment.session.spec.compact,
             readOnly: attachment.session.spec.readOnly),
@@ -1124,7 +1126,8 @@ func runService() -> Never {
       screenRecording: CGPreflightScreenCaptureAccess(),
       inputMonitoring: CGPreflightListenEventAccess(),
       nativeRecordingAvailable: NativeRecordingController.isAvailable,
-      extraFeatures: ["desktopWindows", "displayLayout", "ephemeralFrame", "axReliability", "menubarShortcuts", "dropdownSelect"]))
+      extraFeatures: ["desktopWindows", "displayLayout", "ephemeralFrame", "axReliability", "menubarShortcuts", "dropdownSelect",
+        "closedMenuPress"]))
   // The host owns this process through stdin: EOF means the host is gone.
   Thread.detachNewThread {
     var buffer = Data()
@@ -1232,4 +1235,19 @@ func selectDropdownOption(_ params: [String: Any]) throws -> [String: Any] {
     throw HelperError(code: "control_not_found", message: "No enabled drop-down matches this element.")
   }
   return AXDropdownSelector.select(title, match: match, on: control).toDictionary()
+}
+
+/// Every error here is raised before any menu is touched, so the host may use its other menu route.
+func pressClosedMenuItem(_ params: [String: Any]) throws -> [String: Any] {
+  let (_, pid) = try admittedAXTarget(params, method: "pressClosedMenuItem")
+  guard let window = (params["windowId"] as? NSNumber)?.uint32Value, window > 0,
+    let path = params["path"] as? [String], (1...AXClosedMenu.maxSegments).contains(path.count),
+    path.allSatisfy({ !$0.isEmpty }), let budget = params["budgetMs"] as? Int, (1...5_000).contains(budget)
+  else {
+    throw HelperError(
+      code: "bad_request", message: "pressClosedMenuItem needs windowId, path and budgetMs.")
+  }
+  return AXClosedMenu.press(
+    path, on: AXLiveClosedMenu(pid: pid, windowID: window, budgetMs: budget)
+  ).toDictionary()
 }

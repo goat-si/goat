@@ -23,7 +23,65 @@ pub(super) fn wants_dedupe(args: Option<&Value>) -> bool {
     })
 }
 
+/// Where a desktop app's pictures come from: its window, whichever target of the turn names it.
+pub(super) fn app_source(binding: &crate::screen::app_port::AppBinding) -> String {
+    format!("app:{}:{}", binding.pid, binding.window_id)
+}
+
+/// Where a phone's pictures come from.
+pub(super) fn phone_source(binding: &crate::screen::phone_port::PhoneBinding) -> String {
+    let host = binding.host.as_deref().unwrap_or("");
+    format!("phone:{host}:{}", binding.device_id)
+}
+
 impl Bindings {
+    /// Lets a `skipUnchanged` call refer only to a picture the agent has or this cell still holds: the
+    /// newest one of that source. Without one the wish is dropped and a picture is sent, so a
+    /// picture that was refused, left out of a result or lost with a failed cell is never named.
+    pub(super) fn settle_skip_unchanged(
+        &self,
+        source: Option<&str>,
+        args: &mut Value,
+        held: &[AppImage],
+    ) {
+        let Some(args) = args.as_object_mut() else {
+            return;
+        };
+        args.remove("unchangedFromImageRef");
+        // Anything but true is the engine's to read or refuse.
+        if args.get("skipUnchanged") != Some(&Value::Bool(true)) {
+            return;
+        }
+        let known = source
+            .and_then(|source| self.last_shots.get(source))
+            .filter(|known| {
+                self.attached_shots.contains(*known)
+                    || held.iter().any(|image| image.image_ref == **known)
+            });
+        match known {
+            Some(known) => {
+                args.insert("unchangedFromImageRef".into(), json!(known));
+            }
+            None => {
+                args.remove("skipUnchanged");
+            }
+        }
+    }
+
+    /// Remembers the picture a source just gave this cell, if the cell kept it.
+    pub(super) fn note_last_shot(
+        &mut self,
+        source: Option<String>,
+        image_ref: &str,
+        held: &[AppImage],
+    ) {
+        if let Some(source) = source
+            && held.iter().any(|image| image.image_ref == image_ref)
+        {
+            self.last_shots.insert(source, image_ref.to_owned());
+        }
+    }
+
     /// Remembers a new capture's hash, and for `dedupe` takes its picture back when the agent has it.
     pub(super) fn settle_shot(
         &mut self,
@@ -55,6 +113,7 @@ impl Bindings {
     /// Records the pictures a finished cell attached.
     pub(in crate::screen) fn note_attached<'a>(&mut self, refs: impl Iterator<Item = &'a str>) {
         for image_ref in refs {
+            self.attached_shots.insert(image_ref.to_owned());
             if let Some(hash) = self.shot_hashes.get(image_ref) {
                 self.shown_shots.insert(hash.clone());
             }
@@ -128,5 +187,40 @@ mod tests {
         assert!(wants_dedupe(Some(&json!([{"shot": {"dedupe": true}}]))));
         assert!(!wants_dedupe(Some(&json!([{"dedupe": false}]))));
         assert!(!wants_dedupe(None));
+    }
+
+    #[test]
+    fn skip_unchanged_may_name_only_a_picture_this_cell_holds_or_the_agent_got() {
+        let mut table = Bindings::default();
+        let asked = |table: &Bindings, source: &str, held: &[AppImage]| {
+            let mut args = json!({"skipUnchanged": true, "unchangedFromImageRef": "forged"});
+            table.settle_skip_unchanged(Some(source), &mut args, held);
+            args
+        };
+        let named = |name: &str| json!({"skipUnchanged": true, "unchangedFromImageRef": name});
+        assert_eq!(asked(&table, "w", &[]), json!({}));
+
+        // Held by the running cell.
+        let held = vec![capture("a", "h").1];
+        table.note_last_shot(Some("w".into()), "a", &held);
+        assert_eq!(asked(&table, "w", &held), named("a"));
+        assert_eq!(asked(&table, "other", &held), json!({}));
+        // The cell ended without attaching it: the agent never saw it.
+        table.note_attached([].into_iter());
+        assert_eq!(asked(&table, "w", &[]), json!({}));
+        // Attached: later cells may refer to it.
+        table.note_last_shot(Some("w".into()), "a", &held);
+        table.note_attached(["a"].into_iter());
+        assert_eq!(asked(&table, "w", &[]), named("a"));
+        // A picture the cell did not keep changes nothing.
+        table.note_last_shot(Some("w".into()), "b", &[]);
+        assert_eq!(asked(&table, "w", &[]), named("a"));
+
+        // The plain call and a wrong value go on as they are, without a forged reference.
+        for skip in [json!(false), json!("yes")] {
+            let mut args = json!({"skipUnchanged": skip, "unchangedFromImageRef": "forged"});
+            table.settle_skip_unchanged(Some("w"), &mut args, &[]);
+            assert_eq!(args, json!({"skipUnchanged": skip}));
+        }
     }
 }

@@ -132,13 +132,14 @@ pub(super) async fn running_terminals(client: &HcClient) -> Result<u64, HcError>
 
 /// Starts this machine's core with `hc server start` (it loads the login environment itself). A
 /// start in its own systemd scope that fails is tried once more as a plain child (the core then
-/// lives in this host's unit, as before #4766, and the warning says so).
-pub(super) async fn start_core(program: &std::path::Path) -> Result<(), HcError> {
+/// lives in this host's unit, as before #4766, and the warning says so). It listens on `socket`, whatever its
+/// config.toml says by now.
+pub(super) async fn start_core(program: &Path, socket: &Path) -> Result<(), HcError> {
     let placement = core_placement();
-    match run_core_command_in(program, "start", placement).await {
+    match run_core_command_in(program, "start", socket, placement).await {
         Err(error) if *placement != CorePlacement::Here => {
             tracing::warn!(target: "goat2_host_terminal::terminal::service", %error, "herdr-core (hc) did not start in its own systemd scope; starting it inside this host's service, which stops it with the service");
-            run_core_command_in(program, "start", &CorePlacement::Here).await
+            run_core_command_in(program, "start", socket, &CorePlacement::Here).await
         }
         other => other,
     }
@@ -149,8 +150,9 @@ pub(super) async fn start_core(program: &std::path::Path) -> Result<(), HcError>
 pub(super) async fn run_core_command(
     program: &std::path::Path,
     action: &str,
+    socket: &Path,
 ) -> Result<(), HcError> {
-    run_core_command_in(program, action, core_placement()).await
+    run_core_command_in(program, action, socket, core_placement()).await
 }
 
 /// Where `hc server start|restart` runs, and so where the core it starts (and every holder and
@@ -293,6 +295,7 @@ pub(super) fn core_command(
 async fn run_core_command_in(
     program: &std::path::Path,
     action: &str,
+    socket: &Path,
     placement: &CorePlacement,
 ) -> Result<(), HcError> {
     let mut command = core_command(program, action, placement);
@@ -307,6 +310,9 @@ async fn run_core_command_in(
     // Node inspector options so user/agent drawer terminals stay isolated from this host.
     goat2_engine_api::process::scrub_host_runtime_env(command.as_std_mut());
     goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
+    if cfg!(unix) {
+        command.env("HC_SOCKET", socket);
+    }
     // Spawned under the host's spawn lock (goat2_engine_api::spawn_guard): its stdio pipes are made
     // there, so no guarded spawn on another thread inherits them. The wait runs outside the lock.
     let child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())

@@ -829,7 +829,9 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
             bridge.sentRpcs.any { it.method == "handoff_take_over" },
         )
 
-        // answerInboxSecret dispatches real answer_secret_request
+        // answerInboxSecret reads the request from its thread, then dispatches real answer_secret_request
+        val asked = """{"seq":1,"type":"request.opened","requestId":"${secretRef.requestId}","kind":"secret","summary":"Key","secret":{"kind":"secret","label":"Key"}}"""
+        bridge.rpcResponder = { call -> true to if (call.method == "read_page") """{"threadId":"${secretRef.threadId}","hasMore":false,"lines":[$asked]}""" else """{"ok":true}""" }
         assertEquals(CoreActionResult.Accepted, inboxClient.answerInboxSecret(secretRef, InboxSecretReply.Save("sk-secret-123")))
         val secretRpc = bridge.sentRpcs.lastOrNull { it.method == "answer_secret_request" }
         assertNotNull(secretRpc)

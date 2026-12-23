@@ -162,6 +162,29 @@ fn pixel_hash(image: &DynamicImage) -> String {
     short_hash(digest)
 }
 
+/// Fingerprint of a picture's encoded bytes, for telling that a capture shows the same pixels as the
+/// one before it. It reads eight bytes per step and mixes in the length. Equal bytes always give
+/// equal fingerprints, and an encoder gives equal bytes for equal pixels, so a changed pixel is
+/// never missed by reading the encoded picture instead of decoding it first.
+///
+/// Callers pass only pictures that were admitted and redacted. The value stays in memory: never
+/// log it, store it or send it.
+pub fn picture_fingerprint(bytes: &[u8]) -> u64 {
+    const MIX: u64 = 0x517c_c1b7_2722_0a95;
+    let step = |hash: u64, word: u64| (hash.rotate_left(5) ^ word).wrapping_mul(MIX);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut words = bytes.chunks_exact(8);
+    for word in &mut words {
+        let mut le = [0u8; 8];
+        le.copy_from_slice(word);
+        hash = step(hash, u64::from_le_bytes(le));
+    }
+    let mut tail = [0u8; 8];
+    tail[..words.remainder().len()].copy_from_slice(words.remainder());
+    hash = step(hash, u64::from_le_bytes(tail));
+    step(hash, bytes.len() as u64)
+}
+
 /// The image without its alpha channel when no pixel uses it, or None when one does.
 fn opaque(image: &DynamicImage) -> Option<image::RgbImage> {
     if image.color().has_alpha() && image.to_rgba8().pixels().any(|pixel| pixel.0[3] != u8::MAX) {

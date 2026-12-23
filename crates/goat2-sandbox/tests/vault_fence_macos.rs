@@ -8,13 +8,16 @@
 use std::io::{self, Read, Seek, Write};
 use std::net::TcpListener;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use goat2_sandbox::{FenceDataDir, FenceInputs, VaultFencePolicy};
+use goat2_sandbox::{
+    FenceDataDir, FenceInputs, InstallInputs, VaultFencePolicy, install_paths,
+    prepare_terminal_folders,
+};
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -44,13 +47,14 @@ impl Fixture {
         std::fs::create_dir(&home).unwrap();
         prepare(&home);
         let data = home.join(".goat2");
-        let install = home.join("apps/goat");
+        let install = home.join("apps/goat/versions/1");
         std::fs::create_dir_all(&install).unwrap();
         let copied = Command::new("/bin/cp")
             .arg(env!("CARGO_BIN_EXE_goat2-sandbox-exec"))
             .arg(install.join("goat2-sandbox-exec"))
             .status();
         assert!(copied.unwrap().success());
+        write(&install.join("goat2-host"), "program");
         for file in [
             "secrets/a.bin",
             "settings.json",
@@ -79,9 +83,18 @@ impl Fixture {
     }
 
     fn policy(&self, host_ports: &[u16]) -> VaultFencePolicy {
+        let host_program = self.install.join("goat2-host");
+        let installed = InstallInputs {
+            host_program: &host_program,
+            launcher: &self.install.join("goat2-sandbox-exec"),
+            links: &[],
+            files: &[],
+        };
         VaultFencePolicy::for_host(&FenceInputs {
             data_dirs: &self.recorded,
-            install_paths: std::slice::from_ref(&self.install),
+            install_paths: &install_paths(&installed, Some(&self.home)).unwrap(),
+            host_program: &host_program,
+            terminal_folders: &prepare_terminal_folders(&self.home, None, None).unwrap(),
             home: Some(&self.home),
             runtime_dir: None,
             state_home: None,
@@ -224,6 +237,96 @@ fn only_the_host_ports_are_closed() {
     let fixture = Fixture::new();
     let ran = fixture.run(&fixture.policy(&ports[..2]), &script);
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "2\nend\n");
+}
+
+#[test]
+fn a_data_folder_name_that_leads_into_another_one_shows_nothing() {
+    for on_data_volume in [false, true] {
+        let fixture = Fixture::with(|home| {
+            for name in ["threads", "worktrees"] {
+                write(
+                    &home.join(".goat2/claude-home").join(name).join("x"),
+                    "canary",
+                );
+            }
+            let mut target = PathBuf::from(".goat2/claude-home");
+            if on_data_volume {
+                // The other name of the same folder.
+                let real = std::fs::canonicalize(home).unwrap().join(target);
+                target = Path::new("/System/Volumes/Data").join(real.strip_prefix("/").unwrap());
+                assert!(target.is_dir());
+            }
+            symlink(target, home.join(".goat2-release")).unwrap();
+        });
+        let hidden = fixture.data.join("claude-home/threads/x");
+        let meta = std::fs::metadata(&hidden).unwrap();
+        let script = format!(
+            "cd {}
+cat .goat2-release/threads/x .goat2-release/worktrees/x .goat2/claude-home/threads/x
+             cat .goat2/claude-home/worktrees/x /.vol/{}/{}
+             echo bad > .goat2-release/worktrees/new
+echo bad > .goat2/claude-home/worktrees/new
+             rm .goat2-release
+cat .goat2/worktrees/w1/file",
+            fixture.home.display(),
+            meta.dev(),
+            meta.ino(),
+        );
+        let output = fixture.run(&fixture.policy(&[1]), &script);
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(said, "shown", "on the data volume: {on_data_volume}");
+        assert!(!fixture.data.join("claude-home/worktrees/new").exists());
+        assert!(fixture.home.join(".goat2-release").is_symlink());
+    }
+}
+
+#[test]
+fn a_version_that_an_update_adds_during_a_session_cannot_be_changed() {
+    let fixture = Fixture::new();
+    let versions = fixture.home.join("apps/goat/versions");
+    let ready = fixture.data.join("worktrees/w1/ready");
+    let script = format!(
+        "touch {}\nwhile ! test -e {versions}/2/done; do sleep 0.05; done\n\
+         echo bad > {versions}/2/goat2-host\necho bad > {versions}/3\nrm -rf {versions}/2\n\
+         mv {versions} {versions}-away\ncat {versions}/2/goat2-host",
+        ready.display(),
+        versions = versions.display(),
+    );
+    let policy = fixture.policy(&[1]);
+    let output = std::thread::scope(|scope| {
+        let session = scope.spawn(|| fixture.run(&policy, &script));
+        // The update comes only after the session started.
+        let started = appears(&ready, START);
+        write(&versions.join("2/goat2-host"), "new version");
+        write(&versions.join("2/done"), "");
+        assert!(started, "the fenced session did not start");
+        session.join().unwrap()
+    });
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "new version");
+    assert!(!versions.join("3").exists());
+}
+
+#[test]
+fn a_terminal_socket_that_appears_during_a_session_is_not_reachable() {
+    let fixture = Fixture::new();
+    let policy = fixture.policy(&[1]);
+    let folder = fixture.home.join(".local/state/herdr-core");
+    let worktree = fixture.data.join("worktrees/w1");
+    let script = format!(
+        "touch {worktree}/ready\nwhile ! test -e {worktree}/go; do sleep 0.05; done\n\
+         ls {folder}\ncat {folder}/default.sock\nmv {folder} {folder}-away || echo stays",
+        worktree = worktree.display(),
+        folder = folder.display(),
+    );
+    let output = std::thread::scope(|scope| {
+        let session = scope.spawn(|| fixture.run(&policy, &script));
+        let started = appears(&worktree.join("ready"), START);
+        write(&folder.join("default.sock"), "canary");
+        write(&worktree.join("go"), "");
+        assert!(started, "the fenced session did not start");
+        session.join().unwrap()
+    });
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "stays\n");
 }
 
 #[test]
@@ -382,10 +485,14 @@ fn launchctl_submit_starts_nothing() {
         (label, fixture.home.join(format!("submit-{name}")))
     });
     let _jobs = Jobs(names.iter().map(|(label, _)| label.clone()).collect());
+    // SAFETY: infallible query.
+    let uid = unsafe { libc::getuid() };
+    // launchd can hold back jobs that start on load ("on-demand-only mode"), so ask for the start as well.
     let [control, fenced] = names.each_ref().map(|(label, marker)| {
         format!(
-            "/bin/launchctl submit -l {label} -- /usr/bin/touch {}",
-            marker.display()
+            "/bin/launchctl submit -l {label} -- /usr/bin/touch {}
+             /bin/launchctl kickstart gui/{uid}/{label} || /bin/launchctl kickstart user/{uid}/{label}",
+            marker.display(),
         )
     });
     unfenced(&control);
@@ -427,7 +534,10 @@ fn launchctl_bootstrap_starts_nothing() {
             ),
         );
         jobs.0.push(label.clone());
-        let command = format!("/bin/launchctl bootstrap {domain} {}", plist.display());
+        let command = format!(
+            "/bin/launchctl bootstrap {domain} {} && /bin/launchctl kickstart {domain}/{label}",
+            plist.display()
+        );
         (label, marker, command)
     };
     // A login window session has the first domain, an ssh session only the second.
@@ -472,6 +582,7 @@ fn open_starts_nothing() {
 <key>CFBundleExecutable</key><string>run</string>
 <key>CFBundleIdentifier</key><string>goat2.fence-test.open.{name}.{}</string>
 <key>CFBundlePackageType</key><string>APPL</string>
+<key>LSArchitecturePriority</key><array><string>arm64</string><string>x86_64</string></array>
 <key>LSUIElement</key><true/>
 </dict></plist>
 "#,

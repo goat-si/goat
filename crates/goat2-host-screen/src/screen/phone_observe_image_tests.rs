@@ -433,3 +433,152 @@ fn attach_observe_coordinate_metadata_surfaces_logical_viewport_and_resized_imag
     );
     assert_eq!(root_el_val["coordinateSpace"], json!("logical"));
 }
+
+const CLEAR: CurtainSnapshot = CurtainSnapshot {
+    active: false,
+    epoch: 1,
+};
+
+fn observe_with(
+    reply: &mut PhoneReply,
+    limit: u32,
+    last: Option<&LastPhoneShot>,
+) -> Option<LastPhoneShot> {
+    attach_observe_image_or_unchanged(reply, true, CLEAR, CLEAR, limit, None, last)
+        .expect("observed")
+}
+
+#[test]
+fn an_unchanged_phone_screen_names_the_picture_the_caller_has() {
+    let mut first = base_reply(&make_red_png_base64(100, 200));
+    let shot = observe_with(&mut first, 512 * 1024, None).expect("remembered");
+    assert_eq!(first.value["tierBRedacted"], json!(true));
+    let sent = first.image.expect("picture");
+    assert_eq!(shot.image_ref, sent.image_ref);
+    // The fingerprint is of the redacted picture, never of what the phone sent.
+    assert_eq!(shot.hash, picture_fingerprint(&sent.bytes));
+
+    let mut same = base_reply(&make_red_png_base64(100, 200));
+    let kept = observe_with(&mut same, 512 * 1024, Some(&shot)).expect("still remembered");
+    assert_eq!(kept.image_ref, shot.image_ref);
+    assert!(same.image.is_none());
+    assert_eq!(same.value["unchanged"], json!(true));
+    assert_eq!(same.value["unchangedFromImageRef"], json!(shot.image_ref));
+    assert_eq!(same.value["imageIncluded"], json!(false));
+    assert_eq!(same.value["imageWidth"], json!(100));
+    assert_eq!(same.value["imageHeight"], json!(200));
+    for gone in ["imageRef", "mimeType", "screenshotBase64"] {
+        assert!(same.value.get(gone).is_none(), "{gone}");
+    }
+    assert!(same.value["elements"].is_array(), "the elements are fresh");
+
+    // Text typed under the mask changes no visible pixel; a pixel outside it does.
+    let redrawn = |x: u32, y: u32| {
+        let mut img = image::RgbaImage::from_pixel(100, 200, image::Rgba([255, 0, 0, 255]));
+        img.put_pixel(x, y, image::Rgba([0, 0, 255, 255]));
+        let mut out = Vec::new();
+        PngEncoder::new(&mut out)
+            .write_image(img.as_raw(), 100, 200, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        base_reply(&base64::engine::general_purpose::STANDARD.encode(out))
+    };
+    let mut under_mask = redrawn(50, 60);
+    observe_with(&mut under_mask, 512 * 1024, Some(&shot));
+    assert_eq!(under_mask.value["unchanged"], json!(true));
+    let mut outside = redrawn(50, 150);
+    observe_with(&mut outside, 512 * 1024, Some(&shot));
+    assert!(outside.image.is_some() && outside.value.get("unchanged").is_none());
+}
+
+#[test]
+fn a_withheld_phone_screenshot_is_never_called_unchanged_and_leaves_nothing_behind() {
+    let b64 = make_red_png_base64(100, 200);
+    let shot = observe_with(&mut base_reply(&b64), 512 * 1024, None).expect("remembered");
+    for flag in ["locked", "secureScreenDetected", "privacyCurtainActive"] {
+        let mut reply = base_reply(&b64);
+        reply.value[flag] = json!(true);
+        assert_eq!(observe_with(&mut reply, 512 * 1024, Some(&shot)), None);
+        assert!(reply.value.get("unchanged").is_none(), "{flag}");
+        assert_eq!(reply.value["imageIncluded"], json!(false));
+    }
+    let mut unmasked = base_reply(&b64);
+    unmasked.value["maskedRegions"] = json!([]);
+    assert_eq!(observe_with(&mut unmasked, 512 * 1024, Some(&shot)), None);
+    assert!(unmasked.value.get("unchanged").is_none());
+}
+
+/// Text-like content: sharp dark strokes on a light page.
+fn page(width: u32, height: u32) -> image::RgbImage {
+    image::RgbImage::from_fn(width, height, |x, y| {
+        let stroke = (x / 3 + y / 5 * 7) % 5 == 0 && y % 14 < 9;
+        let shade = if stroke {
+            20
+        } else {
+            235 + (x.wrapping_mul(31) ^ y.wrapping_mul(17)) as u8 % 16
+        };
+        image::Rgb([shade, shade, shade.saturating_sub(4)])
+    })
+}
+
+fn encoded(picture: &image::RgbImage, format: image::ImageFormat) -> Vec<u8> {
+    let mut out = Vec::new();
+    picture
+        .write_to(&mut std::io::Cursor::new(&mut out), format)
+        .unwrap();
+    out
+}
+
+#[test]
+fn an_over_budget_screenshot_keeps_the_size_its_budget_allows() {
+    let picture = page(590, 1278);
+    let png = encoded(&picture, image::ImageFormat::Png);
+    let full = {
+        let mut out = Vec::new();
+        JpegEncoder::new_with_quality(&mut out, REENCODE_FULL_QUALITY)
+            .encode_image(&picture)
+            .unwrap();
+        out.len()
+    };
+    // A PNG over the budget whose JPEG fits stays at full size.
+    let (copy, scale) = reencode_to_fit(&png, full).expect("fits");
+    assert_eq!((copy.len(), scale), (full, 1.0));
+    // A little less room lowers the quality before the size.
+    let (copy, scale) = reencode_to_fit(&png, full * 9 / 10).expect("fits");
+    assert!(copy.len() <= full * 9 / 10);
+    assert_eq!(scale, 1.0);
+    let mut last = 1.0;
+    for share in [2, 3, 5, 8] {
+        let limit = full / share;
+        let (copy, scale) = reencode_to_fit(&png, limit).expect("fits");
+        assert!(copy.len() <= limit, "1/{share}: {} > {limit}", copy.len());
+        assert!(scale < last, "1/{share}: {scale} after {last}");
+        assert!(
+            copy.len() * 3 >= limit,
+            "1/{share}: {} of {limit} bytes used",
+            copy.len()
+        );
+        let size = image_pixel_dimensions(&copy).expect("size");
+        let percent = (scale * 100.0).round() as u32;
+        assert_eq!(size, (590 * percent / 100, 1278 * percent / 100));
+        last = scale;
+    }
+    let jpeg = {
+        let mut out = Vec::new();
+        JpegEncoder::new_with_quality(&mut out, 90)
+            .encode_image(&picture)
+            .unwrap();
+        out
+    };
+    let limit = jpeg.len() / 2;
+    let (copy, scale) = reencode_to_fit(&jpeg, limit).expect("fits");
+    assert!(copy.len() <= limit && scale > 0.5 && scale < 1.0, "{scale}");
+    // What fits only as the smallest copy still fits, and a hopeless budget is given up.
+    let mut smallest = Vec::new();
+    let small = image::imageops::resize(&picture, 590 / 4, 1278 / 4, FilterType::Triangle);
+    JpegEncoder::new_with_quality(&mut smallest, REENCODE_SMALLEST.1)
+        .encode_image(&small)
+        .unwrap();
+    assert!(reencode_to_fit(&png, smallest.len() + 200).is_some());
+    assert!(reencode_to_fit(&png, 100).is_none());
+    assert!(reencode_to_fit(&png, 0).is_none());
+}

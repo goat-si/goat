@@ -677,6 +677,21 @@ fn default_runtime_read_paths() -> Vec<PathBuf> {
     }
 }
 
+const LAUNCHER_NAME: &str = if cfg!(windows) {
+    "goat2-sandbox-exec.exe"
+} else {
+    "goat2-sandbox-exec"
+};
+
+/// The launcher in the folder where the host program `exe` really lies. The folder of a link to it, such as
+/// `~/.local/bin`, can be writable for agents.
+pub fn launcher_beside_host(exe: &Path) -> Option<PathBuf> {
+    let launcher = std::fs::canonicalize(exe)
+        .ok()?
+        .with_file_name(LAUNCHER_NAME);
+    launcher.is_file().then_some(launcher)
+}
+
 /// Resolve the `goat2-sandbox-exec` launcher binary path, failing closed if missing.
 pub fn resolve_launcher_binary(configured: Option<&Path>) -> Result<PathBuf, HostSandboxError> {
     if let Some(explicit) = configured {
@@ -688,13 +703,13 @@ pub fn resolve_launcher_binary(configured: Option<&Path>) -> Result<PathBuf, Hos
         ));
     }
 
-    let bin_name = if cfg!(windows) {
-        "goat2-sandbox-exec.exe"
-    } else {
-        "goat2-sandbox-exec"
-    };
+    let bin_name = LAUNCHER_NAME;
+    let exe = std::env::current_exe();
+    if let Some(launcher) = exe.as_deref().ok().and_then(launcher_beside_host) {
+        return Ok(launcher);
+    }
 
-    if let Ok(exe) = std::env::current_exe()
+    if let Ok(exe) = exe
         && let Some(dir) = exe.parent()
     {
         let sibling = dir.join(bin_name);
@@ -885,6 +900,7 @@ where
                 cmd.env(k, v);
             }
         }
+        goat2_sandbox::scrub_loader_env(&mut cmd);
 
         Ok(PreparedSandboxedCommand {
             command: cmd,

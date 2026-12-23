@@ -409,7 +409,10 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
                 }
                 let action: InboxDecisionAction = (hostDecision == "accept") ? .approve : .deny
                 do {
-                    try await client.resolveDecision(decisionID: ref.requestID, action: action)
+                    let decisionID = await InboxAnswerRef.decisionID(
+                        environmentID: ref.environmentID, threadID: ref.threadID, requestID: ref.requestID, for: client
+                    )
+                    try await client.resolveDecision(decisionID: decisionID, action: action)
                 } catch {
                     let text = "\(error.localizedDescription) \(String(describing: error))".lowercased()
                     if text.contains("not found") || text.contains("already") || text.contains("closed") || text.contains("settled") {

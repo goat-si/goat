@@ -201,3 +201,195 @@ async fn pixels_of_the_delivered_window_picture_reach_the_point_they_show() {
     assert_eq!(refused.code(), "stale_reference");
     assert_eq!(last_shot_call(&dir, "click"), clicks);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unchanged_window_sends_no_second_picture_and_a_refusal_or_turn_end_forgets_it() {
+    use std::sync::atomic::Ordering;
+    let (engine, dir) = shot_points_fixture().await;
+    let skip = json!({"skipUnchanged": true});
+    let shoot = async |ctx: AppCallCtx, args: &Value| {
+        engine
+            .call(ctx, AppMethod::Screenshot, args.clone())
+            .await
+            .expect("screenshot")
+    };
+    // Another cell binds the same window again under its own target.
+    let next_cell = || {
+        let mut ctx = bound_ctx();
+        if let Some(reference) = ctx.target_ref.as_mut() {
+            reference["id"] = json!("t2");
+        }
+        ctx
+    };
+    let records = async || {
+        let inner = engine.inner.lock().await;
+        inner
+            .bound
+            .values()
+            .filter(|b| b.last_screenshot_hash.is_some())
+            .count()
+    };
+
+    let first = shoot(bound_ctx(), &skip).await;
+    let first_ref = first.value["imageRef"].clone();
+    assert!(first.image.is_some() && first_ref.is_string());
+    let same = shoot(bound_ctx(), &skip).await;
+    assert!(same.image.is_none());
+    assert_eq!(same.value["unchanged"], true, "{}", same.value);
+    assert_eq!(same.value["unchangedFromImageRef"], first_ref);
+    assert!(same.value.get("imageRef").is_none());
+    let later = shoot(next_cell(), &skip).await;
+    assert_eq!(later.value["unchangedFromImageRef"], first_ref);
+    assert_eq!(records().await, 1, "one record per window");
+    // A pixel of the picture the agent has reaches the point it shows.
+    engine
+        .call(
+            next_cell(),
+            AppMethod::Click,
+            json!({"x": 640, "y": 400, "regionId": later.value["regionId"]}),
+        )
+        .await
+        .expect("dispatched");
+    assert_sent_to(&last_shot_call(&dir, "click"), ("x", "y"), (800.0, 500.0));
+
+    // An ephemeral capture compares with nothing and leaves the record alone.
+    let ephemeral = shoot(
+        next_cell(),
+        &json!({"ephemeral": true, "skipUnchanged": true}),
+    )
+    .await;
+    assert!(ephemeral.image.is_some());
+    assert_eq!(records().await, 1);
+
+    // Secure input refuses the capture under one target; no target of the window keeps a record.
+    engine.secure_input_override.store(true, Ordering::SeqCst);
+    engine
+        .call(bound_ctx(), AppMethod::Screenshot, skip.clone())
+        .await
+        .expect_err("refused while a password is typed");
+    assert_eq!(records().await, 0);
+    engine.secure_input_override.store(false, Ordering::SeqCst);
+    let after = shoot(next_cell(), &skip).await;
+    assert!(after.image.is_some(), "{}", after.value);
+
+    // A subagent's turn end keeps its targets but not the record.
+    engine
+        .on_turn_ended("thread-a", 1, TurnEndReason::SubagentStop)
+        .await;
+    assert_eq!(records().await, 0);
+    let after = shoot(next_cell(), &skip).await;
+    assert!(after.image.is_some(), "{}", after.value);
+
+    let refused = engine
+        .call(
+            bound_ctx(),
+            AppMethod::Screenshot,
+            json!({"skipUnchanged": 1}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), "invalid_argument");
+    assert!(refused.nothing_sent());
+}
+
+/// The end of a run reaches the engine the way the host sends it, through the supervisor.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_end_of_a_run_forgets_the_screenshots_it_took() {
+    let (engine, _dir) = shot_points_fixture().await;
+    let engine = Arc::new(engine);
+    let supervisor = crate::screen::supervisor::Supervisor::with_app_engine(
+        std::path::PathBuf::from("unused"),
+        Some(engine.clone()),
+    );
+    let run = bound_ctx().run_id.as_str().to_owned();
+    let shoot = async || {
+        engine
+            .call(
+                bound_ctx(),
+                AppMethod::Screenshot,
+                json!({"skipUnchanged": true}),
+            )
+            .await
+            .expect("screenshot")
+    };
+    let records = async || {
+        let inner = engine.inner.lock().await;
+        inner
+            .bound
+            .values()
+            .filter(|b| b.last_screenshot_hash.is_some())
+            .count()
+    };
+    assert!(shoot().await.image.is_some());
+    assert!(shoot().await.image.is_none());
+    {
+        // The next target of the window takes the record over with its run.
+        let mut inner = engine.inner.lock().await;
+        let mut next = inner.bound.values().next().expect("bound").clone();
+        next.forget_last_screenshot();
+        inner.adopt_last_screenshot(&bound_ctx().thread, &mut next);
+        inner.bound.insert((bound_ctx().thread, "t9".into()), next);
+    }
+    supervisor.finish_cursor_run("another-run");
+    assert_eq!(records().await, 2);
+    supervisor.finish_cursor_run(&run);
+    assert_eq!(records().await, 0);
+
+    // A run that ends while the engine is busy is forgotten when the engine is free again.
+    assert!(shoot().await.image.is_some());
+    let busy = engine.inner.lock().await;
+    supervisor.finish_cursor_run(&run);
+    drop(busy);
+    tokio::task::yield_now().await;
+    assert_eq!(records().await, 0);
+}
+
+/// A run whose end is never announced, like one on another machine, leaves nothing behind for long.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_old_screenshot_record_is_dropped_without_another_call() {
+    let (engine, _dir) = shot_points_fixture().await;
+    engine
+        .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+        .await
+        .expect("screenshot");
+    let Some(long_ago) = std::time::Instant::now().checked_sub(Duration::from_secs(601)) else {
+        return;
+    };
+    // The next cell's target took the record over, and only its copy is old.
+    let copy = (ThreadId::new("thread-a"), "t9".to_owned());
+    {
+        let mut inner = engine.inner.lock().await;
+        let mut taken = inner
+            .bound
+            .values()
+            .find(|b| b.last_screenshot_hash.is_some())
+            .expect("a record")
+            .clone();
+        taken.last_screenshot_by = Some(("run".into(), long_ago));
+        inner.bound.insert(copy.clone(), taken);
+    }
+    let records = async || {
+        let inner = engine.inner.lock().await;
+        inner
+            .bound
+            .values()
+            .filter(|b| b.last_screenshot_hash.is_some())
+            .count()
+    };
+    assert_eq!(records().await, 2);
+    tokio::time::pause();
+    // discipline-allow: test-fixed-sleep the clock is paused, so this only moves virtual time
+    tokio::time::sleep(Duration::from_secs(61)).await;
+    assert_eq!(records().await, 1, "the new record stays");
+    // The timer is still running for the one that is left.
+    for bound in engine.inner.lock().await.bound.values_mut() {
+        bound.last_screenshot_by = Some(("run".into(), long_ago));
+    }
+    // discipline-allow: test-fixed-sleep the clock is paused, so this only moves virtual time
+    tokio::time::sleep(Duration::from_secs(61)).await;
+    assert_eq!(records().await, 0);
+    assert!(!engine.inner.lock().await.shot_sweep);
+}

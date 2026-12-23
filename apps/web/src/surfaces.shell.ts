@@ -19,6 +19,7 @@ import { featureSlotHost } from "./feature-slots/FeatureSlot.tsx";
 import { OpenCommandPaletteDialog } from "./components/CommandPalette.tsx";
 import { DeferredPersistentThreadTerminalDrawer, DeferredPersistentThreadTerminalPanel } from "./terminal/deferredThreadTerminals.tsx";
 import { ProjectScriptEditorDialog as DeferredProjectScriptEditorDialog } from "./deferredProjectScriptEditorDialog.ts";
+import { DeferredLinkPullRequestDialog } from "./forge/deferredLinkPullRequestDialog.tsx";
 import { ModelPicker as DeferredModelPicker } from "./providers/deferredModelPicker.ts";
 import { ThreadRateLimitRecovery as DeferredRateLimitBar } from "./providers/deferredRateLimitRecovery.ts";
 import { DeferredPreviewSessionStack } from "./preview-sessions/deferredPreviewSessionStack.ts";
@@ -150,7 +151,7 @@ const MorePopover = deferredDialog<RailMorePopoverProps>(
   () => true,
   props => props.onClose(),
 );
-const DEFERRED_SURFACES = [MorePopover, HostPressureAgents, ThreadRightPanel, FleetScreen, FleetSidebar, InboxScreen, InboxSidebar, InboxDetail, GeneralScreen, StorageScreen, DiskUsageSection, WorktreeTableSection, WorktreeSettingsSection, OpenCommandPaletteDialog, ShortcutsDialog, DeferredHelpDocsDialog, DeferredReportProblemDialog, DeferredExpandedImageDialog, DeferredPersistentThreadTerminalDrawer, DeferredPersistentThreadTerminalPanel, featureSlotHost, DeferredProjectScriptEditorDialog, DeferredModelPicker, DeferredPreviewSessionStack, DeferredRateLimitBar];
+const DEFERRED_SURFACES = [MorePopover, HostPressureAgents, ThreadRightPanel, FleetScreen, FleetSidebar, InboxScreen, InboxSidebar, InboxDetail, GeneralScreen, StorageScreen, DiskUsageSection, WorktreeTableSection, WorktreeSettingsSection, OpenCommandPaletteDialog, ShortcutsDialog, DeferredHelpDocsDialog, DeferredReportProblemDialog, DeferredExpandedImageDialog, DeferredPersistentThreadTerminalDrawer, DeferredPersistentThreadTerminalPanel, featureSlotHost, DeferredProjectScriptEditorDialog, DeferredLinkPullRequestDialog, DeferredModelPicker, DeferredPreviewSessionStack, DeferredRateLimitBar];
 export const preloadDeferredSurfaces: typeof Api.preloadDeferredSurfaces = () => preloadWhenIdle(DEFERRED_SURFACES);
 /** Resolves once every deferred surface can render without suspending (tests that render them synchronously). */
 export const loadDeferredSurfaces: typeof Api.loadDeferredSurfaces = async () => { await Promise.all(DEFERRED_SURFACES.map((surface) => surface.preload())); };

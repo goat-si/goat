@@ -33,12 +33,15 @@ public final class SettingsAccountDeleteViewModel {
         self.onCompleted = onCompleted
     }
 
-    public var title: String { status.deletionPending ? SettingsAccountCopy.completeTitle : SettingsAccountCopy.deleteTitle }
+    public var isCompletingDeletion: Bool { status.deletionPending }
+    public var title: String { isCompletingDeletion ? SettingsAccountCopy.completeTitle : SettingsAccountCopy.deleteTitle }
     public var expectedEmail: String { (status.account?.email ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     public var requiresEmail: Bool { !status.deletionPending && !expectedEmail.isEmpty }
     public var activeRunsNote: String? {
         guard let count = status.activeRunsCount, count > 0 else { return nil }
-        return "\(count) active agent run(s) on this computer"
+        return count == 1
+            ? GoatL10n.sourceText("1 active agent run on this computer")
+            : GoatL10n.sourceText("\(count) active agent runs on this computer")
     }
 
     public var controlsDisabled: Bool { busy || inFlight }
@@ -48,9 +51,9 @@ public final class SettingsAccountDeleteViewModel {
     }
 
     public var submitButtonLabel: String {
-        if inFlight { return "Checking deletion status…" }
-        if busy { return "Deleting account…" }
-        return title == SettingsAccountCopy.completeTitle ? "Retry completing deletion" : "Permanently delete account"
+        if inFlight { return GoatL10n.sourceText("Checking deletion status…") }
+        if busy { return GoatL10n.sourceText("Deleting account…") }
+        return isCompletingDeletion ? GoatL10n.sourceText("Retry completing deletion") : GoatL10n.sourceText("Permanently delete account")
     }
 
     public func submit() async {

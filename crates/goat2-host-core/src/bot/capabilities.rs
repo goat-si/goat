@@ -21,6 +21,16 @@ pub fn try_vault_access(host: &Host, thread: &ThreadId) -> crate::screen::superv
     }
 }
 
+/// For [crate::secrets::SavedItems]: a thread that may not use personal vaults is offered nothing and gets nothing.
+pub(crate) fn saved_items_policy(host: &Host) -> crate::secrets::ThreadMayUseVault {
+    let inner = std::sync::Arc::downgrade(&host.inner);
+    std::sync::Arc::new(move |thread| {
+        inner.upgrade().is_some_and(|inner| {
+            effective_thread_capabilities(&Host { inner }, thread).personal_vaults
+        })
+    })
+}
+
 pub fn install_vault_policy(host: &Host) {
     let inner = std::sync::Arc::downgrade(&host.inner);
     host.inner

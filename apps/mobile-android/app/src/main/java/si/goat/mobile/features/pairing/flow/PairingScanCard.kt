@@ -64,7 +64,7 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 /** Mirrors RN `CameraPermissionState` (`PairingScanCard.tsx`). */
 enum class CameraPermissionState { UNDETERMINED, GRANTED, DENIED, RESTRICTED }
 
-private val ScanCardMinHeight = 240.dp
+internal val ScanCardMinHeight = 240.dp
 private val ScanReticleSize = 148.dp
 private val ScanReticleTop = 28.dp
 private val ScanReticleRadius = 26.dp
@@ -95,6 +95,8 @@ fun PairingScanCard(
     onEnterManual: () -> Unit,
     frameDecoder: QrFrameDecoder? = null,
     modifier: Modifier = Modifier,
+    /** For the card alone, without the paste button below it. */
+    cardModifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
     var torchOn by remember { mutableStateOf(false) }
@@ -119,7 +121,7 @@ fun PairingScanCard(
             onOpenSettings = onOpenSettings,
             onPasteLink = onPasteLink,
             onEnterManual = onEnterManual,
-            modifier = modifier,
+            modifier = modifier.then(cardModifier),
         )
         return
     }
@@ -142,7 +144,7 @@ fun PairingScanCard(
             onOpenSettings = onOpenSettings,
             onPasteLink = onPasteLink,
             onEnterManual = onEnterManual,
-            modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            modifier = modifier.then(cardModifier).semantics { liveRegion = LiveRegionMode.Polite },
         )
         return
     }
@@ -151,7 +153,7 @@ fun PairingScanCard(
         if (cameraActive) {
             val activeDecoder = frameDecoder!!
             Box(
-                modifier = Modifier
+                modifier = cardModifier
                     .fillMaxWidth()
                     .heightIn(min = ScanCardMinHeight + 36.dp)
                     .clip(PairingCardShape)
@@ -200,7 +202,7 @@ fun PairingScanCard(
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
-                modifier = Modifier
+                modifier = cardModifier
                     .fillMaxWidth()
                     .heightIn(min = ScanCardMinHeight)
                     .clip(PairingCardShape)

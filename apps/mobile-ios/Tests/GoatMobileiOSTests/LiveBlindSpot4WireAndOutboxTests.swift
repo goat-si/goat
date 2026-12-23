@@ -688,7 +688,7 @@ final class LiveBlindSpot4WireAndOutboxTests: XCTestCase {
             ],
         ]
         let (aItem, _) = try XCTUnwrap(frames.parseDecisionItem(apprObj, environmentID: Self.hostEnvID, envName: "Studio", nowMs: 1_000))
-        XCTAssertTrue(aItem.approval?.options.contains(where: { $0.label == "Always allow" }) == true)
+        XCTAssertEqual(aItem.approval?.options.map(\.label), ["Allow once", "Decline"], "the host refuses acceptAlways for an approval")
 
         // Hub-synthesized remote item (no pending/dock, `:remote-` ID) must route to Open thread, NOT live-answerable.
         let remoteSynthObj: [String: Any] = [

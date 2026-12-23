@@ -1,7 +1,7 @@
 // One calm row for a message between threads: who (a bot's still face and name, or a thread's glyph and title), one line
 // of what was said, and the message itself below when opened. The row never sits on the right like the person's own
 // bubble. A face is drawn only for a resolved bot, so a bot and a working thread never look alike.
-import { useId, type ReactNode, type Ref } from "react";
+import { useId, type ReactElement, type ReactNode, type Ref } from "react";
 import { ArrowUpRightIcon, ChevronDownIcon, MessagesSquareIcon } from "~/components/solar";
 import { BotIdentityFace } from "../face/BotIdentityFace.tsx";
 import type { BotIdentity } from "../host/botIdentity.ts";
@@ -17,7 +17,7 @@ export interface CrossThreadRowProps {
   readonly title?: string;
   /** The other machine the thread runs on, by name; null for this machine. */
   readonly machine: string | null;
-  readonly preview: string;
+  readonly preview: string | ReactElement;
   /** Neutral text at the end of the row, such as "Needs you"; null shows nothing. */
   readonly status?: string | null;
   readonly expanded: boolean;
@@ -74,7 +74,7 @@ export function CrossThreadRow(props: CrossThreadRowProps) {
             </span>
           ) : null}
           <span className="min-w-0 flex-1 truncate text-muted-foreground" data-cross-thread-preview="">
-            {props.preview.normalize("NFC")}
+            {typeof props.preview === "string" ? props.preview.normalize("NFC") : props.preview}
           </span>
           {props.status ? (
             <span className="shrink-0 text-xs text-muted-foreground" data-cross-thread-status="">

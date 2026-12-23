@@ -69,10 +69,13 @@ final class ConnectAppsGoogleConsentStore {
 }
 
 extension SettingsBotConnector {
-    /// The computer holds a sign-in for every account of the app. The person may still have to allow its tools.
+    /// The computer holds a sign-in the app works with. The person may still have to allow its tools.
     var isSignedIn: Bool {
-        ["connected", "needs_reconsent"].contains(onboardingState) && health != "needs_auth" && !accounts.contains(where: \.needsSignIn)
+        ["connected", "needs_reconsent"].contains(onboardingState) && health != "needs_auth" && !isEveryAccountSignedOut
     }
+    var isEveryAccountSignedOut: Bool { !accounts.isEmpty && signedOutAccounts.count == accounts.count }
+    /// The accounts that ask for a sign-in. The first one gets it.
+    var signedOutAccounts: [SettingsConnectorAccount] { accounts.filter(\.needsSignIn) }
 }
 
 extension SettingsBotConnectorsModel {
@@ -83,11 +86,11 @@ extension SettingsBotConnectorsModel {
     /// Every AI that would get this app's data: those of the bots that may use it, else the computer's own answer.
     func googleTransfers(_ connectorID: String) -> [SettingsGoogleAITransfer] {
         guard case let .detailed(_, bots, _, _, _, catalog) = snapshot else { return [.unknown] }
-        let usual = catalog.aiTransfer ?? .unknown
+        let usual = catalog.aiTransfer ?? .unknown, unlisted = catalog.aiTransferUnlistedBot ?? usual
         // Without the list of bots, any of them may use the app.
         let used = catalog.botsAreKnown
-            ? bots.filter { ($0.connectorAccess[connectorID] ?? $0.defaultAccess) != .off }.map { catalog.aiTransferPerBot[$0.id] ?? usual }
-            : [usual] + catalog.aiTransferPerBot.sorted { $0.key < $1.key }.map(\.value)
+            ? bots.filter { ($0.connectorAccess[connectorID] ?? $0.defaultAccess) != .off }.map { catalog.aiTransferPerBot[$0.id] ?? unlisted }
+            : [usual, unlisted] + catalog.aiTransferPerBot.sorted { $0.key < $1.key }.map(\.value)
         var seen: Set<String> = []
         return (used.isEmpty ? [usual] : used).filter { seen.insert($0.consentKey).inserted }
     }

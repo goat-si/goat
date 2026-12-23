@@ -36,22 +36,22 @@ final class PairingFlowTests: XCTestCase {
     // connectionsNewRouteHelpers.ts:54-82, connectHubIntent.ts:6-16.
     func testTitleFollowsIntent() async {
         let empty = await makeVM(client: SpyPairingClient(machines: []))
-        XCTAssertEqual(empty.title, "Pair a machine")
+        XCTAssertEqual(empty.title, "Pair a computer")
         let one = await makeVM(client: SpyPairingClient(machines: [.fixture("hub")]))
         XCTAssertEqual(one.title, "Change machine")
         XCTAssertTrue(one.scanHint.hasSuffix("Your current machine is removed from this phone after the new one connects."))
         let another = await makeVM(route: AddEnvironmentRoute(intent: .addServer), client: SpyPairingClient(machines: [.fixture("hub")]))
-        XCTAssertEqual(another.title, "Pair another machine")
+        XCTAssertEqual(another.title, "Pair another computer")
         let route = await makeVM(route: AddEnvironmentRoute(routeFor: "hub"))
         XCTAssertEqual(route.title, "Add route")
         // A link always asks to add a machine, also when it brings the first one.
         let first = await makeVM(route: AddEnvironmentRoute(intent: .addServer), client: SpyPairingClient(machines: []))
-        XCTAssertEqual(first.title, "Pair a machine")
+        XCTAssertEqual(first.title, "Pair a computer")
         first.penView = .paired(machineNodeId: nil)
         first.pairedMachines = [.init(nodeId: "n", label: "Studio", environmentId: "e", relayCount: 1)]
-        XCTAssertEqual(first.title, "Pair a machine", "Also while the face celebrates")
+        XCTAssertEqual(first.title, "Pair a computer", "Also while the face celebrates")
         first.noteFirstConnection()
-        XCTAssertEqual(first.title, "Pair another machine", "The page was left and opened again")
+        XCTAssertEqual(first.title, "Pair another computer", "The page was left and opened again")
     }
 
     // ConnectionsNewRouteScreen.tsx:160-162,815-834 and PairingManualSection.tsx:97.

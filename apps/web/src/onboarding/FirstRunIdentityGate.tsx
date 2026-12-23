@@ -9,7 +9,7 @@ import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useMachineIdentity } from "../identity/machineIdentity.ts";
 import { deferredSurface } from "../deferredSurface.ts";
 import { DeferredLoadFailedToast } from "../DeferredLoadFailed.tsx";
-import { readWelcomeInProgress } from "./welcomeProgress.ts";
+import { readWelcomeDismissed, readWelcomeInProgress } from "./welcomeProgress.ts";
 
 import { closeReplay, readEditor, readReplay, setEditorOpen, subscribeEditor } from "./identityEditorStore.ts";
 export { openIdentityEditor, openWelcomeReplay } from "./identityEditorStore.ts";
@@ -67,8 +67,9 @@ export function FirstRunIdentityGate({ onHome = () => {} }: { readonly onHome?: 
   const identity = liveIdentity ?? (initialFresh === true ? lastIdentity : null);
   // Capture the first host identity: saving it during welcome must not close the remaining steps.
   // Also resume an interrupted welcome when this browser had an in-progress onboarding session.
+  // A welcome the person closed stays closed after a reload; only an explicit replay opens it again.
   if (initialFresh === null && liveIdentity) {
-    setInitialFresh(liveIdentity.needsConfirmation || readWelcomeInProgress());
+    setInitialFresh((liveIdentity.needsConfirmation || readWelcomeInProgress()) && !readWelcomeDismissed());
   }
   const fresh = initialFresh ?? liveIdentity?.needsConfirmation ?? false;
   if (client && (replay || (fresh && identity))) return <WelcomePopup client={client} identity={identity} replay={replay} onHome={onHome}

@@ -161,7 +161,7 @@ final class Build27InboxAnswersTests: XCTestCase {
         let listed = try await host.list(wire)
         let card = await open(listed, host, model)
         XCTAssertFalse(card.canOperate)
-        XCTAssertEqual(model.access(for: listed, client: host.client).state, .failed(.closed))
+        XCTAssertEqual(model.access(for: listed, client: host.client).state, .stale)
     }
 
     func testTheRequestOnScreenStaysWhileItIsOpenAndAChoiceNeverMovesToTheNextOne() async throws {
@@ -242,7 +242,7 @@ final class Build27InboxAnswersTests: XCTestCase {
         XCTAssertEqual(next.id, card.id)
         host.server.readFails = true
         _ = await open(next, host, model)
-        XCTAssertEqual(model.access(for: next, client: host.client).state, .failed(.unreachable))
+        XCTAssertEqual(model.access(for: next, client: host.client).state, .unreachable)
     }
 
     /// The outbox took the approval while the hub was away, and the computer refused it later.
@@ -254,7 +254,7 @@ final class Build27InboxAnswersTests: XCTestCase {
         let sent = await model.respondApprovalNow(item: card, action: .approve, client: host.client, shown: shown(listed, host, model))
         XCTAssertTrue(sent)
         _ = await open(listed, host, model)
-        XCTAssertEqual(model.access(for: listed, client: host.client).state, .answered)
+        XCTAssertEqual(model.access(for: listed, client: host.client).state, .resolved)
 
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "b27-refused")), store = RefusedOfflineApprovalStore(defaults: defaults)
         defer { defaults.removePersistentDomain(forName: "b27-refused") }
@@ -266,7 +266,7 @@ final class Build27InboxAnswersTests: XCTestCase {
         }
         refuse("a")
         _ = await open(listed, host, model)
-        XCTAssertEqual(model.access(for: listed, client: host.client).state, .answered, "another request was refused")
+        XCTAssertEqual(model.access(for: listed, client: host.client).state, .resolved, "another request was refused")
         refuse("a1")
         let again = await open(listed, host, model)
         XCTAssertTrue(again.canOperate)
@@ -314,7 +314,7 @@ final class Build27InboxAnswersTests: XCTestCase {
         host.server.readFails = true
         let listed = try await host.list(Host.summary("resend", "Lost"))
         _ = await open(listed, host, model)
-        XCTAssertEqual(model.access(for: listed, client: host.client).state, .failed(.unreachable))
+        XCTAssertEqual(model.access(for: listed, client: host.client).state, .unreachable)
         host.server.readFails = false
         host.server.lines = [Host.opened(1, "resend:r1", "resend", "Lost")]
         let card = await open(listed, host, model)
@@ -347,7 +347,7 @@ final class Build27InboxAnswersTests: XCTestCase {
         let listed = try await host.list(Host.summary("approval", "Run a command"))
         let card = await open(listed, host, model)
         XCTAssertFalse(card.canOperate)
-        XCTAssertEqual(model.access(for: listed, client: host.client).state, .failed(.closed))
+        XCTAssertEqual(model.access(for: listed, client: host.client).state, .stale)
         do {
             try await host.client.resolveDecision(decisionID: listed.id, action: .approve)
             XCTFail("a summary has no request to answer")
@@ -364,7 +364,7 @@ final class Build27InboxAnswersTests: XCTestCase {
         let sent = await model.submitAnswers(item: card, routes: host.routes, shown: shown(card, host, model))
         XCTAssertTrue(sent)
         let after = await open(listed, host, model)
-        XCTAssertEqual(model.access(for: listed, client: host.client).state, .answered)
+        XCTAssertEqual(model.access(for: listed, client: host.client).state, .resolved)
         XCTAssertFalse(after.canOperate)
     }
 

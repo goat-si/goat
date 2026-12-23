@@ -4,6 +4,7 @@ import Foundation
 /// Data's indices, including when the caller supplies a borrowed slice or nested object.
 struct McpObject {
   let data: Data
+  private let range: Range<Int>
   private let members: [String: Member]
 
   private struct Member {
@@ -16,6 +17,8 @@ struct McpObject {
     "requestId", "code", "message", "structuredContent", "content", "pid", "window_id",
     "since", "invalidated_snapshot_ids", "session", "timeout_ms",
     "operation", "item", "menu_item", "open_handle",
+    "inputSchema", "properties", "if_ax_revision", "ax_revision", "snapshot_id", "since_status",
+    "degraded", "degraded_reason", "truncated", "isError",
   ]
   private static let keyLength = keys.map(\.utf8.count).max() ?? 0
 
@@ -56,6 +59,7 @@ struct McpObject {
     }
     guard let selected else { return nil }
     self.data = data
+    self.range = range
     members = selected
   }
 
@@ -86,6 +90,39 @@ struct McpObject {
     result.append(value)
     result.append(contentsOf: data[span.upperBound...])
     return result
+  }
+
+  /// The backing data with one more member at the start of this object.
+  func inserting(_ key: String, value: Data) -> Data {
+    guard let open = data[range].firstIndex(of: 0x7b) else { return data }
+    let space: [UInt8] = [0x20, 0x09, 0x0a, 0x0d]
+    let empty = data[(open + 1)..<range.upperBound].first { !space.contains($0) } == 0x7d
+    var result = Data(data[...open])
+    result.append(Data(("\"" + key + "\":").utf8))
+    result.append(value)
+    if !empty { result.append(0x2c) }
+    result.append(contentsOf: data[(open + 1)...])
+    return result
+  }
+
+  /// Where the objects of an array are. Other values are skipped.
+  static func objects(in data: Data, array: Range<Int>) -> [Range<Int>] {
+    guard array.lowerBound >= data.startIndex, array.upperBound <= data.endIndex else { return [] }
+    return data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> [Range<Int>] in
+      var scanner = Scanner(bytes: bytes, cursor: array.lowerBound - data.startIndex,
+        end: array.upperBound - data.startIndex)
+      guard scanner.take(0x5b) else { return [] }
+      var found: [Range<Int>] = []
+      while true {
+        scanner.whitespace()
+        guard let value = scanner.valueSpan() else { return found }
+        if bytes[value.lowerBound] == 0x7b {
+          found.append((value.lowerBound + data.startIndex)..<(value.upperBound + data.startIndex))
+        }
+        scanner.whitespace()
+        guard scanner.take(0x2c) else { return found }
+      }
+    }
   }
 
   private struct Scanner {

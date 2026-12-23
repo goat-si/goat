@@ -18,10 +18,10 @@ public enum IncomingPenLinkState: Sendable, Equatable {
 public struct HubRemovalPrompt: Sendable, Equatable {
     public let label: String
     public let notice: String
-    public var title: String { "Remove \(label)?" }
-    public var message: String { "The new hub is connected. \(notice)" }
-    public var keepTitle: String { "Keep \(label)" }
-    public static let removeTitle = "Remove"
+    public var title: String { GoatL10n.sourceText("Remove \(label)?") }
+    public var message: String { GoatL10n.sourceText("The new hub is connected.") + " " + notice }
+    public var keepTitle: String { GoatL10n.sourceText("Keep \(label)") }
+    public static var removeTitle: String { GoatL10n.sourceText("Remove") }
 }
 
 public enum PairingFeedback: Sendable, Equatable {
@@ -148,7 +148,7 @@ public final class PairingViewModel: Identifiable {
     }
 
     /// With nothing paired when the page opened, it is about the first machine until the page is left, also for a link.
-    public var title: String { PairingCopy.title(for: isFirstConnection ? .hub : intent) }
+    public var title: String { PairingCopy.title(for: isFirstConnection ? .hub : intent, hasMachines: !machines.isEmpty || !pairedMachines.isEmpty) }
     public var scanHint: String { PairingCopy.scanHint(for: intent) }
     var selectingHub: Bool { intent == .hub || intent == .changeHub }
     public var cameraAvailable: Bool { services.camera.isCameraAvailable }
@@ -242,7 +242,7 @@ public final class PairingViewModel: Identifiable {
             pairingReady = true
             noteFirstConnection()
         } catch {
-            hubLoadError = "Couldn't load the saved hub. Reopen this screen to try again."
+            hubLoadError = GoatL10n.sourceText("Couldn't load the saved hub. Reopen this screen to try again.")
         }
         if pairingReady && openedIntent == nil {
             openedIntent = ConnectHubIntent.resolve(requested: route.intent, routeFor: route.routeFor, savedEnvironmentCount: machines.count)

@@ -6,13 +6,16 @@ struct PairingManualSection: View {
     @Environment(\.locale) private var locale
     @Bindable var viewModel: PairingViewModel
 
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+    private func localized(_ english: GoatL10nSourceText) -> String { GoatL10n.sourceText(english, locale: effectiveLocale) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Button {
                 viewModel.toggleAdvanced()
             } label: {
                 HStack {
-                    Text("Advanced")
+                    Text(localized("Advanced"))
                         .font(.callout)
                         .foregroundStyle(palette.foreground.color)
                     Spacer()
@@ -26,7 +29,7 @@ struct PairingManualSection: View {
                 .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
             }
             .buttonStyle(.plain)
-            .accessibilityValue(viewModel.advancedExpanded ? "Expanded" : "Collapsed")
+            .accessibilityValue(viewModel.advancedExpanded ? localized("Expanded") : localized("Collapsed"))
 
             if viewModel.advancedExpanded {
                 expanded
@@ -39,7 +42,7 @@ struct PairingManualSection: View {
             caption(GoatL10n.string(.pairingPasteLink, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), medium: true)
             fieldGroup {
                 PairingInputRow(
-                    label: "Pen link",
+                    label: localized("Pen link"),
                     placeholder: "goat2://pair?pen=…",
                     text: Binding(get: { viewModel.penLinkInput }, set: { viewModel.penLinkChanged($0) }),
                     isURL: true,
@@ -47,11 +50,11 @@ struct PairingManualSection: View {
                     onTyping: { viewModel.setTyping($0, in: .link) }
                 )
             }
-            PairingPillButton(title: "Pair with link", tone: .primary, isDisabled: viewModel.penLinkSubmitDisabled) {
+            PairingPillButton(title: localized("Pair with link"), tone: .primary, isDisabled: viewModel.penLinkSubmitDisabled) {
                 Task { await viewModel.submitPenLink() }
             }
             .padding(.horizontal, 4)
-            caption("Paste a goat2://pair?pen=… link from GOAT Desktop to verify a 6-digit code without using the camera.")
+            caption(localized("Paste a goat2://pair?pen=… link from GOAT Desktop to verify a 6-digit code without using the camera."))
         }
     }
 

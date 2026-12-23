@@ -68,3 +68,15 @@ it("scopes a host close event to its thread, including a tab not yet opened loca
   expect(isAgentBrowserTabClosed(useAgentBrowserSessions.getState().closedTabs, "thread-2", "tab-1")).toBe(false);
   expect(useAgentBrowserSessions.getState().sessions[runtimeTabId]).toBeDefined();
 });
+
+it("a tab the agent gave back shows again once the host reports it in use", () => {
+  const runtimeTabId = JSON.stringify(["goat2-local", "thread-1", null, "mine"]);
+  const closed = () => isAgentBrowserTabClosed(useAgentBrowserSessions.getState().closedTabs, "thread-1", runtimeTabId);
+  useAgentBrowserSessions.getState().close(runtimeTabId, "thread-1");
+  useAgentBrowserSessions.getState().close(JSON.stringify(["goat2-local", "thread-1", null, "other"]), "thread-1");
+  expect(closed()).toBe(true);
+  useAgentBrowserSessions.getState().reopened(runtimeTabId, "thread-2");
+  useAgentBrowserSessions.getState().reopened(runtimeTabId, "thread-1");
+  expect(closed()).toBe(false);
+  expect(isAgentBrowserTabClosed(useAgentBrowserSessions.getState().closedTabs, "thread-1", "other")).toBe(true);
+});

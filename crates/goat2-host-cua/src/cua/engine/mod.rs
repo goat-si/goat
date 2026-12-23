@@ -100,6 +100,7 @@ use super::refusal_routing::{
     project_safe_next_call,
 };
 use super::screen_error::{ScreenRunError, fail};
+use crate::screen::app_basis::answered_from_notifications;
 use crate::screen::app_port::{
     AppAvailabilityDiagnostic, AppAvailabilityReason, AppCallCtx, AppEngine, AppError, AppImage,
     AppMethod, AppReadiness, AppReply, CuaActivityState, Effect, TurnEndReason,
@@ -113,6 +114,7 @@ mod bind;
 mod cached_zoom;
 mod call;
 mod callbacks;
+mod closed_menu;
 mod construct;
 mod cursor_targets;
 mod driver_adapters;
@@ -520,6 +522,8 @@ struct Inner {
     ephemeral_frames: crate::cua::desktop::ephemeral_screenshot::EphemeralScreenshotStore,
     active_recordings: crate::cua::native_recording::ActiveNativeRecordingTracker,
     silent_freeze: crate::cua::desktop::silent_freeze::SilentFreezeTracker,
+    /// Whether the timer that forgets old screenshot fingerprints runs.
+    shot_sweep: bool,
 }
 
 impl Inner {
@@ -742,6 +746,8 @@ pub struct CuaAppEngine {
     helper_escape_tap: Arc<callbacks::HelperEscapeTap>,
     /// The system clipboard's change counter (same-cell paste ownership).
     pasteboard: Arc<dyn crate::cua::desktop::clipboard_owner::PasteboardChangeCount>,
+    /// Presses closed menu items through the macOS helper.
+    closed_menu: Arc<dyn closed_menu::ClosedMenuRpc>,
     /// Live broadcast of `CuaActivityState` for lifecycle status & NDJSON event stream.
     activity_tx: tokio::sync::watch::Sender<CuaActivityState>,
     /// Timeout waiting for fd 3 overlay hide `ack` before screenshot capture (default 250ms).

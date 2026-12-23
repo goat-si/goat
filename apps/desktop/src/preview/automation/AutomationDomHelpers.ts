@@ -25,6 +25,8 @@ export interface LiveSession {
   readonly isDevToolsOpened: () => boolean;
   readonly send: DebuggerSend;
   readonly sendMain?: DebuggerSend;
+  /** Never refused, also when the agent just lost the tab: undoes what the helper itself pressed or switched on, nothing else. */
+  readonly letGo?: { readonly send: DebuggerSend; readonly sendMain: DebuggerSend };
   readonly onMessage?: (listener: (event: unknown, method: string, params: unknown, sessionId?: string) => void) => void;
   readonly offMessage?: (listener: (event: unknown, method: string, params: unknown, sessionId?: string) => void) => void;
   readonly runAsAgentInput?: <T>(opts: { readonly kind: "pointer" | "key" }, fn: () => Promise<T>) => Promise<T>;
