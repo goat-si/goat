@@ -20,6 +20,7 @@ final class ConnectAppsSignInTests: XCTestCase {
         var reads = 0
         var address: String
         var refusal: (any Error)?
+        var refusesDetails = false
         var session: @MainActor (Computer) async throws -> String = { _ in "goat2://oauth/connector-callback?state=s1&result=ok" }
         init(_ connectors: [SettingsBotConnector], address: String = ConnectAppsSignInTests.hosted) { self.connectors = connectors; self.address = address }
         func signedIn(_ id: String) { connectors = connectors.map { $0.id == id ? F.connector(id, accounts: [F.account()]) : $0 } }
@@ -51,7 +52,11 @@ final class ConnectAppsSignInTests: XCTestCase {
                 if case .startOAuth = action { return URL(string: computer.address) }
                 return nil
             },
-            openURL: { computer.inBrowser.append($0) }, performDetail: { computer.details.append($0); computer.signedIn("notion") }, signIn: flow
+            openURL: { computer.inBrowser.append($0) }, performDetail: {
+                computer.details.append($0)
+                if computer.refusesDetails { throw GoatCoreError.rpcFailure(message: "The link is too old.") }
+                computer.signedIn("notion")
+            }, signIn: flow
         )
         await model.refresh()
         return model
@@ -222,6 +227,28 @@ final class ConnectAppsSignInTests: XCTestCase {
         XCTAssertEqual(state(model), .notConnected)
     }
 
+    func testStartingAnotherAppForgetsTheLastCancelledOne() async {
+        let computer = Computer([fresh("notion"), fresh("linear")])
+        computer.session = { _ in throw SettingsChannelAuthorizationError.cancelled }
+        let model = await page(computer)
+        await model.signIn(to: "notion")
+        XCTAssertEqual(state(model), .cancelled)
+        await model.signIn(to: "linear")
+        XCTAssertEqual(state(model), .notConnected)
+        XCTAssertEqual(state(model, "linear"), .cancelled)
+    }
+
+    func testARefusedAddressIsNoSuccessForAnAppThatWasConnected() async {
+        let computer = Computer([F.connector("notion", accounts: [F.account()])], address: Self.loopback)
+        computer.refusesDetails = true
+        let model = await page(computer, reaches: false)
+        await model.signIn(to: "notion")
+        let taken = await model.submitGuideAddress(Self.pasted)
+        XCTAssertFalse(taken)
+        XCTAssertNotNil(model.signIn.guideError)
+        XCTAssertNotNil(model.signIn.attempt, "the guide stays open")
+    }
+
     // MARK: Google's question before the sign-in
 
     func testGoogleOpensNothingBeforeThePersonAgrees() async {
@@ -243,7 +270,7 @@ final class ConnectAppsSignInTests: XCTestCase {
         computer.session = { _ in throw SettingsChannelAuthorizationError.cancelled }
         let model = await page(computer)
         await model.signIn(to: "google-calendar")
-        await model.agreeToGoogleConsent("google-calendar")
+        await model.agreeToGoogleConsent("google-calendar", to: .unknown)
         XCTAssertEqual(computer.opened.count, 1)
         await model.signIn(to: "google-calendar")
         XCTAssertNil(model.signIn.sheet)
@@ -253,7 +280,7 @@ final class ConnectAppsSignInTests: XCTestCase {
     func testAgreeingNeedsTheQuestionOnScreen() async {
         let computer = Computer([fresh("gmail")])
         let model = await page(computer)
-        await model.agreeToGoogleConsent("gmail")
+        await model.agreeToGoogleConsent("gmail", to: .unknown)
         XCTAssertTrue(computer.sent.isEmpty)
         await model.signIn(to: "gmail")
         XCTAssertNotNil(model.signIn.sheet)
@@ -264,7 +291,7 @@ final class ConnectAppsSignInTests: XCTestCase {
         computer.session = { $0.signedIn("gmail"); return "goat2://oauth/connector-callback?state=s1&result=ok" }
         let model = await page(computer)
         await model.signIn(to: "gmail")
-        await model.agreeToGoogleConsent("gmail")
+        await model.agreeToGoogleConsent("gmail", to: .unknown)
         XCTAssertEqual(state(model, "gmail"), .connected)
         // Signed out on the computer, not on this phone.
         computer.connectors = [F.connector("gmail", state: "needs_auth", health: "needs_auth", accounts: [F.account(needsSignIn: true)])]

@@ -1,9 +1,12 @@
+import CryptoKit
 import Foundation
 
 extension SettingsGoogleAITransfer {
     /// Names exactly what a person agrees to. Another AI, account, plan or policy has another key.
+    /// It is kept on the phone, so it is a digest.
     var consentKey: String {
-        ([policy.rawValue] + (fingerprint.map { [$0] } ?? [providerID, accountID, planTier].map { $0 ?? "" })).joined(separator: "\n")
+        let parts = [policy.rawValue] + (fingerprint.map { [$0] } ?? [providerID, accountID, planTier].map { $0 ?? "" })
+        return SHA256.hash(data: Data(parts.joined(separator: "\n").utf8)).map { String(format: "%02x", $0) }.joined()
     }
     var needsConsent: Bool { policy == .personalPlan || policy == .commercial }
     var offersPaidKey: Bool { policy == .blocked && reason == "gemini_api_key_unverified_billing" && canAttestPaidKey && providerInstanceID != nil && fingerprint != nil }
@@ -81,7 +84,10 @@ extension SettingsBotConnectorsModel {
     func googleTransfers(_ connectorID: String) -> [SettingsGoogleAITransfer] {
         guard case let .detailed(_, bots, _, _, _, catalog) = snapshot else { return [.unknown] }
         let usual = catalog.aiTransfer ?? .unknown
-        let used = bots.filter { ($0.connectorAccess[connectorID] ?? $0.defaultAccess) != .off }.map { catalog.aiTransferPerBot[$0.id] ?? usual }
+        // Without the list of bots, any of them may use the app.
+        let used = catalog.botsAreKnown
+            ? bots.filter { ($0.connectorAccess[connectorID] ?? $0.defaultAccess) != .off }.map { catalog.aiTransferPerBot[$0.id] ?? usual }
+            : [usual] + catalog.aiTransferPerBot.sorted { $0.key < $1.key }.map(\.value)
         var seen: Set<String> = []
         return (used.isEmpty ? [usual] : used).filter { seen.insert($0.consentKey).inserted }
     }
@@ -110,9 +116,16 @@ extension SettingsBotConnectorsModel {
     /// Google data needs the person's agreement before a sign-in opens. True when it may open now. Otherwise the question
     /// is on screen, and nothing has been sent to the computer.
     func googleConsentAllows(_ connectorID: String) -> Bool {
-        let preset = connectors.first { $0.id == connectorID }?.catalogPresetID
-        guard ConnectAppsGoogle.isWorkspaceApp(connectorID: connectorID, presetID: preset) else { return true }
-        return askForGoogleConsent(connectorID, signsIn: true)
+        isGoogle(connectorID) ? askForGoogleConsent(connectorID, signsIn: true) : true
+    }
+
+    /// The same check for a try that already has an address, also when Google hides behind another name.
+    func googleConsentCovers(_ connectorID: String, _ address: SettingsConnectorSignInAddress) -> Bool {
+        isGoogle(connectorID) || ConnectAppsGoogle.isSignInPage(address.url) ? askForGoogleConsent(connectorID, signsIn: true) : true
+    }
+
+    private func isGoogle(_ connectorID: String) -> Bool {
+        ConnectAppsGoogle.isWorkspaceApp(connectorID: connectorID, presetID: connectors.first { $0.id == connectorID }?.catalogPresetID)
     }
 
     @discardableResult
@@ -123,10 +136,10 @@ extension SettingsBotConnectorsModel {
         return false
     }
 
-    /// The only way consent is given: a tap on Agree under the question on screen.
+    /// The only way consent is given: a tap on Agree under the question on screen, about the AI that question named.
     @discardableResult
-    func agreeToGoogleConsent(_ connectorID: String) async -> Bool {
-        guard case let .googleConsent(connectorID, _, transfer, signsIn) = signIn.sheet, transfer.needsConsent else { return false }
+    func agreeToGoogleConsent(_ connectorID: String, to transfer: SettingsGoogleAITransfer) async -> Bool {
+        guard case .googleConsent(connectorID, _, transfer, let signsIn) = signIn.sheet, transfer.needsConsent else { return false }
         signIn.consent.grant(
             transfer.consentKey, computerID: selectedComputerID, connectorID: connectorID,
             current: Set(googleTransfers(connectorID).map(\.consentKey))
@@ -165,8 +178,7 @@ extension SettingsBotConnectorsModel {
     /// answer now shows whether the AI changed in the meantime.
     private func deliverGoogleConsent(_ connectorID: String) async -> ConsentDelivery {
         let computerID = selectedComputerID, agreed = agreed(connectorID)
-        let preset = connectors.first { $0.id == connectorID }?.catalogPresetID
-        guard !agreed.isEmpty || ConnectAppsGoogle.isWorkspaceApp(connectorID: connectorID, presetID: preset) else { return .recorded }
+        guard !agreed.isEmpty || isGoogle(connectorID) else { return .recorded }
         signIn.consent.track(computerID: computerID, connectorID: connectorID)
         for transfer in googleTransfers(connectorID) where agreed.contains(transfer.consentKey) {
             guard let fingerprint = transfer.fingerprint else { continue }

@@ -153,6 +153,9 @@ struct ConnectAppsPageView: View {
                 }
             }
             .disabled(model.busy)
+            if app.canChangeClient, connector.enabled, model.canStartOAuth, !app.isUnavailable, app.state != .pendingApproval {
+                quiet(.changeClient) { leaveAnd { model.showGoogleSetup(connector.id) } }
+            }
             if canOpenSettings, app.isInstalled {
                 quiet(.botAccess) { leaveAnd { openSettings(.settingsConnectors) } }
             }

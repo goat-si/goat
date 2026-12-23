@@ -552,6 +552,7 @@ final class SettingsBotConnectorsModel {
             let url = try await send(action)
             guard revision == actionRevision else { return false }
             if case let .revokeOAuth(server) = action {
+                if signIn.notice?.connectorID == server { dismissSignInNotice() }
                 await withdrawGoogleConsent(server)
                 guard revision == actionRevision else { return false }
             }
@@ -600,6 +601,7 @@ final class SettingsBotConnectorsModel {
     }
     var canOpenChannels: Bool { canOpen(.settingsChannels) }
     func openChannels() { if canOpenChannels { onOpen(SettingsRouteRequest(.settingsChannels)) } }
+    func clearError() { error = nil }
     func canOpenSettingsPage(_ name: SettingsRouteName) -> Bool { canOpen(name) }
     func openSettingsPage(_ name: SettingsRouteName) { if canOpen(name) { onOpen(SettingsRouteRequest(name)) } }
 

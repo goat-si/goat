@@ -308,6 +308,8 @@ public struct WorkspaceMachinePill: View {
     public let machine: MachineSummary?
     public let machines: [MachineSummary]
     public let selectedMachineName: String?
+    /// Two machines can share a name, so the compact style finds the picked one by id.
+    public let selectedMachineID: String?
     public let needsYouCount: Int
     public let isActive: Bool
     public let style: Style
@@ -320,6 +322,7 @@ public struct WorkspaceMachinePill: View {
         machine: MachineSummary?,
         machines: [MachineSummary] = [],
         selectedMachineName: String? = nil,
+        selectedMachineID: String? = nil,
         needsYouCount: Int = 0,
         isActive: Bool = false,
         style: Style = .full,
@@ -329,9 +332,14 @@ public struct WorkspaceMachinePill: View {
         self.machine = machine
         self.machines = machines
         self.selectedMachineName = selectedMachineName
+        self.selectedMachineID = selectedMachineID
         self.needsYouCount = needsYouCount
         self.isActive = isActive
         self.onTap = onTap
+    }
+
+    private var pickedMachine: MachineSummary? {
+        machines.first { selectedMachineID == nil ? $0.name == selectedMachineName : $0.id == selectedMachineID }
     }
 
     private var totalCount: Int {
@@ -426,6 +434,8 @@ public struct WorkspaceMachinePill: View {
                     .monospacedDigit()
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    // A count stays whole. A name may lose its end.
+                    .minimumScaleFactor(selectedMachineName == nil ? 0.6 : 1)
                     .foregroundStyle(isActive ? palette.primaryForeground.color : palette.foreground.color)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 11, weight: .semibold))
@@ -453,7 +463,7 @@ public struct WorkspaceMachinePill: View {
         let baseName = selectedMachineName ?? machine?.name ?? GoatL10n.string(.machinesAll, locale: locale)
         if style == .compact {
             // One picked machine is on or off. A count would be about the others.
-            if let picked = machines.first(where: { $0.name == selectedMachineName }) {
+            if let picked = pickedMachine {
                 return (picked.status.countsAsOnline ? ConnectAppsText.machineConnected : .machineDisconnected).format(locale, picked.name)
             }
             return ConnectAppsText.machinesConnected.format(locale, baseName, onlineCount, totalCount)
@@ -471,7 +481,7 @@ public struct WorkspaceMachinePill: View {
     var dot: Dot {
         guard totalCount > 0 else { return .muted }
         if needsYouCount > 0 { return .attention }
-        if style == .compact, let picked = machines.first(where: { $0.name == selectedMachineName }) {
+        if style == .compact, let picked = pickedMachine {
             return picked.status.countsAsOnline ? .online : .muted
         }
         return onlineCount > 0 ? .online : .muted
