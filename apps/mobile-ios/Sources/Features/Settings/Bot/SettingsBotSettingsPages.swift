@@ -289,12 +289,16 @@ struct SettingsBotChannelsPage: View {
 /// SettingsConnectorsRouteScreen.tsx:498-613.
 struct SettingsBotConnectorsPage: View {
     @Environment(\.goatPalette) private var palette
-    @Environment(\.openURL) private var openURL
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsBotConnectorsModel
+    @State private var showsConnectApps = false
+    private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                ConnectAppsEntryRow(showsDot: model.connectApps.showsReauthDot) { showsConnectApps = true }
                 SettingsConnectorComputerSection(model: model)
+                if let notice = model.signIn.notice { ConnectAppsNoticeCard(model: model, notice: notice) }
                 if let error = model.error {
                     if model.showsLoadedContent {
                         Text(error)
@@ -311,7 +315,7 @@ struct SettingsBotConnectorsPage: View {
                             Button {
                                 Task { await model.refresh() }
                             } label: {
-                                SettingsOutlinedPillLabel(title: "Try again")
+                                SettingsOutlinedPillLabel(title: ConnectAppsText.actionRetry.string(language))
                             }
                             .buttonStyle(.plain)
                         }
@@ -320,17 +324,17 @@ struct SettingsBotConnectorsPage: View {
                 if let snapshot = model.snapshot {
                     switch snapshot {
                     case .noComputer:
-                        Text("Pair a computer to manage personal connectors, OAuth sign-in, and standing grants.")
+                        Text(ConnectAppsText.noComputerBody.string(language))
                             .font(.subheadline)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .fixedSize(horizontal: false, vertical: true)
                     case let .available(connectors):
                         SettingsConnectorDetails(model: model, connectors: connectors, bots: [], grants: [], approvals: [], builtIns: [])
-                    case let .detailed(connectors, bots, grants, approvals, builtIns):
+                    case let .detailed(connectors, bots, grants, approvals, builtIns, _):
                         SettingsConnectorDetails(model: model, connectors: connectors, bots: bots, grants: grants, approvals: approvals, builtIns: builtIns)
                     }
                 } else if model.error == nil {
-                    Text("Loading connectors...")
+                    Text(ConnectAppsText.loading.string(language))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -343,16 +347,14 @@ struct SettingsBotConnectorsPage: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .navigationTitle("Connectors")
+        .navigationTitle(GoatL10n.string(forKey: "settings_connectors", defaultValue: "Connectors", locale: language))
         .tint(palette.primary.color)
-        .onOpenURL { url in Task { await model.handleOAuthReturn(url) } }
+        .connectorSignInSheets(model, isActive: !showsConnectApps) { model.openSettingsPage(.settingsGoatBot) }
+        .connectAppsSheet(isPresented: $showsConnectApps, model: model) { name in
+            // This is that page already.
+            if name != .settingsConnectors { model.openSettingsPage(name) }
+        }
         .task {
-            model.setOpenURL { url in
-                let accepted = await withCheckedContinuation { continuation in
-                    openURL(url) { continuation.resume(returning: $0) }
-                }
-                if !accepted { throw GoatCoreError.rpcFailure(message: "Could not open browser") }
-            }
             await model.refresh()
         }
     }

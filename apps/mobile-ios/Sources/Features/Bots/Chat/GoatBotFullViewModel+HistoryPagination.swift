@@ -343,7 +343,10 @@ extension GoatBotFullViewModel {
         var listIndex: [String: Int] = [:]
         for (position, item) in chatListItems.enumerated() {
             switch item {
-            case .row(let row, _): listIndex[row.id] = position
+            case .row(let row, _):
+                listIndex[row.id] = position
+                // One row holds all the messages another bot sent back to back.
+                if case .peer(let update) = row.kind { for message in update.messages { listIndex[message.id] = position } }
             case .workResults(let rows, _): for row in rows { listIndex[row.id] = position }
             case .dayStamp, .unreadDivider: break
             }
@@ -355,7 +358,8 @@ extension GoatBotFullViewModel {
     func refreshFeedRow(at rowIndex: Int) {
         let row = rows[rowIndex]
         rowsRevision &+= 1
-        guard let position = feedIndexByRowID[row.id],
+        // A folded row stands for several messages.
+        guard !row.isPeer, let position = feedIndexByRowID[row.id],
               case .row(_, let group) = feedItems[position],
               let listPosition = chatListIndexByRowID[row.id],
               case .row(_, let listGroup) = chatListItems[listPosition] else {

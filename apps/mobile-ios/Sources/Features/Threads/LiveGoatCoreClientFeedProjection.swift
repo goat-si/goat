@@ -127,7 +127,7 @@ enum LiveGoatCoreClientFeedProjection {
                     ),
                     inputAttribution: resolved.attribution,
                     scheduledTaskId: resolved.scheduledTaskId
-                )
+                ).sent(byThread: LiveGoatCoreClientProjections.recordedSender(entry, attribution: resolved.attribution, inherited: nil))
                 let intent = Self.projectedUserIntent(entry["mode"] as? String ?? entry["inputIntent"] as? String)
                 entries.append(.message(ThreadFeedMessage(
                     item: item, runID: runID, intent: intent, createdAt: activityDate, updatedAt: entryUpdatedAt ?? activityDate
@@ -157,7 +157,7 @@ enum LiveGoatCoreClientFeedProjection {
                     ),
                     inputAttribution: resolved.attribution,
                     scheduledTaskId: resolved.scheduledTaskId
-                )
+                ).sent(byThread: LiveGoatCoreClientProjections.recordedSender(entry, attribution: resolved.attribution, inherited: inherited))
                 guard !item.body.isEmpty || !item.attachments.isEmpty else { continue }
                 let intent = Self.projectedUserIntent(entry["inputIntent"] as? String ?? entry["mode"] as? String)
                 entries.append(.message(ThreadFeedMessage(
