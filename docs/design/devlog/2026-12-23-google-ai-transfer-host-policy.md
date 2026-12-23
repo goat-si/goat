@@ -86,6 +86,29 @@ return Workspace data and is checked.
 `turn_model` is the last check before a provider sees thread content, so it also covers queued input,
 restarts and policy changes made after a switch.
 
+## Refusals (stable codes)
+
+| Case | Status | Code |
+|---|---|---|
+| Fingerprint sent by the client is not the current one | 409 | `google_ai_transfer_fingerprint_stale` |
+| Blocked sign-in (Gemini key without attestation, Antigravity personal) | 403 | `google_ai_transfer_blocked`, with `reason` |
+| No stored consent for this connector and fingerprint | 403 | `google_ai_transfer_consent_required` |
+| Policy, taint or key store could not be read or written | 503 | `google_ai_transfer_unavailable` |
+
+HTTP routes put the code in `code`. The MCP gateway puts it in `error`, as its other refusals do.
+
+## Additions from the coordinator (2026-12-23)
+
+- Both commands are also mounted on the owner-phone router, behind the same owner and scope check as
+  the other connector routes, and listed in `goat2-client-core/src/contract_verify/http.rs`.
+- Pass `--disable-telemetry` to the managed `agy_acp_server` when that version supports it, with a
+  test. This does not unblock `oauth-personal`.
+- A Google Workspace server that answers HTTP 429 or `RESOURCE_EXHAUSTED` gives
+  `google_quota_exceeded` with a plain message and no upstream body. Google uses the same answer for
+  short rate limits and daily limits, so the message says "today" only when the upstream error names a
+  daily limit.
+- Deleting data on disconnect runs in another lane.
+
 ## Questions for the audit
 
 1. OpenCode and Pi can hold several model providers in one instance. Is the model prefix enough, given
