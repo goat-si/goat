@@ -39,6 +39,13 @@ extension LiveGoatCoreClient: InboxRequestLoading {
         for item: InboxDecisionItem, threadID: String, machineID: String?, keeping: String?, answered: [String]
     ) async throws -> InboxLoadedRequest {
         guard let row = inboxRow(for: item), let listed = frames.inboxMeta(of: row) else { throw InboxRequestLoadError.closed }
+        // The thread is read the way the answer goes. A paired computer that is away is reached through the hub that lists it.
+        var (threadID, machineID) = (threadID, machineID)
+        if let machine = row.routeMachine {
+            let remote = inboxEncodeRemoteMachineThreadID(nodeID: machine.nodeId, rawThreadID: row.threadId)
+            threadID = HostScopedThreadID.format(environmentID: row.routeEnvironmentId, threadID: remote)
+            machineID = row.routeEnvironmentId
+        }
         let wanted = FfiInboxListedRequest(requestId: row.requestId, kind: row.facts.kind, words: [item.title, item.summary])
         var detail = try await loadThreadDetail(threadID: threadID, machineID: machineID)
         guard !detail.isMachineOffline else { throw GoatCoreError.environmentOffline(environmentID: item.machineID) }
