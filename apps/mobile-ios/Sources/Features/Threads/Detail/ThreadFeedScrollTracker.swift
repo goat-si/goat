@@ -176,6 +176,12 @@ final class ThreadFeedScrollTracker {
         return endFollow.isSettling != wasSettling
     }
 
+    /// The rescue is over. Where it left the feed counts again, also when nothing moves any more.
+    func rescueEnded() {
+        blankRescue = nil
+        if let lastState { handleGeometryChange(lastState) }
+    }
+
     func consumeFindReveal(_ currentReveals: Int) -> Bool {
         guard currentReveals != handledFindReveals else { return false }
         handledFindReveals = currentReveals

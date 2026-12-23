@@ -488,7 +488,8 @@ public struct ThreadFeedScrollView: View {
                         scrollTracker.places.correct(to: place)
                     }
                     // What was held back meanwhile, such as following a reply that grew. The rescue is over, or it would hold this back too.
-                    scrollTracker.blankRescue = nil
+                    scrollTracker.rescueEnded()
+                    syncFeedEnd()
                     if scrollTracker.endFollow.isFollowing, scrollTracker.lastState?.atBottom == false { scheduleCoalescedScrollToBottom(proxy: proxy) }
                     return
                 }

@@ -120,11 +120,19 @@ public enum InAppWebLinkOpener {
         parts.port = nil
         parts.user = nil
         parts.password = nil
-        // A browser takes "." and ".." out of an address, also written as "%2e", before it asks for the page.
-        var segments: [String] = []
-        for segment in parts.path.lowercased().split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init) where segment != "." {
-            if segment == ".." { _ = segments.popLast() } else { segments.append(segment) }
+        // A browser takes "." and ".." out of an address, also written as "%2e", before it asks for the page. It counts empty
+        // segments, and "%2f" is no separator to it.
+        var steps: [String] = []
+        for step in parts.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false).dropFirst() {
+            switch step.lowercased().replacingOccurrences(of: "%2e", with: ".") {
+            case ".": continue
+            case "..": _ = steps.popLast()
+            default: steps.append(String(step))
+            }
         }
+        // The site may read what is left more freely.
+        let segments = steps.flatMap { ($0.removingPercentEncoding ?? $0).lowercased().split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init) }
+        if segments.contains("..") { return true }
         parts.path = "/" + segments.joined(separator: "/")
         if let first = segments.first, ["approve", "web-login", "mesh-join", "connect-onboarding", "oauth", "pair"].contains(first) { return true }
         if segments.starts(with: ["settings", "auth"]) { return true }

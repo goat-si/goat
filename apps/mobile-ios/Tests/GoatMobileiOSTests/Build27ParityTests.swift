@@ -30,7 +30,8 @@ final class Build27ParityTests: XCTestCase {
         XCTAssertEqual(open("https://user:pw@goat.si/pair?code=abc"), .refused)
         XCTAssertEqual(open("https://goat.si//pair?code=abc"), .refused)
         XCTAssertEqual(open("https://goat.si/%70air?code=abc"), .refused)
-        for hidden in ["./pair?code=abc", "x/../pair?code=abc", "%2e/pair?code=abc", "x/%2E%2e/approve/1", "../web-login?token=x", "threads/env-1/x/../thr-1/git-confirm"] {
+        for hidden in ["./pair?code=abc", "x/../pair?code=abc", "%2e/pair?code=abc", "x/%2E%2e/approve/1", "../web-login?token=x", "threads/env-1/x/../thr-1/git-confirm",
+                       "pair//..?code=abc", "pair/x%2f../..?code=abc", "pair/x%5c../..?code=abc", "approve//../", "x%2f..%2fpair"] {
             XCTAssertEqual(open("https://goat.si/\(hidden)"), .refused, hidden)
         }
     }
