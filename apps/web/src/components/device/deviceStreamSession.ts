@@ -12,7 +12,7 @@ import type { DevicePlatform, EnvironmentId } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 
 import { createHevcStreamClient } from "~/device/hevcStreamClient";
-import { physicalStreamReaction, type DeviceCurtain } from "./physicalStreamErrors";
+import { physicalStreamReaction, type DeviceCurtain } from "~/device/physicalStreamErrors";
 import {
   devicePhysicalAct,
   devicePhysicalInputTicket,
@@ -1167,6 +1167,8 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
               onMjpegFallback: (mjpegUrl) =>
                 update({ mjpegUrl, mjpegGeneration: state.mjpegGeneration + 1 }),
               onCanvasVideo: () => update({ mjpegUrl: null }),
+              onSnapshotFallback: (snapshotFallback) => update({ snapshotFallback }),
+              onCurtain: (curtain) => update({ curtain, ...(curtain ? { hasFrame: false } : {}) }),
               onInputConnected: applyInput,
             },
           );

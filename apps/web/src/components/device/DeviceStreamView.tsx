@@ -49,7 +49,7 @@ import { preloadPhoneViewer } from "./DevicePhoneViewport";
 import { useDocumentVisible } from "./useDocumentVisible";
 import { useElementVisible } from "~/components/device/useElementVisible";
 import { useEscapeLayer } from "~/cua/useEscapeLayer";
-import { DeviceCurtainView } from "./DeviceCurtainView";
+import { DeviceCurtainView } from "~/device/DeviceCurtainView";
 import { DeviceLoadingView } from "./DeviceLoadingView";
 import type { DeviceAxElement } from "./deviceHubApi";
 import { androidFoldViewAtom, deviceAxElementsAtom } from "./deviceHubAtoms";

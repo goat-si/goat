@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { HevcStreamOptions } from "~/device/hevcStreamClient";
 import { deviceStreamSessionAtom } from "./deviceStreamSession";
-import { physicalStreamReaction } from "./physicalStreamErrors";
+import { physicalStreamReaction } from "~/device/physicalStreamErrors";
 
 const mock = vi.hoisted(() => ({
   hevc: null as HevcStreamOptions | null,

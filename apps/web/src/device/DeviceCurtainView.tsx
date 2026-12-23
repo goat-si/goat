@@ -1,4 +1,4 @@
-import { DeviceLoadingFrame } from "./DeviceLoadingView";
+import { DeviceLoadingFrame } from "~/components/device/DeviceLoadingView";
 import type { DeviceCurtain } from "./physicalStreamErrors";
 import { useWebT } from "~/device/webI18n";
 

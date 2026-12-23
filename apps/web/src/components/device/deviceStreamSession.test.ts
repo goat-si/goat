@@ -4,6 +4,7 @@ import { AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vitest";
 import type { DeviceFrameSink } from "~/device/frame.ts";
 import type { HevcStreamOptions } from "~/device/hevcStreamClient";
+import type { DeviceStreamEvents } from "~/device/stream.ts";
 
 const streamMock = vi.hoisted(() => ({
   start: vi.fn(),
@@ -900,6 +901,35 @@ describe("deviceStreamSessionAtom secure screen (M13)", () => {
     } finally {
       getContextSpy.mockRestore();
     }
+  });
+
+  it.each(["ios", "android"] as const)("reports snapshots and a held back screen of a virtual %s device", (platform) => {
+    streamMock.callbacks = null;
+    const registry = AtomRegistry.make();
+    const atom = deviceStreamSessionAtom({
+      environmentId: EnvironmentId.make("goat2-local"),
+      hostId: "local",
+      platform,
+      deviceId: "VIRTUAL-SNAPSHOTS",
+      access: { httpBase: "http://hub.test", wsBase: "ws://hub.test", query: {}, credentials: false },
+      viewId: "view-virtual-snapshots",
+    });
+    const unsub = registry.subscribe(atom, () => {});
+    registry.get(atom);
+    const events = streamMock.callbacks as unknown as DeviceStreamEvents;
+    const state = () => registry.get(atom).state;
+    events.onSnapshotFallback?.(true);
+    events.onStatus("streaming");
+    expect(state()).toMatchObject({ snapshotFallback: true, hasFrame: true, curtain: null });
+    events.onStatus("connecting");
+    events.onCurtain?.("locked");
+    // No old picture may stay under the explanation.
+    expect(state()).toMatchObject({ curtain: "locked", hasFrame: false, status: "connecting" });
+    events.onCurtain?.(null);
+    events.onStatus("streaming");
+    events.onSnapshotFallback?.(false);
+    expect(state()).toMatchObject({ curtain: null, hasFrame: true, snapshotFallback: false });
+    unsub();
   });
 
   it("falls back to bounded single-in-flight adaptive snapshots on video_stream_unavailable and stops cleanly on dispose", async () => {
