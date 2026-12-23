@@ -109,7 +109,7 @@ final class BotFaceTests: XCTestCase {
     func testWorkersCountAsTheyDoOnTheWeb() {
         let ended = [
             conversation(["status": "failed", "done": Int64(3)]),
-            conversation(["status": "idle", "latestAnswerExcerpt": "Done", "done": Int64(4)]),
+            conversation(["status": "idle", "latestAnswerExcerpt": "Done", "latestRunOutcome": "completed", "done": Int64(4)]),
             conversation(["status": "idle", "latestAnswerExcerpt": ""]),
         ]
         XCTAssertNil(BotFaceFacts.Work([]))

@@ -200,6 +200,23 @@ final class BotFaceOnScreenTests: XCTestCase {
         XCTAssertNil(track.wakeAt)
     }
 
+    func testOnlyWorkThatCompletedLooksHappy() {
+        let now = Date(timeIntervalSince1970: 1_798_000_000), end = Int64(now.timeIntervalSince1970 * 1000)
+        func shown(_ outcome: String, byWorker: Bool) -> BotFaceMotionState {
+            let ended = BotFaceFacts.Conversation(
+                card: ["status": outcome == "failed" ? "failed" : "idle", "latestAnswerExcerpt": "Half an", "latestRunOutcome": outcome],
+                createdAt: end, userMessageAt: nil, completedAt: end, updatedAt: end
+            )
+            let facts = byWorker ? BotFaceFacts(work: .init([ended])) : BotFaceFacts(conversation: ended)
+            return BotFaceTrack.next(after: nil, for: .init(state: .idle, place: .list, facts: facts), now: now.addingTimeInterval(1)).shown
+        }
+        for byWorker in [false, true] {
+            XCTAssertEqual(shown("completed", byWorker: byWorker), .finished)
+            XCTAssertEqual(shown("failed", byWorker: byWorker), .failed)
+            XCTAssertEqual(shown("stopped_by_person", byWorker: byWorker), .idle)
+        }
+    }
+
     func testAQueuedMessageIsReadForAWhile() {
         let now = Date(timeIntervalSince1970: 1_798_000_000)
         var queued = BotFaceFacts.Conversation()
