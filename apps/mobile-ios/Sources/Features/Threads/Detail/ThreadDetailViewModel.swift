@@ -234,8 +234,9 @@ public final class ThreadDetailViewModel {
         self.biometricAuthorizer = biometricAuthorizer
         self.resolveLinkedThread = resolveLinkedThread
         self.resolveDeliveryThread = resolveDeliveryThread
-        restoreDraft()
+        // Listening first: the saved drafts load in the background and can arrive between the two.
         observeDraftStoreErrors()
+        restoreDraft()
     }
 
     deinit {
