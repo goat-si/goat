@@ -2,7 +2,9 @@ package si.goat.mobile.features.secrets
 
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -29,6 +31,7 @@ import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.detail.ThreadDraftHandOver
 import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
 import si.goat.mobile.features.threads.detail.ThreadViewModel
 import si.goat.mobile.preview.PreviewGoatCoreClient
@@ -374,6 +377,44 @@ class SecretWiringTest {
             viewModel.sendMessage()
             assertEquals("Next", texts.last())
             assertFalse(texts.any { key in it })
+        } finally {
+            shared.clearThread(threadKey)
+        }
+    }
+
+    /** The composer is free again while the files of a message go up, long before its send ends. */
+    @Test
+    fun theNextMessageDoesNotNameTheKeysOfOneThatIsStillUploading() = runTest(UnconfinedTestDispatcher()) {
+        val base = PreviewGoatCoreClient()
+        val texts = mutableListOf<String>()
+        val uploaded = CompletableDeferred<Unit>()
+        val client = object : GoatCoreClient by base {
+            override suspend fun sendMessageWithOptions(
+                threadId: String, text: String, selection: ComposerSelection, attachments: List<ComposerAttachment>,
+            ): CoreActionResult {
+                texts += text
+                if (texts.size == 1) {
+                    currentCoroutineContext()[ThreadDraftHandOver]!!.onOutboxAccepted(releasesComposer = true)
+                    uploaded.await()
+                }
+                return CoreActionResult.Accepted
+            }
+        }
+        val threadKey = secretThreadKey(base.workspace.value.threads.first { it.id == "thread-m3b" }.environmentId, "thread-m3b")
+        val shared = PendingComposerSecretsStore.shared
+        try {
+            shared.add(threadKey, "API_KEY", key)
+            val viewModel = ThreadViewModel(threadId = "thread-m3b", coreClient = client, scope = backgroundScope)
+            viewModel.updateDraftText("With a photo")
+            viewModel.sendMessage()
+            assertEquals("", viewModel.uiState.value.draftText)
+            assertTrue(shared.unsentNames(threadKey).isEmpty())
+            shared.add(threadKey, "OTHER_KEY", "value-of-the-other")
+            viewModel.updateDraftText("The next one")
+            viewModel.sendMessage()
+            assertEquals(listOf("With a photo [secret:API_KEY]", "The next one [secret:OTHER_KEY]"), texts)
+            uploaded.complete(Unit)
+            assertTrue(shared.unsentNames(threadKey).isEmpty())
         } finally {
             shared.clearThread(threadKey)
         }
