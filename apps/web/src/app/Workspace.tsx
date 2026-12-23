@@ -113,7 +113,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const locale = useWebLocale();
   const webT = useWebT();
   const [ui, setUi] = useUi(store);
-  // ratchet-allow react-effect-hooks -- Artifact links and the shelf share one navigation destination.
+  // ratchet-allow react-effect-hooks -- Artifact links, the shelf and source threads navigate for the app's lifetime.
   useEffect(() => {
     const open = () => setUi({ mode: "artifacts" });
     const stopLink = onOpenInArtifacts((artifact) => {
@@ -121,10 +121,10 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       open();
     });
     const stopShelf = onOpenArtifactsStudio(open);
-    return () => { stopLink(); stopShelf(); };
+    // A source thread opens on the machine that owns it.
+    const stopSource = onOpenArtifactSourceThread((id, machine) => setUi({ mode: "threads", threadId: id && machine ? threadKey(id, machine) : id }));
+    return () => { stopLink(); stopShelf(); stopSource(); };
   }, [setUi]);
-  // ratchet-allow react-effect-hooks -- Route source-thread requests to the owning machine.
-  useEffect(() => onOpenArtifactSourceThread((id, machine) => setUi({ mode: "threads", threadId: id && machine ? threadKey(id, machine) : id })), [setUi]);
   // ratchet-allow react-effect-hooks -- Apply a revision request to the composer before navigating to its thread.
   useEffect(() => onRequestArtifactRevision((id, machine, prompt) => { appendArtifactRevisionDraft(id, prompt); setUi({ mode: "threads", threadId: id && machine ? threadKey(id, machine) : id }); }), [setUi]);
   // Media Studio: "Open in Studio" / Edit / Reuse from a chat card or the right panel switches to the Media page.
