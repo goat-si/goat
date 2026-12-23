@@ -8,7 +8,7 @@ enum InboxWireWords {
         return switch word.lowercased() {
         case "allow once": text("Allow once")
         case "allow session": text("Allow session")
-        case "always allow": text("Always allow")
+        case "always allow", "allow always": text("Always allow")
         case "decline": text("Decline")
         case "cancel": text("Cancel")
         case "continue": text("Continue")

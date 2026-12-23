@@ -119,7 +119,7 @@ extension PairingViewModel {
             guard isCurrentPen(attempt) else { return }
             penView = nil
             lastPairingCode = nil
-            penError = PairingCopy.penError(error as? PenPairingFailure ?? .message((error as? any LocalizedError)?.errorDescription ?? "Failed to pair with this machine."))
+            penError = PairingCopy.penError(error as? PenPairingFailure ?? .message((error as? any LocalizedError)?.errorDescription ?? GoatL10n.sourceText("Failed to pair with this machine.")))
             signal(.error)
             return
         }

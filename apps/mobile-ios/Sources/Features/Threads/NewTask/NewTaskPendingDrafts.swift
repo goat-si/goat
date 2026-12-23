@@ -80,10 +80,10 @@ public struct NewTaskPendingDraft: Identifiable, Equatable, Sendable {
     /// in the outbox (RN commits its outbox synchronously before returning, so it has no equivalent state).
     public var statusLabel: String {
         switch state {
-        case .draft: return "Draft"
-        case .queuedForReconnect: return "Sends on reconnect"
-        case .uploadFailed: return "Upload failed"
-        case .unresolvedSubmission: return "Not sent"
+        case .draft: return GoatL10n.sourceText("Draft")
+        case .queuedForReconnect: return GoatL10n.sourceText("Sends on reconnect")
+        case .uploadFailed: return GoatL10n.sourceText("Upload failed")
+        case .unresolvedSubmission: return GoatL10n.sourceText("Not sent")
         }
     }
 

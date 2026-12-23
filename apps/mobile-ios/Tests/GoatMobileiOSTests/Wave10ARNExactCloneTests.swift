@@ -152,7 +152,7 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         }
         XCTAssertEqual(
             workspace.accountMenuItems.map(\.title),
-            ["Account", "Paired hosts", "Pull requests", "Media Studio", "Usage", "Settings", "Pair a machine"]
+            ["Account", "Paired hosts", "Pull requests", "Media Studio", "Usage", "Settings", "Pair a computer"]
         )
         XCTAssertEqual(
             workspace.accountMenuItems.map(\.sfSymbol),

@@ -125,7 +125,7 @@ extension GoatRouteName {
         case .settingsDecisionInbox: return "Decision inbox"
         case .settingsLegal: return "Legal"
         case .connections: return isKo ? GoatL10n.string(.machinesConnectionsTitle, locale: locale) : "Environments"
-        case .connectionsNew, .pair: return isKo ? GoatL10n.string(.actionPairMachine, locale: locale) : "Pair a machine"
+        case .connectionsNew, .pair: return GoatL10n.sourceText("Pair a computer", locale: locale)
         default: return nil
         }
     }
