@@ -47,6 +47,10 @@ and what only they used are removed from `packages/goat2-client`, `packages/clie
 with their tests. None was called by shipped web or desktop code. No open pull request into `goat2` adds a use of a removed
 name (observed 2026-12-23, by comparing each diff).
 
+#7106 then moved bot and project code of `client-runtime` into `@goat2/client`, where the audit reads it. That showed 29 more
+exports only the phone used, the bot timeline builder among them. They are removed the same way. Tests of code the web still
+uses were kept or rewritten without the removed parts.
+
 Left for the client-runtime removal: session code that still writes state only the phone read (pool brain, git pull and
 text generation capability, the viewed environment and the foreground resume stagger that reads it).
 

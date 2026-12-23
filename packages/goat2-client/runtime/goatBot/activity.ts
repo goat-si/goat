@@ -8,8 +8,6 @@ import {
   type OrchestrationV2ThreadShell,
 } from "@goat2/contracts";
 
-import type { GoatBotItemReaders } from "./rowModel.ts";
-
 /**
  * What GOAT Bot's "..." says: reading the newest message, or how the work it acknowledged is going.
  * It reads the task's own updates, and from the worker only run status and pending requests, never
@@ -81,55 +79,6 @@ const RUN_STATUS_TEXT: Partial<Record<string, string>> = {
   running: "Working",
   waiting: "Waiting on other work",
 };
-
-/**
- * The newest acknowledged task still outstanding. An acknowledgement is a bot reply to one of the
- * person's messages that names the task; card order alone never ties work to a message.
- */
-export function goatBotActivityTask(input: {
-  readonly visibleTurnItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
-  readonly readers: GoatBotItemReaders;
-}): GoatBotActivityTask | null {
-  const chips = new Map<string, ChannelTaskChip>();
-  const acknowledged = new Map<string, number>();
-  const updates = new Map<string, string>();
-  const inputs = new Set<string>();
-  input.visibleTurnItems.forEach(({ item }, index) => {
-    if (item.type === "notification" && item.ledgerTask !== undefined) {
-      const previous = chips.get(item.ledgerTask.taskId);
-      if (previous === undefined || item.ledgerTask.taskVersion > previous.taskVersion) {
-        chips.set(item.ledgerTask.taskId, item.ledgerTask);
-      }
-      return;
-    }
-    if (item.type === "user_message") {
-      const requestKey = input.readers.message(item)?.requestKey;
-      if (requestKey) inputs.add(requestKey);
-      return;
-    }
-    if (item.type !== "assistant_message") return;
-    const presentation = input.readers.message(item);
-    const taskId = presentation?.taskId;
-    if (!presentation || !taskId) return;
-    if (presentation.replyToKey && inputs.has(presentation.replyToKey)) {
-      acknowledged.set(taskId, index);
-    } else if (
-      acknowledged.has(taskId) &&
-      (presentation.tone === "reply" || presentation.tone === "status") &&
-      item.text.trim() !== ""
-    ) {
-      updates.set(taskId, item.text);
-    }
-  });
-  let newest: { readonly chip: ChannelTaskChip; readonly index: number } | null = null;
-  for (const [taskId, index] of acknowledged) {
-    const chip = chips.get(taskId);
-    if (chip === undefined || !goatBotChipOutstanding(chip)) continue;
-    if (newest === null || index > newest.index) newest = { chip, index };
-  }
-  if (newest === null) return null;
-  return { chip: newest.chip, update: updates.get(newest.chip.taskId) ?? null };
-}
 
 /** Reading wins; otherwise what waits on the person, then the followed task's newest update. */
 export function goatBotActivity(input: {
