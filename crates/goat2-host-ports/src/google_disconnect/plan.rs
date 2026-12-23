@@ -194,10 +194,8 @@ pub(super) fn sessions_since(
             }
             LogEvent::SessionCleared(_) => current = None,
             LogEvent::BranchSwitched(e) => current.clone_from(&e.engine_ref),
-            LogEvent::RunStarted(e) => {
-                if e.engine_ref.is_some() {
-                    current.clone_from(&e.engine_ref);
-                }
+            LogEvent::RunStarted(e) if e.engine_ref.is_some() => {
+                current.clone_from(&e.engine_ref);
             }
             _ => {}
         }
