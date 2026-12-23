@@ -344,6 +344,7 @@
     <string name="notifications_generic_needs_attention">Requiere tu atención</string>
     <string name="notifications_generic_turn_finished">Turno terminado</string>
     <string name="notifications_generic_turn_failed">El turno falló</string>
+    <string name="notifications_generic_sealed">Nueva notificación</string>
     <string name="settings_host_setting_not_saved">La computadora no guardó el ajuste.</string>
 
     <!-- Diagnostics -->

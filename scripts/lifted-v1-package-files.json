@@ -145,7 +145,6 @@
       "src/errors/errorTrace.ts",
       "src/errors/index.ts",
       "src/errors/network.ts",
-      "src/errors/orchestration.ts",
       "src/errors/safeLog.ts",
       "src/errors/transport.test.ts",
       "src/errors/transport.ts",

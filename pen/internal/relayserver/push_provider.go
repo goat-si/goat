@@ -58,6 +58,8 @@ type PushMessage struct {
 	ThreadID      string
 	BotID         string
 	EnvironmentID string
+	// Sealed, when set, is all the adapters send besides the neutral fallback copy, the TTL and a clear's badge.
+	Sealed *PushSealedEnvelope
 }
 
 // PushTarget is one registered device.

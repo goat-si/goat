@@ -20,10 +20,6 @@
       "types": "./src/settings.ts",
       "import": "./src/settings.ts"
     },
-    "./voice": {
-      "types": "./src/voice.ts",
-      "import": "./src/voice.ts"
-    },
     "./relay": {
       "types": "./src/relay.ts",
       "import": "./src/relay.ts"
@@ -59,6 +55,10 @@
     "./connectAssurance": {
       "types": "./src/connectAssurance.ts",
       "import": "./src/connectAssurance.ts"
+    },
+    "./voice": {
+      "types": "./src/voice.ts",
+      "import": "./src/voice.ts"
     }
   },
   "scripts": {

@@ -18,8 +18,8 @@ fn workspace_root() -> PathBuf {
 }
 
 #[test]
-fn all_85_route_kinds_have_unique_snake_case_wire_types() {
-    assert_eq!(ALL_HOST_FRAME_ROUTE_KINDS.len(), 86);
+fn all_87_route_kinds_have_unique_snake_case_wire_types() {
+    assert_eq!(ALL_HOST_FRAME_ROUTE_KINDS.len(), 87);
     let mut seen = BTreeSet::new();
     for kind in ALL_HOST_FRAME_ROUTE_KINDS {
         let wire = kind.wire_type();
@@ -66,8 +66,8 @@ fn golden_host_frame_fixtures_all_route_without_drops() {
     }
 
     assert!(
-        routed_count >= 85,
-        "expected >= 86 fixtures, got {routed_count}"
+        routed_count >= 87,
+        "expected >= 87 fixtures, got {routed_count}"
     );
     // Every previously dropped mobile HostFrame must be present and routed cleanly:
     // - 19 dropped on Android (seq 802 P0-B1)

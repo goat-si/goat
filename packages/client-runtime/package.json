@@ -743,6 +743,10 @@
       "types": "./src/connection/resolver.ts",
       "default": "./src/connection/resolver.ts"
     },
+    "./connection/environment-loopback-url": {
+      "types": "./src/connection/environmentLoopbackUrl.ts",
+      "default": "./src/connection/environmentLoopbackUrl.ts"
+    },
     "./rpc/session": {
       "types": "./src/rpc/session.ts",
       "default": "./src/rpc/session.ts"

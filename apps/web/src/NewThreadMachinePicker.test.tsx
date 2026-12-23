@@ -9,7 +9,7 @@ import { NewThreadHero, useNewThreadTarget } from "./NewThreadHero";
 import { NewThreadToolbar } from "./NewThreadToolbar";
 import { setWebLocaleForTest } from "./i18n/index.ts";
 import { updateProjectOnHost } from "./state/projects";
-import { useHandleNewThread } from "./hooks/useHandleNewThread";
+import { useHandleNewThread } from "./palette/useHandleNewThread";
 import type { HostClient } from "./host/client";
 import { setGoat2RefsClient } from "./state/vcs";
 import { readGroupTarget } from "./sidebar/groupTargetMemory";

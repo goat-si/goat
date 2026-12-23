@@ -8,10 +8,38 @@ import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import { item, line } from "../host/fakeHost.ts";
 import { deriveMessagesTimelineRows } from "../components/chat/MessagesTimeline.logic.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../session-logic.ts";
+import type { LogLine } from "../host/wire.ts";
 import {
+  createComputerUseHistoryTracker,
   cuaHistoryEntryAttachmentId,
-  extractComputerUseHistoryEntries,
+  type ComputerUseHistoryEntry,
 } from "./cuaReceipts.ts";
+
+function extractComputerUseHistoryEntries(
+  lines: ReadonlyArray<LogLine>,
+): ReadonlyArray<ComputerUseHistoryEntry> {
+  const tracker = createComputerUseHistoryTracker();
+  const entries: ComputerUseHistoryEntry[] = [];
+  let activeRunId: string | null = null;
+  for (const line of lines) {
+    if (line.type === "checkpoint") {
+      tracker.noteCheckpoint(line.fold.openRequests);
+      if (line.fold.activeRunId !== null) activeRunId = line.fold.activeRunId;
+    } else if (line.type === "run.started") {
+      activeRunId = line.runId;
+    } else if (line.type === "request.opened") {
+      tracker.noteOpened(line);
+    } else if (line.type === "request.resolved") {
+      const entry = tracker.onResolved(line, activeRunId);
+      if (entry) entries.push(entry);
+    } else if (line.type === "run.finished") {
+      const entry = tracker.onRunFinished(line);
+      if (entry) entries.push(entry);
+      if (activeRunId === line.runId) activeRunId = null;
+    }
+  }
+  return entries;
+}
 import { projectGoat2Lines } from "./projectThread.ts";
 import { renderComputerUseHistoryEntry } from "./V1ThreadTimeline.tsx";
 

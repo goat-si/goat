@@ -1,4 +1,4 @@
-//! UniFFI records and enums for the exhaustive 86-`HostFrame` router (`goat2_client_core::ingest`).
+//! UniFFI records and enums for the exhaustive 87-`HostFrame` router (`goat2_client_core::ingest`).
 
 use goat2_client_core::ingest::{
     HostFrameDomain, HostFrameParseError, HostFrameRouteKind, NormalizedHostFrame,
@@ -89,7 +89,7 @@ impl From<HostFrameDomain> for FfiHostFrameDomain {
     }
 }
 
-/// Exhaustive 86-variant `HostFrame` route discriminant exported to Swift and Kotlin.
+/// Exhaustive 87-variant `HostFrame` route discriminant exported to Swift and Kotlin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiHostFrameRouteKind {
     Projects,
@@ -139,6 +139,7 @@ pub enum FfiHostFrameRouteKind {
     NotificationDismissed,
     TemporaryWebSessionAlert,
     PhoneAlert,
+    PushSealKey,
     VcsCommits,
     VcsDiff,
     VcsPatch,
@@ -230,6 +231,7 @@ impl From<HostFrameRouteKind> for FfiHostFrameRouteKind {
             HostFrameRouteKind::NotificationDismissed => Self::NotificationDismissed,
             HostFrameRouteKind::TemporaryWebSessionAlert => Self::TemporaryWebSessionAlert,
             HostFrameRouteKind::PhoneAlert => Self::PhoneAlert,
+            HostFrameRouteKind::PushSealKey => Self::PushSealKey,
             HostFrameRouteKind::VcsCommits => Self::VcsCommits,
             HostFrameRouteKind::VcsDiff => Self::VcsDiff,
             HostFrameRouteKind::VcsPatch => Self::VcsPatch,

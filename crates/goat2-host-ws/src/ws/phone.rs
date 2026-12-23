@@ -938,8 +938,16 @@ pub(super) struct PhoneSession {
     temp_web_rev: watch::Receiver<u64>,
     gate: watch::Receiver<bool>,
     mobile_live_view: MobileLiveView,
+    seal_target: Option<SealTarget>,
     _guard: Option<PhoneConnectionGuard>,
     _temp_guard: Option<TemporaryWebSessionGuard>,
+}
+
+/// What a sealed push of this host is addressed with: the relay account and the environment id the phone was told.
+#[derive(Clone)]
+pub(super) struct SealTarget {
+    pub(super) account_id: String,
+    pub(super) environment_id: String,
 }
 
 /// The client is still admitted and its Pen service session is still up.
@@ -957,6 +965,17 @@ impl PhoneSession {
     /// temporary web guest sessions are excluded so they never pin the host awake.
     pub(super) fn allows_keep_awake_lease(&self) -> bool {
         !self.client.is_temporary_web()
+    }
+
+    /// The listed phone behind this session and where its sealed pushes go; None for a verified browser, a temporary
+    /// web session and a host without a push relay.
+    pub(super) fn seal_phone(&self) -> Option<(ServiceClient, SealTarget)> {
+        match self.client.as_ref() {
+            PhoneDeliveryClient::Client(c) if !c.account_verified => {
+                Some((c.clone(), self.seal_target.clone()?))
+            }
+            _ => None,
+        }
     }
 
     /// Whether this pairing may get a host-wide phone alert (thread, bot and request ids) now, checked by the alert
@@ -1238,6 +1257,14 @@ async fn phone_connection(
         let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
         return;
     };
+    let push = if client.is_temporary_web() {
+        None
+    } else {
+        app.services
+            .push_target
+            .as_ref()
+            .and_then(|target| target())
+    };
     let mut session = PhoneSession {
         client: client.clone(),
         phones: app.phones.clone(),
@@ -1246,18 +1273,15 @@ async fn phone_connection(
         temp_web_rev,
         gate,
         mobile_live_view: app.mobile_live_view,
+        seal_target: push.as_ref().map(|target| SealTarget {
+            account_id: target.account_id.clone(),
+            environment_id: environment_id.clone(),
+        }),
         _guard: guard,
         _temp_guard: temp_guard,
     };
     let hello = HostFrame::PhoneHello {
-        push: if client.is_temporary_web() {
-            None
-        } else {
-            app.services
-                .push_target
-                .as_ref()
-                .and_then(|target| target())
-        },
+        push,
         hello: {
             let mut hello = if client.is_temporary_web() {
                 phone_mesh_hello()
@@ -1286,6 +1310,14 @@ async fn phone_connection(
                 if app.options.phone_alerts.is_some() {
                     h.capabilities
                         .push(goat2_contracts::PHONE_ALERTS_CAPABILITY.to_owned());
+                }
+                // Only a listed phone can ask for a key (push_seal.rs).
+                let seals = app.options.phone_alerts.as_ref();
+                if session.seal_phone().is_some()
+                    && seals.is_some_and(|hub| hub.seal_store().is_some())
+                {
+                    h.capabilities
+                        .push(goat2_contracts::PUSH_SEAL_CAPABILITY.to_owned());
                 }
                 h
             };

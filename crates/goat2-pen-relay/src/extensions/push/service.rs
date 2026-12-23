@@ -61,6 +61,7 @@ mod tests_store;
 #[cfg(test)]
 pub(crate) mod testutil;
 
+pub(crate) use notify::PushRoster;
 pub(crate) use notify::{Notify, NotifyError};
 pub use notify::{PushNotifyResult, push_dismiss_collapse_id};
 pub(crate) use registry::{Registration, RegistryError};
@@ -545,6 +546,14 @@ impl PushService {
     }
 
     pub(crate) fn notify(&self, n: Notify) -> Result<PushNotifyResult, NotifyError> {
+        self.shared.notify(n).map(|(res, _)| res)
+    }
+
+    /// A notify whose request carries sealed envelopes; also names the devices without one.
+    pub(crate) fn notify_sealed(
+        &self,
+        n: Notify,
+    ) -> Result<(PushNotifyResult, PushRoster), NotifyError> {
         self.shared.notify(n)
     }
 

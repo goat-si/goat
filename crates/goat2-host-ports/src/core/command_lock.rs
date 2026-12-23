@@ -409,6 +409,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ImportGoat1Threads { .. } => "ImportGoat1Threads",
         crate::api::Command::DismissDevImportOffer { .. } => "DismissDevImportOffer",
         crate::api::Command::SetClientPresence { .. } => "SetClientPresence",
+        crate::api::Command::PushSealKey { .. } => "PushSealKey",
         crate::api::Command::ClearSession { .. } => "ClearSession",
         crate::api::Command::RewindBranch { .. } => "RewindBranch",
         crate::api::Command::SwitchBranch { .. } => "SwitchBranch",

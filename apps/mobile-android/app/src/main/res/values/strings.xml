@@ -344,6 +344,7 @@
     <string name="notifications_generic_needs_attention">Needs your attention</string>
     <string name="notifications_generic_turn_finished">Turn finished</string>
     <string name="notifications_generic_turn_failed">Turn failed</string>
+    <string name="notifications_generic_sealed">New notification</string>
     <string name="settings_host_setting_not_saved">The computer did not save the setting.</string>
 
     <!-- Diagnostics -->
