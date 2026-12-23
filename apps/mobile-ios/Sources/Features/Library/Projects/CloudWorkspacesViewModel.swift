@@ -92,7 +92,7 @@ public final class CloudWorkspacesViewModel {
         await performAccount { try await self.accountClient.signOut() }
     }
 
-    /// Opens the account deletion page, so an account made on this phone can be deleted without a computer.
+    /// Opens the web page about deleting an account, which someone without a paired computer can reach from the card.
     public func openAccountDeletion() async {
         let url = CloudAccountCopy.deleteAccountURL
         account.error = await openURL(url) ? nil : "\(CloudRunCopy.couldNotOpenLink): \(url.absoluteString)"
