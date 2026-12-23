@@ -1661,6 +1661,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-bot-face"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "goat2-client-cache"
 version = "0.0.0"
 dependencies = [
@@ -1698,6 +1706,7 @@ dependencies = [
  "camino",
  "futures-util",
  "getrandom 0.4.4",
+ "goat2-bot-face",
  "goat2-client-cache",
  "goat2-client-core",
  "goat2-client-markdown",

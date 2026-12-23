@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-bot-face/src/picture.rs
 // The reusable buffers behind a FaceFrame. Contours are written point by point; nothing is allocated once every
 // combination of parts has been seen.
 import type { FaceFrame, FaceLayer, FaceLayerRole } from "./types.ts";
