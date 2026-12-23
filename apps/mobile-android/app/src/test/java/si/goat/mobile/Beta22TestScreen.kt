@@ -97,6 +97,11 @@ internal class Beta22TestScreen(content: @Composable () -> Unit) {
 
     fun has(label: String) = find(label) != null
 
+    /** In pixels of the window. */
+    fun boundsOf(label: String) = find(label)!!.boundsInRoot
+
+    val windowHeight: Float get() = activity.window.decorView.height.toFloat()
+
     fun count(label: String) = nodes().count { it.shows(label) }
 
     fun aspectOf(label: String): Float = find(label)!!.boundsInRoot.let { it.width / it.height }

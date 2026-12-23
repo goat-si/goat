@@ -36,8 +36,10 @@ import si.goat.mobile.features.liveview.overlay.LiveDevicePreviewSource
 import si.goat.mobile.features.liveview.overlay.LiveWave11FThreadServices
 import si.goat.mobile.features.liveview.overlay.Wave11FBrowserFloatCard
 import si.goat.mobile.features.liveview.overlay.Wave11FBrowserFloatCardModel
+import si.goat.mobile.features.liveview.overlay.Wave11FComputerUseHistoryDialog
 import si.goat.mobile.features.liveview.overlay.parseDevicePreviews
 import si.goat.mobile.features.liveview.overlay.resolve
+import si.goat.mobile.features.liveview.remotebrowser.LiveViewProblemException
 import si.goat.mobile.features.liveview.remotebrowser.REMOTE_BROWSER_DOCK_TAG
 import si.goat.mobile.features.liveview.remotebrowser.REMOTE_BROWSER_FINISHED_REASON
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserClient
@@ -175,30 +177,27 @@ class Beta26LiveViewTest {
     }
 
     @Test
-    fun deviceProblemsAreSaidInThePersonsLanguage() = phone { computers, vm ->
-        runCurrent()
-        assertEquals("no picture", Wave11FText.Res(R.string.b26_device_no_picture), vm.uiState.value.errorMessage)
+    fun aMissingPictureIsSaidInThePersonsLanguage() = phone { _, vm ->
+        assertEquals(Wave11FText.Res(R.string.b26_device_no_picture), vm.uiState.value.errorMessage)
+    }
+
+    @Test
+    fun aRefusedDeviceActionIsSaidInThePersonsLanguage() = devices { computers, source ->
         for ((answer, text) in listOf(
             CoreValueResult.Failure("Host is not connected.", isUnavailable = true) to R.string.b26_live_unreachable,
             CoreValueResult.Failure("not over the tunnel", isUnavailable = true, errorCode = DEVICE_ROUTE_MISSING) to R.string.b26_device_unsupported,
             CoreValueResult.Failure("Device request failed (HTTP 500).") to R.string.w11f_device_could_not_send_action,
         )) {
             computers.postAnswer = { answer }
-            vm.shutdown()
-            assertEquals(answer.message, Wave11FText.Res(text), vm.uiState.value.errorMessage)
+            val problem = runCatching { source.clientOf("a::t").retryHost("local") }.exceptionOrNull()
+            assertEquals(answer.message, Wave11FText.Res(text), (problem as? LiveViewProblemException)?.text)
         }
     }
 
     @Test
+    @Config(qualifiers = "ko")
     fun theHistoryOfComputerUseHasNoEnglishOfItsOwn() {
-        val korean = java.util.Locale.KOREAN
-        val screen = Beta22TestScreen {
-            val config = android.content.res.Configuration(androidx.compose.ui.platform.LocalConfiguration.current).apply { setLocale(korean) }
-            androidx.compose.runtime.CompositionLocalProvider(
-                androidx.compose.ui.platform.LocalContext provides androidx.compose.ui.platform.LocalContext.current.createConfigurationContext(config),
-                androidx.compose.ui.platform.LocalConfiguration provides config,
-            ) { GoatNativeTheme { si.goat.mobile.features.liveview.overlay.Wave11FComputerUseHistoryDialog(emptyList(), onDismiss = {}) } }
-        }
+        val screen = Beta22TestScreen { GoatNativeTheme { Wave11FComputerUseHistoryDialog(emptyList(), onDismiss = {}) } }
         try {
             screen.settle()
             assertTrue("${screen.texts()}", screen.texts().isNotEmpty() && screen.texts().none { text -> text.any { it in 'a'..'z' } })
