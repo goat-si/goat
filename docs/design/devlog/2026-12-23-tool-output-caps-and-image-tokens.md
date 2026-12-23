@@ -27,8 +27,8 @@ Shells that an engine runs itself (Codex, Claude, OpenCode, Pi) are bounded by t
 - An MCP spill file holds indented JSON, then each long text of the answer verbatim under its JSON pointer, so an agent can search and slice it by line. A file with such texts or an untrusted frame ends in `.txt`, because it is not JSON alone.
 - Outside clients and remote MCP callers get no file and no path.
 - Two kinds of answer are never written: `memory.*` (a later forget has nothing extra to remove) and `secret.fetch` (a reply can hold a new secret no rule knows).
-- `goat2` gained its own saving of long output while this branch was in review (`b8e256546a`). Joined: its envelope keys, its order (secrets go before the cut) and its rule that only a local agent in full access gets a path hold for every answer. Its files, which the host removes after a day, are for `screen.run` only. Every other answer goes to the thread's folder through the rules here.
-- Screen and code cells of a thread share one process whose globals stay for later cells, and a code cell can read tabs, apps and phones through the `screen` global itself. A thread is marked before a screen cell runs, before a code cell runs whose code names `screen`, when a code cell makes a private call, replays one or loads a stored value, and when a screen call was recorded. None of a marked thread's code cell answers is written until the host restarts, which ends that process too. The word `screen` in a text or comment marks the thread as well: that costs a file and leaks nothing.
+- `goat2` gained its own saving of long output while this branch was in review (`b8e256546a`). Joined: its envelope keys, its order (secrets go before the cut) and its rule that only a local agent in full access gets a path hold for every MCP answer. A terminal's file is that agent's own command output in its own thread folder, so it is named in every mode. Its files, which the host removes after a day, are for `screen.run` only. Every other answer goes to the thread's folder through the rules here.
+- Screen and code cells of a thread share one process whose globals stay for later cells, and a code cell can read tabs, apps and phones through the `screen` global itself. A thread is marked before a screen cell runs, before a code cell runs whose code names `screen`, when a code cell makes a private call, replays one or loads a stored value, and when a screen call was recorded. None of a marked thread's code cell answers is written until the host restarts, which ends that process too. A code cell that made, replayed or loaded a private answer marks the thread for its screen cells as well, whose long texts then get no file either. The word `screen` in a text or comment marks the thread as well: that costs a file and leaks nothing.
 - The client file reader of an ACP session serves its own thread's tool output folder, read only, and not when a symlink stands in its place.
 - Output that counts as untrusted keeps its untrusted frame inside the file, and the envelope repeats the warning beside the path.
 - A terminal gets one file, written once after its command exits. The note beside the path says when the middle was not kept or when reading stopped before the output ended. The counts include what was not kept.
@@ -70,12 +70,12 @@ Shells that an engine runs itself (Codex, Claude, OpenCode, Pi) are bounded by t
 | `cargo fmt --check`, `pnpm check:ratchets`, `scripts/check-layers.py`, `scripts/check-discipline.ts` | clean |
 | `cargo clippy --all-targets -- -D warnings` on the changed crates and `goat2-host` | clean |
 | `output_cap`, `image_tokens` | Korean, CJK, emoji and newline cuts, exact saved bytes, private modes, symlink refusal, pruning. A 1280 by 720 image counts as patches, whatever its base64 length. |
-| `goat2-host-mcp` | An over-cap answer names a file with the whole text. Outside clients, memory, screen content and secret replies get none, in fresh, resumed and later cells. |
+| `goat2-host-mcp` | An over-cap answer names a file with the whole text. Outside clients, memory and secret replies get none, in fresh, resumed and later cells, and code cells that used the screen get none. |
 | `client_terminals` | Counts add up with output that was not kept, at every offset around the tail. One file per command. |
 | `bg_process` | The new long-output test fails on the baseline, which drops the start. |
 | `pi::pre_compaction` | Thresholds, pending images, the wait after a weak compaction and when it ends. |
 
-Independent review: the code passed at `55592831d3` with no P0 or P1.
+Independent review: the code passed at `55592831d3` with no P0 or P1. The merge of `goat2` had one P1, a code cell's memory text returned by a later screen cell into the landed files. It is fixed with a mark both save sites read.
 
 Failures seen on this machine that are not from this change (base `bb37e4840f`):
 - `force_stop_answers_when_the_engine_never_stops` fails in the full `goat2-host-mcp-dispatch` suite on the base too, and passes alone.
@@ -85,6 +85,7 @@ Failures seen on this machine that are not from this change (base `bb37e4840f`):
 - `timeout_kills_grandchild_process_group` in `goat2-engine-acp` hung, as it did in a base run. The rest of that crate passes.
 - `version_probe_bounds_stdout_stderr_and_kills_process_group_on_timeout` arms a 500 ms deadline before its child is up and fails under load. It passes alone. Not run on the base.
 - `host_stall_monitor_wakes_idle_member_on_unanswered_instruction_and_caps_at_three` failed once in a full run and passes alone. Not run on the base.
+- `direct_agy_usage_checks_the_winner_before_sending_usage` and `worktree_restore_brings_back_a_snapshotted_child_worktree_and_replays` failed once under load after the merge of `goat2` and pass alone, three times each. Not run on the base.
 
 ## Open Gaps
 - NOT RUN: Windows builds, a live session with each provider, and the whole `goat2-host` suite at the final head. 18 of its test files around MCP, code cells, ACP, memory and secrets ran there.

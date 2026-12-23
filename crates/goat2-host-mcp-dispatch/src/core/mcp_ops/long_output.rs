@@ -25,7 +25,8 @@ impl McpSurface {
         thread: &ThreadId,
         text: &str,
     ) -> Option<SavedOutput> {
-        if !self.may_read_saved_files(thread) {
+        // A screen cell can return what a code cell of the thread left in a global.
+        if !self.may_read_saved_files(thread) || self.mcp_state().has_private_cells(thread) {
             return None;
         }
         let folder: String = thread

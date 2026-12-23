@@ -381,7 +381,7 @@ impl GoatCallPort for ServiceGoatCallPort {
         };
 
         if super::saved_output::is_private_path(canonical_path) {
-            self.service.private_threads.add(&self.caller.thread_id);
+            self.service.mark_private_cells(&self.caller.thread_id);
         }
 
         let inner_args_summary = self.format_inner_args_summary(&args);
@@ -663,7 +663,7 @@ pub(super) async fn execute_code_run(
 
     let landed_calls = ticket.landed_calls();
     let private_reads = super::saved_output::PrivateReads::watch(
-        &service.private_threads,
+        service,
         &caller.thread_id,
         &request.code,
         journal.clone(),

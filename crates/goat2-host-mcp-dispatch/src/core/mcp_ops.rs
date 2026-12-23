@@ -587,6 +587,10 @@ impl McpHost for McpSurface {
             .flatten()
     }
 
+    fn mark_private_cells(&self, thread: &ThreadId) {
+        self.mcp_state().mark_private_cells(thread);
+    }
+
     fn save_long_output(
         &self,
         thread: &ThreadId,

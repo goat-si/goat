@@ -1301,6 +1301,9 @@ pub trait McpHost: Send + Sync + 'static {
     /// Redact host vault secrets and live approval values from an untrusted JSON value before
     /// returning it over MCP resource reads (`goat://mcp/events*`, etc.).
     fn redact_untrusted_value(&self, _value: &mut serde_json::Value) {}
+    /// From now until the host stops, a cell of this thread may return memory text or the reply to a
+    /// request sent with a secret: [McpHost::save_long_output] keeps nothing of it.
+    fn mark_private_cells(&self, _thread: &ThreadId) {}
     /// Keeps the whole of a tool output that is too long to show, where this thread's agent can read
     /// it. None when it may not read this machine's files, or nothing was saved.
     fn save_long_output(

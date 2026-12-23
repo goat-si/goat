@@ -63,7 +63,7 @@ fn names_screen(code: &str) -> bool {
 /// port: replayed steps, stored values and the `screen` global. Looks before the cell runs and again
 /// when dropped, so a cell whose caller went away counts too.
 pub(super) struct PrivateReads {
-    threads: PrivateThreads,
+    service: Service,
     thread: ThreadId,
     journal: Arc<CellJournalStore>,
     lineage_id: String,
@@ -72,7 +72,7 @@ pub(super) struct PrivateReads {
 
 impl PrivateReads {
     pub(super) fn watch(
-        threads: &PrivateThreads,
+        service: &Service,
         thread: &ThreadId,
         code: &str,
         journal: Arc<CellJournalStore>,
@@ -80,14 +80,14 @@ impl PrivateReads {
         actions: Arc<std::sync::Mutex<CellActions>>,
     ) -> Self {
         let reads = Self {
-            threads: threads.clone(),
+            service: service.clone(),
             thread: thread.clone(),
             journal,
             lineage_id: lineage_id.to_owned(),
             actions,
         };
         if names_screen(code) {
-            threads.add(thread);
+            service.private_threads.add(thread);
         }
         reads.look();
         reads
@@ -102,14 +102,16 @@ impl PrivateReads {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             actions.action_count > 0 || !actions.calls.is_empty()
         };
-        if called_screen
-            || self
-                .journal
-                .completed_steps_meta(self.thread.as_str(), &self.lineage_id)
-                .iter()
-                .any(|step| step_may_hold_private(&step.path))
+        if called_screen {
+            self.service.private_threads.add(&self.thread);
+        }
+        if self
+            .journal
+            .completed_steps_meta(self.thread.as_str(), &self.lineage_id)
+            .iter()
+            .any(|step| step_may_hold_private(&step.path))
         {
-            self.threads.add(&self.thread);
+            self.service.mark_private_cells(&self.thread);
         }
     }
 }
@@ -166,6 +168,13 @@ pub(super) struct Frame {
 }
 
 impl Service {
+    /// Marks a thread whose cells may hold memory text or a secret reply: neither its code cells nor its
+    /// screen cells, which share their globals, get a file.
+    pub(super) fn mark_private_cells(&self, thread: &ThreadId) {
+        self.private_threads.add(thread);
+        self.host.mark_private_cells(thread);
+    }
+
     /// The thread that gets a file for an over-cap answer of `path`, if one may be written.
     pub(super) fn saving_thread(&self, grant: &McpGrant, path: &str) -> Option<ThreadId> {
         let outside = grant.client.is_some();
@@ -243,29 +252,6 @@ mod tests {
         let (text, json_alone) = readable(small.clone()).unwrap();
         assert!(json_alone);
         assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), small);
-    }
-
-    #[test]
-    fn a_screen_call_without_a_label_marks_the_thread() {
-        let (threads, thread) = (PrivateThreads::default(), ThreadId::from("thr_1"));
-        let actions = Arc::new(std::sync::Mutex::new(CellActions::default()));
-        let journal = Arc::new(CellJournalStore::new());
-        let watch = || {
-            PrivateReads::watch(
-                &threads,
-                &thread,
-                "1",
-                journal.clone(),
-                "lin_1",
-                actions.clone(),
-            )
-        };
-        drop(watch());
-        assert!(!threads.contains(&thread));
-        let reads = watch();
-        actions.lock().unwrap().action_count = 1;
-        drop(reads);
-        assert!(threads.contains(&thread));
     }
 
     #[test]

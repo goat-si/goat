@@ -365,7 +365,7 @@ fn truncate_value_to_cap(
                 "truncated": true,
                 "originalBytes": original_bytes,
                 "maxBytes": max_bytes,
-                "hint": hint(saved),
+                "hint": TRUNCATED_HINT,
             });
             attach_needs_human_fields(&mut minimal, value, 256, 128, true);
             if let Some(obj) = minimal.as_object_mut() {
