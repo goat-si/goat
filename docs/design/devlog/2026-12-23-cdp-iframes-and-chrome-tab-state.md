@@ -83,15 +83,35 @@ remembered for masking, and the browser test waits for every frame before it cou
 - A screenshot point is refused as `stale_reference` after a tab update or lost events, as both clear the scale.
 - External tabs still start no proxy. New proxies for GOAT's own browser use #7078's per-endpoint loopback grants.
 
+## Cross-origin frames in the page's own process
+
+CI runs a headless shell (160.0.8195.19) that keeps a `localhost` frame in the process of its `127.0.0.1` page. Chromium
+announces no child session for such a frame, and the code only knew frames by their session, so all of them stayed
+`cross_origin` omissions. Chrome 157 gives the same frame its own process, which is why it passed here. The frames had
+loaded: neither the egress guard nor the loopback grants of #7078 were involved. Any browser does the same for another
+host of the same site and for another port of the same host.
+
+- A frame is now read on its own when its origin differs from the one around it, with or without a session of its own.
+  The fences are the same.
+- Input goes to the session. A click point in a frame that shares the page's session is moved out through the frames
+  around it, and is refused where one of them does not show it.
+- Log lines are matched to the frame that wrote them on the page's own session too. Before, a sign-in frame in the page's
+  process logged straight into the tab, on `goat2` as well.
+- An observation calls a child frame `child-<n>`. It used the browser's frame id, 32 hexadecimal characters, and about one
+  in a hundred holds digits that pass for a card number: the redaction masked the name, and a ref that mixed a child frame
+  with an id of the main document was no longer refused. Repeated runs found this.
+
 ## Proof
 
-On the merged code:
+On the merged code with this fix:
 
-- `cargo test -p goat2-host-screen`: 979 passed, 1 failed, 1 ignored (it needs a signed-in Aside app). The failure is
-  `a_function_wait_is_read_only_bounded_and_masked` from #7073. It fails the same way on `goat2` at `17c6ac7a24` without this
-  branch, on the same Linux machine with Chrome 157.
-- `direct_cdp/oopif_tests.rs` and `direct_cdp/external_tab_tests.rs` passed 20 of 20 runs. The first drives a real Chromium with
-  nested same-origin frames, a stretched frame, a cross-site frame that holds its own checkout, and a fenced one.
+- `cargo test -p goat2-host-screen` with the headless shell CI uses: 982 passed, 0 failed, 1 ignored (it needs a signed-in Aside
+  app).
+- The same with Chrome 157: 981 passed, 1 failed, 1 ignored. The failure is
+  `a_function_wait_is_read_only_bounded_and_masked` from #7073, which passes with the headless shell. It fails the same way on
+  `goat2` at `17c6ac7a24` without this branch.
+- `cross_origin_frames_in_the_pages_process_work_the_same` runs the whole frame test with the frames on another port, which no
+  browser isolates. It fails without the fix on both browsers.
 - `cargo clippy -p goat2-host-screen --all-targets -- -D warnings`: exit 0.
 - `cargo check -p goat2-host -p goat2-host-ws --tests`: exit 0.
 - `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.

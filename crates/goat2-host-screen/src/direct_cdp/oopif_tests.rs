@@ -331,6 +331,14 @@ async fn drive_frames(cross_host: Option<&str>) {
         "the widget's own checkout: {whole}"
     );
     let widget_frame = find(&seen, "Widget go").unwrap()["frameId"].clone();
+    // No browser id among them: the redaction takes some of those for card numbers.
+    for frame in seen["frames"].as_array().unwrap() {
+        let id = frame["frameId"].as_str().unwrap();
+        let own = id
+            .split('/')
+            .all(|part| part == "main" || part.starts_with("frame-") || part.starts_with("child-"));
+        assert!(own, "{id}");
+    }
     assert!(
         seen["frames"]
             .as_array()
@@ -438,8 +446,14 @@ async fn drive_frames(cross_host: Option<&str>) {
     let seen = observe_until(&port, &tab, "Next step").await;
     let step = json!({"op": "click", "target": ref_of(&seen, "Next step")});
     ok_parts(act(&port, step.clone(), &tab).await);
+    // The answer to a click can come before the page has run its handler.
+    observe_when(&port, &tab, "the closed step frame", |seen| {
+        omitted_frames(seen) == 3
+            && find(seen, "Next step").is_none()
+            && find(seen, "step taken").is_none()
+    })
+    .await;
     assert_eq!(refusal(act(&port, step, &tab).await), "field_mismatch");
-    assert!(find(&observe(&port, &tab).await, "step taken").is_none());
 
     // The widget moves on to a sign-in page: its elements disappear and old refs are refused.
     let seen = observe_until(&port, &tab, "widget clicked").await;

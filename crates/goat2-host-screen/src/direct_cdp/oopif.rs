@@ -28,6 +28,10 @@ pub(crate) const OOPIF_ID_OFFSET: u64 = 2_000_000_000;
 const SLOT_SPAN: u64 = 1_000_000;
 /// Frames read in one observation.
 const MAX_FRAMES: usize = 16;
+/// What an observation calls a child frame: this and its slot number. The browser's own frame id is 32
+/// hexadecimal characters, and about one in a hundred holds digits that pass for a card number, which
+/// the redaction would mask.
+const CHILD_FRAME_PREFIX: &str = "child-";
 /// Frame levels below the main frame, as in observe.js.
 const MAX_FRAME_DEPTH: usize = 5;
 /// Child sessions whose frame tree is read at all; a page with more keeps the rest omitted.
@@ -518,7 +522,7 @@ struct FrameRead {
 
 async fn read_frame(
     on: &TabHandle,
-    frame_id: &str,
+    name: &str,
     placement: Placement,
     query: Option<&Value>,
     max_elements: usize,
@@ -526,7 +530,7 @@ async fn read_frame(
 ) -> Option<FrameRead> {
     let mut opts = json!({
         "maxElements": max_elements,
-        "frameId": frame_id,
+        "frameId": name,
         "offsetX": placement.x,
         "offsetY": placement.y,
         "scale": placement.scale,
@@ -732,24 +736,19 @@ pub(crate) async fn merge_frames(
             let on = handle.scoped(scope.clone());
             let blocked_hosts = &blocked_hosts;
             async move {
+                let slot = handle.with_tab(|t| t.oopif.slot_for(&scope))?;
+                let name = format!("{CHILD_FRAME_PREFIX}{slot}");
                 let read = tokio::time::timeout_at(
                     until,
-                    read_frame(
-                        &on,
-                        &scope.frame_id,
-                        placement,
-                        query,
-                        budget,
-                        blocked_hosts,
-                    ),
+                    read_frame(&on, &name, placement, query, budget, blocked_hosts),
                 )
                 .await
                 .ok()??;
-                Some((on, scope, index, placement, read))
+                Some((on, scope, name, index, placement, read))
             }
         }))
         .await;
-        for (on, scope, index, placement, read) in reads.into_iter().flatten() {
+        for (on, scope, name, index, placement, read) in reads.into_iter().flatten() {
             let FrameRead {
                 raw: mut child,
                 secrets: values,
@@ -778,7 +777,7 @@ pub(crate) async fn merge_frames(
             };
             if let Some(entry) = frames.get_mut(index) {
                 *entry = json!({
-                    "frameId": scope.frame_id,
+                    "frameId": name,
                     "parentFrameId": entry["parentFrameId"],
                     "url": child["url"],
                 });
@@ -842,10 +841,13 @@ pub(crate) async fn localize(handle: &TabHandle, id: u64) -> Result<(TabHandle, 
     }
 }
 
-/// Whether `frame_id`, as an observation showed it, belongs to a cross-origin child frame.
+/// Whether `frame_id` names a cross-origin child frame, as an observation does or as the browser does.
 pub(crate) fn is_child_frame(handle: &TabHandle, frame_id: &str) -> bool {
     // A same-origin frame inside a child frame is named after it (observe.js framePrefix).
     let frame = frame_id.split('/').next().unwrap_or_default();
+    if frame.starts_with(CHILD_FRAME_PREFIX) {
+        return true;
+    }
     let state = handle
         .browser
         .state
