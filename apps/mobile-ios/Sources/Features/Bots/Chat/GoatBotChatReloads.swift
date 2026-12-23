@@ -7,6 +7,7 @@ final class GoatBotChatReloads: @unchecked Sendable {
     static let gathering: Duration = .milliseconds(80)
 
     private let lock = NSLock()
+    private let retryAfter: @Sendable (_ failures: Int) -> Duration
     private let read: @Sendable () async -> Bool
     private var task: Task<Void, Never>?
     private var pause: Task<Void, Never>?
@@ -14,7 +15,13 @@ final class GoatBotChatReloads: @unchecked Sendable {
     private var isEnded = false
 
     /// "read" returns false when the page could not be read.
-    init(read: @escaping @Sendable () async -> Bool) { self.read = read }
+    init(
+        retryAfter: @escaping @Sendable (_ failures: Int) -> Duration = { GoatBotChatRecovery.delay(afterFailures: $0) },
+        read: @escaping @Sendable () async -> Bool
+    ) {
+        self.retryAfter = retryAfter
+        self.read = read
+    }
 
     func request(after delay: Duration = GoatBotChatReloads.gathering) {
         lock.withLock {
@@ -53,7 +60,7 @@ final class GoatBotChatReloads: @unchecked Sendable {
                 // While the computer or the Hub before it is away nothing else would ask again, because the read is also
                 // what subscribes to the chat.
                 failures += 1
-                await rest(GoatBotChatRecovery.delay(afterFailures: failures), changes)
+                await rest(retryAfter(failures), changes)
             }
         }
     }

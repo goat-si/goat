@@ -84,6 +84,7 @@ final class Build26BotLiveChatTests: XCTestCase {
         var duringTraffic = 0
         for step in 0..<40 {
             host.append(#""type":"item.completed","runId":"run-1","item":{"id":"tool-\#(step)","type":"command_execution","command":"make"}"#)
+            // discipline-allow: test-fixed-sleep the traffic itself: an event every 50 ms
             try await Task.sleep(for: .milliseconds(50))
             duringTraffic = snapshots.value.count
         }
@@ -171,6 +172,7 @@ final class Build26BotLiveChatTests: XCTestCase {
     }
 
     private func settle(_ condition: () -> Bool) async {
+        // discipline-allow: test-fixed-sleep polls for the condition, five seconds at most
         for _ in 0..<500 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
     }
 }
@@ -254,6 +256,7 @@ final class Build26LiveHost: @unchecked Sendable {
             readsPeak = max(readsPeak, readsNow)
             return Array(stored.suffix(limit.value))
         }
+        // discipline-allow: test-fixed-sleep a slow computer, which is what the test is about
         if pageDelay > 0 { Thread.sleep(forTimeInterval: pageDelay) }
         lock.withLock { readsNow -= 1 }
         return (true, #"{"hasMore":false,"lines":[\#(page.joined(separator: ","))]}"#, nil)

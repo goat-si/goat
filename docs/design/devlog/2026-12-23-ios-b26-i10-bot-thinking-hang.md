@@ -1,0 +1,55 @@
+# iOS Build 26, lane 10: bot chats that never stay on Thinking
+
+## Goal
+
+A native iOS bot chat shows the reply while it is written, and its status always follows the turn: for a bot on a paired
+computer and for one behind a Hub.
+
+## Baseline & Audit Evidence
+
+- Baseline `4c5915be4a` (Build 26 lane 7). The audit (2026-12-23, source reading) named five causes, B1 to B5. All five were
+  reproduced there by tests before any fix.
+- B1: no bot screen claimed the active surface, so Rust passed no reply text on
+  (`crates/goat2-client-core/src/pipeline/runtime/mod.rs`, `is_thread_visible`).
+- B2: every event cancelled the page read in progress.
+- B3: an event between the first page and the start of the stream was lost.
+- B4: a page holds an item only once it completed, so a running tool looked like Thinking.
+- B5: after 100 lines the page no longer has `run.started`, and a busy bot looked idle.
+
+## Decisions
+
+- **Surface:** the chat claims it through the same stack as a thread screen, under the bot's own computer, which is how Rust
+  files relayed text. A switch claims the new chat before it lets the old one go, so Rust's text is not dropped in between.
+- **Exact text:** Rust drops the start of a reply when its chat is left, and its copy has no Markdown marks. The bot chat now
+  builds the text from the pieces and their offsets. When a piece is missing it asks the host for the whole reply
+  (`resync_item`) and shows nothing that starts in the middle.
+- **Reads:** one at a time. Changes during a read ask for one more after it. After a failed read a change ends the wait early.
+- **Opening:** the chat listens before it asks for the first page and hands what arrived to the stream.
+- **Tools:** the running items that thread details already keep also count for the bot's status, until they complete.
+- **Card:** as on Web (`cardActiveRun`), with one addition: a page that continues without a gap after the card's newest line
+  and has no end of the run also counts. Web would show the bot idle until the next card.
+- **Closing words:** text the agent writes after it gave its answer is hidden on the page, so it is hidden live too.
+- Rust, Core, Navigation and Threads are unchanged.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+| --- | --- | --- | --- |
+| `goat2_ios_b26_i10_bot_thinking_hang` | iOS Build 26 lane 10 | Bot chat live replies and status | see branch tip (2026-12-23) |
+
+## Verification Proofs
+
+- Red run: `Build26BotLiveChatTests` on the baseline sources, 6 of 6 tests failed (26 assertions). They use the live client, and
+  the real chat view for B1. Same tests with the fixes: 6 of 6 passed.
+- `Build26BotLiveReplyTests`: 12 tests for chat switches, overlapping and missing pieces, silent replies and card edge cases.
+- On `2bf0481452`: a clean `swift build --build-tests` with 0 warnings, then the full suite: 5,431 tests, 86 skipped, 0 failures.
+- GOAT2Native Debug build for the Simulator succeeded.
+- A scratch Rust test on this Mac, not committed, ran the host frames through the real client core, direct and relayed: no text
+  without a claim, text after it, a late piece after a return, and the whole reply after `replace`.
+- Native ratchets: `ios-swift-file-lines-over-800` 0 / 0.
+
+## Open Gaps
+
+- NOT RUN: the app on a Simulator or phone against a paired host, and no screenshots. This Mac has no iOS Rust targets, so its
+  Simulator build has no client core and cannot connect.
+- NOT RUN: `scripts/check-ratchets.ts` (needs `node_modules`). No TypeScript, Rust or web file changed.

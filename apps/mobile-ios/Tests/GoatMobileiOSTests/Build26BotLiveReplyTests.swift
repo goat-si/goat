@@ -185,22 +185,28 @@ final class Build26BotLiveReplyTests: XCTestCase {
 
     func testAReadThatFailsIsTriedAgainAndAnEndedChatReadsNoMore() async {
         let reads = Build24Box(0), answers = Build24Box(false)
-        let reloads = GoatBotChatReloads { reads.value += 1; return answers.value }
+        // Ten minutes: only a change can end this wait.
+        let reloads = GoatBotChatReloads(retryAfter: { _ in .seconds(600) }) { reads.value += 1; return answers.value }
         reloads.request(after: .zero)
         await settle { reads.value == 1 }
         answers.value = true
-        // Something arrived, so the wait ends early.
-        try? await Task.sleep(for: .milliseconds(50))
-        reloads.request()
-        await settle { reads.value == 2 }
-        XCTAssertEqual(reads.value, 2)
+        await settle {
+            if reads.value == 1 { reloads.request() }
+            return reads.value > 1
+        }
+        XCTAssertGreaterThan(reads.value, 1)
+
         reloads.end()
+        let before = reads.value, later = Build24Box(0)
         reloads.request(after: .zero)
-        try? await Task.sleep(for: .milliseconds(150))
-        XCTAssertEqual(reads.value, 2)
+        let other = GoatBotChatReloads { later.value += 1; return true }
+        other.request(after: .milliseconds(20))
+        await settle { later.value == 1 }
+        XCTAssertEqual(reads.value, before)
     }
 
     private func settle(_ condition: () -> Bool) async {
+        // discipline-allow: test-fixed-sleep polls for the condition, five seconds at most
         for _ in 0..<500 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
     }
 }
