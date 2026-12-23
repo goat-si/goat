@@ -533,6 +533,8 @@ internal class LiveGoatCoreClientFrames(
             "board_update" -> boardUpdateListeners.forEach { listener -> runCatching { listener(root) } }
             "browser_tab_owner", "browser_tab_owners_caught_up" -> {
                 if (type == "browser_tab_owners_caught_up") {
+                    // What the shared core read counts, also when it says that the host did not say.
+                    routed?.let { root.put("tabsComplete", it.tabsComplete ?: JSONObject.NULL) }
                     val tid = (routed?.threadId ?: root.optNullableString("threadId"))?.trim().orEmpty()
                     val epoch = routed?.epoch ?: root.optNullableString("ownerEpoch")
                     if (tid.isNotEmpty() && !epoch.isNullOrBlank()) {

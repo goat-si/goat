@@ -9,11 +9,11 @@ import si.goat.mobile.features.settings.bot.isGoogleWorkspaceConnector
 import si.goat.mobile.features.settings.bot.connectapps.AppChannel
 import si.goat.mobile.features.settings.bot.connectapps.CatalogApp
 import si.goat.mobile.features.settings.bot.connectapps.ConnectAppTopic
+import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsCore
 import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsInput
 import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsLocal
 import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsProjection
 import si.goat.mobile.features.settings.bot.connectapps.GOOGLE_DISCONNECT_PURGE_CONFIRMATION_UI_IMPLEMENTED
-import si.goat.mobile.features.settings.bot.connectapps.HostAiTransfer
 import si.goat.mobile.features.settings.bot.connectapps.InstalledApp
 import si.goat.mobile.features.settings.bot.SettingsChannelStatus
 import si.goat.mobile.features.settings.bot.BotConnectorBindings
@@ -426,7 +426,7 @@ internal object LiveSettingsSuiteParsers {
     }
 
     /** The catalog next to what is installed. Fields an older computer leaves out stay null or false, so nothing is promised for it. */
-    fun parseConnectApps(root: JSONObject, approvals: List<SettingsConnectorApproval>) = ConnectAppsInput(
+    fun parseConnectApps(root: JSONObject, approvals: List<SettingsConnectorApproval>, core: ConnectAppsCore = ConnectAppsCore.of(root)) = ConnectAppsInput(
         catalog = root.optJSONArray("catalog").mapObjects { c ->
             val id = c.optNonBlank("id").ifBlank { return@mapObjects null }
             CatalogApp(
@@ -448,6 +448,7 @@ internal object LiveSettingsSuiteParsers {
             val id = c.optNonBlank("id", "name").ifBlank { return@mapObjects null }
             val spec = c.optJSONObject("spec")
             val presetId = c.optNullableString("catalogPresetId")
+            val accounts = c.optJSONArray("accounts").mapObjects(ConnectorAccount::parse)
             InstalledApp(
                 id = id,
                 presetId = presetId,
@@ -459,7 +460,9 @@ internal object LiveSettingsSuiteParsers {
                 oauth = spec?.optBoolean("oauth_supported", false) == true || spec?.optBoolean("oauthSupported", false) == true,
                 googleWorkspace = isGoogleWorkspaceConnector(presetId ?: id, url = spec?.optNullableString("url")),
                 surfaceHash = c.optNullableString("surfaceHash").orEmpty(),
-                accounts = c.optJSONArray("accounts").mapObjects(ConnectorAccount::parse),
+                accounts = accounts,
+                needsReauth = core.needsReauth(id),
+                signedOut = core.isSignedOut(id, hasAccounts = accounts.isNotEmpty()),
             )
         },
         channels = root.optJSONArray("channels").mapObjects { c ->
@@ -471,9 +474,10 @@ internal object LiveSettingsSuiteParsers {
         phoneCanInstallCatalog = root.optBoolean("phoneCanInstallCatalog", false),
         reviewTools = root.optJSONObject("reviewTools").mapValues { all, id -> all.optJSONArray(id)?.toNonBlankStrings() },
         ownClientIds = root.optJSONArray("ownClientIds").toNonBlankStrings().toSet(),
-        aiTransfer = HostAiTransfer.parse(root.optJSONObject("googleAiTransfer")),
-        aiTransferPerProvider = root.optJSONObject("googleAiTransferPerProvider").mapValues { all, provider -> HostAiTransfer.parse(all.optJSONObject(provider)) },
-        aiTransferPerBot = root.optJSONObject("googleAiTransferPerBot").mapValues { all, bot -> HostAiTransfer.parse(all.optJSONObject(bot)) },
+        aiTransfer = core.aiTransfer,
+        aiTransferPerProvider = core.aiTransferPerProvider,
+        aiTransferPerBot = core.aiTransferPerBot,
+        aiTransferUnlistedBot = core.aiTransferUnlistedBot,
         // Only a real true counts. optBoolean would also take the word "true".
         googleDisconnectPurgeSupported = root.opt("googleDisconnectPurgeSupported") == true,
     )

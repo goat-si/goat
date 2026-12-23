@@ -21,7 +21,7 @@ internal object Wave2DirectRichAndMediaUniFfi {
     fun createArtifactStore(limits: RustArtifactCacheLimits): RustWave2ArtifactStoreHandle? = null
     fun artifactResolveExportSpec(title: String, kind: String): RustArtifactExportSpec? = null
     fun artifactValidateWireFrame(frameJson: String, phoneOnly: Boolean): RustArtifactWireFrame? = null
-    fun createBotSessionStore(): RustWave2BotSessionAdapter? = null
+    fun createBotSessionStore(): RustWave2BotSessionAdapter = LocalWave2BotSessionAdapter()
     fun usageQueueSchemaVersion(): Int? = null
     fun createUsageAndQueueOpsHandle(): RustWave2UsageAndQueueOpsHandle? = null
     fun usageNormalizeProviderKind(raw: String): Pair<Boolean, String?> = false to null
