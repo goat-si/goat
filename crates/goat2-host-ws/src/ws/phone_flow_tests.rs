@@ -72,26 +72,42 @@ struct Seen {
 }
 
 impl Seen {
-    /// Reads until `thread_caught_up` or until nothing came for `quiet`.
-    async fn read(&mut self, socket: &mut Socket, quiet: Duration, answer: bool) {
-        while !self.caught_up {
-            let Ok(message) = tokio::time::timeout(quiet, socket.next()).await else {
-                return;
-            };
-            let text = message.unwrap().unwrap().into_text().unwrap();
-            let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
-            match frame["type"].as_str().unwrap() {
-                "ping" if answer => send(socket, json!({"type":"pong","at":frame["at"]})).await,
-                "ping" => self.pings.push(frame),
-                kind => {
-                    self.bytes += text.len();
-                    self.caught_up = kind == "thread_caught_up";
-                    for line in frame["lines"].as_array().into_iter().flatten() {
-                        self.lines.push(line["seq"].as_u64().unwrap());
-                    }
+    /// Reads until the host has sent `at_least` bytes, however long a loaded machine takes, and then until nothing
+    /// came for [QUIET]. Answers no ping.
+    async fn read_until_stopped(&mut self, socket: &mut Socket, at_least: usize) {
+        while self.bytes < at_least {
+            assert!(self.next(socket, LONG, false).await, "{} bytes", self.bytes);
+        }
+        while self.next(socket, QUIET, false).await {}
+    }
+
+    /// Reads to the end of the replay.
+    async fn read_all(&mut self, socket: &mut Socket, answer: bool) {
+        while self.next(socket, LONG, answer).await {}
+    }
+
+    /// Reads one frame. False: the replay has ended, or nothing came for `wait`.
+    async fn next(&mut self, socket: &mut Socket, wait: Duration, answer: bool) -> bool {
+        if self.caught_up {
+            return false;
+        }
+        let Ok(message) = tokio::time::timeout(wait, socket.next()).await else {
+            return false;
+        };
+        let text = message.unwrap().unwrap().into_text().unwrap();
+        let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+        match frame["type"].as_str().unwrap() {
+            "ping" if answer => send(socket, json!({"type":"pong","at":frame["at"]})).await,
+            "ping" => self.pings.push(frame),
+            kind => {
+                self.bytes += text.len();
+                self.caught_up = kind == "thread_caught_up";
+                for line in frame["lines"].as_array().into_iter().flatten() {
+                    self.lines.push(line["seq"].as_u64().unwrap());
                 }
             }
         }
+        true
     }
 
     fn assert_whole(&self) {
@@ -107,7 +123,7 @@ const LONG: Duration = Duration::from_secs(20);
 async fn a_phone_that_confirms_nothing_is_sent_about_the_limit_and_the_rest_once_it_answers() {
     let (mut socket, server, _tmp) = reading_phone(WsOptions::default()).await;
     let mut seen = Seen::default();
-    seen.read(&mut socket, QUIET, false).await;
+    seen.read_until_stopped(&mut socket, LIMIT).await;
     assert!(!seen.caught_up, "all {} bytes went out", seen.bytes);
     assert!(
         (LIMIT..LIMIT + FRAME).contains(&seen.bytes),
@@ -119,7 +135,7 @@ async fn a_phone_that_confirms_nothing_is_sent_about_the_limit_and_the_rest_once
     let first = pings.next().expect("a mark to answer");
     let before = seen.bytes;
     send(&mut socket, json!({"type":"pong","at":first["at"]})).await;
-    seen.read(&mut socket, QUIET, false).await;
+    seen.read_until_stopped(&mut socket, before + 1).await;
     assert!(!seen.caught_up);
     assert!(seen.bytes > before, "an answer lets more out");
     assert!(seen.bytes < before + LIMIT + FRAME);
@@ -128,14 +144,14 @@ async fn a_phone_that_confirms_nothing_is_sent_about_the_limit_and_the_rest_once
     for at in [first["at"].clone(), json!("2026-12-23T00:00:00Z")] {
         send(&mut socket, json!({"type":"pong","at":at})).await;
     }
-    seen.read(&mut socket, QUIET, false).await;
+    seen.read_until_stopped(&mut socket, stopped).await;
     assert_eq!(seen.bytes, stopped);
 
     let owed: Vec<_> = pings.chain(std::mem::take(&mut seen.pings)).collect();
     for ping in owed {
         send(&mut socket, json!({"type":"pong","at":ping["at"]})).await;
     }
-    seen.read(&mut socket, LONG, true).await;
+    seen.read_all(&mut socket, true).await;
     seen.assert_whole();
     server.abort();
 }
@@ -144,7 +160,7 @@ async fn a_phone_that_confirms_nothing_is_sent_about_the_limit_and_the_rest_once
 async fn while_the_limit_holds_the_phone_is_still_heard() {
     let (mut socket, server, _tmp) = reading_phone(WsOptions::default()).await;
     let mut seen = Seen::default();
-    seen.read(&mut socket, QUIET, false).await;
+    seen.read_until_stopped(&mut socket, LIMIT).await;
     assert!(!seen.caught_up);
     send(
         &mut socket,
@@ -166,7 +182,7 @@ async fn a_phone_that_never_answers_still_gets_everything() {
     })
     .await;
     let mut seen = Seen::default();
-    seen.read(&mut socket, LONG, false).await;
+    seen.read_all(&mut socket, false).await;
     seen.assert_whole();
     assert!(!seen.pings.is_empty(), "it was asked");
     // The limit is gone for good: another whole replay comes without a stop or a mark.
@@ -176,7 +192,7 @@ async fn a_phone_that_never_answers_still_gets_everything() {
         json!({"type":"subscribe_thread","subId":"s2","threadId":"long","acceptBatches":true}),
     )
     .await;
-    again.read(&mut socket, LONG, false).await;
+    again.read_all(&mut socket, false).await;
     again.assert_whole();
     assert!(again.pings.is_empty(), "{:?}", again.pings);
     server.abort();
@@ -190,7 +206,7 @@ async fn a_limit_of_zero_is_off() {
     })
     .await;
     let mut seen = Seen::default();
-    seen.read(&mut socket, LONG, false).await;
+    seen.read_all(&mut socket, false).await;
     seen.assert_whole();
     assert!(seen.pings.is_empty());
     server.abort();

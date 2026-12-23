@@ -26,6 +26,43 @@ pub(super) fn own_lines(
     Ok((lines, more))
 }
 
+pub(super) fn is_incomplete(history: &goat2_contracts::InheritedHistory) -> bool {
+    matches!(
+        history.status,
+        goat2_contracts::InheritedHistoryStatus::Incomplete
+    )
+}
+
+/// The budget of a page of only inherited lines that asked for `budget` bytes. An inherited line is sent with the
+/// lines it needs as context (its run's messages, the checkpoint before it), and when those do not fit the reader
+/// answers "incomplete", which a client takes for the end. So, as for a line that is over the budget alone, the page
+/// grows until one line and its context fit, by doubling and up to a full page: at most about twice what they need.
+pub(super) fn inherited_budget(
+    store: &dyn ThreadStore,
+    id: &ThreadId,
+    cursor: Option<&goat2_contracts::InheritedHistoryCursor>,
+    budget: usize,
+    single_line_budget: usize,
+) -> usize {
+    let full = limits::REPLAY_MAX_BYTES - 2048;
+    let mut budget = budget.clamp(MIN_REQUESTED_BYTES, full);
+    while budget < full {
+        let newest = crate::core::fork::history::inherited_page(
+            store,
+            id,
+            cursor,
+            budget,
+            single_line_budget,
+            1,
+        );
+        if !matches!(&newest, Ok(Some(history)) if is_incomplete(history)) {
+            break;
+        }
+        budget = budget.saturating_mul(2).min(full);
+    }
+    budget
+}
+
 /// Runs `read` and names the epoch it read. A thread deleted and recreated under the same id meanwhile would mix two
 /// logs: read again, once, as [super::replay::replay] does; if it moved again the answer names no epoch.
 fn with_epoch<T>(

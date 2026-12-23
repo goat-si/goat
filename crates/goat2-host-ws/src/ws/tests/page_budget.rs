@@ -145,25 +145,28 @@ async fn a_backfill_answer_names_the_epoch_it_read() {
     assert_eq!(answer["epoch"], epoch);
 }
 
-/// A fork's small pages reach its own lines and then every inherited one. The parent's first message is
-/// larger than the page budget, and the inherited lines of its run need it as context: the budget must not
-/// turn that history into "incomplete".
-#[tokio::test]
-async fn small_pages_of_a_fork_reach_all_inherited_history() {
-    let (_dir, host, url) = setup().await;
+/// A fork of thread `t` with five lines of its own. The parent holds one run of `items` items of 3 KB that
+/// `messages` messages of 20 KB started: every inherited page needs those messages as context. Returns the
+/// parent's last seq.
+fn fork_with_context(host: &Fake, messages: usize, items: usize) -> u64 {
     let parent = ThreadId::from("t");
-    let accepted: LogLine = serde_json::from_value(json!({
-        "type":"input.accepted","v":1,"seq":2,"at":"2026-12-23T00:00:00Z","inputId":"in","mode":"steer",
-        "clientRequestId":"c","from":{"kind":"user"},"text":"p".repeat(20_000)
-    }))
-    .unwrap();
+    let inputs: Vec<String> = (0..messages).map(|n| format!("in{n}")).collect();
+    let accepted = inputs.iter().map(|input| {
+        let line: LogLine = serde_json::from_value(json!({
+            "type":"input.accepted","v":1,"seq":2,"at":"2026-12-23T00:00:00Z","inputId":input,"mode":"steer",
+            "clientRequestId":input,"from":{"kind":"user"},"text":"p".repeat(20_000)
+        }))
+        .unwrap();
+        line.event
+    });
     let started: LogLine = serde_json::from_value(json!({
-        "type":"run.started","v":1,"seq":3,"at":"2026-12-23T00:00:00Z","runId":"r","inputIds":["in"],
+        "type":"run.started","v":1,"seq":3,"at":"2026-12-23T00:00:00Z","runId":"r","inputIds":inputs,
         "engineRef":null,"generation":1
     }))
     .unwrap();
-    let mut events = vec![accepted.event, started.event];
-    events.extend((0..6).map(|n| make_sized_item("r", &format!("p{n}"), "x".repeat(1_500))));
+    let mut events: Vec<LogEvent> = accepted.collect();
+    events.push(started.event);
+    events.extend((0..items).map(|n| make_sized_item("r", &format!("p{n}"), "x".repeat(3_000))));
     host.store.append(&parent, events).unwrap();
     let last = host.store.last_seq(&parent).unwrap();
     let child = ThreadId::from("child");
@@ -179,17 +182,23 @@ async fn small_pages_of_a_fork_reach_all_inherited_history() {
         .map(|n| make_sized_item("c", &format!("c{n}"), "y".repeat(1_500)))
         .collect();
     host.store.append(&child, own).unwrap();
+    last
+}
 
-    let mut ws = connect(&url).await;
-    let (mut own, mut inherited) = (Vec::new(), Vec::new());
+/// Everything a client reads of the fork with `max_bytes` a page, following `before` and then the inherited
+/// cursor, and the bytes of the largest page. No page may call the history incomplete.
+async fn read_fork(url: &str, max_bytes: u32) -> (Vec<u64>, Vec<u64>, usize) {
+    let mut ws = connect(url).await;
+    let (mut own, mut inherited, mut largest) = (Vec::new(), Vec::new(), 0);
     let mut request = json!({"type":"read_page","reqId":"p","threadId":"child","before":1000,"limit":500,
-        "maxBytes":4096,"includeInherited":true});
-    for _ in 0..40 {
+        "maxBytes":max_bytes,"includeInherited":true});
+    for _ in 0..200 {
         let page = ask(&mut ws, request.clone()).await;
         assert_eq!(page["type"], "page", "{page}");
+        largest = largest.max(page.to_string().len());
         own.splice(0..0, seqs(&page));
         let history = &page["inheritedHistory"];
-        assert_ne!(history["status"], "incomplete", "{history}");
+        assert_ne!(history["status"], "incomplete", "maxBytes {max_bytes}");
         for segment in history["segments"].as_array().into_iter().flatten() {
             inherited.splice(0..0, seqs(segment));
         }
@@ -198,9 +207,31 @@ async fn small_pages_of_a_fork_reach_all_inherited_history() {
         } else if page["hasMore"] == true {
             request["before"] = json!(own.first().copied().unwrap());
         } else {
-            break;
+            return (own, inherited, largest);
         }
     }
+    panic!("the fork's history never ended");
+}
+
+/// A fork's small pages reach its own lines and then every inherited one. The context of the inherited lines is
+/// larger than the page budget: a page grows by what that needs, and by no more.
+#[tokio::test]
+async fn small_pages_of_a_fork_reach_all_inherited_history_and_stay_small() {
+    let (_dir, host, url) = setup().await;
+    let last = fork_with_context(&host, 1, 40);
+    let (own, inherited, largest) = read_fork(&url, 4096).await;
+    assert_eq!(own, (1..=6).collect::<Vec<u64>>());
+    assert_eq!(inherited, (1..=last).collect::<Vec<u64>>());
+    assert!(largest < 48 * 1024, "a page of {largest} bytes");
+}
+
+/// The first page has lines of its own, and what is left of its budget does not hold the inherited context: the
+/// history comes with a later page, as it does without maxBytes.
+#[tokio::test]
+async fn a_page_with_own_lines_never_ends_inherited_history_early() {
+    let (_dir, host, url) = setup().await;
+    let last = fork_with_context(&host, 25, 4);
+    let (own, inherited, _) = read_fork(&url, 400_000).await;
     assert_eq!(own, (1..=6).collect::<Vec<u64>>());
     assert_eq!(inherited, (1..=last).collect::<Vec<u64>>());
 }

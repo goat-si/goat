@@ -66,39 +66,33 @@ pub(super) fn local_page(
             } else {
                 budget
             };
-            let read = |budget| {
-                crate::core::fork::history::inherited_page(
+            let budget = if page_bytes.is_some() && lines.is_empty() {
+                page_budget::inherited_budget(
                     store,
                     id,
                     inherited_cursor.as_ref(),
                     budget,
                     single_line_budget,
-                    limit as usize,
                 )
+            } else {
+                budget
             };
-            let incomplete = |history: &goat2_contracts::InheritedHistory| {
-                matches!(
-                    history.status,
-                    goat2_contracts::InheritedHistoryStatus::Incomplete
-                )
-            };
-            let page = match read(budget) {
-                // The lines an inherited line needs as context did not fit a small maxBytes. Like a line over
-                // the budget they go anyway: a smaller page never loses history a full one has.
-                Ok(Some(history))
-                    if page_bytes.is_some() && lines.is_empty() && incomplete(&history) =>
-                {
-                    read(limits::REPLAY_MAX_BYTES.saturating_sub(used + 2048))
-                }
-                page => page,
-            };
-            match page {
+            match crate::core::fork::history::inherited_page(
+                store,
+                id,
+                inherited_cursor.as_ref(),
+                budget,
+                single_line_budget,
+                limit as usize,
+            ) {
                 Err("inherited history line exceeds frame limit") if !lines.is_empty() => {
                     more = true;
                     Some(crate::core::fork::history::pending_history())
                 }
                 Ok(Some(history))
-                    if !lines.is_empty() && budget < 256 * 1024 && incomplete(&history) =>
+                    if !lines.is_empty()
+                        && (page_bytes.is_some() || budget < 256 * 1024)
+                        && page_budget::is_incomplete(&history) =>
                 {
                     more = true;
                     Some(crate::core::fork::history::pending_history())
