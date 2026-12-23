@@ -366,3 +366,16 @@ fn recent_fill_login_attempt_tracker_scopes_by_thread_origin_and_window() {
         base_ms + RECENT_FILL_LOGIN_WINDOW_MS + 1
     ));
 }
+
+/// Typing can submit a form (Enter in the text, a field that submits itself), so the page is asked for again.
+#[test]
+fn typing_and_setting_a_value_may_navigate() {
+    for method in [
+        TabMethod::TypeText,
+        TabMethod::SetValue,
+        TabMethod::PressKey,
+    ] {
+        assert!(may_navigate(method), "{method:?}");
+    }
+    assert!(!may_navigate(TabMethod::Observe));
+}

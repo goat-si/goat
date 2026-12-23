@@ -134,11 +134,6 @@ const SENSITIVE_HOST_SUFFIXES: &[&str] = &[
     "passauth.co.kr",
 ];
 
-const SENSITIVE_HOST_LABELS: &[&str] = &[
-    "auth", "oauth", "login", "signin", "sso", "idp", "identity", "passkey", "pay", "payment",
-    "payments", "checkout", "billing", "pg", "card", "vault", "cert",
-];
-
 pub(crate) fn is_sensitive_origin(url_str: &str, blocked_hosts: &[String]) -> bool {
     let Ok(parsed) = url::Url::parse(url_str) else {
         return true;
@@ -162,9 +157,7 @@ pub(crate) fn is_sensitive_origin(url_str: &str, blocked_hosts: &[String]) -> bo
     if goat2_host_secrets::blocked_hosts::is_blocked_host(host).is_some() {
         return true;
     }
-    if let Some(first_label) = host.split('.').next()
-        && SENSITIVE_HOST_LABELS.contains(&first_label)
-    {
+    if super::redact::has_sensitive_host_label(host) {
         return true;
     }
     SENSITIVE_HOST_SUFFIXES

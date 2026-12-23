@@ -10,6 +10,7 @@ mod ops_screenshot;
 
 pub(crate) use ops_screenshot::{WATCH_START_FN, WATCH_STOP_FN, freeze};
 
+use super::dynamic_secrets::DynamicSecrets;
 use super::outcome::{fits_value_budget, ok_value, refused};
 use super::redact;
 use super::scripts;
@@ -182,12 +183,15 @@ async fn observe_value_filtered(
     // helper's dynamic redactor). A page could echo any of them in ordinary text, so an unreadable
     // cookie list or a partial field sweep withholds the observation. While a dialog is open only
     // the dialog and URL are reported, and the cookies cover them.
-    let mut secrets = cookie_values(handle).await.ok_or(OpError::Failed)?;
+    let mut secrets = DynamicSecrets {
+        cookies: cookie_values(handle).await.ok_or(OpError::Failed)?,
+        sensitive_values: Vec::new(),
+    };
     handle.with_tab(|t| t.pierced_closed_nodes.clear());
     if dialog.is_none() {
         let mut interrupted_by_dialog = false;
         match race_with_dialog(handle, async { Ok(field_secrets(handle).await) }).await? {
-            Some(Some((values, true))) => secrets.extend(values),
+            Some(Some((values, true))) => secrets.sensitive_values.extend(values),
             None => interrupted_by_dialog = true,
             Some(None) if handle.with_tab(|t| t.dialog.is_some()) == Some(true) => {
                 interrupted_by_dialog = true;
@@ -205,7 +209,7 @@ async fn observe_value_filtered(
                 Some(closed) => {
                     if !closed.secrets.is_empty() {
                         handle.with_tab(|t| remember_secrets(t, &closed.secrets));
-                        secrets.extend(closed.secrets);
+                        secrets.sensitive_values.extend(closed.secrets);
                     }
                     if filters.scope.is_none() {
                         if !closed.admitted_backend_ids.is_empty() {
@@ -243,7 +247,7 @@ async fn observe_value_filtered(
     if dialog.is_some()
         && let Some(seen) = seen_secrets(handle)
     {
-        secrets.extend(seen);
+        secrets.sensitive_values.extend(seen);
     }
     let (mut observation, truncated) = redact::finalize_observation(&raw, limits, &secrets);
     if let Value::Object(map) = &mut observation {
@@ -544,9 +548,10 @@ pub(crate) fn seen_secrets(handle: &TabHandle) -> Option<Vec<String>> {
         .flatten()
 }
 
-/// The cookie values of the tab's browser context (read from the browser, so a dialog that blocks
-/// the page's scripts does not stop it).
-pub(crate) async fn cookie_values(handle: &TabHandle) -> Option<Vec<String>> {
+/// The cookies of the tab's browser context as (name, value) pairs (read from the browser, so a
+/// dialog that blocks the page's scripts does not stop it). The name decides whether a value is a
+/// secret or a preference ([super::dynamic_secrets]).
+pub(crate) async fn cookie_values(handle: &TabHandle) -> Option<Vec<(String, String)>> {
     let cookies = if handle.external_tab_id.is_some() {
         handle
             .cdp_raw("Network.getCookies", json!({}), handle.deadline)
@@ -569,7 +574,10 @@ pub(crate) async fn cookie_values(handle: &TabHandle) -> Option<Vec<String>> {
         cookies["cookies"]
             .as_array()?
             .iter()
-            .filter_map(|c| c["value"].as_str().map(str::to_owned))
+            .filter_map(|c| {
+                let name = c["name"].as_str().unwrap_or_default();
+                Some((name.to_owned(), c["value"].as_str()?.to_owned()))
+            })
             .collect(),
     )
 }
@@ -591,15 +599,21 @@ pub(crate) async fn field_secrets(handle: &TabHandle) -> Option<(Vec<String>, bo
     Some((values, swept["complete"].as_bool()?))
 }
 
-/// Every value the masking knows for the tab (cookie values and sensitive field values); None when
-/// either part cannot be read, so callers that must not guess fail closed.
-pub(crate) async fn known_secrets(handle: &TabHandle) -> Option<Vec<String>> {
-    let mut values = cookie_values(handle).await?;
-    let (fields, complete) = field_secrets(handle).await?;
+/// Everything the masking knows for the tab (cookies and sensitive field values); None when either
+/// part cannot be read, so callers that must not guess fail closed.
+pub(crate) async fn known_secrets(handle: &TabHandle) -> Option<DynamicSecrets> {
+    let cookies = cookie_values(handle).await?;
+    let (sensitive_values, complete) = field_secrets(handle).await?;
     // A partial sweep is not "every value": callers that must not guess refuse.
-    if !complete {
-        return None;
-    }
-    values.extend(fields);
-    Some(values)
+    complete.then_some(DynamicSecrets {
+        cookies,
+        sensitive_values,
+    })
+}
+
+/// [known_secrets] with every field value the tab held earlier; None when either is incomplete.
+pub(crate) async fn known_and_seen_secrets(handle: &TabHandle) -> Option<DynamicSecrets> {
+    let mut secrets = known_secrets(handle).await?;
+    secrets.sensitive_values.extend(seen_secrets(handle)?);
+    Some(secrets)
 }

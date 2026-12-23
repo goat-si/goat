@@ -44,7 +44,7 @@ class WorkspaceAccountMenuSplitRobolectricTest {
         ).setup()
         ui.settle()
         // The thread is open in the split's detail column.
-        ui.assertShows("Open Files")
+        ui.assertShows("Open git controls")
         ui.click("Account menu")
         ui.assertShows("paired hosts online")
         // Another route pushes while the menu is open: the menu closes.

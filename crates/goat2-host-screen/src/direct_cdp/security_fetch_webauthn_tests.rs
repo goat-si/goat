@@ -78,8 +78,8 @@ impl CdpTransport for RecordingTransport {
     async fn close(&self) {}
 }
 
-pub(super) async fn make_test_browser(
-    transport: Arc<RecordingTransport>,
+pub(super) async fn make_test_browser<T: CdpTransport + 'static>(
+    transport: Arc<T>,
     blocked_hosts: Vec<String>,
 ) -> (
     Arc<Browser>,
@@ -473,7 +473,10 @@ async fn malformed_request_paused_without_url_replies_fail_and_untracked_or_oopi
     let transport = Arc::new(RecordingTransport::new());
     let (browser, ctx, _tx) = make_test_browser(transport.clone(), vec![]).await;
     // Tab on a loopback origin with a grant for 127.0.0.1:3000.
-    ctx.grants.grant("http://127.0.0.1:3000/");
+    ctx.grants
+        .begin("http://127.0.0.1:3000/")
+        .expect("a loopback origin")
+        .commit();
     insert_tab(&browser, &ctx, "http://127.0.0.1:3000/");
     {
         let mut state = browser.state.lock().unwrap();

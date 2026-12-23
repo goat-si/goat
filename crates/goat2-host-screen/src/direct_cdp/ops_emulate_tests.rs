@@ -46,9 +46,25 @@ fn foreign_frames_and_secrets_block_printing() {
         {"frame": {"securityOrigin": "https://ads.example", "url": "https://ads.example/x"}},
     ]});
     assert!(has_foreign_frame(&foreign));
-    assert!(holds_secret("card 4111 1111 1111 1111", &[]));
-    assert!(holds_secret("session abcdef123", &["abcdef123".to_owned()]));
-    assert!(!holds_secret("a plain page", &["abc".to_owned()]));
+    let fields = |values: &[&str]| PrintSecrets::new(DynamicSecrets::of_values(values));
+    assert!(holds_secret("card 4111 1111 1111 1111", &fields(&[])));
+    assert!(holds_secret("session abcdef123", &fields(&["abcdef123"])));
+    assert!(holds_secret("code 12\n34 sent", &fields(&["1234"])));
+    assert!(!holds_secret("a plain page", &fields(&["abc"])));
+}
+
+#[test]
+fn prints_are_not_refused_for_preference_cookies() {
+    let cookies = PrintSecrets::new(DynamicSecrets::of_cookies(&[
+        ("theme", "dark"),
+        ("lang", "english"),
+        ("seen", "yes"),
+        ("sid", "zebra42/horse"),
+    ]));
+    assert!(!holds_secret("yes, a dark english page", &cookies));
+    assert!(holds_secret("zebra42/horse", &cookies));
+    assert!(holds_secret("zebra42%2fhorse", &cookies));
+    assert!(holds_secret("zebra42/\nhorse", &cookies));
 }
 
 const PAGE: &str = r#"<html><body><p id="m">-</p><script>

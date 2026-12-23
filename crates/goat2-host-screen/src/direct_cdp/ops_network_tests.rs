@@ -13,7 +13,7 @@ use tokio_tungstenite::tungstenite::Message;
 #[test]
 fn a_known_value_cut_off_at_the_end_of_a_preview_is_masked() {
     let secret = format!("cookie-value-{}", "z".repeat(600));
-    let mask = ReplyMask::new(vec![secret.clone(), "abc".to_owned()]);
+    let mask = ReplyMask::new(&DynamicSecrets::of_values(&[&secret, "abc"]));
     let payload = format!("{} {secret}", "x".repeat(200));
     let preview = scrub_preview(&payload);
     assert!(preview.cut && preview.text.contains("cookie-value-"));
@@ -22,13 +22,35 @@ fn a_known_value_cut_off_at_the_end_of_a_preview_is_masked() {
     assert!(shown.starts_with("xxxx"));
     // The same value as a JSON string, where a quote in it is escaped.
     let quoted = format!("a\"b-{}", "q".repeat(600));
-    let mask = ReplyMask::new(vec![quoted.clone()]);
+    let mask = ReplyMask::new(&DynamicSecrets::of_values(&[&quoted]));
     let payload = serde_json::to_string(&json!({"m": quoted})).unwrap();
     let shown = mask.preview(&scrub_preview(&payload));
     assert!(!shown.contains("b-qqqq"), "{shown}");
     // Whole short frames are only masked where the value is.
-    let mask = ReplyMask::new(vec!["hello-world".to_owned()]);
+    let mask = ReplyMask::new(&DynamicSecrets::of_values(&["hello-world"]));
     assert_eq!(mask.preview(&scrub_preview("say hell")), "say hell");
+}
+
+#[test]
+fn a_reply_masks_a_session_cookie_and_keeps_the_word_a_preference_cookie_holds() {
+    let mask = ReplyMask::new(&DynamicSecrets::of_cookies(&[
+        ("language", "english"),
+        ("sid", "cookie-secret-1"),
+    ]));
+    assert_eq!(
+        mask.text("https://shop.example/english/cookie-secret-1/list"),
+        "https://shop.example/english/[REDACTED]/list"
+    );
+    // The end of a cut preview is judged by the same rule.
+    let cut = |end: &str| {
+        mask.preview(&scrub_preview(&format!(
+            "{} {end}{}",
+            "x".repeat(200),
+            "-".repeat(600)
+        )))
+    };
+    assert!(cut("english").contains("english"));
+    assert!(!cut("cookie-secret-1").contains("cookie-secret-1"));
 }
 
 #[test]
@@ -61,6 +83,7 @@ fn replies_drop_the_oldest_entries_until_they_fit() {
 const PAGE: &str = r#"<html><head><title>Shop</title></head><body>
 <input type="password" id="pw" value="hunter2-field"><script>
 localStorage.setItem('cart', 'secret-cart-value');
+sessionStorage.setItem('cache:4532015112830366-Kq2LmZpWv7', '1');
 window.done = (async () => {
   await fetch('/api/user/42?token=query-secret');
   await fetch('/api/user/43');
@@ -87,9 +110,14 @@ async fn reads_of_a_real_page_are_filtered_and_hold_no_secret() {
         while ws.next().await.is_some() {}
     });
     let server = Server::start(Arc::new(move |path| {
-        let set_cookie = ("Set-Cookie".to_owned(), "sid=cookie-secret-1".to_owned());
+        let set_cookie = |pair: &str| ("Set-Cookie".to_owned(), pair.to_owned());
+        // The second value holds a number that passes the card check.
+        let cookies = vec![
+            set_cookie("sid=cookie-secret-1"),
+            set_cookie("session_id=4532015112830366-Kq2LmZpWv7"),
+        ];
         match path {
-            "/" => ("text/html".to_owned(), vec![set_cookie], page.clone()),
+            "/" => ("text/html".to_owned(), cookies, page.clone()),
             "/missing" => {
                 let status = (":status".to_owned(), "404 Not Found".to_owned());
                 ("text/plain".to_owned(), vec![status], "no".to_owned())
@@ -178,6 +206,8 @@ async fn reads_of_a_real_page_are_filtered_and_hold_no_secret() {
         (&json!(2), &json!(["GET"]))
     );
     assert_eq!(analysis["storageKeys"]["local"]["keys"], json!(["cart"]));
+    let session = &analysis["storageKeys"]["session"]["keys"];
+    assert_eq!(session, &json!(["cache:[REDACTED]"]));
     assert_eq!(analysis["failures"]["count"], 1);
     assert_eq!(analysis["endpoints"]["websocket"][0]["sent"], 1);
 
@@ -197,6 +227,7 @@ async fn reads_of_a_real_page_are_filtered_and_hold_no_secret() {
             "hunter2-field",
             "body-secret",
             "secret-cart-value",
+            "Kq2LmZpWv7",
         ] {
             assert!(!reply.contains(secret), "{secret}: {reply}");
         }

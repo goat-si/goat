@@ -30,6 +30,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.NotificationPrivacyMode
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.push.GoatPushMessageHandler
 import si.goat.mobile.core.push.PhoneAlertPoster
 import si.goat.mobile.core.push.PushRegistrationClient
@@ -362,6 +364,16 @@ class SealedPushTest {
         runCurrent()
         assertEquals(key.kid, asks().last().second.getString("knownKid"))
         assertEquals(key.kid, store.keys().single().kid)
+        bridge.emitCloseDetail("env-1", "sock-1", 4401, "revoked", "unlisted")
+        bridge.emitChange(
+            NativeClientChange(
+                kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = "env-1", socketId = "sock-1",
+                connected = false, attachmentEpoch = 1L, closeCode = 4401, revision = 1L,
+            ),
+        )
+        runCurrent()
+        assertTrue("the key of a computer that removed this phone is gone", store.keys().isEmpty())
+        assertTrue(store.add(key))
         live.removeHost("env-1")
         assertTrue("an unpaired computer's key is gone", store.keys().isEmpty())
     }

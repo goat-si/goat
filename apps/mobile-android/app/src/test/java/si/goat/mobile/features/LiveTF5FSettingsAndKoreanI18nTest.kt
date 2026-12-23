@@ -1376,7 +1376,7 @@ class LiveTF5FSettingsAndKoreanI18nTest {
 
         // P1-1: fastRouting must be { "enabled": bool }, and reset session must call clear_session with threadId
         bridge.sentRpcs.clear()
-        service.apply(SettingsMutation.Toggle(SettingsControlIds.GOAT_BOT_SESSION_ROUTING, false))
+        service.apply(SettingsMutation.Toggle(SettingsControlIds.GOAT_BOT_FAST_REPLIES, true))
         val fastRpc = bridge.sentRpcs.last { it.method == "update_bot" }
         val fastRoutingObj = JSONObject(fastRpc.paramsJson).optJSONObject("fastRouting")
         assertNotNull("P1-1: update_bot.fastRouting must be a JSONObject {enabled}", fastRoutingObj)

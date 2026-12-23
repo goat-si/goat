@@ -182,7 +182,7 @@ fn a_frame_that_leaves_the_process_takes_its_open_requests_along() {
 }
 
 #[test]
-fn cookie_values_are_remembered_after_they_are_replaced() {
+fn cookies_are_remembered_with_their_names_after_they_are_replaced() {
     let mut recorder = NetworkRecorder::default();
     let now = Instant::now();
     let sent = json!({"requestId": "r", "associatedCookies": [{"cookie": {"name": "sid", "value": "first-value"}}]});
@@ -199,19 +199,20 @@ fn cookie_values_are_remembered_after_they_are_replaced() {
         &set,
         now,
     );
-    let known: Vec<_> = recorder.cookie_values().cloned().collect();
-    assert_eq!(known, ["first-value", "second=value"]);
+    let known: Vec<_> = recorder.cookies().cloned().collect();
+    let sid = |value: &str| ("sid".to_owned(), value.to_owned());
+    assert_eq!(known, [sid("first-value"), sid("second=value")]);
     // Every reply is masked with all of them, so neither their number nor their size grows for good.
     for n in 0..200 {
-        recorder.remember_cookie(&format!("value-{n}"));
+        recorder.remember_cookie("sid", &format!("value-{n}"));
     }
-    assert_eq!(recorder.cookie_values().count(), MAX_COOKIE_VALUES);
+    assert_eq!(recorder.cookies().count(), MAX_COOKIE_VALUES);
     for n in 0..20 {
-        recorder.remember_cookie(&format!("{n:04}{}", "x".repeat(4_000)));
+        recorder.remember_cookie("sid", &format!("{n:04}{}", "x".repeat(4_000)));
     }
-    let bytes: usize = recorder.cookie_values().map(String::len).sum();
+    let bytes: usize = recorder.cookies().map(|(n, v)| n.len() + v.len()).sum();
     assert!(bytes <= MAX_COOKIE_BYTES, "{bytes}");
-    assert!(recorder.cookie_values().last().unwrap().starts_with("0019"));
+    assert!(recorder.cookies().last().unwrap().1.starts_with("0019"));
 }
 
 #[test]

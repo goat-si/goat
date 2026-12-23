@@ -13,8 +13,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.R
 import si.goat.mobile.features.inbox.InboxHandoffAction
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.threads.attach.QuestionAttachments
@@ -58,6 +60,7 @@ internal fun ThreadPendingRequestSlot(
         usageLimit == null && childRequests.isEmpty()
     ) return
     val colors = GoatTheme.colors
+    val isChecking = !feed.presentation.confirmsRequests && (approval != null || question != null || pendingResend != null)
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
     val presentCount = listOfNotNull(approval, question, secret, handoff, pendingResend, usageLimit).size + childRequests.size
     val bothPresent = presentCount > 1
@@ -72,6 +75,7 @@ internal fun ThreadPendingRequestSlot(
             .padding(bottom = if (bothPresent) 8.dp else 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (bothPresent) 8.dp else 12.dp),
     ) {
+        if (isChecking) Text(stringResource(R.string.b24o_request_checking), style = PendingNoteStyle, color = colors.foregroundMuted)
         if (approval != null && feed.approvalPresentation != null) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 ThreadPendingRequestPager(
@@ -86,6 +90,7 @@ internal fun ThreadPendingRequestSlot(
                     presentation = feed.approvalPresentation,
                     canOperateThread = feed.canOperateThread,
                     responding = feed.respondingRequestId == approval.requestId,
+                    isChecking = isChecking,
                     closed = feed.approvalClosed,
                     compact = bothPresent,
                     onRespond = { decision -> controller.respondToApproval(approval.requestId, decision) },
@@ -109,7 +114,7 @@ internal fun ThreadPendingRequestSlot(
                     ),
                     canSubmit = feed.questionAnswers != null,
                     canOperateThread = feed.canOperateThread,
-                    responding = feed.respondingRequestId == question.requestId,
+                    responding = isChecking || feed.respondingRequestId == question.requestId,
                     collapsed = feed.questionCollapsed,
                     maxHeight = maxQuestionHeight,
                     onToggleCollapsed = controller::toggleQuestionCollapsed,
@@ -198,7 +203,7 @@ internal fun ThreadPendingRequestSlot(
             ThreadUnconfirmedResendBanner(
                 request = pendingResend,
                 canOperateThread = feed.canOperateThread,
-                responding = resendInFlight != null || feed.respondingRequestId == pendingResend.requestId,
+                responding = isChecking || resendInFlight != null || feed.respondingRequestId == pendingResend.requestId,
                 inFlightAction = resendInFlight,
                 onResend = { controller.respondToResend(pendingResend.requestId, resend = true, onResolved = onResendResolved) },
                 onDrop = { controller.respondToResend(pendingResend.requestId, resend = false, onResolved = onResendResolved) },

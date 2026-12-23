@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24o_untitled">제목 없는 스레드</string>
+    <string name="b24o_subtitle_loading">메시지 불러오는 중…</string>
+    <string name="b24o_subtitle_syncing">메시지 동기화 중…</string>
+    <string name="b24o_subtitle_slow">연결 느림</string>
+    <string name="b24o_subtitle_offline">%1$s · 오프라인</string>
+    <string name="b24o_subtitle_reconnecting">다시 연결 중…</string>
+    <string name="b24o_skeleton_slow">연결이 느립니다. 계속 불러오는 중입니다.</string>
+    <string name="b24o_row_slow">연결 느림 · 저장된 메시지 표시 중</string>
+    <string name="b24o_row_stale">업데이트 실패 · %1$s 저장</string>
+    <string name="b24o_row_stale_undated">업데이트 실패 · 저장된 메시지 표시 중</string>
+    <string name="b24o_row_offline">%1$s 오프라인 · %2$s 저장</string>
+    <string name="b24o_row_offline_undated">%1$s 오프라인</string>
+    <string name="b24o_row_reconnecting">%1$s에 다시 연결 중…</string>
+    <string name="b24o_age_now">방금</string>
+    <string name="b24o_age_minutes">%1$d분 전</string>
+    <string name="b24o_age_hours">%1$d시간 전</string>
+    <string name="b24o_age_days">%1$d일 전</string>
+    <string name="b24o_retry">다시 시도</string>
+    <string name="b24o_copy_details">오류 정보 복사</string>
+    <string name="b24o_failed_title">메시지를 불러오지 못했습니다</string>
+    <string name="b24o_failed_slow">연결이 느리거나 %1$s에서 응답이 없습니다.</string>
+    <string name="b24o_failed_nothing_saved">이 기기에 저장된 메시지가 없습니다. %1$s에 다시 연결되면 불러옵니다.</string>
+    <string name="b24o_failed_sign_in">%1$s에 다시 로그인하세요.</string>
+    <string name="b24o_failed_deleted">이 스레드가 삭제되었거나 더 이상 사용할 수 없습니다.</string>
+    <string name="b24o_failed_host">%1$s에서 오류가 발생했습니다.</string>
+    <string name="b24o_queued_waiting">연결 대기 중</string>
+    <string name="b24o_queued_sending">보내는 중…</string>
+    <string name="b24o_request_checking">최신 상태 확인 중…</string>
+    <string name="b24o_the_computer">컴퓨터</string>
+    <string name="b24o_say_loading">메시지 불러오는 중</string>
+    <string name="b24o_say_slow">연결이 느립니다</string>
+    <string name="b24o_say_stale">업데이트하지 못했습니다. 저장된 메시지를 표시합니다</string>
+    <string name="b24o_say_offline">%1$s: 오프라인</string>
+    <string name="b24o_say_updated">메시지를 업데이트했습니다</string>
+    <string name="b24o_say_retry">메시지 다시 불러오기</string>
+</resources>

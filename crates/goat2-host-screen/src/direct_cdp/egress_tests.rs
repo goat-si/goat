@@ -124,7 +124,8 @@ async fn dns_rebinding_and_policy_are_refused() {
         .is_some()
     );
     assert!(!is_allowed_navigation_url("http://169.254.169.254", opts));
-    assert!(is_allowed_navigation_url("data:text/plain,ok", opts));
+    assert!(!is_allowed_navigation_url("data:text/plain,ok", opts));
+    assert!(!is_allowed_navigation_url("DATA:text/html,<p>x</p>", opts));
 }
 
 #[test]

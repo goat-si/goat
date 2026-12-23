@@ -14,7 +14,7 @@ import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
 import si.goat.mobile.app.MainActivity
 
-/** Review finding 1 on a wide window: the rail's New thread and the empty pane's New thread both open the draft. */
+/** Review finding 1 on a wide window: the rail's New thread opens the draft and remains available after Back. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w1024dp-h768dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -45,7 +45,7 @@ class NewThreadEntryTabletRobolectricTest {
         ui.click("New thread", occurrence = 0)
         ui.assertShows("What should we build")
         back()
-        ui.click("New thread", occurrence = 1)
+        ui.click("New thread", occurrence = 0)
         ui.assertShows("What should we build")
         assertEquals(threadsBefore, activity.activeCoreClient.workspace.value.threads.size)
         controller.pause().stop().destroy()

@@ -1,4 +1,5 @@
 use super::*;
+use crate::direct_cdp::dynamic_secrets::DynamicSecrets;
 use crate::direct_cdp::events::handle_transport_event;
 use crate::direct_cdp::security_fetch_webauthn_tests::{
     RecordingTransport, insert_tab, make_test_browser,
@@ -165,7 +166,7 @@ async fn an_attached_tabs_download_is_noted_from_the_extensions_reports() {
         },
     );
     observed("1", "goat-downloads/s/report.csv", "in_progress");
-    let mask = ReplyMask::new(vec!["report-7".to_owned()]);
+    let mask = ReplyMask::new(&DynamicSecrets::of_values(&["report-7"]));
     let find = |name: Option<&str>, url: Option<&str>| {
         let finished = browser.with_tab("tab-1", |t| t.downloads.finished())?;
         finished.into_iter().find(|d| d.is_wanted(name, url, &mask))

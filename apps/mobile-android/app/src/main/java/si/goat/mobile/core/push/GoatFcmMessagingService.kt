@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.app.GoatNativeApplication
 import si.goat.mobile.core.auth.NotificationPrivacyMode
+import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.withPairedMachine
 
@@ -86,6 +87,7 @@ object GoatPushMessageHandler {
         readPersistedToken(context)?.let { token ->
             scope.launch { runCatching { client.registerFcmPushToken(token, environmentId) } }
         }
+        if (!PlatformFirebaseTokenProvider.IS_FIREBASE_COMPILED) GoatCoreLog.i("Push is off: this build has no Firebase configuration.")
         tokenProvider.fetchToken { liveToken ->
             if (!liveToken.isNullOrBlank()) {
                 savePersistedToken(context, liveToken)

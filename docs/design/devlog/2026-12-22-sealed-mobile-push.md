@@ -145,6 +145,11 @@ Observed on `f3177da422`, on a Mac build machine, unless a line says otherwise.
   host-ws and pen-relay, the Go relay tests and the Android unit tests (3780, 13 skipped) pass.
 - Swift tests on that tree: 5355 XCTest, 86 skipped, 2 failed, and 871 Swift Testing passed. `testTheWorkDotStopsWhenTheAppGoesAway` and
   `testTheThreadsTabShowsNoMadeUpFace` fail the same way on `goat2` at `cbaa66e8a0` without this branch.
+- CI on `c9b97c3dfb`: every job that finished passed. `Fast Windows Rust check` ran into its 30-minute limit while compiling and was
+  cancelled.
+- Merged `goat2` at `4c2f216532` (Android Beta .24). Conflicts in the Android frame lists, resolved to 87 frames. A computer that
+  removed this phone now loses its sealed push key on Android too. `SealedPushTest` fails without that. Workspace clippy, discipline,
+  ratchets, layers, parity and the Android unit tests (4007, 13 skipped) pass.
 
 NOT RUN: the Android APK and emulator on the merged tree. Packaging now needs NDK 27.1.12297006, which the build machine lacks. The
 screenshots in the PR are from `43af406d5c`.

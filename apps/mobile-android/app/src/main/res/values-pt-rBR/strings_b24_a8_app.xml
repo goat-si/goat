@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24_voice_needs_webrtc">A voz ao vivo deste computador usa o login do ChatGPT ou uma chave da OpenAI. Essas chamadas precisam de WebRTC, que este app ainda não oferece. Para ligar deste celular, configure Gemini, Grok ou a voz local no computador.</string>
+    <string name="b24_notes_unavailable_title">As notas não estão disponíveis</string>
+    <string name="b24_notes_unavailable_message">Nenhum dos seus computadores oferece notas. As notas salvas neste celular são mantidas.</string>
+</resources>

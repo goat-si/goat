@@ -182,6 +182,10 @@ internal class NewTaskAttachmentCopies(
  * over the same saved drafts would send one that is open in the other.
  */
 internal class NewTaskRuntime(context: Context, private val scope: CoroutineScope) {
+    init {
+        NewTaskLocalPrefs.attach(context)
+    }
+
     /** Drafts are saved in app-private preferences and restored on the next launch (review finding 2). */
     val store = NewTaskFlowStore(
         SharedPreferencesNewTaskDraftPersistence(context.getSharedPreferences(DRAFTS_FILE, Context.MODE_PRIVATE)),

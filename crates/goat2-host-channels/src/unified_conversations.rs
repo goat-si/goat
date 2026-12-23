@@ -51,6 +51,8 @@ pub struct ChannelReplyItem {
     pub seq: u64,
     pub run_id: Option<String>,
     pub text: String,
+    /// The run's result, which may leave out what the run said before ([crate::slack_agent::already_shown]).
+    pub is_result: bool,
 }
 
 /// Replies with their run ids, and the last seq read.
@@ -78,6 +80,7 @@ pub fn extract_reply_items(lines: &[LogLine], after: u64) -> ReplyItems {
             seq,
             run_id: r.run_id,
             text: r.text,
+            is_result: r.is_result,
         })
         .collect();
     (replies, last)
@@ -165,17 +168,45 @@ impl ManagedSlackConvs {
         map.remove(tid);
     }
 
+    /// Whether cursors survive a restart. Streamed answers have no outbox row to stop a second post, so nothing is
+    /// streamed without it.
+    pub(super) fn durable(&self) -> bool {
+        self.db.is_some()
+    }
+
     /// Moves the thread's read cursor forward after its replies are in the outbox; a lower value
     /// never moves it back. Writes the whole row, so a conversation whose first write failed is
-    /// stored by its first reply.
-    pub(super) fn advance(&self, tid: &str, seq: u64) {
+    /// stored by its first reply. The `consumed` stream records (what Slack already shows) go in
+    /// the same transaction: without them the cursor alone keeps an answer from being posted
+    /// again, so a failed write moves nothing. False then.
+    pub(super) fn advance(&self, tid: &str, seq: u64, consumed: &[i64]) -> bool {
         let mut map = self.lock();
-        let Some(conv) = map.get_mut(tid).filter(|c| c.notified_seq < seq) else {
-            return;
+        let Some(conv) = map.get_mut(tid) else {
+            return false;
         };
-        conv.notified_seq = seq;
-        let conv = conv.clone();
-        self.write(|c| upsert(c, tid, &conv));
+        if conv.notified_seq >= seq && consumed.is_empty() {
+            return true;
+        }
+        let next = ManagedSlackConv {
+            notified_seq: conv.notified_seq.max(seq),
+            ..conv.clone()
+        };
+        let stored = self.write(|c| {
+            let tx = c.unchecked_transaction()?;
+            upsert(&tx, tid, &next)?;
+            for id in consumed {
+                tx.execute(
+                    "DELETE FROM slack_streamed WHERE id = ?1 AND thread_id = ?2",
+                    params![id, tid],
+                )?;
+            }
+            tx.commit()?;
+            Ok(1)
+        });
+        if stored || consumed.is_empty() {
+            *conv = next;
+        }
+        stored
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, ManagedSlackConv>> {
@@ -183,12 +214,14 @@ impl ManagedSlackConvs {
     }
 
     /// Runs one write; a failure is logged (the outbox's idempotency keys keep a reply read
-    /// again after a restart from being posted twice).
-    fn write(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<usize>) {
-        let Some(db) = &self.db else { return };
+    /// again after a restart from being posted twice). True when it is stored, or nothing is.
+    fn write(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<usize>) -> bool {
+        let Some(db) = &self.db else { return true };
         if let Err(err) = f(&db.lock().unwrap_or_else(|p| p.into_inner())) {
             tracing::warn!(%err, "managed Slack conversation not written");
+            return false;
         }
+        true
     }
 }
 
@@ -295,8 +328,8 @@ mod tests {
             );
             assert!(convs.insert_new(b, conv("slack-T1", "2.2")));
             assert!(convs.insert_new(gone, conv("slack-T1", "3.3")));
-            convs.advance(a, 9);
-            convs.advance(a, 4);
+            convs.advance(a, 9, &[]);
+            convs.advance(a, 4, &[]);
             convs.remove(gone);
         }
         let convs = ManagedSlackConvs::open(dir.path());
@@ -312,6 +345,37 @@ mod tests {
         );
         assert!(convs.tracks("slack-T1", "D0CSV10HYTA", "2.2"));
         assert!(!convs.tracks("slack-T1", "D0CSV10HYTA", "3.3"));
+    }
+
+    /// A streamed answer has no outbox row: only the cursor keeps it from being posted, so it moves with the stream's
+    /// record or not at all.
+    #[test]
+    fn a_cursor_that_cannot_be_stored_does_not_drop_the_stream_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("channels/slack/state.sqlite");
+        let streams = crate::slack::conversations::SlackConversationStore::open(&path).unwrap();
+        let tid = "thr_slack_s";
+        let convs = ManagedSlackConvs::open(dir.path());
+        assert!(convs.durable() && convs.insert_new(tid, conv("slack-T1", "1.1")));
+        let record = streams
+            .begin_streamed(tid, "run_1", "Done.", 5, 1_000, 60_000)
+            .unwrap();
+        let block = Connection::open(&path).unwrap();
+        block
+            .execute_batch(
+                "CREATE TRIGGER full BEFORE UPDATE ON slack_managed_conversations
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+            )
+            .unwrap();
+        assert!(!convs.advance(tid, 6, &[record]));
+        assert_eq!(convs.get(tid).unwrap().notified_seq, 0);
+        assert_eq!(streams.streamed(tid).unwrap().len(), 1);
+
+        block.execute_batch("DROP TRIGGER full;").unwrap();
+        assert!(convs.advance(tid, 6, &[record]));
+        assert!(streams.streamed(tid).unwrap().is_empty());
+        let restarted = ManagedSlackConvs::open(dir.path());
+        assert_eq!(restarted.get(tid).unwrap().notified_seq, 6);
     }
 
     #[test]

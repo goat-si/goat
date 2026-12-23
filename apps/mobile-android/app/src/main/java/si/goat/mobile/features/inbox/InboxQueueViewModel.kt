@@ -266,6 +266,20 @@ class InboxQueueViewModel(
         }
     }
 
+    /** Closes a question without an answer. The host takes "cancel" for it, as from the thread's own card. */
+    fun dismissQuestion(item: InboxQueueItem) {
+        val live = current(item) ?: return
+        if (!live.isDismissibleQuestion() || !enabled(live)) return
+        perform(live.id) {
+            val latest = current(live)
+            val result = if (latest == null || !latest.canOperate || latest.paused || latest.responding || !latest.isDismissibleQuestion()) {
+                CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
+            } else client.respondInboxApproval(requireNotNull(latest.requestRef()), "cancel")
+            if (result == CoreActionResult.Accepted) state.update { it.copy(drafts = it.drafts - draftKey(live)) }
+            result
+        }
+    }
+
     fun answerDecision(item: InboxQueueItem, optionId: String) {
         val live = current(item) ?: return
         if (live.kind != InboxQueueKind.DECISION || !enabled(live) || !InboxFleetFanInDedup.isDecisionResumable(live) ||

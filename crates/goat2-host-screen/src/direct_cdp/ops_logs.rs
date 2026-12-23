@@ -7,11 +7,11 @@
 //! field values) is masked too, which the helper does not do (it applies the static rules only).
 //! A read that cannot learn those values is refused.
 
-use super::dynamic_secrets::{DynamicSecretRedactor, DynamicSecrets};
+use super::dynamic_secrets::DynamicSecretRedactor;
 use super::outcome::{fits_value_budget, ok_value, refused};
 use super::tab::TabHandle;
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 /// Entries kept per tab (observation.ts LOG_BUFFER_LIMIT); older ones are dropped and counted.
 pub(crate) const LOG_BUFFER_LIMIT: usize = 600;
@@ -67,7 +67,46 @@ pub(crate) struct LogBuffer {
     entries: VecDeque<LogEntry>,
     last_seq: u64,
     dropped: u64,
-    requests: HashMap<String, (String, String)>,
+    requests: TrackedRequests,
+}
+
+/// The method and URL of requests in flight by request id, at most [MAX_TRACKED_REQUESTS]: a new one
+/// past the cap drops the one tracked longest.
+#[derive(Default)]
+struct TrackedRequests {
+    by_id: HashMap<String, (u64, String, String)>,
+    order: BTreeMap<u64, String>,
+    next: u64,
+}
+
+impl TrackedRequests {
+    fn insert(&mut self, id: &str, method: &str, url: &str) {
+        self.remove(id);
+        while self.by_id.len() >= MAX_TRACKED_REQUESTS {
+            let Some((_, oldest)) = self.order.pop_first() else {
+                break;
+            };
+            self.by_id.remove(&oldest);
+        }
+        self.order.insert(self.next, id.to_owned());
+        self.by_id.insert(
+            id.to_owned(),
+            (self.next, method.to_owned(), url.to_owned()),
+        );
+        self.next += 1;
+    }
+
+    fn get(&self, id: &str) -> Option<(&str, &str)> {
+        self.by_id
+            .get(id)
+            .map(|(_, method, url)| (method.as_str(), url.as_str()))
+    }
+
+    fn remove(&mut self, id: &str) -> Option<(String, String)> {
+        let (at, method, url) = self.by_id.remove(id)?;
+        self.order.remove(&at);
+        Some((method, url))
+    }
 }
 
 impl LogBuffer {
@@ -132,11 +171,7 @@ impl LogBuffer {
                     text_at("/request/method"),
                     text_at("/request/url"),
                 ) {
-                    if self.requests.len() >= MAX_TRACKED_REQUESTS {
-                        self.requests.clear();
-                    }
-                    self.requests
-                        .insert(id.to_owned(), (method.to_owned(), url.to_owned()));
+                    self.requests.insert(id, method, url);
                 }
             }
             "Network.responseReceived" => {
@@ -145,9 +180,9 @@ impl LogBuffer {
                     && status >= 400.0
                 {
                     let url = text_at("/response/url").map(str::to_owned);
-                    let method = self.requests.get(id).map(|(m, _)| m.clone());
+                    let method = self.requests.get(id).map(|(m, _)| m.to_owned());
                     let status = status as u64;
-                    let url = url.or_else(|| self.requests.get(id).map(|(_, u)| u.clone()));
+                    let url = url.or_else(|| self.requests.get(id).map(|(_, u)| u.to_owned()));
                     self.push(
                         "network_failed",
                         format!("HTTP {status}"),
@@ -277,18 +312,11 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
             None => return refused("params_not_allowed"),
         },
     };
-    let Some(mut values) = super::ops::known_secrets(handle).await else {
-        return refused("redaction_refused");
-    };
     // Values the page held earlier (and may have cleared since) stay masked in what it logged then.
-    let Some(seen) = super::ops::seen_secrets(handle) else {
+    let Some(secrets) = super::ops::known_and_seen_secrets(handle).await else {
         return refused("redaction_refused");
     };
-    values.extend(seen);
-    let redactor = DynamicSecretRedactor::new(&DynamicSecrets {
-        cookies: Vec::new(),
-        sensitive_values: values,
-    });
+    let redactor = DynamicSecretRedactor::new(&secrets);
     let Some((entries, dropped, tab_ref)) = handle.with_tab(|t| {
         (
             t.logs.entries.iter().cloned().collect::<Vec<_>>(),
@@ -419,12 +447,9 @@ fn finalize(
 
 /// The static secret rules, then the tab's known values.
 fn redact_tokens(text: &str, redactor: Option<&DynamicSecretRedactor>) -> String {
-    let stripped = strip_data_urls(text);
-    let shared = crate::secrets::redact::redact_text(&stripped);
-    match redactor {
-        Some(redactor) => redactor.redact_text(&shared),
-        None => shared,
-    }
+    super::redact::redact_layers(text, redactor, &|text| {
+        crate::secrets::redact::redact_text(&strip_data_urls(text))
+    })
 }
 
 /// A log URL without credentials, query values or fragment; empty when it does not parse or is

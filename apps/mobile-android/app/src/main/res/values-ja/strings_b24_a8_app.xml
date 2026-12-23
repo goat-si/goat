@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24_voice_needs_webrtc">このコンピューターのライブ音声は ChatGPT のサインインまたは OpenAI キーを使います。この通話には WebRTC が必要ですが、このアプリはまだ対応していません。このスマートフォンから通話するには、コンピューターで Gemini、Grok、またはローカル音声を設定してください。</string>
+    <string name="b24_notes_unavailable_title">ノートは利用できません</string>
+    <string name="b24_notes_unavailable_message">ノートを提供しているコンピューターがありません。このスマートフォンに保存したノートは残っています。</string>
+</resources>

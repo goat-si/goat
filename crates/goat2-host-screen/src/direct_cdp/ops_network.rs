@@ -81,15 +81,17 @@ pub(crate) struct ReplyMask {
 impl ReplyMask {
     /// None when those values cannot be read completely: the caller refuses.
     pub(crate) async fn read(handle: &TabHandle) -> Option<Self> {
-        let mut values = super::ops::known_secrets(handle).await?;
-        values.extend(super::ops::seen_secrets(handle)?);
+        let mut secrets = super::ops::known_and_seen_secrets(handle).await?;
         // A cookie may have been replaced since an entry that echoes it was recorded.
-        values.extend(handle.with_tab(|t| t.network.cookie_values().cloned().collect::<Vec<_>>())?);
-        Some(Self::new(values))
+        secrets
+            .cookies
+            .extend(handle.with_tab(|t| t.network.cookies().cloned().collect::<Vec<_>>())?);
+        Some(Self::new(&secrets))
     }
 
-    pub(crate) fn new(values: Vec<String>) -> Self {
-        let mut spellings: Vec<String> = values
+    pub(crate) fn new(secrets: &DynamicSecrets) -> Self {
+        let mut spellings: Vec<String> = secrets
+            .secret_values()
             .iter()
             .filter(|v| v.trim().chars().count() >= MIN_CUT_CHARS)
             .flat_map(|v| forms(v))
@@ -97,10 +99,7 @@ impl ReplyMask {
         spellings.sort();
         spellings.dedup();
         Self {
-            redactor: DynamicSecretRedactor::new(&DynamicSecrets {
-                cookies: Vec::new(),
-                sensitive_values: values,
-            }),
+            redactor: DynamicSecretRedactor::new(secrets),
             spellings,
         }
     }
@@ -110,6 +109,11 @@ impl ReplyMask {
             Some(redactor) => redactor.redact_text(text),
             None => text.to_owned(),
         }
+    }
+
+    /// Text read from the page just now: the known values and the static rules in the order that hides both.
+    fn page_text(&self, text: &str) -> String {
+        super::redact::redact_observed_with(text, self.redactor.as_ref())
     }
 
     /// A preview cut to what a reply shows. A known value that starts before the recorded text ends
@@ -537,7 +541,6 @@ async fn analyze(handle: &TabHandle, record: &Record, mask: &ReplyMask) -> Value
             _ => Err("unavailable"),
         }
     };
-    let clean = |text: &str| mask.text(&super::redact::redact_observed_text(text));
     let url = super::network_record::recordable_url(&raw_url)
         .map(|url| mask.text(&url))
         .unwrap_or_default();
@@ -554,7 +557,8 @@ async fn analyze(handle: &TabHandle, record: &Record, mask: &ReplyMask) -> Value
             .cloned()
             .unwrap_or(Value::Null)
     };
-    let title: String = clean(part("title").as_str().unwrap_or(&tab_title))
+    let title: String = mask
+        .page_text(part("title").as_str().unwrap_or(&tab_title))
         .chars()
         .take(MAX_TITLE_CHARS)
         .collect();
@@ -562,7 +566,7 @@ async fn analyze(handle: &TabHandle, record: &Record, mask: &ReplyMask) -> Value
     for area in ["local", "session"] {
         let keys = storage.pointer_mut(&format!("/{area}/keys"));
         for key in keys.and_then(Value::as_array_mut).into_iter().flatten() {
-            *key = json!(clean(key.as_str().unwrap_or_default()));
+            *key = json!(mask.page_text(key.as_str().unwrap_or_default()));
         }
     }
     let mut by_type: BTreeMap<&str, usize> = BTreeMap::new();
