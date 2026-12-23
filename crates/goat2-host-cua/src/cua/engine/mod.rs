@@ -64,7 +64,6 @@ use super::desktop::input_plan::{
 };
 use super::desktop::observations::ScreenObservations;
 use super::desktop::observe::{ObserveCall, ObserveDeps, ObserveDriver, forget_reads, run_observe};
-use super::desktop::settle::{SettleProbe, WindowSettleOptions, wait_for_window_settle};
 use super::desktop::stale_targets::StaleTargets;
 use super::desktop::target_points::apply_desktop_pointer_args;
 use super::desktop::tree_effect::{TreeBaseline, confirm_by_tree};
@@ -114,6 +113,7 @@ mod bind;
 mod cached_zoom;
 mod call;
 mod callbacks;
+mod closed_menu;
 mod construct;
 mod cursor_targets;
 mod driver_adapters;
@@ -143,6 +143,7 @@ mod remote_proxy_guard;
 mod secret_fill;
 mod session;
 mod settings_overlay;
+mod settle;
 mod shot_ingest;
 mod silent_freeze;
 mod stop;
@@ -154,11 +155,12 @@ use self::activity_stop::{
     ActivityHandle, EngineStopHandle, MonitoredHumanEvent, hide_active_overlay_with_reason,
     pause_all_cursors_with, record_monitored_human_input,
 };
-use self::driver_adapters::{LaunchVia, ObserveVia, SettleVia, UnlockedWaitVia};
+use self::driver_adapters::{LaunchVia, ObserveVia, UnlockedWaitVia};
 pub use self::errors_redaction::{app_error, secure_input_active};
 pub use self::remote_proxy_guard::{
     REMOTE_SCREENSHOT_MAX_EDGE, is_remote_blocked_app, is_remote_blocked_tool,
 };
+use self::settle::SettleRequest;
 
 /// `computer_use_disabled`: computer use is off on this host (#4146). Only a person turns it on,
 /// so the next step never tells its reader (often an agent) to do it.
@@ -741,6 +743,8 @@ pub struct CuaAppEngine {
     helper_escape_tap: Arc<callbacks::HelperEscapeTap>,
     /// The system clipboard's change counter (same-cell paste ownership).
     pasteboard: Arc<dyn crate::cua::desktop::clipboard_owner::PasteboardChangeCount>,
+    /// Presses closed menu items through the macOS helper.
+    closed_menu: Arc<dyn closed_menu::ClosedMenuRpc>,
     /// Live broadcast of `CuaActivityState` for lifecycle status & NDJSON event stream.
     activity_tx: tokio::sync::watch::Sender<CuaActivityState>,
     /// Timeout waiting for fd 3 overlay hide `ack` before screenshot capture (default 250ms).

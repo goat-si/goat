@@ -11,7 +11,8 @@ use serde_json::{Map, Value, json};
 use super::bound::BoundWindow;
 use super::observations::ScreenObservations;
 use super::observe::{
-    CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT, ObserveCall, ObserveDeps, ObserveDriver, run_observe,
+    CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT, ObserveCall, ObserveDeps, ObserveDriver,
+    note_event_quiet, run_observe,
 };
 use crate::cua::driver::{EnvelopeReply, SizedImage};
 use crate::cua::screen_error::ScreenRunError;
@@ -975,6 +976,8 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
     bound.input_driven_at = Some(input_at);
     bound.last_input_at = Some(input_at);
     bound.pending_paint_freeze_check = true;
+    // The input's own settle leaves nothing behind that the third shot could take for a new input.
+    note_event_quiet(&mut bound, 90);
     let shot2 = observe(
         &fake,
         &mut observations,
@@ -1476,4 +1479,147 @@ async fn a_whole_tree_for_a_diff_request_is_compared_with_the_tree_the_agent_saw
     returned(&mut bound, &fourth);
     // diff: false always reads whole.
     assert_eq!(read(&mut bound, false).await["mode"], "full");
+}
+
+#[tokio::test]
+async fn a_switch_someone_turned_off_is_shown_off_in_the_next_diff() {
+    let settings = |snapshot: &str, wifi: (&str, bool), general: bool| {
+        let states = if wifi.1 {
+            json!(["checked", "selected"])
+        } else {
+            json!([])
+        };
+        state(
+            7,
+            json!({
+                "snapshot_id": snapshot,
+                // The driver's text names no toggle state and no selected tab.
+                "tree_markdown": "- [0] AXWindow \"Untitled\"\n  - [1] AXCheckBox \"Wi-Fi\"\n  - [2] AXRadioButton \"General\"\n  - [3] AXRadioButton \"Advanced\"",
+                "elements": [
+                    {"element_index": 0, "element_token": "t0", "role": "AXWindow", "label": "Untitled", "title": "Untitled"},
+                    {"element_index": 1, "element_token": "t1", "role": "AXCheckBox", "label": "Wi-Fi", "title": "Wi-Fi", "value": wifi.0, "states": states, "selected": wifi.1, "parent_index": 0},
+                    {"element_index": 2, "element_token": "t2", "role": "AXRadioButton", "subrole": "AXTabButton", "label": "General", "title": "General", "selected": general, "parent_index": 0},
+                    {"element_index": 3, "element_token": "t3", "role": "AXRadioButton", "subrole": "AXTabButton", "label": "Advanced", "title": "Advanced", "selected": !general, "parent_index": 0},
+                ],
+            }),
+        )
+    };
+    let fake = Fake::new(vec![
+        settings("snap-1", ("1", true), true),
+        settings("snap-2", ("0", false), true),
+        settings("snap-3", ("0", false), true),
+        settings("snap-4", ("0", false), false),
+    ]);
+    let mut observations = ScreenObservations::default();
+    let mut bound = BoundWindow::new(target(), 42, 7, "TextEdit".into());
+    let mut epoch = 1;
+    let first = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({}),
+    )
+    .await
+    .unwrap()
+    .value;
+    assert_eq!(
+        first["indexedText"],
+        "- [0] AXWindow \"Untitled\"\n  - [1] AXCheckBox \"Wi-Fi\" [on]\n  - [2] AXRadioButton \"General\" [selected]\n  - [3] AXRadioButton \"Advanced\""
+    );
+    let shown = |bound: &mut BoundWindow, value: &Value| {
+        let cell = json!({"text": value["indexedText"]});
+        if let Some(tree) = bound.shown_tree.as_mut() {
+            tree.note_shown(&cell);
+        }
+    };
+    shown(&mut bound, &first);
+    let base = first["observationId"].clone();
+    let second = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({"mode": "diff", "baseObservationId": base}),
+    )
+    .await
+    .unwrap()
+    .value;
+    // Asked for its diff, the driver would answer "no change" here.
+    assert!(
+        fake.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|sent| !sent.to_string().contains("\"since\""))
+    );
+    assert_eq!(second["mode"], "diff", "{second}");
+    let text = second["indexedText"].as_str().unwrap();
+    assert!(
+        text.starts_with("~ [1] AXCheckBox \"Wi-Fi\" [off]\n"),
+        "{text}"
+    );
+    assert!(!text.contains("[on]"), "{text}");
+
+    let third = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({}),
+    )
+    .await
+    .unwrap()
+    .value;
+    shown(&mut bound, &third);
+    let base = third["observationId"].clone();
+    let fourth = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({"mode": "diff", "baseObservationId": base}),
+    )
+    .await
+    .unwrap()
+    .value;
+    // Most of this small window changed, so it comes back whole, with the mark on the other tab.
+    let text = fourth["indexedText"].as_str().unwrap();
+    assert!(text.contains("AXRadioButton \"General\"\n"), "{text}");
+    assert!(
+        text.contains("AXRadioButton \"Advanced\" [selected]"),
+        "{text}"
+    );
+}
+
+/// A read right after an input waits out the rest of the fixed 60 ms, unless the window's own events
+/// already showed it quiet for 80 ms.
+#[tokio::test]
+async fn event_quiet_stands_in_for_the_wait_after_an_input() {
+    for (quiet, waited) in [(None, 60), (Some(79), 60), (Some(80), 0)] {
+        let fake = Fake::new(vec![state(7, json!({}))]);
+        let (mut observations, mut bound) = (ScreenObservations::default(), cua_n1_bound(false));
+        let before = fake.now_ms();
+        bound.needs_settle_before_capture = true;
+        bound.input_driven_at = Some(before);
+        if let Some(quiet) = quiet {
+            note_event_quiet(&mut bound, quiet);
+        }
+        observe(
+            &fake,
+            &mut observations,
+            &mut bound,
+            &mut 1,
+            false,
+            json!({}),
+        )
+        .await
+        .expect("read");
+        assert_eq!(fake.now_ms() - before, waited, "observed quiet {quiet:?}");
+        assert!(!bound.needs_settle_before_capture);
+    }
 }

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
+  DOM_SETTLE_FUNCTION,
   FIXED_PASSWORD_MASK,
   PASSWORD_VALUE_MASK,
   isBlockedBrowserHost,
@@ -41,20 +42,46 @@ function collectTsFiles(dir: string): string[] {
 }
 
 describe("@goat2/browser-core", () => {
-  it("keeps 100% SHA-256 byte parity across all 14 direct_cdp/js page scripts", () => {
+  it("keeps 100% SHA-256 byte parity across all 15 direct_cdp/js page scripts", () => {
     const srcFiles = readdirSync(pageScriptsDir)
       .filter((f) => f.endsWith(".js"))
       .sort();
     const rustFiles = readdirSync(rustJsDir)
       .filter((f) => f.endsWith(".js"))
       .sort();
-    expect(srcFiles).toHaveLength(14);
+    expect(srcFiles).toHaveLength(15);
     expect(srcFiles).toEqual(rustFiles);
     for (const file of srcFiles) {
       expect(sha256(readFileSync(join(pageScriptsDir, file)))).toBe(
         sha256(readFileSync(join(rustJsDir, file))),
       );
     }
+  });
+
+  it("gives the desktop and the direct engine the same dom_settle script", () => {
+    expect(DOM_SETTLE_FUNCTION).toBe(readFileSync(join(pageScriptsDir, "dom_settle.js"), "utf8"));
+    expect(DOM_SETTLE_FUNCTION).toBe(readFileSync(join(rustJsDir, "dom_settle.js"), "utf8"));
+  });
+
+  it("settles a hidden page from its quiet time alone, because it draws no frames", async () => {
+    let frames = 0;
+    let watching = false;
+    class Observer {
+      observe() { watching = true; }
+      disconnect() { watching = false; }
+      takeRecords() { return []; }
+    }
+    const settle = (visibilityState: string) => {
+      const page = { readyState: "complete", visibilityState, nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }) };
+      const build = new Function("document", "MutationObserver", "requestAnimationFrame", "cancelAnimationFrame", `return ${DOM_SETTLE_FUNCTION};`);
+      return build(page, Observer, () => (frames += 1), () => undefined)({ quietMs: 20, noisyCeilingMs: 600, timeoutMs: 1_500 }) as Promise<unknown>;
+    };
+    expect(await settle("hidden")).toEqual({ status: "settled", mutations: 0 });
+    expect(frames).toBe(0);
+    // A visible page asks for a frame, and one that never comes does not hold the answer back.
+    expect(await settle("visible")).toEqual({ status: "settled", mutations: 0 });
+    expect(frames).toBe(1);
+    expect(watching).toBe(false);
   });
 
   it("contains zero electron or node:fs runtime imports in src/", () => {

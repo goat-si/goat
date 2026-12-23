@@ -214,6 +214,28 @@ pub(super) fn redact_urls_in_text_counted(input: &str) -> (String, usize) {
     (out, steps)
 }
 
+/// Redacts the user part of a link of any scheme (postgres://user:password@host).
+pub(super) fn redact_link_users(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(at) = rest.find("://") {
+        let (before, after) = rest.split_at(at + 3);
+        out.push_str(before);
+        let end = after
+            .find(|c: char| {
+                c.is_ascii_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | '<' | '>')
+            })
+            .unwrap_or(after.len());
+        rest = after;
+        if let Some(user_end) = after[..end].rfind('@') {
+            out.push_str(REDACTED_PLACEHOLDER);
+            rest = &after[user_end..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 pub(super) fn redact_urls_in_text(input: &str) -> String {
     redact_urls_in_text_counted(input).0
 }

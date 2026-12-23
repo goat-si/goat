@@ -1,0 +1,10 @@
+{
+  "providers.models.afterInstall": "Affichés une fois installé.",
+  "providers.models.andMore": "{models} et {count} de plus",
+  "providers.models.available": "Disponible",
+  "providers.models.default": "Par défaut",
+  "providers.models.noneYet": "Aucun modèle signalé pour l’instant.",
+  "providers.models.refresh": "Actualiser les modèles",
+  "providers.models.refreshing": "Actualisation…",
+  "providers.models.title": "Modèles"
+}

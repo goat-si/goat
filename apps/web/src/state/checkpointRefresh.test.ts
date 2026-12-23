@@ -7,7 +7,9 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "../host/client.ts";
 import type { DiffList } from "../host/wire.ts";
+import { noteIdleReclaimCandidate } from "../lib/idleMemoryReclaim.ts";
 import { useCheckpointRollbackStore, useThreadCheckpoints } from "./checkpointRollback.ts";
+import { MAX_CHECKPOINT_THREADS } from "./checkpointThreadLimit.ts";
 
 function diffList(reverted: boolean): DiffList {
   return {
@@ -228,5 +230,63 @@ describe("useThreadCheckpoints seal polling", () => {
     expect(shown()?.error).toBe("request timed out");
     expect(shown()?.loaded).toBe(true);
     await act(async () => { root.unmount(); });
+  });
+});
+
+describe("checkpoint state of many threads", () => {
+  const store = () => useCheckpointRollbackStore.getState();
+  const list = { turns: [], isGitRepo: true, loaded: true };
+  const others = Array.from({ length: MAX_CHECKPOINT_THREADS + 5 }, (_, i) => "other-" + i);
+
+  it("keeps the newest 32 threads and the one on screen, and never reuses a dropped counter", async () => {
+    store().resetForTests();
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(createElement(Probe, { client: fakeClient([diffList(false)]).client })));
+    await flush();
+    store().bumpDiffEpoch("thr-1");
+    store().clearUndoAvailable("thr-1", { dismissed: true });
+    store().bumpDiffEpoch("other-0");
+    store().bumpDiffEpoch("other-0");
+    for (const id of others) {
+      store().setThreadCheckpoints(id, list);
+      if (id !== "other-0") store().bumpDiffEpoch(id);
+      store().clearUndoAvailable(id, { dismissed: true });
+    }
+    const { checkpointsByThread, diffEpochByThread, dismissedUndoByThread } = store();
+    for (const record of [checkpointsByThread, diffEpochByThread, dismissedUndoByThread]) {
+      expect(Object.keys(record)).toHaveLength(MAX_CHECKPOINT_THREADS);
+      expect(record).toHaveProperty("thr-1");
+      expect(record).toHaveProperty(others.at(-1)!);
+      expect(record).not.toHaveProperty("other-0");
+    }
+    // It had reached 2 before it was dropped.
+    store().bumpDiffEpoch("other-0");
+    expect(store().diffEpochByThread["other-0"]).toBe(3);
+    await act(async () => root.unmount());
+  });
+
+  it("drops the lists of threads off screen on a deep pass, and keeps counters, dismissals and saved reverts", async () => {
+    store().resetForTests();
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(createElement(Probe, { client: fakeClient([diffList(false)]).client })));
+    await flush();
+    store().setThreadCheckpoints("away", list);
+    store().bumpDiffEpoch("away");
+    store().clearUndoAvailable("away", { dismissed: true });
+    store().setRevertedState("away", { epochs: [{}] } as never);
+    noteIdleReclaimCandidate("thread-switch");
+    expect(Object.keys(store().checkpointsByThread)).toEqual(["thr-1", "away"]);
+    noteIdleReclaimCandidate("window-hidden");
+    expect(Object.keys(store().checkpointsByThread)).toEqual(["thr-1"]);
+    expect(store().diffEpochByThread).toEqual({ away: 1 });
+    expect(store().dismissedUndoByThread).toEqual({ away: true });
+    expect(store().revertedByThread).toHaveProperty("away");
+    const shown = store().checkpointsByThread;
+    noteIdleReclaimCandidate("memory-watchdog");
+    expect(store().checkpointsByThread).toBe(shown);
+    await act(async () => root.unmount());
+    noteIdleReclaimCandidate("memory-watchdog");
+    expect(store().checkpointsByThread).toEqual({});
+    store().resetForTests();
   });
 });

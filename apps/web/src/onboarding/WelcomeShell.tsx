@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { V1BotFaceAt } from "../surfaces.ts";
 import { XIcon } from "../solarEntry.ts";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { getReducedMotion } from "../hooks/useAppearancePrefs.ts";
-import { useDeadlinePassed } from "../hooks/useDeadline.ts";
-import { WelcomeFace } from "./welcomeFace.ts";
+import { Moment, WelcomeFace } from "./welcomeFace.ts";
 import "./onboarding.css";
 
 // A layer that holds focus on its own: a dialog, a menu or a listbox. One opened while the welcome flow is up (the
@@ -16,6 +15,8 @@ const FOCUS_LAYER = '[role="dialog"], [role="alertdialog"], [aria-modal="true"],
 const ASLEEP_MS = 800;
 /** The happy face of the last step, as long as after any finished run. */
 const FINISHED_MS = 4000;
+const never = () => () => {};
+const always = () => true;
 
 export function WelcomeShell({ children, stage, machineName, onClose, saving = false, failed = false, machines = 1, agents = null }: {
   readonly children: ReactNode; readonly stage: number; readonly machineName?: string | null | undefined; readonly onClose?: () => void;
@@ -27,13 +28,10 @@ export function WelcomeShell({ children, stage, machineName, onClose, saving = f
   const t = useWebT();
   const dialog = useRef<HTMLDivElement>(null);
   const previousFocus = useRef(document.activeElement as HTMLElement | null);
-  const [wakeAt] = useState(() => (stage === 0 && !getReducedMotion() && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? Date.now() + ASLEEP_MS : null));
-  const waking = !useDeadlinePassed(wakeAt) && wakeAt !== null;
-  const [happyUntil, setHappyUntil] = useState<number | null>(null);
-  const celebrated = useDeadlinePassed(happyUntil);
-  if (stage === 4 && happyUntil === null) setHappyUntil(Date.now() + FINISHED_MS);
-  // The person went back before it was over: the last step starts it again.
-  if (stage !== 4 && happyUntil !== null && !celebrated) setHappyUntil(null);
+  const [nap] = useState(() => (stage === 0 && !getReducedMotion() && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? new Moment(ASLEEP_MS) : null));
+  const waking = !useSyncExternalStore(nap?.subscribe ?? never, nap?.passed ?? always);
+  const [joy] = useState(() => new Moment(FINISHED_MS));
+  const celebrated = useSyncExternalStore(stage === 4 ? joy.subscribe : never, joy.passed);
   const [guide] = useState(() => new WelcomeFace());
   // oxlint-disable-next-line goat/react-effect-budget -- Tell the guide face, which draws outside React, what the flow does.
   useEffect(() => {

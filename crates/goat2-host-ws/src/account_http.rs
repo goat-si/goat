@@ -35,6 +35,8 @@ mod pending_http;
 mod qr_http;
 #[path = "account_recovery_http.rs"]
 mod recovery_http;
+#[path = "account_replace_http.rs"]
+mod replace_http;
 #[path = "account_status_http.rs"]
 mod status_http;
 
@@ -634,6 +636,18 @@ pub fn router_with_client_and_host(
         .route(
             "/api/account/join/qr-refresh",
             post(pending_http::post_join_qr_refresh).options(preflight_post),
+        )
+        .route(
+            "/api/account/replace-device/arm",
+            post(replace_http::post_arm).options(preflight_post),
+        )
+        .route(
+            "/api/account/replace-device/status",
+            get(replace_http::get_replace_status).options(preflight_get),
+        )
+        .route(
+            "/api/account/replace-device/cancel",
+            post(replace_http::post_cancel).options(preflight_post),
         )
         .route(
             "/api/account/web-sessions",

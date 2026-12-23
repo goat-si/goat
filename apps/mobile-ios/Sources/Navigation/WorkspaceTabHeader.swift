@@ -1,14 +1,25 @@
 import SwiftUI
 
-/// A second button of a tab header, left of the trailing one.
-public struct WorkspaceTabHeaderAction {
-    public let symbol: String
+/// One more button in a tab header, left of the trailing one.
+public struct WorkspaceTabHeaderAction: Identifiable {
+    public enum Glyph: Equatable, Sendable { case symbol(String), plug }
+    public let id: String
+    public let glyph: Glyph
     public let accessibilityLabel: String
+    /// Read after the label when the button carries a dot.
+    public let accessibilityValue: String
+    public let showsDot: Bool
     public let action: () -> Void
 
-    public init(symbol: String, accessibilityLabel: String, action: @escaping () -> Void) {
-        self.symbol = symbol
+    public init(
+        id: String, glyph: Glyph, accessibilityLabel: String, accessibilityValue: String = "", showsDot: Bool = false,
+        action: @escaping () -> Void
+    ) {
+        self.id = id
+        self.glyph = glyph
         self.accessibilityLabel = accessibilityLabel
+        self.accessibilityValue = accessibilityValue
+        self.showsDot = showsDot
         self.action = action
     }
 }
@@ -28,7 +39,9 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
     /// False hides the trailing button and keeps its slot, so the centre stays centred (a tab hides an action whose
     /// destination is not registered).
     public let trailingVisible: Bool
-    public let secondaryAction: WorkspaceTabHeaderAction?
+    /// More buttons before the trailing one. They sit closer together, so three still leave room for the centre.
+    public let extraActions: [WorkspaceTabHeaderAction]
+    public let centerAlignment: Alignment
     @ViewBuilder public let center: () -> CenterContent
 
     public init(
@@ -36,7 +49,8 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
         trailingSymbol: String,
         trailingAccessibilityLabel: String,
         trailingVisible: Bool = true,
-        secondaryAction: WorkspaceTabHeaderAction? = nil,
+        extraActions: [WorkspaceTabHeaderAction] = [],
+        centerAlignment: Alignment = .center,
         onAccountTap: @escaping () -> Void,
         onTrailingTap: @escaping () -> Void,
         @ViewBuilder center: @escaping () -> CenterContent
@@ -45,7 +59,8 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
         self.trailingSymbol = trailingSymbol
         self.trailingAccessibilityLabel = trailingAccessibilityLabel
         self.trailingVisible = trailingVisible
-        self.secondaryAction = secondaryAction
+        self.extraActions = extraActions
+        self.centerAlignment = centerAlignment
         self.onAccountTap = onAccountTap
         self.onTrailingTap = onTrailingTap
         self.center = center
@@ -78,48 +93,67 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
             )
 
             center()
-                .frame(maxWidth: .infinity, alignment: .center)
+                .frame(maxWidth: .infinity, alignment: centerAlignment)
 
-            // The circles are 6 pt narrower than their touch areas, which is the gap between the two.
             HStack(spacing: 0) {
-                if let secondaryAction {
-                    circleButton(secondaryAction.symbol, label: secondaryAction.accessibilityLabel, action: secondaryAction.action)
+            ForEach(extraActions) { item in
+                Button(action: item.action) {
+                    circle { glyph(item.glyph) }
+                        .overlay(alignment: .topTrailing) {
+                            if item.showsDot {
+                                Circle()
+                                    .fill(palette.attention.color)
+                                    .frame(width: GoatTokens.Layout.attentionDotSize, height: GoatTokens.Layout.attentionDotSize)
+                                    .padding(1.5)
+                                    .background(palette.screen.color, in: Circle())
+                            }
+                        }
+                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget, alignment: .trailing)
+                        .contentShape(Rectangle())
                 }
-                if trailingVisible {
-                    circleButton(trailingSymbol, label: trailingAccessibilityLabel, action: onTrailingTap)
-                } else {
-                    Color.clear
-                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                        .accessibilityHidden(true)
+                .buttonStyle(.plain)
+                .accessibilityLabel(item.accessibilityLabel)
+                .accessibilityValue(item.accessibilityValue)
+            }
+            if trailingVisible {
+            Button(action: onTrailingTap) {
+                ZStack(alignment: .trailing) {
+                    circle { glyph(.symbol(trailingSymbol)) }
                 }
+                .frame(
+                    width: GoatTokens.Layout.minTouchTarget,
+                    height: GoatTokens.Layout.minTouchTarget,
+                    alignment: .trailing
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(trailingAccessibilityLabel)
+            } else {
+                Color.clear
+                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                    .accessibilityHidden(true)
+            }
             }
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .frame(height: GoatTokens.Layout.workspaceHeaderHeight)
     }
 
-    private func circleButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            ZStack(alignment: .trailing) {
-                Image(systemName: symbol)
-                    .font(.system(size: GoatTokens.Layout.headerIconSize, weight: .medium))
-                    .foregroundStyle(palette.icon.color)
-                    .frame(
-                        width: GoatTokens.Layout.headerActionButtonSize,
-                        height: GoatTokens.Layout.headerActionButtonSize
-                    )
-                    // RN `WorkspaceTabHeaderButton` sits on `GlassSurface`.
-                    .workspaceFloatingGlass(palette, in: Circle(), interactive: true)
-            }
-            .frame(
-                width: GoatTokens.Layout.minTouchTarget,
-                height: GoatTokens.Layout.minTouchTarget,
-                alignment: .trailing
-            )
-            .contentShape(Rectangle())
+    /// RN `WorkspaceTabHeaderButton` sits on `GlassSurface`.
+    private func circle(@ViewBuilder _ content: () -> some View) -> some View {
+        content()
+            .foregroundStyle(palette.icon.color)
+            .frame(width: GoatTokens.Layout.headerActionButtonSize, height: GoatTokens.Layout.headerActionButtonSize)
+            .workspaceFloatingGlass(palette, in: Circle(), interactive: true)
+    }
+
+    @ViewBuilder
+    private func glyph(_ glyph: WorkspaceTabHeaderAction.Glyph) -> some View {
+        switch glyph {
+        case .symbol(let name): Image(systemName: name).font(.system(size: GoatTokens.Layout.headerIconSize, weight: .medium))
+        case .plug: ConnectAppsPlugGlyph(size: GoatTokens.Layout.headerIconSize + 2)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 }
 
@@ -277,24 +311,38 @@ public struct WorkspaceMachinePill: View {
     public let machine: MachineSummary?
     public let machines: [MachineSummary]
     public let selectedMachineName: String?
+    /// Two machines can share a name, so the compact style finds the picked one by id.
+    public let selectedMachineID: String?
     public let needsYouCount: Int
     public let isActive: Bool
+    public let style: Style
     public let onTap: () -> Void
+
+    /// `compact` is the Bots header: the count alone for all machines, the short name alone for one.
+    public enum Style: Sendable { case full, compact }
 
     public init(
         machine: MachineSummary?,
         machines: [MachineSummary] = [],
         selectedMachineName: String? = nil,
+        selectedMachineID: String? = nil,
         needsYouCount: Int = 0,
         isActive: Bool = false,
+        style: Style = .full,
         onTap: @escaping () -> Void
     ) {
+        self.style = style
         self.machine = machine
         self.machines = machines
         self.selectedMachineName = selectedMachineName
+        self.selectedMachineID = selectedMachineID
         self.needsYouCount = needsYouCount
         self.isActive = isActive
         self.onTap = onTap
+    }
+
+    private var pickedMachine: MachineSummary? {
+        machines.first { selectedMachineID == nil ? $0.name == selectedMachineName : $0.id == selectedMachineID }
     }
 
     private var totalCount: Int {
@@ -317,8 +365,28 @@ public struct WorkspaceMachinePill: View {
 
     func displayLabel(locale: Locale) -> String {
         guard totalCount > 0 else { return GoatL10n.string(.actionPairMachine, locale: locale) }
+        if style == .compact {
+            guard let name = selectedMachineName else { return "\(onlineCount)/\(totalCount)" }
+            return Self.shortName(name, among: machines.map(\.name))
+        }
         let baseName = selectedMachineName ?? machine?.name ?? GoatL10n.string(.machinesAll, locale: locale)
         return "\(baseName) · \(onlineCount)/\(totalCount)"
+    }
+
+    /// "Minji's MacBook Pro" as "MacBook Pro", unless another machine would then read the same.
+    static func shortName(_ name: String, among names: [String]) -> String {
+        func short(_ name: String) -> String {
+            var text = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.lowercased().hasSuffix(".local") { text.removeLast(6) }
+            for mark in ["’s ", "'s ", "의 "] {
+                if let range = text.range(of: mark), range.lowerBound != text.startIndex, range.upperBound != text.endIndex {
+                    return String(text[range.upperBound...])
+                }
+            }
+            return text
+        }
+        let result = short(name)
+        return names.filter { short($0).caseInsensitiveCompare(result) == .orderedSame }.count > 1 ? name : result
     }
 
     private var deviceSymbol: String {
@@ -330,6 +398,9 @@ public struct WorkspaceMachinePill: View {
 
     public var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        if style == .compact {
+            compactBody(effectiveLocale)
+        } else {
         Button(action: onTap) {
             RNCompactChip(
                 label: displayLabel(locale: effectiveLocale),
@@ -352,6 +423,38 @@ public struct WorkspaceMachinePill: View {
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel(locale: effectiveLocale))
         .accessibilityHint("Opens host switcher")
+        }
+    }
+
+    /// Dot, count or name, chevron. It grows with the text size up to the largest standard one, as bars do, and long
+    /// names lose their end.
+    private func compactBody(_ locale: Locale) -> some View {
+        Button(action: onTap) {
+            HStack(spacing: 6) {
+                Circle().fill(statusColor).frame(width: 8, height: 8)
+                Text(displayLabel(locale: locale))
+                    .goatScaledFont(size: 14, weight: .semibold)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    // A count stays whole. A name may lose its end.
+                    .minimumScaleFactor(selectedMachineName == nil ? 0.6 : 1)
+                    .foregroundStyle(isActive ? palette.primaryForeground.color : palette.foreground.color)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(isActive ? palette.primaryForeground.color : palette.iconMuted.color)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: GoatTokens.Layout.headerActionButtonSize)
+            .modifier(CompactMachinePillSurface(isActive: isActive))
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .accessibilityLabel(accessibilityLabel(locale: locale))
+        .accessibilityHint("Opens host switcher")
+        .accessibilityShowsLargeContentViewer { Text(accessibilityLabel(locale: locale)) }
     }
 
     var accessibilityLabel: String {
@@ -361,6 +464,13 @@ public struct WorkspaceMachinePill: View {
     func accessibilityLabel(locale: Locale) -> String {
         guard totalCount > 0 else { return GoatL10n.string(.actionPairMachine, locale: locale) }
         let baseName = selectedMachineName ?? machine?.name ?? GoatL10n.string(.machinesAll, locale: locale)
+        if style == .compact {
+            // One picked machine is on or off. A count would be about the others.
+            if let picked = pickedMachine {
+                return (picked.status.countsAsOnline ? ConnectAppsText.machineConnected : .machineDisconnected).format(locale, picked.name)
+            }
+            return ConnectAppsText.machinesConnected.format(locale, baseName, onlineCount, totalCount)
+        }
         if GoatL10n.isKoreanLocale(locale) {
             return "\(baseName), \(onlineCount)/\(totalCount) \(GoatL10n.string(.commonOnline, locale: locale))"
         }
@@ -374,6 +484,9 @@ public struct WorkspaceMachinePill: View {
     var dot: Dot {
         guard totalCount > 0 else { return .muted }
         if needsYouCount > 0 { return .attention }
+        if style == .compact, let picked = pickedMachine {
+            return picked.status.countsAsOnline ? .online : .muted
+        }
         return onlineCount > 0 ? .online : .muted
     }
 
@@ -382,6 +495,18 @@ public struct WorkspaceMachinePill: View {
         case .muted: palette.iconMuted.color
         case .attention: palette.attention.color
         case .online: palette.statusOnline.color
+        }
+    }
+}
+
+private struct CompactMachinePillSurface: ViewModifier {
+    @Environment(\.goatPalette) private var palette
+    let isActive: Bool
+    func body(content: Content) -> some View {
+        if isActive {
+            content.background(palette.primary.color, in: Capsule())
+        } else {
+            content.workspaceFloatingGlass(palette, in: Capsule(), interactive: true)
         }
     }
 }

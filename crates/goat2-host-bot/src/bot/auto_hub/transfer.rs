@@ -675,7 +675,7 @@ pub(super) async fn stable_rank(host: &Host, cluster: &str) -> Outcome<rank::Ran
         "Hub candidate changed",
     )?;
     active_roster(host, &view.hub)?;
-    let sampled = rank::activity(host, view.hub.roster.clone()).await?;
+    let sampled = super::replacement::offered_rank(host, view.hub.roster.clone()).await?;
     let current = View::read(host).await?;
     require(
         view.node.lineage() == current.node.lineage()

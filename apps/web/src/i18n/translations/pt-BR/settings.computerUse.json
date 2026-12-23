@@ -165,6 +165,7 @@
   "settings.computerUse.platformAria": "Permissões da plataforma",
   "settings.computerUse.readiness.copiedCommand": "Copied",
   "settings.computerUse.readiness.copyCommand": "Copy command",
+  "settings.computerUse.readiness.copyFailed": "Não foi possível copiar. Selecione o comando e copie você mesmo.",
   "settings.computerUse.readiness.status.actionNeeded": "Action needed",
   "settings.computerUse.readiness.status.limited": "Limited",
   "settings.computerUse.readiness.status.ready": "Ready",

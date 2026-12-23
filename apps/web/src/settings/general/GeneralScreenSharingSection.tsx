@@ -10,7 +10,7 @@ import {
   V1SettingsRow,
   V1SettingsSection,
   V1SettingsSwitch,
-} from "../../surfaces.ts";
+} from "../../surfaces.settings.ts";
 
 // Made-up values, one per kind of text the mask covers. No trailing punctuation: the scanner would skip the match.
 const EXAMPLE_VALUES = ["alex@example.com", "/Users/alex/projects", "192.168.1.24"];

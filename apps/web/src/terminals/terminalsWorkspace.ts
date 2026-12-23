@@ -3,9 +3,12 @@
 // thread-scoped on the host) or a launcher. The model only arranges terminals: opening, splitting and closing PTYs is
 // the caller's job (TerminalsMode.tsx). Pure.
 import {
+  adjacentPaneId,
   closePane,
   createMuxLayout,
+  equalizeSplitPanes,
   focusPane,
+  movePane,
   parseMuxLayout,
   setPaneContent,
   splitPane,
@@ -14,6 +17,7 @@ import {
   type MuxLayoutState,
   type MuxNode,
   type MuxPaneContent,
+  type MuxPaneDirection,
   type MuxPaneNode,
   type TerminalPaneContent,
 } from "@goat2/client";
@@ -205,6 +209,24 @@ export function toggleZoom(state: TerminalsWorkspaceState, tabId: string, paneId
 export function resizeSplit(state: TerminalsWorkspaceState, tabId: string, splitId: string, weights: readonly [number, number]): TerminalsWorkspaceState {
   return updateTab(state, tabId, (t) => {
     const layout = updateSplitWeights(t.layout, splitId, weights);
+    return layout === t.layout ? t : { ...t, layout };
+  });
+}
+
+/** Cmd+Shift+=: every pane of the tab gets an equal share. */
+export function equalizeTab(state: TerminalsWorkspaceState, tabId: string): TerminalsWorkspaceState {
+  return updateTab(state, tabId, (t) => {
+    const layout = equalizeSplitPanes(t.layout);
+    return layout === t.layout ? t : { ...t, layout };
+  });
+}
+
+/** Cmd+Option+arrow focuses the pane beside `paneId`, with Shift the two trade places and `paneId` keeps the focus. */
+export function movePaneFocusIn(state: TerminalsWorkspaceState, tabId: string, paneId: string, kind: "focus" | "swap", direction: MuxPaneDirection): TerminalsWorkspaceState {
+  return updateTab(state, tabId, (t) => {
+    const other = adjacentPaneId(t.layout, paneId, direction);
+    if (other === null) return t;
+    const layout = kind === "focus" ? focusPane(t.layout, other) : movePane(t.layout, paneId, other, "center").state;
     return layout === t.layout ? t : { ...t, layout };
   });
 }

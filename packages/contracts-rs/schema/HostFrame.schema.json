@@ -22395,6 +22395,17 @@
         "urgency": {
           "$ref": "#/$defs/ProactiveUrgencyTier"
         },
+        "watch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProactiveItemWatch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The watch rule that found it, when only a rule did."
+        },
         "whySurfaced": {
           "description": "Short explanation shown in the Provenance Drawer (\"Why this surfaced\").",
           "type": "string"
@@ -22602,6 +22613,22 @@
       ],
       "type": "string"
     },
+    "ProactiveItemWatch": {
+      "description": "The rule that found an item. A web item has the source kind `threads`, which every older reader knows, so\nthat a phone or a second machine without this field still reads the whole message.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ProactiveWatchKind"
+        },
+        "ruleId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ruleId",
+        "kind"
+      ],
+      "type": "object"
+    },
     "ProactiveLevel": {
       "description": "Overall proactivity dial controlling briefings and contextual nudges.",
       "oneOf": [
@@ -22753,6 +22780,14 @@
           "default": true,
           "description": "Harvest incremental thread completions, failures, and needs-you deltas per project.",
           "type": "boolean"
+        },
+        "watches": {
+          "description": "What to look out for in the listed channels and on the web.",
+          "items": {
+            "$ref": "#/$defs/ProactiveWatchRule"
+          },
+          "maxItems": 20,
+          "type": "array"
         }
       },
       "type": "object"
@@ -22870,6 +22905,71 @@
         "interrupt"
       ],
       "type": "string"
+    },
+    "ProactiveWatchKind": {
+      "description": "What kind of rule found an item.",
+      "enum": [
+        "keyword",
+        "web"
+      ],
+      "type": "string"
+    },
+    "ProactiveWatchRule": {
+      "description": "One rule. With `url` it reads that page or feed, without it the watched Slack and Discord channels.\nRules change only through their own actions; saving settings never touches them.",
+      "properties": {
+        "addedAtMs": {
+          "default": 0,
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "channels": {
+          "description": "Only these watched channels (`slack:<id>`, `discord:<id>`). Empty means all of them.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "expiresAtMs": {
+          "description": "From this time on the rule finds nothing. It stays listed until someone removes it.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "muted": {
+          "default": false,
+          "type": "boolean"
+        },
+        "terms": {
+          "default": [],
+          "description": "Any of these words is a match. Empty only for a web rule: then everything new counts.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10,
+          "type": "array"
+        },
+        "url": {
+          "description": "The https address of a page or feed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
     },
     "ProactiveWatchedChannel": {
       "description": "What is known about a listed channel. The lists of ids decide what is read. This only says\nthrough which connection, under which name and on whose choice.",
@@ -29425,6 +29525,13 @@
         "enabled": {
           "type": "boolean"
         },
+        "expiresAt": {
+          "description": "When the routine ends (RFC 3339); absent without an end. It then turns itself off.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "freshSession": {
           "type": "boolean"
         },
@@ -30161,6 +30268,27 @@
         "screenshot"
       ],
       "type": "string"
+    },
+    "ScreenTabDomCeilingMs": {
+      "description": "dom_settle: how long a parsed page may keep changing before it counts as noisy, in milliseconds (50..=5000).",
+      "format": "uint32",
+      "maximum": 5000,
+      "minimum": 50,
+      "type": "integer"
+    },
+    "ScreenTabDomQuietMs": {
+      "description": "dom_settle: how long the DOM must stay unchanged, in milliseconds (20..=1000).",
+      "format": "uint32",
+      "maximum": 1000,
+      "minimum": 20,
+      "type": "integer"
+    },
+    "ScreenTabDomSettleMs": {
+      "description": "dom_settle: the longest wait in milliseconds (50..=10000).",
+      "format": "uint32",
+      "maximum": 10000,
+      "minimum": 50,
+      "type": "integer"
     },
     "ScreenTabDownloadWaitMs": {
       "description": "waitFor download timeout in milliseconds (0..=120000).",
@@ -31736,6 +31864,33 @@
         },
         {
           "additionalProperties": false,
+          "description": "Wait until the page's DOM stops changing (read only, counts only). quietMs without a change settles it; a\nparsed page still changing after noisyCeilingMs answers noisy, and timeoutMs ends the wait.",
+          "properties": {
+            "noisyCeilingMs": {
+              "$ref": "#/$defs/ScreenTabDomCeilingMs"
+            },
+            "op": {
+              "const": "dom_settle",
+              "type": "string"
+            },
+            "quietMs": {
+              "$ref": "#/$defs/ScreenTabDomQuietMs"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "timeoutMs": {
+              "$ref": "#/$defs/ScreenTabDomSettleMs"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Wait for a download the tab started (each download answers one wait).",
           "properties": {
             "filename": {
@@ -32010,7 +32165,8 @@
               "export_har",
               "route",
               "unroute",
-              "clear_storage"
+              "clear_storage",
+              "dom_settle"
             ]
           },
           "type": "string"
@@ -32587,6 +32743,26 @@
         },
         "routeTrust": {
           "$ref": "#/$defs/SecretRouteTrust"
+        },
+        "vaultChoices": {
+          "description": "Saved items for the request's site that this person can pick. Only here and never on the request, because agents\ncan read a thread's log.",
+          "items": {
+            "$ref": "#/$defs/VaultChoiceSummary"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "vaultSkip": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VaultSkipReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -40472,6 +40648,63 @@
         "text"
       ],
       "type": "object"
+    },
+    "VaultChoiceSummary": {
+      "description": "A saved item the person can choose. It never holds the value.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "origin": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "description": "local_vault or 1password.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "VaultSkipReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "idp_blocked",
+            "origin_mismatch",
+            "insecure_origin",
+            "account_choice",
+            "vault_locked",
+            "other_machine",
+            "no_secret",
+            "field_kind",
+            "agent_script",
+            "sandbox_bypass"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "VcsListRefsResult": {
       "description": "v1 `VcsListRefsResult` (git.ts:295-303). A folder that is not in a Git repository (or does not\nexist) answers `isRepo: false` with no refs.",

@@ -11,7 +11,9 @@ import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../host/wire.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
+import { closeReplay, openWelcomeReplay } from "./identityEditorStore.ts";
 import { FirstRunIdentityGate, prefetchFirstRunIdentityViews } from "./FirstRunIdentityGate.tsx";
+import { readWelcomeDismissed, WELCOME_DISMISSED_KEY, WELCOME_IN_PROGRESS_KEY } from "./welcomeProgress.ts";
 // The surface is a deferred chunk (Perf-R6): load it once so the test renders it synchronously.
 beforeAll(() => prefetchFirstRunIdentityViews(), 30_000);
 
@@ -61,7 +63,7 @@ async function flush() {
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 }
 
-async function mountFirstRun(identity: MachineIdentity | null, machineIdentity = true, greeting = false, unsupported = false) {
+async function mountFirstRun(identity: MachineIdentity | null, machineIdentity = true, greeting = false, unsupported = false, dismissedBefore = false) {
   const transport = new ScriptedTransport();
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
   const container = document.createElement("div");
@@ -82,7 +84,7 @@ async function mountFirstRun(identity: MachineIdentity | null, machineIdentity =
     act(() => transport.emit({ type: "command_result", reqId: read!.reqId, ok: true, value: { identity } }));
     await flush();
   }
-  if (identity?.needsConfirmation) {
+  if (identity?.needsConfirmation && !dismissedBefore) {
     const readSettings = transport.sent.find((f) => (f as { type: string }).type === "client_settings_get") as unknown as { reqId: string } | undefined;
     expect(readSettings).toBeDefined();
     act(() => transport.emit(unsupported
@@ -96,7 +98,7 @@ async function mountFirstRun(identity: MachineIdentity | null, machineIdentity =
 
 // O1 writes onboardingStartedAt and moves on only after the host acknowledges that exact value.
 async function startWelcome(transport: ScriptedTransport) {
-  act(() => button("Use without an account · Tailscale only")!.click());
+  act(() => button("Use without an account on this computer")!.click());
   const update = transport.sent.find((f) => (f as { type: string }).type === "client_settings_update") as unknown as { reqId: string; patch: { onboardingStartedAt?: unknown } } | undefined;
   expect(update?.patch.onboardingStartedAt, "O1 records when onboarding started").toEqual(expect.any(String));
   act(() => transport.emit({ type: "command_result", reqId: update!.reqId, ok: true, value: { onboardingStartedAt: update!.patch.onboardingStartedAt } }));
@@ -154,12 +156,13 @@ describe("first run: owner name and this machine's name", () => {
     expect(s!.textContent).toContain("Name your machines");
     expect(field("Your name").value).toBe("Jun Kim");
     expect(field("This machine").value).toBe("juns-macbook-pro");
-    expect(s!.textContent).toContain("Use without an account · Tailscale only");
+    expect(s!.textContent).toContain("Using this computer without an account");
     expect(s!.textContent).toContain("You can sign in later. Nothing is lost.");
     // No pretend login: nothing says signed in, and there is no sign-in button that cannot work.
     expect(s!.textContent).not.toMatch(/signed in/i);
     expect(button("Sign in")).toBeUndefined();
     expect(button("Continue")).toBeDefined();
+    expect(s!.textContent).toContain("Other machines see this computer as juns-macbook-pro.");
   });
 
   it("saves both names through the host and goes away", async () => {
@@ -272,4 +275,38 @@ it("does not reopen welcome for an existing confirmed identity", async () => {
   const { transport } = await mountFirstRun({ ...fresh, needsConfirmation: false });
   expect(document.body.querySelector('[data-welcome-step]')).toBeNull();
   expect(transport.sent.some((frame) => (frame as { type: string }).type === "client_settings_get")).toBe(false);
+});
+
+describe("a dismissed welcome", () => {
+  const dialog = () => document.body.querySelector('[role="dialog"][aria-label="Welcome to GOAT"]');
+  afterEach(() => { act(() => closeReplay()); });
+
+  it("stays closed after a reload although the names are still unconfirmed", async () => {
+    await mountFirstRun(fresh, true, true);
+    expect(dialog()).not.toBeNull();
+    act(() => { dialog()!.querySelector<HTMLButtonElement>(".welcome-close")!.click(); });
+    expect(dialog()).toBeNull();
+    cleanup!();
+    const { transport } = await mountFirstRun(fresh, true, true, false, true);
+    expect(dialog()).toBeNull();
+    expect(screen()).toBeNull();
+    expect(transport.sent.some((frame) => (frame as { type: string }).type === "client_settings_get")).toBe(false);
+  });
+
+  it("wins over a progress marker an earlier run left behind", async () => {
+    localStorage.setItem(WELCOME_DISMISSED_KEY, "1");
+    localStorage.setItem(WELCOME_IN_PROGRESS_KEY, "1");
+    await mountFirstRun({ ...fresh, needsConfirmation: false });
+    expect(dialog()).toBeNull();
+  });
+
+  it("never blocks an explicit replay, which forgets it", async () => {
+    localStorage.setItem(WELCOME_DISMISSED_KEY, "1");
+    await mountFirstRun(fresh, true, true, false, true);
+    expect(dialog()).toBeNull();
+    act(() => openWelcomeReplay());
+    await flush();
+    expect(dialog()).not.toBeNull();
+    expect(readWelcomeDismissed()).toBe(false);
+  });
 });

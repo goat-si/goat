@@ -59,6 +59,7 @@ struct ThreadsFilterRow: View {
             .padding(.top, 2)
             .padding(.bottom, 10)
         }
+        .workspaceChipStripShadows()
         .fixedSize(horizontal: false, vertical: true)
         .sheet(isPresented: $projectSheetOpen) {
             ThreadsProjectPickerSheet(projects: projects, selected: selectedProject, onSelect: onSelectProject)

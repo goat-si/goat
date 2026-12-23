@@ -9,6 +9,8 @@ public struct ThreadDeliveryResolvedTarget: Sendable, Equatable {
     public let openTargetID: String
     /// Resolved machine display name when available.
     public let machineName: String?
+    /// The bot whose chat the thread is, when the roster holds it.
+    public var bot: CrossThreadBot?
 
     public init(title: String?, openTargetID: String, machineName: String? = nil) {
         self.title = title

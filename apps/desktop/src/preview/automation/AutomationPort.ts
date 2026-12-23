@@ -38,6 +38,7 @@
 // Hand-off: Take over / Return are the person's actions in the Browser tab (UI-owned, not on this port). The port
 // reports them as state events (reset taken_over / returned) and refuses agent calls with user_in_control while the
 // person has control. An agent asks for a person with requestHandoff (a needs-you dock ask, docs/structure/70).
+import type { ClickTargetState } from "./ClickTargetProbe.ts";
 import type { AutomationInspectPort } from "./AutomationInspectActions.ts";
 import type { ActionProbeOptions, ActionProbeResult, AutomationWitnessPort } from "./AutomationWitnessActions.ts";
 import type { DesktopPreviewNavStatus } from "../previewContracts.ts";
@@ -401,7 +402,7 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
   /** Read-only, side-effect-free probe checking whether CSS point (x, y) hits an HTML5 draggable="true" source. */
   probeDraggable?(ref: AgentTabRef, point: { readonly x: number; readonly y: number }, options?: { readonly timeoutMs?: number; readonly deadlineAt?: number }): Promise<{ readonly draggable: boolean; readonly text: string } | AutomationRefusal>;
   /** Read-only pre-click hit test: whether a click at point (target frame viewport) or the node's center lands on it. */
-  probeClickTarget?(ref: AgentTabRef, target: { readonly backendNodeId: number; readonly frameId?: string }, options?: { readonly point?: { readonly x: number; readonly y: number }; readonly timeoutMs?: number; readonly deadlineAt?: number }): Promise<{ readonly state: "visible" | "not_in_viewport" | "occluded" | "unknown" } | AutomationRefusal>;
+  probeClickTarget?(ref: AgentTabRef, target: { readonly backendNodeId: number; readonly frameId?: string }, options?: { readonly point?: { readonly x: number; readonly y: number }; readonly timeoutMs?: number; readonly deadlineAt?: number }): Promise<{ readonly state: ClickTargetState } | AutomationRefusal>;
   /** The value is a call argument only: never persisted, logged, emitted or returned. */
   fillSecret(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly frameId?: string; readonly kind?: "secret" | "one_time_code"; readonly deadlineAt?: number }, value: string): Promise<AutomationReceipt>;
   /** Host-only login form fill; returns only value-free delivery metadata. */

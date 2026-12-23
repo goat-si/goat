@@ -434,8 +434,9 @@ public final class SettingsMachineDetailViewModel {
 
     public func cancelRemove() { removePrompt = nil }
 
-    public func confirmRemove() async {
-        guard let id = removePrompt?.machineID else { return }
+    /// Takes the prompt the alert showed: the alert clears `removePrompt` before its button's task runs.
+    public func confirmRemove(_ prompt: SettingsMachineRemovePrompt) async {
+        let id = prompt.machineID
         removePrompt = nil
         do {
             try await client.removeMachine(id: id)

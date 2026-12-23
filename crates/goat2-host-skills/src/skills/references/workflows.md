@@ -24,7 +24,14 @@ Common patterns for `goat_screen_run` cells against `screen.tab()`, `screen.app(
 
 ## Menus
 
-- Invoke native app menus with `await app.menu(["File", "Open"])`, then observe the result before making the next decision. On Windows, modern non-HMENU apps (WinUI 3, UWP, WPF, Ribbon, Chromium) can refuse `app.menu(...)` with `background_unavailable`; switch to UIA controls from `app.observe()`, keyboard shortcuts, or `await app.bringToFront()` -> act -> `await app.endForeground()`.
+- Invoke native app menus with `await app.menu(["File", "Open"])`, then observe the result before making the next decision. Prefer it to clicking through a menu. On macOS it normally runs the item in the background while the menus stay closed, and the person's window keeps the focus.
+- `menu_item_disabled` (macOS) means the item is off right now and the command did not run. Do not call `app.bringToFront()` or click the menu for it. Observe, then use the window's own control for the same command, or give the command what it needs (a selection, focus, a mode) and call `app.menu(...)` again.
+- On Windows, modern non-HMENU apps (WinUI 3, UWP, WPF, Ribbon, Chromium) can refuse `app.menu(...)` with `background_unavailable`; switch to UIA controls from `app.observe()`, keyboard shortcuts, or `await app.bringToFront()` -> act -> `await app.endForeground()`.
+
+## Switches, checkboxes and selected rows
+
+- An app read ends the line of a switch, checkbox or toggle button with `[on]` or `[off]`, and the line of a selected row, tab or radio button with `[selected]`. Read the mark first and click only when the state is not the one you want: a click on a toggle that is already right turns it the wrong way.
+- After the click, the next `await app.observe()` shows the new mark. A toggle without a mark is mixed or did not report its state, so check its value or a screenshot.
 
 ## Chat apps
 
@@ -38,6 +45,15 @@ Common patterns for `goat_screen_run` cells against `screen.tab()`, `screen.app(
   - Apps: `await app.waitFor({ value: "702" })`, `await app.waitFor({ name, value })`, `await app.waitFor({ role, value: "Ready" })`, `await app.waitFor({ window: "hidden" })`, or `await app.waitFor({ window: "gone" })`; inspect `met`.
   - Disappearing app elements: `await app.waitFor({ gone: true, name: "Loading" })` takes `role` and `name` only and is `met` only when a complete check finds no match; otherwise `reason` is `still_present` or `incomplete_read` (always on Windows).
   - Tabs: `await tab.waitFor({ text, url, load, target, role, name, enabled, value, checked, selected, state }, { timeoutMs })` (or `tab.waitFor(condition, 5000)`). The timeout is the second argument; a `timeoutMs` key inside the condition is refused unsent. `tab.waitFor({ download: true | { filename?, url? } })` waits for a download on its own; `tab.verify({ download })` is refused as `unsupported`.
+- In a tab batch, a `dom_settle` step between an action and the next read waits until the DOM stops changing, without a fixed sleep:
+  `await tab.batch([{ method: "click", target: obs.ref(3) }, { method: "dom_settle", args: { quietMs: 80, noisyCeilingMs: 600, timeoutMs: 1500 } }, { method: "observe" }])` (these are the defaults).
+  `status: "settled"` means no DOM change for `quietMs`. `noisy` (a ticker or animation kept changing the page) and `timeout` do not stop the batch, so read the page before trusting it. An open JavaScript dialog refuses the step: answer it with `tab.dialog(...)`. The step sees neither network requests nor changes inside frames: wait for a known text, element or URL with a `wait_for` step instead.
+- When an app input starts an animation, a sheet or a reload and you do not know what will appear, let the input wait: `await app.click(n, { waitForSettle: true })`, or `{ waitForSettle: { quietMs: 80, noisyCeilingMs: 600, timeoutMs: 1000 } }` (those are the defaults). It works on app `click`, `type`, `press`, `setValue`, `drag` and `menu`; tabs refuse it unsent (use `tab.waitFor`).
+  - `res.settle.reason` is `quiet_window` when the window went quiet for `quietMs`, or `noisy_ceiling` when it was still changing `noisyCeilingMs` after its first change (a spinner, a clock, streaming text). Both are `settled: true`: go on with one `app.observe()`, and do not wait again for a window that never stops.
+  - `settled: false` with `outcome: "pending"` means the time ran out first, often while a page loads. `pageLoading: true` means the page had not finished: wait for its content with `app.waitFor(...)`.
+  - `res.settle.watched` says what was watched. `events` covers the window's content. `window_list` covers only its title, place and visibility, so content can still be changing: check it with `app.waitFor(...)` or `app.observe()`. Linux, and a window whose events could not be watched (`nativeReason` says why), answer that way.
+  - On Windows the wait needs at least 200 ms of quiet and lasts at most 1.5 s, whatever you pass, and a window that keeps changing ends `pending`.
+  - Settled says the window stopped changing, never that the action worked. Read the result before claiming it.
 - When nothing observable can be waited on, pause with `await sleep(ms)` (also `screen.sleep(ms)`). Bounded `setTimeout(fn, ms)` / `clearTimeout(id)` exist for callbacks: a function only (a string is refused, never evaluated), they share sleep's pending-timer cap and never outlive the cell deadline; a timer still pending when the cell's value settles is dropped, and a callback that throws fails the cell.
 - `await target.verify(condition)` runs a short settle check (`60 ms` for apps, `250 ms` for tabs).
 - Pass `{ verify: true }` on an app input only when that single input's effect must be proven (it adds window/element reads and includes `result.debug` for that call). Set `screen.debug = true` to inspect input diagnostics across the cell.

@@ -1,0 +1,17 @@
+{
+  "providers.grokDualAuth.legacyBinaryLabel": "レガシー Grok CLI パス",
+  "providers.grokDualAuth.legacyBinaryPlaceholder": "/path/to/grok-legacy (任意)",
+  "providers.grokDualAuth.legacyBinarySet": "カスタムレガシーバイナリを固定済み",
+  "providers.grokDualAuth.legacySlot": "レガシー Grok サブスクリプションスロット",
+  "providers.grokDualAuth.legacySwitchHint": "再ログインせずに統合 (Grok Build / Cursor) スロットとレガシー Grok サブスクリプションスロットを切り替えます。実行中のスレッドは開始時のスロットに固定されます。",
+  "providers.grokDualAuth.legacySwitchLabel": "レガシー Grok サブスクリプションを使用",
+  "providers.grokDualAuth.ocxDetected": "OpenCodex プロキシを検出しました（読み取り専用）。GOAT 2 は分離された認証スロットを使用し、~/.opencodex や ~/.grok を変更しません。",
+  "providers.grokDualAuth.privateInferenceHint": "フェイルクローズ: 外部ベンダー MCP サーバーはホスト境界でブロックされます。",
+  "providers.grokDualAuth.privateInferenceLabel": "Private Inference / Bedrock モード",
+  "providers.grokDualAuth.sectionTitle": "Grok Build とレガシーサブスクリプション",
+  "providers.grokDualAuth.signInSlot": "サインイン",
+  "providers.grokDualAuth.slotActive": "アクティブ",
+  "providers.grokDualAuth.slotNotSignedIn": "未サインイン",
+  "providers.grokDualAuth.slotSignedIn": "サインイン済み",
+  "providers.grokDualAuth.unifiedSlot": "統合スロット (Grok Build / Cursor)"
+}

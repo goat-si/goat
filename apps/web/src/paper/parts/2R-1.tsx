@@ -136,35 +136,6 @@ export function TopTitle({ face, name, button }: { face: ReactNode; name: ReactN
 }
 
 // @paper-parts-segment 8
-/** 2R-1 0.0.0.1.1 */
-export function TopActions({ split, share, panel, stamp }: { split: El; share: El; panel: El; stamp: ReactNode }) {
-  return (
-    <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '2px' }}>
-      {stamp}
-      <div {...split} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '32px', justifyContent: 'center', width: '32px' }}>
-        <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-          <rect width="18" height="16" x="3" y="4" rx="3" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" />
-          <path d="M12 4.5V19.5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" />
-        </svg>
-      </div>
-      <div {...share} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '32px', justifyContent: 'center', width: '32px' }}>
-        <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-          <path d="M12 2v13" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          <path d="m16 6-4-4-4 4" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      </div>
-      <div {...panel} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-surface-muted, #F3F3F3)', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '32px', justifyContent: 'center', width: '32px' }}>
-        <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-          <rect width="18" height="16" x="3" y="4" rx="3" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="1.75" />
-          <path d="M15 4.5V19.5" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="1.75" />
-        </svg>
-      </div>
-    </div>
-  );
-}
-
-// @paper-parts-segment 9
 /** 2R-1 0.0.0.1 */
 export function TopRight({ children }: { children: ReactNode }) {
   return (
@@ -174,7 +145,7 @@ export function TopRight({ children }: { children: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 10
+// @paper-parts-segment 9
 /** 2R-1 0.0.1.0 */
 export function Rail({ main, extra, home, more, nav, bottom }: { main: ReactNode; extra: ReactNode; home: ReactNode; more: ReactNode; nav: ReactNode; bottom: ReactNode }) {
   return (
@@ -192,7 +163,7 @@ export function Rail({ main, extra, home, more, nav, bottom }: { main: ReactNode
   );
 }
 
-// @paper-parts-segment 11
+// @paper-parts-segment 10
 /** 2R-1 0.0.1.0.0 */
 export function RailMainBot({ face, badge, button }: { face: ReactNode; badge: ReactNode; button: El }) {
   return (
@@ -205,7 +176,7 @@ export function RailMainBot({ face, badge, button }: { face: ReactNode; badge: R
   );
 }
 
-// @paper-parts-segment 12
+// @paper-parts-segment 11
 /** 2R-1 0.0.1.0.0.1 */
 export function RailBadge({ count }: { count: ReactNode }) {
   return (
@@ -217,7 +188,7 @@ export function RailBadge({ count }: { count: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 13
+// @paper-parts-segment 12
 /** 2R-1 0.0.1.0.1 */
 export function RailHome({ button }: { button: El }) {
   return (
@@ -230,7 +201,7 @@ export function RailHome({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 14
+// @paper-parts-segment 13
 /** 2R-1 0.0.1.0.2 */
 export function RailMore({ button }: { button: El }) {
   const active = button["data-active"] === true || button["data-active"] === "true";
@@ -246,7 +217,7 @@ export function RailMore({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 15
+// @paper-parts-segment 14
 /** 2R-1 0.0.1.0.5 */
 export function RailInbox({ button }: { button: El }) {
   const active = button["data-active"] === true || button["data-active"] === "true";
@@ -261,7 +232,7 @@ export function RailInbox({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 16
+// @paper-parts-segment 15
 /** 2R-1 0.0.1.0.6 */
 export function RailUsage({ button }: { button: El }) {
   const active = button["data-active"] === true || button["data-active"] === "true";
@@ -277,7 +248,7 @@ export function RailUsage({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 17
+// @paper-parts-segment 16
 /** 2R-1 0.0.1.0.7 */
 export function RailPulls({ button }: { button: El }) {
   const active = button["data-active"] === true || button["data-active"] === "true";
@@ -294,7 +265,7 @@ export function RailPulls({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 18
+// @paper-parts-segment 17
 /** 2R-1 0.0.1.0.8 */
 export function RailMemory({ button }: { button: El }) {
   const active = button["data-active"] === true || button["data-active"] === "true";
@@ -315,7 +286,7 @@ export function RailMemory({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 19
+// @paper-parts-segment 18
 /** 2R-1 0.0.1.0.9 */
 export function RailRoutines({ button }: { button: El }) {
   const active = button["data-active"] === true || button["data-active"] === "true";
@@ -334,7 +305,7 @@ export function RailRoutines({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 20
+// @paper-parts-segment 19
 /** 2R-1 0.0.1.0.10 */
 export function RailMachines({ button }: { button: El }) {
   const active = button["data-active"] === true || button["data-active"] === "true";
@@ -351,7 +322,7 @@ export function RailMachines({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 21
+// @paper-parts-segment 20
 /** 2R-1 0.0.1.0.12 */
 export function RailSearch({ button }: { button: El }) {
   return (
@@ -364,7 +335,7 @@ export function RailSearch({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 22
+// @paper-parts-segment 21
 /** 2R-1 0.0.1.0.13 */
 export function RailSettings({ button }: { button: El }) {
   const active = button["data-active"] === true || button["data-active"] === "true";
@@ -379,7 +350,7 @@ export function RailSettings({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 23
+// @paper-parts-segment 22
 /** 2R-1 0.0.1.1.0 */
 export function Sidebar({ children }: { children: ReactNode }) {
   return (
@@ -389,7 +360,7 @@ export function Sidebar({ children }: { children: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 24
+// @paper-parts-segment 23
 /** 2R-1 0.0.1.1.0.0 */
 export function SidebarSearch({ search, compose }: { search: El; compose: El }) {
   return (
@@ -413,7 +384,7 @@ export function SidebarSearch({ search, compose }: { search: El; compose: El }) 
   );
 }
 
-// @paper-parts-segment 25
+// @paper-parts-segment 24
 /** 2R-1 0.0.1.1.0.1 */
 export function PinnedGrid({ children, root }: { children: ReactNode; root: El }) {
   return (
@@ -423,7 +394,7 @@ export function PinnedGrid({ children, root }: { children: ReactNode; root: El }
   );
 }
 
-// @paper-parts-segment 26
+// @paper-parts-segment 25
 /** 2R-1 0.0.1.1.0.1.0 */
 export function PinnedTile({ face, dot, name, root }: { face: ReactNode; dot: ReactNode; name: ReactNode; root: El }) {
   return (
@@ -441,7 +412,7 @@ export function PinnedTile({ face, dot, name, root }: { face: ReactNode; dot: Re
   );
 }
 
-// @paper-parts-segment 27
+// @paper-parts-segment 26
 /** 2R-1 0.0.1.1.0.1.0.0.1 */
 export function TileDot() {
   return (
@@ -449,7 +420,7 @@ export function TileDot() {
   );
 }
 
-// @paper-parts-segment 28
+// @paper-parts-segment 27
 /** 2R-1 0.0.1.1.0.2 */
 export function SectionHeaderCount({ label, count, root }: { label: ReactNode; count: ReactNode; root: El }) {
   return (
@@ -469,7 +440,7 @@ export function SectionHeaderCount({ label, count, root }: { label: ReactNode; c
   );
 }
 
-// @paper-parts-segment 29
+// @paper-parts-segment 28
 /** 2R-1 0.0.1.1.0.5 */
 export function SectionHeader({ label }: { label: ReactNode }) {
   return (
@@ -481,7 +452,7 @@ export function SectionHeader({ label }: { label: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 30
+// @paper-parts-segment 29
 /** 2R-1 0.0.1.1.0.4 */
 export function BotRowNeeds({ face, dot, name, line, root }: { face: ReactNode; dot: ReactNode; name: ReactNode; line: ReactNode; root: El }) {
   return (
@@ -504,7 +475,7 @@ export function BotRowNeeds({ face, dot, name, line, root }: { face: ReactNode; 
   );
 }
 
-// @paper-parts-segment 31
+// @paper-parts-segment 30
 /** 2R-1 0.0.1.1.0.3 */
 export function BotRowNeedsSelected({ face, dot, name, line, root }: { face: ReactNode; dot: ReactNode; name: ReactNode; line: ReactNode; root: El }) {
   return (
@@ -527,7 +498,7 @@ export function BotRowNeedsSelected({ face, dot, name, line, root }: { face: Rea
   );
 }
 
-// @paper-parts-segment 32
+// @paper-parts-segment 31
 /** 2R-1 0.0.1.1.0.6 */
 export function BotRow({ face, name, line, time, root }: { face: ReactNode; name: ReactNode; line: ReactNode; time: ReactNode; root: El }) {
   return (
@@ -552,7 +523,7 @@ export function BotRow({ face, name, line, time, root }: { face: ReactNode; name
   );
 }
 
-// @paper-parts-segment 33
+// @paper-parts-segment 32
 /** 2R-1 0.0.1.1.0.4.0.0.1 */
 export function RowDot() {
   return (
@@ -560,7 +531,7 @@ export function RowDot() {
   );
 }
 
-// @paper-parts-segment 34
+// @paper-parts-segment 33
 /** 2R-1 0.0.1.1.0.3.0.0.1 */
 export function RowDotSelected() {
   return (
@@ -568,7 +539,7 @@ export function RowDotSelected() {
   );
 }
 
-// @paper-parts-segment 35
+// @paper-parts-segment 34
 /** 2R-1 0.0.1.1.1.0.0 */
 export function ChatColumn({ transcript, composer }: { transcript: ReactNode; composer: ReactNode }) {
   // minHeight 0: in Workspace's column wrapper (data-bot-chat-column) overflow clip is no scroll container, so an auto
@@ -581,7 +552,7 @@ export function ChatColumn({ transcript, composer }: { transcript: ReactNode; co
   );
 }
 
-// @paper-parts-segment 36
+// @paper-parts-segment 35
 /** 2R-1 0.0.1.1.1.0.0.0 */
 export function Transcript({ children, root }: { children: ReactNode; root: El }) {
   return (
@@ -592,7 +563,7 @@ export function Transcript({ children, root }: { children: ReactNode; root: El }
   );
 }
 
-// @paper-parts-segment 37
+// @paper-parts-segment 36
 /** 2R-1 0.0.1.1.1.0.0.0.0 */
 export function RoutineLine({ text }: { text: ReactNode }) {
   return (
@@ -602,7 +573,7 @@ export function RoutineLine({ text }: { text: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 38
+// @paper-parts-segment 37
 /** 2R-1 0.0.1.1.1.0.0.0.1 */
 export function BotMessage({ text }: { text: ReactNode }) {
   return (
@@ -614,7 +585,7 @@ export function BotMessage({ text }: { text: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 39
+// @paper-parts-segment 38
 /** 2R-1 0.0.1.1.1.0.0.0.2 */
 export function ChildRow({ text, root }: { text: ReactNode; root: El }) {
   return (
@@ -631,7 +602,7 @@ export function ChildRow({ text, root }: { text: ReactNode; root: El }) {
   );
 }
 
-// @paper-parts-segment 40
+// @paper-parts-segment 39
 /** 2R-1 0.0.1.1.1.0.0.0.3 */
 export function AskedLine({ text, state }: { text: ReactNode; state: ReactNode }) {
   return (
@@ -646,7 +617,7 @@ export function AskedLine({ text, state }: { text: ReactNode; state: ReactNode }
   );
 }
 
-// @paper-parts-segment 41
+// @paper-parts-segment 40
 /** 2R-1 0.0.1.1.1.0.0.1 */
 export function Composer({ drawer, input, plus, picker, send }: { drawer: ReactNode; input: ReactNode; plus: El; picker: ReactNode; send: ReactNode }) {
   return (
@@ -672,7 +643,7 @@ export function Composer({ drawer, input, plus, picker, send }: { drawer: ReactN
   );
 }
 
-// @paper-parts-segment 42
+// @paper-parts-segment 41
 /** 2R-1 0.0.1.1.1.0.0.1.0.1 */
 export function ComposerDockLine() {
   return (
@@ -680,7 +651,7 @@ export function ComposerDockLine() {
   );
 }
 
-// @paper-parts-segment 43
+// @paper-parts-segment 42
 /** 2R-1 0.0.1.1.1.0.0.1.0.2.2 */
 export function ModelChip({ glyph, model, button }: { glyph: ReactNode; model: ReactNode; button: El }) {
   return (
@@ -696,7 +667,7 @@ export function ModelChip({ glyph, model, button }: { glyph: ReactNode; model: R
   );
 }
 
-// @paper-parts-segment 45
+// @paper-parts-segment 44
 /** 2R-1 0.0.1.1.1.0.1 */
 export function Panel({ children }: { children: ReactNode }) {
   return (
@@ -706,7 +677,7 @@ export function Panel({ children }: { children: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 46
+// @paper-parts-segment 45
 /** 2R-1 0.0.1.1.1.0.1.0 */
 export function PanelHeader({ face, name, purpose, edit, editIcon }: { face: ReactNode; name: ReactNode; purpose: ReactNode; edit: El; editIcon: ReactNode }) {
   return (
@@ -727,7 +698,7 @@ export function PanelHeader({ face, name, purpose, edit, editIcon }: { face: Rea
   );
 }
 
-// @paper-parts-segment 47
+// @paper-parts-segment 46
 /** 2R-1 0.0.1.1.1.0.1.0.2 */
 export function PanelEditIcon() {
   return (
@@ -738,7 +709,7 @@ export function PanelEditIcon() {
   );
 }
 
-// @paper-parts-segment 48
+// @paper-parts-segment 47
 /** 2R-1 0.0.1.1.1.0.1.1 */
 export function PanelTabs({ home, library }: { home: El; library: El }) {
   return (
@@ -757,7 +728,7 @@ export function PanelTabs({ home, library }: { home: El; library: El }) {
   );
 }
 
-// @paper-parts-segment 49
+// @paper-parts-segment 48
 /** 2R-1 0.0.1.1.1.0.1.2 */
 export function PanelSection({ label, extra, children }: { label: ReactNode; extra: ReactNode; children: ReactNode }) {
   return (
@@ -773,7 +744,7 @@ export function PanelSection({ label, extra, children }: { label: ReactNode; ext
   );
 }
 
-// @paper-parts-segment 50
+// @paper-parts-segment 49
 /** 2R-1 0.0.1.1.1.0.1.3 */
 export function PanelSectionCount({ label, count, children }: { label: ReactNode; count: ReactNode; children: ReactNode }) {
   return (
@@ -791,7 +762,7 @@ export function PanelSectionCount({ label, count, children }: { label: ReactNode
   );
 }
 
-// @paper-parts-segment 51
+// @paper-parts-segment 50
 /** 2R-1 0.0.1.1.1.0.1.3.2.0 */
 export function TaskDoneIcon() {
   return (
@@ -801,7 +772,7 @@ export function TaskDoneIcon() {
   );
 }
 
-// @paper-parts-segment 52
+// @paper-parts-segment 51
 /** 2R-1 0.0.1.1.1.0.1.3.1.0 */
 export function TaskRunningIcon() {
   return (
@@ -812,7 +783,7 @@ export function TaskRunningIcon() {
   );
 }
 
-// @paper-parts-segment 53
+// @paper-parts-segment 52
 /** 2R-1 0.0.1.1.1.0.1.4 */
 export function RoutinesSection({ extra }: { extra: ReactNode }) {
   return (

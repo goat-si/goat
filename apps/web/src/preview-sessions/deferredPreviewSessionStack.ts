@@ -23,7 +23,11 @@ function PreviewSessionStackLoadFailed({
   if (!hasSession) return null;
   return createElement(
     "div",
-    { className: "pointer-events-auto fixed top-14 right-3 z-40", "data-preview-session-stack-load-failed": "" },
+    {
+      className: "pointer-events-auto fixed right-3 z-40",
+      style: { top: "3.5rem" },
+      "data-preview-session-stack-load-failed": "",
+    },
     createElement(DeferredLoadFailedNotice, { retry }),
   );
 }

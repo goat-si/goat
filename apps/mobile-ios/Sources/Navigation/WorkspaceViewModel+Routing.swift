@@ -92,6 +92,16 @@ extension WorkspaceViewModel {
         }
     }
 
+    /// Removes the threads of computers that left the list, each with the pages opened from it. Threads on other computers stay.
+    func closeThreads(onMachines removed: Set<String>) {
+        var isClosing = false
+        let kept = navigator.path.filter { route in
+            if route.name == .thread { isClosing = route.threadRef.map { removed.contains($0.environmentId) } ?? false }
+            return !isClosing
+        }
+        if kept.count != navigator.path.count { navigator.path = kept }
+    }
+
     /// Opens Add Environment (RN `SettingsEnvironmentNew`, a card) with the route's intent. The page is drawn
     /// by the registration in `GoatAppDestinations`; without it (unit tests) only the pairing model is created.
     /// From a tab (the Machines sheet's Pair a machine, empty states) RN calls `openSettings`, which opens the page

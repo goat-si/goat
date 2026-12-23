@@ -276,7 +276,8 @@ impl CuaDriver {
             };
         }
         if !host_only_type_secret
-            && (manifest::is_host_only_tool(tool) || !self.manifest_allows_tool(tool))
+            && (manifest::is_host_only_tool(tool)
+                || !(self.manifest_allows_tool(tool) || self.helper_answers(tool)))
         {
             return refused(
                 "outside_manifest",

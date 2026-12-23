@@ -21,6 +21,7 @@ import si.goat.mobile.features.bots.BotCreationResult
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.BotRosterSnapshot
 import si.goat.mobile.features.bots.GoatBotRosterClient
+import si.goat.mobile.features.bots.face.BotFacePlace
 import si.goat.mobile.features.bots.tab.BotRosterAvatar
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.board.decodeRemoteMachineThreadId
@@ -176,6 +177,7 @@ internal fun CrossThreadBotFace(bot: CrossThreadBot, size: Dp) {
         working = false,
         client = KeptBotAvatars,
         environmentId = bot.environmentId,
+        place = BotFacePlace.STILL,
     )
 }
 

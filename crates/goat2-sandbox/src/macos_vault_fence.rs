@@ -28,7 +28,12 @@ const DENIED_STARTS: &[&str] = &["job-creation", "lsopen", "appleevent-send"];
 
 /// Looking into other processes and getting control of them. A program and what it started stay visible to
 /// each other.
-const OWN_PROCESSES_ONLY: &[&str] = &["process-info*", "mach-priv-task-port"];
+const OWN_PROCESSES_ONLY: &[&str] = &[
+    "process-info*",
+    "mach-priv-task-port",
+    "mach-task-read",
+    "mach-task-inspect",
+];
 
 /// Compile the Seatbelt profile for a plan.
 pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxError> {

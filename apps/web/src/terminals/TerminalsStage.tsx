@@ -6,20 +6,22 @@
 import "../i18n/groups/terminals.ts";
 import "../mux/mux.css";
 import "./terminals.css";
-import { useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import type { MuxNode, MuxPaneNode, MuxSplitNode, TerminalHostReach } from "@goat2/client";
+import { useRef, useState, type ReactNode } from "react";
+import { MUX_MIN_CHILD_WEIGHT, type MuxNode, type MuxPaneNode, type MuxSplitNode, type TerminalHostReach } from "@goat2/client";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { MuxTerminalPane } from "../surfaces.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { consumeEscape } from "../ui-state/escapeStack.ts";
-import { CloseGlyph, PencilGlyph } from "../mux/muxIcons.tsx";
+import { EQUALIZE_KEYS, paneChordLabel, withShortcut } from "../split/paneChords.ts";
+import { previewShare, shareUnitPx, SplitDivider } from "../split/SplitDivider.tsx";
+import { CloseGlyph, EqualizeGlyph, PencilGlyph, SplitDownGlyph, SplitRightGlyph, ZoomGlyph } from "../mux/muxIcons.tsx";
 import { TerminalHeaderExtras, TerminalPaneChrome } from "../mux/TerminalPaneChrome.tsx";
 import { terminalsChordLabel, zoomSlot, type TerminalsChord } from "./terminalsKeys.ts";
 import { FitPill } from "./FitPill.tsx";
 import type { TerminalItem } from "./terminalItems.ts";
 import { StatusDot } from "./StatusDot.tsx";
-import { ChatGlyph, PlusGlyph, SplitDownGlyph, SplitRightGlyph, ZoomGlyph } from "./terminalsIcons.tsx";
+import { ChatGlyph, PlusGlyph } from "./terminalsIcons.tsx";
 import { canSplit, paneOf, panesOf, refOfContent, type TerminalRef, type TerminalsTab, type TerminalsWorkspaceState } from "./terminalsWorkspace.ts";
 
 export interface StageActions {
@@ -29,6 +31,7 @@ export interface StageActions {
   readonly renameTab: (tabId: string, title: string | null) => void;
   readonly focusPane: (tabId: string, paneId: string) => void;
   readonly toggleZoom: (tabId: string, paneId?: string) => void;
+  readonly equalize: (tabId: string) => void;
   readonly resize: (tabId: string, splitId: string, weights: readonly [number, number]) => void;
   readonly split: (tabId: string, paneId: string, direction: "right" | "down") => void;
   readonly closePane: (tabId: string, paneId: string) => void;
@@ -85,7 +88,7 @@ function PaneTitle({ title, onRename }: { readonly title: string; readonly onRen
   return (
     <>
       <span className="goat-mux-pane-title">{title}</span>
-      <button type="button" className="goat-mux-icon-button" aria-label={t("mux.terminal.rename")} data-terminal-rename-button="" onClick={() => setRenaming(true)}><PencilGlyph /></button>
+      <button type="button" className="goat2-pane-btn" aria-label={t("mux.terminal.rename")} data-terminal-rename-button="" onClick={() => setRenaming(true)}><PencilGlyph /></button>
     </>
   );
 }
@@ -95,7 +98,9 @@ function TabButton({ tab, active, title, actions, closeLabel }: { readonly tab: 
   const [editing, setEditing] = useState(false);
   const done = (value: string | null | undefined) => { if (value !== undefined) actions.renameTab(tab.id, value); setEditing(false); };
   return (
-    <div className="goat-terminals-tab" data-terminals-tab={tab.id} data-terminals-active={active ? "true" : "false"}>
+    <div className="goat-terminals-tab" data-terminals-tab={tab.id} data-terminals-active={active ? "true" : "false"}
+      onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }}
+      onAuxClick={(event) => { if (event.button === 1) actions.closeTab(tab.id); }}>
       {editing ? (
         <input
           className="goat-terminals-rename goat-terminals-tab-rename"
@@ -115,49 +120,29 @@ function TabButton({ tab, active, title, actions, closeLabel }: { readonly tab: 
           <span className="goat-terminals-tab-title">{title}</span>
         </button>
       )}
-      <button type="button" className="goat-terminals-tab-close" aria-label={closeLabel} data-terminals-tab-close="" onClick={() => actions.closeTab(tab.id)}><CloseGlyph size={10} /></button>
+      <button type="button" className="goat2-pane-btn goat-terminals-tab-close" data-size="micro" aria-label={closeLabel} data-terminals-tab-close="" onClick={(event) => { if (event.detail <= 1) actions.closeTab(tab.id); }}><CloseGlyph /></button>
     </div>
   );
 }
 
 function Divider({ split, tabId, actions, hidden }: { readonly split: MuxSplitNode; readonly tabId: string; readonly actions: StageActions; readonly hidden: boolean }) {
   const t = useWebT();
-  const [dragging, setDragging] = useState(false);
-  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const container = event.currentTarget.parentElement;
-    if (event.button !== 0 || !container) return;
-    event.preventDefault();
-    const target = event.currentTarget;
-    target.setPointerCapture?.(event.pointerId);
-    setDragging(true);
-    const box = container.getBoundingClientRect();
-    const horizontal = split.direction === "horizontal";
-    const move = (e: PointerEvent) => {
-      const share = horizontal ? (e.clientX - box.left) / box.width : (e.clientY - box.top) / box.height;
-      actions.resize(tabId, split.id, [share * 100, 100 - share * 100]);
-    };
-    const up = () => {
-      setDragging(false);
-      target.removeEventListener("pointermove", move);
-      target.removeEventListener("pointerup", up);
-      target.removeEventListener("pointercancel", up);
-    };
-    target.addEventListener("pointermove", move);
-    target.addEventListener("pointerup", up);
-    target.addEventListener("pointercancel", up);
-  };
   return (
-    <div
-      className="goat-mux-divider"
-      role="separator"
-      aria-orientation={split.direction === "horizontal" ? "vertical" : "horizontal"}
-      aria-label={t("mux.pane.divider")}
-      aria-valuenow={Math.round(split.weights[0])}
-      data-terminals-divider={split.id}
-      data-dragging={dragging ? "true" : "false"}
-      style={hidden ? { display: "none" } : undefined}
-      onPointerDown={onPointerDown}
-      onDoubleClick={() => actions.resize(tabId, split.id, [50, 50])}
+    <SplitDivider
+      line={split.direction === "horizontal" ? "vertical" : "horizontal"}
+      label={t("mux.pane.divider")}
+      value={split.weights[0]}
+      valueText={Math.round(split.weights[0]) + "%"}
+      min={MUX_MIN_CHILD_WEIGHT}
+      max={100 - MUX_MIN_CHILD_WEIGHT}
+      unitPx={shareUnitPx}
+      step={2}
+      largeStep={10}
+      hidden={hidden}
+      onPreview={previewShare}
+      onCommit={(share) => actions.resize(tabId, split.id, [share, 100 - share])}
+      onEqualize={() => actions.resize(tabId, split.id, [50, 50])}
+      data={{ "data-terminals-divider": split.id }}
     />
   );
 }
@@ -205,7 +190,7 @@ function PaneView({ pane, tab, stage, hidden }: { readonly pane: MuxPaneNode; re
   const label = (key: WebTranslationKey, chord: TerminalsChord) => t(key, { shortcut: terminalsChordLabel(chord, platform) });
   const iconButton = (name: string, labelText: string, onClick: () => void, glyph: ReactNode, disabled = false) => (
     <HintTooltip label={labelText} side="bottom">
-      <button type="button" className="goat-mux-icon-button" aria-label={labelText} data-terminals-pane-action={name} aria-disabled={disabled ? "true" : undefined} onClick={() => { if (!disabled) onClick(); }}>{glyph}</button>
+      <button type="button" className="goat2-pane-btn" aria-label={labelText} data-terminals-pane-action={name} aria-disabled={disabled ? "true" : undefined} onClick={(event) => { if (!disabled && event.detail <= 1) onClick(); }}>{glyph}</button>
     </HintTooltip>
   );
   const title = ref ? item?.title ?? t("mux.pane.terminal") : t("terminals.launcher.title");
@@ -218,6 +203,7 @@ function PaneView({ pane, tab, stage, hidden }: { readonly pane: MuxPaneNode; re
       // The multiplexer's marker: v1's drawer split/new/close chords stand down inside this pane (PersistentThreadTerminals).
       data-mux-pane-kind={ref ? "terminal" : undefined}
       data-focused={focused ? "true" : "false"}
+      data-multi={multi ? "" : undefined}
       aria-label={title}
       inert={hidden || undefined}
       style={hidden ? { display: "none" } : undefined}
@@ -225,6 +211,7 @@ function PaneView({ pane, tab, stage, hidden }: { readonly pane: MuxPaneNode; re
       onFocusCapture={() => { if (!focused) actions.focusPane(tab.id, pane.id); }}
     >
       <header className="goat-terminals-pane-header">
+        {multi ? <span className="goat2-pane-dot" data-on={focused ? "true" : "false"} aria-hidden="true" /> : null}
         {item ? <StatusDot status={item.status} /> : null}
         {ref ? <PaneTitle title={title} onRename={(value) => actions.renameTerminal(ref, value)} /> : <span className="goat-mux-pane-title">{title}</span>}
         {item ? (
@@ -234,12 +221,18 @@ function PaneView({ pane, tab, stage, hidden }: { readonly pane: MuxPaneNode; re
         ) : null}
         {ref && ref.machineId !== "local" ? <span className="goat-terminals-machine-chip" data-terminals-machine-chip="">{machine}</span> : null}
         {ref ? <TerminalHeaderExtras threadId={ref.threadKey} terminalId={ref.terminalId} /> : null}
-        {pill ? <span className="goat-mux-zoom-pill" data-terminals-zoom-pill="">{t("mux.pane.zoomed", { index: pill.index, total: pill.total, shortcut: terminalsChordLabel("zoom", platform) })}</span> : null}
-        <span className="goat-terminals-pane-actions">
+        {pill ? (
+          <HintTooltip label={label("terminals.pane.unzoom", "zoom")} side="bottom">
+            <button type="button" className="goat-mux-zoom-pill" data-terminals-zoom-pill="" aria-label={t("mux.pane.zoomed", { index: pill.index, total: pill.total, shortcut: terminalsChordLabel("zoom", platform) })}
+              onClick={() => actions.toggleZoom(tab.id, pane.id)}>{t("mux.strip.count", { index: pill.index, total: pill.total })}</button>
+          </HintTooltip>
+        ) : null}
+        <span className="goat2-pane-actions goat-terminals-pane-actions" data-quiet={multi && !focused ? "true" : undefined}>
           {ref ? iconButton("chat", t("chat.openChat"), () => actions.openChat(ref), <ChatGlyph />) : null}
           {ref ? iconButton("split-right", label("terminals.pane.splitRight", "splitRight"), () => actions.split(tab.id, pane.id, "right"), <SplitRightGlyph />, !roomy) : null}
           {ref ? iconButton("split-down", label("terminals.pane.splitDown", "splitDown"), () => actions.split(tab.id, pane.id, "down"), <SplitDownGlyph />, !roomy) : null}
           {multi ? iconButton("zoom", label(zoomed ? "terminals.pane.unzoom" : "terminals.pane.zoom", "zoom"), () => actions.toggleZoom(tab.id, pane.id), <ZoomGlyph zoomed={zoomed} />) : null}
+          {multi ? iconButton("equalize", withShortcut(t("mux.pane.equalize"), paneChordLabel(EQUALIZE_KEYS, platform)), () => actions.equalize(tab.id), <EqualizeGlyph />) : null}
           {iconButton("close", label("mux.terminal.close", "closePane"), () => actions.closePane(tab.id, pane.id), <CloseGlyph />)}
         </span>
       </header>
@@ -287,7 +280,7 @@ export function TerminalsStage(props: StageProps) {
             })}
           </div>
           <HintTooltip label={t("terminals.tabs.new")} side="bottom">
-            <button type="button" className="goat-mux-icon-button" aria-label={t("terminals.tabs.new")} data-terminals-new-tab="" onClick={actions.newTab}><PlusGlyph /></button>
+            <button type="button" className="goat2-pane-btn" aria-label={t("terminals.tabs.new")} data-terminals-new-tab="" onClick={actions.newTab}><PlusGlyph /></button>
           </HintTooltip>
         </div>
       ) : null}

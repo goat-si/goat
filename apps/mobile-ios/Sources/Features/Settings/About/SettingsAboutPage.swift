@@ -13,6 +13,6 @@ public struct SettingsAboutPage: View {
             Task { await model.perform(id) }
         }
         .settingsDeviceChrome(title: SettingsRouteName.settingsAbout.localizedTitle(locale: effectiveLocale))
-        .settingsDeviceAlert(model.alert, dismiss: { model.dismissAlert() }, accept: { Task { await model.acceptAlert() } })
+        .settingsDeviceAlert(model.alert, dismiss: { model.dismissAlert() }, accept: { _ in Task { await model.acceptAlert() } })
     }
 }

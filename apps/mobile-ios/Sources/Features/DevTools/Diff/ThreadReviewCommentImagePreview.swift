@@ -117,9 +117,15 @@ private struct ReviewCommentZoomableAttachmentPage: View {
     let isSelected: Bool
     @Binding var isZoomed: Bool
 
-    @State private var baseScale: CGFloat = 1
-    @GestureState private var pinchScale: CGFloat = 1
-    @State private var decodedImage: Image?
+    @State private var gesture = ViewerGestureState()
+    @GestureState private var isPinchActive = false
+    @GestureState private var isPanActive = false
+    @State private var decoded: DecodedImage?
+
+    private struct DecodedImage {
+        let image: Image
+        let size: CGSize
+    }
 
     init(
         attachment: ThreadReviewCommentImageAttachment,
@@ -129,80 +135,126 @@ private struct ReviewCommentZoomableAttachmentPage: View {
         self.attachment = attachment
         self.isSelected = isSelected
         _isZoomed = isZoomed
-        _decodedImage = State(initialValue: Self.decodeImage(from: attachment.data))
-    }
-
-    private var effectiveScale: CGFloat {
-        min(max(baseScale * pinchScale, 1), 4)
+        _decoded = State(initialValue: Self.decodeImage(from: attachment.data))
     }
 
     var body: some View {
-        Group {
-            if let decodedImage {
-                decodedImage
-                    .resizable()
-                    .scaledToFit()
-                    .scaleEffect(effectiveScale)
-                    .accessibilityLabel(attachment.filename)
-                    .gesture(
-                        MagnifyGesture()
-                            .updating($pinchScale) { value, state, _ in
-                                state = value.magnification
-                            }
-                            .onChanged { value in
-                                let next = min(max(baseScale * value.magnification, 1), 4)
-                                isZoomed = next > 1.05
-                            }
-                            .onEnded { value in
-                                baseScale = min(max(baseScale * value.magnification, 1), 4)
-                                isZoomed = baseScale > 1.05
-                            }
-                    )
-                    .onTapGesture(count: 2) {
-                        withAnimation(.snappy) {
-                            if baseScale > 1.05 {
-                                baseScale = 1
-                                isZoomed = false
-                            } else {
-                                baseScale = 2.5
-                                isZoomed = true
-                            }
-                        }
-                    }
-            } else {
-                Text("Image unavailable")
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.75))
+        GeometryReader { geometry in
+            Group {
+                if let decoded {
+                    zoomable(decoded, page: geometry.size)
+                } else {
+                    Text("Image unavailable")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.75))
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, 8)
         .onChange(of: attachment.id) { _, _ in
-            decodedImage = Self.decodeImage(from: attachment.data)
-            baseScale = 1
+            decoded = Self.decodeImage(from: attachment.data)
+            change { $0.resetZoom() }
         }
-        .onChange(of: isSelected) { _, selected in
-            if !selected {
-                baseScale = 1
-            } else {
-                isZoomed = baseScale > 1.05
-            }
+        .onChange(of: isSelected) { _, _ in
+            change { $0.resetZoom() }
         }
-        .onChange(of: pinchScale) { _, currentPinch in
-            if currentPinch == 1, isSelected {
-                isZoomed = baseScale > 1.05
-            }
+        // A pinch or a drag that the system takes away ends here, without its onEnded.
+        .onChange(of: isPinchActive) { _, active in
+            if !active { endPinch() }
+        }
+        .onChange(of: isPanActive) { _, active in
+            if !active { gesture.endPan() }
         }
     }
 
-    private static func decodeImage(from data: Data) -> Image? {
+    private func zoomable(_ decoded: DecodedImage, page: CGSize) -> some View {
+        let fitted = ReviewCommentImageZoom.fittedSize(image: decoded.size, page: page)
+        return decoded.image
+            .resizable()
+            .scaledToFit()
+            .padding(.horizontal, ReviewCommentImageZoom.sideMargin)
+            .scaleEffect(gesture.zoomScale)
+            .offset(gesture.panOffset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .accessibilityLabel(attachment.filename)
+            // Turning the phone or resizing the window moves the edges.
+            .onChange(of: page) { _, page in
+                ReviewCommentImageZoom.keepEdges(&gesture, image: decoded.size, page: page)
+            }
+            .gesture(
+                MagnifyGesture()
+                    .updating($isPinchActive) { _, active, _ in active = true }
+                    .onChanged { value in
+                        change { $0.updatePinch(value.magnification, viewportSize: page, fittedSize: fitted) }
+                    }
+                    .onEnded { _ in endPinch() }
+            )
+            // At normal size this drag is off, so a sideways swipe turns the page and a vertical one closes.
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 10)
+                    .updating($isPanActive) { _, active, _ in active = true }
+                    .onChanged { value in
+                        gesture.updatePan(value.translation, viewportSize: page, fittedSize: fitted)
+                    }
+                    .onEnded { _ in gesture.endPan() },
+                including: MediaViewerPan.imagePanMask(isZoomed: gesture.isZoomed)
+            )
+            .onTapGesture(count: 2) {
+                withAnimation(.snappy) {
+                    change { $0.setZoom(ImageLightboxPhysics.toggledDoubleTapScale(current: $0.zoomScale)) }
+                }
+            }
+    }
+
+    /// Changes the zoom and tells the gallery, which holds its pages still while the image on screen is zoomed.
+    private func change(_ update: (inout ViewerGestureState) -> Void) {
+        update(&gesture)
+        if isSelected { isZoomed = gesture.isZoomed }
+    }
+
+    private func endPinch() {
+        guard gesture.isPinching else { return }
+        withAnimation(.snappy) { change { ReviewCommentImageZoom.endPinch(&$0) } }
+    }
+
+    private static func decodeImage(from data: Data) -> DecodedImage? {
         #if canImport(UIKit)
-        return UIImage(data: data).map { Image(uiImage: $0) }
+        return UIImage(data: data).map { DecodedImage(image: Image(uiImage: $0), size: $0.size) }
         #elseif canImport(AppKit)
-        return NSImage(data: data).map { Image(nsImage: $0) }
+        return NSImage(data: data).map { DecodedImage(image: Image(nsImage: $0), size: $0.size) }
         #else
         return nil
         #endif
+    }
+}
+
+/// How an attached image lies on its page. `ViewerGestureState` keeps the zoom and the position.
+enum ReviewCommentImageZoom {
+    static let sideMargin: CGFloat = 8
+    /// A pinch that ends below this goes back to normal size, or a barely larger image would hold the pages still.
+    static let smallestZoom: CGFloat = 1.05
+
+    /// The size of the image at 1x. The drag stops where the enlarged image ends, and never moves its empty bands.
+    static func fittedSize(image: CGSize, page: CGSize) -> CGSize {
+        ImageLightboxPhysics.aspectFitSize(
+            imageSize: image, in: CGSize(width: max(0, page.width - 2 * sideMargin), height: page.height)
+        )
+    }
+
+    static func endPinch(_ gesture: inout ViewerGestureState) {
+        let dragStart = gesture.isPanning ? gesture.basePan : nil
+        if gesture.endPinchNeedsReset() || gesture.zoomScale <= smallestZoom { gesture.resetZoom() }
+        // A finger that stays down after the pinch reports its whole way again, so it still counts from where it began.
+        if gesture.isZoomed, let dragStart { gesture.basePan = dragStart }
+    }
+
+    /// Moves a zoomed image back inside a page of another size.
+    static func keepEdges(_ gesture: inout ViewerGestureState, image: CGSize, page: CGSize) {
+        gesture.panOffset = ImageLightboxPhysics.clampedPanOffset(
+            gesture.panOffset, zoomScale: gesture.zoomScale, viewportSize: page, fittedContentSize: fittedSize(image: image, page: page)
+        )
+        gesture.basePan = gesture.panOffset
     }
 }
 
