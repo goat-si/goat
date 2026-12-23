@@ -1,0 +1,6 @@
+{
+  "threadId": "t",
+  "targetNodeId": "node-2",
+  "phase": "moved",
+  "newThreadId": "t-2"
+}

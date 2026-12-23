@@ -1,0 +1,48 @@
+{
+  "$defs": {
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "What one agent's processes use on its machine.",
+  "properties": {
+    "cpuPercent": {
+      "description": "Share of one processor core, so several busy cores read above 100.",
+      "format": "float",
+      "minimum": 0.0,
+      "type": "number"
+    },
+    "memoryRssBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "movable": {
+      "description": "The thread can continue on another machine. The owner checks again before it moves one.",
+      "type": "boolean"
+    },
+    "providerId": {
+      "type": "string"
+    },
+    "threadId": {
+      "$ref": "#/$defs/ThreadId"
+    },
+    "title": {
+      "maxLength": 240,
+      "type": "string"
+    }
+  },
+  "required": [
+    "threadId",
+    "title",
+    "providerId",
+    "cpuPercent",
+    "memoryRssBytes",
+    "movable"
+  ],
+  "title": "HostAgentLoad",
+  "type": "object"
+}
