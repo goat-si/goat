@@ -6,7 +6,9 @@ import org.json.JSONObject
 import si.goat.mobile.core.auth.NewTaskContextWireCodec
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.ComposerOptionValue
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.usage.ModelSwitchOptionsSanitizer
 import si.goat.mobile.core.models.NewTaskInteractionMode
 import si.goat.mobile.core.models.NewTaskProjectRef
 import si.goat.mobile.core.models.NewTaskRuntimeMode
@@ -42,6 +44,7 @@ internal fun NewTaskDraftState.persistable(): NewTaskDraftState = copy(
     branches = NewTaskLoad.Idle,
     branchesFor = null,
     submitting = false,
+    readingImages = 0,
     branchCheckout = null,
     fleetOpen = null,
     branchSearch = null,
@@ -88,7 +91,7 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
         put("selectionChosen", draft.selectionChosen)
         putOpt("pullRequestReference", draft.pullRequestReference)
         draft.selection?.let {
-            put("selection", JSONObject().put("modelId", it.modelId).put("modelLabel", it.modelLabel).put("effort", it.effort).put("mode", it.mode).putOpt("providerInstanceId", it.providerInstanceId))
+            put("selection", JSONObject().put("modelId", it.modelId).put("modelLabel", it.modelLabel).put("effort", it.effort).put("mode", it.mode).putOpt("providerInstanceId", it.providerInstanceId).put("options", encodeOptions(it.optionSelections)))
         }
         put("text", draft.text)
         put("runtimeMode", draft.runtimeMode.wire)
@@ -131,6 +134,9 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
         }
     }
 
+    private fun encodeOptions(options: Map<String, ComposerOptionValue>) =
+        JSONArray(options.map { (id, value) -> JSONObject().put("id", id).put("value", value.toWireValue()) })
+
     private fun JSONObject.optText(key: String): String? = if (has(key) && !isNull(key)) getString(key) else null
 
     private fun decode(json: JSONObject): Pair<NewTaskDraftState, Long> {
@@ -150,7 +156,10 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
             selectionChosen = json.optBoolean("selectionChosen", true),
             pullRequestReference = json.optText("pullRequestReference"),
             selection = json.optJSONObject("selection")?.let {
-                ComposerSelection(it.getString("modelId"), it.getString("modelLabel"), it.getString("effort"), it.getString("mode"), providerInstanceId = it.optText("providerInstanceId"))
+                ComposerSelection(
+                    it.getString("modelId"), it.getString("modelLabel"), it.getString("effort"), it.getString("mode"), providerInstanceId = it.optText("providerInstanceId"),
+                    optionSelections = ModelSwitchOptionsSanitizer.extractAllOptionSelections(it.optJSONArray("options")),
+                )
             },
             text = json.getString("text"),
             runtimeMode = NewTaskRuntimeMode.fromWire(json.optText("runtimeMode")),
