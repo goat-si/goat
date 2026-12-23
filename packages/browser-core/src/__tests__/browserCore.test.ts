@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
+  DOM_SETTLE_FUNCTION,
   FIXED_PASSWORD_MASK,
   PASSWORD_VALUE_MASK,
   isBlockedBrowserHost,
@@ -41,20 +42,25 @@ function collectTsFiles(dir: string): string[] {
 }
 
 describe("@goat2/browser-core", () => {
-  it("keeps 100% SHA-256 byte parity across all 14 direct_cdp/js page scripts", () => {
+  it("keeps 100% SHA-256 byte parity across all 15 direct_cdp/js page scripts", () => {
     const srcFiles = readdirSync(pageScriptsDir)
       .filter((f) => f.endsWith(".js"))
       .sort();
     const rustFiles = readdirSync(rustJsDir)
       .filter((f) => f.endsWith(".js"))
       .sort();
-    expect(srcFiles).toHaveLength(14);
+    expect(srcFiles).toHaveLength(15);
     expect(srcFiles).toEqual(rustFiles);
     for (const file of srcFiles) {
       expect(sha256(readFileSync(join(pageScriptsDir, file)))).toBe(
         sha256(readFileSync(join(rustJsDir, file))),
       );
     }
+  });
+
+  it("gives the desktop and the direct engine the same dom_settle script", () => {
+    expect(DOM_SETTLE_FUNCTION).toBe(readFileSync(join(pageScriptsDir, "dom_settle.js"), "utf8"));
+    expect(DOM_SETTLE_FUNCTION).toBe(readFileSync(join(rustJsDir, "dom_settle.js"), "utf8"));
   });
 
   it("contains zero electron or node:fs runtime imports in src/", () => {

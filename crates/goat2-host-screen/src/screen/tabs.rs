@@ -740,6 +740,7 @@ async fn call_single_step(
                 | TabMethod::WsFrames
                 | TabMethod::Analyze
                 | TabMethod::WaitForFunction
+                | TabMethod::DomSettle
                 | TabMethod::Pdf
                 | TabMethod::ExportHar
                 | TabMethod::Route

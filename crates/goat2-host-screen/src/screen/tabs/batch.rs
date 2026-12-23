@@ -1,7 +1,7 @@
 //! Bounded atomic `1..=25` browser action batching (`tab_batch`).
 //!
 //! Guarantees:
-//! - Atomic pre-flight validation of all `1..=25` steps into a closed 17-method allowlist
+//! - Atomic pre-flight validation of all `1..=25` steps into a closed 18-method allowlist
 //!   BEFORE step 0 executes; secrets (`tab_fill_*`), arbitrary JS (`tab_evaluate`), uploads,
 //!   destructive/lifecycle ops (`close_tab`, `tab_clear_storage`, `tab_route`, `tab_unroute`),
 //!   clipboard paste chords, `observe({ screenshot: true | annotate: true })`, `stopOnFailure: false`,
@@ -59,7 +59,7 @@ struct ParsedBatchStep {
     element_ref_obs_ids: Vec<Option<String>>,
 }
 
-/// Closed 17-method allowlist permitted inside `tab_batch`.
+/// Closed 18-method allowlist permitted inside `tab_batch`. `dom_settle` exists only here.
 fn parse_allowed_step_method(raw: &str) -> Option<(TabMethod, &'static str)> {
     Some(match raw {
         "click" => (TabMethod::Click, "click"),
@@ -77,6 +77,7 @@ fn parse_allowed_step_method(raw: &str) -> Option<(TabMethod, &'static str)> {
         "forward_tab" => (TabMethod::Forward, "forward_tab"),
         "reload_tab" => (TabMethod::Reload, "reload_tab"),
         "wait_for" => (TabMethod::WaitFor, "wait_for"),
+        "dom_settle" => (TabMethod::DomSettle, "dom_settle"),
         "verify_state" => (TabMethod::VerifyState, "verify_state"),
         "observe" => (TabMethod::Observe, "observe"),
         _ => return None,
@@ -161,7 +162,7 @@ fn preflight_step_request(
             &mut observe_meta,
         )
         .map_err(|(body, _)| body),
-        TabMethod::Reload | TabMethod::Select => page_request(
+        TabMethod::Reload | TabMethod::Select | TabMethod::DomSettle => page_request(
             method,
             args,
             ctx,
