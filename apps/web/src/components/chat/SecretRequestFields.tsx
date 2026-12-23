@@ -3,6 +3,7 @@ import type { ProtectedSecretController } from "../../lib/useProtectedSecret.ts"
 import type { SecretRequestDraft } from "@goat2/client-runtime/secret-request-drafts";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 import { EyeIcon, EyeOffIcon } from "../solar";
+import { SecretTextInput } from "../SecretTextInput.tsx";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 
@@ -23,11 +24,6 @@ export interface SecretFieldIds {
   readonly setupKey: string;
   readonly describedBy: string;
 }
-
-const blockClipboard = {
-  onCopy: (event: React.ClipboardEvent) => event.preventDefault(),
-  onCut: (event: React.ClipboardEvent) => event.preventDefault(),
-};
 
 function RevealButton({ protectedSecret, disabled }: { readonly protectedSecret: ProtectedSecretController; readonly disabled: boolean }) {
   const t = useWebT();
@@ -73,20 +69,16 @@ function SecretInput({
   return (
     <div className="flex min-w-0 items-center gap-1.5">
       <div className="min-w-0 flex-1">
-        <Input
+        <SecretTextInput
           id={ids.secret}
           type={protectedSecret.revealed ? "text" : "password"}
           autoComplete={autoComplete}
-          autoCorrect="off"
-          autoCapitalize="off"
-          spellCheck={false}
           placeholder={placeholder}
           value={value}
           disabled={disabled}
           aria-invalid={invalid || undefined}
           aria-describedby={ids.describedBy}
-          {...blockClipboard}
-          onChange={(event) => onChange(event.currentTarget.value)}
+          onValue={onChange}
         />
       </div>
       <RevealButton protectedSecret={protectedSecret} disabled={submitting} />
@@ -136,17 +128,13 @@ export function SecretLoginFields({
         <label htmlFor={ids.setupKey} className="mb-1 block text-xs text-muted-foreground">
           {t("secret.field.authenticatorSetupKey")}
         </label>
-        <Input
+        <SecretTextInput
           id={ids.setupKey}
           type={protectedSecret.revealed ? "text" : "password"}
           autoComplete="one-time-code"
-          autoCorrect="off"
-          autoCapitalize="off"
-          spellCheck={false}
           value={draft.setupKey}
           disabled={disabled}
-          {...blockClipboard}
-          onChange={(event) => onField("setupKey", event.currentTarget.value)}
+          onValue={(value) => onField("setupKey", value)}
         />
       </div>
     </div>
@@ -174,18 +162,28 @@ export function SecretCardFields({
           <label htmlFor={idPrefix + "-" + key} className="mb-1 block text-xs text-muted-foreground">
             {t(labelKey)}
           </label>
-          <Input
-            id={idPrefix + "-" + key}
-            type={masked && !revealed ? "password" : "text"}
-            autoComplete={autoComplete}
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            value={values[key]}
-            disabled={disabled}
-            {...(masked ? blockClipboard : {})}
-            onChange={(event) => onField(key, event.currentTarget.value)}
-          />
+          {masked ? (
+            <SecretTextInput
+              id={idPrefix + "-" + key}
+              type={revealed ? "text" : "password"}
+              autoComplete={autoComplete}
+              value={values[key]}
+              disabled={disabled}
+              onValue={(value) => onField(key, value)}
+            />
+          ) : (
+            <Input
+              id={idPrefix + "-" + key}
+              type="text"
+              autoComplete={autoComplete}
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              value={values[key]}
+              disabled={disabled}
+              onChange={(event) => onField(key, event.currentTarget.value)}
+            />
+          )}
         </div>
       ))}
     </div>

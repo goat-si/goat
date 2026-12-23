@@ -53,6 +53,8 @@ export function createSecretRequestDraftStore(options?: {
       return () => clearTimeout(timer);
     });
   const entries = new Map<string, Entry>();
+  // The dock and the timeline can show one request at the same time. The two minutes start when the last card leaves.
+  const holders = new Map<string, number>();
   const listeners = new Set<() => void>();
   const emit = () => {
     for (const listener of listeners) listener();
@@ -88,6 +90,7 @@ export function createSecretRequestDraftStore(options?: {
       emit();
     },
     hold: (requestKey) => {
+      holders.set(requestKey, (holders.get(requestKey) ?? 0) + 1);
       const entry = entries.get(requestKey);
       if (!entry) return;
       if (entry.expiresAt !== null && now() >= entry.expiresAt) {
@@ -98,6 +101,12 @@ export function createSecretRequestDraftStore(options?: {
       entries.set(requestKey, { draft: entry.draft, expiresAt: null, cancelTimer: null });
     },
     release: (requestKey) => {
+      const left = (holders.get(requestKey) ?? 1) - 1;
+      if (left > 0) {
+        holders.set(requestKey, left);
+        return;
+      }
+      holders.delete(requestKey);
       const entry = entries.get(requestKey);
       if (!entry) return;
       entry.cancelTimer?.();

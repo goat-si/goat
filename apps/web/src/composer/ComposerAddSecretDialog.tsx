@@ -7,6 +7,7 @@ import { useWebT } from "../i18n/index.ts";
 import { useProtectedSecret } from "../lib/useProtectedSecret.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { EyeIcon, EyeOffIcon } from "../components/solar";
+import { SecretTextInput } from "../components/SecretTextInput.tsx";
 import { Button } from "../components/ui/button";
 import {
   Dialog,
@@ -107,19 +108,14 @@ function AddSecretForm({
             </label>
             <div className="flex items-center gap-1.5">
               <div className="min-w-0 flex-1">
-                <Input
+                <SecretTextInput
                   id={valueId}
                   type={protectedSecret.revealed || isReference ? "text" : "password"}
                   value={value}
                   autoFocus
                   autoComplete="off"
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  spellCheck={false}
                   placeholder={t("composer.addSecretValuePlaceholder")}
-                  onCopy={(event) => event.preventDefault()}
-                  onCut={(event) => event.preventDefault()}
-                  onChange={(event) => changeValue(event.currentTarget.value)}
+                  onValue={changeValue}
                 />
               </div>
               <Button

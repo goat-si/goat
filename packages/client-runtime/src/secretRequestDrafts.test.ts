@@ -77,4 +77,15 @@ describe("createSecretRequestDraftStore", () => {
     expect(store.read("t1:r2")).toBe(EMPTY_SECRET_REQUEST_DRAFT);
     expect(JSON.stringify(store)).not.toContain("typed-value");
   });
+
+  it("starts the limit when the last of two cards for one request leaves", () => {
+    const { store, timers } = harness();
+    store.hold("t1:r1");
+    store.hold("t1:r1");
+    store.write("t1:r1", draft);
+    store.release("t1:r1");
+    expect(timers.size).toBe(0);
+    store.release("t1:r1");
+    expect(timers.size).toBe(1);
+  });
 });

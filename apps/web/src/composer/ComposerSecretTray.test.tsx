@@ -15,13 +15,14 @@ import {
   dropVaultedSecretsForDraft,
   getIsolatedSecretChips,
   isolateSecretsInScope,
+  keepSecretsOfEdit,
+  moveNewThreadSecrets,
   readIsolatedSecret,
 } from "./composerSecretStore.ts";
 import { ComposerSecretTray } from "./ComposerSecretTray.tsx";
 import {
   closeAddSecretDialog,
   dismissSentSecretNotice,
-  moveNewThreadSecretState,
   noteSentSecrets,
   openAddSecretDialog,
 } from "./composerSecretUi.ts";
@@ -236,6 +237,19 @@ describe("Add secret dialog", () => {
     expect(document.querySelector("[data-secret-save-vault]")).toBeNull();
   });
 
+  it("keeps a Base64 secret whole and leaves the name to the person", async () => {
+    mountTray();
+    act(() => openAddSecretDialog(SCOPE));
+    const [value, name] = document.querySelectorAll<HTMLInputElement>("[data-add-secret-dialog] input");
+    type(value!, "QWxhZGRpbjpvcGVuIHNlc2FtZQ==");
+    expect(name!.value).toBe("");
+    expect(document.body.innerHTML).not.toContain("QWxhZGRp");
+    type(name!, "BASIC_AUTH");
+    await submit(value!.form);
+    expect(draft).toBe("[secret:BASIC_AUTH] ");
+    expect(readIsolatedSecret(getIsolatedSecretChips(SCOPE)[0]!.id)).toBe("QWxhZGRpbjpvcGVuIHNlc2FtZQ==");
+  });
+
   it("opens only in the composer it was asked from", () => {
     mountTray();
     act(() => openAddSecretDialog("draft:thr_other"));
@@ -254,6 +268,19 @@ describe("a key found in a sent message", () => {
     expect(document.querySelector("[data-sent-secret-notice]")).toBeNull();
   });
 
+  it("warns for the same keys that a paste isolates", async () => {
+    for (const [text, label] of [
+      ["glpat-abcdefghij1234567890", "GitLab"],
+      ["-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----", ""],
+    ] as const) {
+      mountTray();
+      await act(async () => noteSentSecrets(THREAD, text));
+      expect(query('[data-sent-secret-notice="true"]').textContent).toContain(label);
+      cleanup?.();
+      act(() => dismissSentSecretNotice(SCOPE));
+    }
+  });
+
   it("says nothing for ordinary text or a placeholder", async () => {
     mountTray();
     await act(async () => noteSentSecrets(THREAD, "use [secret:GITHUB_TOKEN] please"));
@@ -263,11 +290,23 @@ describe("a key found in a sent message", () => {
   it("follows a new thread to the thread its first message created, with its undecided keys", async () => {
     isolateSecretsInScope("draft:new", extractIsolatedSecrets({ text: KEY }).extracted);
     mountTray();
-    await act(async () => noteSentSecrets(null, "here " + KEY));
     dropVaultedSecretsForDraft(null);
-    act(() => moveNewThreadSecretState(THREAD));
+    act(() => moveNewThreadSecrets(THREAD));
+    // The scan ends after the keys moved. The send names the created thread, so the warning still finds it.
+    await act(async () => noteSentSecrets(THREAD, "here " + KEY));
     expect(document.querySelector("[data-sent-secret-notice]")).not.toBeNull();
     expect(getIsolatedSecretChips(SCOPE)).toHaveLength(1);
     expect(getIsolatedSecretChips("draft:new")).toHaveLength(0);
+  });
+});
+
+describe("an edited queued message", () => {
+  it("leaves its keys with the thread, because the saved text holds only their names", () => {
+    isolateSecretsInScope("edit:thread:" + THREAD + ":q_1", extractIsolatedSecrets({ text: KEY }).extracted);
+    keepSecretsOfEdit("edit:thread:" + THREAD + ":q_1");
+    expect(getIsolatedSecretChips(SCOPE)).toHaveLength(1);
+    isolateSecretsInScope("edit:bot:b1:x", extractIsolatedSecrets({ text: NEWER_KEY }).extracted);
+    keepSecretsOfEdit("edit:bot:b1:x");
+    expect(getIsolatedSecretChips("edit:bot:b1:x")).toEqual([]);
   });
 });

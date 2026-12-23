@@ -19,6 +19,7 @@ import {
   type VaultSkipReason,
 } from "@goat2/client-runtime/secret-request-extras";
 import {
+  agentTextLine,
   canonicalSecretOrigin,
   canSaveSecretToVault,
   secretAgentAccess,
@@ -245,14 +246,17 @@ function SecretRequestCardContent({
     };
   }, []);
 
+  // The page's own name for the machine comes before the one in the host's reply.
   const knownMachine =
-    (actions.route.type === "reported" ? actions.route.trust.targetMachine.trim() : "") ||
     actions.machine?.name.trim() ||
+    (actions.route.type === "reported" ? actions.route.trust.targetMachine.trim() : "") ||
     localMachineName?.trim() ||
     null;
   const machineName = knownMachine ?? t("secret.route.thisDevice");
   const machineInText = knownMachine ?? t("secret.route.thisDeviceInline");
-  const safeLabel = sanitizeAccessibleSecretLabel(item.label, t("secret.badge.secret"), draft.secret);
+  const label = agentTextLine(item.label);
+  const safeLabel = sanitizeAccessibleSecretLabel(label, t("secret.badge.secret"), draft.secret);
+  const example = item.placeholder ? agentTextLine(item.placeholder, 80) : "";
 
   if (settled !== null) {
     return (
@@ -268,14 +272,14 @@ function SecretRequestCardContent({
   if (visibility !== "local") {
     return (
       <section
-        aria-label={item.label}
+        aria-label={t(KIND_KEYS[kind])}
         data-secret-request-card=""
         data-secret-request-status="pending-elsewhere"
         data-v2-item-type="secret_request"
         className="flex min-w-0 items-center gap-2 rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) px-3 py-2 text-xs text-muted-foreground"
       >
         <LockIcon aria-hidden="true" className="size-3.5 shrink-0" />
-        <span className="min-w-0 truncate font-medium text-foreground/90">{item.label}</span>
+        <bdi className="min-w-0 truncate font-medium text-foreground/90">{label}</bdi>
         <span aria-hidden="true">·</span>
         <span>{t("secret.pendingElsewhere")}</span>
       </section>
@@ -355,7 +359,8 @@ function SecretRequestCardContent({
     // The dock removes the card as soon as the host accepts the answer, so its receipt is shown as a notice.
     if (layout === "dock" && answer.type !== "decline") {
       toastManager.add({
-        title: safeLabel,
+        // A notice speaks for GOAT, so the agent's label stays out of it.
+        title: t("secret.receipt.title"),
         description: secretReceiptText(t, result.receipt, { label: safeLabel, machine: machineInText }),
       });
     }
@@ -376,7 +381,7 @@ function SecretRequestCardContent({
   };
 
   const saveNameValid = !saves || isValidPendingKeyName(vaultName.trim());
-  const canSubmit = canEnter && saveNameValid && buildAnswer() !== null;
+  const canSubmit = canEnter && !actions.settling && saveNameValid && buildAnswer() !== null;
   const errorKey = error === null ? undefined : ERROR_KEYS[error];
   const ids = {
     secret: secretId,
@@ -402,7 +407,7 @@ function SecretRequestCardContent({
   return (
     <form
       ref={formRef}
-      aria-label={safeLabel}
+      aria-label={t(KIND_KEYS[kind])}
       data-secret-request-card=""
       data-secret-request-status="pending"
       data-protected-secret={protectedSecret.phase}
@@ -430,13 +435,22 @@ function SecretRequestCardContent({
         </p>
         {singleValue ? (
           <label htmlFor={secretId} className="block break-words text-sm font-semibold text-foreground">
-            {item.label}
+            <bdi>{label}</bdi>
           </label>
         ) : (
-          <h3 className="break-words text-sm font-semibold text-foreground">{item.label}</h3>
+          <h3 className="break-words text-sm font-semibold text-foreground">
+            <bdi>{label}</bdi>
+          </h3>
         )}
         {item.reason.trim() ? (
-          <p className="break-words text-xs leading-relaxed text-muted-foreground">{item.reason}</p>
+          <p className="break-words text-xs leading-relaxed text-muted-foreground">
+            <bdi>{agentTextLine(item.reason, 600)}</bdi>
+          </p>
+        ) : null}
+        {example ? (
+          <p className="break-words text-xs text-muted-foreground">
+            <bdi>{example}</bdi>
+          </p>
         ) : null}
       </div>
 
@@ -466,7 +480,7 @@ function SecretRequestCardContent({
           {...field}
           value={draft.secret}
           autoComplete={kind === "code" ? "one-time-code" : "current-password"}
-          placeholder={item.placeholder ?? t("secret.field.placeholder")}
+          placeholder={t("secret.field.placeholder")}
           onChange={(value) => setDraftField("secret", value)}
         />
       )}

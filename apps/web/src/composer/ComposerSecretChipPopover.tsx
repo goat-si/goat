@@ -76,7 +76,7 @@ export function ComposerSecretChipPopover({
 
   return (
     <PopoverPopup side="top" align="start" width="md" padding="compact" data-secret-popover={chip.id}>
-      <div className="flex min-w-0 flex-col gap-3 py-1 text-[13px]" data-privacy-mask-ignore="true">
+      <div className="flex min-w-0 flex-col gap-3 py-1 text-sm" data-privacy-mask-ignore="true">
         <div className="flex min-w-0 items-center gap-2">
           <code
             data-secret-shown={protectedSecret.revealed ? "true" : "false"}

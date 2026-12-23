@@ -56,9 +56,10 @@ import { isPromptStashShortcut } from "./promptStashStore.ts";
 import { LargePasteStrip } from "./LargePasteStrip.tsx";
 import { ComposerSecretTray } from "./ComposerSecretTray.tsx";
 import { openAddSecretDialog } from "./composerSecretUi.ts";
-import { handleComposerEditorPaste } from "./composerPasteDispatch.ts";
+import { handleComposerEditorDrop, handleComposerEditorPaste } from "./composerPasteDispatch.ts";
 import {
   clearIsolatedSecretsForScope,
+  keepSecretsOfEdit,
   normalizeComposerSecretScope,
 } from "./composerSecretStore.ts";
 import { acceptSuggestion, ComposerSuggestionGhost, type ComposerSuggestion } from "./ComposerSuggestionGhost.tsx";
@@ -461,6 +462,10 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
               pasteAsTextArmRef.current.consume(),
             );
           },
+          handleDrop(view, event, slice, moved) {
+            const text = slice.content.textBetween(0, slice.content.size, "\n");
+            return handleComposerEditorDrop(view, event, text, moved, () => callbacksRef.current);
+          },
           handleDOMEvents: {
             keydown(view, event) {
               if (event.key !== "Escape" || event.defaultPrevented) return false;
@@ -578,12 +583,10 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       window.addEventListener(DESKTOP_PASTE_AS_TEXT_EVENT, onDesktopPasteAsText);
       return () => {
         window.removeEventListener(DESKTOP_PASTE_AS_TEXT_EVENT, onDesktopPasteAsText);
-        // Scrub per-instance or ephemeral edit-mode secret chips on unmount.
+        // Scrub per-instance chips on unmount. Keys of an edited message stay with its thread.
         clearIsolatedSecretsForScope(`instance:${editorInstanceId}`);
         const activeScope = callbacksRef.current.secretScopeKey;
-        if (activeScope.startsWith("edit:")) {
-          clearIsolatedSecretsForScope(activeScope);
-        }
+        if (activeScope.startsWith("edit:")) keepSecretsOfEdit(activeScope);
       };
     }, [editorInstanceId]);
 
@@ -594,7 +597,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       const identityChanged = prevIdentity !== draftIdentity;
       lastDraftIdentityRef.current = draftIdentity;
       if (identityChanged && prevIdentity && !prevIdentity.endsWith(":draft")) {
-        clearIsolatedSecretsForScope(normalizeComposerSecretScope(prevIdentity, editorInstanceId));
+        keepSecretsOfEdit(normalizeComposerSecretScope(prevIdentity, editorInstanceId));
       }
       const prevConfig = lastSyncedConfigRef.current;
       const configChanged =

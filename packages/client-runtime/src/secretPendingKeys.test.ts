@@ -117,4 +117,22 @@ describe("createPendingKeyStore", () => {
     const [added] = store.add("s", [{ name: pasted, value: "w", maskedPreview: "x", meta: null }]);
     expect(added!.placeholder).toBe("[secret:SECRET]");
   });
+
+  it("stores thousands of keys that all want one name", () => {
+    const store = createPendingKeyStore<null>();
+    const many = Array.from({ length: 6000 }, (_, index) => key("API_TOKEN", "value-" + index));
+    const added = store.add("t1", many);
+    expect(new Set(added.map((item) => item.name)).size).toBe(6000);
+    expect(added[5999]!.name).toBe("API_TOKEN_6000");
+  });
+
+  it("finishes a save after its key moved to the created thread", () => {
+    const store = createPendingKeyStore<null>();
+    const [a] = store.add("draft:new", [key("A", "value-1")]);
+    store.beginSave("draft:new", a!.id);
+    store.moveScope("draft:new", "draft:t9");
+    store.finishSave("draft:new", a!.id, { savedRef: "vault:A" });
+    expect(store.list("draft:t9")[0]).toMatchObject({ status: "saved", savedRef: "vault:A" });
+    expect(store.list("draft:new")).toEqual([]);
+  });
 });

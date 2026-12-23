@@ -144,3 +144,36 @@ describe("readSingleSecretPaste", () => {
     expect(readSingleSecretPaste("API_KEY=op://vault/item/field")).toBeNull();
   });
 });
+
+describe("names and values that look alike", () => {
+  it("never turns part of a pasted secret into the name", () => {
+    for (const secret of ["QWxhZGRpbjpvcGVuIHNlc2FtZQ==", "abcDEF123=", "P4ss=word", "a1=b2=c3"]) {
+      expect(readSingleSecretPaste(secret)).toBeNull();
+    }
+    expect(readSingleSecretPaste("DATABASE_URL=postgres://u:p@db/app")).toEqual({
+      name: "DATABASE_URL",
+      value: "postgres://u:p@db/app",
+    });
+  });
+
+  it("leaves ordinary code alone", () => {
+    for (const line of [
+      "key = items.map((x) => x.id)",
+      "token = self.tokenizer.next()",
+      "SORT_KEY=created_at",
+      "from hf import hf_hub_download_with_progress_bar",
+      '<div class="sk-fading-circle-container-outer">',
+      "API_KEY=$OTHER_NAME",
+      "API_KEY=${OTHER}",
+    ]) {
+      expect(found(line), line).toEqual([]);
+    }
+  });
+
+  it("takes a whole pass phrase and a password that starts with a dollar sign", () => {
+    const values = (text: string) => found(text).map((hit) => hit.value);
+    expect(values("PASSPHRASE=correct horse battery staple  # old")).toEqual(["correct horse battery staple"]);
+    expect(values("PASSWORD=$ecretP4ssword")).toEqual(["$ecretP4ssword"]);
+    expect(values("API_TOKEN=abc123def456 and more")).toEqual(["abc123def456"]);
+  });
+});

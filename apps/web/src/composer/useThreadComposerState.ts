@@ -79,7 +79,7 @@ export interface ThreadComposerState {
     readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
   }) => void;
   readonly clearAfterSend: (sentText: string, sentPastes?: ReadonlyArray<LargePasteChip>) => void;
-  readonly recordSent: (prompt: string) => void;
+  readonly recordSent: (prompt: string, createdThreadKey?: string) => void;
   readonly navigateHistory: (direction: "backward" | "forward") => boolean;
   readonly stashEntries: ReadonlyArray<PromptStashEntry>;
   readonly stashMenuOpen: boolean;
@@ -396,9 +396,10 @@ export function useThreadComposerState(input: {
     }
   };
 
-  const recordSent = (prompt: string) => {
+  const recordSent = (prompt: string, createdThreadKey?: string) => {
     recordSentPrompt(historyScopeKey, collapseCapabilityContextForDraft(prompt), owner);
-    void noteSentSecrets(historyScopeKey, prompt).catch(() => undefined);
+    // Only the warning is lost when its code cannot load. The message itself was already sent.
+    void noteSentSecrets(createdThreadKey ?? historyScopeKey, prompt).catch(() => undefined);
   };
 
   const navigateHistory = (direction: "backward" | "forward"): boolean => {

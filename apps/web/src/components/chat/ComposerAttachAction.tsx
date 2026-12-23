@@ -67,13 +67,20 @@ function ComposerAttachMenu({
   const t = useWebT();
   return (
     <Menu>
-      <MenuTrigger
-        aria-label={t("composer.attachMenu")}
-        data-composer-attach-menu="true"
-        render={<Button type="button" variant="ghost" size="icon-sm" />}
-      >
-        <PlusIcon />
-      </MenuTrigger>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <MenuTrigger
+              aria-label={t("composer.attachMenu")}
+              data-composer-attach-menu="true"
+              render={<Button type="button" variant="ghost" size="icon-sm" />}
+            />
+          }
+        >
+          <PlusIcon />
+        </TooltipTrigger>
+        <TooltipPopup>{t("composer.attachMenu")}</TooltipPopup>
+      </Tooltip>
       <MenuPopup side="top" align="start">
         <MenuItem onClick={onOpenPicker}>
           <PaperclipIcon />

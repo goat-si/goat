@@ -213,4 +213,12 @@ describe("composerSecretIsolation", () => {
     const unmasked = consumeRawIsolatedSecret(scope, failed!.id);
     expect(unmasked?.rawValue).toBe(TEST_GH_TOKEN);
   });
+
+  it("handles a paste with thousands of assignments", () => {
+    const lines = Array.from({ length: 5000 }, (_, index) => "API_TOKEN=value" + index + "x");
+    const { extracted, redactedText } = extractIsolatedSecrets({ text: lines.join("\n") });
+    expect(extracted).toHaveLength(5000);
+    expect(redactedText).not.toContain("value4999x");
+    expect(isolateSecretsInScope("draft:thr_test", extracted)).toHaveLength(5000);
+  });
 });

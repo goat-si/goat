@@ -114,7 +114,8 @@ const SECRET_NAME_WORDS: ReadonlySet<string> = new Set([
 
 /** Values that point at a secret or stand in for one. */
 const REFERENCE_VALUE_PREFIXES: ReadonlyArray<string> = [
-  "$",
+  "${",
+  "$(",
   "<",
   "{{",
   "[secret:",
@@ -178,7 +179,17 @@ function keyEnd(text: string, start: number, end: number, rule: PrefixRule): num
   }
   // A full stop at the end of a sentence is not part of the key.
   while (index > bodyStart && text.charCodeAt(index - 1) === 46) index -= 1;
-  return index - bodyStart >= rule.minBody ? index : -1;
+  if (index - bodyStart < rule.minBody || !looksRandom(text, bodyStart, index)) return -1;
+  return index;
+}
+
+/** Real keys mix in digits or capitals. Names in code such as "sk-fading-circle-outer" do not. */
+export function looksRandom(text: string, start: number, end: number): boolean {
+  for (let index = start; index < end; index += 1) {
+    const code = text.charCodeAt(index);
+    if (isDigit(code) || isUpper(code)) return true;
+  }
+  return false;
 }
 
 /** True when the text is itself shaped like a provider key, so it must never be shown as a name. */
@@ -198,8 +209,33 @@ function isSecretName(name: string): boolean {
     .some((word) => SECRET_NAME_WORDS.has(word));
 }
 
-function isReferenceValue(text: string, start: number): boolean {
-  return REFERENCE_VALUE_PREFIXES.some((prefix) => text.startsWith(prefix, start));
+function isReferenceValue(text: string, start: number, end: number): boolean {
+  if (REFERENCE_VALUE_PREFIXES.some((prefix) => text.startsWith(prefix, start))) return true;
+  // $OTHER_NAME points at a variable. $ecretP4ss is a password.
+  return text.charCodeAt(start) === 36 && isConventionalName(text.slice(start + 1, end));
+}
+
+/** NAME_LIKE_THIS, the way environment variables are written. */
+function isConventionalName(name: string): boolean {
+  let letters = 0;
+  for (let index = 0; index < name.length; index += 1) {
+    const code = name.charCodeAt(index);
+    if (isUpper(code)) letters += 1;
+    else if (!isDigit(code) && code !== 95) return false;
+  }
+  return letters > 0;
+}
+
+/** Words that name a secret on their own. KEY and TOKEN are also common in code. */
+const PHRASE_NAME_WORDS: ReadonlyArray<string> = ["PASSWORD", "PASSWD", "PASSPHRASE", "SECRET"];
+const CODE_CHARACTERS: ReadonlySet<string> = new Set("(){}[];,<>");
+
+/** True for a line of code such as "key = items.map((x) => x.id)" or "SORT_KEY=created_at". */
+function looksLikeCode(name: string, value: string): boolean {
+  if (!isConventionalName(name) && Array.from(value).some((char) => CODE_CHARACTERS.has(char))) return true;
+  const upper = name.toUpperCase();
+  if (PHRASE_NAME_WORDS.some((word) => upper.includes(word))) return false;
+  return !looksRandom(value, 0, value.length) && value.length < 24 && (value.includes("_") || value.includes("."));
 }
 
 interface EnvAssignment {
@@ -208,6 +244,7 @@ interface EnvAssignment {
   readonly nameEnd: number;
   readonly valueStart: number;
   readonly valueEnd: number;
+  readonly quoted: boolean;
 }
 
 /** Reads `export NAME = "value"` from one line. The value excludes its quotes. */
@@ -234,12 +271,17 @@ function readEnvAssignment(text: string, lineStart: number, lineEnd: number): En
     const valueStart = index + 1;
     let close = valueStart;
     while (close < lineEnd && text.charAt(close) !== quote) close += 1;
-    return { name, nameStart, nameEnd, valueStart, valueEnd: close };
+    return { name, nameStart, nameEnd, valueStart, valueEnd: close, quoted: true };
   }
   const valueStart = index;
-  // An unquoted value ends at the first blank: anything after it is a comment or another word.
-  while (index < lineEnd && !isBlank(text.charCodeAt(index))) index += 1;
-  return { name, nameStart, nameEnd, valueStart, valueEnd: index };
+  // A pass phrase can hold spaces, so it runs to the end of the line or to a comment. Other values end at the first blank.
+  const isPhrase = isConventionalName(name) && PHRASE_NAME_WORDS.some((word) => name.includes(word));
+  while (index < lineEnd) {
+    if (isBlank(text.charCodeAt(index)) && (!isPhrase || text.charAt(index + 1) === "#")) break;
+    index += 1;
+  }
+  while (index > valueStart && isBlank(text.charCodeAt(index - 1))) index -= 1;
+  return { name, nameStart, nameEnd, valueStart, valueEnd: index, quoted: false };
 }
 
 function scanTokens(text: string, into: PastedSecretSpan[], stats?: PastedSecretScanStats): void {
@@ -295,7 +337,8 @@ export function scanPastedSecrets(text: string, stats?: PastedSecretScanStats): 
         nameIsSafe &&
         isSecretName(name) &&
         valueEnd - valueStart >= MIN_ENV_VALUE_LENGTH &&
-        !isReferenceValue(text, valueStart);
+        !isReferenceValue(text, valueStart, valueEnd) &&
+        (assignment.quoted || !looksLikeCode(name, text.slice(valueStart, valueEnd)));
       for (const token of lineTokens) {
         const isWholeValue = token.start === valueStart && token.end === valueEnd;
         // A Google browser key is meant to be public. Any other provider key here is a mistake worth catching.
@@ -341,7 +384,9 @@ export function readSingleSecretPaste(
   if (secrets.length > 1 || trimmed.includes("\n")) return null;
   const assignment = readEnvAssignment(trimmed, 0, trimmed.length);
   if (assignment === null || assignment.valueEnd <= assignment.valueStart) return null;
-  if (isKeyShaped(assignment.name) || isReferenceValue(trimmed, assignment.valueStart)) return null;
+  // Base64 can end in "=" and a password can hold one. Only a NAME_LIKE_THIS may become the name the agent sees.
+  if (!isConventionalName(assignment.name) || isKeyShaped(assignment.name)) return null;
+  if (isReferenceValue(trimmed, assignment.valueStart, assignment.valueEnd)) return null;
   return {
     name: assignment.name,
     value: trimmed.slice(assignment.valueStart, assignment.valueEnd),

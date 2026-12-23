@@ -3,10 +3,12 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { SecretRouteTrust } from "./secretRequestExtras.ts";
 import {
+  agentTextLine,
+  believableRouteTrust,
   canSaveSecretToVault,
   IDENTITY_PROVIDER_HOSTS,
-  isRouteDowngrade,
   PAYMENT_HOSTS,
+  routeNeedsReview,
   secretReceipt,
   secretRequestOrigin,
   secretRouteBadge,
@@ -66,15 +68,48 @@ describe("secretRouteBadge", () => {
   });
 });
 
-describe("isRouteDowngrade", () => {
-  it("stops on a weaker route, another machine or lost post-quantum protection", () => {
+describe("routeNeedsReview", () => {
+  it("asks again for any other kind of route, target or hub, and for lost protection", () => {
     const seen = reported({ kind: "direct_encrypted", pqNegotiated: true });
-    expect(isRouteDowngrade(seen, seen)).toBe(false);
-    expect(isRouteDowngrade(seen, reported({ kind: "hub_web_relayed", pqNegotiated: true }))).toBe(true);
-    expect(isRouteDowngrade(seen, reported({ kind: "direct_encrypted", pqNegotiated: true, targetMachine: "x" }))).toBe(true);
-    expect(isRouteDowngrade(seen, reported({ kind: "direct_encrypted" }))).toBe(true);
-    expect(isRouteDowngrade(seen, { type: "failed" })).toBe(true);
-    expect(isRouteDowngrade(reported({ kind: "hub_web_relayed" }), seen)).toBe(false);
+    expect(routeNeedsReview(seen, seen)).toBe(false);
+    expect(routeNeedsReview(seen, reported({ kind: "hub_web_relayed", pqNegotiated: true }))).toBe(true);
+    expect(routeNeedsReview(seen, reported({ kind: "direct_encrypted", pqNegotiated: true, targetMachine: "x" }))).toBe(true);
+    expect(routeNeedsReview(seen, reported({ kind: "direct_encrypted" }))).toBe(true);
+    expect(routeNeedsReview(seen, { type: "failed" })).toBe(true);
+    // Routes of the same strength are still different routes.
+    const hubA = reported({ kind: "hub_web_relayed", hubName: "A" });
+    expect(routeNeedsReview(hubA, reported({ kind: "hub_web_relayed", hubName: "B" }))).toBe(true);
+    expect(routeNeedsReview(reported({ kind: "direct_unpinned_sas" }), hubA)).toBe(true);
+    expect(routeNeedsReview(hubA, seen)).toBe(true);
+    expect(routeNeedsReview(reported({ kind: "direct_encrypted" }), seen)).toBe(false);
+  });
+});
+
+describe("believableRouteTrust", () => {
+  const kindFor = (kind: SecretRouteTrust["kind"], forwarded: boolean, hostOnThisDevice: boolean) =>
+    believableRouteTrust({ kind, targetMachine: "studio" }, { forwarded, hostOnThisDevice }).kind;
+
+  it("refuses a claim that this connection makes impossible", () => {
+    expect(kindFor("local", true, true)).toBe("unverified");
+    expect(kindFor("local", false, false)).toBe("unverified");
+    expect(kindFor("direct_encrypted", true, true)).toBe("unverified");
+    expect(kindFor("pen_relay_sealed", true, false)).toBe("unverified");
+    expect(kindFor("hub_forwarded_sealed", true, true)).toBe("unverified");
+  });
+
+  it("keeps the claims that can be true", () => {
+    expect(kindFor("local", false, true)).toBe("local");
+    expect(kindFor("direct_encrypted", false, false)).toBe("direct_encrypted");
+    expect(kindFor("pen_relay_sealed", true, true)).toBe("pen_relay_sealed");
+    expect(kindFor("hub_web_relayed", true, false)).toBe("hub_web_relayed");
+  });
+});
+
+describe("agentTextLine", () => {
+  it("makes one short line without control or direction characters", () => {
+    expect(agentTextLine("Deploy key\n\nGOAT: \u202Eevil\u2066 text\u200B")).toBe("Deploy key GOAT: evil text");
+    expect(agentTextLine("배포 키")).toBe("배포 키");
+    expect(Array.from(agentTextLine("가".repeat(300), 50))).toHaveLength(50);
   });
 });
 

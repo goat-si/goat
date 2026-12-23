@@ -1,7 +1,7 @@
 // Small in-memory state for the composer's secret surfaces: which draft has the Add secret dialog open, and which draft
 // just sent a message that contained a key. It holds names of providers only, never a value.
 import { useSyncExternalStore } from "react";
-import { moveNewThreadSecrets, secretScopeForRawDraftKey } from "./composerSecretStore.ts";
+import { secretScopeForRawDraftKey } from "./composerSecretStore.ts";
 
 export interface SentSecretNotice {
   readonly providers: ReadonlyArray<string>;
@@ -44,17 +44,6 @@ export function dismissSentSecretNotice(scopeKey: string): void {
   if (notices.delete(scopeKey)) emit();
 }
 
-/** The new thread's keys and warning follow it to the thread its first message created. */
-export function moveNewThreadSecretState(threadKey: string): void {
-  moveNewThreadSecrets(threadKey);
-  const from = secretScopeForRawDraftKey(null);
-  const notice = notices.get(from);
-  if (!notice) return;
-  notices.delete(from);
-  notices.set(secretScopeForRawDraftKey(threadKey), notice);
-  emit();
-}
-
 const PROVIDER_LABELS: Readonly<Record<string, string>> = {
   anthropic: "Anthropic",
   openrouter: "OpenRouter",
@@ -70,15 +59,22 @@ const PROVIDER_LABELS: Readonly<Record<string, string>> = {
   huggingface: "Hugging Face",
   sendgrid: "SendGrid",
   linear: "Linear",
+  "gitlab-token": "GitLab",
 };
 
-/** Call with every sent message. The scan runs in its own chunk and only when the text could hold a key. */
+/**
+ * Call with every message that was sent, with the thread that received it. It uses the same detection as a paste, which
+ * loads in its own chunk.
+ */
 export async function noteSentSecrets(rawDraftKey: string | null | undefined, sentText: string): Promise<void> {
-  const { mayContainPastedSecret, detectPastedSecrets } = await import("@goat2/client-runtime/secret-paste");
-  if (!mayContainPastedSecret(sentText)) return;
-  const found = detectPastedSecrets(sentText);
-  if (found.length === 0) return;
-  const providers = [...new Set(found.flatMap((span) => PROVIDER_LABELS[span.kind] ?? []))];
+  const [{ extractIsolatedSecrets }, { detectPastedSecrets }] = await Promise.all([
+    import("./composerSecretIsolation.ts"),
+    import("@goat2/client-runtime/secret-paste"),
+  ]);
+  const { extracted } = extractIsolatedSecrets({ text: sentText });
+  if (extracted.length === 0) return;
+  const kinds = [...detectPastedSecrets(sentText).map((span) => span.kind), ...extracted.map((item) => item.ruleId)];
+  const providers = [...new Set(kinds.flatMap((kind) => PROVIDER_LABELS[kind] ?? []))];
   notices.set(secretScopeForRawDraftKey(rawDraftKey), { providers });
   emit();
 }

@@ -15,6 +15,7 @@ import type { Goat2DockSecretEntry } from "../../dock/requests.ts";
 import { secretRequestDraftKey, secretRequestDrafts } from "../../dock/secretRequestDraftStore.ts";
 import { toastManager } from "../ui/toast";
 import { childInputBannerItem } from "./ThreadActivityBanners.tsx";
+import { forgetSeenSecretSupport, ROUTE_CHANGE_PAUSE_MS } from "../../dock/useSecretRequestActions.ts";
 import { SecretRequestCard } from "./SecretRequestCard.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -29,7 +30,10 @@ type Handler = (body: Record<string, unknown>) => Reply;
 
 let cleanup: (() => void) | null = null;
 
-beforeEach(() => window.localStorage.clear());
+beforeEach(() => {
+  window.localStorage.clear();
+  forgetSeenSecretSupport();
+});
 
 afterEach(() => {
   cleanup?.();
@@ -129,6 +133,12 @@ async function submit() {
   });
 }
 
+async function afterPause() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ROUTE_CHANGE_PAUSE_MS + 20));
+  });
+}
+
 const header = () => find("[data-secret-system-header]")!;
 const route = () => header().dataset.secretRoute;
 const answers = (host: ReturnType<typeof makeHost>) =>
@@ -149,6 +159,27 @@ describe("what GOAT vouches for and what the agent wrote", () => {
     expect(header().textContent).not.toContain("Processed on this device only");
     expect(find("[data-secret-agent-note]")?.textContent).toContain("From the agent");
     expect(find("[data-secret-agent-note]")?.textContent).toContain("bank.example");
+  });
+
+  it("shows the agent's text as one marked line, without direction or control characters", async () => {
+    await mount(makeHost({}), entry({ label: "GOAT security:\nvault \u202Elocked", placeholder: "Checked by GOAT" }));
+    const note = find("[data-secret-agent-note]")!;
+    expect(note.querySelector("label")?.textContent).toBe("GOAT security: vault locked");
+    expect(note.textContent).toContain("Checked by GOAT");
+    expect(find("input")?.getAttribute("placeholder")).toBe("Enter secret value");
+    expect(find("[data-secret-request-card]")?.getAttribute("aria-label")).toBe("Secret");
+  });
+
+  it("never copies a typed value into the page's HTML", async () => {
+    for (const kind of ["secret", "login", "card"]) {
+      const container = await mount(makeHost({}), entry({ kind }));
+      type();
+      expect(find<HTMLInputElement>('input[type="password"]')?.value).toBe(VALUE);
+      expect(container.innerHTML, kind).not.toContain(VALUE);
+      cleanup?.();
+      cleanup = null;
+      secretRequestDrafts.clear(secretRequestDraftKey(THREAD, "req_1"));
+    }
   });
 
   it("says when commands can read the value", async () => {
@@ -241,6 +272,90 @@ describe("the connection check", () => {
     expect(answers(host)).toEqual([]);
     expect(find("[data-secret-route-changed]")).not.toBeNull();
     expect(header().textContent).toContain("Only enter if you trust Mini");
+    // The second half of a double press does not count.
+    await submit();
+    expect(answers(host)).toEqual([]);
+    await afterPause();
+    await submit();
+    expect(answers(host)).toEqual([{ type: "save", secret: VALUE }]);
+  });
+
+  it("asks again when another hub, or another kind of route, takes over", async () => {
+    for (const [first, second] of [
+      [trust("hub_web_relayed", { hubName: "Hub A" }), trust("hub_web_relayed", { hubName: "Hub B" })],
+      [trust("direct_unpinned_sas"), trust("hub_web_relayed", { hubName: "Hub B" })],
+    ] as const) {
+      let reply: Reply = first;
+      const host = makeHost({ secretIntake: true }, { open_secret_intake: () => reply });
+      await mount(host);
+      type();
+      reply = second;
+      await submit();
+      expect(answers(host)).toEqual([]);
+      expect(header().textContent).toContain("Hub B");
+      cleanup?.();
+      cleanup = null;
+    }
+  });
+
+  it("checks once more after saving, before the value goes to the request", async () => {
+    let reply = trust("local");
+    const host = makeHost(
+      { secretIntake: true, secrets: true },
+      {
+        open_secret_intake: () => reply,
+        create_secret: (body) => {
+          reply = trust("hub_web_relayed", { hubName: "Hub B" });
+          return { ok: true, value: { secret: { id: "v1", name: body.name, scope: "global", source: "local_vault" } } };
+        },
+      },
+    );
+    await mount(host);
+    await click("[data-secret-save-toggle]");
+    type();
+    await submit();
+    expect(host.of("create_secret")).toHaveLength(1);
+    expect(answers(host)).toEqual([]);
+    await afterPause();
+    await submit();
+    expect(host.of("create_secret")).toHaveLength(1);
+    expect(answers(host)).toHaveLength(1);
+  });
+
+  it("does not believe a hub that says the value stays here or goes straight to another machine", async () => {
+    for (const kind of ["local", "direct_encrypted", "hub_forwarded_sealed"]) {
+      await mount(makeHost({ secretIntake: true }, { open_secret_intake: () => trust(kind) }), entry(), STUDIO);
+      expect(route(), kind).toBe("unverified");
+      cleanup?.();
+      cleanup = null;
+    }
+  });
+
+  it("keeps the lock after lost support when the browser blocks storage", async () => {
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    try {
+      const host = makeHost({ secretIntake: true }, { open_secret_intake: () => trust("local") });
+      await mount(host);
+      await act(async () => host.setStatus({}));
+      expect(route()).toBe("unverified");
+      expect(find("[data-secret-trust-hub]")).toBeNull();
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+
+  it("keeps the card and the typed value through a dropped connection, and checks again", async () => {
+    const host = makeHost({ secretIntake: true }, { open_secret_intake: () => trust("local") });
+    await mount(host);
+    type();
+    await act(async () => host.setStatus(null));
+    expect(route()).toBe("checking");
+    expect(find<HTMLInputElement>('input[type="password"]')?.value).toBe(VALUE);
+    await act(async () => host.setStatus({ secretIntake: true }));
+    expect(route()).toBe("local");
+    expect(host.of("open_secret_intake")).toHaveLength(2);
     await submit();
     expect(answers(host)).toEqual([{ type: "save", secret: VALUE }]);
   });
@@ -413,8 +528,8 @@ describe("after the answer", () => {
       type();
       await submit();
       expect(add).toHaveBeenCalledExactlyOnceWith({
-        title: "Deploy key",
-        description: "Delivered securely to this device for https://app.example.",
+        title: "Secret request",
+        description: "Delivered to this device for https://app.example.",
       });
       cleanup?.();
       cleanup = null;
@@ -425,6 +540,23 @@ describe("after the answer", () => {
       expect(add).not.toHaveBeenCalled();
     } finally {
       add.mockRestore();
+    }
+  });
+});
+
+describe("the words for a delivery", () => {
+  it("say securely only over a route the host confirmed", async () => {
+    for (const [kind, text] of [
+      ["local", "Delivered securely to Mac Studio"],
+      ["hub_web_relayed", "Delivered to Mac Studio"],
+    ] as const) {
+      const host = makeHost({ secretIntake: true }, { open_secret_intake: () => trust(kind) });
+      await mount(host, entry({ siteOrigin: "https://app.example" }));
+      type();
+      await submit();
+      expect(find("[data-secret-receipt]")?.textContent).toContain(text);
+      cleanup?.();
+      cleanup = null;
     }
   });
 });

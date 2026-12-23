@@ -183,6 +183,18 @@ export function moveNewThreadSecrets(threadKey: string): void {
   keys.moveScope(secretScopeForRawDraftKey(null), secretScopeForRawDraftKey(threadKey));
 }
 
+/**
+ * Saving an edited message sends only the names of its keys, so the keys move to the thread, where a card can still ask
+ * for them. Other edit surfaces have no thread, and their keys are forgotten.
+ */
+export function keepSecretsOfEdit(editScope: string): void {
+  const identity = editScope.startsWith("edit:") ? editScope.slice("edit:".length) : "";
+  const kind = ["thread:", "side:"].find((prefix) => identity.startsWith(prefix));
+  const threadKey = kind ? identity.slice(kind.length, identity.lastIndexOf(":")) : "";
+  if (threadKey === "" || threadKey === "new") keys.clearScope(editScope);
+  else keys.moveScope(editScope, secretScopeForRawDraftKey(threadKey));
+}
+
 /** Call when a card has delivered this value, so the composer stops holding a copy. */
 export function forgetDeliveredSecret(threadKey: string, value: string): void {
   keys.forgetValue(secretScopeForRawDraftKey(threadKey), value);

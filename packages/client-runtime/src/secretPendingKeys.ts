@@ -96,6 +96,23 @@ function isNameTaken(keys: ReadonlyArray<PendingKey<unknown>>, name: string): bo
   return keys.some((key) => key.status !== "saved" && key.name === name);
 }
 
+/** Gives each name once. The counter per base keeps a paste with thousands of equal names linear. */
+export function createNameAllocator(taken: Iterable<string>): (base: string) => string {
+  const used = new Set(taken);
+  const nextSuffix = new Map<string, number>();
+  return (base) => {
+    let name = base;
+    let suffix = nextSuffix.get(base) ?? 2;
+    while (used.has(name)) {
+      name = base + "_" + suffix;
+      suffix += 1;
+    }
+    nextSuffix.set(base, suffix);
+    used.add(name);
+    return name;
+  };
+}
+
 export function createPendingKeyStore<Meta>(options?: {
   readonly nextId?: () => string;
 }): PendingKeyStore<Meta> {
@@ -144,19 +161,25 @@ export function createPendingKeyStore<Meta>(options?: {
     add: (scopeKey, keys) => {
       const added: PendingKey<Meta>[] = [];
       const current = [...list(scopeKey)];
+      const byValue = new Map<string, PendingKey<Meta>>();
+      const byName = new Map<string, PendingKey<Meta>>();
+      const remember = (item: PendingKey<Meta>) => {
+        const value = values.get(item.id);
+        if (value !== undefined) byValue.set(value, item);
+        if (item.status !== "saved" && !byName.has(item.name)) byName.set(item.name, item);
+      };
+      current.forEach(remember);
+      const allocateName = createNameAllocator(byName.keys());
       for (const key of keys) {
-        const same = current.find((item) => values.get(item.id) === key.value);
+        const same = byValue.get(key.value);
         if (same) {
           added.push(same);
           continue;
         }
         const base = isValidPendingKeyName(key.name) ? key.name : "SECRET";
         const wanted = key.wantedName ?? base;
-        const taken = current.find((item) => item.status !== "saved" && item.name === wanted);
-        let name = base;
-        for (let suffix = 2; isNameTaken(current, name); suffix += 1) {
-          name = base + "_" + suffix;
-        }
+        const taken = byName.get(wanted);
+        const name = allocateName(base);
         const id = nextId();
         values.set(id, key.value);
         const created: PendingKey<Meta> = {
@@ -170,6 +193,7 @@ export function createPendingKeyStore<Meta>(options?: {
           ...(taken ? { duplicateOfId: taken.id } : {}),
         };
         current.push(created);
+        remember(created);
         added.push(created);
       }
       write(scopeKey, current);
@@ -221,12 +245,15 @@ export function createPendingKeyStore<Meta>(options?: {
       patch(scopeKey, id, { ...rest, status: "saving" });
       return value;
     },
-    finishSave: (scopeKey, id, result) => {
+    finishSave: (startedIn, id, result) => {
       const saved = "savedRef" in result;
       if (saved) values.delete(id);
+      // The key may have moved to a new thread while the vault was saving it.
+      let scopeKey = startedIn;
+      for (const [scope, held] of scopes) if (held.some((item) => item.id === id)) scopeKey = scope;
       const key = find(scopeKey, id);
       if (!key) return null;
-      const next: PendingKey<Meta> = saved
+      const next: PendingKey<Meta> = "savedRef" in result
         ? { ...key, status: "saved", savedRef: result.savedRef }
         : { ...key, status: "error", errorMessage: result.errorMessage };
       patch(scopeKey, id, next);
