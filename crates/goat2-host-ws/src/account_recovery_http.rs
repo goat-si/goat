@@ -113,9 +113,13 @@ async fn admitted(
         .map_err(|r| *r)
 }
 
-fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Response> {
-    serde_json::from_slice(bytes)
-        .map_err(|_| bad_request("invalid_json", "request body must be valid JSON"))
+fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Box<Response>> {
+    serde_json::from_slice(bytes).map_err(|_| {
+        Box::new(bad_request(
+            "invalid_json",
+            "request body must be valid JSON",
+        ))
+    })
 }
 
 fn finish(
@@ -185,7 +189,7 @@ async fn clear_denial(
     body: Body,
 ) -> Result<Response, Response> {
     let bytes = admitted(state, headers, body).await?;
-    let req: ClearDenialBody = parse(&bytes)?;
+    let req: ClearDenialBody = parse(&bytes).map_err(|r| *r)?;
     let id = req.id.trim();
     let hex = id.bytes().filter(u8::is_ascii_hexdigit).count();
     if !matches!(hex, 8 | 40) || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b' ') {
@@ -224,7 +228,7 @@ async fn fleet_reset(
     body: Body,
 ) -> Result<Response, Response> {
     let bytes = admitted(state, headers, body).await?;
-    let req: FleetResetBody = parse(&bytes)?;
+    let req: FleetResetBody = parse(&bytes).map_err(|r| *r)?;
     if req.confirm_phrase.trim() != CONFIRM_PHRASE {
         return Err(bad_request(
             "confirmation_required",
