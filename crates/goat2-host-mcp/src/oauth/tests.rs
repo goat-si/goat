@@ -2661,3 +2661,91 @@ async fn a_google_request_is_recorded_before_it_is_sent_and_never_sent_unrecorde
     );
     assert_eq!(sent(), before, "an unrecorded request must not be sent");
 }
+
+use goat2_contracts::ConnectorPlacement;
+use goat2_host_ports::connectors::ConnectorService;
+
+/// Sign in to a synthetic `gmail` server and return its connector service.
+async fn gmail_signed_in(e: &Env) -> Arc<ConnectorService> {
+    let upstream = format!("{}/mcp", base(&e.fake));
+    e.settings
+        .update(|s| {
+            s.mcp_servers.insert(
+                "gmail".into(),
+                McpServerConfig::Http {
+                    enabled: true,
+                    url: upstream,
+                    headers: Default::default(),
+                },
+            );
+        })
+        .unwrap();
+    let svc = ConnectorService::open(e.dir.path()).unwrap();
+    svc.install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
+        .unwrap();
+    e.broker.set_connectors_service(svc.clone());
+    let started = e
+        .broker
+        .begin_login(login("gmail"), REDIRECT)
+        .await
+        .unwrap();
+    let cb = browser(&started.authorization_url).await;
+    e.broker.complete_login(cb).await.unwrap();
+    svc
+}
+
+#[tokio::test]
+async fn a_refused_renewal_asks_and_an_expired_token_does_not_and_neither_deletes() {
+    let e = env().await;
+    *e.fake.expires_in.lock().unwrap() = 1;
+    let svc = gmail_signed_in(&e).await;
+    let thread = goat2_contracts::ThreadId::from("t1");
+    svc.google_access
+        .record("gmail", &thread, Default::default(), "2026-12-23T10:00:00Z")
+        .unwrap();
+    // The access token ran out and is renewed: nothing to ask.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    assert!(!e.broker.needs_reauth_or_disconnect("gmail"));
+    e.broker.access_token("gmail").await.unwrap();
+    assert!(!e.broker.needs_reauth_or_disconnect("gmail"));
+
+    e.fake.refresh_refused.store(true, Ordering::SeqCst);
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    e.broker.access_token("gmail").await.unwrap_err();
+    assert!(e.broker.needs_reauth_or_disconnect("gmail"));
+    assert!(
+        !e.broker.needs_reauth_or_disconnect("fake"),
+        "not a Google connector"
+    );
+    assert_eq!(svc.google_access.threads("gmail").len(), 1);
+    assert!(svc.google_purges.all().is_empty());
+}
+
+#[tokio::test]
+async fn an_unfinished_disconnect_refuses_a_new_sign_in_and_every_request() {
+    use goat2_host_ports::connectors::google_purge::{PurgeJournal, PurgePhase};
+    use goat2_host_ports::mcp_oauth::McpOAuthApi;
+
+    let e = env().await;
+    let svc = gmail_signed_in(&e).await;
+    let journal = PurgeJournal {
+        connector_id: "gmail".into(),
+        servers: vec!["gmail".into()],
+        confirmed_at: "2026-12-23T10:00:00Z".into(),
+        phase: PurgePhase::Confirmed,
+        threads: Default::default(),
+        deleted: Default::default(),
+    };
+    svc.google_purges.put(journal).unwrap();
+    let api: &dyn McpOAuthApi = e.broker.as_ref();
+    assert!(api.begin_login(login("gmail"), REDIRECT).await.is_err());
+    assert!(e.broker.record_google_access("gmail", "t1").is_err());
+    assert!(
+        svc.install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
+            .is_err()
+    );
+    api.begin_login(login("fake"), REDIRECT).await.unwrap();
+
+    svc.google_purges.finish("gmail").unwrap();
+    api.begin_login(login("gmail"), REDIRECT).await.unwrap();
+}

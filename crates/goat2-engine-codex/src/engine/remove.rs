@@ -1,7 +1,8 @@
 //! Removing one Codex thread ([EngineFactory::remove_session]): a short-lived `codex app-server`
 //! answers `thread/read` and `thread/delete` (checked with 0.180.0). Codex deletes the rollout file
-//! and the rows, but the rows' pages stay in `thread_history_<n>.sqlite` until it is vacuumed, so the
-//! database is returned to the host.
+//! and the rows, but the rows' pages stay in `thread_history_<n>.sqlite` (turns and items) and
+//! `state_<n>.sqlite` (the thread's first message as its preview) until they are vacuumed, so both
+//! databases are returned to the host.
 
 use std::path::Path;
 
@@ -10,8 +11,7 @@ use serde_json::json;
 
 use super::*;
 
-const THREAD_DELETE: &str = "thread/delete";
-const HISTORY_DATABASE: &str = "thread_history_";
+const DATABASES: [&str; 2] = ["thread_history_", "state_"];
 
 pub(super) async fn remove_thread(
     options: CodexEngineOptions,
@@ -70,8 +70,7 @@ pub(super) async fn remove_thread(
                 let options = instance_options(&options, removal.target.launch.as_ref());
                 codex_home(&options)
             });
-        home.map(|home| history_databases(&home))
-            .unwrap_or_default()
+        home.map(|home| thread_databases(&home)).unwrap_or_default()
     };
     match outcome.map_err(|e| redact_error(&redact, e))? {
         Outcome::Deleted => Ok(SessionRemoved::Removed {
@@ -123,11 +122,11 @@ async fn remove(
         return Ok(Outcome::UsedElsewhere);
     }
     match conn
-        .request_value(THREAD_DELETE, &json!({"threadId": id}))
+        .request_value(methods::THREAD_DELETE, &json!({"threadId": id}))
         .await
     {
         Ok(_) => Ok(Outcome::Deleted),
-        Err(error) => Err(failed(THREAD_DELETE, error)),
+        Err(error) => Err(failed(methods::THREAD_DELETE, error)),
     }
 }
 
@@ -179,17 +178,16 @@ fn codex_home(options: &CodexEngineOptions) -> Option<PathBuf> {
     })
 }
 
-fn history_databases(home: &Path) -> Vec<PathBuf> {
+fn thread_databases(home: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(home) else {
         return Vec::new();
     };
     let mut found: Vec<PathBuf> = entries
         .flatten()
         .filter(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.starts_with(HISTORY_DATABASE) && name.ends_with(".sqlite"))
+            entry.file_name().to_str().is_some_and(|name| {
+                DATABASES.iter().any(|kind| name.starts_with(kind)) && name.ends_with(".sqlite")
+            })
         })
         .map(|entry| entry.path())
         .collect();

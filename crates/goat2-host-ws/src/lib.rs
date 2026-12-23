@@ -16,6 +16,8 @@ pub mod chrome_bridge_http;
 pub mod connectors_http;
 pub mod fleet_routing_http;
 pub mod google_disconnect_http;
+#[cfg(test)]
+mod google_disconnect_http_tests;
 pub mod http_wire;
 pub mod mcp_oauth_http;
 pub(crate) mod mcp_oauth_loopback;

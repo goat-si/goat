@@ -5,7 +5,7 @@
 //! 2. The connector is signed out and the threads stop. This repeats until no thread is added.
 //! 3. `Fenced` fixes the threads, their last lines, their new epochs and the files to delete.
 //! 4. Logs, search rows, memory, recovery copies and engine sessions go. Every step can run again.
-//! 5. The record is removed, and the threads take work again.
+//! 5. The connector is uninstalled, the journal goes, and the threads take work again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -28,6 +28,8 @@ use crate::engine::{SessionRemoval, SessionRemoved};
 use crate::store::{ConnectorPurge, ThreadStore};
 
 mod notices;
+#[cfg(test)]
+mod real_codex_tests;
 #[cfg(test)]
 mod tests;
 
@@ -314,6 +316,7 @@ impl Host {
             self.fence_affected(svc, &mut journal).await?;
         }
         let result = self.remove_everything(svc, &mut journal).await?;
+        self.uninstall(svc, &journal).await?;
         purges.finish(connector).map_err(unfinished)?;
         for id in journal.threads.keys() {
             // Messages the person sent meanwhile start now.
@@ -338,6 +341,39 @@ impl Host {
             }
         }
         Ok(())
+    }
+
+    /// Remove the connector itself, under every name it was installed. Its server entry goes first, so
+    /// a record that is left means there is still something to do.
+    async fn uninstall(
+        &self,
+        svc: &Arc<ConnectorService>,
+        journal: &PurgeJournal,
+    ) -> Result<(), Refusal> {
+        let (host, svc, names) = (self.clone(), svc.clone(), journal.servers.clone());
+        blocking(move || {
+            for name in names {
+                if svc.registry.get(&name).is_none() {
+                    continue;
+                }
+                let servers = host
+                    .inner
+                    .mcp
+                    .mcp_servers()
+                    .as_ref()
+                    .map_err(Clone::clone)?;
+                match servers.remove(&host.inner.settings, &name) {
+                    Ok(()) | Err(crate::mcp_servers::McpServerError::NotFound(_)) => {}
+                    Err(e) => return Err(e.to_string()),
+                }
+                svc.proxy_pool.evict_connector(&name);
+                svc.health.reset(&name);
+                svc.registry.remove(&name).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| unfinished(e.message))
     }
 
     async fn scan_affected(

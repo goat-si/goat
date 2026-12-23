@@ -184,6 +184,35 @@ impl Fixture {
         self.host.inner.mcp.connectors().unwrap()
     }
 
+    fn install(&self, connector: &str) {
+        self.connectors()
+            .install_from_catalog_human(connector, ConnectorPlacement::RemoteUrl)
+            .unwrap();
+        let server =
+            serde_json::from_value(json!({"transport": "http", "url": "https://synthetic.invalid/mcp"}))
+                .unwrap();
+        self.host
+            .inner
+            .settings
+            .update(|s| {
+                s.mcp_servers.insert(connector.to_owned(), server);
+            })
+            .unwrap();
+    }
+
+    /// Whether the connector's record and its server entry are there.
+    fn installed(&self, connector: &str) -> (bool, bool) {
+        (
+            self.connectors().registry.get(connector).is_some(),
+            self.host
+                .inner
+                .settings
+                .get()
+                .mcp_servers
+                .contains_key(connector),
+        )
+    }
+
     fn log(&self, name: &str) -> String {
         let lines = self.host.inner.store.read_after(&id(name), 0).unwrap();
         lines
@@ -321,6 +350,8 @@ async fn a_confirmed_disconnect_removes_what_the_data_reached_and_nothing_else()
     let f = Fixture::new();
     f.remember("mail", &format!("fact {CANARY}")).await;
     f.remember("plain", "KEEP fact").await;
+    f.install("gmail");
+    f.install("google-drive");
     assert!(!f.files_with(CANARY).is_empty());
     let untouched = ["drive", "plain"].map(|name| f.log(name));
     let old_epoch = f.host.inner.store.thread_epoch(&id("mail")).unwrap();
@@ -366,6 +397,8 @@ async fn a_confirmed_disconnect_removes_what_the_data_reached_and_nothing_else()
     let connectors = f.connectors();
     assert!(connectors.google_purges.all().is_empty());
     assert!(!connectors.google_purges.blocks_sign_in("gmail", None));
+    assert_eq!(f.installed("gmail"), (false, false));
+    assert_eq!(f.installed("google-drive"), (true, true));
     let again = f.host.preview("gmail").await.unwrap();
     assert_eq!(again.affected_threads, 0);
     f.host.shutdown().await;

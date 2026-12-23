@@ -113,3 +113,55 @@ fn typed_by_person(input: &NewInput) -> bool {
         )
         && !matches!(input.creation_source, Some(CreationSource::Mcp))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::test_hosts::make_host_with;
+    use crate::engine::fake::FakeScript;
+
+    #[tokio::test]
+    async fn an_unnamed_row_loses_its_output_only_in_a_run_that_called_google() {
+        let (host, _dir, _) = make_host_with(|_| {}, FakeScript::default()).await;
+        let thread = ThreadId::new("t");
+        host.store()
+            .create(&thread, crate::test_store::created())
+            .unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let card = host.store().card(&thread).unwrap();
+        let (actor, _) = super::super::spawn::new_actor(host.clone(), card, tx);
+        let row = || -> TurnItem {
+            serde_json::from_value(
+                serde_json::json!({"id": "tool", "threadId": "t", "ordinal": 1,
+                "status": "completed", "updatedAt": "2026-12-23T00:00:00Z", "type": "dynamic_tool",
+                "toolName": "Search messages", "input": {}, "output": "CANARY"}),
+            )
+            .unwrap()
+        };
+        let (google, other) = (RunId::new("r1"), RunId::new("r2"));
+        host.inner
+            .mcp
+            .connectors()
+            .unwrap()
+            .google_access
+            .record(
+                "gmail",
+                &thread,
+                goat2_host_ports::connectors::google_ledger::AccessPoint {
+                    run_id: Some(google.clone()),
+                    ..Default::default()
+                },
+                "2026-12-23T10:00:00Z",
+            )
+            .unwrap();
+        let text = |run: &RunId| {
+            let mut item = row();
+            actor.strip_google_data(run, &mut item);
+            serde_json::to_string(&item).unwrap()
+        };
+        assert!(!text(&google).contains("CANARY"));
+        assert!(text(&other).contains("CANARY"));
+        drop(actor);
+        host.shutdown().await;
+    }
+}
