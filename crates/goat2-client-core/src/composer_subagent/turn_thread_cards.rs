@@ -1,4 +1,5 @@
 // Parity-Pair: packages/goat2-client/runtime/shared/goatMcpToolPresentationBase.ts
+// Parity-Pair: packages/goat2-client/runtime/shared/turnThreadTargets.ts
 //! `TurnThreadCards` target extraction, lazy `get_turn_item` placement, and cross-machine lookup.
 
 use std::collections::HashMap;
@@ -7,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::child_kind::trim_opt;
+use crate::diagnostics::redact_text;
 
 // ============================================================================
 // TurnThreadCards: Target Extraction & Cross-Machine Placement
@@ -41,6 +43,7 @@ pub struct TurnThreadItemInput {
     pub status: Option<String>,
     pub tool_name: Option<String>,
     pub input_json: Option<String>,
+    /// The output, or the stored `outputMeta` when the output was left out (`output_omitted`).
     pub output_json: Option<String>,
     pub output_omitted: bool,
     pub target_thread_id: Option<String>,
@@ -311,11 +314,13 @@ fn resolve_call_kind(
     Some((kind, input_val.cloned()))
 }
 
-struct CalledThread {
-    thread_id: String,
-    host: Option<String>,
-    node_id: Option<String>,
-    title: Option<String>,
+pub(super) struct CalledThread {
+    pub(super) thread_id: String,
+    pub(super) host: Option<String>,
+    pub(super) node_id: Option<String>,
+    pub(super) title: Option<String>,
+    /// The title the result gives the thread, also for a send.
+    pub(super) recorded_title: Option<String>,
     model: Option<String>,
     provider: Option<String>,
     bot: SentBot,
@@ -353,13 +358,13 @@ impl SentBot {
     }
 }
 
-struct ParsedCall {
+pub(super) struct ParsedCall {
     kind: GoatThreadCallKind,
-    threads: Vec<CalledThread>,
+    pub(super) threads: Vec<CalledThread>,
     placed: bool,
 }
 
-fn read_goat_thread_call(item: &TurnThreadItemInput) -> Option<ParsedCall> {
+pub(super) fn read_goat_thread_call(item: &TurnThreadItemInput) -> Option<ParsedCall> {
     if item.item_type != "dynamic_tool" || item.status.as_deref() != Some("completed") {
         return None;
     }
@@ -422,16 +427,20 @@ fn read_goat_thread_call(item: &TurnThreadItemInput) -> Option<ParsedCall> {
         let own_title = text_at(Some(record), "title").or_else(|| text_at(started, "title"));
         let title = match kind {
             GoatThreadCallKind::Send => None,
-            _ if records.len() > 1 => own_title,
-            _ => text_at(Some(&args), "title").or(own_title),
+            _ if records.len() > 1 => own_title.clone(),
+            _ => text_at(Some(&args), "title").or_else(|| own_title.clone()),
         };
         let (bot, preview) = if kind == GoatThreadCallKind::Send {
             // The host's preview has every registered secret removed, so it wins. A result from an
-            // older host has none, and then the call's own text stands in when the engine kept it.
+            // older host has none, and then the call's own text stands in when the engine kept it. Nothing has
+            // checked that text for secrets yet, and a cut token can escape the rules, so redaction comes first.
             let preview = text_at(Some(record), "messagePreview")
                 .or_else(|| text_at(Some(result), "messagePreview"))
-                .or_else(|| text_at(Some(&args), "text"))
-                .or_else(|| text_at(Some(&args), "message"))
+                .or_else(|| {
+                    text_at(Some(&args), "text")
+                        .or_else(|| text_at(Some(&args), "message"))
+                        .map(|text| redact_text(&text))
+                })
                 .and_then(|text| goat2_contracts::message_preview(&text));
             (SentBot::read(record, result), preview)
         } else {
@@ -444,6 +453,7 @@ fn read_goat_thread_call(item: &TurnThreadItemInput) -> Option<ParsedCall> {
             host,
             node_id,
             title,
+            recorded_title: own_title,
             model: sources.iter().flatten().find_map(|o| model_of(o)),
             provider: sources.iter().flatten().find_map(|o| provider_of(o)),
             bot,
@@ -545,6 +555,12 @@ fn merge_target(existing: &TurnThreadTarget, next: &TurnThreadTarget) -> TurnThr
 
 /// Extracts deduplicated `TurnThreadCards` targets in timeline order per run.
 pub fn collect_turn_thread_targets(items: &[TurnThreadItemInput]) -> Vec<TurnThreadTarget> {
+    collect_targets(items)
+}
+
+pub(super) fn collect_targets<'a>(
+    items: impl IntoIterator<Item = &'a TurnThreadItemInput>,
+) -> Vec<TurnThreadTarget> {
     let mut run_order: Vec<String> = Vec::new();
     let mut by_run: HashMap<String, Vec<TurnThreadTarget>> = HashMap::new();
 

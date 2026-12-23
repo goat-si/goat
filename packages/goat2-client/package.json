@@ -92,6 +92,18 @@
       "types": "./src/shared/userInputDraft.ts",
       "import": "./src/shared/userInputDraft.ts"
     },
+    "./bot-address": {
+      "types": "./src/shared/botAddress.ts",
+      "import": "./src/shared/botAddress.ts"
+    },
+    "./secret-text": {
+      "types": "./src/shared/secretText.ts",
+      "import": "./src/shared/secretText.ts"
+    },
+    "./thread-identity": {
+      "types": "./src/threadIdentity.ts",
+      "import": "./src/threadIdentity.ts"
+    },
     "./thread-link-paste": {
       "types": "./src/shared/threadLinkPaste.ts",
       "import": "./src/shared/threadLinkPaste.ts"

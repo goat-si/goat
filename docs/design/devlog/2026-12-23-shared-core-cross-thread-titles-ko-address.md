@@ -1,0 +1,63 @@
+# Shared core: cross-thread targets, titles from the feed, Korean bot addressing
+
+## Goal
+
+One set of rules for the threads a turn reached, the titles the loaded feed gives them, and the bot a typed `@name`
+means. The native apps call it through UniFFI (their adoption is the next pull request) and the web calls the TypeScript
+twin. A `thread.send` card from an older host gets its title without a request, and its text without secrets.
+
+## Baseline & Audit Evidence
+
+Baseline `8b5d929483` (`goat2`, 2026-12-23). Read in the code at that commit, and for the native rules at `3a610d73ec`
+(iOS) and `a6914dcd7a` (Android), which are not merged.
+
+- There is no WebAssembly client. `packages/goat2-client` is a TypeScript twin of `crates/goat2-client-core`, held to it by
+  `scripts/client-parity-pairs.json` and shared golden vectors.
+- The collector existed five times: `turn_thread_cards.rs`, `packages/shared/src/turnThreadTargets.ts` (no importer left),
+  `apps/web/src/components/chat/turnThreadTargets.ts` with `goatThreadCalls.ts`, `TurnThreadCardsLogic.kt` and
+  `TurnThreadCardsView.swift`.
+- `turn_thread_cards.rs` put a call's own text into `message_preview` without taking secrets out, and dropped the title a
+  send's stored row carries.
+- iOS and Android each had a title index over the feed. Android also matched machines and preferred a title over a
+  sender's label.
+- iOS and Android each had the Korean particles, and differed. iOS also read `에겐` and `한텐`. For `@GOAT에게서` iOS refused
+  the message as an unknown bot, Android left it in its chat. Neither could address a bot whose name has a space.
+- The web never reads a typed address. A recipient is always picked from the `@` menu, which found no bot for `@GOAT에게`.
+- The web and iOS write a mentioned bot as `[Bot: Ops](thread:…)`. The core wrote `[Thread: Ops](thread:…)`.
+
+## Decisions
+
+Work class C3.
+
+- The twin pattern stays. No WebAssembly toolchain (confirmed by the coordinator, 2026-12-23).
+- `collect_cross_thread_targets` takes the loaded feed in order and fills titles. `collect_turn_thread_targets` keeps its
+  signature and answers, so the native apps can move in their own pull request.
+- The feed is a list of three kinds of row: a turn item, a message the host or an agent wrote, and a name the app already
+  read. A person's message is never passed, because a person can paste a report header.
+- The newest title wins. Machines that are both named have to match. A sender's label counts only without a title.
+- `에게서` and `한테서` follow Android: the message talks about the bot and stays in its chat. `에겐` and `한텐` follow iOS.
+- The longest name wins, so `@Ops Night에게` reaches "Ops Night" when a bot "Ops" exists too. A bot's own name goes before
+  a particle, so a bot called "친구에게" stays reachable.
+- A known name can also end at `!`, `?`, `;`, a full stop at the end of a sentence, and their full-width forms. A name no
+  bot has is refused only where both apps refused it, in front of a space, a comma, a colon or the end.
+- Redaction runs before shortening and is the core's diagnostics redactor, with more token prefixes. It is strict: in
+  "a basic check" the word after "basic" goes too. Only a send whose host sent no preview is affected.
+- The web uses the particle in its `@` menu. It does not start to route a typed address on send: that would be new
+  behaviour, not shared logic.
+
+## Active Branches/SHAs
+
+| Branch | Scope | Tip |
+|---|---|---|
+| `feat/core-cross-thread-infeed-ko-parser` | This entry | See the pull request |
+
+## Verification Proofs
+
+PENDING
+
+## Open Gaps
+
+- iOS and Android still run their own copies until the native pull request.
+- The web ignores the `targetMachine` a `thread_created` item can name, because its GOAT 1 schema drops the field. It
+  takes the machine from the launch call, as before.
+- An opened bot card on the web shows the call's own text as the work log does, with nothing taken out.

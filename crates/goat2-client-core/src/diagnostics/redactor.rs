@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/shared/secretText.ts
 use super::redact_common::{
     MAX_REDACT_INPUT_BYTES, REDACTED_PLACEHOLDER, decode_json_key_escapes,
     has_unescaped_closing_quote, is_key_boundary_before, is_key_char, is_sensitive_key,
@@ -18,11 +19,26 @@ const KNOWN_SECRET_PREFIXES: &[&str] = &[
     "gho_",
     "ghu_",
     "ghs_",
+    "ghr_",
+    "glpat-",
     "g2h_",
+    "goat_mcp_",
     "pen1:",
+    "xoxa-",
     "xoxb-",
     "xoxp-",
+    "xoxr-",
+    "xoxs-",
+    "xapp-",
     "AKIA",
+    "ASIA",
+    "AIza",
+    "gsk_",
+    "xai-",
+    "tskey-",
+    "sk_live_",
+    "rk_live_",
+    "whsec_",
 ];
 
 /// Scrub all recognized secret classes from arbitrary diagnostic text deterministically in strict

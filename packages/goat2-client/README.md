@@ -78,6 +78,13 @@ Part 3 closing gate (devlog `docs/design/devlog/2026-12-10-p3-close-3-web-mobile
   visual fences. `src/coreParity.test.ts`, `apps/web/src/coreParity.test.ts`
   run them through each surface's own folds in the fast PR gate.
 
+Messages between threads (devlog `docs/design/devlog/2026-12-23-shared-core-cross-thread-titles-ko-address.md`):
+
+- `collectCrossThreadTargets` and `FeedThreadTitleIndex` (`runtime/shared/turnThreadTargets.ts`): the threads a turn
+  reached, with titles from the loaded feed.
+- `botMentionAliases` (`src/shared/botAddress.ts`): finds a bot by its name with a Korean particle.
+- `redactSecretText` (`src/shared/secretText.ts`): takes secrets out of text before it is shortened.
+
 Zones (Part 13 P13-M1/M2, devlog `docs/design/devlog/2026-12-13-p13-m1m2-goat2-client-runtime-zone.md`):
 
 - **Zone A, `src/`** (`@goat2/client` and its explicit `@goat2/client/<subpath>` exports): imports only

@@ -232,7 +232,6 @@
   "src/components/chat/composerSideChatPresentation.ts",
   "src/components/chat/externalLinkContextMenu.ts",
   "src/components/chat/fileChangeInlineDiff.logic.ts",
-  "src/components/chat/goatThreadCalls.ts",
   "src/components/chat/guestMessageStyle.tsx",
   "src/components/chat/markdownActionFailure.ts",
   "src/components/chat/markdownAlertPresentations.ts",
