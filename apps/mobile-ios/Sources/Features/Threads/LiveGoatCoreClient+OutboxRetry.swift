@@ -339,10 +339,15 @@ extension LiveGoatCoreClient {
         try Self.prevalidateAttachmentsForInput(localToUpload)
         let uploadTID: String? = payloadObj["machine"] == nil ? threadID?.trimmedNonEmpty : nil
         var wireAttachments = alreadyWire
-        for item in localToUpload {
+        for (index, item) in localToUpload.enumerated() {
+            if let wire = OutboxUploadedFiles.shared.wire(entryID: entryID, index: index, file: item), let earlier = LiveGoatCoreClientProjections.decodeMessageAttachments([wire]).first {
+                if earlier.kind == .image { totalImgBytes = try Self.checkedImageByteTotal(totalImgBytes, adding: UInt64(max(0, earlier.sizeBytes))) }
+                wireAttachments.append(wire); sent.append(earlier); continue
+            }
             let up = try await uploadComposerAttachment(transportEnvironmentID: envID, threadID: uploadTID, attachment: item, progress: { _ in })
             if up.metadata.type == "image" { totalImgBytes = try Self.checkedImageByteTotal(totalImgBytes, adding: up.metadata.sizeBytes) }
             wireAttachments.append(up.metadata.wireDictionary())
+            OutboxUploadedFiles.shared.record(up.metadata.wireDictionary(), entryID: entryID, index: index, file: item)
             sent.append(ThreadMessageAttachment(id: up.metadata.id, kind: ThreadMessageAttachmentKind(rawType: up.metadata.type), name: up.metadata.name, mimeType: up.metadata.mimeType, sizeBytes: Int(clamping: up.metadata.sizeBytes), localPreviewData: up.localPreviewData))
         }
         guard lock.withLock({ socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID) }) else { throw GoatCoreError.environmentOffline(environmentID: envID) }
