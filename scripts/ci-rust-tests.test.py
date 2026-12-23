@@ -98,7 +98,7 @@ class LiveWorkspaceTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, f"{shard}: {proc.stderr}")
             covered |= tested_packages(proc.stdout)
         # Spot-check the crates this check was written for.
-        for name in ("goat2-client-core", "goat2-client-markdown", "goat2-client-cache", "goat2-pen-rs"):
+        for name in ("goat2-client-core", "goat2-client-markdown", "goat2-client-cache", "goat2-client-ffi"):
             self.assertIn(name, workspace)
         self.assertEqual(sorted(workspace - covered), [], "workspace crates no rust-tests shard runs")
 
@@ -111,12 +111,12 @@ class LiveWorkspaceTests(unittest.TestCase):
 
 class FixtureTests(unittest.TestCase):
     def test_a_new_crate_lands_in_a_shard_by_itself(self) -> None:
-        names = FIXTURE_CORE + ["goat2-client-foo", "goat2-engine-x", "goat2-host-kit", "goat2-pen-rs", "goat2-parity"]
+        names = FIXTURE_CORE + ["goat2-client-foo", "goat2-engine-x", "goat2-host-kit", "goat2-client-bar", "goat2-parity"]
         with Fixture(names) as fx:
             core = run("core", "--print", env=fx.env)
             self.assertEqual(core.returncode, 0, core.stderr)
             self.assertEqual(
-                tested_packages(core.stdout), set(FIXTURE_CORE) | {"goat2-client-foo", "goat2-pen-rs"}
+                tested_packages(core.stdout), set(FIXTURE_CORE) | {"goat2-client-foo", "goat2-client-bar"}
             )
             engines = run("engines", "--print", env=fx.env)
             self.assertEqual(engines.returncode, 0, engines.stderr)

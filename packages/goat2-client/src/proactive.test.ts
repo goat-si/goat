@@ -3,7 +3,6 @@ import {
   buildProactiveActionFrame,
   computeProactiveSnoozeUntilMs,
   DEFAULT_PROACTIVE_BOT_SETTINGS,
-  extractProactiveStatusFromFrame,
   isQuietHoursActive,
   sha256HexUtf8,
 } from "./proactive.ts";
@@ -21,28 +20,11 @@ describe("proactive client helpers", () => {
     }
   });
 
-  it("builds proactive_action frames and extracts proactive_changed snapshots", () => {
+  it("builds proactive_action frames", () => {
     const frame = buildProactiveActionFrame("req-1", "cid-1", { action: "get_status" });
     expect(frame.type).toBe("proactive_action");
     expect(frame.action.action).toBe("get_status");
     expect(DEFAULT_PROACTIVE_BOT_SETTINGS.enabled).toBe(true);
-
-    const status = {
-      enabled: true,
-      paused: false,
-      unreadBriefings: 1,
-      pendingDrafts: 0,
-      dailyTokensUsed: 0,
-      dailyTokenBudget: 50_000,
-      discordTokenConfigured: false,
-    };
-    expect(
-      extractProactiveStatusFromFrame({
-        type: "proactive_changed",
-        subId: "cards",
-        status,
-      }),
-    ).toEqual(status);
   });
 
   it("reads the quiet hours window like the host does, including the midnight wrap", () => {

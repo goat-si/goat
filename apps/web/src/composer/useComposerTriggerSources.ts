@@ -134,7 +134,6 @@ export type ComposerTriggerItem =
   | ReturnType<typeof buildIssueItems>[number];
 
 export { WORKSPACE_CACHE_TTL_MS };
-export const MIN_MODEL_MENTION_QUERY_LENGTH = 2;
 
 const MAX_FILE_RESULTS = 20;
 const MAX_TAB_RESULTS = 6;

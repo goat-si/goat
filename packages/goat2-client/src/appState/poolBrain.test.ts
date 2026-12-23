@@ -5,18 +5,13 @@ import {
   GOAT2_POOL_PRIMARY_SET_METHOD,
   MAX_DISMISSED_FAILOVERS,
   addDismissedFailover,
-  clearPoolBrainStatus,
   parseDismissedFailovers,
-  poolAvailability,
-  poolBrainStatus,
   poolMachineName,
   poolMachinesFromFleet,
   poolPrimaryChoices,
   poolPrimaryFailure,
   poolPrimaryOutcomeFromValue,
   poolPrimarySetFrame,
-  setPoolBrainStatus,
-  subscribePoolBrainStatus,
   visibleFailover,
 } from "./poolBrain.ts";
 
@@ -88,70 +83,5 @@ describe("failover dismissals", () => {
     // The next lease is a new failover and shows again.
     expect(visibleFailover({ ...brain, failover: { ...brain.failover!, id: "m-home:8" } }, ["m-home:7"])?.id).toBe("m-home:8");
     expect(visibleFailover(null, [])).toBeNull();
-  });
-});
-
-describe("poolAvailability", () => {
-  it("separates the brain axis from the primary computer axis", () => {
-    expect(poolAvailability({ machine: "m-b", primary: "m-home", answering: "m-home" })).toEqual({
-      kind: "primary", brain: "online", primaryMachine: "awake", answering: "m-home", primary: "m-home", answeringHere: false,
-    });
-    expect(poolAvailability({ machine: "m-b", primary: "m-home", answering: "m-b", failover: { id: "x", sleepingMachine: "m-home", answeredBy: "m-b" } })).toEqual({
-      kind: "standIn", brain: "online", primaryMachine: "asleep", answering: "m-b", primary: "m-home", answeringHere: true,
-    });
-    expect(poolAvailability({ machine: "m-b", primary: "m-home", failover: { id: "x", sleepingMachine: "m-home" } })).toEqual({
-      kind: "waiting", brain: "offline", primaryMachine: "asleep", answering: null, primary: "m-home", answeringHere: false,
-    });
-    expect(poolAvailability({ machine: "m-b", primary: "m-home", answering: "m-c" }).kind).toBe("elsewhere");
-    // No failover shown is not proof the primary is awake: the host holds an unconfirmed failover back.
-    expect(poolAvailability({ machine: "m-b", primary: "m-home", answering: "m-c" }).primaryMachine).toBe("unknown");
-    expect(poolAvailability({ machine: "m-b", answering: "m-c" })).toMatchObject({ kind: "elsewhere", primaryMachine: "unknown" });
-    expect(poolAvailability({ machine: "m-b" })).toMatchObject({ kind: "starting", brain: "offline", primaryMachine: "unknown" });
-    expect(poolAvailability({ machine: "m-b", primary: "m-home" })).toMatchObject({ kind: "starting", brain: "offline", primaryMachine: "unknown" });
-  });
-});
-
-describe("the per-session poolBrain store", () => {
-  it("keeps one value per environment, keeps the object for equal content, and lets only its owner clear it", () => {
-    const oldSession = {};
-    const newSession = {};
-    let changes = 0;
-    const stop = subscribePoolBrainStatus(() => { changes += 1; });
-    expect(poolBrainStatus("env-1")).toBeNull();
-    expect(poolBrainStatus(null)).toBeNull();
-    const brain: PoolBrainStatus = { machine: "m-b", primary: "m-home", answering: "m-home" };
-    setPoolBrainStatus("env-1", oldSession, brain);
-    const held = poolBrainStatus("env-1");
-    expect(held).toEqual(brain);
-    setPoolBrainStatus("env-1", oldSession, { ...brain });
-    expect(poolBrainStatus("env-1")).toBe(held);
-    expect(changes).toBe(1);
-    setPoolBrainStatus("env-1", newSession, { ...brain });
-    expect(poolBrainStatus("env-1")).toBe(held);
-    clearPoolBrainStatus("env-1", oldSession);
-    expect(poolBrainStatus("env-1")).toBe(held);
-    setPoolBrainStatus("env-1", newSession, undefined);
-    expect(poolBrainStatus("env-1")).toBeNull();
-    setPoolBrainStatus("env-1", newSession, brain);
-    expect(poolBrainStatus("env-1")).toEqual(brain);
-    clearPoolBrainStatus("env-1", newSession);
-    expect(poolBrainStatus("env-1")).toBeNull();
-    expect(changes).toBe(4);
-    stop();
-  });
-
-  it("ignores a superseded session's late status, so its finalizer cannot remove the newer session's value", () => {
-    const oldSession = {};
-    const newSession = {};
-    const older: PoolBrainStatus = { machine: "m-b", primary: "m-home", answering: "m-home" };
-    const newer: PoolBrainStatus = { machine: "m-b", primary: "m-home", answering: "m-b" };
-    setPoolBrainStatus("env-2", oldSession, older);
-    setPoolBrainStatus("env-2", newSession, newer);
-    setPoolBrainStatus("env-2", oldSession, older);
-    expect(poolBrainStatus("env-2")).toEqual(newer);
-    clearPoolBrainStatus("env-2", oldSession);
-    expect(poolBrainStatus("env-2")).toEqual(newer);
-    clearPoolBrainStatus("env-2", newSession);
-    expect(poolBrainStatus("env-2")).toBeNull();
   });
 });

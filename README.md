@@ -68,14 +68,16 @@ Each machine runs [`goat2-host`](./crates/goat2-host) independently of the windo
   </picture>
 </p>
 
-The 64 Rust crates in [`crates/`](./crates) form a directed acyclic graph across layers 0 through 9. The [layer checker](./scripts/check-layers.py) enforces dependency direction and explicit same-layer exceptions. The [Rust workspace](./Cargo.toml) also includes a [mobile bridge](./apps/mobile/modules/goat-pen-rs).
+The 64 Rust crates in [`crates/`](./crates) form a directed acyclic graph across layers 0 through 9. The [layer checker](./scripts/check-layers.py) enforces dependency direction and explicit same-layer exceptions.
 
 | Client | What runs there |
 |---|---|
 | [Desktop](./apps/desktop) | A thin Electron shell provides windows, the tray and native integration for the [React UI](./apps/web). |
 | [Web](./apps/web) | The browser connects to the host over [WebSocket](./docs/structure/30_wire.md) for live threads and controls. |
-| [Mobile](./apps/mobile) | The Expo companion for iOS and Android calls the Rust client core through UniFFI ([`goat2-client-ffi`](./crates/goat2-client-ffi)). It connects over Pen 2. The [transport protocol](./crates/goat2-mobile-transport) defines QUIC, but the [current client](./apps/mobile/src/connection/transportNegotiation.ts) does not offer it. |
+| [iOS](./apps/mobile-ios) and [Android](./apps/mobile-android) | The native SwiftUI and Jetpack Compose apps call the Rust client core through UniFFI ([`goat2-client-ffi`](./crates/goat2-client-ffi)) and connect over Pen 2. |
 | [Chrome](./apps/chrome-extension) | The Manifest V3 extension connects selected tabs through Native Messaging. The bridge opens no TCP port. |
+
+The earlier React Native app (`apps/mobile`) was retired on 2026-12-23. Its source stays on branch [`archive/rn-mobile-legacy`](https://github.com/goat-si/goat/tree/archive/rn-mobile-legacy), tag `archive-rn-mobile-legacy-20261223`.
 
 ### Connect machines with Pen 2
 

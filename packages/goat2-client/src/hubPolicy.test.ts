@@ -4,8 +4,6 @@ import {
   canStepDownWebHub,
   classifyMachineFormFactor,
   evaluateFleetVoterPlan,
-  evaluateMobileHubCandidate,
-  evaluateMobileOfflineHubRecovery,
   evaluateWebHubCandidate,
   isSleepProneMachine,
   summarizeFleetHub,
@@ -349,87 +347,6 @@ describe("hubPolicy", () => {
         }),
       ).toBe(false);
     }
-  });
-
-  it("evaluates Mobile Hub candidates and offline Hub recovery with desktop preference", () => {
-    const mbp = {
-      environmentId: "env-mbp",
-      label: "Jun's MacBook Pro",
-      connectionState: "error",
-      isEnabled: true,
-      machineKind: "laptop",
-    };
-    const studio = {
-      environmentId: "env-studio",
-      label: "Mac Studio",
-      connectionState: "connected",
-      isEnabled: true,
-      machineKind: "desktop",
-    };
-    const air = {
-      environmentId: "env-air",
-      label: "MacBook Air",
-      connectionState: "connected",
-      isEnabled: true,
-      machineKind: "laptop",
-    };
-
-    const cand = evaluateMobileHubCandidate({ target: studio, currentHub: mbp });
-    expect(cand.canSetAsHub).toBe(true);
-    expect(cand.sleepProne).toBe(false);
-    expect(cand.requiresHandoffConfirm).toBe(true);
-    expect(cand.currentHubOffline).toBe(true);
-
-    const laptopCand = evaluateMobileHubCandidate({ target: air, currentHub: studio });
-    expect(laptopCand.canSetAsHub).toBe(true);
-    expect(laptopCand.sleepProne).toBe(true);
-
-    // Before catalog ready -> none (never flashes on cold boot).
-    expect(
-      evaluateMobileOfflineHubRecovery({
-        catalogReady: false,
-        environments: [mbp, air, studio],
-        preferredHubId: mbp.environmentId,
-        activeHubId: null,
-        failedOver: false,
-      }).kind,
-    ).toBe("none");
-
-    // Hub offline, both Air and Studio online -> recommends desktop Mac Studio over laptop Air!
-    const recovery = evaluateMobileOfflineHubRecovery({
-      catalogReady: true,
-      environments: [mbp, air, studio],
-      preferredHubId: mbp.environmentId,
-      activeHubId: null,
-      failedOver: false,
-    });
-    expect(recovery.kind).toBe("hub_offline_standby_available");
-    expect(recovery.recommendedStandby?.environmentId).toBe(studio.environmentId);
-
-    // When failed over to standby -> failed_over_to_standby.
-    const failedOver = evaluateMobileOfflineHubRecovery({
-      catalogReady: true,
-      environments: [mbp, studio],
-      preferredHubId: mbp.environmentId,
-      activeHubId: studio.environmentId,
-      failedOver: true,
-    });
-    expect(failedOver.kind).toBe("failed_over_to_standby");
-    expect(failedOver.activeStandby?.environmentId).toBe(studio.environmentId);
-
-    // When the phone itself is offline -> none.
-    expect(
-      evaluateMobileOfflineHubRecovery({
-        catalogReady: true,
-        environments: [
-          { ...mbp, connectionState: "offline" },
-          { ...studio, connectionState: "offline" },
-        ],
-        preferredHubId: mbp.environmentId,
-        activeHubId: null,
-        failedOver: false,
-      }).kind,
-    ).toBe("none");
   });
 
   it("validates Raft voter demote, reverse promote, odd quorum, Home lock, and sleep-prone warnings (#6394)", () => {

@@ -1,42 +1,5 @@
-import type { GoatBotDelivery } from "./rowModel.ts";
-
 /** A send the server refused. The chat renders it with the bot's current name. */
 export const GOAT_BOT_NOT_ACCEPTED = "not_accepted";
-
-/** A question's choices read A, B, C…; past Z they count on as numbers. */
-export function goatBotChoiceLetter(index: number): string {
-  return index < 26 ? String.fromCharCode(65 + index) : String(index + 1);
-}
-
-export function goatBotRejectionText(reason: string | undefined, botName: string): string {
-  return reason === GOAT_BOT_NOT_ACCEPTED
-    ? `${botName} did not accept this message`
-    : (reason ?? "Not Delivered");
-}
-
-/** The one status line under the newest sent message. Failed sends have their own UI. */
-export function goatBotReceiptLabel(
-  delivery: GoatBotDelivery,
-  formatTime: (iso: string) => string,
-  botName = "GOAT Bot",
-): { readonly text: string; readonly accessibleText: string } | null {
-  switch (delivery.state) {
-    case "queued":
-      return { text: "Waiting to send", accessibleText: "Waiting to send" };
-    case "sending":
-      return { text: "Sending…", accessibleText: "Sending" };
-    case "sent":
-      return { text: "Sent", accessibleText: `Sent to ${botName}` };
-    case "delivered":
-      return { text: "Delivered", accessibleText: `Delivered to ${botName}` };
-    case "read": {
-      const time = formatTime(delivery.readAt);
-      return { text: `Read ${time}`, accessibleText: `Read by ${botName} at ${time}` };
-    }
-    case "failed":
-      return null;
-  }
-}
 
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "long" });
 const older = new Intl.DateTimeFormat(undefined, {
@@ -92,16 +55,4 @@ export function goatBotLocalDate(iso: string): string {
   if (Number.isNaN(date.getTime())) return "";
   const pad = (value: number) => String(value).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
-/** A local-calendar stamp, repeated after a long pause even on the same day. */
-export function goatBotStampParts(
-  iso: string,
-  nowMs: number,
-  formatTime: (iso: string) => string,
-): { lead: string; time: string } {
-  const at = calendarDaysAgo(iso, nowMs);
-  if (at === null) return { lead: "", time: "" };
-  const lead = goatBotDayLabel(iso, nowMs);
-  return { lead: at.days >= 0 && at.days <= 6 ? lead : `${lead} at`, time: formatTime(iso) };
 }

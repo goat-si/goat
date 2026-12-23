@@ -15,7 +15,7 @@ let sizeOptimization: SwiftSetting = .unsafeFlags(["-Osize"], .when(configuratio
 var packageTargets: [Target] = [
     .binaryTarget(
         name: "GhosttyKit",
-        path: "../mobile/modules/goat-terminal/Vendor/libghostty/GhosttyKit.xcframework"
+        path: "../../native/libghostty-ios/GhosttyKit.xcframework"
     ),
 ]
 var coreDependencies: [Target.Dependency] = [

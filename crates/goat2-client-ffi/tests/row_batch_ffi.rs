@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 fn fixture_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/mobile/modules/goat-thread-feed/tests/fixtures/row-batches.json")
+        .join("../goat2-client-core/tests/fixtures/row-batches.json")
 }
 
 fn summarize_ffi_row(row: &FfiFeedRow) -> Value {

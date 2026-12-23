@@ -3,10 +3,8 @@
 // Zero DOM, React, Electron, Node, or React Native imports (goat2-client-impure-imports: 0).
 import type {
   ClientFrame,
-  HostFrame,
   ProactiveAction,
   ProactiveBotSettings,
-  ProactiveStatusSnapshot,
   QuietHoursSettings,
 } from "@goat2/contracts-rs";
 
@@ -46,18 +44,6 @@ export function buildProactiveActionFrame(
     clientRequestId,
     action,
   };
-}
-
-/** Type guard for live `proactive_changed` host frames on the cards subscription. */
-export function isProactiveChangedFrame(
-  frame: HostFrame,
-): frame is Extract<HostFrame, { type: "proactive_changed" }> {
-  return frame.type === "proactive_changed";
-}
-
-/** Extracts the `ProactiveStatusSnapshot` from a `proactive_changed` frame, or null. */
-export function extractProactiveStatusFromFrame(frame: HostFrame): ProactiveStatusSnapshot | null {
-  return isProactiveChangedFrame(frame) ? frame.status : null;
 }
 
 export type ProactiveSnoozePreset = "1h" | "4h" | "tomorrow_morning";

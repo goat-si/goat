@@ -18,16 +18,12 @@
       "description": ".unwrap() and .expect( calls in production Rust under crates/*/src: test files, #[cfg(test)] code and modules, comments and strings excluded (scripts/lib/ratchet-source.ts)"
     },
     "unwired-stub-placeholders": {
-      "max": 12,
+      "max": 11,
       "description": "Unwired placeholder text and null snapshots"
     },
     "file-lines-over-1000": {
       "max": 0,
       "description": "Authored TS/JS files exceeding 1000 lines (goat/code-budget)"
-    },
-    "mobile-file-lines-over-1000": {
-      "max": 26,
-      "description": "Production TS/JS files in apps/mobile/src exceeding 1000 lines (tests, .d.ts and generated files excluded): the count only goes down"
     },
     "non-null-assertions": {
       "max": 0,
@@ -177,16 +173,12 @@
       "max": 0,
       "description": "<form onSubmit> elements in DOM code without the IME form props (useImeSafeFormProps / createImeSafeFormProps from ui-state/imeForm, not overridden by a later key, composition, blur or pointer handler): a form submits on Enter by itself, also on the Enter that ends an IME composition (#5660)"
     },
-    "mobile-unsafe-dynamic-imports": {
-      "max": 0,
-      "description": "import() of react-native, expo, @expo, @react-native, react-native-* or @goat/mobile modules in mobile and package code beyond scripts/mobile-lazy-import-allowlist.json; any import, re-export or require of apps/mobile/src/native/lazy/ outside lazyNativeModules.ts, and bridges other than one export * from an expo or @goat/mobile package"
-    },
     "frontend-layer-violations": {
       "max": 0,
       "description": "Frontend layer violations not in scripts/frontend-layer-allowlist.json (or past its import sites), stale allowlist entries and workspace packages without a layer (scripts/check-frontend-layers.py)"
     },
     "frontend-layer-allowlist": {
-      "max": 1866,
+      "max": 90,
       "description": "Import sites behind the frozen frontend layer violations of scripts/frontend-layer-allowlist.json: the countdown only goes down"
     },
     "web-runtime-overrides": {
@@ -202,7 +194,7 @@
       "description": "Production files in packages/client-runtime that are not re-export shims (every statement export ... from another package): Part 13 countdown"
     },
     "deep-relative-package": {
-      "max": 7,
+      "max": 0,
       "description": "Relative import sites in production app and package code whose path lands in another package or app (use the package name): Part 13 countdown"
     },
     "lifted-v1-package-stale-files": {
@@ -216,10 +208,6 @@
     "feature-imports-core-internal": {
       "max": 0,
       "description": "Imports in apps/web/src/slot-features/ beyond a feature's public surfaces (packages, its own folder, src/feature-sdk/, the kit and the shared modules scripts/lib/ratchet-features.ts lists; never src/app/, src/shell/, src/feature-slots/ or another feature), and value imports of app code in src/feature-sdk/ (P15-10)"
-    },
-    "android-expoview-missing-layout": {
-      "max": 0,
-      "description": "Android ExpoView subclasses embedding RecyclerView/WebView/ViewPager2/NestedScrollView without override val shouldUseAndroidLayout = true (or manual onMeasure+onLayout) beyond scripts/android-expoview-layout-allowlist.json (custom subclasses of those views are outside the identifier scan; scripts/lib/ratchet-android-expoview.ts)"
     },
     "ios-swift-file-lines-over-800": {
       "max": 0,
