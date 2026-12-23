@@ -372,6 +372,7 @@ class LiveTF2AndroidParityTest {
         assertFalse("The message is saved: $result", result is CoreActionResult.Rejected)
         // The file is read on a real thread. Waiting here keeps the test's clock still, so no request times out meanwhile.
         val end = System.nanoTime() + 20_000_000_000L
+        // discipline-allow: test-fixed-sleep polls until the message is sent, 20 s at most
         while (bridge.outbox.isNotEmpty() && System.nanoTime() < end) { Thread.sleep(5); runCurrent() }
         val uploadRpc = bridge.sentRpcs.lastOrNull { it.method == "create_attachment_upload_url" }
         assertNotNull("Expected create_attachment_upload_url routed via hub env-mbp", uploadRpc)

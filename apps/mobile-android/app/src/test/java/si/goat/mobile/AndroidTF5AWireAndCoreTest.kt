@@ -1437,6 +1437,7 @@ class AndroidTF5AWireAndCoreTest {
     /** The file is read on a real thread. Waiting here keeps the test's clock still, so no request times out meanwhile. */
     private fun TestScope.awaitSentInput(bridge: FakeNativeClientBridge) {
         val end = System.nanoTime() + 20_000_000_000L
+        // discipline-allow: test-fixed-sleep polls until the message is sent, 20 s at most
         while (bridge.outbox.isNotEmpty() && System.nanoTime() < end) { Thread.sleep(5); runCurrent() }
         assertTrue("The message was sent", bridge.sentRpcs.toList().any { it.method == "send_input" })
     }
