@@ -2,11 +2,10 @@
 // share). Each opens with a click, Enter or Space, and its accessible name says in words what its marks show.
 import type { HTMLAttributes, KeyboardEvent } from "react";
 import type { BotRowData } from "../host/store.ts";
-import { HintTooltip } from "../HintTooltip.tsx";
 import { useWebLocale } from "../i18n/index.ts";
 import { shortTime } from "../lib/format.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { PinChromeIcon, WorkingPulseIcon } from "./BotChromeChips.tsx";
+import { PinChromeIcon } from "./BotChromeChips.tsx";
 import type { HomeItem } from "./botHomeModel.ts";
 import { fillCopy } from "./copy.ts";
 import { Face } from "./Face.tsx";
@@ -123,15 +122,11 @@ export function HomeRow({ item, now, selected, unread, proactive, onOpen, pin, h
           </span>
           {line !== "" || word !== null || unread ? (
             <span className="bh-row-head">
-              <span className="bh-row-line">{line}</span>
-              {word !== null ? (
-                <HintTooltip label={word}>
-                  <span className="bh-row-state" data-state={state} data-bot-status="">
-                    {state === "working" ? <WorkingPulseIcon size={12} /> : null}
-                    <span className="bh-row-word">{word}</span>
-                  </span>
-                </HintTooltip>
-              ) : unread ? <span className="bh-unread" data-bot-unread="" /> : null}
+              <span className="bh-row-line">
+                {word !== null ? <span className="bh-row-word" data-state={state} data-bot-status="">{word}</span> : null}
+                {word !== null && line !== "" ? " · " : ""}{line}
+              </span>
+              {word === null && unread ? <span className="bh-unread" data-bot-unread="" /> : null}
             </span>
           ) : null}
         </span>

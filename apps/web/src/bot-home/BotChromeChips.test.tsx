@@ -119,16 +119,14 @@ function msgLine(seq: number, at: string, attachments: ChatAttachment[]): LogLin
 }
 
 describe("Bot Home row states", () => {
-  it("says Working and Needs you in words, with a decorative icon only beside Working", async () => {
+  it("leads the preview with Working or Needs you in words, without an icon or a second dot", async () => {
     setUpDom();
     const { container } = await mountBotHome();
-    const working = container.querySelector<HTMLElement>('[data-bot-row="ci"] [data-bot-status]');
-    expect(working?.textContent).toBe("Working");
-    expect(working?.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
-    const needs = container.querySelector<HTMLElement>('[data-bot-row="reviewer"] [data-bot-status]');
-    expect(needs?.textContent).toBe("Needs you");
-    // The bot's own face already carries the mark.
-    expect(needs?.querySelector("svg")).toBeNull();
+    const line = (id: string) => container.querySelector<HTMLElement>(`[data-bot-row="${id}"] .bh-row-line`)!;
+    expect(line("ci").textContent).toBe("Working · 3/5 checks passing");
+    expect(line("reviewer").textContent).toBe("Needs you · Your call on #7712");
+    expect(line("ci").parentElement!.querySelector("svg, [data-bot-unread]")).toBeNull();
+    expect(line("reviewer").parentElement!.querySelector("svg, [data-bot-unread]")).toBeNull();
   });
 });
 

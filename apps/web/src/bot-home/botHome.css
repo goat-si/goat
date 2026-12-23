@@ -219,13 +219,9 @@
 .bh-row-time { color: var(--fg-secondary); flex-shrink: 0; font-size: 12px; font-variant-numeric: tabular-nums; line-height: 16px; margin-inline-start: auto; }
 .bh-row-main[data-unread="true"] .bh-row-name { font-weight: 650; }
 .bh-row-main[data-unread="true"] .bh-row-line { color: var(--fg-primary); }
-.bh-row-state { align-items: center; color: var(--fg-secondary); display: inline-flex; flex-shrink: 0; font-size: 12px; gap: 4px; line-height: 16px; white-space: nowrap; }
-.bh-row-state[data-state="needs-you"] { color: var(--signal-needs); font-weight: 600; }
-/* In a narrow row the preview wins. The state stays in the face or the icon, in the tooltip and in the accessible name. */
-@container bh-row (max-width: 279.98px) {
-  .bh-row-word { clip-path: inset(50%); height: 1px; overflow: hidden; position: absolute; width: 1px; }
-}
-/* Narrower still, the name wins over the time. */
+.bh-row-word { color: var(--fg-primary); font-weight: 500; }
+.bh-row-word[data-state="needs-you"] { color: var(--signal-needs); font-weight: 600; }
+/* In a very narrow row the name wins over the time. */
 @container bh-row (max-width: 189.98px) {
   .bh-row-time { display: none; }
 }

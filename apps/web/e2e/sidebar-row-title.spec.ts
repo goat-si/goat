@@ -1,10 +1,10 @@
 // UX audit R5 (docs/design/devlog/2026-12-07-ux-bug-audit.md): sidebar rows cut their titles to a few characters
 // ("Revie…", "Fix flaky auth r…") beside status chips. Coordinator decision 2026-12-07: the title wins; in a narrow row the
-// state's word gives way to the mark on the bot's face, keeping its name for screen readers and a tooltip.
+// thread row's word gives way to its icon, keeping its name for screen readers and a tooltip. A bot row has a line of its own for it.
 import { expect, test } from "@playwright/test";
 
 for (const scheme of ["light", "dark"] as const) for (const width of [1440, 768]) {
-  test(`${scheme} at ${width} px: bot rows show the whole name, the Needs you word gives way`, async ({ page }) => {
+  test(`${scheme} at ${width} px: bot rows show the whole name, and Needs you in words`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme });
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/?fake=2R-1");
@@ -13,7 +13,7 @@ for (const scheme of ["light", "dark"] as const) for (const width of [1440, 768]
     const name = row.locator(".bh-row-name");
     await expect(name).toHaveText("Reviewer");
     expect(await name.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-    expect((await row.locator("[data-bot-status]").boundingBox())?.width ?? 0).toBeLessThanOrEqual(26);
+    await expect(row.locator("[data-bot-status]")).toHaveText("Needs you");
     await expect(row).toHaveAccessibleName(/Needs you/);
     await page.screenshot({ path: test.info().outputPath(`bot-rows-${width}-${scheme}.png`), clip: { x: 0, y: 0, width: 300, height: 460 } });
   });
