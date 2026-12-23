@@ -72,8 +72,9 @@ pub fn refresh_refused(_selection: &goat2_mesh::pen::ImplSelection) -> Option<&'
 // docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md, "Supervisor and service loop when rust is selected"
 // and "On the default path").
 
+use goat2_contracts::PenImplFallbackReason;
 pub use goat2_mesh::pen::NodeStatus;
-use goat2_mesh::pen::{ControlError, PenImpl, PenNode};
+use goat2_mesh::pen::{ControlError, ImplFallback, PenImpl, PenNode};
 
 /// What answered on a node's control socket.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,6 +286,17 @@ pub fn rust_adopt_note(running: Option<&str>, bundled: Option<&str>) -> String {
     note
 }
 
+/// Reports an adopted Rust daemon: a problem for diagnostics only when it does not run the version the host found (Rust
+/// is the default, so a node in step is no news).
+fn report_adopted(cx: &SwitchContext<'_>, status: &NodeStatus) {
+    let running = status.version.as_deref();
+    let in_step = running
+        .zip(cx.bundled)
+        .and_then(|(r, b)| compare_versions(r, b))
+        .is_some_and(|o| o == Ordering::Equal);
+    (cx.report)((!in_step).then(|| rust_adopt_note(running, cx.bundled)));
+}
+
 /// One periodic probe of an attached daemon: `Some(healthy)` to stay attached, None when the other implementation took
 /// the socket (the switch's rules decide again). A Rust daemon the default host sees is recorded at once
 /// ([goat2_mesh::pen::report_rust_daemon]), so a socket that then answers nothing usable stays that daemon's (standby,
@@ -361,6 +373,43 @@ pub struct SwitchContext<'a> {
     pub binary: &'a Path,
     /// The service manager commands that rollback runs.
     pub commands: &'a dyn ServiceCommands,
+    /// Whether a Rust that cannot take this node gives way to Go ([SwitchStep::FallBack]); false when
+    /// `GOAT_PEN_IMPL=rust` forced it, which stays in standby and fails closed.
+    pub may_fall_back: bool,
+    /// Whether Go may run as the host's child although a service is installed ([SwitchStep::SpawnOwn]).
+    pub may_run_own: bool,
+}
+
+impl SwitchContext<'_> {
+    /// The goat2-pen-rust `service` could not be pointed back at Go (the reason is reported already): Go runs as the host's
+    /// child. The service is stopped first, its definition untouched: a daemon of it that hangs holds daemon.lock, and one
+    /// that loses the lock would be started again and again behind Go.
+    async fn go_without_service(
+        &self,
+        probe: &dyn SwitchProbe,
+        service: &InstalledService,
+    ) -> SwitchStep {
+        if !self.may_run_own {
+            return SwitchStep::Standby;
+        }
+        if let Err(e) = stop_service(service, self.commands).await {
+            tracing::warn!(target: "goat2_host::pen_supervisor", error = %e, "stopping the goat2-pen-rust service failed");
+        }
+        ImplProbeReady::new(probe, self.probe_timeout, PenImpl::Rust, None)
+            .wait_gone()
+            .await;
+        SwitchStep::SpawnOwn
+    }
+
+    /// Rust cannot take this node and trying again will not help: give way to Go when allowed, else stay in standby
+    /// (the reason is reported already).
+    fn give_up_rust(&self, reason: PenImplFallbackReason, why: String) -> SwitchStep {
+        if self.may_fall_back {
+            SwitchStep::FallBack(ImplFallback::new(reason, why))
+        } else {
+            SwitchStep::Standby
+        }
+    }
 }
 
 /// What the supervisor does next.
@@ -370,8 +419,15 @@ pub enum SwitchStep {
     Attach(NodeStatus),
     /// Go on as if nothing answered (the stop marker and service checks, then a spawn).
     Spawn,
+    /// Start Go as the host's child although a service of this node is installed: that service runs goat2-pen-rust and
+    /// could not be pointed back, so waiting for it would leave this machine without Pen. Only with
+    /// [SwitchContext::may_run_own].
+    SpawnOwn,
     /// Stay stopped, start nothing, and run the step again after one probe interval.
     Standby,
+    /// Rust was selected by default and cannot take this node: the host moves to Go. Only with
+    /// [SwitchContext::may_fall_back].
+    FallBack(ImplFallback),
 }
 
 /// Reads a running Go daemon's pid via read-only `status` when the Rust impl check returned `ImplMismatch` without a
@@ -401,11 +457,11 @@ async fn stop_mismatched_go_daemon(
     cx: &SwitchContext<'_>,
     probe: &dyn SwitchProbe,
     pid: Option<u32>,
-) -> Result<(), ()> {
+) -> Result<(), String> {
     if let Err(cached) = claim_reconcile_attempt(cx.pen_home, PenImpl::Rust) {
         let why = cached.unwrap_or_else(|| goat2_mesh::pen::IMPL_MISMATCH_GO.to_owned());
-        (cx.report)(Some(why));
-        return Err(());
+        (cx.report)(Some(why.clone()));
+        return Err(why);
     }
     let pid = match pid {
         Some(p) => Some(p),
@@ -419,10 +475,19 @@ async fn stop_mismatched_go_daemon(
                 goat2_mesh::pen::IMPL_MISMATCH_GO
             );
             record_reconcile_error(cx.pen_home, PenImpl::Rust, why.clone());
-            (cx.report)(Some(why));
-            Err(())
+            (cx.report)(Some(why.clone()));
+            Err(why)
         }
     }
+}
+
+/// The Rust executable went away after the host's start found it, while a Go daemon runs: that daemon is left alone.
+fn rust_binary_gone(cx: &SwitchContext<'_>) -> SwitchStep {
+    (cx.report)(Some(goat2_mesh::pen::IMPL_MISMATCH_GO.into()));
+    cx.give_up_rust(
+        PenImplFallbackReason::BinaryMissing,
+        format!("{} is missing or not executable", cx.binary.display()),
+    )
 }
 
 /// Yields a running Rust daemon within `cx.graceful` and waits until the socket is gone or Go answers.
@@ -478,6 +543,7 @@ pub async fn switch_step(
         return match answer {
             NodeAnswer::Rust(status) => {
                 let service = installed.await;
+                let unserviced = service == InstalledService::None;
                 if matches!(
                     service,
                     InstalledService::Go(ServiceKind::File(..) | ServiceKind::WindowsTask(..))
@@ -488,12 +554,13 @@ pub async fn switch_step(
                     // cleanly, reconcile the service definition to Rust so reboots/restarts keep running Rust.
                     return match reconcile_service(cx, probe, service, status.pid).await {
                         ReconcileOutcome::Switched(next) => {
-                            report(Some(rust_adopt_note(next.version.as_deref(), cx.bundled)));
+                            report_adopted(cx, &next);
                             SwitchStep::Attach(next)
                         }
-                        ReconcileOutcome::Failed(_) | ReconcileOutcome::NotNeeded => {
-                            SwitchStep::Standby
+                        ReconcileOutcome::Failed(why) => {
+                            cx.give_up_rust(PenImplFallbackReason::SwapFailed, why)
                         }
+                        ReconcileOutcome::NotNeeded => SwitchStep::Standby,
                     };
                 }
                 // Auto-update catch-up (vA -> vB): when an installed Rust Pen service is strictly behind the
@@ -511,10 +578,26 @@ pub async fn switch_step(
                     && let ReconcileOutcome::Switched(next) =
                         reconcile_service(cx, probe, service, status.pid).await
                 {
-                    report(Some(rust_adopt_note(next.version.as_deref(), cx.bundled)));
+                    report_adopted(cx, &next);
                     return SwitchStep::Attach(next);
                 }
-                report(Some(rust_adopt_note(status.version.as_deref(), cx.bundled)));
+                // One no service runs (left behind by a host that ended without stopping it) is replaced by the bundled one,
+                // as catch_up_node does for Go: it yields without a `down` marker and the supervisor starts the new one.
+                if unserviced
+                    && staleness(
+                        status.version.as_deref(),
+                        status.features.as_deref(),
+                        cx.bundled,
+                    )
+                    .is_some()
+                    && crate::pen_links::is_executable_file(cx.binary)
+                    && claim_reconcile_attempt(cx.pen_home, PenImpl::Rust).is_ok()
+                    && let Ok(step) = yield_rust_daemon(cx, probe).await
+                {
+                    report(None);
+                    return step;
+                }
+                report_adopted(cx, &status);
                 SwitchStep::Attach(status)
             }
             NodeAnswer::Go(go_status) => {
@@ -523,84 +606,86 @@ pub async fn switch_step(
                     InstalledService::Go(ServiceKind::File(..) | ServiceKind::WindowsTask(..)) => {
                         match reconcile_service(cx, probe, service, go_status.pid).await {
                             ReconcileOutcome::Switched(status) => {
-                                report(Some(rust_adopt_note(
-                                    status.version.as_deref(),
-                                    cx.bundled,
-                                )));
+                                report_adopted(cx, &status);
                                 SwitchStep::Attach(status)
                             }
-                            ReconcileOutcome::Failed(_) | ReconcileOutcome::NotNeeded => {
-                                SwitchStep::Standby
+                            ReconcileOutcome::Failed(why) => {
+                                cx.give_up_rust(PenImplFallbackReason::SwapFailed, why)
                             }
+                            ReconcileOutcome::NotNeeded => SwitchStep::Standby,
                         }
                     }
                     InstalledService::Rust(
                         ServiceKind::File(..) | ServiceKind::WindowsTask(..),
                     ) => {
                         if !crate::pen_links::is_executable_file(cx.binary) {
-                            report(Some(goat2_mesh::pen::IMPL_MISMATCH_GO.into()));
-                            return SwitchStep::Standby;
+                            return rust_binary_gone(cx);
                         }
-                        if stop_mismatched_go_daemon(cx, probe, go_status.pid)
-                            .await
-                            .is_err()
+                        if let Err(why) = stop_mismatched_go_daemon(cx, probe, go_status.pid).await
                         {
-                            return SwitchStep::Standby;
+                            return cx.give_up_rust(PenImplFallbackReason::SwapFailed, why);
                         }
                         match reconcile_service(cx, probe, service, go_status.pid).await {
                             ReconcileOutcome::Switched(status) => {
-                                report(Some(rust_adopt_note(
-                                    status.version.as_deref(),
-                                    cx.bundled,
-                                )));
+                                report_adopted(cx, &status);
                                 SwitchStep::Attach(status)
                             }
-                            ReconcileOutcome::Failed(_) | ReconcileOutcome::NotNeeded => {
-                                SwitchStep::Standby
+                            ReconcileOutcome::Failed(why) => {
+                                cx.give_up_rust(PenImplFallbackReason::SwapFailed, why)
                             }
+                            ReconcileOutcome::NotNeeded => SwitchStep::Standby,
                         }
                     }
                     InstalledService::Go(ServiceKind::External)
                     | InstalledService::Rust(ServiceKind::External) => {
                         report(Some(goat2_mesh::pen::IMPL_MISMATCH_GO.into()));
-                        SwitchStep::Standby
+                        cx.give_up_rust(
+                            PenImplFallbackReason::SwapFailed,
+                            format!(
+                                "{}, under a service manager this host does not change",
+                                goat2_mesh::pen::IMPL_MISMATCH_GO
+                            ),
+                        )
                     }
                     InstalledService::None => {
                         // Fail-closed: never stop a running Go daemon if the requested Rust binary is missing or not
                         // executable.
                         if !crate::pen_links::is_executable_file(cx.binary) {
-                            report(Some(goat2_mesh::pen::IMPL_MISMATCH_GO.into()));
-                            return SwitchStep::Standby;
+                            return rust_binary_gone(cx);
                         }
                         match stop_mismatched_go_daemon(cx, probe, go_status.pid).await {
                             Ok(()) => {
                                 report(None);
                                 SwitchStep::Spawn
                             }
-                            Err(()) => SwitchStep::Standby,
+                            Err(why) => cx.give_up_rust(PenImplFallbackReason::SwapFailed, why),
                         }
                     }
                 }
             }
             NodeAnswer::Absent(_) => {
                 let service = installed.await;
+                // A Go service moves to Rust; a Rust one whose program is gone (an app moved or deleted, an old version
+                // removed) can never start it, so it is pointed at this host's instead of waited for.
                 if matches!(
                     service,
                     InstalledService::Go(ServiceKind::File(..) | ServiceKind::WindowsTask(..))
-                ) {
+                ) || service.program_missing()
+                {
                     return match reconcile_service(cx, probe, service, None).await {
                         ReconcileOutcome::Switched(status) => {
-                            report(Some(rust_adopt_note(status.version.as_deref(), cx.bundled)));
+                            report_adopted(cx, &status);
                             SwitchStep::Attach(status)
                         }
-                        ReconcileOutcome::Failed(_) | ReconcileOutcome::NotNeeded => {
-                            SwitchStep::Standby
+                        ReconcileOutcome::Failed(why) => {
+                            cx.give_up_rust(PenImplFallbackReason::SwapFailed, why)
                         }
+                        ReconcileOutcome::NotNeeded => SwitchStep::Standby,
                     };
                 }
                 match rust_rule(false, answer, &service) {
                     RustRule::Adopt(status) => {
-                        report(Some(rust_adopt_note(status.version.as_deref(), cx.bundled)));
+                        report_adopted(cx, &status);
                         SwitchStep::Attach(status)
                     }
                     RustRule::Spawn => {
@@ -608,8 +693,13 @@ pub async fn switch_step(
                         SwitchStep::Spawn
                     }
                     RustRule::Standby(why) => {
-                        report(Some(why));
-                        SwitchStep::Standby
+                        report(Some(why.clone()));
+                        if service.is_go() {
+                            // a Go service the host cannot repoint: it will start Go, never Rust
+                            cx.give_up_rust(PenImplFallbackReason::SwapFailed, why)
+                        } else {
+                            SwitchStep::Standby
+                        }
                     }
                 }
             }
@@ -649,11 +739,13 @@ pub async fn switch_step(
             let step = gone(SwitchStep::Spawn);
             // A node the operator stopped (down) or that left keeps its service as it is.
             if !stop_marker {
-                let service = installed.await;
-                if service.is_rust() {
-                    return match back_to_go(cx, probe, service).await {
+                let installed = installed.await;
+                if installed.is_rust() {
+                    return match back_to_go(cx, probe, installed.clone()).await {
                         ReconcileOutcome::Switched(status) => SwitchStep::Attach(status),
-                        ReconcileOutcome::Failed(_) => SwitchStep::Standby,
+                        ReconcileOutcome::Failed(_) => {
+                            cx.go_without_service(probe, &installed).await
+                        }
                         ReconcileOutcome::NotNeeded => step,
                     };
                 }
@@ -661,11 +753,29 @@ pub async fn switch_step(
             return step;
         }
         // A socket that answers nothing usable: not alive, as before the switch, unless a Rust daemon was seen there
-        // and never seen to go (its pause and its diagnostic stay).
-        NodeAnswer::Unverified(_) if goat2_mesh::pen::rust_daemon_reported(home) => {
-            return SwitchStep::Standby;
+        // and never seen to go (its pause and its diagnostic stay). A goat2-pen-rust service that hangs like that never
+        // makes room for Go by itself, so it is pointed back first (once, as any rollback).
+        NodeAnswer::Unverified(_) => {
+            if !stop_marker {
+                let installed = installed.await;
+                if installed.is_rust() {
+                    match back_to_go(cx, probe, installed.clone()).await {
+                        ReconcileOutcome::Switched(status) => {
+                            return gone(SwitchStep::Attach(status));
+                        }
+                        ReconcileOutcome::Failed(_) if cx.may_run_own => {
+                            return cx.go_without_service(probe, &installed).await;
+                        }
+                        ReconcileOutcome::Failed(_) | ReconcileOutcome::NotNeeded => {}
+                    }
+                }
+            }
+            return if goat2_mesh::pen::rust_daemon_reported(home) {
+                SwitchStep::Standby
+            } else {
+                SwitchStep::Spawn
+            };
         }
-        NodeAnswer::Unverified(_) => return SwitchStep::Spawn,
         NodeAnswer::Rust(_) => {}
     }
 
@@ -674,13 +784,13 @@ pub async fn switch_step(
         Ok(step) => {
             let step = gone(step);
             if !stop_marker {
-                let service = installed.await;
-                if service.is_rust() {
-                    return match back_to_go(cx, probe, service).await {
+                let installed = installed.await;
+                if installed.is_rust() {
+                    return match back_to_go(cx, probe, installed.clone()).await {
                         ReconcileOutcome::Switched(status) => SwitchStep::Attach(status),
                         ReconcileOutcome::Failed(_) => match step {
                             SwitchStep::Attach(status) => SwitchStep::Attach(status),
-                            _ => SwitchStep::Standby,
+                            _ => cx.go_without_service(probe, &installed).await,
                         },
                         ReconcileOutcome::NotNeeded => step,
                     };
@@ -695,66 +805,6 @@ pub async fn switch_step(
             SwitchStep::Standby
         }
     }
-}
-
-/// What `GOAT_PEN_IMPL` means for this host's Pen at start, with its diagnostics reporter.
-pub struct ImplStart {
-    /// Row 1: `rust` was selected and its executable is not on this machine. Pen stays off for this host: no service
-    /// loop, no supervisor, no adoption, no Go instead (D5).
-    pub pen_off: bool,
-    /// Reports GOAT_PEN_IMPL problems into diagnostics with the selection and the resolved executable (D10).
-    pub report: Option<Report<Option<String>>>,
-}
-
-/// Reads this process's selection, resolves its executable, says an ignored value or a missing Rust executable once
-/// in diagnostics (and the log), and answers whether Pen stays off.
-pub fn impl_start(
-    channel: PenChannel,
-    diagnostics: Option<&goat2_host_diagnostics::HostDiagnostics>,
-) -> ImplStart {
-    let start = impl_start_with(
-        goat2_mesh::pen::impl_selection(),
-        channel,
-        diagnostics,
-        |s| crate::pen_links::pen_binary_for(channel, s),
-    );
-    goat2_mesh::pen::report_rust_binary_missing(start.pen_off); // host_status.penImpl.blocked (Phase 4a-2)
-    start
-}
-
-/// [impl_start] for an explicit selection and executable lookup (tests answer for them).
-pub fn impl_start_with(
-    selection: &goat2_mesh::pen::ImplSelection,
-    channel: PenChannel,
-    diagnostics: Option<&goat2_host_diagnostics::HostDiagnostics>,
-    find: impl FnOnce(&goat2_mesh::pen::ImplSelection) -> Option<PathBuf>,
-) -> ImplStart {
-    use goat2_host_diagnostics::host_diagnostics::PenImplReport;
-    let binary = find(selection);
-    let pen_off = selection.is_rust() && binary.is_none();
-    let missing = pen_off.then(|| goat2_mesh::pen::rust_binary_missing(channel));
-    if let Some(warning) = selection.warning() {
-        tracing::warn!(%warning, "GOAT_PEN_IMPL ignored");
-    }
-    if let Some(missing) = &missing {
-        tracing::warn!(%missing, "Pen stays off for this host");
-    }
-    let report = diagnostics.cloned().map(|d| {
-        let (selected, ignored) = (selection.requested.as_str(), selection.ignored.clone());
-        Report(std::sync::Arc::new(move |problem: Option<String>| {
-            d.report_pen_impl(PenImplReport::of(
-                selected,
-                ignored.as_deref(),
-                binary.as_deref(),
-                problem,
-            ))
-        })
-            as std::sync::Arc<dyn Fn(Option<String>) + Send + Sync>)
-    });
-    if let Some(r) = &report {
-        (r.0)(missing);
-    }
-    ImplStart { pen_off, report }
 }
 
 /// A restarted service node is up once a node other than `old_pid` answers status, within 20 s.

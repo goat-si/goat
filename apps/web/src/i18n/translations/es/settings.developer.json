@@ -42,6 +42,8 @@
   "settings.developer.notReported": "Sin datos",
   "settings.developer.offForNewThreads": "Desactivado para hilos nuevos",
   "settings.developer.outboxQueue": "Cola de salida",
+  "settings.developer.penRuns": "Las conexiones de este equipo funcionan con {program}.",
+  "settings.developer.penTitle": "Pen",
   "settings.developer.projects": "Proyectos",
   "settings.developer.providerTotals": "{enabled} activados / {total} en total",
   "settings.developer.providersEmpty": "Aún no se han informado instancias de proveedores.",

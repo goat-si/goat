@@ -757,7 +757,7 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 62] = [
     SettingSchemaSpec {
         key: "penImpl",
         value_type: "enum",
-        description: "Labs: which Pen implementation this machine runs at its next start, go (default) or rust; GOAT_PEN_IMPL in the host's environment wins.",
+        description: "Labs: which Pen implementation this machine runs at its next start, rust (default) or go (a temporary opt-out); GOAT_PEN_IMPL in the host's environment wins.",
         writable_by: "person_only",
         readable_by_agent: false,
         allowed_values: Some(&["go", "rust"]),

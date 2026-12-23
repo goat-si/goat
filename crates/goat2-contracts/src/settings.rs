@@ -431,11 +431,11 @@ pub struct HostSettings {
     #[schemars(with = "DirectMode")]
     pub direct_mode: Option<DirectMode>,
     /// Labs: which Pen implementation this host runs (Phase 4a-1, docs/design/devlog/
-    /// 2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Go goat2-pen (the default, not written) or the opt-in
-    /// Rust goat2-pen-rust. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a
+    /// 2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Rust goat2-pen-rust (the default since Phase 4b, not
+    /// written) or, opted out, Go goat2-pen. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a
     /// change takes effect at the next start (`host_status.penImpl` says what runs). A person's setting, changed only
     /// by the local UI's `update_settings`; no agent surface and no phone sets it.
-    #[serde(default, skip_serializing_if = "crate::PenImplChoice::is_go")]
+    #[serde(default, skip_serializing_if = "crate::PenImplChoice::is_rust")]
     #[ts(as = "Option<crate::PenImplChoice>", optional)]
     pub pen_impl: crate::PenImplChoice,
     /// Provider CLIs and OpenCodex update on their own while this machine is idle (S2; GOAT 1
@@ -778,7 +778,7 @@ impl Default for HostSettings {
             lan_connections: None,
             public_webhook_base_url: None,
             direct_mode: None,
-            pen_impl: crate::PenImplChoice::Go,
+            pen_impl: crate::PenImplChoice::Rust,
             automatic_runtime_updates: true,
             automatic_server_updates: true,
             computer_use_enabled: true,

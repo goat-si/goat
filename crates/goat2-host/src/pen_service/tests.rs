@@ -1178,6 +1178,158 @@ async fn the_stop_signal_ends_the_managed_pen_with_sigterm_before_the_task_ends(
     assert_eq!(crate::server::process_gone(pid), Some(true));
 }
 
+/// Phase 4b, through production's lookup, supervisor and service task, in a process of its own (the implementation is
+/// one per process): a goat2-pen-rust that keeps exiting gives way to goat2-pen, which then runs; forced by
+/// GOAT_PEN_IMPL=rust it never does.
+#[cfg(unix)]
+#[test]
+fn a_failing_default_rust_pen_gives_way_to_a_running_go_pen_unless_forced() {
+    for (child, forced) in [
+        ("failing_rust_falls_back_child", None),
+        ("forced_rust_fails_closed_child", Some("rust")),
+    ] {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(root.path().join("data/pen")).unwrap();
+        std::fs::write(root.path().join("data/pen/channel"), "release\n").unwrap();
+        let log = root.path().display();
+        for (name, body) in [
+            (
+                "goat2-pen-rust",
+                format!("echo x >> '{log}/rust-starts'; echo 'pen: broken build' >&2; exit 1"),
+            ),
+            (
+                "goat2-pen",
+                format!(
+                    "trap 'exit 0' TERM INT; echo $$ > '{log}/go.tmp' && /bin/mv '{log}/go.tmp' '{log}/go-pid'; while true; do /bin/sleep 1; done"
+                ),
+            ),
+        ] {
+            let path = bin.join(name);
+            let script = format!("#!/bin/sh\n[ \"$1\" = up ] || exit 2\n{body}\n");
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "--ignored", "--nocapture"])
+            .arg(format!("pen_service::tests::{child}"))
+            .env_clear()
+            .env("PATH", &bin)
+            .env("HOME", root.path())
+            .env("PEN_FALLBACK_ROOT", root.path());
+        // empty counts as unset; without it the testkit would pick Go for this process
+        cmd.env("GOAT_PEN_IMPL", forced.unwrap_or(""));
+        let out = cmd.output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[cfg(unix)]
+async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{what}: {:?}",
+            goat2_mesh::pen::impl_status()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Starts the managed Pen as the host does and answers its folder, its task and the stop signal.
+#[cfg(unix)]
+fn start_production_pen() -> (PathBuf, tokio::task::JoinHandle<()>, watch::Sender<bool>) {
+    let root =
+        PathBuf::from(std::env::var_os("PEN_FALLBACK_ROOT").expect("run by its parent test"));
+    let data = root.join("data");
+    goat2_host_mesh::pen_node::init_from_settings(&data);
+    let (stop, stopping) = watch::channel(false);
+    let mut mesh = scratch_mesh(&data, None);
+    mesh.diagnostics =
+        Some(crate::diagnostics::HostDiagnostics::open(data.clone(), "test".into()).unwrap());
+    let task = spawn_managed_until(
+        scratch_host(&data),
+        data,
+        WsOptions::default(),
+        mesh,
+        // production's lookup and spawner without its GOAT2_MANAGED_PEN check: this test binary turns that off so no
+        // test starts the machine's own goat2-pen, and only the scratch folder's executables are on PATH here
+        ManagedPen {
+            config: Box::new(|dir: &Path| {
+                let binary = crate::pen_links::pen_binary(pen_channel(dir))?;
+                Some(crate::pen_supervisor::SupervisorConfig::for_data_dir(
+                    dir, binary,
+                ))
+            }),
+            spawner: None,
+        },
+        stopping,
+    );
+    (root, task, stop)
+}
+
+#[cfg(unix)]
+fn rust_starts(root: &Path) -> usize {
+    std::fs::read_to_string(root.join("rust-starts")).map_or(0, |s| s.lines().count())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "run by a_failing_default_rust_pen_gives_way_to_a_running_go_pen_unless_forced"]
+async fn failing_rust_falls_back_child() {
+    let (root, task, stop) = start_production_pen();
+    let go = root.join("go-pid");
+    wait_until("Go never ran", || go.exists()).await;
+    let bound = goat2_host_mesh::pen_supervisor::MAX_RUST_START_FAILURES as usize;
+    assert_eq!(rust_starts(&root), bound);
+    let status = goat2_mesh::pen::impl_status();
+    assert_eq!(status.active, goat2_contracts::PenImplChoice::Go);
+    assert_eq!(
+        status.fallback_reason,
+        Some(goat2_contracts::PenImplFallbackReason::StartFailed)
+    );
+    let detail = status.fallback_detail.unwrap();
+    assert!(detail.contains("pen: broken build"), "{detail}");
+    let pid: u32 = std::fs::read_to_string(&go)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    stop.send(true).unwrap();
+    task.await.unwrap();
+    assert_eq!(crate::server::process_gone(pid), Some(true));
+    assert_eq!(rust_starts(&root), bound, "Rust was not tried again");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "run by a_failing_default_rust_pen_gives_way_to_a_running_go_pen_unless_forced"]
+async fn forced_rust_fails_closed_child() {
+    let (root, task, stop) = start_production_pen();
+    let past = goat2_host_mesh::pen_supervisor::MAX_RUST_START_FAILURES as usize + 1;
+    wait_until("Rust was not tried again", || rust_starts(&root) >= past).await;
+    let status = goat2_mesh::pen::impl_status();
+    assert_eq!(
+        (status.active, status.fallback_reason, status.blocked),
+        (
+            goat2_contracts::PenImplChoice::Rust,
+            None,
+            Some(goat2_contracts::PenImplBlocked::NotRunning)
+        )
+    );
+    assert!(!root.join("go-pid").exists(), "Go never starts");
+    stop.send(true).unwrap();
+    task.await.unwrap();
+}
+
 #[tokio::test]
 async fn spawn_managed_runs_and_aborts_cleanly_in_scratch_dir() {
     let dir = tempfile::tempdir().unwrap();
