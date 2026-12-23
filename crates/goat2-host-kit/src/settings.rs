@@ -11,7 +11,7 @@
 //! [SettingsStore::read_issue], and the file is still never rewritten.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use goat2_contracts::{
     HostSettings, HostSettingsFile, HostSettingsReadIssue, HostSettingsReadIssueKind,
@@ -109,7 +109,7 @@ impl SettingsStore {
         if let Some(why) = self.read_issue.as_ref().map(refusal) {
             return Err(why);
         }
-        let _guard = self.write.lock().expect("settings write");
+        let _guard = self.write.lock().unwrap_or_else(PoisonError::into_inner);
         let current = self.get();
         let mut next = current.clone();
         change(&mut next);
@@ -145,7 +145,7 @@ impl SettingsStore {
         if let Some(why) = self.read_issue.as_ref().map(refusal) {
             return Err(why);
         }
-        let _guard = self.write.lock().expect("settings write");
+        let _guard = self.write.lock().unwrap_or_else(PoisonError::into_inner);
         if std::fs::symlink_metadata(&self.path).is_ok() {
             return Ok(false);
         }

@@ -52,6 +52,8 @@ fn machine(id: &str, state: MachineState, availability: Option<HostAvailability>
             },
             folders_not_responding: Vec::new(),
             availability,
+            top_agents: Vec::new(),
+            offload_plan: None,
         }),
         cached: None,
         work: None,

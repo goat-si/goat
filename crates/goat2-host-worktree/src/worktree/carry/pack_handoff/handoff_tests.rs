@@ -1330,3 +1330,83 @@ async fn objects_outside_the_checked_range_never_enter_the_destination() {
     );
     assert_eq!(quarantines(&f.dst), 0);
 }
+
+/// The whole move as another machine drives it: probe, capture under the caller's own lease, a pack
+/// saved and read back, chunks, and a restore whose repeat answers the same without a second worktree.
+#[tokio::test]
+async fn a_move_probes_captures_under_its_lease_and_repeats_its_restore() {
+    use super::rpc::{ProbeAnswer, WireHandoffChunk, handle_pack_handoff_rpc};
+    use serde_json::{Value, json};
+
+    let f = fixture();
+    let data_dir = f.root.join("target-data");
+    let roots = [f.dst.clone(), data_dir.join("worktrees")];
+    write(&f.src.join("unsaved.txt"), b"not committed");
+    let call = |action: &'static str, payload: Value| {
+        let (data_dir, roots) = (data_dir.clone(), roots.clone());
+        async move { handle_pack_handoff_rpc(&data_dir, &roots, action, "move-1", Some(payload)).await }
+    };
+    let probe: ProbeAnswer = serde_json::from_value(
+        call("probe", json!({"repoRoot": f.dst}))
+            .await
+            .expect("probe"),
+    )
+    .unwrap();
+    assert_eq!(probe.haves[0], git_in(&f.dst, &["rev-parse", "HEAD"]));
+    assert!(!Path::new(&probe.worktree_dir).exists());
+
+    let lease = crate::worktree::lease::try_lease(&f.src).expect("lease");
+    let request = CaptureRequest {
+        source: &f.src,
+        destination_haves: &probe.haves,
+        transcript: &[],
+        policy: &SensitivePathPolicy::default(),
+    };
+    let offer = capture_pack_leased(&Git::default(), request, &lease)
+        .await
+        .expect("a capture under the caller's own lease");
+    drop(lease);
+    let manifest = offer.manifest().clone();
+    let mut broken = offer.pack().to_vec();
+    broken[0] ^= 1;
+    assert!(PackOffer::from_saved(manifest.clone(), broken).is_err());
+    let offer = PackOffer::from_saved(manifest.clone(), offer.pack().to_vec()).unwrap();
+
+    for index in 0..manifest.chunk_count() {
+        let chunk = offer.chunk(u32::try_from(index).unwrap()).unwrap();
+        let chunk = WireHandoffChunk::from_chunk(&chunk);
+        call("stage_chunk", json!({"manifest": manifest, "chunk": chunk}))
+            .await
+            .expect("chunk");
+    }
+    let restore = |branch: &str| {
+        call(
+            "restore",
+            json!({"manifest": manifest, "destinationRepo": f.dst, "branch": branch,
+                "worktreeDir": probe.worktree_dir}),
+        )
+    };
+    let first = restore("moved").await.expect("restore");
+    let placed = PathBuf::from(first["worktree"].as_str().unwrap());
+    assert_eq!(
+        fs::read(placed.join("unsaved.txt")).unwrap(),
+        b"not committed"
+    );
+    // The answer was lost: the same restore again answers it, and nothing new is created.
+    let worktrees = git_in(&f.dst, &["worktree", "list"]);
+    assert_eq!(restore("moved").await.expect("repeat"), first);
+    assert_eq!(git_in(&f.dst, &["worktree", "list"]), worktrees);
+    assert_eq!(restore("other").await.unwrap_err().0, "invalid_handoff");
+
+    // An id that is not one never becomes a path.
+    let mut escaping = serde_json::to_value(&manifest).unwrap();
+    escaping["handoffId"] = json!("../../escape");
+    let refused = call(
+        "restore",
+        json!({"manifest": escaping, "destinationRepo": f.dst, "branch": "x"}),
+    )
+    .await;
+    assert_eq!(refused.unwrap_err().0, "invalid_handoff");
+    let outside = call("probe", json!({"repoRoot": f.src})).await;
+    assert_eq!(outside.unwrap_err().0, "path_not_allowed");
+}

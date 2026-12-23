@@ -58,7 +58,10 @@ struct WriteCredentialGuard {
 impl Drop for WriteCredentialGuard {
     fn drop(&mut self) {
         if let Some(identity) = &self.identity {
-            let mut state = self.state.lock().expect("forge state poisoned");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(entry) = state.admitted_values.get_mut(identity) {
                 entry.waiters -= 1;
                 if entry.waiters == 0 {
@@ -88,7 +91,10 @@ impl ForgeService {
             return Err(ForgeError::Unavailable);
         };
         let identity = snapshot.value().map(|value| {
-            let mut state = self.state.lock().expect("forge state poisoned");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let identity = snapshot.identity().clone();
             let entry = state
                 .admitted_values
@@ -117,7 +123,7 @@ impl ForgeService {
         if self
             .state
             .lock()
-            .expect("forge state poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .admitted_values
             .values()
             .any(|entry| contains_secret(&result, entry.value.expose()))
@@ -213,7 +219,10 @@ impl Drop for InvalidateAfterDispatch<'_> {
                     && repository.eq_ignore_ascii_case(&self.request.repository)
             };
             {
-                let mut state = service.state.lock().expect("forge state poisoned");
+                let mut state = service
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let references = state
                     .surfaces
                     .values()

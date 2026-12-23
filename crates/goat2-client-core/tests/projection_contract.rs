@@ -1,5 +1,5 @@
 //! The Rust port of the feed's reference reducer (`tests/support/feed_reducer.rs`) replays the feed's shared fixture
-//! (`apps/mobile/modules/goat-thread-feed/tests/fixtures/row-batches.json`, also run by the TS, Swift and Kotlin feeds):
+//! (`tests/fixtures/row-batches.json`, also run by the Swift and Kotlin feeds):
 //! same results, rows and diffs on every step. Every other projector test applies batches through this port. Also
 //! pins the projector's JSON writer and row validation to the same rules.
 
@@ -15,8 +15,8 @@ use goat2_client_core::projection::{
 use serde_json::Value;
 
 fn fixture() -> Value {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/mobile/modules/goat-thread-feed/tests/fixtures/row-batches.json");
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/row-batches.json");
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     serde_json::from_str(&text).unwrap()
 }

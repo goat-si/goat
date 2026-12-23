@@ -283,6 +283,66 @@ final class LiveIOSBlindSpot2Tests: XCTestCase {
         XCTAssertEqual(bridge.pushCalls.last?.entitlement, "ent-cloud-token-v3")
     }
 
+    /// phone_hello with push_seal/1, a relay registration, the key request and its confirmation, over the live client.
+    func testARegisteredPhoneAsksEveryCapableComputerForItsPushKeyAndConfirmsIt() async throws {
+        final class MemoryKeys: SealedPushKeyStoring, @unchecked Sendable {
+            var stored: [String: SealedPushKey] = [:]
+            func all() -> [SealedPushKey]? { Array(stored.values) }
+            func key(_ kid: String) -> SealedPushKey? { stored[kid] }
+            func save(_ key: SealedPushKey) -> Bool { stored[key.kid] = key; return true }
+            func remove(_ kid: String) { stored[kid] = nil }
+        }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("push-seal-\(UUID().uuidString)")
+        let suite = "push-seal-\(UUID().uuidString)"
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            UserDefaults().removePersistentDomain(forName: suite)
+        }
+        let keys = MemoryKeys(), bridge = RecordingPushBridge()
+        let client = try await Self.makeConnectedLiveClient(bridge: bridge)
+        client.sealedPush = SealedPushProvisioner(
+            storage: SealedPushStorage(keys: keys, ledgers: SealedPushLedgerStore(directory: folder), defaultsSuite: suite),
+            defaults: try XCTUnwrap(UserDefaults(suiteName: suite))
+        )
+        let socketID = try XCTUnwrap(bridge.openedSocketPairs.first?.socketID)
+        func asks() -> [[String: Any]] {
+            bridge.inner.rawFramesSent.compactMap { LiveGoatCoreClientProjections.parseJSONObject($0.text) }.filter { $0["type"] as? String == "push_seal_key" }
+        }
+        func hello(_ capabilities: String) {
+            bridge.inner.inboundFrameHandler?("env-hub", socketID, """
+            {"type":"phone_hello","environmentId":"env-hub","phoneId":"aaaaaaaaaaaaaaaaaaaaaaaaaa","label":"Hub","hello":{"capabilities":[\(capabilities)]},
+             "push":{"baseUrl":"https://push.trygoat.ai","accountId":"acct-1","entitlement":"ent-1"}}
+            """)
+        }
+        client.registerApnsDeviceTokenHex("aabbccdd11223344", environment: "production")
+        hello("")
+        await client.waitForPushRegistrationIdle()
+        XCTAssertEqual(bridge.pushCalls.count, 1)
+        XCTAssertTrue(asks().isEmpty, "an older host is not asked")
+
+        hello(#""push_seal/1""#)
+        await client.waitForPushRegistrationIdle()
+        let ask = try XCTUnwrap(asks().first)
+        XCTAssertEqual(ask["accountId"] as? String, "acct-1")
+        XCTAssertEqual(ask["deviceId"] as? String, bridge.pushCalls.first?.deviceId, "the id the relay knows")
+        XCTAssertNil(ask["knownKid"])
+
+        let key = SealedPushKey(accountID: "acct-1", deviceID: ask["deviceId"] as! String, environmentID: "env-hub", pairedAs: "env-hub", epoch: 1, root: Data(repeating: 7, count: 32))
+        bridge.inner.inboundFrameHandler?("env-hub", socketID, """
+        {"type":"push_seal_key","reqId":"\(ask["reqId"] as! String)","environmentId":"env-hub","accountId":"acct-1","deviceId":"\(key.deviceID)",
+         "keyEpoch":1,"kid":"\(key.kid)","pushSealKey":"\(key.root.base64URL)","confirmed":false}
+        """)
+        await client.waitForDrainIdle()
+        XCTAssertEqual(asks().count, 2)
+        XCTAssertEqual(asks().last?["knownKid"] as? String, key.kid)
+        XCTAssertEqual(keys.stored[key.kid], key)
+        client.purgeDataAfterRevocation(environmentID: "env-hub")
+        XCTAssertTrue(keys.stored.isEmpty, "the key of a computer that removed this phone is gone")
+        XCTAssertTrue(keys.save(key))
+        _ = try await client.removeMachine(id: "env-hub")
+        XCTAssertTrue(keys.stored.isEmpty, "an unpaired computer's key is gone")
+    }
+
     func testApnsRegistrationFallsThroughPairedMachinesForSameAccountWithoutEnvIDThrash() async throws {
         let bridge = RecordingPushBridge()
         bridge.failPredicate = { call in call.deviceId == "aaaaaaaaaaaaaaaaaaaaaaaaaa" }

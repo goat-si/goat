@@ -423,24 +423,64 @@ describe("createBrowserPermissionDockBridge", () => {
 describe("agent-controlled browser permissions", () => {
   const AGENT_ID = 7;
   const PERSON_ID = 8;
-  const denied = ["fullscreen", "automatic-fullscreen", "pointerLock", "keyboardLock", "clipboard-read"] as const;
-  const details = { requestingUrl: "https://a.test/page?secret=1" };
+  const denied = [
+    "fullscreen", "automatic-fullscreen", "pointerLock", "keyboardLock", "clipboard-read", "clipboard-sanitized-write", "geolocation", "media", "openExternal",
+  ] as const;
+  const details = { requestingUrl: "https://a.test/page?secret=1", mediaTypes: ["audio"], externalURL: "mailto:a@b.test", isMainFrame: true };
 
-  it("denies capture and clipboard reads in both handlers without a prompt", async () => {
+  it("denies every guarded permission in both handlers without a prompt, whatever a person allowed", async () => {
     const prompt = mock.fn<PromptPermission>((_requester, _prompt, callback) => callback("allow-origin"));
     const { request, check } = install(prompt, "linux", { isAgentControlledWebContents: (id) => id === AGENT_ID });
     const person = makeFakeRequester(PERSON_ID);
     const agent = makeFakeRequester(AGENT_ID);
     assert.equal(await request("clipboard-read", details, person), true);
     assert.equal(check(person as never, "clipboard-read", "https://a.test"), true);
+    // The person allows the origin everywhere in their own tab first; none of it reaches the agent's.
+    for (const permission of ["geolocation", "media", "openExternal", "clipboard-sanitized-write"]) {
+      assert.equal(await request(permission, details, person), true, permission);
+    }
+    assert.equal(check(person as never, "geolocation", "https://a.test"), true);
+    assert.equal(check(person as never, "media", "https://a.test", { mediaType: "audio" }), true);
+    const asked = prompt.mock.callCount();
     for (const permission of denied) {
       assert.equal(await request(permission, details, agent), false, permission);
       assert.equal(check(agent as never, permission, "https://a.test"), false, permission);
       assert.equal(await request(permission, details, null), false, permission);
       assert.equal(check(null, permission, "https://a.test"), false, permission);
     }
-    assert.equal(prompt.mock.callCount(), 1);
-    assert.equal(await request("clipboard-sanitized-write", details, agent), true);
+    assert.equal(check(agent as never, "media", "https://a.test", { mediaType: "audio" }), false);
+    assert.equal(prompt.mock.callCount(), asked, "the agent's page never prompts the person");
+    assert.equal(check(person as never, "geolocation", "https://a.test"), true, "the person keeps their grant");
+  });
+
+  it("judges a cross-origin subframe's check by the page that embeds it", () => {
+    const { check } = install(denyUntilDockAsks, "linux", {
+      isAgentControlledWebContents: () => false,
+      isAgentControlledOrigin: (origin) => origin === null || origin === "https://agent.test",
+    });
+    const embeddedIn = (embeddingOrigin: string) => check(null, "clipboard-sanitized-write", "https://frame.test", { embeddingOrigin });
+    assert.equal(embeddedIn("https://person.test/"), true, "a person's page keeps copying from its frames");
+    assert.equal(embeddedIn("https://agent.test/"), false);
+    assert.equal(embeddedIn("not an origin"), false);
+    assert.equal(check(null, "clipboard-sanitized-write", "https://frame.test"), false, "no contents and no embedder");
+    assert.equal(check(null, "fullscreen", "https://frame.test", { embeddingOrigin: "https://person.test/" }), false);
+  });
+
+  it("drops a location, capture or external-app answer that arrives after the agent took the tab", async () => {
+    for (const permission of ["geolocation", "media", "openExternal"]) {
+      let agentDrives = false;
+      let answer: ((value: "allow-origin") => void) | undefined;
+      const { request, check } = install((_requester, _prompt, callback) => { answer = callback; }, "linux", {
+        isAgentControlledWebContents: () => agentDrives,
+      });
+      const tab = makeFakeRequester();
+      const pending = request(permission, details, tab);
+      agentDrives = true;
+      answer?.("allow-origin");
+      assert.equal(await pending, false, permission);
+      agentDrives = false;
+      assert.equal(check(tab as never, permission, "https://a.test", { mediaType: "audio" }), false, permission + " is not remembered");
+    }
   });
 
   it("keeps a person's tab unchanged and follows takeover and hand-back", async () => {
@@ -449,7 +489,7 @@ describe("agent-controlled browser permissions", () => {
     const tab = makeFakeRequester();
     for (const expected of [true, false, true]) {
       agentDrives = !expected;
-      for (const permission of ["fullscreen", "pointerLock"]) {
+      for (const permission of ["fullscreen", "pointerLock", "clipboard-sanitized-write"]) {
         assert.equal(await request(permission, details, tab), expected);
         assert.equal(check(tab as never, permission, "https://a.test"), expected);
       }

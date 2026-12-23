@@ -30,6 +30,8 @@ pub struct PushRelayConfig {
     pub base_url: String,
     pub account_override: Option<String>,
     pub suppress_window: Duration,
+    /// Whether phones that hold a key get sealed pushes (sealV1Enabled: on unless the file turns it off).
+    pub seal_v1_enabled: bool,
 }
 
 impl std::fmt::Debug for PushRelayConfig {
@@ -38,6 +40,7 @@ impl std::fmt::Debug for PushRelayConfig {
             .field("base_url", &self.base_url)
             .field("account_override_set", &self.account_override.is_some())
             .field("suppress_window", &self.suppress_window)
+            .field("seal_v1_enabled", &self.seal_v1_enabled)
             .finish()
     }
 }
@@ -48,6 +51,7 @@ struct Config {
     base_url: String,
     account_id: Option<String>,
     desktop_active_suppress_secs: Option<u64>,
+    seal_v1_enabled: Option<bool>,
 }
 
 impl PushRelayConfig {
@@ -61,6 +65,7 @@ impl PushRelayConfig {
                 c.desktop_active_suppress_secs
                     .unwrap_or(crate::presence::DESKTOP_ACTIVE_SUPPRESS_SECS),
             ),
+            seal_v1_enabled: c.seal_v1_enabled.unwrap_or(true),
         })
     }
 }
@@ -75,6 +80,7 @@ mod tests {
             base_url: "https://example.com".into(),
             account_override: Some("privateaccount".into()),
             suppress_window: Duration::ZERO,
+            seal_v1_enabled: true,
         };
         let debug = format!("{c:?}");
         assert!(!debug.contains("privateaccount"));

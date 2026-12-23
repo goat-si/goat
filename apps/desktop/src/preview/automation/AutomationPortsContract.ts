@@ -12,13 +12,25 @@ import type { Cookies } from "./pageSecrets.ts";
 import type { ObservationDraft } from "./Observation.ts";
 import type { AxNode, DomSnapshot, FrameTreeNode } from "./ObservationDraftBuilder.ts";
 
+/** Result of ensuring a live renderer window can receive agent-tab open requests (#7090). */
+export type AgentTabRendererReadyResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: "unavailable" | "expired" | "disconnected"; readonly diagnostic: string };
+
 /** Main -> renderer: open or close a thread's agent Browser tab (preview:agent-tab). */
 export interface AgentTabRenderer {
   /**
+   * Ensures a live renderer window with an active agent-tab listener exists (bootstrapping a hidden,
+   * non-focus-stealing window when zero windows are open). Returns a definite refusal reason (nothing sent)
+   * when no renderer can be prepared.
+   */
+  ensureReady?(input: { readonly requestId: string; readonly deadlineAt?: number }): Promise<AgentTabRendererReadyResult>;
+  /**
    * deadlineAt (deadlineClock, P3-S): the renderer must not act past it (Manager.ts stamps it for the renderer).
    * false: the deadline had already passed, so nothing was sent to the renderer (the port answers refused expired).
+   * "unavailable": no live renderer could receive the request, so nothing was sent (the port answers refused unavailable).
    */
-  open(request: { readonly threadKey: string; readonly tabId: string; readonly url: string; readonly profileId?: string; readonly deadlineAt?: number }): boolean | void;
+  open(request: { readonly threadKey: string; readonly tabId: string; readonly url: string; readonly profileId?: string; readonly deadlineAt?: number }): boolean | "unavailable" | void;
   close(request: { readonly threadKey: string; readonly tabId: string; readonly deadlineAt?: number }): boolean | void;
   /** Hosts a hibernated agent tab's guest again (AutomationAgentTabSleep.ts); false as for open. */
   wake?(request: { readonly threadKey: string; readonly tabId: string; readonly deadlineAt?: number }): boolean | void;
@@ -68,6 +80,8 @@ export interface AutomationTabSource {
   dispatchDirectInput?(runtimeTabId: string, method: string, params: Record<string, unknown>, admit?: () => void): Promise<boolean>;
   answerJavaScriptDialog?(runtimeTabId: string, answer: { readonly accept: boolean; readonly promptText?: string }): boolean;
   hasOpenDialog?(runtimeTabId: string): boolean; waitForDialogOpen?(runtimeTabId: string): { readonly promise: Promise<{ readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string }>; readonly cancel: () => void };
+  /** Resolves once no dialog holds the page; window.prompt() closes without a Page.javascriptDialogClosed event. */
+  waitForDialogClosed?(runtimeTabId: string): { readonly promise: Promise<void>; readonly cancel: () => void };
   observedDialog?(runtimeTabId: string): { readonly seq?: number; readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string } | null;
   recentAlerts?(runtimeTabId: string): ReadonlyArray<string>;
   scrollByAt?(runtimeTabId: string, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number; readonly frameId?: string }): Promise<"ok" | "devtools_open" | "unavailable" | null>;

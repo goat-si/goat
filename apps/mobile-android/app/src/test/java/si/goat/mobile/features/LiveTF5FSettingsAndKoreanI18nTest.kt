@@ -992,7 +992,7 @@ class LiveTF5FSettingsAndKoreanI18nTest {
     }
 
     @Test
-    fun s10_06_koreanI18nCompletenessAnd378KeyParity() {
+    fun s10_06_koreanI18nCompletenessAnd379KeyParity() {
         val resDir = listOf(
             File("src/main/res"),
             File("app/src/main/res"),
@@ -1039,10 +1039,10 @@ class LiveTF5FSettingsAndKoreanI18nTest {
         val koBotsProfile = parseMap(File(resDir, "values-ko/bots_profile.xml"))
         assertEquals("values-ko/bots_profile.xml key parity", enBotsProfile.keys, koBotsProfile.keys)
 
-        // 3. values/strings.xml keeps 378-key 1:1 parity, and all 5 adaptive_copy_* keys are translated in values-ko/strings.xml
+        // 3. values/strings.xml keeps 379-key 1:1 parity, and all 5 adaptive_copy_* keys are translated in values-ko/strings.xml
         val enStrings = parseMap(File(resDir, "values/strings.xml"))
         val koStrings = parseMap(File(resDir, "values-ko/strings.xml"))
-        assertEquals(378, enStrings.size)
+        assertEquals(379, enStrings.size)
         assertEquals(enStrings.keys, koStrings.keys)
         for (key in listOf(
             "adaptive_copy_pr_failure",

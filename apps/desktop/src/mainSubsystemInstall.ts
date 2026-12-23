@@ -23,6 +23,7 @@ import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
 import { desktopText } from "./i18n/desktopText.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import {
+  PREVIEW_AGENT_TAB_READY_CHANNEL,
   PREVIEW_PERMISSION_REQUEST_CHANNEL,
   PREVIEW_PERMISSION_SETTLED_CHANNEL,
   PREVIEW_PROMPT_REQUEST_CHANNEL,
@@ -55,6 +56,10 @@ export interface DesktopSubsystemInstallDeps {
   readonly trustedInvoke: (event: { readonly sender: Electron.WebContents; readonly senderFrame: Electron.WebFrameMain | null }) => boolean;
   readonly liveAppWindows: () => BrowserWindow[];
   readonly isAppUrl: (url: string | undefined) => boolean;
+  readonly createHiddenWindow: () => BrowserWindow | null;
+  readonly isSubsystemsInstalled: () => boolean;
+  readonly applicationUrl: string;
+  readonly isDevelopment: boolean;
   readonly activateTrayWindow: () => void;
   readonly checkMacAccessibilityAccess: () => boolean;
   readonly livePermissionDockContents: () => Electron.WebContents[];
@@ -62,17 +67,21 @@ export interface DesktopSubsystemInstallDeps {
   readonly reclaimRenderersOnPressure: (severity: "warning" | "critical") => Promise<number>;
   readonly getAvailableEditors: () => Promise<unknown>;
   readonly dataDir: string;
+  /** The managed popups' preload (preview/popupPreload.cts), beside the guests' own. */
+  readonly popupPreload: string;
 }
 
 export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsystemInstallDeps) {
   const {
     connectRelayWebSocket,
+    createAgentTabHost,
     createCuaSafetyBridge,
     createExternalLauncher,
     createHostRunningWorkAdapter,
     createPreviewManager,
     createScreenRelay,
     DesktopShellEnvironment,
+    isRetryableDevelopmentRendererLoadFailure,
     MacPasskeyExecutor,
     normalizeScreenRecordingAccessStatus,
     packagedGuideAvailable,
@@ -98,6 +107,42 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     activateTrayWindow,
     checkMacAccessibilityAccess,
   } = deps;
+  let screenRelayRef: ReturnType<Subsystems["createScreenRelay"]> | undefined;
+  const agentTabHost = createAgentTabHost({
+    liveAppWindows,
+    isAppUrl,
+    createHiddenWindow: deps.createHiddenWindow,
+    isSubsystemsInstalled: deps.isSubsystemsInstalled,
+    isRetryableLoadFailure: ({ errorCode, validatedUrl, isMainFrame }) =>
+      deps.isDevelopment &&
+      isRetryableDevelopmentRendererLoadFailure({
+        applicationUrl: deps.applicationUrl,
+        errorCode,
+        isMainFrame,
+        validatedUrl,
+      }),
+    acquireUnthrottleHold: (reason) => backgroundThrottling.acquire(reason),
+    onAvailabilityChange: (available) => screenRelayRef?.setTabHostAvailable(available),
+    log,
+  });
+  const trackedAgentTabContents = new WeakSet<Electron.WebContents>();
+  ipcMain.on(PREVIEW_AGENT_TAB_READY_CHANNEL, (event, payload: unknown) => {
+    if (!trustedInvoke(event)) return;
+    const active =
+      typeof payload === "object" &&
+      payload !== null &&
+      !Array.isArray(payload) &&
+      (payload as Record<string, unknown>)["active"] === true;
+    const sender = event.sender;
+    if (!trackedAgentTabContents.has(sender)) {
+      trackedAgentTabContents.add(sender);
+      const gone = () => agentTabHost.onRendererGone(sender);
+      sender.on("did-navigate", gone);
+      sender.on("render-process-gone", gone);
+      sender.once("destroyed", gone);
+    }
+    agentTabHost.onRendererReady(sender, active);
+  });
   const previewManager = createPreviewManager(
     {
       fromId: (id) => webContents.fromId(id),
@@ -110,13 +155,15 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     },
     {
       backgroundThrottling,
+      popupPreload: deps.popupPreload,
+      agentTabHost,
       onGuestPromptReset: (webContentsId) => getPromptBridge().cancelForWebContents(webContentsId),
       // Browser 4.1: agent profile tabs read their guest's partition back; download waits read the agent tab's records.
       browserPartitions: {
         partitionOf: (guestSession) => getBrowserSessions()?.partitionOfSession(guestSession),
         has: (partition) => getBrowserSessions()?.listPartitions().includes(partition) === true,
       },
-      downloads: () => getBrowserDownloads()?.listDownloads() ?? [],
+      downloads: () => [...(getBrowserDownloads()?.listDownloads() ?? []), ...(getBrowserDownloads()?.listRefusedDownloads() ?? [])],
       onPersonDialog: ({ webContentsId, tabId, dialog: info, answer }) => {
         if (info.type === "prompt") {
           // B-P0-2: Route user-owned window.prompt() to the renderer input dialog bridge;
@@ -188,11 +235,13 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
   const screenRelay = createScreenRelay({
     guide: { showPermissionGuide: m.showPermissionGuide, closePermissionGuide: m.closePermissionGuide },
     permissionGuideAvailable: packagedGuideAvailable(process.platform, app.isPackaged),
+    canHostTabs: () => agentTabHost.canHostTabs(),
     automation: previewManager.automation,
     connect: connectRelayWebSocket,
     machine: hostname(),
     log,
   });
+  screenRelayRef = screenRelay;
   const shellEnvironment = new DesktopShellEnvironment(process.env, {
     platform: process.platform,
     homeDirectory: desktopHome(process.env, homedir()),
@@ -280,7 +329,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
       shell.showItemInFolder(logPath);
       return true;
     },
-    hasLiveWindow: () => liveAppWindows().some((win) => isAppUrl(win.webContents.getURL())),
+    hasLiveWindow: () => liveAppWindows().some((win) => win.isVisible() && isAppUrl(win.webContents.getURL())),
     forceQuitAndRelaunch: () =>
       performForceQuitAndRelaunch({
         platform: process.platform,
@@ -354,6 +403,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     log,
   };
   return {
+    agentTabHost,
     previewManager,
     screenRelay,
     shellEnvironment,
@@ -467,6 +517,7 @@ export function buildLateDesktopSubsystems(
           await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
         },
         isAgentControlledWebContents: previewManager.isAgentControlledWebContents,
+        isAgentControlledOrigin: previewManager.isAgentControlledOrigin,
         log,
       });
       // BD-202: strip app & Electron/ tokens globally (incl. Workers) while keeping Google Sign-In exception.

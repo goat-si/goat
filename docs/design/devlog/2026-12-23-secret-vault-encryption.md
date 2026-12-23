@@ -8,7 +8,7 @@ falls back to a plaintext file. This is PR 1 of the Secret Vault stack.
 
 ## Baseline & Audit Evidence
 
-- Started from goat2 17c6ac7a24, later merged with goat2 4c2f216532.
+- Started from goat2 17c6ac7a24, later merged with goat2 4c2f216532 and 79e44965b7.
 - Observed at the baseline: managed secrets were plaintext `<dir>/<name>.bin` files, and so was the MCP OAuth seal key.
 - Plan audit by gpt-6.1-terra: go with fixes, 6 blockers. 4 were folded into the plan and 2 were answered with tests.
 
@@ -63,13 +63,16 @@ Observed on macOS, on the code of the commit that adds this entry:
 - pnpm check:ratchets, node scripts/check-secret-access.ts (44 rows), scripts/check-layers.py --manifests -> passed
 - The login keychain code, against a throwaway keychain, on an earlier commit (before keys had their own ids) -> passed
 
-NOT RUN: Linux and Windows builds and tests, Linux Secret Service, Windows Credential Manager, the macOS data protection
+Observed in CI on 16b4e8bb75: Rust tests of the touched crates and workspace Clippy pass on Linux, where the 7 stdio pool
+tests pass too, and workspace Clippy passes for the Windows target.
+
+NOT RUN: tests on Windows, a live Linux Secret Service or Windows Credential Manager, the macOS data protection
 keychain in a signed app, a real downgrade and upgrade with two released builds.
 
 ## Open Gaps
 
 1. The sandbox credential lists do not name `secret-files` yet, so a sandbox that may read the data or home folder can read
-   delivered files for up to an hour. SV-2 owns that change, and SV-1 must not be released without it.
+   delivered files for up to an hour. The change is on SV-2's branch, and SV-1 must not be released without it.
 2. A retired master key whose deletion failed stays in the keyring, with nothing naming it.
 3. A lost `managed-secrets.json` that is made again leaves older values unnamed, and a key rotation would delete them. Nothing
    calls `rotate_master_key` yet. Fix this before something does.

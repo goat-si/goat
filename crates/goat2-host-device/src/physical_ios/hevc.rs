@@ -290,7 +290,10 @@ impl HevcRtpDepacketizer {
         }
         let mut end = packet.len();
         if packet[0] & 0x20 != 0 {
-            let padding = usize::from(*packet.last().unwrap());
+            let Some(&padding_byte) = packet.last() else {
+                return Err(invalid("invalid RTP padding"));
+            };
+            let padding = usize::from(padding_byte);
             if padding == 0 || padding > end.saturating_sub(offset) {
                 return Err(invalid("invalid RTP padding"));
             }
@@ -300,8 +303,16 @@ impl HevcRtpDepacketizer {
             return Err(invalid("truncated HEVC payload"));
         }
         let seq = u16::from_be_bytes([packet[2], packet[3]]);
-        let timestamp = u32::from_be_bytes(packet[4..8].try_into().unwrap());
-        let ssrc = u32::from_be_bytes(packet[8..12].try_into().unwrap());
+        let timestamp = u32::from_be_bytes(
+            packet[4..8]
+                .try_into()
+                .map_err(|_| invalid("invalid RTP timestamp"))?,
+        );
+        let ssrc = u32::from_be_bytes(
+            packet[8..12]
+                .try_into()
+                .map_err(|_| invalid("invalid RTP SSRC"))?,
+        );
         let payload = &packet[offset..end];
         let typ = (payload[0] >> 1) & 0x3f;
         let mut result = HevcDepacketizeResult::default();
@@ -636,7 +647,11 @@ pub fn decode_webcodecs_frame(frame: &[u8]) -> Result<(u64, u8, &[u8]), Physical
         return Err(invalid("invalid WebCodecs frame"));
     }
     Ok((
-        u64::from_be_bytes(frame[8..16].try_into().unwrap()),
+        u64::from_be_bytes(
+            frame[8..16]
+                .try_into()
+                .map_err(|_| invalid("invalid WebCodecs timestamp"))?,
+        ),
         frame[5],
         &frame[16..],
     ))

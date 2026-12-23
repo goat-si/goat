@@ -106,23 +106,6 @@ export function resolveThreadActivityTimestamp(thread: ThreadActivityTimestampIn
   return toSortableTimestamp(thread.updatedAt) === null ? null : thread.updatedAt;
 }
 
-export function sortSettledThreads<T extends SettledThreadTimestampInput & { readonly id: string }>(
-  threads: readonly T[],
-): T[] {
-  return threads
-    .map((thread) => {
-      const timestamp = resolveSettledThreadTimestamp(thread);
-      return { thread, timestampMs: timestamp === null ? 0 : Date.parse(timestamp) };
-    })
-    .sort(
-      (left, right) =>
-        right.timestampMs - left.timestampMs ||
-        // Plain order, as the server pages ties (ids mix upper and lower case).
-        (left.thread.id < right.thread.id ? -1 : left.thread.id > right.thread.id ? 1 : 0),
-    )
-    .map(({ thread }) => thread);
-}
-
 function getFirstSortableTimestamp(...values: Array<string | null | undefined>): number | null {
   for (const value of values) {
     const timestamp = toSortableTimestamp(value ?? undefined);

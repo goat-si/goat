@@ -33,6 +33,9 @@ pub(crate) enum Command {
         op: CacheWrite,
         reply: SyncSender<Result<WriteReceipt, CacheError>>,
     },
+    /// A read used this thread: refresh its place in the eviction order. Nobody waits for it, and a database another
+    /// process holds is left alone.
+    Touch { generation: u64, scope: String },
     /// Memory pressure: free pages, reset and truncate the WAL, and release SQLite's spare heap. `None` when the
     /// writer was cancelled before it ran.
     Trim {
@@ -167,26 +170,22 @@ fn run(
                 shared.write_finished(&result);
                 let _ = reply.send(result);
                 if committed {
-                    since_checkpoint += 1;
+                    after_commit(&conn, shared, cancel, &wal, limit, &mut since_checkpoint);
                 }
-                // After the reply, so no admitted write waits for it; a drain that expires interrupts it. A PASSIVE
-                // checkpoint copies frames back but never shrinks the persisted -wal file, and SQLite cuts it to
-                // journal_size_limit only when a later write can restart the log: a large baseline or a reader that
-                // pinned the log let it grow without bound. Past the limit, TRUNCATE resets it to zero bytes.
-                if !committed {
-                    continue;
+            }
+            Command::Touch { generation, scope } => {
+                let op = CacheWrite::TouchThread { scope };
+                let committed = panic::catch_unwind(AssertUnwindSafe(|| {
+                    !cancel.is_cancelled()
+                        && transact(&conn, shared, cancel, generation, &op).is_ok()
+                }))
+                .unwrap_or(false);
+                if !conn.conn().is_autocommit() {
+                    let _ = conn.conn().execute_batch("ROLLBACK");
                 }
-                #[cfg(test)]
-                shared.run_maintenance_hook(&|| cancel.is_cancelled());
-                if cancel.is_cancelled() {
-                    continue;
-                }
-                if limit.is_some_and(|limit| wal_bytes(&wal) > limit) {
-                    since_checkpoint = 0;
-                    let _ = truncate_checkpoint(&conn, shared);
-                } else if since_checkpoint >= CHECKPOINT_EVERY {
-                    since_checkpoint = 0;
-                    let _ = passive_checkpoint(&conn, &shared.counters);
+                shared.maintenance_finished();
+                if committed {
+                    after_commit(&conn, shared, cancel, &wal, limit, &mut since_checkpoint);
                 }
             }
             Command::Trim { reply } => {
@@ -214,6 +213,33 @@ fn run(
                 return;
             }
         }
+    }
+}
+
+/// Checkpoints a committed transaction leaves behind. It runs after the reply, so no admitted write waits for it; a drain
+/// that expires interrupts it. A PASSIVE checkpoint copies frames back but never shrinks the persisted -wal file, and
+/// SQLite cuts it to journal_size_limit only when a later write can restart the log: a large baseline or a reader that
+/// pinned the log let it grow without bound. Past the limit, TRUNCATE resets it to zero bytes.
+fn after_commit(
+    conn: &CountedConnection,
+    shared: &Shared,
+    cancel: &WriterCancel,
+    wal: &Path,
+    limit: Option<u64>,
+    since_checkpoint: &mut u32,
+) {
+    *since_checkpoint += 1;
+    #[cfg(test)]
+    shared.run_maintenance_hook(&|| cancel.is_cancelled());
+    if cancel.is_cancelled() {
+        return;
+    }
+    if limit.is_some_and(|limit| wal_bytes(wal) > limit) {
+        *since_checkpoint = 0;
+        let _ = truncate_checkpoint(conn, shared);
+    } else if *since_checkpoint >= CHECKPOINT_EVERY {
+        *since_checkpoint = 0;
+        let _ = passive_checkpoint(conn, &shared.counters);
     }
 }
 

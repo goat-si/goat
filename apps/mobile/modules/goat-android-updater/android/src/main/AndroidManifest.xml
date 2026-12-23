@@ -1,3 +1,0 @@
-<!-- Intentionally empty: REQUEST_INSTALL_PACKAGES and GoatApkUpdateFileProvider are injected ONLY
-     by apps/mobile/plugins/withAndroidSelfUpdate.cjs when GOAT_ANDROID_SELF_UPDATE=1 (never in Play AAB builds). -->
-<manifest />

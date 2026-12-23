@@ -28,7 +28,7 @@ import {
   htmlRenderFromToolItem,
   mcpAppFromToolItem,
   sentMessageFromToolItem,
-} from "@goat2/shared/toolOutput";
+} from "@goat2/client/runtime/shared/toolOutput";
 import { workEntryIndicatesToolFailure } from "@goat2/client-runtime/work-log/presentation";
 import type {
   ThreadPendingApproval,

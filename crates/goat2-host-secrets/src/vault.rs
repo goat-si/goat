@@ -241,9 +241,11 @@ impl ManagedSecretsVault {
 
     /// Host-internal lookup of a secret's plaintext value by exact case-insensitive name.
     ///
-    /// Security invariant: callers MUST pass only hardcoded allowlisted secret names (never
-    /// untrusted user/agent input) and MUST keep the returned [SecretPlaintext] strictly in-memory
-    /// (never logged, serialized, or returned in tool/API responses).
+    /// Security invariant: callers MUST pass a hardcoded allowlisted name. A name from an agent is
+    /// allowed only after checking that the request goes to the site saved with that secret
+    /// ([Self::resolve_for_origin] checks both at once). Callers MUST keep the returned
+    /// [SecretPlaintext] strictly in-memory (never logged, serialized, or returned in tool/API
+    /// responses).
     pub fn read_secret_value_by_name(
         &self,
         name: &str,

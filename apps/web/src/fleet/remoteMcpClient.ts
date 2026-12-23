@@ -3,6 +3,7 @@
 // Never persists minted g2mcp_ tokens to disk, localStorage, or URLs.
 import { useSyncExternalStore } from "react";
 import { resolveHostHttpConfig, type FleetHostHttpConfig } from "./fleetControlClient.ts";
+import { asRecord, asNonEmptyString as asString } from "~/lib/records.ts";
 
 export type RemoteMcpScope = "mcp:read" | "mcp:read mcp:act" | "mcp:full";
 export type RemoteMcpState = "off" | "connecting" | "connected" | "error";
@@ -48,14 +49,6 @@ export type RemoteMcpFakeVariant = "off" | "active" | "remote_locked";
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 const DEFAULT_GATEWAY_URL = "https://mcp.trygoat.ai";
-
-function asRecord(v: unknown): Record<string, unknown> | null {
-  return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
-}
-
-function asString(v: unknown): string | null {
-  return typeof v === "string" && v.trim().length > 0 ? v.trim() : null;
-}
 
 function asNumber(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;

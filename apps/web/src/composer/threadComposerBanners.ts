@@ -34,6 +34,7 @@ import type {
 } from "../components/chat/ComposerTasksBadge";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { backgroundWorkHoldsCompletion } from "./backgroundWorkHold.ts";
+import { isRecord } from "~/lib/records.ts";
 
 export interface DerivedComposerTasks {
   readonly progress: ComposerTasksProgress;
@@ -604,10 +605,6 @@ const VALID_GOAL_STATUSES = new Set<OrchestrationV2ProviderGoal["status"]>([
   "budget_limited",
   "complete",
 ]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function parseProviderGoal(raw: unknown): OrchestrationV2ProviderGoal | null {
   if (!isRecord(raw)) return null;

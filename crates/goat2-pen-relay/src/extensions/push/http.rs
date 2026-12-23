@@ -3,7 +3,7 @@
 //! ```text
 //! PUT    /v1/push/devices/{deviceId}  a phone registers or refreshes a token (body signed, pen-push/1 register)
 //! DELETE /v1/push/devices/{deviceId}  the phone removes it (headers signed, pen-push/1 unregister)
-//! POST   /v1/push/notify              a host rings the doorbell (body signed, pen-push/1 or pen-push/2 notify)
+//! POST   /v1/push/notify              a host rings the doorbell (body signed, pen-push/1, /2 or /3 notify)
 //! ```
 //!
 //! Every request carries a relay entitlement (`Authorization: Bearer` or `X-Pen-Entitlement`) whose account id is the
@@ -40,6 +40,8 @@ mod tests_notify;
 #[cfg(test)]
 mod tests_routing;
 #[cfg(test)]
+mod tests_sealed;
+#[cfg(test)]
 mod tests_store;
 
 pub use messages::{
@@ -53,8 +55,8 @@ pub const PUSH_DEVICES_PREFIX: &str = "/v1/push/devices/";
 pub const PUSH_NOTIFY_PATH: &str = "/v1/push/notify";
 /// `maxPushRegisterBody`: a longer register body is refused 413.
 pub const MAX_PUSH_REGISTER_BODY: usize = 4 << 10;
-/// `maxPushNotifyBody`.
-pub const MAX_PUSH_NOTIFY_BODY: usize = 8 << 10;
+/// `maxPushNotifyBody`: sixteen sealed envelopes of the largest size fit.
+pub const MAX_PUSH_NOTIFY_BODY: usize = 64 << 10;
 
 /// `servePush` (`push_http.go:131-164`): routes one request under `/v1/push/`.
 ///

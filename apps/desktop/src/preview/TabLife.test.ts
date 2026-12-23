@@ -485,11 +485,14 @@ it("BR-DIALOG-01 & BR-POPUP-01: person-owned tabs preserve will-prevent-unload &
   const agentPreventWhileAgent = mock.fn();
   agentListeners.get("will-prevent-unload")?.({ preventDefault: agentPreventWhileAgent });
   assert.equal(agentPreventWhileAgent.mock.callCount(), 1, "agent-controlled tab suppresses will-prevent-unload");
+  const leftLines = () => kit.logs.filter((line) => line.startsWith("Left an agent page with unsaved work. webContentsId=102 "));
+  assert.equal(leftLines().length, 1, "the log keeps what the closed tab's own history loses");
 
   store.update("tab-agent", { controller: "human" });
   const agentPreventWhileHuman = mock.fn();
   agentListeners.get("will-prevent-unload")?.({ preventDefault: agentPreventWhileHuman });
   assert.equal(agentPreventWhileHuman.mock.callCount(), 0, "human-taken-over agent tab must preserve will-prevent-unload");
+  assert.equal(leftLines().length, 1);
 
   const takeoverReply: Array<[boolean, string]> = [];
   agentListeners.get("-run-dialog")?.(

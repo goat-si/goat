@@ -74,7 +74,7 @@ internal val ALL_HOST_FRAME_WIRE_TYPES: List<String> = listOf(
     "history_backfill", "project_clones", "storage_cleanup_report", "storage_cleanup_run", "artifact_updated",
     "fleet", "fleet_summary", "fleet_delta", "fleet_usage", "fleet_usage_delta", "memory_status", "usage", "host_status",
     "phones", "phone_pairing", "phone_pairing_ended", "phone_invite_ended", "notification_dismissed",
-    "temporary_web_session_alert", "phone_alert", "vcs_commits", "vcs_diff", "vcs_patch", "vcs_diff_file_contents",
+    "temporary_web_session_alert", "phone_alert", "push_seal_key", "vcs_commits", "vcs_diff", "vcs_patch", "vcs_diff_file_contents",
     "checkpoint_restore", "checkpoint_redo", "git_action_progress", "error", "ping", "client_pong", "command_result", "bot_changed",
     "bot_removed", "bot_work_changed", "proactive_changed", "terminal_output", "terminal_exited", "terminal_resized",
     "terminal_status", "terminal_resume", "workspace_watching", "workspace_changed", "screen_tab_request",

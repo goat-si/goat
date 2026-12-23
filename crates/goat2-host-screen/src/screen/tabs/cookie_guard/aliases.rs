@@ -79,7 +79,9 @@ const ITERATION_CALLBACK_METHODS: &[&str] = &[
     "toSorted",
 ];
 const ARRAY_FACTORY_METHODS: &[&str] = &["from", "of"];
-const CONTAINER_CONSTRUCTORS: &[&str] = &["Array", "Set", "Map", "WeakSet", "WeakMap", "WeakRef"];
+const CONTAINER_CONSTRUCTORS: &[&str] = &[
+    "Array", "Set", "Map", "WeakSet", "WeakMap", "WeakRef", "Proxy",
+];
 /// Keywords after which `[` or `(` starts a new expression rather than indexing or calling.
 const EXPRESSION_KEYWORDS: &[&str] = &[
     "return",
@@ -113,6 +115,8 @@ pub(super) struct Toks {
     end: Vec<usize>,
     /// For a closer: the index of its matching opener, else `NONE`.
     open: Vec<usize>,
+    /// The opener of the innermost group holding each token, else `NONE`.
+    parent: Vec<usize>,
     /// For "(": the innermost "(" reached by unwrapping groups that exactly wrap one another.
     unwrap: Vec<usize>,
     /// Prefix count of identifiers in `DOC_PROTOTYPE_TARGETS`.
@@ -160,6 +164,22 @@ impl Toks {
                 open[i] = o;
             }
         }
+        let mut parent = vec![NONE; n];
+        for i in 1..n {
+            // Inside the group just opened, after the group just closed, or beside the token before.
+            let before = i - 1;
+            parent[i] = match toks[before] {
+                EvalTok::LParen | EvalTok::LBracket | EvalTok::LBrace => before,
+                EvalTok::RParen | EvalTok::RBracket | EvalTok::RBrace => {
+                    if open[before] == NONE {
+                        NONE
+                    } else {
+                        parent[open[before]]
+                    }
+                }
+                _ => parent[before],
+            };
+        }
         let mut unwrap = vec![NONE; n];
         for i in (0..n).rev() {
             if toks[i] != EvalTok::LParen {
@@ -191,6 +211,7 @@ impl Toks {
             toks,
             end,
             open,
+            parent,
             unwrap,
             doc_proto_prefix,
             next_return,
@@ -214,6 +235,16 @@ pub(super) enum HostKind {
     Perf,
 }
 
+/// Which rules find aliases.
+#[derive(Clone, Copy)]
+pub(super) struct AliasRules {
+    /// `Object.create`, `Proxy`, a callback after a spread, a statement ended by a line break, and a frame's window
+    /// or document read off a known host.
+    pub(super) wide: bool,
+    /// `?.['name']` on a host is read by its name, else it stays a host's.
+    pub(super) names: bool,
+}
+
 pub(super) struct SensitiveAliases {
     pub(super) doc: HashSet<String>,
     pub(super) global: HashSet<String>,
@@ -232,10 +263,15 @@ pub(super) struct SensitiveAliases {
     classify_memo: RefCell<ClassifyMemo>,
     depth: Cell<usize>,
     too_deep: Cell<bool>,
+    /// An alias one rule adds can hide one of another kind, so the guard judges the expression again without
+    /// the rules it used (`widened`, `named`).
+    rules: AliasRules,
+    widened: Cell<bool>,
+    named: Cell<bool>,
 }
 
 impl SensitiveAliases {
-    fn new() -> Self {
+    fn new(rules: AliasRules) -> Self {
         Self {
             doc: HashSet::from(["document".to_string()]),
             global: GLOBAL_HOSTS.iter().map(|s| (*s).to_string()).collect(),
@@ -257,7 +293,26 @@ impl SensitiveAliases {
             classify_memo: RefCell::new(HashMap::new()),
             depth: Cell::new(0),
             too_deep: Cell::new(false),
+            rules,
+            widened: Cell::new(false),
+            named: Cell::new(false),
         }
+    }
+
+    /// Whether a wider rule that matched may be used here; notes that it was.
+    fn widens(&self) -> bool {
+        self.widened.set(self.widened.get() || self.rules.wide);
+        self.rules.wide
+    }
+
+    /// Whether a wider rule was used.
+    pub(super) fn widened(&self) -> bool {
+        self.widened.get()
+    }
+
+    /// Whether the chain of a host held a `?.['name']`.
+    pub(super) fn named(&self) -> bool {
+        self.named.get()
     }
 
     /// True once a classification nested deeper than `MAX_HOST_NESTING`; the guard then refuses.
@@ -337,6 +392,17 @@ impl SensitiveAliases {
         }
     }
 
+    /// What `name[...]` is read from; a document's own keys are checked apart.
+    pub(super) fn indexed_kind(&self, name: &str) -> Option<HostKind> {
+        [
+            (&self.global, HostKind::Global),
+            (&self.nav, HostKind::Nav),
+            (&self.perf, HostKind::Perf),
+        ]
+        .into_iter()
+        .find_map(|(names, kind)| names.contains(name).then_some(kind))
+    }
+
     fn is_sensitive_target_ident(&self, id: &str) -> bool {
         SENSITIVE_PROTO_TARGETS.contains(&id)
             || self.doc.contains(id)
@@ -405,7 +471,7 @@ pub(super) fn find_matching_brace_end(tokens: &Toks, open_brace: usize) -> Optio
 
 /// Splits [start, end) at top-level commas, jumping over nested groups. An opener left open inside
 /// the range keeps the rest of the range in the current segment.
-fn split_top_level(tokens: &Toks, start: usize, end: usize) -> Vec<(usize, usize)> {
+pub(super) fn split_top_level(tokens: &Toks, start: usize, end: usize) -> Vec<(usize, usize)> {
     let mut segs = Vec::new();
     let mut seg_start = start;
     let mut i = start;
@@ -428,6 +494,11 @@ fn split_top_level(tokens: &Toks, start: usize, end: usize) -> Vec<(usize, usize
     }
     segs.push((seg_start, end));
     segs
+}
+
+/// The opener of the innermost group holding `pos`.
+pub(super) fn find_opening_delim(tokens: &Toks, pos: usize) -> Option<usize> {
+    tokens.parent.get(pos).copied().filter(|&o| o != NONE)
 }
 
 pub(super) fn split_top_level_args(
@@ -463,6 +534,31 @@ pub(super) fn match_method_after(tokens: &Toks, pos: usize, names: &[&str]) -> O
     names.contains(&name).then_some(next)
 }
 
+/// The member read at `pos`, for a host's chain; `?.['name']` counts only under the `names` rule.
+fn read_member<'a>(
+    tokens: &'a Toks,
+    pos: usize,
+    aliases: &SensitiveAliases,
+) -> Option<(&'a str, usize)> {
+    let optional_key = tokens.get(pos) == Some(&EvalTok::OptDot)
+        && tokens.get(pos + 1) == Some(&EvalTok::LBracket);
+    let member = match_simple_member_name(tokens, pos)?;
+    if optional_key {
+        aliases.named.set(true);
+    }
+    (!optional_key || aliases.rules.names).then_some(member)
+}
+
+fn read_method(
+    tokens: &Toks,
+    pos: usize,
+    names: &[&str],
+    aliases: &SensitiveAliases,
+) -> Option<usize> {
+    let (name, next) = read_member(tokens, pos, aliases)?;
+    names.contains(&name).then_some(next)
+}
+
 fn slice_mentions_doc_proto_target(tokens: &Toks, start: usize, end: usize) -> bool {
     let hi = end.min(tokens.len());
     hi > start && tokens.doc_proto_prefix[hi] > tokens.doc_proto_prefix[start]
@@ -481,6 +577,21 @@ pub(super) fn build_sensitive_target_prefix(tokens: &Toks, aliases: &SensitiveAl
 pub(super) fn slice_mentions_sensitive_target(prefix: &[u32], start: usize, end: usize) -> bool {
     let hi = end.min(prefix.len().saturating_sub(1));
     hi > start && prefix[hi] > prefix[start]
+}
+
+/// Whether a new statement starts at `pos`: a value and then another one stand side by side only where a line
+/// break ends the first (`const d = document`, then `d[k]` on the next line).
+fn starts_statement(tokens: &Toks, pos: usize) -> bool {
+    let starts_value = match tokens.get(pos) {
+        Some(EvalTok::Ident(word)) => !matches!(word.as_str(), "in" | "instanceof" | "of"),
+        Some(EvalTok::Str(_) | EvalTok::Num | EvalTok::LBrace) => true,
+        _ => false,
+    };
+    starts_value
+        && (ends_value(tokens, pos)
+            || pos
+                .checked_sub(1)
+                .is_some_and(|p| tokens[p] == EvalTok::RBrace))
 }
 
 /// End of the expression starting at start: the first top-level , ; : = => or closer, jumping nested
@@ -508,6 +619,7 @@ pub(super) fn find_expr_end(tokens: &Toks, start: usize) -> usize {
                     | EvalTok::Other
                     | EvalTok::Semi
                     | EvalTok::Compare
+                    | EvalTok::Hash
                     | EvalTok::Colon
                     | EvalTok::Eq
                     | EvalTok::Arrow
@@ -518,6 +630,79 @@ pub(super) fn find_expr_end(tokens: &Toks, start: usize) -> usize {
         i += 1;
     }
     i
+}
+
+/// Whether `...` stands before `pos`: its last dot reads no member.
+pub(super) fn is_spread(tokens: &Toks, pos: usize) -> bool {
+    pos >= 3 && tokens[pos - 3..pos].iter().all(|tok| *tok == EvalTok::Dot)
+}
+
+/// Whether the word at `pos` is a member or a private name (`o.class`, `this.#class`), so never a keyword.
+pub(super) fn is_member_name(tokens: &Toks, pos: usize) -> bool {
+    pos.checked_sub(1)
+        .is_some_and(|p| matches!(tokens[p], EvalTok::Dot | EvalTok::OptDot | EvalTok::Hash))
+}
+
+/// Whether the value at `i`, ending before `next`, is only what `typeof` or `instanceof` looks at. Called,
+/// indexed, read further or used as a tag, it runs first.
+pub(super) fn is_type_tested(tokens: &Toks, i: usize, next: usize) -> bool {
+    let operator = i.checked_sub(1).filter(
+        |&p| matches!(&tokens[p], EvalTok::Ident(word) if word == "typeof" || word == "instanceof"),
+    );
+    operator.is_some_and(|p| !is_member_name(tokens, p))
+        && !matches!(
+            tokens.get(next),
+            Some(
+                EvalTok::LParen
+                    | EvalTok::LBracket
+                    | EvalTok::Dot
+                    | EvalTok::OptDot
+                    | EvalTok::Str(_)
+                    | EvalTok::TmplStart
+            )
+        )
+}
+
+/// What the expression at `start` holds. Values side by side may be one expression (a tag and its template,
+/// `new function () {}`) or two statements, so the first statement alone counts only where the whole names no
+/// host.
+pub(super) fn classify_expr_at(
+    tokens: &Toks,
+    start: usize,
+    aliases: &SensitiveAliases,
+) -> Option<HostKind> {
+    let end = find_expr_end(tokens, start);
+    classify_host_expr(tokens, start, end, aliases).or_else(|| {
+        if !aliases.rules.wide {
+            return None;
+        }
+        let mut i = start;
+        let (mut definition, mut saw_text) = (false, false);
+        while i < end {
+            let tok = tokens.get(i);
+            definition |= is_ident(tok, "function") || is_ident(tok, "class");
+            let boundary = i > start
+                && starts_statement(tokens, i)
+                && !(definition && tok == Some(&EvalTok::LBrace));
+            // A template after a value is a tag's, so the statement may go on.
+            let is_text = matches!(tok, Some(EvalTok::Str(_)));
+            if boundary && !(is_text && saw_text) {
+                let kind = classify_host_expr(tokens, start, i, aliases);
+                if kind.is_some() && aliases.widens() {
+                    return kind;
+                }
+                if !is_text {
+                    return None;
+                }
+                saw_text = true;
+            }
+            i = match tokens.get(i) {
+                tok if is_opener(tok) => tokens.end_of(i).unwrap_or(i + 1),
+                _ => i + 1,
+            };
+        }
+        None
+    })
 }
 
 /// True when the token before pos ends a value, so "[" / "(" at pos indexes or calls it.
@@ -584,7 +769,7 @@ fn resolve_chain_atom(
         }
         return none;
     }
-    let prototype_of = |kind: HostKind| match match_simple_member_name(tokens, pos + 1) {
+    let prototype_of = |kind: HostKind| match read_member(tokens, pos + 1, aliases) {
         Some(("prototype", next)) => (Some(kind), next),
         _ => none,
     };
@@ -592,8 +777,24 @@ fn resolve_chain_atom(
         "Document" | "HTMLDocument" => prototype_of(HostKind::Doc),
         "Navigator" => prototype_of(HostKind::Nav),
         "Performance" => prototype_of(HostKind::Perf),
+        "Object"
+            if read_method(tokens, pos + 1, &["create"], aliases).is_some() && aliases.widens() =>
+        {
+            // What `Object.create(proto)` returns reads through to proto, so it is judged as proto.
+            let Some(paren) = read_method(tokens, pos + 1, &["create"], aliases) else {
+                return none;
+            };
+            let Some(close) = find_matching_paren_end(tokens, paren).filter(|&c| c <= end) else {
+                return none;
+            };
+            match split_top_level_args(tokens, paren).and_then(|args| args.first().copied()) {
+                Some((s, e)) => (classify_spreadable_host(tokens, s, e, aliases), close),
+                None => none,
+            }
+        }
         "Object" | "Reflect" => {
-            let Some(proto_paren) = match_method_after(tokens, pos + 1, &["getPrototypeOf"]) else {
+            let Some(proto_paren) = read_method(tokens, pos + 1, &["getPrototypeOf"], aliases)
+            else {
                 return none;
             };
             let Some(close) = find_matching_paren_end(tokens, proto_paren).filter(|&c| c <= end)
@@ -608,7 +809,7 @@ fn resolve_chain_atom(
                 none
             }
         }
-        "Array" => match match_method_after(tokens, pos + 1, ARRAY_FACTORY_METHODS) {
+        "Array" => match read_method(tokens, pos + 1, ARRAY_FACTORY_METHODS, aliases) {
             Some(paren) if tokens.get(paren) == Some(&EvalTok::LParen) => {
                 resolve_args_host(tokens, paren, end, aliases)
             }
@@ -616,7 +817,8 @@ fn resolve_chain_atom(
         },
         "new" => match (tokens.get(pos + 1), tokens.get(pos + 2)) {
             (Some(EvalTok::Ident(ctor)), Some(EvalTok::LParen))
-                if CONTAINER_CONSTRUCTORS.contains(&ctor.as_str()) =>
+                if CONTAINER_CONSTRUCTORS.contains(&ctor.as_str())
+                    && (ctor != "Proxy" || aliases.widens()) =>
             {
                 resolve_args_host(tokens, pos + 2, end, aliases)
             }
@@ -673,7 +875,7 @@ pub(super) fn walk_host_chain(
         if is_blocked_at.is_some_and(|check| check(cur, k)) {
             return stop(kind, cur, true);
         }
-        if let Some((name, next)) = match_simple_member_name(tokens, cur) {
+        if let Some((name, next)) = read_member(tokens, cur, aliases) {
             let mapped = match name {
                 "__proto__" => Some(k),
                 "document" if k == HostKind::Global => Some(HostKind::Doc),
@@ -726,7 +928,7 @@ pub(super) fn walk_host_chain(
     stop(kind, cur, false)
 }
 
-fn classify_spreadable_host(
+pub(super) fn classify_spreadable_host(
     tokens: &Toks,
     start: usize,
     end: usize,
@@ -793,7 +995,20 @@ fn classify_host_expr_uncached(
 
     let walk = walk_host_chain(tokens, pos, end, aliases, None, None);
     if walk.atom_kind.is_some() {
-        return walk.kind.filter(|_| walk.cur == end);
+        if walk.kind.is_some() && walk.cur == end {
+            return walk.kind;
+        }
+        // `document.querySelector('iframe').contentWindow`.
+        let dotted = end >= 2 && is_dot(tokens.get(end - 2));
+        let kind = match tokens.get(end - 1) {
+            Some(EvalTok::Ident(tail)) if dotted => match tail.as_str() {
+                "contentWindow" => Some(HostKind::Global),
+                "contentDocument" => Some(HostKind::Doc),
+                _ => None,
+            },
+            _ => None,
+        };
+        return kind.filter(|_| aliases.widens());
     }
     if end >= pos + 2
         && is_dot(tokens.get(end - 2))
@@ -926,8 +1141,7 @@ impl BodyReturns {
         let mut path = Vec::new();
         while r < end {
             if self.stamp[r] != aliases.version {
-                let r_end = find_expr_end(tokens, r + 1);
-                self.kind[r] = classify_host_expr(tokens, r + 1, r_end, aliases);
+                self.kind[r] = classify_expr_at(tokens, r + 1, aliases);
                 self.stamp[r] = aliases.version;
                 self.jump[r] = tokens.next_return[r + 1];
             }
@@ -1017,8 +1231,8 @@ fn alias_callback_params(
     }
 }
 
-pub(super) fn collect_sensitive_aliases(tokens: &Toks) -> SensitiveAliases {
-    let mut aliases = SensitiveAliases::new();
+pub(super) fn collect_sensitive_aliases(tokens: &Toks, rules: AliasRules) -> SensitiveAliases {
+    let mut aliases = SensitiveAliases::new(rules);
     let fn_params = collect_param_idents(tokens);
     let mut tainted: HashSet<HostKind> = HashSet::new();
     let mut bodies = BodyReturns::new(tokens.len());
@@ -1032,13 +1246,11 @@ pub(super) fn collect_sensitive_aliases(tokens: &Toks) -> SensitiveAliases {
                 EvalTok::Eq if i > 0 => {
                     if let Some(EvalTok::Ident(lhs)) = tokens.get(i - 1) {
                         let as_prop = i >= 2 && is_dot(tokens.get(i - 2));
-                        let rhs_end = find_expr_end(tokens, i + 1);
-                        let kind =
-                            classify_host_expr(tokens, i + 1, rhs_end, &aliases).or_else(|| {
-                                (tokens.get(i + 1) == Some(&EvalTok::LBracket))
-                                    .then(|| classify_array_literal_host(tokens, i + 1, &aliases))
-                                    .flatten()
-                            });
+                        let kind = classify_expr_at(tokens, i + 1, &aliases).or_else(|| {
+                            (tokens.get(i + 1) == Some(&EvalTok::LBracket))
+                                .then(|| classify_array_literal_host(tokens, i + 1, &aliases))
+                                .flatten()
+                        });
                         if let Some(k) = kind {
                             aliases.insert(k, lhs, as_prop);
                         }
@@ -1061,8 +1273,7 @@ pub(super) fn collect_sensitive_aliases(tokens: &Toks) -> SensitiveAliases {
                                         bodies.first_host(tokens, ap + 2, b_end - 1, &aliases)
                                     })
                                 } else {
-                                    let body_end = find_expr_end(tokens, ap + 1);
-                                    classify_host_expr(tokens, ap + 1, body_end, &aliases)
+                                    classify_expr_at(tokens, ap + 1, &aliases)
                                 };
                                 if let Some(rk) = ret_kind {
                                     aliases.insert_fn(rk, lhs);
@@ -1120,26 +1331,21 @@ pub(super) fn collect_sensitive_aliases(tokens: &Toks) -> SensitiveAliases {
                     }
                 }
                 EvalTok::Colon if i > 0 => {
-                    if let Some(EvalTok::Ident(prop) | EvalTok::Str(prop)) = tokens.get(i - 1) {
-                        let rhs_end = find_expr_end(tokens, i + 1);
-                        if let Some(kind) = classify_host_expr(tokens, i + 1, rhs_end, &aliases) {
-                            aliases.insert(kind, prop, true);
-                        }
+                    if let Some(EvalTok::Ident(prop) | EvalTok::Str(prop)) = tokens.get(i - 1)
+                        && let Some(kind) = classify_expr_at(tokens, i + 1, &aliases)
+                    {
+                        aliases.insert(kind, prop, true);
                     }
                 }
                 // Array destructuring from any container expression: const [x] = arr / [document].
                 EvalTok::LBracket => {
                     if let Some(b_end) = find_matching_bracket_end(tokens, i)
                         && tokens.get(b_end) == Some(&EvalTok::Eq)
+                        && let Some(rhs_kind) = classify_expr_at(tokens, b_end + 1, &aliases)
                     {
-                        let rhs_end = find_expr_end(tokens, b_end + 1);
-                        if let Some(rhs_kind) =
-                            classify_host_expr(tokens, b_end + 1, rhs_end, &aliases)
-                        {
-                            for tok in tokens.get(i + 1..b_end.saturating_sub(1)).unwrap_or(&[]) {
-                                if let EvalTok::Ident(id) = tok {
-                                    aliases.insert(rhs_kind, id, false);
-                                }
+                        for tok in tokens.get(i + 1..b_end.saturating_sub(1)).unwrap_or(&[]) {
+                            if let EvalTok::Ident(id) = tok {
+                                aliases.insert(rhs_kind, id, false);
                             }
                         }
                     }
@@ -1147,40 +1353,36 @@ pub(super) fn collect_sensitive_aliases(tokens: &Toks) -> SensitiveAliases {
                 EvalTok::LBrace => {
                     if let Some(brace_end) = find_matching_brace_end(tokens, i)
                         && tokens.get(brace_end) == Some(&EvalTok::Eq)
+                        && let Some(rhs_kind) = classify_expr_at(tokens, brace_end + 1, &aliases)
                     {
-                        let rhs_end = find_expr_end(tokens, brace_end + 1);
-                        if let Some(rhs_kind) =
-                            classify_host_expr(tokens, brace_end + 1, rhs_end, &aliases)
-                        {
-                            for j in (i + 1)..brace_end.saturating_sub(1) {
-                                if tokens.get(j + 1) != Some(&EvalTok::Colon) {
-                                    continue;
-                                }
-                                let Some(EvalTok::Ident(alias_name)) = tokens.get(j + 2) else {
-                                    continue;
-                                };
-                                // Numeric keys read container elements: const { 0: d } = [document].
-                                if tokens.get(j) == Some(&EvalTok::Num) {
-                                    aliases.insert(rhs_kind, alias_name, false);
-                                    continue;
-                                }
-                                if rhs_kind != HostKind::Global {
-                                    continue;
-                                }
-                                let key = match tokens.get(j) {
-                                    Some(EvalTok::Ident(s) | EvalTok::Str(s)) => s.as_str(),
-                                    _ => continue,
-                                };
-                                let target_kind = match key {
-                                    "document" => Some(HostKind::Doc),
-                                    "navigator" => Some(HostKind::Nav),
-                                    "performance" => Some(HostKind::Perf),
-                                    k if GLOBAL_HOSTS.contains(&k) => Some(HostKind::Global),
-                                    _ => None,
-                                };
-                                if let Some(kind) = target_kind {
-                                    aliases.insert(kind, alias_name, false);
-                                }
+                        for j in (i + 1)..brace_end.saturating_sub(1) {
+                            if tokens.get(j + 1) != Some(&EvalTok::Colon) {
+                                continue;
+                            }
+                            let Some(EvalTok::Ident(alias_name)) = tokens.get(j + 2) else {
+                                continue;
+                            };
+                            // Numeric keys read container elements: const { 0: d } = [document].
+                            if tokens.get(j) == Some(&EvalTok::Num) {
+                                aliases.insert(rhs_kind, alias_name, false);
+                                continue;
+                            }
+                            if rhs_kind != HostKind::Global {
+                                continue;
+                            }
+                            let key = match tokens.get(j) {
+                                Some(EvalTok::Ident(s) | EvalTok::Str(s)) => s.as_str(),
+                                _ => continue,
+                            };
+                            let target_kind = match key {
+                                "document" => Some(HostKind::Doc),
+                                "navigator" => Some(HostKind::Nav),
+                                "performance" => Some(HostKind::Perf),
+                                k if GLOBAL_HOSTS.contains(&k) => Some(HostKind::Global),
+                                _ => None,
+                            };
+                            if let Some(kind) = target_kind {
+                                aliases.insert(kind, alias_name, false);
                             }
                         }
                     }
@@ -1203,12 +1405,11 @@ pub(super) fn collect_sensitive_aliases(tokens: &Toks) -> SensitiveAliases {
                     }
                     _ => {}
                 }
-                if !names.is_empty() {
-                    let rhs_end = find_expr_end(tokens, i + 1);
-                    if let Some(rhs_kind) = classify_host_expr(tokens, i + 1, rhs_end, &aliases) {
-                        for name in names {
-                            aliases.insert(rhs_kind, &name, false);
-                        }
+                if !names.is_empty()
+                    && let Some(rhs_kind) = classify_expr_at(tokens, i + 1, &aliases)
+                {
+                    for name in names {
+                        aliases.insert(rhs_kind, &name, false);
                     }
                 }
             }
@@ -1218,7 +1419,7 @@ pub(super) fn collect_sensitive_aliases(tokens: &Toks) -> SensitiveAliases {
                 Some(EvalTok::LBracket | EvalTok::LParen) => !ends_value(tokens, i),
                 _ => false,
             };
-            if !preceded_by_dot && chain_start {
+            if chain_start && (!preceded_by_dot || (is_spread(tokens, i) && aliases.widens())) {
                 let mut callbacks = Vec::new();
                 walk_host_chain(
                     tokens,

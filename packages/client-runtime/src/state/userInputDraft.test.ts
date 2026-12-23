@@ -4,7 +4,6 @@ import { seedUserInputDraftAnswers } from "./threadRequests.ts";
 import {
   appendAnswerToDraft,
   buildPendingUserInputAnswers,
-  isPendingUserInputOptionSelected,
   resolvePendingUserInputAnswer,
   setPendingUserInputCustomAnswer,
   togglePendingUserInputOptionSelection,
@@ -214,8 +213,6 @@ describe("shared option validation", () => {
 
   it("leaves the draft alone for an unknown option and reports the selected one", () => {
     const first = togglePendingUserInputOptionSelection(question, undefined, "  exact	");
-    expect(isPendingUserInputOptionSelected(question, first, "  exact	")).toBe(true);
-    expect(isPendingUserInputOptionSelected(question, first, "two")).toBe(false);
     expect(togglePendingUserInputOptionSelection(question, first, "One")).toBe(first);
   });
 

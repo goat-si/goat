@@ -344,6 +344,7 @@
     <string name="notifications_generic_needs_attention">Braucht deine Aufmerksamkeit</string>
     <string name="notifications_generic_turn_finished">Durchlauf fertig</string>
     <string name="notifications_generic_turn_failed">Durchlauf fehlgeschlagen</string>
+    <string name="notifications_generic_sealed">Neue Benachrichtigung</string>
     <string name="settings_host_setting_not_saved">Der Computer hat die Einstellung nicht gespeichert.</string>
 
     <!-- Diagnostics -->

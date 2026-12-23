@@ -73,6 +73,7 @@ import type { ProjectCloneSnapshot } from "./ProjectCloneSnapshot.ts";
 import type { PromptSuggestion } from "./PromptSuggestion.ts";
 import type { ProviderRouteHealth } from "./ProviderRouteHealth.ts";
 import type { PullRequestDetail } from "./PullRequestDetail.ts";
+import type { PushSealKeyMaterial } from "./PushSealKeyMaterial.ts";
 import type { RemoteCardsTruncated } from "./RemoteCardsTruncated.ts";
 import type { ReplayGap } from "./ReplayGap.ts";
 import type { RequestId } from "./RequestId.ts";
@@ -544,6 +545,13 @@ computerUsePermissionGuide?: boolean,
  */
 screenRelay?: boolean,
 /**
+ * True when this host updates capabilities in place on a repeated `desktop_screen_attach`
+ * from the same connection and epoch (including `tabs_unavailable`) without detaching live
+ * tabs, pending calls or permission guides (#7090). Omitted when false; desktop sends
+ * capability updates only when this is true so older hosts never detach destructively.
+ */
+screenRelayCapUpdate?: boolean,
+/**
  * The relay accepts redacted browser-owner metadata on tab events.
  */
 screenRelayOwnerMetadata?: boolean,
@@ -722,7 +730,7 @@ pullRequestMethods?: Array<string>,
  * through (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has
  * nothing to say, which is also what a host before this field sends.
  */
-providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "phone_invite_ended", subId: string, inviteId: string, reason: PhoneInviteEndReason, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, preview?: string, viaPush: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, cursor?: string, nextCursor?: string, hasMore?: boolean, } | { "type": "providers", subId: string,
+providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "phone_invite_ended", subId: string, inviteId: string, reason: PhoneInviteEndReason, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, preview?: string, viaPush: boolean, } | { "type": "push_seal_key", reqId: string, environmentId: string, accountId: string, deviceId: string, keyEpoch: number, kid: string, pushSealKey?: PushSealKeyMaterial, confirmed: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, cursor?: string, nextCursor?: string, hasMore?: boolean, } | { "type": "providers", subId: string,
 /**
  * Present when this feed serves another Pen-linked machine; absent for the local host.
  */
@@ -892,7 +900,12 @@ replace?: true, } | { "type": "page",
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, inheritedHistory?: InheritedHistory, } | { "type": "thread_find_matches",
+machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, inheritedHistory?: InheritedHistory,
+/**
+ * The log epoch these lines were read from, so a client can tell a saved page of a rewritten
+ * thread from this one. Absent from older hosts, and when the thread was rewritten during the read.
+ */
+epoch?: Epoch, } | { "type": "thread_find_matches",
 /**
  * Forwarded origin; absent for this host.
  */
@@ -921,7 +934,12 @@ machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, 
  * Next exclusive upper sequence bound (`beforeSeq`) to continue filling the gap,
  * absent when the requested `[fromSeq, beforeSeq)` range is exhausted.
  */
-nextBeforeSeq?: number, } | { "type": "vcs_commits", machine?: MachineRef, reqId: string, threadId: ThreadId, list: LocalGitCommitList, } | { "type": "vcs_diff",
+nextBeforeSeq?: number,
+/**
+ * The log epoch these lines were read from, as on [HostFrame::Page]. Absent from older hosts, and when
+ * the thread was rewritten during the read.
+ */
+epoch?: Epoch, } | { "type": "vcs_commits", machine?: MachineRef, reqId: string, threadId: ThreadId, list: LocalGitCommitList, } | { "type": "vcs_diff",
 /**
  * Forwarded origin; absent for this host.
  */

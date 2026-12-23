@@ -4,6 +4,7 @@ import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/shared/keybindings";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useClient } from "./host/HostProvider.tsx";
+import { useWindowListener } from "./hooks/useGlobalListener.ts";
 import { useMainComposer } from "./threads/mainComposer.ts";
 import { ChatTerminalDrawers } from "./components/chat/ChatTerminalDrawers";
 import { isTerminalToggleShortcut, shortcutLabelForCommand, type ShortcutEventLike } from "./keybindings";
@@ -179,7 +180,7 @@ export function V1ThreadTerminal({ threadId, cwd, composerArea = null }: {
   const runError = useProjectScriptRunError(threadId);
   const handleAddTerminalContext = useTerminalContextInserter(threadId);
 
-  const toggle = useEffectEvent((event: KeyboardEvent) => {
+  useWindowListener("keydown", (event) => {
     const override = toggleOverride;
     if (override !== null && shouldToggleThreadTerminalOnKeyDown(event, {
       threadId: threadId ?? "",
@@ -206,12 +207,7 @@ export function V1ThreadTerminal({ threadId, cwd, composerArea = null }: {
     }
     event.preventDefault();
     toggleThreadTerminalDrawer(threadId);
-  });
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => toggle(event);
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+  }, { capture: true });
 
   return (
     <div style={{ flexShrink: 0 }}>

@@ -13,6 +13,7 @@ import {
   THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
 } from "./threadDetailsPanelStyles";
 import { cn } from "../../lib/utils";
+import { asRecord, asNonEmptyString as readString } from "~/lib/records.ts";
 
 export type ThreadAutomationStatus = "idle" | "running" | "success" | "error" | "paused";
 
@@ -44,16 +45,6 @@ const listeners = new Set<() => void>();
 
 const GOAT_CALL_TOOL_RE =
   /^(?:(?:mcp[-_]{1,2})?goat(?:__|[-_.:/ ]|\s*·\s*)|goat-\S+_)?goat[._]call$/iu;
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function readString(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
 
 function formatCadence(rawSchedule: unknown, fallbackCadence: string | null): string {
   if (fallbackCadence) return fallbackCadence;

@@ -6974,3 +6974,53 @@ fn agent_cells_cannot_reach_the_person_live_view_ops() {
         }
     }
 }
+
+/// #7090: when the desktop refuses `openTab` with `unavailable` (zero windows & hidden bootstrap
+/// unavailable), the host surfaces a definite refusal (`code: "unavailable"`, `nothingSent: true`,
+/// never `unknown_outcome`) and does not poison subsequent calls in the same cell.
+#[tokio::test]
+async fn open_tab_unavailable_refusal_is_definite_nothing_sent_never_unknown_outcome() {
+    use goat2_contracts::screen_relay::ScreenTabRefusalReason;
+    let relay = relay();
+    let open_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let attempts_ref = open_attempts.clone();
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Open { .. } => {
+            if attempts_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                Some(ScreenTabOutcome::Refused {
+                    reason: ScreenTabRefusalReason::Unavailable,
+                    receipt: None,
+                })
+            } else {
+                desktop(req)
+            }
+        }
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-7090",
+        "cell-7090",
+        "let first; \
+         try { await screen.openTab({ url: 'http://localhost:3000' }); first = 'unexpected_ok'; } \
+         catch (e) { first = { code: e.code, nothingSent: e.nothingSent, nextStep: e.nextStep }; } \
+         const second = await screen.openTab({ url: 'http://localhost:3000' }); \
+         return { first, secondOpened: Boolean(second) };",
+    )
+    .await;
+    assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+    assert_eq!(res.frame["value"]["first"]["code"], json!("unavailable"));
+    assert_eq!(res.frame["value"]["first"]["nothingSent"], json!(true));
+    assert!(
+        res.frame["value"]["first"]["nextStep"]
+            .as_str()
+            .is_some_and(
+                |step| step.contains("desktop browser window") && !step.contains("observe()")
+            ),
+        "unavailable nextStep should not tell openTab caller to observe(): {}",
+        res.frame["value"]["first"]["nextStep"]
+    );
+    assert_eq!(res.frame["value"]["secondOpened"], json!(true));
+    assert_eq!(open_attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+}

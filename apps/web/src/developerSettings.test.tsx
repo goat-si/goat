@@ -10,11 +10,6 @@ import {
   searchSettings,
 } from "./components/settings/settingsSearch.ts";
 import { setGoat2Location } from "./npm-shims/tanstack-react-router.tsx";
-import { formatCpuTime, formatCpuTimeMs } from "./components/settings/cpuTime.ts";
-import {
-  formatProcessName,
-  formatShortProcessName,
-} from "./components/settings/DiagnosticsSettings.logic.ts";
 import { formatDuration } from "./components/settings/diagnosticsDuration.ts";
 import { toastManager } from "./components/ui/toast.tsx";
 import {
@@ -492,10 +487,6 @@ describe("Settings › Developer", () => {
   it("preserves verbatim lifted GOAT 1 diagnostic formatting utilities", () => {
     expect(formatDuration(450)).toBe("450 ms");
     expect(formatDuration(2_500)).toBe("2.50 s");
-    expect(formatCpuTime(12.34)).toBe("12.3s");
-    expect(formatCpuTimeMs(65_000)).toBe("1.08m");
-    expect(formatProcessName("/usr/local/bin/goat-host --port 8080")).toBe("goat-host");
-    expect(formatShortProcessName("short-proc")).toBe("short-proc");
   });
 });
 

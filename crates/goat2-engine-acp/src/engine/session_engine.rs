@@ -59,19 +59,17 @@ impl EngineSession for AcpSession {
         let _gate = shared.wake_gate.lock().expect("wake gate");
         let (turn_id, wake) = {
             let mut state = shared.state.lock().expect("state");
-            if shared.exited.load(Ordering::SeqCst)
-                || shared.closing.load(Ordering::SeqCst)
-                || state.turn.is_some()
-                || state
-                    .wake
-                    .as_ref()
-                    .is_none_or(|w| w.key != key || !w.offered)
-            {
+            let can_start = !shared.exited.load(Ordering::SeqCst)
+                && !shared.closing.load(Ordering::SeqCst)
+                && state.turn.is_none();
+            let Some(wake) = state
+                .wake
+                .take_if(|wake| can_start && wake.key == key && wake.offered)
+            else {
                 return TurnStartResult::Declined {
                     reason: "continuation no longer available".into(),
                 };
-            }
-            let wake = state.wake.take().expect("wake");
+            };
             state.turn_counter += 1;
             state.prompt_counter += 1;
             let turn_id = turn_id_of(

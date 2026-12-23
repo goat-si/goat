@@ -1792,8 +1792,10 @@ dependencies = [
 name = "goat2-client-core"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "goat2-client-markdown",
  "goat2-contracts",
+ "ring",
  "serde",
  "serde_json",
  "thiserror",
@@ -2585,6 +2587,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "windows-sys 0.61.2",
  "zip",
  "zstd",
 ]
@@ -2720,6 +2723,7 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -2992,6 +2996,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "goat2-board",
+ "goat2-client-core",
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-fleet",
@@ -3040,6 +3045,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -3445,6 +3451,7 @@ dependencies = [
  "goat2-host-screen",
  "goat2-host-search",
  "goat2-host-secrets",
+ "goat2-host-service",
  "goat2-host-speech",
  "goat2-host-store",
  "goat2-host-terminal",
@@ -3744,17 +3751,6 @@ dependencies = [
  "url",
  "webpki-roots 0.26.11",
  "zeroize",
-]
-
-[[package]]
-name = "goat2-pen-rs"
-version = "0.0.0"
-dependencies = [
- "goat2-client-ffi",
- "goat2-contracts",
- "goat2-mobile-transport",
- "serde_json",
- "zstd",
 ]
 
 [[package]]

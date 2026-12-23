@@ -1,16 +1,16 @@
 # CI policy (owner, 2026-12-05; modelled on lidge-jun/opencodex + Rust monorepo PR compression):
 # * Owner and contributor pull requests run only the fast subset by default: Repo Hygiene,
 #   plus path-filtered "Fast TypeScript checks" (pnpm -r typecheck, check:ratchets, pnpm lint:oxlint with the
-#   @goat2/oxlint-plugin tests, the @goat2/client suite and the web/mobile core parity gate) and changed-crate-scoped
+#   @goat2/oxlint-plugin tests, the @goat2/client suite and the web core parity gate) and changed-crate-scoped
 #   "Fast Rust check" (cargo fmt --check, cargo check --locked --all-targets on affected crates + reverse dependents
 #   via scripts/ci-select-rust-crates.py; falls back fail-open to --workspace on root manifest/lockfile/toolchain/CI
 #   changes) with its "Fast Windows Rust check" twin (cargo xwin check for x86_64-pc-windows-msvc, same crates, same
 #   hosted runner). Docs/governance-only changes and native iOS/Android app changes (apps/mobile-ios/,
 #   apps/mobile-android/, unless touching JS/TS, SQL, or package.json) skip both fast code checks (native-ios.yml and
-#   native-android.yml own those apps); Rust-free UI/mobile/v1 changes skip Rust.
+#   native-android.yml own those apps); Rust-free UI/v1 changes skip Rust.
 # * Draft PRs (owner or contributor) skip expensive TS/Rust compiles (running only Repo Hygiene + Detect changed areas)
 #   until marked Ready for review (`ready_for_review`) or explicitly opted in via maintainer PR labels (`ci:run`,
-#   `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:mobile`, `ci:pen`, `ci:full`).
+#   `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:pen`, `ci:full`; `ci:mobile` starts only native-ios.yml and native-android.yml).
 # * Pushes to goat2/main (owner, 2026-12-08): a PR squash/merge commit (subject has "(#N)" or starts with "Merge pull
 #   request #") already passed fast CI on its exact head, so every job skips (0 runner seconds). Force pushes and
 #   direct pushes/branch merges run the fast subset. Any other tip run is started by hand (workflow_dispatch).
@@ -24,7 +24,7 @@
 #   release cross-builds (`host_xbuild`) and native builds (`desktop_windows` / `desktop_other`) restore; stable releases restore nothing.
 #   windows-release-cache-refresh.yml dispatches lane=warm-windows-native-cache by itself when that cache is missing or out of date.
 # * PRs batch-squash into goat2; the full suite (Rust lint and 7 test shards, Cross-platform: Windows cross-lint,
-#   Windows unit tests, Windows Pen tests and macOS lint & tests; Pen, Web & Desktop, Web browser, Mobile) runs only on manual
+#   Windows unit tests, Windows Pen tests and macOS lint & tests; Pen, Web & Desktop, Web browser) runs only on manual
 #   workflow_dispatch with lane=full (or one narrower lane / lane=rust-crates + crates=<csv>).
 #   A release needs a green lane=full run on its exact SHA: scripts/goat2-release.ts REQUIRED_CI_JOBS and
 #   goat2-release.yml prepare require those exact job names, which PR runs never emit. Routine: docs/RELEASE.md
@@ -45,10 +45,10 @@ on:
   workflow_dispatch:
     inputs:
       lane:
-        description: "full (every job; what a release needs), rust (with Windows and macOS), windows, macos, web, mobile, pen, fast, rust-crates, warm-hosted-cache (hosted PR cache and, on goat2, Windows release xbuild + native caches), or warm-windows-native-cache (goat2 native Windows release cache only)"
+        description: "full (every job; what a release needs), rust (with Windows and macOS), windows, macos, web, pen, fast, rust-crates, warm-hosted-cache (hosted PR cache and, on goat2, Windows release xbuild + native caches), or warm-windows-native-cache (goat2 native Windows release cache only)"
         type: choice
         default: full
-        options: [full, rust, windows, macos, web, mobile, pen, fast, rust-crates, warm-hosted-cache, warm-windows-native-cache]
+        options: [full, rust, windows, macos, web, pen, fast, rust-crates, warm-hosted-cache, warm-windows-native-cache]
       crates:
         description: "Optional comma-separated Rust crates for lane=rust-crates (or lane=fast), e.g. goat2-host-ws,goat2-contracts (ignored for lane=full)"
         type: string
@@ -781,52 +781,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  mobile:
-    name: Mobile
-    # Full suite only (see the CI policy at the top).
-    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'mobile') }}
-    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
-    timeout-minutes: 20
-    env:
-      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
-    steps:
-      # Self-hosted only: see "Prepare the lidge slot" above jobs.
-      - name: Prepare the lidge slot
-        if: ${{ runner.environment == 'self-hosted' }}
-        working-directory: ${{ github.workspace }}
-        run: |
-          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-          mkdir -p /tmp/t
-          echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
-
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: ./.github/actions/prepare-runner-env
-        if: ${{ runner.environment == 'self-hosted' }}
-        with:
-          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
-          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
-          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
-          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
-          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
-
-      # Reads packageManager ("pnpm@12.14.0") from root package.json.
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-
-      # Matches engines.node ("26.12.1"), enforced by scripts/lib/node-runtime.ts in mobile vitest globalSetup.
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "26.12.1"
-          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Typecheck mobile
-        run: pnpm --filter @goat/mobile typecheck
-
-      - name: Test mobile
-        run: pnpm --filter @goat/mobile test
-
   hygiene:
     name: Repo Hygiene
     # PR merge pushes skip (see the push note at the top); every other event runs it. A Dependabot PR skips every job
@@ -940,11 +894,10 @@ jobs:
 
       # The browser and phone e2e harnesses (Node built-ins only, no pnpm install): goat-browser-e2e's matrix, verdict and
       # printed goat_screen_run cell; mobile-paired-e2e's scratch guard, device commands, teardown and Replay agent;
-      # mobile-dev-client's fingerprint, cache, lock and Metro ownership rules (its real Expo fingerprint test needs
-      # node_modules and reports skipped here).
-      - name: Test the browser and mobile e2e harnesses
+      # the native client core's build stamp, 16 KB alignment and smoke source rules (native/goat-pen-rs/scripts).
+      - name: Test the browser and phone e2e harnesses and the native client core scripts
         shell: bash
-        run: node --test scripts/goat-browser-e2e.test.ts scripts/mobile-paired-e2e.test.ts scripts/mobile-dev-client.test.ts
+        run: node --test scripts/goat-browser-e2e.test.ts scripts/mobile-paired-e2e.test.ts native/goat-pen-rs/scripts/*.test.ts
 
       # Maintainer-portable Dev signing and the computer use bench (docs/operations/computer-use-dev.md; bash and Node
       # built-ins only): the signing identity picker, the designated requirement comparison and
@@ -961,7 +914,7 @@ jobs:
         shell: bash
         run: bash scripts/test-release-dsym-cleanup.sh
 
-      # Surface parity gates across the Rust host, Go Pen 2, Web/Desktop and Mobile (Node built-ins only, about 1 s;
+      # Surface parity gates across the Rust host, Go Pen 2 and Web/Desktop (Node built-ins only, about 1 s;
       # docs/design/devlog/2026-12-11-surface-parity-gates.md): shared-core forks, the ClientFrame/HostFrame capability
       # manifest, golden vector registry and exhaustive switches on every event; on a pull request also the paired
       # diff of the merge commit (HEAD^1..HEAD), where a 'Parity-Waiver: <domain>: <reason>' line in a commit message
@@ -986,7 +939,7 @@ jobs:
 
       # Part 13 frontend lattice (scripts/check-frontend-layers.py; Python stdlib and Node built-ins only, about 5 s): its
       # fixture tests, then the layer DAG over apps and packages. The allowlist, scripts/frontend-layers.json and the
-      # frozen exemption lists (lifted v1 package files, mobile lazy imports) are compared with the base, so they only
+      # frozen exemption lists (lifted v1 package files, React Compiler bailouts) are compared with the base, so they only
       # shrink: a pull request's merge commit against its base (HEAD^1), a direct push against the commit before the
       # push when it is an ancestor (every pushed commit counts), else HEAD^1. pnpm check:ratchets runs the same full
       # scan, and against origin/goat2 where a clone has it.
@@ -1104,13 +1057,11 @@ jobs:
       rust: ${{ steps.detect.outputs.rust }}
       rust_full: ${{ steps.detect.outputs.rust_full }}
       rust_deps_changed: ${{ steps.detect.outputs.rust_deps_changed }}
-      mobile_changed: ${{ steps.detect.outputs.mobile_changed }}
       pr_rust_test: ${{ steps.detect.outputs.pr_rust_test }}
       pr_rust_shards: ${{ steps.pr_rust.outputs.shards || '["smoke"]' }}
       pr_rust_clippy: ${{ steps.detect.outputs.pr_rust_clippy }}
       pr_macos: ${{ steps.detect.outputs.pr_macos }}
       pr_web: ${{ steps.detect.outputs.pr_web }}
-      pr_mobile: ${{ steps.detect.outputs.pr_mobile }}
       pr_pen: ${{ steps.detect.outputs.pr_pen }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1130,7 +1081,6 @@ jobs:
           HAS_CI_RUST_TEST: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:rust-test') || contains(github.event.pull_request.labels.*.name, 'ci:rust-full') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
           HAS_CI_MACOS: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:macos') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
           HAS_CI_WEB: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:web') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
-          HAS_CI_MOBILE: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:mobile') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
           HAS_CI_PEN: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:pen') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
           HAS_CI_FULL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: |
@@ -1142,28 +1092,26 @@ jobs:
               echo "rust=$3"
               echo "rust_full=$HAS_CI_RUST_FULL"
               echo "rust_deps_changed=$4"
-              echo "mobile_changed=$5"
               echo "pr_rust_test=$HAS_CI_RUST_TEST"
               echo "pr_rust_clippy=$HAS_CI_RUST_FULL"
               echo "pr_macos=$HAS_CI_MACOS"
               echo "pr_web=$HAS_CI_WEB"
-              echo "pr_mobile=$HAS_CI_MOBILE"
               echo "pr_pen=$HAS_CI_PEN"
             } >> "$GITHUB_OUTPUT"
-            echo "changes: mode=$1 ts=$2 rust=$3 rust_full=$HAS_CI_RUST_FULL rust_deps=$4 mobile=$5 opt-in(rust_test=$HAS_CI_RUST_TEST clippy=$HAS_CI_RUST_FULL macos=$HAS_CI_MACOS web=$HAS_CI_WEB mobile=$HAS_CI_MOBILE pen=$HAS_CI_PEN)"
+            echo "changes: mode=$1 ts=$2 rust=$3 rust_full=$HAS_CI_RUST_FULL rust_deps=$4 opt-in(rust_test=$HAS_CI_RUST_TEST clippy=$HAS_CI_RUST_FULL macos=$HAS_CI_MACOS web=$HAS_CI_WEB pen=$HAS_CI_PEN)"
           }
 
           fail_open() {
             echo "changes: $1 -> running both fast checks (fail-open)"
-            emit_outputs "fail-open" "true" "true" "true" "true"
+            emit_outputs "fail-open" "true" "true" "true"
             exit 0
           }
 
           # Draft PRs skip default TS/Rust compiles unless explicitly opted in via ci:run, ci:rust-full, or ci:full.
-          # Individual slice labels (ci:rust-test, ci:web, ci:mobile, ci:pen) still work standalone on a Draft PR!
+          # Individual slice labels (ci:rust-test, ci:web, ci:pen) still work standalone on a Draft PR!
           if [ "$EVENT_NAME" = "pull_request" ] && [ "$IS_DRAFT" = "true" ] && \
              [ "$HAS_CI_RUN" != "true" ] && [ "$HAS_CI_FULL" != "true" ] && [ "$HAS_CI_RUST_FULL" != "true" ]; then
-            emit_outputs "draft-skip" "false" "false" "false" "false"
+            emit_outputs "draft-skip" "false" "false" "false"
             exit 0
           fi
 
@@ -1199,29 +1147,22 @@ jobs:
           native_ts_checked_re='(\.[cm]?[jt]sx?$|\.sql$|(^|/)package\.json$)'
           # Paths independent of cargo fmt / cargo check (matches scripts/lane-merge.sh RUST_FREE + docs).
           # crates/ uses include_str! from packages/contracts-rs/, packages/secret-redaction/, apps/server/, pen/, scripts/.
-          rust_free_re='^(apps/web/|apps/mobile/|apps/mobile-ios/|apps/mobile-android/|apps/desktop/src/|packages/(contracts|shared|client-runtime|pen-protocol)/|docs/|assets/|LICENSES/|\.github/PULL_REQUEST_TEMPLATE\.md$|[^/]+\.md$|LICENSE$|NOTICE$)'
-          # Workspace crates under an otherwise Rust-free folder (Cargo.toml members): the mobile Rust bridge.
-          rust_member_re='^apps/mobile/modules/goat-pen-rs/'
-          rust_deps_re='^(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|\.cargo/.*|crates/[^/]+/Cargo\.toml|apps/mobile/modules/goat-pen-rs/Cargo\.toml)$'
-          mobile_rc_re='^(apps/mobile/|pnpm-lock\.yaml$)'
+          rust_free_re='^(apps/web/|apps/mobile-ios/|apps/mobile-android/|apps/desktop/src/|packages/(contracts|shared|client-runtime|pen-protocol)/|docs/|assets/|LICENSES/|\.github/PULL_REQUEST_TEMPLATE\.md$|[^/]+\.md$|LICENSE$|NOTICE$)'
+          rust_deps_re='^(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|\.cargo/.*|crates/[^/]+/Cargo\.toml)$'
 
           need_ts="false"
           need_rust="false"
           rust_deps_changed="false"
-          mobile_changed="false"
           while IFS= read -r path; do
             [ -n "$path" ] || continue
             if ! [[ "$path" =~ $docs_only_re ]] && ! { [[ "$path" =~ $native_mobile_re ]] && ! [[ "$path" =~ $native_ts_checked_re ]]; }; then
               need_ts="true"
             fi
-            if [[ "$path" =~ $rust_member_re ]] || ! [[ "$path" =~ $rust_free_re ]]; then
+            if ! [[ "$path" =~ $rust_free_re ]]; then
               need_rust="true"
             fi
             if [[ "$path" =~ $rust_deps_re ]]; then
               rust_deps_changed="true"
-            fi
-            if [[ "$path" =~ $mobile_rc_re ]]; then
-              mobile_changed="true"
             fi
           done <<< "$diff_files"
 
@@ -1231,7 +1172,7 @@ jobs:
 
           mode="fast"
           [ "$EVENT_NAME" = "push" ] && mode="push"
-          emit_outputs "$mode" "$need_ts" "$need_rust" "$rust_deps_changed" "$mobile_changed"
+          emit_outputs "$mode" "$need_ts" "$need_rust" "$rust_deps_changed"
 
       # ci:rust-test: the lane=full rust-tests buckets (core, engines, host-crates, host-lib, host-it-<i>-of-<n>) that hold
       # a touched crate or goat2-host test target, or smoke for Cargo.lock/CI-only changes. Pure Python over the Cargo.toml
@@ -1284,7 +1225,7 @@ jobs:
         id: install
         run: pnpm install --frozen-lockfile
 
-      # Every workspace package (web, desktop, mobile, packages/*), as lane-merge.sh gates TS.
+      # Every workspace package (web, desktop, packages/*), as lane-merge.sh gates TS.
       - name: Typecheck every package
         run: pnpm -r --workspace-concurrency 4 typecheck
 
@@ -1310,24 +1251,15 @@ jobs:
           pnpm lint:oxlint
 
       # @goat2/client's and @goat2/motion's own suites (no other job runs them), then the Part 3 parity gate: the shared scenarios
-      # (@goat2/client/testing/coreParity and embeddedScriptTokens) through the web's and the phone's own folds, so a
-      # change to the client core, the contracts, the web or the phone that splits the two fails here (~5 s).
-      # motionCoreParity pins mobile's @goat2/client/motion subset to @goat2/motion; the two motion tests are the
-      # MotionClock delta and grapheme-safe reveal proofs (PRD Part 5-02 §2.5).
-      # Also runs mobile's i18n AST catalog + ICU placeholder suite (~1.3 s) for 4-surface Fast CI parity (Part 10-01).
-      - name: Test @goat2/client and web/mobile core parity
+      # (@goat2/client/testing/coreParity and embeddedScriptTokens) through the web's own folds, so a change to the client
+      # core, the contracts or the web that splits them fails here (~5 s). motionCoreParity pins the @goat2/client/motion
+      # subset to @goat2/motion; the two motion tests are the MotionClock delta and grapheme-safe reveal proofs (PRD Part 5-02 §2.5).
+      - name: Test @goat2/client and web core parity
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           pnpm --filter @goat2/client test
           pnpm --filter @goat2/motion test
           pnpm --filter @goat2/web exec vitest run --project unit src/coreParity.test.ts src/timeline/embeddedScriptTokens.test.ts src/motion/motionCoreParity.test.ts src/motion/motionClockDeltas.test.ts src/motion/streamingWordRevealGraphemes.test.tsx
-          pnpm --filter @goat/mobile exec vp test run --project unit src/lib/coreParity.test.ts src/lib/highlights.parity.test.ts src/i18n/catalogs.test.ts src/i18n/localeCatalogs.test.ts
-
-      # Part 10-01: when a PR or push touches apps/mobile/ (or pnpm-lock.yaml), run Metro's exact Babel React Compiler
-      # coverage gate in Fast CI (0 s overhead on non-mobile PRs; lane=full already runs the full mobile job).
-      - name: Check mobile React Compiler coverage (when apps/mobile changes)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.changes.outputs.mobile_changed == 'true' }}
-        run: pnpm --filter @goat/mobile exec vp test run --project unit src/reactCompilerCoverage.test.ts
 
       # P14-4b: what the web app parses before its first frame. Builds apps/web and fails on a module the entry must not
       # hold (apps/web/entryIsolation.ts, with its import chain) or on entry and first-frame JS over the budgets in
@@ -1406,7 +1338,7 @@ jobs:
           printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
 
       # Every workspace crate runs in a lane=full rust-tests shard (19 crates ran in none until 2026-12-12), and the
-      # crate selection above maps each path to its crate (apps/mobile/modules/goat-pen-rs included). cargo metadata only.
+      # crate selection above maps each path to its crate. cargo metadata only.
       - name: Check Rust test shard coverage and crate selection
         run: |
           scripts/ci-rust-tests.sh coverage
@@ -1537,7 +1469,7 @@ jobs:
             if [ -n "$FORCE_WORKSPACE" ]; then
               run_clippy="true"
             elif git rev-parse --verify HEAD^1 >/dev/null 2>&1 && \
-                 git -c core.quotepath=false diff -U0 HEAD^1 HEAD -- crates/ apps/mobile/modules/goat-pen-rs/ | \
+                 git -c core.quotepath=false diff -U0 HEAD^1 HEAD -- crates/ | \
                  grep -E '^[+-].*cfg(_attr)?\((target_os|unix|windows|not\()' >/dev/null; then
               run_clippy="true"
             fi
@@ -1888,7 +1820,7 @@ jobs:
           bash scripts/release/build-pen-rust.sh --target "$RUST_TARGET" --version "$VERSION" \
             --out "target/$RUST_TARGET/release/goat2-pen-rust.exe"
 
-  # Maintainer-controlled small opt-in PR slices (labels: ci:rust-test, ci:rust-full, ci:web, ci:mobile, ci:pen, ci:full).
+  # Maintainer-controlled small opt-in PR slices (labels: ci:rust-test, ci:rust-full, ci:web, ci:pen, ci:full).
   # Distinct job names from REQUIRED_CI_JOBS so PR runs never satisfy release gates and lane=full skips them cleanly.
   # They run on the lidge pool like the full-suite jobs they mirror (same fork/Dependabot fallback to ubuntu-latest).
   pr-rust-test:
@@ -2192,58 +2124,6 @@ jobs:
           part="${SHARD#unit-}"
           pnpm --filter @goat2/web test --shard="${part/-of-//}"
 
-  pr-mobile:
-    name: PR Mobile (opt-in)
-    needs: [changes]
-    if: ${{ !failure() && !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.pr_mobile == 'true' }}
-    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
-    timeout-minutes: 20
-    # Two parallel Vitest shards of the mobile tests (--shard=<i>/2); the first also typechecks.
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1-of-2, 2-of-2]
-    env:
-      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
-    steps:
-      # Self-hosted only: see "Prepare the lidge slot" above jobs.
-      - name: Prepare the lidge slot
-        if: ${{ runner.environment == 'self-hosted' }}
-        working-directory: ${{ github.workspace }}
-        run: |
-          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-          mkdir -p /tmp/t
-          echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
-
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: ./.github/actions/prepare-runner-env
-        if: ${{ runner.environment == 'self-hosted' }}
-        with:
-          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
-          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
-          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
-          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
-          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "26.12.1"
-          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Typecheck mobile
-        if: ${{ matrix.shard == '1-of-2' }}
-        run: pnpm --filter @goat/mobile typecheck
-
-      # No "--" before the flag: pnpm passes it straight to vp test run.
-      - name: Test mobile (Vitest shard)
-        if: ${{ !cancelled() }}
-        env:
-          SHARD: ${{ matrix.shard }}
-        run: pnpm --filter @goat/mobile test --shard="${SHARD/-of-//}"
-
   pr-pen:
     name: PR Pen (Go) (opt-in)
     needs: [changes]
@@ -2404,7 +2284,7 @@ jobs:
   # Accepts success or skipped for conditional PR jobs while rejecting any failure or cancellation.
   ci-pr-gate:
     name: PR Fast Gate
-    needs: [hygiene, changes, fast-typescript, fast-rust, fast-windows, pr-rust-test, pr-rust-clippy, pr-macos, pr-web, pr-mobile, pr-pen]
+    needs: [hygiene, changes, fast-typescript, fast-rust, fast-windows, pr-rust-test, pr-rust-clippy, pr-macos, pr-web, pr-pen]
     if: ${{ always() && github.event_name == 'pull_request' && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && (vars.DEPENDABOT_PAUSED == 'true' || (!contains(github.event.pull_request.labels.*.name, 'ci:run') && !contains(github.event.pull_request.labels.*.name, 'ci:full')))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -2422,16 +2302,15 @@ jobs:
           R_PR_RUST_CLIPPY: ${{ needs.pr-rust-clippy.result }}
           R_PR_MACOS: ${{ needs.pr-macos.result }}
           R_PR_WEB: ${{ needs.pr-web.result }}
-          R_PR_MOBILE: ${{ needs.pr-mobile.result }}
           R_PR_PEN: ${{ needs.pr-pen.result }}
         run: |
           set -euo pipefail
-          echo "PR Fast Gate (mode=${PR_MODE:-unknown}): hygiene=$R_HYGIENE changes=$R_CHANGES fast-ts=$R_FAST_TS fast-rust=$R_FAST_RUST fast-windows=$R_FAST_WINDOWS pr-rust-test=$R_PR_RUST_TEST pr-rust-clippy=$R_PR_RUST_CLIPPY pr-macos=$R_PR_MACOS pr-web=$R_PR_WEB pr-mobile=$R_PR_MOBILE pr-pen=$R_PR_PEN"
+          echo "PR Fast Gate (mode=${PR_MODE:-unknown}): hygiene=$R_HYGIENE changes=$R_CHANGES fast-ts=$R_FAST_TS fast-rust=$R_FAST_RUST fast-windows=$R_FAST_WINDOWS pr-rust-test=$R_PR_RUST_TEST pr-rust-clippy=$R_PR_RUST_CLIPPY pr-macos=$R_PR_MACOS pr-web=$R_PR_WEB pr-pen=$R_PR_PEN"
           if [ "$R_HYGIENE" != "success" ] || [ "$R_CHANGES" != "success" ]; then
             echo "ERROR: mandatory PR gate job failed (hygiene=$R_HYGIENE, changes=$R_CHANGES)"
             exit 1
           fi
-          for res in "$R_FAST_TS" "$R_FAST_RUST" "$R_FAST_WINDOWS" "$R_PR_RUST_TEST" "$R_PR_RUST_CLIPPY" "$R_PR_MACOS" "$R_PR_WEB" "$R_PR_MOBILE" "$R_PR_PEN"; do
+          for res in "$R_FAST_TS" "$R_FAST_RUST" "$R_FAST_WINDOWS" "$R_PR_RUST_TEST" "$R_PR_RUST_CLIPPY" "$R_PR_MACOS" "$R_PR_WEB" "$R_PR_PEN"; do
             case "$res" in
               success|skipped) ;;
               *)

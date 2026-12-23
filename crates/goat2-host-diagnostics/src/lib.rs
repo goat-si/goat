@@ -8,6 +8,7 @@
 pub(crate) use crate as diagnostics;
 pub(crate) use goat2_host_kit::{auth, stall, util};
 
+pub mod agent_load;
 pub mod content_hash;
 pub mod crash_class;
 pub mod device_audit;

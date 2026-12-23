@@ -3,7 +3,7 @@
 // listed with Remove and Revoke all others. The QR text carries the invite secret and stays in local state only.
 // Copy pairing link puts that text on the clipboard without showing it (#5622); a QR whose invite the host ended
 // (replaced by goat2 connect invite, cancelled elsewhere) or that was made before a reconnect leaves the screen (#5642).
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from "react";
 import type { PhoneInvite, PhoneRow } from "@goat2/contracts-rs";
 import { directModeOf } from "@goat2/client";
 import { confirmDialog, V1QRCodeSvg } from "../surfaces.ts";
@@ -16,6 +16,7 @@ import { isAnonymousIdentity, useMachineIdentity } from "../identity/machineIden
 import { SECURITY_RED } from "../fleet/machineActions.tsx";
 import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey, type WebTranslationVars } from "../i18n/index.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
+import type { HostClient } from "../host/client.ts";
 import { readLanConnections, waitForLanListener } from "./machines/lanConnectionsStore.ts";
 import { OnboardingDiagnosticsBanner } from "./onboarding/OnboardingDiagnosticsBanner.tsx";
 
@@ -147,6 +148,15 @@ function Waiting({ pairing, busy, onAnswer }: { readonly pairing: PhonePairing; 
   );
 }
 
+/** Cancels on the host the QR still on screen, and abandons a wait for Pen's listener (Cancel and leaving the page). */
+function cancelShownInvite(client: HostClient, offerWait: RefObject<AbortController | null>, openInviteRef: RefObject<string | null>): void {
+  offerWait.current?.abort();
+  offerWait.current = null;
+  const inviteId = openInviteRef.current;
+  openInviteRef.current = null;
+  if (inviteId !== null) void client.command({ type: "cancel_phone_invite", inviteId });
+}
+
 /** The live section; `unavailable` is what shows while the host serves no phones (`host_status.phones` absent). */
 export function DevicesSection({ unavailable }: { readonly unavailable: ReactNode }) {
   const client = useClient();
@@ -201,17 +211,9 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
   }
   // A QR still on screen and not yet scanned is cancelled on the host when the person presses Cancel or leaves the page.
   const openInviteRef = useLatestRef<string | null>(invite !== null && !scanned && left !== null && inviteEnd === undefined && !staleConnection ? invite.inviteId : null);
-  // Kept by hand: the unmount effect below depends on it, and a new identity would cancel the shown QR on a re-render
-  // wherever React Compiler does not run (the plain unit test project).
-  const cancelInvite = useCallback(() => {
-    // Leaving the page also abandons a wait for Pen's listener (the unmount cleanup below runs this).
-    offerWait.current?.abort();
-    offerWait.current = null;
-    const inviteId = openInviteRef.current;
-    openInviteRef.current = null;
-    if (inviteId !== null) void client.command({ type: "cancel_phone_invite", inviteId });
-  }, [client, openInviteRef]);
-  useEffect(() => cancelInvite, [cancelInvite]);
+  const cancelInvite = () => cancelShownInvite(client, offerWait, openInviteRef);
+  // The cleanup runs on leaving the page and on a new client only (its deps), never on a re-render.
+  useEffect(() => () => cancelShownInvite(client, offerWait, openInviteRef), [client, openInviteRef]);
   // How a pairing this view showed ended (accepted needs no line: the phone joins the list); older endings stay quiet.
   // The pairings this view has shown, and the ending it last looked at: both settled during render, before the note.
   const [shown, setShown] = useState<ReadonlySet<string>>(() => new Set(feed.pairings.map((pairing) => pairing.pairingId)));

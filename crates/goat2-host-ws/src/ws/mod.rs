@@ -24,10 +24,12 @@ mod cards_remote;
 mod feeds_fleet;
 mod feeds_inbox;
 mod feeds_status;
+mod flow_marks;
 mod live_access;
 mod live_view_control;
 mod locate_thread;
 mod notification_dismiss;
+mod page_budget;
 pub mod peer;
 mod peer_open;
 pub mod pen_delivery;
@@ -35,6 +37,7 @@ pub mod phone;
 mod preview;
 mod project_pages;
 mod push;
+mod push_seal;
 pub mod remote_app;
 mod remote_artifacts;
 mod remote_board;
@@ -45,6 +48,7 @@ mod remote_storage;
 mod remote_thread;
 mod remote_thread_promote;
 mod replay;
+mod replay_batch;
 mod replay_branch;
 mod replay_fold;
 mod replay_gap;
@@ -56,6 +60,7 @@ pub mod test_ping;
 mod thread_feed;
 mod thread_groups;
 mod warm_thread;
+mod writer;
 use self::cards_answer::*;
 use self::cards_client::*;
 use self::cards_feed::*;
@@ -164,6 +169,12 @@ pub struct WsOptions {
     /// What answers the person's thread group frames (`subscribe_thread_groups`, `orchestration_change`,
     /// P15-6); goat2-host sets it. None: this router serves neither.
     pub orchestration: Option<Arc<dyn crate::api::OrchestrationUi>>,
+    /// Bytes a phone connection may have written that the phone has not confirmed reading (SN-H2a,
+    /// flow_marks.rs); 0 turns the limit off. `GOAT2_PHONE_FLOW_LIMIT=0` does the same. This machine's own UI
+    /// is never limited.
+    pub phone_unanswered_max_bytes: u64,
+    /// How long a phone at that limit may stay silent before the limit is dropped for the connection.
+    pub phone_answer_wait: Duration,
 }
 impl Default for WsOptions {
     fn default() -> Self {
@@ -187,6 +198,14 @@ impl Default for WsOptions {
                     .as_deref(),
             ),
             orchestration: None,
+            phone_unanswered_max_bytes: if on_unless_disabled(
+                std::env::var("GOAT2_PHONE_FLOW_LIMIT").ok().as_deref(),
+            ) {
+                128 * 1024
+            } else {
+                0
+            },
+            phone_answer_wait: Duration::from_secs(30),
         }
     }
 }
@@ -554,6 +573,7 @@ async fn get_diagnostics(
         log_category: query.log_category,
         rescan_strays: query.rescan_strays.unwrap_or(false),
         rescan_storage: query.rescan_storage.unwrap_or(false),
+        probe_wsl: query.rescan_strays.unwrap_or(false),
     };
     match app.host.diagnostics_snapshot(opts).await {
         Some(snapshot) => axum::Json(snapshot).into_response(),

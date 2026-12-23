@@ -67,6 +67,11 @@ targets:
       #   embed: true
       # - target: GOAT2NativeShareExtension
       #   embed: true
+      # GOAT2NativeNotificationService also needs Push Notifications on the app's App ID, plus the App ID
+      # si.goat.goat2.native.notifications with the App Group and keychain group. Until it is embedded the app asks
+      # no computer for a push key and its alerts stay as they are.
+      # - target: GOAT2NativeNotificationService
+      #   embed: true
       # - target: GOAT2NativeWatchCompanion
       #   embed: true
     settings:
@@ -189,6 +194,26 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: si.goat.goat2.native.share
         INFOPLIST_FILE: Extensions/Share/Info.plist
         CODE_SIGN_ENTITLEMENTS: Extensions/Share/GOAT2NativeShareExtension.entitlements
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "6.0"
+
+  GOAT2NativeNotificationService:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: Extensions/NotificationService
+        excludes:
+          - Info.plist
+          - "*.entitlements"
+      - path: Sources/Core/Push/Sealed
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: si.goat.goat2.native.notifications
+        INFOPLIST_FILE: Extensions/NotificationService/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Extensions/NotificationService/GOAT2NativeNotificationService.entitlements
         SKIP_INSTALL: YES
         APPLICATION_EXTENSION_API_ONLY: YES
         GENERATE_INFOPLIST_FILE: NO

@@ -4,6 +4,9 @@ use super::*;
 use futures_util::StreamExt as _;
 use goat2_host_ports::push::phone_alerts::{PhoneAlert, PhoneAlertHub};
 
+#[path = "push_seal_tests.rs"]
+mod push_seal_tests;
+
 struct QuietHost {
     dismissals: Arc<goat2_host_kit::notification_dismiss::DismissHub>,
     store: Arc<dyn crate::store::ThreadStore>,
@@ -129,12 +132,61 @@ async fn phone_socket_as(
     Arc<goat2_host_kit::notification_dismiss::DismissHub>,
     Arc<Phones>,
 ) {
+    let (socket, hello, server, tmp, dismissals, phones) = phone_socket_with(
+        options,
+        PhoneServices::default(),
+        Arc::new(Phones::in_memory()),
+        who,
+    )
+    .await;
+    let capabilities = hello["hello"]["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.as_str().unwrap().to_owned())
+        .collect();
+    (socket, capabilities, server, tmp, dismissals, phones)
+}
+
+/// The same with these router services, and the whole phone_hello.
+async fn phone_socket_with(
+    options: WsOptions,
+    services: PhoneServices,
+    phones: Arc<Phones>,
+    who: Client,
+) -> (
+    Socket,
+    serde_json::Value,
+    tokio::task::JoinHandle<()>,
+    tempfile::TempDir,
+    Arc<goat2_host_kit::notification_dismiss::DismissHub>,
+    Arc<Phones>,
+) {
     let tmp = tempfile::tempdir().unwrap();
     let store: Arc<dyn crate::store::ThreadStore> = Arc::new(
         crate::store::LaneAStore::open_unsynced(tmp.path())
             .unwrap()
             .0,
     );
+    let (socket, hello, server, dismissals, phones) =
+        phone_socket_on(store, options, services, phones, who).await;
+    (socket, hello, server, tmp, dismissals, phones)
+}
+
+/// [phone_socket_with] on a store the test has filled.
+async fn phone_socket_on(
+    store: Arc<dyn crate::store::ThreadStore>,
+    options: WsOptions,
+    services: PhoneServices,
+    phones: Arc<Phones>,
+    who: Client,
+) -> (
+    Socket,
+    serde_json::Value,
+    tokio::task::JoinHandle<()>,
+    Arc<goat2_host_kit::notification_dismiss::DismissHub>,
+    Arc<Phones>,
+) {
     let dismissals = Arc::new(goat2_host_kit::notification_dismiss::DismissHub::default());
     let host: Arc<dyn WsHost> = Arc::new(QuietHost {
         dismissals: dismissals.clone(),
@@ -142,7 +194,6 @@ async fn phone_socket_as(
         cards_tx: tokio::sync::broadcast::channel(4).0,
         thread_tx: tokio::sync::broadcast::channel(4).0,
     });
-    let phones = Arc::new(Phones::in_memory());
     let client = match who {
         Client::Verified => Arc::new(ServiceClient {
             id: "web-acct:0123456789abcdef".into(),
@@ -167,18 +218,18 @@ async fn phone_socket_as(
             })
         }
     };
-    let router = phone_router(host, phones.clone(), PhoneGate::new(), options).layer(
-        axum::middleware::from_fn(
-            move |mut req: axum::extract::Request, next: axum::middleware::Next| {
-                // The phone socket admits a paired phone as a delivery client (temporary web is the other kind).
-                let client = Arc::new(PhoneDeliveryClient::from((*client).clone()));
-                async move {
-                    req.extensions_mut().insert(ConnectInfo(PhoneAddr(client)));
-                    next.run(req).await
-                }
-            },
-        ),
-    );
+    let router =
+        phone_router_with_services(host, phones.clone(), PhoneGate::new(), options, services)
+            .layer(axum::middleware::from_fn(
+                move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+                    // The phone socket admits a paired phone as a delivery client (temporary web is the other kind).
+                    let client = Arc::new(PhoneDeliveryClient::from((*client).clone()));
+                    async move {
+                        req.extensions_mut().insert(ConnectInfo(PhoneAddr(client)));
+                        next.run(req).await
+                    }
+                },
+            ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -190,13 +241,7 @@ async fn phone_socket_as(
     let hello: serde_json::Value =
         serde_json::from_str(&socket.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
     assert_eq!(hello["type"], "phone_hello");
-    let capabilities = hello["hello"]["capabilities"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| c.as_str().unwrap().to_owned())
-        .collect();
-    (socket, capabilities, server, tmp, dismissals, phones)
+    (socket, hello, server, dismissals, phones)
 }
 
 /// The next frame that is not a ping.
@@ -495,3 +540,6 @@ async fn a_pairing_granted_read_access_after_it_connected_starts_getting_alerts(
     assert_eq!(frame["eventId"], "evt_after_grant");
     server.abort();
 }
+
+#[path = "phone_flow_tests.rs"]
+mod phone_flow;

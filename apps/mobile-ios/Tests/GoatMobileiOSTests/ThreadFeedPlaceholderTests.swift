@@ -11,7 +11,7 @@ final class ThreadFeedPlaceholderTests: XCTestCase {
 
     func testTheWordsAreRNs() throws {
         let feed = try String(
-            contentsOf: Self.repoRoot.appendingPathComponent("apps/mobile/src/features/threads/ThreadFeed.tsx"), encoding: .utf8
+            contentsOf: Self.repoRoot.appendingPathComponent("apps/mobile-ios/Tests/Fixtures/rn-archive/thread-feed-placeholder.txt"), encoding: .utf8
         )
         for text in [ThreadFeedPlaceholderView.empty.title, ThreadFeedPlaceholderView.empty.detail] {
             XCTAssertTrue(feed.contains("\"\(text)\""), "\(text) is not in RN's ThreadFeed.tsx")

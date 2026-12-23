@@ -263,6 +263,7 @@ export default function FileBrowserPanel({
   const {
     entries: directoryEntries,
     gitStatus,
+    gitStatusPartial,
     load,
     refresh,
     revalidate,
@@ -908,6 +909,9 @@ export default function FileBrowserPanel({
         >
           {gt("{error} Click to retry.", { error: error ?? pathSearch.error ?? "" })}
         </button>
+      ) : null}
+      {gitStatusPartial ? (
+        <div className="px-3 py-1 text-xs text-muted-foreground">{t("files.gitStatusPartial")}</div>
       ) : null}
       {query.trim() && pathSearch.truncated && !pathSearch.isPending ? (
         <div className="px-3 py-1 text-xs text-muted-foreground">

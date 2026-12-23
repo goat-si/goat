@@ -181,6 +181,8 @@ internal class LiveFcmPushController(
     private val entitlementProvider: () -> String,
     private val onStateChanged: (PushRegistrationState) -> Unit,
     private val pushEnvironment: String = if (BuildConfig.DEBUG) "sandbox" else "production",
+    /** Called with the environment, account and device id of each registration the relay accepted. */
+    private val onRegistered: (String, String, String) -> Unit = { _, _, _ -> },
 ) : PushRegistrationClient {
 
     private data class RegisteredTarget(
@@ -240,6 +242,7 @@ internal class LiveFcmPushController(
                     )
                 }
                 anySuccess = true
+                onRegistered(envId, pushTarget.accountId, deviceId)
                 runCatching {
                     coordinator.registerPushToken(
                         RustRegisterPushInput(

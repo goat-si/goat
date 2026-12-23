@@ -16,6 +16,7 @@
   "files.archive.tooManyEntries": "Este archivo comprimido contiene más de 2.048 entradas.",
   "files.audioUnavailable": "Audio no disponible",
   "files.countOne": "{count} archivo",
+  "files.gitStatusPartial": "Git tardó demasiado aquí, así que los archivos nuevos no aparecen marcados.",
   "files.hideTree": "Ocultar árbol de archivos",
   "files.keyboardHelp": "↑↓ Navegar · ↵ Abrir · Esc Cerrar",
   "files.listFolderFailed": "No se pudo listar la carpeta.",

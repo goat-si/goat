@@ -2,7 +2,7 @@
 // the slice-1, 2a and 2b browser uses, unchanged; PREVIEW_RECORDING_PRIVATE_CHANNEL is GOAT 2 (recording.onPrivate).
 // preload.cts inlines the same literals (a sandboxed preload can require only electron);
 // preview/preloadChannels.test.ts keeps the two equal.
-export const MENU_ACTION_CHANNEL = "desktop:menu-action";
+export { MENU_ACTION_CHANNEL } from "./mainChannels.ts";
 export const PREVIEW_SET_FORWARDED_SHORTCUTS_CHANNEL = "desktop:preview-set-forwarded-shortcuts";
 export const PREVIEW_CREATE_TAB_CHANNEL = "desktop:preview-create-tab";
 export const PREVIEW_CLOSE_TAB_CHANNEL = "desktop:preview-close-tab";
@@ -32,6 +32,8 @@ export const PREVIEW_STATE_CHANGE_CHANNEL = "desktop:preview-state-change";
 export const PREVIEW_OPEN_LINK_CHANNEL = "desktop:preview-open-link";
 /** GOAT 2 (automation port, P3-B): main asks the renderer to open or close a thread's agent Browser tab. */
 export const PREVIEW_AGENT_TAB_CHANNEL = "desktop:preview-agent-tab";
+/** Renderer -> main: whether Goat2BrowserHost has an active onAgentTab listener (#7090). */
+export const PREVIEW_AGENT_TAB_READY_CHANNEL = "desktop:preview-agent-tab-ready";
 export const PREVIEW_CAPTURE_SCREENSHOT_CHANNEL = "desktop:preview-capture-screenshot";
 export const PREVIEW_REVEAL_ARTIFACT_CHANNEL = "desktop:preview-reveal-artifact";
 export const PREVIEW_COPY_ARTIFACT_CHANNEL = "desktop:preview-copy-artifact";
@@ -40,12 +42,15 @@ export const PREVIEW_RECORDING_STOP_CHANNEL = "desktop:preview-recording-stop";
 export const PREVIEW_RECORDING_SAVE_CHANNEL = "desktop:preview-recording-save";
 export const PREVIEW_RECORDING_INPUT_CHANNEL = "desktop:preview-recording-input";
 export const PREVIEW_RECORDING_PRIVATE_CHANNEL = "desktop:preview-recording-private";
-export const PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL = "desktop:preview-create-local-file-url";
+export {
+  PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL,
+  PREVIEW_PERMISSION_DOCK_READY_CHANNEL,
+  PREVIEW_PERMISSION_LIST_CHANNEL,
+  PREVIEW_PERMISSION_RESPOND_CHANNEL,
+  PREVIEW_PROMPT_READY_CHANNEL,
+} from "./mainChannels.ts";
 export const PREVIEW_PERMISSION_REQUEST_CHANNEL = "desktop:preview-permission-request";
 export const PREVIEW_PERMISSION_SETTLED_CHANNEL = "desktop:preview-permission-settled";
-export const PREVIEW_PERMISSION_RESPOND_CHANNEL = "desktop:preview-permission-respond";
-export const PREVIEW_PERMISSION_LIST_CHANNEL = "desktop:preview-permission-list";
-export const PREVIEW_PERMISSION_DOCK_READY_CHANNEL = "desktop:preview-permission-dock-ready";
 export const PREVIEW_FIND_IN_PAGE_CHANNEL = "desktop:preview-find-in-page";
 export const PREVIEW_STOP_FIND_IN_PAGE_CHANNEL = "desktop:preview-stop-find-in-page";
 export const PREVIEW_FIND_RESULT_CHANNEL = "desktop:preview-find-result";
@@ -68,4 +73,3 @@ export const PREVIEW_PROMPT_REQUEST_CHANNEL = "desktop:preview-prompt-request";
 export const PREVIEW_PROMPT_SETTLED_CHANNEL = "desktop:preview-prompt-settled";
 export const PREVIEW_PROMPT_RESPOND_CHANNEL = "desktop:preview-prompt-respond";
 export const PREVIEW_PROMPT_LIST_CHANNEL = "desktop:preview-prompt-list";
-export const PREVIEW_PROMPT_READY_CHANNEL = "desktop:preview-prompt-ready";

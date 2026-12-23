@@ -101,6 +101,7 @@ fn barrier(kind: &str) -> bool {
                 | "command_result"
                 | "error"
                 | "phone_alert"
+                | "push_seal_key"
                 | "computer_use_state"
                 | "live_view_control_changed"
                 | "notification_dismissed"

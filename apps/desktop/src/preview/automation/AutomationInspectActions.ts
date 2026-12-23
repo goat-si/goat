@@ -77,7 +77,8 @@ export interface InspectContext extends Pick<ActionContext, "threadKey" | "tabs"
   readonly live: (ref: AgentTabRef) => { readonly tab: InspectTabRecord; readonly state: DesktopPreviewTabState } | AutomationRefusal;
   /** Starts (or finds) the tab's collector, which owns its recorder. */
   readonly startRecording: (runtimeTabId: string) => Promise<true | "devtools_open" | "unavailable">;
-  readonly consoleErrorsOf: (runtimeTabId: string) => number;
+  /** Console errors and exceptions of the page so far; turns console events on for the tab when nothing has yet. */
+  readonly consoleErrorsOf: (runtimeTabId: string) => Promise<number>;
   /** Marks the tab's emulation for clearing and tries now; false while it is still pending (retried until it lands). */
   readonly requestEmulationClear: (runtimeTabId: string) => Promise<boolean>;
 }
@@ -257,6 +258,7 @@ export function createInspectActions(ctx: InspectContext) {
         probe = "kind" in session ? null : await runSiteProbe(session);
         if (probe === null) probeSkipped = "unavailable";
       }
+      const consoleErrors = await ctx.consoleErrorsOf(ref.tabId);
       const http = tab.network?.http({ limit: 200 });
       const ws = tab.network?.ws({ limit: 200 });
       const snapshot: SiteSnapshot = {
@@ -266,7 +268,7 @@ export function createInspectActions(ctx: InspectContext) {
         http: http?.entries ?? [],
         httpDropped: http?.dropped ?? 0,
         ws: ws?.entries ?? [],
-        consoleErrors: ctx.consoleErrorsOf(ref.tabId),
+        consoleErrors,
         emulation: tab.emulation ?? null,
       };
       return maskInspectReply(ctx.sessions, ctx.threadKey, snapshot);

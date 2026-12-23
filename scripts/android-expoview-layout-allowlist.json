@@ -1,4 +1,0 @@
-{
-  "description": "Shrink-only allowlist for Android ExpoView subclasses embedding RecyclerView/WebView/ViewPager2/NestedScrollView without `override val shouldUseAndroidLayout = true` (enforced by scripts/check-frontend-layers.py --changed). Empty on origin/goat2 since #5920 fixed GoatThreadFeedView.kt (#5914); never add entries.",
-  "entries": []
-}

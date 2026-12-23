@@ -25,6 +25,10 @@ export { isPrivateLanAddress } from "./egressAddress.ts";
 
 const MAX_URL_CHARS = 8192;
 const MAX_TRACKED_REDIRECTS = 1024;
+/** Sites an agent showed in one session that are remembered; past this every site counts as one of them. */
+const MAX_AGENT_ORIGINS = 512;
+/** Chromium ends a service worker's event after at most 5 minutes, so one an agent's page left busy is gone by then. */
+const WORKER_LINGER_MS = 5 * 60_000;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
 const BLOCKED_NON_LOOPBACK_IPV4 = new NodeNet.BlockList();
@@ -512,13 +516,17 @@ export interface AttachAgentEgressGuardOptions {
 interface SessionGuardEntry {
   readonly wc: GuardableWebContents;
   readonly options: AttachAgentEgressGuardOptions;
+  /** Whether an agent had these contents when they were last looked at. */
+  heldByAgent: boolean;
 }
 
 interface SessionEgressDispatcher {
   readonly entries: Map<number, SessionGuardEntry>;
   readonly redirectFrom: Map<number, string>;
-  /** Latched once any agent WebContents attaches or runs on this session, so lingering ServiceWorkers stay guarded. */
-  everHadAgent: boolean;
+  /** When the latest agent tab closed or went back to a person; null while none has. */
+  agentLeftAt: number | null;
+  /** Sites agents showed on this session (documents and frames): the ones whose workers may be an agent's. */
+  readonly agentOrigins: Set<string>;
   lastAgentOptions: AttachAgentEgressGuardOptions | undefined;
 }
 
@@ -553,6 +561,37 @@ function normalizedWebContentsId(details: {
   return typeof raw === "number" && raw >= 0 ? raw : undefined;
 }
 
+function webOrigin(rawUrl: string | undefined): string | null {
+  const parsed = rawUrl ? URL.parse(rawUrl) : null;
+  return parsed?.protocol === "http:" || parsed?.protocol === "https:" ? parsed.origin : null;
+}
+
+/** Notes that an agent has these contents now, and the site they show. */
+function noteAgentHold(dispatcher: SessionEgressDispatcher, entry: SessionGuardEntry, loadingUrl?: string): void {
+  entry.heldByAgent = true;
+  dispatcher.lastAgentOptions = entry.options;
+  for (const origin of [webOrigin(safeGetUrl(entry.wc, entry.options.fallbackOriginUrl)), webOrigin(loadingUrl)]) {
+    if (origin !== null && dispatcher.agentOrigins.size <= MAX_AGENT_ORIGINS) dispatcher.agentOrigins.add(origin);
+  }
+}
+
+/**
+ * Whether a request without contents (a service or shared worker's) stays under the agent rules once no agent tab is
+ * left. For WORKER_LINGER_MS every one does, since a worker an agent's page started may still run. After that only a
+ * worker of a site an agent showed, while no open tab shows that site: the browser can wake it for a sync event. A
+ * request that names no site may come from such a worker, so it stays guarded as long as there is such a site. The
+ * person's own pages and their workers are free again.
+ */
+function guardsLeftoverWorker(dispatcher: SessionEgressDispatcher, details: AgentWebRequestDetails): boolean {
+  if (dispatcher.agentLeftAt === null) return false;
+  if (Date.now() - dispatcher.agentLeftAt < WORKER_LINGER_MS) return true;
+  const origin = resolveSubrequestInitiatorOrigin(details, "", webOrigin);
+  const shown = new Set([...dispatcher.entries.values()].map((entry) => webOrigin(safeGetUrl(entry.wc, entry.options.fallbackOriginUrl))));
+  const tooManySites = dispatcher.agentOrigins.size > MAX_AGENT_ORIGINS;
+  if (origin === null) return tooManySites || [...dispatcher.agentOrigins].some((site) => !shown.has(site));
+  return (tooManySites || dispatcher.agentOrigins.has(origin)) && !shown.has(origin);
+}
+
 function resolveEntryAllowedLoopback(entry: SessionGuardEntry): string | null {
   if (entry.options.allowLoopback === false) return null;
   if (entry.options.getAllowedLoopbackOrigin) return entry.options.getAllowedLoopbackOrigin();
@@ -580,16 +619,18 @@ function ensureSessionDispatcher(session: GuardableSession, webRequest: Guardabl
   const entries = new Map<number, SessionGuardEntry>();
   const redirectFrom = new Map<number, string>();
   const sessionLookup = createSessionHostLookup(session);
-  dispatcher = { entries, redirectFrom, everHadAgent: false, lastAgentOptions: undefined };
+  dispatcher = { entries, redirectFrom, agentLeftAt: null, agentOrigins: new Set(), lastAgentOptions: undefined };
   sessionDispatchers.set(session, dispatcher);
 
   const activeAgentEntries = (): SessionGuardEntry[] => {
     const out: SessionGuardEntry[] = [];
     for (const entry of entries.values()) {
       if (entry.options.isAgent()) {
-        dispatcher.everHadAgent = true;
-        dispatcher.lastAgentOptions = entry.options;
+        noteAgentHold(dispatcher, entry);
         out.push(entry);
+      } else if (entry.heldByAgent) {
+        entry.heldByAgent = false;
+        dispatcher.agentLeftAt = Date.now();
       }
     }
     return out;
@@ -598,16 +639,14 @@ function ensureSessionDispatcher(session: GuardableSession, webRequest: Guardabl
   webRequest.onBeforeRedirect?.((details) => {
     const wcId = normalizedWebContentsId(details);
     if (wcId === undefined) {
-      const agents = activeAgentEntries();
-      if (agents.length > 0 || dispatcher.everHadAgent) {
+      if (activeAgentEntries().length > 0 || dispatcher.agentLeftAt !== null) {
         recordRedirectHop(redirectFrom, details.id, details.url);
       }
       return;
     }
     const entry = entries.get(wcId);
     if (!entry || !entry.options.isAgent()) return;
-    dispatcher.everHadAgent = true;
-    dispatcher.lastAgentOptions = entry.options;
+    noteAgentHold(dispatcher, entry);
     recordRedirectHop(redirectFrom, details.id, details.url);
   });
 
@@ -634,9 +673,9 @@ function ensureSessionDispatcher(session: GuardableSession, webRequest: Guardabl
 
     if (wcId === undefined) {
       // ServiceWorker / SharedWorker / session-level background requests carry no webContentsId.
-      // Whenever this session hosts (or has hosted) an agent tab, enforce agent egress fail-closed.
+      // Whenever this session hosts an agent tab, or one may have left a worker behind, enforce agent egress fail-closed.
       const agents = activeAgentEntries();
-      if (agents.length === 0 && !dispatcher.everHadAgent) {
+      if (agents.length === 0 && !guardsLeftoverWorker(dispatcher, details)) {
         respond({});
         return;
       }
@@ -719,8 +758,8 @@ function ensureSessionDispatcher(session: GuardableSession, webRequest: Guardabl
       respond({});
       return;
     }
-    dispatcher.everHadAgent = true;
-    dispatcher.lastAgentOptions = entry.options;
+    const isDocument = details.resourceType === "mainFrame" || details.resourceType === "subFrame";
+    noteAgentHold(dispatcher, entry, isDocument ? details.url : undefined);
 
     const prevHopUrl = redirectFrom.get(details.id);
     const currentUrl = safeGetUrl(entry.wc, entry.options.fallbackOriginUrl);
@@ -821,12 +860,9 @@ export function attachAgentEgressGuard(
       const webRequest = session?.webRequest;
       if (session && webRequest && typeof webRequest.onBeforeRequest === "function") {
         registeredDispatcher = ensureSessionDispatcher(session, webRequest);
-        registeredEntry = { wc, options };
+        registeredEntry = { wc, options, heldByAgent: false };
         registeredDispatcher.entries.set(wcId, registeredEntry);
-        if (options.isAgent()) {
-          registeredDispatcher.everHadAgent = true;
-          registeredDispatcher.lastAgentOptions = options;
-        }
+        if (options.isAgent()) noteAgentHold(registeredDispatcher, registeredEntry);
       }
     } catch {
       // Ignore destroyed WebContents when reading wc.session.
@@ -839,6 +875,7 @@ export function attachAgentEgressGuard(
     disposed = true;
     if (wcId !== undefined && registeredDispatcher && registeredDispatcher.entries.get(wcId) === registeredEntry) {
       registeredDispatcher.entries.delete(wcId);
+      if (registeredEntry?.heldByAgent === true) registeredDispatcher.agentLeftAt = Date.now();
     }
     try {
       wc.off?.("will-redirect", handleRedirect as never);

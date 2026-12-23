@@ -98,7 +98,15 @@ object GoatPushMessageHandler {
 
     fun onPushBundle(context: Context, extras: Bundle) = onPushData(context, bundleToMap(extras))
 
-    fun onPushData(context: Context, rawData: Map<String, String>, fallbackEventId: String? = null) {
+    fun onPushData(context: Context, data: Map<String, String>, fallbackEventId: String? = null) {
+        if (SealedPushEnvelope.isPresent(data)) SealedPushReceiver.onData(context, data, isAppInForeground)
+        else onReadable(context, data, fallbackEventId)
+    }
+
+    /** [title] is the thread's name and [mark] the alert's place among its key's pushes; only a sealed push has them. */
+    internal fun onReadable(
+        context: Context, rawData: Map<String, String>, fallbackEventId: String? = null, title: String? = null, mark: SealedPushMark? = null,
+    ) {
         val data = rawData.withPairedMachine((context.applicationContext as? GoatNativeApplication)?.coreClient)
         val resolved = GoatDeepLink.resolvePushNotification(data) ?: return
         if (resolved.isSilentDismiss) {
@@ -130,7 +138,7 @@ object GoatPushMessageHandler {
         val privacy = (context.applicationContext as? GoatNativeApplication)
             ?.coreClient?.preferences?.value?.notificationPrivacy
             ?: NotificationPrivacyMode.SAFE_GENERIC
-        PhoneAlertPoster(context = context.applicationContext, foreground = isAppInForeground, pushRegistered = { false })
+        PhoneAlertPoster(context = context.applicationContext, foreground = isAppInForeground, pushRegistered = { false }, mark = mark) { _, _ -> title }
             .onFrame(envId, frame.toString(), privacy)
     }
 

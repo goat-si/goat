@@ -8,7 +8,7 @@ import { derivePendingThreadRequests } from "../state/threadRequests.ts";
 import { presentRunStartHold, presentRunStop } from "../state/threadExecution.ts";
 import { runStopRequested } from "../state/threadWorkflows.ts";
 import { hasMissingPendingRequestCard } from "../state/threadPendingRequestCache.ts";
-import { getGoat2ProjectionFollowUpMode } from "@goat2/client/thread-confirmation";
+import { goat2ThreadConfirmations } from "@goat2/client/thread-confirmation";
 import { deriveGoat2PendingQueueIds } from "./threadProjectionQueue.ts";
 import {
   appendStream,
@@ -394,9 +394,9 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
     expect(state.streaming["shared-id"]).toBe("Run 2 streaming");
 
     const proj = projectGoat2Thread(state, { environmentId: "env-mode" });
-    expect(getGoat2ProjectionFollowUpMode(proj)).toBe("steer");
-    expect(getGoat2ProjectionFollowUpMode({ ...proj }, "env-mode", "t-1")).toBe("steer");
-    expect(getGoat2ProjectionFollowUpMode({ ...proj }, "other-env", "t-1")).toBeUndefined();
+    expect(goat2ThreadConfirmations.getFollowUpMode(proj)).toBe("steer");
+    expect(goat2ThreadConfirmations.getFollowUpMode({ ...proj }, "env-mode", "t-1")).toBe("steer");
+    expect(goat2ThreadConfirmations.getFollowUpMode({ ...proj }, "other-env", "t-1")).toBeUndefined();
     expect(proj.thread.title).toBe("My Thread");
     expect(proj.thread.projectId).toBe("goat2-folder:/repo");
     expect(proj.runs.map((r) => ({ id: r.id, ordinal: r.ordinal, status: r.status }))).toEqual([
@@ -1205,8 +1205,6 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
   });
 
   it("records accepted non-cancelled input clientRequestIds on the projection and omits cancelled inputs", async () => {
-    const { goat2ThreadConfirmations, hasGoat2ConfirmedClientRequestId } =
-      await import("@goat2/client/thread-confirmation");
     goat2ThreadConfirmations.clearForTests();
 
     let state = emptyThreadState("t-confirm");
@@ -1258,7 +1256,7 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
 
     const projection = projectGoat2Thread(state, { environmentId: "env-confirm" });
     expect(
-      hasGoat2ConfirmedClientRequestId({
+      goat2ThreadConfirmations.hasConfirmedClientRequestId({
         environmentId: "env-confirm",
         threadId: "t-confirm",
         projection,
@@ -1266,7 +1264,7 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
       }),
     ).toBe(true);
     expect(
-      hasGoat2ConfirmedClientRequestId({
+      goat2ThreadConfirmations.hasConfirmedClientRequestId({
         environmentId: "env-confirm",
         threadId: "t-confirm",
         projection,
@@ -1274,7 +1272,7 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
       }),
     ).toBe(false);
     expect(
-      hasGoat2ConfirmedClientRequestId({
+      goat2ThreadConfirmations.hasConfirmedClientRequestId({
         environmentId: "env-confirm",
         threadId: "t-confirm",
         projection,
@@ -1725,7 +1723,6 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
     ]);
     expect(queuedRun(projectGoat2Thread(state), "in-int")?.queueHeld).toBe(true);
   });
-
 
   it("deriveGoat2PendingQueueIds tracks reorder positions, checkpoints, activeRunInputIds, and startingInputIds", () => {
     let state = applyThreadEvents(emptyThreadState("t-qids"), "t-qids", [

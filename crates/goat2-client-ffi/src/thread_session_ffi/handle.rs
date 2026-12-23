@@ -606,7 +606,7 @@ impl ThreadSessionHandle {
         Ok(guard.backfill.clear_session(&environment_id, &thread_id))
     }
 
-    /// Exhaustively routes any of the 86 `HostFrame` variants and synchronizes latest-first
+    /// Exhaustively routes any of the 87 `HostFrame` variants and synchronizes latest-first
     /// `replayGap` / `history_backfill` state for `ThreadCaughtUp`, `HistoryBackfill`, and
     /// `ThreadReset` frames under the session handle lock.
     ///

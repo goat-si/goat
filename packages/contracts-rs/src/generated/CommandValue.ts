@@ -158,6 +158,7 @@ import type { ThreadGroup } from "./ThreadGroup.ts";
 import type { ThreadGroupDeleteResult } from "./ThreadGroupDeleteResult.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadLocation } from "./ThreadLocation.ts";
+import type { ThreadOffloadResult } from "./ThreadOffloadResult.ts";
 import type { ThreadPullRequestStatus } from "./ThreadPullRequestStatus.ts";
 import type { ThreadQueueSnapshot } from "./ThreadQueueSnapshot.ts";
 import type { ThreadSearchResults } from "./ThreadSearchResults.ts";
@@ -786,4 +787,8 @@ boardSubscription?: BoardSubscription,
 /**
  * Result of `board_action`.
  */
-boardAction?: BoardWsActionResult, };
+boardAction?: BoardWsActionResult,
+/**
+ * Result of `offload_thread`.
+ */
+threadOffload?: ThreadOffloadResult, };
