@@ -4,6 +4,7 @@ import si.goat.mobile.core.rpc.ParsedThreadPage
 import si.goat.mobile.core.rpc.ThreadPageMerge
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ToolCallStatus
 
@@ -62,9 +63,11 @@ internal object LiveGoatBotPageMerge {
         return shown.asReversed().filter { row ->
             val seq = row.seq ?: 0L
             if (seq > 0L) seq > page.maxSeq && savedSeqs[row.id] != seq
-            else (runs.isStreaming || runs.isDisputed) && row.isRunning() && row.id !in onPage && (row.runId == null || row.runId !in ended)
+            else (runs.isStreaming || runs.isDisputed) && row.isAtWork() && row.id !in onPage && (row.runId == null || row.runId !in ended)
         }
     }
 
-    private fun ThreadFeedItem.isRunning() = isStreaming || toolCall?.status == ToolCallStatus.RUNNING || subagent?.status?.isActive == true
+    /** Also an answer that is still written while a later one already shows as the live one, as in ThreadPageState. */
+    private fun ThreadFeedItem.isAtWork() = isStreaming || toolCall?.status == ToolCallStatus.RUNNING || subagent?.status?.isActive == true ||
+        (kind == ThreadMessageKind.ASSISTANT && runId != null)
 }
