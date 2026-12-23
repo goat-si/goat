@@ -7,7 +7,7 @@ import { useNewThreadTarget } from "../../surfaces.threadColumn.ts";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../../host/wire.ts";
 import { startableSelection, useThreadModelChange, type Selection } from "../../providers/ModelChip.tsx";
-import { onDefaultAccount } from "../../providers/accounts.ts";
+import { onDefaultAccount, paidUnchosen } from "../../providers/accounts.ts";
 import { useProviderLock } from "../../providers/lock.ts";
 import { useDefaultAccounts } from "../../providers/accountView.ts";
 import { interactionModeAvailable } from "../planMode.ts";
@@ -44,18 +44,23 @@ export function useThreadModelSelection({ card, newTarget, providerEntries }: {
       ? onDefault(lastUsedModel)
       : savedDefault && (providerEntries === null || startableSelection(savedDefault, providerEntries, null).ok)
         ? savedDefault
-        : onDefault(firstHealthyProviderSelection(providerEntries));
+        : onDefault(firstHealthyProviderSelection(providerEntries, accountView));
   const newSelection =
     selectionForMachine(pickedNewSelection, selectionMachine, providerEntries, !card && newTarget.machine !== null, localNewChatFallback ?? savedDefault) ??
     (newTarget.machine ? null : localNewChatFallback);
   const displayedSelection = card ? modelChange.selection ?? card.engine.modelSelection : newSelection;
+  // New chats start from the model an open thread uses, but not on an account billed per use that was taken for that thread.
+  const rememberFromThread = (used: Selection) => {
+    const entry = providerEntries?.find((e) => e.instanceId === used.instanceId);
+    if (card && !card.machine && !(entry && providerEntries && paidUnchosen(providerEntries, entry, accountView))) writePersistedLastUsedModel(used);
+  };
   const handleThreadModelChange = modelChange.change
     ? (next: Selection) => {
-        if (card && !card.machine) writePersistedLastUsedModel(next);
+        rememberFromThread(next);
         modelChange.change?.(next);
       }
     : null;
-  return { modelChange, providerLock, setNewSelection, newSelection, displayedSelection, handleThreadModelChange };
+  return { modelChange, providerLock, setNewSelection, newSelection, displayedSelection, handleThreadModelChange, rememberFromThread };
 }
 
 /** Runtime mode and plan mode of a thread column: a new thread's choice, or an open thread's mode applied from its next turn. */

@@ -267,7 +267,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     const approved = await run({ ...setupApproveCommand(card.id, expectedRunId, expectedDigest), ...threadMachine });
     if (!approved.ok) throw new Error((approved.error?.message ? localizeHostError(approved.error.message) : null) ?? webT("worktree.setupRefusal.failed"));
   });
-  const { modelChange, providerLock, setNewSelection, newSelection, displayedSelection, handleThreadModelChange } = useThreadModelSelection({ card, newTarget, providerEntries });
+  const { modelChange, providerLock, setNewSelection, newSelection, displayedSelection, handleThreadModelChange, rememberFromThread } = useThreadModelSelection({ card, newTarget, providerEntries });
   const [accountSwitch, setAccountSwitch] = useState<ReturnType<typeof useThreadModelSelection>["displayedSelection"]>(null);
   const usageMachine = (card ? card.machine : newTarget.machine) ?? null;
   const usage = useProviderUsage(displayedSelection, usageMachine);
@@ -508,7 +508,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       if (refusesInline(outgoingText)) return;
       // Text typed while the approval was being declined stays; failed sends preserve draft + largePastes.
       if (await followUp(card, outgoingText, { ...options, ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}), ...(snapshot.contextRecords.length > 0 ? { contextRecords: snapshot.contextRecords } : {}) })) {
-        if (!card.machine && displayedSelection) writePersistedLastUsedModel(displayedSelection);
+        if (displayedSelection) rememberFromThread(displayedSelection);
         setError(null);
         if (text) composer.recordSent(text);
         composer.clearAfterSend(snapshot.text, snapshot.largePastes);

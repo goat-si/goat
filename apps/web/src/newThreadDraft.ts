@@ -23,7 +23,7 @@ import { readSavedWorkspace, saveWorkspace } from "./newThreadWorkspaceStorage";
 import { folderNameOf } from "./remoteProject";
 import { isAuxiliaryCheckoutRoot, readGroupTarget, recordGroupTarget, type GroupTargetMemoryEntry } from "./sidebar/groupTargetMemory.ts";
 import { trimFolder } from "@goat2/contracts-rs";
-import { isStartableProviderEntry } from "./providers/defaultSelection.ts";
+import { NO_ACCOUNT_VIEW, startsUnasked, type AccountView } from "./providers/accounts.ts";
 // #6109: a new thread can also join a top section (its + opened this draft); that pick lives beside the draft, which
 // the entry holds, so the thread view reading it adds no chunk.
 export { joinStartedThread, pendingTopSectionForStart } from "./sidebar/newThreadSection.ts";
@@ -118,13 +118,15 @@ export function useLastUsedModelSelection(): PersistedModelSelection | null {
   return useSyncExternalStore(subscribeLastUsedModel, readPersistedLastUsedModel, () => null);
 }
 
-/** Safe fallback for NEW-CHAT-MODEL-01: picks the first model from the first healthy enabled provider. */
+/** Safe fallback for NEW-CHAT-MODEL-01: the first model of the first healthy provider account a chat may start on without a
+ * person picking it. None is left when every one is limited, spends credits or bills per use next to a plan. */
 export function firstHealthyProviderSelection(
   entries: ReadonlyArray<ServerProviderEntry> | null | undefined,
+  view: AccountView = NO_ACCOUNT_VIEW,
 ): PersistedModelSelection | null {
   if (!entries || entries.length === 0) return null;
-  const ready = entries.find((e) => isStartableProviderEntry(e) && e.probe.status === "ready" && e.probe.models.length > 0);
-  const enabled = ready ?? entries.find((e) => isStartableProviderEntry(e) && e.probe.models.length > 0);
+  const usable = entries.filter((e) => e.probe.models[0] !== undefined && startsUnasked(entries, e, e.probe.models[0].slug, view));
+  const enabled = usable.find((e) => e.probe.status === "ready") ?? usable[0];
   const firstModel = enabled?.probe.models[0];
   if (!enabled || !firstModel) return null;
   return { instanceId: enabled.instanceId, model: firstModel.slug };

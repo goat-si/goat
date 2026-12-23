@@ -1,7 +1,7 @@
 // What a person can do with the accounts of one provider, and what a change looks like before the host answers it. Loaded
 // with the screens that offer it; which account is the default is in accounts.ts.
 import type { ProviderAccountEdit } from "@goat2/contracts-rs";
-import { NO_ACCOUNT_VIEW, accountRemaining, accountsOf, fullProviderOrder, heldBack, isPaused, leftOut, usesApiKey, type AccountView } from "./accounts.ts";
+import { NO_ACCOUNT_VIEW, accountRemaining, accountsOf, fullProviderOrder, heldBack, isPaused, leftOut, modelLimited, usesApiKey, type AccountView } from "./accounts.ts";
 import { isStartableProviderEntry } from "./defaultSelection.ts";
 import { isProbeChecking, moveProvider } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
@@ -114,11 +114,11 @@ export function accountCredits(e: ServerProviderEntry) {
 export const accountResetCredits = (e: ServerProviderEntry): number => e.usage?.resetCredits?.availableCount ?? 0;
 
 const canTakeOver = (e: ServerProviderEntry, current: string, model: string, now: number, view: AccountView) =>
-  e.instanceId !== current && isStartableProviderEntry(e) && !isPaused(e, view) && !heldBack(e, now) && !isProbeChecking(e.probe) &&
+  e.instanceId !== current && isStartableProviderEntry(e) && !isPaused(e, view) && !heldBack(e, now) && !modelLimited(e, model, now) && !isProbeChecking(e.probe) &&
   e.probe.models.some((m) => m.slug === model || m.aliases?.includes(model) === true);
 
-/** The next account a limited thread can move to: ready to run, not known to be out of room, not billed per use, and
- * offering the model. */
+/** The next account a limited thread can move to: signed in with a plan, not known to be out of room or spending credits,
+ * and offering the model. */
 export function nextOpenAccount(
   accounts: ReadonlyArray<ServerProviderEntry>,
   current: string,
@@ -126,7 +126,8 @@ export function nextOpenAccount(
   now: number,
   view: AccountView = NO_ACCOUNT_VIEW,
 ): ServerProviderEntry | null {
-  return accounts.find((e) => canTakeOver(e, current, model, now, view) && !usesApiKey(e) && accountRemaining(e, now) !== 0) ?? null;
+  return accounts.find((e) => canTakeOver(e, current, model, now, view) && !usesApiKey(e) &&
+    e.probe.auth.status === "authenticated" && e.accountHealth?.status !== "credits_active" && accountRemaining(e, now) !== 0) ?? null;
 }
 
 /** An account of the same provider that bills per use and can run the model: a way on only when the person picks it. */

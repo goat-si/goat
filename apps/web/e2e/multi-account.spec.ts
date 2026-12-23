@@ -154,7 +154,8 @@ for (const scheme of ["light", "dark"] as const) {
     await chip.click();
     const picker = page.locator("[data-model-chip-popup]");
     await picker.locator('[data-rail-provider="codex"]').click();
-    await picker.getByRole("button", { name: "GPT-6.1 Sol", exact: true }).click();
+    // Another model than the one already shown, so the chat is on a chosen account and stays there at the limit.
+    await picker.getByRole("button", { name: "GPT-6.1 Terra", exact: true }).click();
     await page.keyboard.press("Escape");
     await page.evaluate(() => {
       const at = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();

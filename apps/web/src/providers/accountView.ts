@@ -6,7 +6,7 @@ import type { HostSettings, MachineRef, RunningSessionSwitchPolicy } from "@goat
 import { effectiveAutomaticAccountSwitching } from "@goat2/client";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
-import { NO_ACCOUNT_VIEW, type AccountView } from "./accounts.ts";
+import { NO_ACCOUNT_VIEW, UNKNOWN_ACCOUNT_VIEW, type AccountView } from "./accounts.ts";
 
 export interface AccountPrefs {
   /** The chosen default account per driver; a driver without one uses its built-in account. */
@@ -41,6 +41,9 @@ export const readAccountSettings = (s: HostSettings): AccountSettings => ({
 interface Feed { view: AccountView; readonly listeners: Set<() => void>; stop: () => void }
 const feeds = new WeakMap<object, Map<string, Feed>>();
 const feedKey = (machine: MachineRef | null) => machine?.nodeId ?? "";
+/** Before the settings arrive. Another machine may never send them, so its accounts show in the built-in order. */
+const emptyView = (client: HostClient, nodeId: string): AccountView =>
+  nodeId === "" && typeof client.watchSettings === "function" ? UNKNOWN_ACCOUNT_VIEW : NO_ACCOUNT_VIEW;
 
 function subscribeView(client: HostClient, machine: MachineRef | null, notify: () => void): () => void {
   const byMachine = feeds.get(client) ?? new Map<string, Feed>();
@@ -48,16 +51,17 @@ function subscribeView(client: HostClient, machine: MachineRef | null, notify: (
   const key = feedKey(machine);
   let feed = byMachine.get(key);
   if (!feed) {
-    const opened: Feed = { view: NO_ACCOUNT_VIEW, listeners: new Set(), stop: () => {} };
+    const opened: Feed = { view: emptyView(client, key), listeners: new Set(), stop: () => {} };
     feed = opened;
     byMachine.set(key, opened);
     let settings: HostSettings | null = null;
-    let keeps = false;
+    let keeps: boolean | null = null;
     // While a link is down the last answer stands: the default does not change because a machine went offline.
     const update = () => {
       const flag = typeof client.multiAccountSettings === "function" ? client.multiAccountSettings() : false;
       if (flag !== null) keeps = flag;
-      if (settings === null) return;
+      // Settings can come before the host says whether it keeps the accounts.
+      if (settings === null || (keeps === null && key === "")) return;
       const read = keeps ? readAccountSettings(settings) : null;
       const next: AccountView = { order: settings.providerOrder ?? [], accounts: read && { ...read.prefs, policy: read.policy } };
       // Most settings frames change something else, and must not render every chip.
@@ -97,5 +101,5 @@ export function useDefaultAccounts({ elsewhere = false, machine = null }: { read
   const [held, setHeld] = useState(() => ({ client: known ? client : null, nodeId, subscribe: subscriber(known ? client : null, target) }));
   const current = held.client === (known ? client : null) && held.nodeId === nodeId ? held : { client: known ? client : null, nodeId, subscribe: subscriber(known ? client : null, target) };
   if (current !== held) setHeld(current);
-  return useSyncExternalStore(current.subscribe, () => (known && client ? feeds.get(client)?.get(nodeId)?.view : undefined) ?? NO_ACCOUNT_VIEW);
+  return useSyncExternalStore(current.subscribe, () => (known && client ? feeds.get(client)?.get(nodeId)?.view ?? emptyView(client, nodeId) : NO_ACCOUNT_VIEW));
 }

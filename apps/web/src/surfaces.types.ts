@@ -244,6 +244,7 @@ export declare function writePersistedLastUsedModel(selection: PersistedModelSel
 export declare function useLastUsedModelSelection(): PersistedModelSelection | null;
 export declare function firstHealthyProviderSelection(
   entries: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null | undefined,
+  view?: import("./providers/accounts.ts").AccountView,
 ): PersistedModelSelection | null;
 export declare function resetNewThreadWorkspace(): void;
 export declare function targetNewThreadMachine(machine: import("@goat2/contracts-rs").MachineRef | null): void;

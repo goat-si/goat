@@ -20,8 +20,9 @@ const COMMANDS: Readonly<Record<string, string>> = {
   "server.refreshProviders": "refresh_providers",
 };
 
-/** "keepsAccounts": a host with host_status.multiAccountSettings, which takes patch_provider_accounts. */
-export function accountsTestHost(initial: ServerProviderEntry[] = demoProviderEntries("2026-12-22T00:00:00.000Z"), { keepsAccounts = false }: { readonly keepsAccounts?: boolean } = {}) {
+/** "keepsAccounts": a host with host_status.multiAccountSettings, which takes patch_provider_accounts. "late": its settings and
+ * its status come only with arrive(). */
+export function accountsTestHost(initial: ServerProviderEntry[] = demoProviderEntries("2026-12-22T00:00:00.000Z"), { keepsAccounts = false, late = false }: { readonly keepsAccounts?: boolean; readonly late?: boolean } = {}) {
   const fake = new FakeProviders(initial, [], { stepMs: 1 });
   const listeners = new Set<(list: ServerProviderEntry[]) => void>();
   const list = () => fake.entries.map((e) => ({ ...e }));
@@ -86,14 +87,21 @@ export function accountsTestHost(initial: ServerProviderEntry[] = demoProviderEn
     for (const l of settingsListeners) l(settings);
     return { ok: true, value: { providerAccounts: answer.value } };
   });
-  const watchSettings = (l: (s: HostSettings | null) => void) => { settingsListeners.add(l); l(settings); return () => { settingsListeners.delete(l); }; };
+  const here = { settings: !late, status: !late };
+  const statusListeners = new Set<() => void>();
+  const arrive = (part: "settings" | "status") => act(() => {
+    here[part] = true;
+    if (part === "settings") for (const l of settingsListeners) l(settings);
+    else for (const l of statusListeners) l();
+  });
+  const watchSettings = (l: (s: HostSettings | null) => void) => { settingsListeners.add(l); l(here.settings ? settings : null); return () => { settingsListeners.delete(l); }; };
   const client = {
-    ...(keepsAccounts ? { multiAccountSettings: () => true } : {}),
+    ...(keepsAccounts ? { multiAccountSettings: () => (here.status ? true : null) } : {}),
     command,
     watchMachineSettings: (_machine: unknown, l: (feed: object) => void) => watchSettings((s) => l({ status: "live", settings: s })),
     setDocumentHidden: () => {},
     getSnapshot: () => ({ connection: "open" }),
-    subscribe: () => () => {},
+    subscribe: (l: () => void) => { statusListeners.add(l); return () => { statusListeners.delete(l); }; },
     watchSettings,
     updateSettings,
   };
@@ -106,7 +114,7 @@ export function accountsTestHost(initial: ServerProviderEntry[] = demoProviderEn
     </HostProvider>
   );
   return {
-    fake, calls, refuse, command, patches, patchRefusal, gate: (method: string, until: Promise<void>) => { gates.set(method, until); }, reset: (method: string) => { gates.delete(method); lost.delete(method); refuse.delete(method); dropped.delete(method); },
+    fake, calls, refuse, command, arrive, patches, patchRefusal, gate: (method: string, until: Promise<void>) => { gates.set(method, until); }, reset: (method: string) => { gates.delete(method); lost.delete(method); refuse.delete(method); dropped.delete(method); },
     loseRequest: (method: string, until: Promise<void>) => { dropped.set(method, until); }, loseAnswer: (method: string) => { lost.add(method); }, updateSettings, container,
     sent: (method: string) => calls.filter((c) => c.method === method).map((c) => c.payload),
     render: (node: ReactNode) => { root ??= createRoot(container); const r = root; act(() => r.render(wrap(node))); },

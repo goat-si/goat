@@ -34,6 +34,12 @@ PR 2 was merged into this branch, because pushed branches are not rebased here (
 - **Order:** the default comes first, as in the host's own search. API key accounts the host passes over come last. That is
   every one that is not the chosen default while keys are left out, and the built-in one too once a subscription is signed in. Moving an account into the first place makes it the
   default. A paused account and an API key account cannot get there.
+- **An account nobody picked:** a new chat names its account, so the host's rules for unnamed work do not protect it.
+  `startsUnasked` in `accounts.ts` decides for new chats, the first-provider fallback and new bots on another machine. The account
+  needs room for the model, also in the limit of its model family, and must not spend credits. Next to other accounts it must
+  be signed in with a plan or be the chosen default. An API key counts only as the chosen default, or as the first account when
+  every account is a key. When no account is left, the chat asks for a model. A paid account taken in one thread is not
+  remembered for new chats. Until this machine's settings and status have arrived, the remembered account stays.
 - **Rules:** the notes say what the host does today. Automatic switching covers only work that names no account. The host
   leaves it out of its settings while it is on, so an absent value reads as on. With extra
   credits off, a thread already on the account can still spend them, because the host refuses an account by name only when it
@@ -90,4 +96,7 @@ PR 2 was merged into this branch, because pushed branches are not rebased here (
 - NOT RUN: a third review of those four fixes (AGENTS.md allows two rounds).
 - `providers`, `composer-effort`, `model-picker-signin-jump`, `no-provider-picker` and `settings-projects` specs: 34 of 60 fail on
   the base commit, and the same 34 fail here.
+- Third review, asked for by origin, of `60bdf2e386` (everything after `290390c455`): one P1, four P2 and one P3, all fixed. With
+  the default account closed or paused, a new chat could start on an API key account. `newChatAccount.test.tsx` covers each
+  finding, and ten mutations of the new rules are each caught.
 - NOT RUN: packaged desktop app, a live provider sign-in, a second real machine.
