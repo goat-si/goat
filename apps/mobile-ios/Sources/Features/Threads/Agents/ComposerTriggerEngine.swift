@@ -2,10 +2,10 @@ import Foundation
 
 public enum ComposerTriggerKind: String, Sendable, Equatable { case path; case pullRequest = "pull-request"; case slashCommand = "slash-command"; case skill }
 public struct ComposerTrigger: Sendable, Equatable { public var kind: ComposerTriggerKind; public var query: String; public var rangeStart: Int; public var rangeEnd: Int }
-public enum ComposerMentionPrefix: String, Sendable, Equatable { case capability, skill, app, file, thread }
+public enum ComposerMentionPrefix: String, Sendable, Equatable { case capability, skill, app, file, thread, bot }
 public struct ParsedComposerMentionQuery: Sendable, Equatable { public var prefix: ComposerMentionPrefix?; public var query: String; public var rawQuery: String }
 public enum ComposerTriggerAction: Sendable, Equatable { case insert(String); case insertPrefix(String); case clearToken(command: String) }
-public enum ComposerTriggerRowKind: String, Sendable, Equatable { case category, skill, app, thread, file, model, capability, slashCommand, pullRequest }
+public enum ComposerTriggerRowKind: String, Sendable, Equatable { case category, bot, skill, app, thread, file, model, capability, slashCommand, pullRequest }
 public struct ComposerTriggerCandidate: Identifiable, Sendable, Equatable {
     public var id: String
     public var kind: ComposerTriggerRowKind
@@ -17,6 +17,8 @@ public struct ComposerTriggerCandidate: Identifiable, Sendable, Equatable {
     public var isInactive: Bool
     public var isInert: Bool
     public var trailingBadge: String?
+    /// Whose face the row shows, for a bot.
+    public var bot: CrossThreadBot?
 
     public init(
         id: String,
@@ -53,6 +55,8 @@ public struct ComposerTriggerRow: Identifiable, Sendable, Equatable {
     public var isInactive: Bool
     public var isInert: Bool
     public var trailingBadge: String?
+    /// Whose face the row shows, for a bot.
+    public var bot: CrossThreadBot?
 
     public init(
         id: String,

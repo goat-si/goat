@@ -2398,3 +2398,81 @@ jobs:
             echo "- **Outcome**: \`${OUTCOME}\`"
             echo "- **URL**: ${RELEASE_URL}"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  mirror_public:
+    name: Mirror clean release to goat-si/goat
+    needs: [prepare, publish]
+    if: >-
+      !cancelled() && needs.publish.result == 'success' &&
+      needs.prepare.outputs.dry_run == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: goat2-public-mirror
+      cancel-in-progress: false
+    env:
+      SHA: ${{ needs.prepare.outputs.sha }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
+      STAGE: ${{ needs.prepare.outputs.stage }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - name: Checkout trusted mirror script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Mirror clean release to goat-si/goat
+        id: mirror_public
+        continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mirror_args=(
+            scripts/release/mirror-public-release.ts
+            --source-repo goat-si/goat2-releases
+            --target-repo goat-si/goat
+            --tag "$TAG"
+            --version "$VERSION"
+            --channel "$CHANNEL"
+            --sha "$SHA"
+          )
+          if [ "$CHANNEL" = "stable" ] && [ "${STAGE:-stable}" = "rc" ]; then
+            mirror_args+=(--stage rc)
+          fi
+          if ! node "${mirror_args[@]}"; then
+            echo "::warning::Public release mirror to goat-si/goat failed for ${TAG}; canonical goat-si/goat2-releases publish succeeded."
+            exit 1
+          fi
+
+      - name: Write public mirror summary
+        shell: bash
+        env:
+          MIRROR_OUTCOME: ${{ steps.mirror_public.outputs.mirror_outcome }}
+          MIRROR_URL: ${{ steps.mirror_public.outputs.mirror_release_url }}
+          MIRROR_STEP_OUTCOME: ${{ steps.mirror_public.outcome }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## GOAT 2 Public Release Mirror"
+            echo ""
+            echo "- **Tag**: \`${TAG}\`"
+            if [ "${MIRROR_STEP_OUTCOME:-}" = "success" ] && [ -n "${MIRROR_URL:-}" ]; then
+              echo "- **Outcome**: \`${MIRROR_OUTCOME}\`"
+              echo "- **URL**: ${MIRROR_URL}"
+            else
+              echo "- **Outcome**: failed (non-fatal; canonical \`goat-si/goat2-releases\` release is unaffected)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

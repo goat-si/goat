@@ -565,6 +565,7 @@ fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::WsFrames { tab_ref, .. }
         | ScreenTabRequest::Analyze { tab_ref }
         | ScreenTabRequest::WaitForFunction { tab_ref, .. }
+        | ScreenTabRequest::DomSettle { tab_ref, .. }
         | ScreenTabRequest::WaitForDownload { tab_ref, .. }
         | ScreenTabRequest::Pdf { tab_ref, .. }
         | ScreenTabRequest::ExportHar { tab_ref, .. }

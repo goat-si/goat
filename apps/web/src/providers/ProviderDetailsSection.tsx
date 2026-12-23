@@ -1,7 +1,7 @@
 // Settings > Providers > one provider > Details (board 1PBB-2): the settings most people never open. The host takes them
 // with set_provider_instance and lists only the names of what is set, never the values.
 import "../i18n/groups/providers.ts";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { confirmDialog } from "../surfaces.ts";
 import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { ANTIGRAVITY_AUTH_MODES, AntigravityDetailsFields } from "./AntigravityAuthSection.tsx";
@@ -19,6 +19,9 @@ const ACP_DISTRIBUTIONS: ReadonlyArray<readonly [string, { key: WebTranslationKe
 ];
 
 const optionLabel = (label: { key: WebTranslationKey } | { text: string }, tr: (key: WebTranslationKey) => string) => ("key" in label ? tr(label.key) : label.text);
+
+/** What a shell takes as a variable name; the Add button and the hint under it share the rule. */
+const ENV_VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** Match GOAT v1 `CLAUDE_AUTO_COMPACT_WINDOW_PATTERN` (`100_000..=1_000_000`). */
 const CLAUDE_AUTO_COMPACT_WINDOW_PATTERN = /^(?:[1-9]\d{5}|1000000)$/;
@@ -101,6 +104,8 @@ export function ProviderDetailsSection({ e, open, onToggle }: { e: ServerProvide
   }
   const config = e.config ?? [];
   const variables = e.environment ?? [];
+  const varHintId = useId();
+  const badVarName = varName.trim() !== "" && !ENV_VAR_NAME.test(varName.trim());
   const homeKey = HOME_KEYS[e.driver];
   const customHome = homeKey ? config.includes(homeKey) : false;
   const isClaude = e.driver === "claudeAgent";
@@ -128,9 +133,9 @@ export function ProviderDetailsSection({ e, open, onToggle }: { e: ServerProvide
     act.run(key, () => call("goat2.setProviderInstance", { ...wireInstance(e, {}), ...body }));
   const save = () => act.run("name", () => call("goat2.setProviderInstance", wireInstance(e, { displayName: name.trim() || null })));
   // Fields lock while a write is in flight, so a success handler that clears its field never wipes the next entry.
-  const field = (label: string, value: string, set: (v: string) => void, placeholder: string, secret = false) => (
+  const field = (label: string, value: string, set: (v: string) => void, placeholder: string, secret = false, problemId?: string) => (
     <input aria-label={label} value={value} placeholder={placeholder} type={secret ? "password" : "text"} autoComplete="off" onChange={(ev) => set(ev.target.value)}
-      disabled={act.busy !== null}
+      disabled={act.busy !== null} aria-invalid={problemId ? true : undefined} aria-describedby={problemId}
       style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", opacity: act.busy !== null ? 0.6 : 1, ...text(13) }} />
   );
   const selectStyle = {
@@ -302,12 +307,13 @@ export function ProviderDetailsSection({ e, open, onToggle }: { e: ServerProvide
                   <Button label={tr("providers.details.removeVar", { name: v })} onClick={() => void patch(`var-${v}`, { environment: [{ name: v, value: null }] })} disabled={act.busy !== null}>{tr("providers.action.remove")}</Button>
                 </span>
               ))}
-              <span style={{ alignItems: "center", display: "flex", gap: 6 }}>
-                {field(tr("providers.details.varName"), varName, setVarName, "NAME")}
+              <span data-var-name-row="" style={{ alignItems: "center", display: "flex", gap: 6 }}>
+                {field(tr("providers.details.varName"), varName, setVarName, "NAME", false, badVarName ? varHintId : undefined)}
                 {field(tr("providers.details.varValue"), varValue, setVarValue, tr("providers.details.varValuePlaceholder"), true)}
-                <Button disabled={act.busy !== null || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(varName.trim())}
+                <Button disabled={act.busy !== null || !ENV_VAR_NAME.test(varName.trim())}
                   onClick={() => { const nm = varName.trim(); const val = varValue; setVarValue(""); void patch("var-add", { environment: [{ name: nm, value: val, sensitive: true }] }).then((ok) => { if (ok) setVarName(""); }); }}>{tr("providers.action.add")}</Button>
               </span>
+              {badVarName ? <div id={varHintId} data-var-name-hint="" style={text(12, "var(--goat2-danger)")}>{tr("providers.envVar.invalidName")}</div> : null}
             </div>
           </Row>
           <Row

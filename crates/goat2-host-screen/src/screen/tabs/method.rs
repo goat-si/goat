@@ -46,6 +46,8 @@ pub(in crate::screen) enum TabMethod {
     WsFrames,
     Analyze,
     WaitForFunction,
+    /// Only a `tab_batch` step: `route` names no method for it, so a cell cannot call it on its own.
+    DomSettle,
     Pdf,
     ExportHar,
     Route,
@@ -129,6 +131,7 @@ impl TabMethod {
             | Self::WsFrames
             | Self::Analyze
             | Self::WaitForFunction
+            | Self::DomSettle
             | Self::Pdf
             | Self::ExportHar
             | Self::ReadSiteNote => false,

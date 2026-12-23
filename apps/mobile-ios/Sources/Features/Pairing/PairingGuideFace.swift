@@ -5,10 +5,10 @@ import SwiftUI
 /// the first computer is paired. No button waits for it.
 struct PairingGuideFace: View {
     /// The usual size, and the one for smaller screens.
-    static let sizes: [CGFloat] = [96, 72]
+    nonisolated static let sizes: [CGFloat] = [96, 72]
 
     /// The space above the face. A jump goes a little higher and ends below the title.
-    static func top(of size: CGFloat) -> CGFloat { size / 12 }
+    nonisolated static func top(of size: CGFloat) -> CGFloat { size / 12 }
 
     /// Where the scan card is below the first way to sign in, and the text size it was laid out with.
     struct Place: Equatable {

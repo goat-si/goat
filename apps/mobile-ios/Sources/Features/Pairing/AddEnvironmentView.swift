@@ -181,7 +181,7 @@ public struct AddEnvironmentView: View {
 /// The screen's sections in RN order. Split from the container so headless renders can draw it without a scroll view.
 struct AddEnvironmentContent: View {
     static let manualAnchor = "pairing-advanced"
-    static let ways = "pairing-ways"
+    nonisolated static let ways = "pairing-ways"
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: PairingViewModel
     let onOpenSettings: () -> Void

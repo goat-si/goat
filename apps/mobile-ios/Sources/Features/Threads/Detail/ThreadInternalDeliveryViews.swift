@@ -273,6 +273,7 @@ struct ThreadInternalDeliveryCardView: View {
     @Environment(\.goatOpenFeedFile) private var openFeedFile
     @Environment(\.goatOpenThreadReference) private var openThreadReference
     @Environment(\.threadDeliveryContext) private var deliveryContext
+    @Environment(WorkspaceViewModel.self) private var workspace: WorkspaceViewModel?
     let presentation: ThreadInternalDeliveryPresentation
     let timestampLabel: String
     let attachments: [ThreadMessageAttachment]
@@ -475,6 +476,45 @@ struct ThreadInternalDeliveryCardView: View {
     }
 
     var body: some View {
+        if let bot = presentation.senderBot {
+            CrossThreadBotRowView(
+                bot: bot, machineName: presentation.senderMachine, preview: collapsedLine, note: timestampLabel, isExpanded: isExpanded,
+                onToggle: toggleExpanded, onOpen: workspace.map { workspace in { workspace.openBotChat(bot) } },
+                loadAvatar: workspace?.botAvatarLoader
+            ) { report }
+        } else {
+            card
+        }
+    }
+
+    /// One line of another thread's message. Every other delivery keeps its own summary.
+    private var collapsedLine: String {
+        guard presentation.kind == .crossThread else { return presentation.summary }
+        return CrossThreadText.trimmed(CrossThreadText.preview(presentation.body)) ?? presentation.summary
+    }
+
+    @ViewBuilder
+    private var report: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if hasVisibleAttachments {
+                ThreadMessageAttachmentsView(
+                    attachments: attachments,
+                    threadRef: threadRef,
+                    inlineAttachmentIDs: inlineAttachmentIDs
+                )
+            }
+            if !presentation.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ThreadMarkdownRendererView(
+                    markdown: presentation.body,
+                    isMutedProse: false,
+                    insideBorderedSurface: true
+                )
+                .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
+            }
+        }
+    }
+
+    private var card: some View {
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         let sourceTarget = resolveSourceTarget()
         let canOpenSourceThread = openThreadReference != nil && sourceTarget != nil
@@ -486,7 +526,7 @@ struct ThreadInternalDeliveryCardView: View {
         let badge = presentation.watchdogCode?.replacingOccurrences(of: "_", with: " ")
         let isChildWake = presentation.kind == .childWake
 
-        VStack(alignment: .leading, spacing: 0) {
+        return VStack(alignment: .leading, spacing: 0) {
             if isChildWake {
                 childWakeHeader(title: title, target: sourceTarget)
             } else {
@@ -554,14 +594,14 @@ struct ThreadInternalDeliveryCardView: View {
 
             if isChildWake, !isExpanded {
                 EmptyView()
-            } else if !isExpanded, !presentation.summary.isEmpty {
+            } else if !isExpanded, !collapsedLine.isEmpty {
                 Button {
                     toggleExpanded()
                 } label: {
-                    Text(presentation.summary)
+                    Text(collapsedLine)
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(2)
+                        .lineLimit(presentation.kind == .crossThread && !dynamicTypeSize.isAccessibilitySize ? 1 : 2)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 14)
@@ -576,21 +616,7 @@ struct ThreadInternalDeliveryCardView: View {
 
             if isExpanded {
                 VStack(alignment: .leading, spacing: 8) {
-                    if hasVisibleAttachments {
-                        ThreadMessageAttachmentsView(
-                            attachments: attachments,
-                            threadRef: threadRef,
-                            inlineAttachmentIDs: inlineAttachmentIDs
-                        )
-                    }
-                    if !presentation.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        ThreadMarkdownRendererView(
-                            markdown: presentation.body,
-                            isMutedProse: false,
-                            insideBorderedSurface: true
-                        )
-                        .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
-                    }
+                    report
                     if canOpenSourceThread || isChildWake {
                         HStack(spacing: 8) {
                             if canOpenSourceThread {

@@ -79,6 +79,14 @@ struct ThreadMarkdownProseCacheKey: Hashable, Sendable {
     let canOpenFeedMedia: Bool
     let workspaceRoot: String?
 
+    /// Everything but the text is the same, so equal blocks look equal.
+    func hasSameStyle(as other: Self) -> Bool {
+        precomputedDigest == other.precomputedDigest && paletteKey == other.paletteKey && fontSize == other.fontSize
+            && maxWidthBucket == other.maxWidthBucket && isMutedProse == other.isMutedProse
+            && insideBorderedSurface == other.insideBorderedSurface && canOpenFeedFile == other.canOpenFeedFile
+            && canOpenFeedMedia == other.canOpenFeedMedia && workspaceRoot == other.workspaceRoot
+    }
+
     func hash(into hasher: inout Hasher) {
         hasher.combine(segmentHash)
         hasher.combine(precomputedDigest)
