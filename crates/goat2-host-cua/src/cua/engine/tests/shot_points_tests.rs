@@ -381,12 +381,14 @@ async fn an_old_screenshot_record_is_dropped_without_another_call() {
     };
     assert_eq!(records().await, 2);
     tokio::time::pause();
+    // discipline-allow: test-fixed-sleep the clock is paused, so this only moves virtual time
     tokio::time::sleep(Duration::from_secs(61)).await;
     assert_eq!(records().await, 1, "the new record stays");
     // The timer is still running for the one that is left.
     for bound in engine.inner.lock().await.bound.values_mut() {
         bound.last_screenshot_by = Some(("run".into(), long_ago));
     }
+    // discipline-allow: test-fixed-sleep the clock is paused, so this only moves virtual time
     tokio::time::sleep(Duration::from_secs(61)).await;
     assert_eq!(records().await, 0);
     assert!(!engine.inner.lock().await.shot_sweep);

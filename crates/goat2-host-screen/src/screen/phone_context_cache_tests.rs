@@ -747,6 +747,7 @@ async fn an_old_last_screenshot_is_dropped_without_another_call() {
     cache.note_shot(&caller, "phone-1", now, old);
     assert_eq!(cache.last_shot_count(), 1);
     cache.watch_shot_age();
+    // discipline-allow: test-fixed-sleep the clock is paused, so this only moves virtual time
     tokio::time::sleep(std::time::Duration::from_secs(61)).await;
     assert_eq!(cache.last_shot_count(), 0);
 }
