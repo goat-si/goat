@@ -123,6 +123,22 @@ final class Build28LiveTextTests: XCTestCase {
         }
     }
 
+    /// Render math is switched off while the reply is written. The finished part follows too.
+    func testTheMathSettingReachesTheFinishedPart() {
+        let saved = UserDefaults.standard.data(forKey: UserDefaultsPreferenceStorage.key)
+        let model = SettingsAppearancePageModel(preferences: SettingsPreferences(storage: UserDefaultsPreferenceStorage()))
+        defer {
+            model.setMathRenderingEnabled(true)
+            UserDefaults.standard.set(saved, forKey: UserDefaultsPreferenceStorage.key)
+        }
+        model.setMathRenderingEnabled(true)
+        let live = ThreadMarkdownLiveProse()
+        let entries: [ThreadMarkdownProseEntry] = [.block(.paragraph(id: 0, text: "Mean $x$ here")), .block(.paragraph(id: 1, text: "Next"))]
+        XCTAssertFalse(Self.build(entries, live: live).attributedString.string.contains("$x$"))
+        model.setMathRenderingEnabled(false)
+        XCTAssertTrue(Self.build(entries, live: live).attributedString.string.contains("$x$"))
+    }
+
     // MARK: Layout
 
     /// A text laid out by TextKit 2 at the width of a phone.

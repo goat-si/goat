@@ -386,7 +386,8 @@ struct GoatBotFilePreviewSheet: View {
             }
         case .image(let data, _):
             #if canImport(UIKit)
-            Group {
+            // A stack has a width while it is still empty; a group has none, and the picture would wait for it forever.
+            VStack(spacing: 0) {
                 if imageWidth > 0 {
                     GoatOffMainImage(data: data, size: .fitting(width: Int((imageWidth * displayScale).rounded(.up)))) { image in
                         image

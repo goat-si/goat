@@ -47,6 +47,7 @@ extension ThreadMarkdownProseGroupBuilder {
             canOpenFeedMedia: canOpenFeedMedia,
             workspaceRoot: workspaceRoot
         )
+        live?.forgetIfMathChanged()
         if let last = live?.result, last.cacheKey == cacheKey { return last }
         if let cached = cache.get(cacheKey) {
             return cached

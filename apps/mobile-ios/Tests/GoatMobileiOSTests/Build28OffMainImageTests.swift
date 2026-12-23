@@ -1,7 +1,9 @@
 import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
-#if canImport(AppKit) && !canImport(UIKit)
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
 import AppKit
 #endif
 
@@ -85,6 +87,56 @@ final class Build28OffMainImageTests: XCTestCase {
         XCTAssertEqual(passes, 51)
         XCTAssertEqual(reads.total, 1)
         XCTAssertFalse(reads.touchedMain)
+    }
+    #endif
+
+    #if canImport(UIKit)
+    /// Shows a screen until it draws something red, the colour of the test pictures.
+    private func drawsRed(_ view: some View) async -> Bool {
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 800))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        for _ in 0..<150 {
+            try? await Task.sleep(for: .milliseconds(20))  // discipline-allow: test-fixed-sleep bounded poll
+            window.layoutIfNeeded()
+            let picture = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { host.view.layer.render(in: $0.cgContext) }
+            guard let image = picture.cgImage else { continue }
+            var pixels = [UInt8](repeating: 0, count: 390 * 800 * 4)
+            pixels.withUnsafeMutableBytes { buffer in
+                CGContext(
+                    data: buffer.baseAddress, width: 390, height: 800, bitsPerComponent: 8, bytesPerRow: 390 * 4,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )?.draw(image, in: CGRect(x: 0, y: 0, width: 390, height: 800))
+            }
+            let red = stride(from: 0, to: pixels.count, by: 4).filter { pixels[$0] > 200 && pixels[$0 + 1] < 60 && pixels[$0 + 2] < 60 }.count
+            if red > 1_000 { return true }
+        }
+        return false
+    }
+
+    func testAPictureFromABotsFilesIsShown() async throws {
+        let file = GoatBotArtifactFile(relativePath: "shots/red.png", sizeBytes: nil, modifiedAt: Date(timeIntervalSince1970: 0))
+        let state = GoatBotPresentedFilePreview(file: file, isLoading: false, preview: .image(try png(600, 300), mimeType: "image/png"))
+        let shown = await drawsRed(GoatBotFilePreviewSheet(state: state, onClose: {}, onRetry: {}, onOpenArtifactViewer: nil))
+        XCTAssertTrue(shown)
+    }
+
+    func testTheFullScreenPictureIsShown() async throws {
+        let shown = await drawsRed(FullScreenFileImage(state: .image(try png(600, 300)), close: {}, retry: {}))
+        XCTAssertTrue(shown)
+    }
+
+    func testAPickedPhotoIsShownInItsTile() async throws {
+        let data = try png(300, 300)
+        let item = ComposerAttachmentItem(
+            id: "a", fileName: "shot.png", mimeType: "image/png", sizeLabel: "1 KB", localURI: "file:///tmp/b28-\(UUID().uuidString).png"
+        )
+        let shown = await drawsRed(GoatBotAttachmentStrip(attachments: [item], staticLayout: false, onRemove: { _ in }, readFile: { _ in data }))
+        XCTAssertTrue(shown)
     }
     #endif
 }

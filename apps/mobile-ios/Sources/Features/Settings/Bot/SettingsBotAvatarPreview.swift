@@ -22,9 +22,12 @@ struct SettingsBotAvatarPreview: View {
             do {
                 let data = try await model.loadAvatar(path: path)
                 let fill = GoatPictureSize.filling(side: Int((size * displayScale).rounded(.up)))
-                picture = await GoatImageCache.shared.decode(data: data, maxPixelDimension: fill.longerSide(of: data))
-                failed = picture == nil
-            } catch { failed = true }
+                let decoded = await GoatImageCache.shared.decode(data: data, maxPixelDimension: fill.longerSide(of: data))
+                // Another picture was chosen meanwhile.
+                guard !Task.isCancelled else { return }
+                picture = decoded
+                failed = decoded == nil
+            } catch { if !Task.isCancelled { failed = true } }
         }
     }
 }

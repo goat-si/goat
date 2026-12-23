@@ -35,6 +35,18 @@ final class ThreadMarkdownLiveProse {
     private var spansInUse: [String: [MarkdownInlineSpan]] = [:]
     private var sizeCache: SelectableMarkdownSizeCache?
     private var sizedKey: ThreadMarkdownProseCacheKey?
+    private var rendersMath = GoatReadingPreferences.shared.rendersMath
+
+    /// Settings > Render math draws the same text in another way, and no key names that choice.
+    func forgetIfMathChanged() {
+        let now = GoatReadingPreferences.shared.rendersMath
+        guard now != rendersMath else { return }
+        rendersMath = now
+        result = nil
+        stops = []
+        spans = [:]
+        sizedKey = nil
+    }
 
     /// How many leading blocks the last text shares with `key`. The last block of either text is never shared, because it is
     /// the only one without a line break behind it.

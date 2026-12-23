@@ -162,6 +162,23 @@ final class Build28LiveTextViewTests: XCTestCase {
         Build28LiveTextTests.build([.block(.paragraph(id: 0, text: text))])
     }
 
+    /// The view holds its TextKit objects, and nothing holds the view.
+    func testAViewThatLeavesIsFreed() {
+        weak var view: GoatSelectableProseUITextView?
+        weak var content: NSTextContentStorage?
+        autoreleasepool {
+            let endless = GoatSelectableProseUITextView.endless()
+            endless.attributedText = NSAttributedString(string: "Some words")
+            endless.syncTextLayoutIfNeeded(width: 300)
+            XCTAssertNotNil(endless.textLayoutManager?.textContentManager)
+            XCTAssertEqual(endless.textStorage.string, "Some words")
+            view = endless
+            content = endless.ownContent
+        }
+        XCTAssertNil(view)
+        XCTAssertNil(content)
+    }
+
     /// The phone is turned while the reply is written.
     func testANewWidthWrapsTheGrownText() throws {
         let grown = Cell(appends: true), replaced = Cell(appends: false)
