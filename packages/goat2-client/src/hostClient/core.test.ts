@@ -769,11 +769,11 @@ it("ignores output after an attach's end and keeps the restarted shell's, whatev
 
 describe("a steady card feed", () => {
   const cursor = (cardSeq: number) => ({ epoch: "e", cardSeq });
-  const cached = () => {
+  const cached = (stored: unknown = null) => {
     const saves: unknown[] = [];
     const lazy: Array<() => unknown> = [];
     const cache = {
-      load: () => null,
+      load: () => stored,
       save: (snapshot: unknown) => { saves.push(snapshot); },
       saveLazily: (build: () => unknown) => { lazy.push(build); },
       flush: vi.fn(),
@@ -844,6 +844,15 @@ describe("a steady card feed", () => {
     deliver({ type: "error", subId: view.subId!, code: "thread_not_found", message: "gone" } as never);
     expect(client.getSnapshot().state.threads["t2"]!.subscriptionError).toBeTruthy();
     expect(lazy.at(-1)!()).toMatchObject({ cards: { t1: { id: "t1" } } });
+  });
+
+  it("saves on a cold start before the first sync: the cards from the cache are whole", () => {
+    const { client, deliver, saves } = cached({ cards: { t1: card("t1") }, bots: {}, lines: {} });
+    client.watchThread("t1");
+    const subId = client.getSnapshot().state.threads["t1"]!.subId!;
+    deliver({ type: "thread_caught_up", subId, threadId: "t1", cursor: { epoch: "s", seq: 0 } } as never);
+    expect(client.getSnapshot().state.cardsCaughtUp).toBe(false);
+    expect(saves.at(-1)).toMatchObject({ cards: { t1: { id: "t1" } } });
   });
 
   it("flushes a waiting save when the client closes and writes nothing for a refused device", () => {

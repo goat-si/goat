@@ -1,6 +1,6 @@
 // HostClient layer 1: the published snapshot, card publishing and card watchers, change notification, the local cache write
 // and the raw frame send. The card draft, the card watcher clock and the cache payload live in @goat2/client snapshotCache.ts.
-import { cardsSettled, publishCardRevision } from "../cardSync.ts";
+import { publishCardRevision } from "../cardSync.ts";
 import type { ChunkedCowWrite, TextAppendHostFrame } from "../chunkedCow.ts";
 import { clearEndedThreadTransient, type HostState, type ThreadView } from "../hostStore.ts";
 import type { ClientFrame, ThreadCard } from "@goat2/contracts-rs";
@@ -297,7 +297,7 @@ export abstract class HostClientSnapshot extends HostClientState {
    * refuseConnection, keptPerComputerStore.ts:170-178, purges what was kept and starts the reads over). Waiting, pinned
    * and bot cards first, then running ones, then the newest (@goat2/client cardCache.ts). */
   protected saveCache() {
-    if (!this.cache || this.snapshot.accessRefused || !cardsSettled(this.snapshot.state)) return;
+    if (!this.cache || this.snapshot.accessRefused || this.cardsDropped) return;
     this.cache.save(this.cachePayload());
   }
 
@@ -311,7 +311,7 @@ export abstract class HostClientSnapshot extends HostClientState {
     this.cache.saveLazily(() => {
       const { state, accessRefused } = this.snapshot;
       const replaying = Object.values(state.threads).some((view) => view.subId !== null && !view.subscriptionError && !view.caughtUp && view.lines.length === 0);
-      return accessRefused || !cardsSettled(state) || replaying ? null : this.cachePayload();
+      return accessRefused || this.cardsDropped || replaying ? null : this.cachePayload();
     });
   }
 
