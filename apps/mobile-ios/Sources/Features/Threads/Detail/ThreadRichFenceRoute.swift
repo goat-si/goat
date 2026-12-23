@@ -112,6 +112,7 @@ struct ThreadFencedBlockView: View {
         switch ThreadRichFenceRoute.route(language: language, isClosed: isClosed) {
         case .chart:
             Self.chartCard(info: language, code: code, isClosed: isClosed)
+                .artifactSaveable(.chart, source: code, title: ThreadRichFenceRoute.fenceTitle(language), isFinal: isClosed)
         case .liveHtml:
             LiveHtmlWebView(
                 fragment: code,
@@ -120,8 +121,10 @@ struct ThreadFencedBlockView: View {
                 onOpenExternalURL: { openURL($0) },
                 onSendPrompt: Self.promptHandler(sendPrompt ?? threadContext.map { .thread($0.viewModel) })
             )
+            .artifactSaveable(.liveHtml, source: code, title: ThreadRichFenceRoute.fenceTitle(language), isFinal: isClosed)
         case .mermaid:
             MermaidDiagramView(source: code)
+                .artifactSaveable(.mermaid, source: code)
         case .math:
             NativeMathBlockView(
                 latex: code.trimmingCharacters(in: .whitespacesAndNewlines),
