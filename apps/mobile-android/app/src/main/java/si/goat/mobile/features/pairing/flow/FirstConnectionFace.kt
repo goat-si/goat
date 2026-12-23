@@ -84,16 +84,26 @@ internal class FirstConnectionRoom {
     var greeting by mutableStateOf<GreetingSize?>(null)
         private set
 
-    fun decide(density: Density, bottomInset: Int) {
+    /** What [greeting] was chosen for. */
+    var space: Space? = null
+        private set
+
+    data class Space(val widthDp: Int, val heightDp: Int, val bottomInset: Int, val density: Float, val fontScale: Float)
+
+    /** [isScanning] says that the camera is in the scan card, which makes it taller than at rest. */
+    fun decide(space: Space, isScanning: Boolean) {
         val page = page?.takeIf { it.isAttached } ?: return
         val content = content?.takeIf { it.isAttached } ?: return
         val card = scanCard?.takeIf { it.isAttached } ?: return
+        val density = Density(space.density, space.fontScale)
+        val cardHeight = if (isScanning) minOf(card.size.height, with(density) { ScanCardMinHeight.roundToPx() }) else card.size.height
         // Its place in the page without a face, however far the page is scrolled.
-        val cardEnd = content.localPositionOf(card, Offset.Zero).y + card.size.height - (greeting?.height(density) ?: 0f)
-        val fold = page.size.height - bottomInset
+        val cardEnd = content.localPositionOf(card, Offset.Zero).y + cardHeight - (greeting?.height(density) ?: 0f)
+        val fold = page.size.height - space.bottomInset
         greeting = GreetingSize.entries.firstOrNull {
-            density.fontScale <= MAX_FONT_SCALE && cardEnd + it.height(density) + with(density) { it.visibleBelowCard.toPx() } <= fold
+            space.fontScale <= MAX_FONT_SCALE && cardEnd + it.height(density) + with(density) { it.visibleBelowCard.toPx() } <= fold
         }
+        this.space = space
     }
 
     private fun GreetingSize.height(density: Density): Float =
@@ -102,21 +112,23 @@ internal class FirstConnectionRoom {
 
 /**
  * The sign in buttons and the whole scan card stay on screen without scrolling, or the face is smaller, or it is left out.
- * Decided once for a screen, its bars and a text size, and only while the page is at rest, so pairing and the keyboard do
- * not change it.
+ * Decided once for a screen, its bars and a text size, so pairing, the camera and the keyboard do not change it. A screen
+ * that changes during pairing is decided for when the page is at rest again.
  */
 @Composable
-internal fun rememberFirstConnectionRoom(isFirstConnection: Boolean, isAtRest: Boolean): FirstConnectionRoom {
+internal fun rememberFirstConnectionRoom(isFirstConnection: Boolean, isAtRest: Boolean, isScanning: Boolean): FirstConnectionRoom {
     val room = remember { FirstConnectionRoom() }
     val density = LocalDensity.current
     val screen = LocalConfiguration.current
-    val bottomInset = WindowInsets.navigationBars.getBottom(density)
-    val rests by rememberUpdatedState(isAtRest)
-    LaunchedEffect(isFirstConnection, density, screen.screenHeightDp, screen.screenWidthDp, bottomInset) {
-        if (!isFirstConnection) return@LaunchedEffect
+    val space = FirstConnectionRoom.Space(
+        screen.screenWidthDp, screen.screenHeightDp, WindowInsets.navigationBars.getBottom(density), density.density, density.fontScale,
+    )
+    val scans by rememberUpdatedState(isScanning)
+    LaunchedEffect(isFirstConnection, isAtRest, space) {
+        if (!isFirstConnection || !isAtRest || room.space == space) return@LaunchedEffect
         // The page has its new places after this frame.
         withFrameNanos { }
-        if (rests) room.decide(density, bottomInset)
+        room.decide(space, scans)
     }
     return room
 }
@@ -147,6 +159,10 @@ internal val PairingRouteUiState.isReachingComputer: Boolean
 
 /** Pairing has begun, so nobody finds the face asleep, however early the first step comes. */
 internal val PairingRouteUiState.hasBegunPairing: Boolean get() = isSubmitting || penView != null
+
+/** No card about a pairing, a link or an error is above the ways to connect. */
+internal val PairingRouteUiState.showsOnlyWaysToConnect: Boolean
+    get() = !isSubmitting && displayedPenView == null && penError == null && incomingPenLink == null
 
 /** While both show the code, the face is awake and looks at the field for it (section 3.6). */
 internal fun PairingRouteUiState.greeting(isAwake: Boolean, hasCelebrated: Boolean): BotFaceState = when {

@@ -64,7 +64,7 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 /** Mirrors RN `CameraPermissionState` (`PairingScanCard.tsx`). */
 enum class CameraPermissionState { UNDETERMINED, GRANTED, DENIED, RESTRICTED }
 
-private val ScanCardMinHeight = 240.dp
+internal val ScanCardMinHeight = 240.dp
 private val ScanReticleSize = 148.dp
 private val ScanReticleTop = 28.dp
 private val ScanReticleRadius = 26.dp
@@ -144,7 +144,7 @@ fun PairingScanCard(
             onOpenSettings = onOpenSettings,
             onPasteLink = onPasteLink,
             onEnterManual = onEnterManual,
-            modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            modifier = modifier.then(cardModifier).semantics { liveRegion = LiveRegionMode.Polite },
         )
         return
     }

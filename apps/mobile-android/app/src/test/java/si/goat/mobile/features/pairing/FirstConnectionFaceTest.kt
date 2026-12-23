@@ -1,5 +1,7 @@
 package si.goat.mobile.features.pairing
 
+import android.Manifest
+import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.pm.PackageManager
@@ -136,7 +138,9 @@ class FirstConnectionFaceTest {
         shadowOf(Looper.getMainLooper()).idle()
         clock.sendFrame(nanos)
         shadowOf(Looper.getMainLooper()).idle()
-        view.draw(Canvas(Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)))
+        // A camera picture cannot be drawn into a bitmap.
+        if (text("Cancel scan").isEmpty()) view.draw(Canvas(Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)))
+        else roots(view).forEach { it.measureAndLayoutForTest() }
         eachFrame()
     }
 
@@ -236,6 +240,53 @@ class FirstConnectionFaceTest {
         assertEquals(72, checkNotNull(face()).size.height)
         cover(statusBar = 24, navigationBar = 24)
         assertEquals(96, checkNotNull(face()).size.height)
+    }
+
+    @Test fun aCameraThatIsAlreadyAllowedDoesNotKeepTheFaceAway() {
+        shadowOf(RuntimeEnvironment.getApplication() as Application).grantPermissions(Manifest.permission.CAMERA)
+        open(Host(), statusBar = 24, navigationBar = 24)
+        assertTrue("the camera is on", text("Cancel scan").isNotEmpty())
+        val before = places("Pair a machine", "Continue with Google")
+        assertEquals(96, checkNotNull(face()).size.height)
+        click("Cancel scan")
+        assertEquals(before, places("Pair a machine", "Continue with Google"))
+        assertTrue("the whole scan card", button("Tap to scan").end <= view.height - bottomBar)
+    }
+
+    private fun pair() {
+        controller.get().getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("link", PEN_LINK))
+        click("Paste pairing link")
+    }
+
+    @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun aScreenThatLostRoomDuringPairingHasASmallerFaceAfterwards() {
+        open(Host(), statusBar = 24, navigationBar = 24)
+        pair()
+        cover(statusBar = 24, navigationBar = 130)
+        assertEquals("nothing jumps during pairing", 96, checkNotNull(face()).size.height)
+        click("Cancel")
+        assertEquals(72, checkNotNull(face()).size.height)
+    }
+
+    @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun aScreenThatGotRoomDuringPairingHasAFaceAfterwards() {
+        open(Host(), statusBar = 24, navigationBar = 330)
+        assertEquals(null, face())
+        pair()
+        cover(statusBar = 24, navigationBar = 24)
+        assertEquals("nothing jumps during pairing", null, face())
+        click("Cancel")
+        assertEquals(96, checkNotNull(face()).size.height)
+    }
+
+    @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun aRefusedCameraDoesNotStopTheFaceFromFollowingTheScreen() {
+        open(Host(), statusBar = 24, navigationBar = 24)
+        click("Tap to scan")
+        val asked = shadowOf(controller.get()).lastRequestedPermission
+        controller.get().onRequestPermissionsResult(asked.requestCode, asked.requestedPermissions, IntArray(asked.requestedPermissions.size) { PackageManager.PERMISSION_DENIED })
+        settle()
+        assertTrue(text("Camera access is turned off").isNotEmpty())
+        assertEquals(96, checkNotNull(face()).size.height)
+        cover(statusBar = 24, navigationBar = 330)
+        assertEquals(null, face())
     }
 
     @Test fun largeTextKeepsTodaysPage() {
