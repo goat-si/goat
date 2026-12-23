@@ -72,15 +72,26 @@ remembered for masking, and the browser test waits for every frame before it cou
 - `unroute` takes no agent lease, so another thread's lease cannot keep a page on mocked answers.
 - An attached frame's address and parent are always recorded, which covers the external-tab case of #7073.
 
+## Merge with `goat2` at `17c6ac7a24`
+
+#7078 changed how secrets and sensitive hosts are modelled. Both sides are kept, with these choices:
+
+- A child frame's cookies carry their names and follow the same rule as the tab's: a preference is no secret.
+- `logs` still reads the tab's values, then the child frames', then the remembered ones, now with the shared redactor.
+- Tracked requests of child frames keep their session in the key and use the new cap that drops the oldest one.
+- Frames are fenced by #7078's host label list at any label except the last, because "id" is also a country's domain.
+- A screenshot point is refused as `stale_reference` after a tab update or lost events, as both clear the scale.
+- External tabs still start no proxy. New proxies for GOAT's own browser use #7078's per-endpoint loopback grants.
+
 ## Proof
 
 On the merged code:
 
-- `cargo test -p goat2-host-screen`: 943 passed, 1 failed, 1 ignored (it needs a signed-in Aside app). The failure is
-  `a_function_wait_is_read_only_bounded_and_masked` from #7073. It fails the same way on `goat2` at `04f0236463` without this
-  branch, on the same Linux machine with Chrome 157. Before the merge: 903 passed, 0 failed, 1 ignored.
-- `direct_cdp/oopif_tests.rs` passed 40 of 40 runs. It drives a real Chromium with nested same-origin frames, a stretched
-  frame, a cross-site frame that holds its own checkout, and a fenced one.
+- `cargo test -p goat2-host-screen`: 979 passed, 1 failed, 1 ignored (it needs a signed-in Aside app). The failure is
+  `a_function_wait_is_read_only_bounded_and_masked` from #7073. It fails the same way on `goat2` at `17c6ac7a24` without this
+  branch, on the same Linux machine with Chrome 157.
+- `direct_cdp/oopif_tests.rs` and `direct_cdp/external_tab_tests.rs` passed 20 of 20 runs. The first drives a real Chromium with
+  nested same-origin frames, a stretched frame, a cross-site frame that holds its own checkout, and a fenced one.
 - `cargo clippy -p goat2-host-screen --all-targets -- -D warnings`: exit 0.
 - `cargo check -p goat2-host -p goat2-host-ws --tests`: exit 0.
 - `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
