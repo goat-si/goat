@@ -54,7 +54,8 @@ impl SecretScrubber {
             .map(Vec::len)
             .max()
             .unwrap_or(0)
-            .max(secret.len() * MAX_ESCAPE);
+            .max(secret.len())
+            * MAX_ESCAPE;
         Self {
             texts,
             patterns,
@@ -113,10 +114,10 @@ impl SecretScrubber {
             .find_map(|text| escaped_length(input, text))
             .or_else(|| texts.clone().find_map(|text| hex_length(input, text)))
             .or_else(|| {
+                // Base64 holds slashes, which JSON and URLs may escape.
                 self.patterns
                     .iter()
-                    .find(|pattern| input.starts_with(pattern))
-                    .map(Vec::len)
+                    .find_map(|pattern| escaped_length(input, pattern))
             })
     }
 }

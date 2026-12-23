@@ -395,10 +395,15 @@ where
             }
             let scrubbed_name = scrubber.scrub_text(name.as_str());
             let scrubbed_value = scrubber.scrub_bytes(value.as_bytes());
-            output_headers.insert(
-                scrubbed_name,
-                String::from_utf8_lossy(&scrubbed_value).into_owned(),
-            );
+            let scrubbed_value = String::from_utf8_lossy(&scrubbed_value);
+            // A repeated header is one list, as HTTP defines it.
+            output_headers
+                .entry(scrubbed_name)
+                .and_modify(|value: &mut String| {
+                    value.push_str(", ");
+                    value.push_str(&scrubbed_value);
+                })
+                .or_insert_with(|| scrubbed_value.clone().into_owned());
         }
         Ok(SecretFetchResponse {
             status: response.status().as_u16(),
@@ -485,15 +490,14 @@ fn validate_binding(
 
 fn validate_path_prefix(path: &str, prefix: &str) -> Result<(), SecretFetchError> {
     let lower = path.to_ascii_lowercase();
+    let base = prefix.strip_suffix('/').unwrap_or(prefix);
     if lower.contains("%2f")
         || lower.contains("%5c")
         || path.split('/').any(|part| part == "." || part == "..")
-        || prefix.is_empty()
         || !prefix.starts_with('/')
-        || (path != prefix
-            && !path
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.starts_with('/')))
+        || !path
+            .strip_prefix(base)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     {
         return Err(SecretFetchError::HostNotAllowed);
     }
@@ -601,7 +605,13 @@ fn render_headers(
         if template.contains("{{basic}}") && basic.is_none() {
             return Err(SecretFetchError::PlaceholderRefused);
         }
-        let mut bytes = Zeroizing::new(Vec::new());
+        // Reserved up front: a buffer that grows leaves a copy of the secret in the memory it gives back.
+        let longest = basic
+            .as_ref()
+            .map_or(0, |value| value.0.len())
+            .max(secret.0.len());
+        let holes = template.matches("{{").count();
+        let mut bytes = Zeroizing::new(Vec::with_capacity(template.len() + holes * longest));
         let mut rest = template.as_bytes();
         while let Some(pos) = rest.windows(2).position(|window| window == b"{{") {
             bytes.extend_from_slice(&rest[..pos]);

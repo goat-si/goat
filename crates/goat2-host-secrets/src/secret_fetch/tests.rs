@@ -540,3 +540,61 @@ async fn a_cut_response_keeps_whole_characters_and_an_exact_fit_is_not_cut() {
         let _ = server.await;
     }
 }
+
+#[test]
+fn base64_with_escaped_slashes_is_scrubbed() {
+    // "ab:12?45678" holds a slash in Base64, and JSON may write it as \/ or \u002f.
+    let scrubber = SecretScrubber::new(b"12?45678", Some("ab"));
+    let plain = "YWI6MTI/NDU2Nzg=";
+    for form in [
+        plain.to_owned(),
+        plain.replace('/', r"\/"),
+        plain.replace('/', r"\u002f"),
+        plain.replace('/', "%2F").replace('=', "%3D"),
+    ] {
+        assert_eq!(scrubber.scrub_text(&form), "[REDACTED]", "{form}");
+        for split in 0..form.len() {
+            let mut split_scrubber = SecretScrubber::new(b"12?45678", Some("ab"));
+            let mut out = Vec::new();
+            split_scrubber.push(&form.as_bytes()[..split], &mut out);
+            split_scrubber.push(&form.as_bytes()[split..], &mut out);
+            split_scrubber.finish(&mut out, false);
+            assert_eq!(out, b"[REDACTED]", "{form} at {split}");
+        }
+    }
+}
+
+#[test]
+fn a_path_prefix_may_end_in_a_slash_and_the_root_allows_every_path() {
+    for (path, prefix, allowed) in [
+        ("/v1/items", "/", true),
+        ("/", "/", true),
+        ("/v1/items", "/v1/", true),
+        ("/v1/", "/v1/", true),
+        ("/v10/items", "/v1/", false),
+        ("/v10", "/v1", false),
+    ] {
+        assert_eq!(
+            validate_path_prefix(path, prefix).is_ok(),
+            allowed,
+            "{path} {prefix}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_repeated_response_header_keeps_every_value() {
+    let (address, root, server) = tls_server(
+        b"HTTP/1.1 200 OK\r\nLink: <a>\r\nLink: <marker-secret>\r\nContent-Length: 0\r\n\r\n",
+    )
+    .await;
+    let (vault, resolver, request) = local_request(address, "/v1");
+    let response = fetch_with_policy(&vault, &resolver, request, |_| true, trust(root))
+        .await
+        .unwrap();
+    assert_eq!(
+        response.headers.get("link").map(String::as_str),
+        Some("<a>, <[REDACTED]>")
+    );
+    let _ = server.await;
+}
