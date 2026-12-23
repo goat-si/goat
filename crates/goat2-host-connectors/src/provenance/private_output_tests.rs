@@ -184,3 +184,60 @@ fn links_are_followed_over_any_distance_in_both_directions() {
         assert!(!svc.has_linked_private_output(thread, links), "{thread}");
     }
 }
+
+#[test]
+fn transient_unreadable_marks_retry_and_distinguish_confirmed_marks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    // Block reads with a directory in the mark file's place.
+    fs::create_dir(&path).unwrap();
+    let svc = ConnectorService::open(dir.path()).unwrap();
+
+    // Fail closed on memory, but do NOT claim a confirmed mark for unrelated threads.
+    let status = svc.linked_private_output_status("thr-plain", Vec::new);
+    assert_eq!(status, PrivateOutputStatus::Unreadable);
+    assert!(status.blocks_memory());
+    assert!(!status.is_confirmed_mark());
+    assert!(svc.has_private_output("thr-plain"));
+
+    // An in-memory mark added while unreadable is still recognized directly and across links.
+    svc.mark_private_output(["thr-parent"]);
+    assert_eq!(
+        svc.linked_private_output_status("thr-parent", Vec::new),
+        PrivateOutputStatus::Marked
+    );
+    assert_eq!(
+        svc.linked_private_output_status("thr-child", || vec![(
+            "thr-child".into(),
+            "thr-parent".into()
+        )]),
+        PrivateOutputStatus::Marked
+    );
+    assert_eq!(
+        svc.linked_private_output_status("thr-plain", Vec::new),
+        PrivateOutputStatus::Unreadable
+    );
+
+    // Once the transient read error clears and the real disk file is readable, the next check
+    // retries reading, loads prior disk marks, and clears the unreadable flag.
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, "thr-disk\n").unwrap();
+    assert_eq!(
+        svc.linked_private_output_status("thr-plain", Vec::new),
+        PrivateOutputStatus::Clean
+    );
+    assert!(!svc.has_private_output("thr-plain"));
+    assert_eq!(
+        svc.linked_private_output_status("thr-disk", Vec::new),
+        PrivateOutputStatus::Marked
+    );
+    assert_eq!(
+        svc.linked_private_output_status("thr-parent", Vec::new),
+        PrivateOutputStatus::Marked
+    );
+    // And the mark recorded during the unreadable window was flushed to disk on recovery.
+    let reopened = ConnectorService::open(dir.path()).unwrap();
+    assert!(reopened.has_private_output("thr-parent"));
+    assert!(reopened.has_private_output("thr-disk"));
+    assert!(!reopened.has_private_output("thr-plain"));
+}

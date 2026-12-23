@@ -141,6 +141,20 @@ async fn a_connector_is_known_by_the_name_engines_see() {
     assert!(!marked(&t, &renamed));
     use_tool(&t, &renamed, "mcp__work_goat__list_events").await;
     assert!(marked(&t, &renamed));
+
+    // OpenCode spells MCP tools as `<server>_<tool>` (e.g. `work_goat_list_events` or `work_list_events`).
+    let opencode_goat = start_user_thread(&t, "opencode-goat", Some("go")).await;
+    eventually("opencode_goat running", || running(&t, &opencode_goat)).await;
+    use_tool(&t, &opencode_goat, "wiki_goat_search").await;
+    use_tool(&t, &opencode_goat, "worker_list_events").await;
+    assert!(!marked(&t, &opencode_goat));
+    use_tool(&t, &opencode_goat, "work_goat_list_events").await;
+    assert!(marked(&t, &opencode_goat));
+
+    let opencode_plain = start_user_thread(&t, "opencode-plain", Some("go")).await;
+    eventually("opencode_plain running", || running(&t, &opencode_plain)).await;
+    use_tool(&t, &opencode_plain, "work_list_events").await;
+    assert!(marked(&t, &opencode_plain));
 }
 
 #[tokio::test]
@@ -282,4 +296,223 @@ async fn content_a_child_or_a_read_brought_in_counts_too() {
     assert!(matches!(read, SurfaceResult::Ok { .. }), "{read:?}");
     finish(&t, keep.path(), &reader, answer, "bullet points").await;
     assert!(!memory(keep.path()).contains("EVENT_CANARY"));
+}
+
+#[tokio::test]
+async fn child_and_side_chat_first_turn_thread_send_carries_mark_to_recipient() {
+    let keep = tempfile::tempdir().unwrap();
+    let t = open_at(keep.path(), None, FakeEngine::new(manual()), 1).await;
+
+    // Parent reads private Google Workspace output.
+    let parent = start_user_thread(&t, "parent", Some("Check calendar.")).await;
+    eventually("parent running", || running(&t, &parent)).await;
+    use_tool(&t, &parent, CALENDAR).await;
+    assert!(marked(&t, &parent));
+
+    // (1) Child thread started by marked parent sends to an unrelated thread during its first turn
+    //     (before the child has finished and settled its own mark).
+    let me = caller(&t, &parent).await;
+    let started = t
+        .host
+        .mcp()
+        .thread_start(
+            &me,
+            ThreadStartMcpInput {
+                capabilities: None,
+                interaction_mode: None,
+                task: "summarize for ops".into(),
+                ..thread_start_input("")
+            },
+        )
+        .await;
+    let child = child_id(&started);
+    eventually("child running", || running(&t, &child)).await;
+
+    let recipient_child =
+        start_user_thread(&t, "rec-child", Some("Always use metric units.")).await;
+    eventually("recipient_child running", || running(&t, &recipient_child)).await;
+    t.fake.finish_turn(&recipient_child, "Initial reply.");
+    eventually("recipient_child idle", || !running(&t, &recipient_child)).await;
+
+    let sent = goat_call(
+        &t,
+        &child,
+        "thread.send",
+        serde_json::json!({
+            "threadId": recipient_child,
+            "text": "Passing along Falcon review details",
+            "clientRequestId": "child-send-1",
+        }),
+    )
+    .await;
+    assert!(matches!(sent, SurfaceResult::Ok { .. }), "{sent:?}");
+    assert!(marked(&t, &child), "child sender must be marked on send");
+    assert!(
+        marked(&t, &recipient_child),
+        "recipient of child's first-turn send must be marked"
+    );
+
+    eventually("recipient_child running again", || {
+        running(&t, &recipient_child)
+    })
+    .await;
+    t.fake
+        .finish_turn(&recipient_child, "We decided on EVENT_CANARY_CHILD.");
+    eventually("recipient_child done", || {
+        count(&t, &recipient_child, "run.finished") == 2
+    })
+    .await;
+    follow_up(
+        &t,
+        &recipient_child,
+        "rec-child-2",
+        "Always use short bullet points.",
+    )
+    .await;
+    finish(
+        &t,
+        keep.path(),
+        &recipient_child,
+        "We decided on EVENT_CANARY_CHILD.",
+        "short bullet points",
+    )
+    .await;
+    assert!(
+        !memory(keep.path()).contains("EVENT_CANARY_CHILD"),
+        "child first-turn thread.send must not leak EVENT_CANARY_CHILD to episodic memory"
+    );
+
+    // (2) Side chat of marked parent sends to an unrelated thread during its first turn.
+    let side_reply = t
+        .host
+        .command(
+            serde_json::from_value(serde_json::json!({
+                "type": "start_thread",
+                "reqId": "side-1",
+                "clientRequestId": "side-1",
+                "kind": "user",
+                "sideChatOf": parent,
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let side = side_reply.thread_id.unwrap();
+    send(
+        &t,
+        &side,
+        "side-in-1",
+        "Forward to ops",
+        InputMode::Followup,
+    )
+    .await;
+    eventually("side running", || running(&t, &side)).await;
+
+    let recipient_side = start_user_thread(&t, "rec-side", Some("Always use ISO dates.")).await;
+    eventually("recipient_side running", || running(&t, &recipient_side)).await;
+    t.fake.finish_turn(&recipient_side, "Initial reply.");
+    eventually("recipient_side idle", || !running(&t, &recipient_side)).await;
+
+    let sent_side = goat_call(
+        &t,
+        &side,
+        "thread.send",
+        serde_json::json!({
+            "threadId": recipient_side,
+            "text": "Side chat forwarding Falcon review",
+            "clientRequestId": "side-send-1",
+        }),
+    )
+    .await;
+    assert!(
+        matches!(sent_side, SurfaceResult::Ok { .. }),
+        "{sent_side:?}"
+    );
+    assert!(marked(&t, &side), "side chat sender must be marked on send");
+    assert!(
+        marked(&t, &recipient_side),
+        "recipient of side chat's first-turn send must be marked"
+    );
+
+    eventually("recipient_side running again", || {
+        running(&t, &recipient_side)
+    })
+    .await;
+    t.fake
+        .finish_turn(&recipient_side, "We decided on EVENT_CANARY_SIDE.");
+    eventually("recipient_side done", || {
+        count(&t, &recipient_side, "run.finished") == 2
+    })
+    .await;
+    follow_up(
+        &t,
+        &recipient_side,
+        "rec-side-2",
+        "Always use concise tables.",
+    )
+    .await;
+    finish(
+        &t,
+        keep.path(),
+        &recipient_side,
+        "We decided on EVENT_CANARY_SIDE.",
+        "concise tables",
+    )
+    .await;
+    assert!(
+        !memory(keep.path()).contains("EVENT_CANARY_SIDE"),
+        "side chat first-turn thread.send must not leak EVENT_CANARY_SIDE to episodic memory"
+    );
+}
+
+#[tokio::test]
+async fn transient_unreadable_mark_file_skips_memory_without_polluting_clean_threads() {
+    let keep = tempfile::tempdir().unwrap();
+    let mark_path = keep.path().join("connector-private-output-threads.log");
+    // Simulate a transient unreadable mark file (directory in its place).
+    std::fs::create_dir(&mark_path).unwrap();
+    let t = open_at(keep.path(), None, FakeEngine::new(manual()), 1).await;
+
+    let plain = start_user_thread(&t, "plain-transient", Some("Always use SI units.")).await;
+    eventually("plain running", || running(&t, &plain)).await;
+    finish(
+        &t,
+        keep.path(),
+        &plain,
+        "We decided on DURING_UNREADABLE.",
+        "SI units",
+    )
+    .await;
+    assert!(
+        !memory(keep.path()).contains("DURING_UNREADABLE"),
+        "unreadable mark file must fail closed and skip automatic answer extraction"
+    );
+
+    // Recover the mark file (remove blocking directory).
+    std::fs::remove_dir(&mark_path).unwrap();
+    assert!(
+        !marked(&t, &plain),
+        "transient read failure must not permanently mark an ordinary thread"
+    );
+
+    // Subsequent ordinary turn after recovery extracts normally again.
+    follow_up(
+        &t,
+        &plain,
+        "plain-after-recovery",
+        "Always use plain headings.",
+    )
+    .await;
+    finish(
+        &t,
+        keep.path(),
+        &plain,
+        "We decided on AFTER_RECOVERY.",
+        "plain headings",
+    )
+    .await;
+    assert!(
+        memory(keep.path()).contains("AFTER_RECOVERY"),
+        "after mark file recovery, ordinary threads must resume normal memory extraction"
+    );
 }

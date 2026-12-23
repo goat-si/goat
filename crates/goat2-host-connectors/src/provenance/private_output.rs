@@ -100,10 +100,34 @@ pub fn can_return_content(payload: Option<&Value>, resumes_stream: bool) -> bool
     }
 }
 
+/// Outcome of checking whether a thread holds private connector output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrivateOutputStatus {
+    /// The mark file was read cleanly and neither the thread nor any linked thread is marked.
+    Clean,
+    /// This thread or a thread linked to it has a confirmed private-output mark.
+    Marked,
+    /// The mark file could not be read: fail closed on memory extraction without persisting
+    /// permanent marks for unconfirmed threads.
+    Unreadable,
+}
+
+impl PrivateOutputStatus {
+    /// True when automatic memory extraction must be skipped (confirmed mark or unreadable file).
+    pub fn blocks_memory(self) -> bool {
+        !matches!(self, Self::Clean)
+    }
+
+    /// True only when a confirmed private-output mark exists and should be persisted/propagated.
+    pub fn is_confirmed_mark(self) -> bool {
+        matches!(self, Self::Marked)
+    }
+}
+
 #[derive(Default)]
 struct Marks {
     loaded: bool,
-    /// The file is there and cannot be read: every thread counts as marked.
+    /// The file is there and could not be read on the last attempt: fail closed and retry later.
     unreadable: bool,
     threads: BTreeSet<String>,
     /// Marks the file does not hold yet, written again with the next one.
@@ -119,18 +143,32 @@ impl PrivateOutputThreads {
         let path = data_dir.join(FILE_NAME);
         let mut marks = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if !marks.loaded {
-            marks.loaded = true;
             match fs::read_to_string(&path) {
-                Ok(text) => marks.threads.extend(
-                    text.lines()
-                        .map(str::trim)
-                        .filter(|line| !line.is_empty())
-                        .map(str::to_owned),
-                ),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(text) => {
+                    marks.threads.extend(
+                        text.lines()
+                            .map(str::trim)
+                            .filter(|line| !line.is_empty())
+                            .map(str::to_owned),
+                    );
+                    marks.loaded = true;
+                    marks.unreadable = false;
+                    if !marks.unsaved.is_empty() && append(&path, &marks.unsaved).is_ok() {
+                        marks.unsaved.clear();
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    marks.loaded = true;
+                    marks.unreadable = false;
+                    if !marks.unsaved.is_empty() && append(&path, &marks.unsaved).is_ok() {
+                        marks.unsaved.clear();
+                    }
+                }
                 Err(err) => {
+                    if !marks.unreadable {
+                        tracing::warn!(kind = ?err.kind(), "private connector output marks unreadable; no answer is kept in memory");
+                    }
                     marks.unreadable = true;
-                    tracing::warn!(kind = ?err.kind(), "private connector output marks unreadable; no answer is kept in memory");
                 }
             }
         }
@@ -209,44 +247,65 @@ impl ConnectorService {
             })
     }
 
-    /// Whether `thread` or any thread linked to it, over any number of links, is marked. `links`
-    /// lists the pairs of related threads and is only read when some other thread is marked.
+    /// Whether `thread` or any thread linked to it, over any number of links, is marked, keeping
+    /// confirmed marks distinct from an unreadable mark file so transient read errors fail closed
+    /// without persisting false marks onto unrelated threads.
+    pub fn linked_private_output_status(
+        &self,
+        thread: &str,
+        links: impl FnOnce() -> Vec<(String, String)>,
+    ) -> PrivateOutputStatus {
+        let (direct, unreadable, marked) =
+            self.provenance
+                .private_output
+                .with(self.data_dir(), |marks, _| {
+                    let direct = marks.threads.contains(thread);
+                    let snapshot = if direct || marks.threads.is_empty() {
+                        None
+                    } else {
+                        Some(marks.threads.clone())
+                    };
+                    (direct, marks.unreadable, snapshot)
+                });
+        if direct {
+            return PrivateOutputStatus::Marked;
+        }
+        if let Some(marked) = marked {
+            let mut near: std::collections::HashMap<String, Vec<String>> = Default::default();
+            for (a, b) in links() {
+                near.entry(a.clone()).or_default().push(b.clone());
+                near.entry(b).or_default().push(a);
+            }
+            let mut seen = BTreeSet::from([thread.to_owned()]);
+            let mut open = vec![thread.to_owned()];
+            while let Some(current) = open.pop() {
+                if marked.contains(&current) {
+                    return PrivateOutputStatus::Marked;
+                }
+                for next in near.remove(&current).unwrap_or_default() {
+                    if seen.insert(next.clone()) {
+                        open.push(next);
+                    }
+                }
+            }
+        }
+        if unreadable {
+            PrivateOutputStatus::Unreadable
+        } else {
+            PrivateOutputStatus::Clean
+        }
+    }
+
+    /// Whether `thread` or any thread linked to it, over any number of links, is marked (or the
+    /// mark file cannot be read). `links` lists the pairs of related threads and is only read when
+    /// some other thread is marked.
     pub fn has_linked_private_output(
         &self,
         thread: &str,
         links: impl FnOnce() -> Vec<(String, String)>,
     ) -> bool {
-        let marked = self
-            .provenance
-            .private_output
-            .with(self.data_dir(), |marks, _| {
-                (!marks.unreadable && !marks.threads.contains(thread))
-                    .then(|| marks.threads.clone())
-            });
-        let Some(marked) = marked else {
-            return true;
-        };
-        if marked.is_empty() {
-            return false;
-        }
-        let mut near: std::collections::HashMap<String, Vec<String>> = Default::default();
-        for (a, b) in links() {
-            near.entry(a.clone()).or_default().push(b.clone());
-            near.entry(b).or_default().push(a);
-        }
-        let mut seen = BTreeSet::from([thread.to_owned()]);
-        let mut open = vec![thread.to_owned()];
-        while let Some(current) = open.pop() {
-            if marked.contains(&current) {
-                return true;
-            }
-            for next in near.remove(&current).unwrap_or_default() {
-                if seen.insert(next.clone()) {
-                    open.push(next);
-                }
-            }
-        }
-        false
+        self.linked_private_output_status(thread, links)
+            .blocks_memory()
     }
 }
 
