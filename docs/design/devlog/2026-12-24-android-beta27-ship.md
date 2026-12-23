@@ -92,6 +92,15 @@ NOT RUN: any start of these APKs on a device or emulator, the update from Beta .
 opened. Beta .26 was installed over Beta .25 there. Then GOAT reported the device as paused (first `sidecar_transition`, then `device_paused`), and only a person can end that.
 Beta .27 was not installed. The screenshots are headless renders.
 
+## After the release
+
+`goat2` at ba693127af was merged before the pull request landed, with the 3D bot faces (#7162). The published APKs do not have them. Three files conflicted, and both sides are
+kept: `BotRosterModels.kt` has the shared reply rules and the input of the faces, `MemberBotEditorSheet.kt` and `BotsNewBotSheet.kt` draw the 3D faces with a color that is readable
+on the theme. The code of the Bots tab, the faces and the editor equals the merge that the second lane had tested (f0902c61b4). No independent reviewer has read this merge.
+
+Proofs on 9ebc40a68c, JDK 17, stub bindings: preview 4,963 unit and 699 Compose tests, 0 failed, 14 and 1 skipped. Ratchets 0 / 0 / 0, `check-discipline.ts` 0 findings.
+NOT RUN on the merge: the dev and production variants, a build with the real bindings, and any device.
+
 ## Open
 
 - **Start and update this build on `goat-dev`.** See NOT RUN.
