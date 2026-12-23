@@ -200,7 +200,12 @@ async fn framed_reads_have_parseable_text_and_no_structured_copy() {
 
 #[test]
 fn repository_and_forge_lists_and_patches_are_untrusted() {
-    for path in ["workspace.list", "pull_request.list", "thread.diff"] {
+    for path in [
+        "workspace.list",
+        "pull_request.list",
+        "thread.diff",
+        "secret.fetch",
+    ] {
         assert!(entry(path).is_some(), "catalog missing {path}");
         assert!(super::is_untrusted_output_path(path), "unframed {path}");
     }

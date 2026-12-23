@@ -2514,6 +2514,10 @@ async fn isolated_bot_cannot_send_to_personal_bot() {
     for (path, args) in [
         ("skill.list", json!({"scope":"global"})),
         ("secret.list", json!({})),
+        (
+            "secret.fetch",
+            json!({"secret":"K", "url":"https://api.example.com/", "headers":{"Authorization":"Bearer {{secret}}"}}),
+        ),
     ] {
         let result = crate::mcp::control_extended::handle_host(&host, &caller, path, args)
             .await

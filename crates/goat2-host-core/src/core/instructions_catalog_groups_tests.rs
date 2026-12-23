@@ -304,6 +304,7 @@ pub(in super::super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "telegram.react",
             "telegram.upload",
             "secret.list",
+            "secret.fetch",
             "computer_use.request",
             "computer_use.update",
         ],

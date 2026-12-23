@@ -105,7 +105,7 @@ pub fn is_local_only_control_plane(path: &str, effect: Option<&str>) -> bool {
 ///
 /// Enforced on both `Service::call` and `goat_describe` availability checks:
 /// - Permanent local-only control-plane paths ALWAYS fail with `local_only_control_plane`,
-///   even under `mcp:full` (including `secret.list`).
+///   even under `mcp:full` (including `secret.list` and `secret.fetch`).
 /// - Every non-meta tool MUST also pass the canonical fail-closed outside-client allowlist
 ///   (`check_outside_client_policy`), so unlisted/future catalog tools and non-outside-client
 ///   paths (`device.*`, `schedule.{create,update,delete,run}`, `workspace.write`,

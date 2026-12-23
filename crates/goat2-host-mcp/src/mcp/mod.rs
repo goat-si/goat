@@ -146,6 +146,8 @@ const UNTRUSTED_OUTPUT_PATHS: &[&str] = &[
     "mcp.events",
     // Dynamic workflow script stdout/stderr originate from executed workspace scripts.
     "workflow.run",
+    // The headers and the body are whatever the called site answered.
+    "secret.fetch",
 ];
 
 pub(crate) fn is_untrusted_output_path(path: &str) -> bool {

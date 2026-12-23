@@ -23,6 +23,8 @@ use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
 
+mod secret_fetch;
+
 const VALID_PEN_NODE_ID: &str = "abcdefghijklmnopqrstuvwxyz";
 const SAMPLE_TOKEN: &str = "sk-ant-api03-secretvalue1234567890abcdef";
 

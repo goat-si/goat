@@ -262,6 +262,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "skill.list"
                 | "skill.set_enabled"
                 | "secret.list"
+                | "secret.fetch"
                 | "channel.list"
                 | "channel.status"
                 | "device.list"

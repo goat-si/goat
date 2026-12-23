@@ -10,6 +10,8 @@ use serde_json::Value;
 use crate::api::{ErrorCode, SurfaceResult};
 use crate::skills::builtin::{built_in_skill_names_for_display, canonical_built_in_skill_name};
 
+pub use super::secret_fetch::*;
+
 /// Returns `true` when `path` is handled by this module.
 pub fn handles(path: &str) -> bool {
     matches!(
@@ -26,6 +28,7 @@ pub fn handles(path: &str) -> bool {
             | "skill.list"
             | "skill.set_enabled"
             | "secret.list"
+            | "secret.fetch"
             | "channel.list"
             | "channel.status"
     )
