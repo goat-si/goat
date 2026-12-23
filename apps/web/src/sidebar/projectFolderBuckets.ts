@@ -1,7 +1,7 @@
 // Pure folder-bucket grouping, collapse-alias handling, and artifact lookup for ThreadSidebarProjectsView.
 import type { ScopedProjectRef } from "@goat2/contracts";
 import type { SidebarProjectGroupingMode } from "@goat2/contracts/settings";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { cardFolderOf, projectFolderLabel, stripManagedBareRepoSuffix, trimFolder } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { derivePhysicalProjectKeyFromPath, type ProjectGroupingSettings } from "../logicalProject.ts";

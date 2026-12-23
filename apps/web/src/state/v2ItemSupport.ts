@@ -20,10 +20,7 @@ import {
 } from "@goat2/contracts";
 import type { ThreadCard } from "../host/wire.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
-import {
-  EMPTY_V2_ITEM_SUPPORT,
-  type V2ItemSupport,
-} from "@goat2/client-runtime/state/item-support";
+import { EMPTY_V2_ITEM_SUPPORT, type V2ItemSupport } from "@goat2/client/runtime/state/itemSupport";
 import {
   useTimelineIsGitRepo,
   useTimelineProjectedItems,

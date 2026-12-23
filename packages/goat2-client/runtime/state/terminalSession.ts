@@ -1,7 +1,6 @@
 import type {
   EnvironmentId,
   TerminalAttachStreamEvent,
-  TerminalMetadataStreamEvent,
   TerminalSessionSnapshot,
   TerminalSummary,
   ThreadId,
@@ -463,23 +462,3 @@ export function applyTerminalAttachStreamEvent(
   }
 }
 
-export function applyTerminalMetadataStreamEvent(
-  current: ReadonlyArray<TerminalSummary>,
-  event: TerminalMetadataStreamEvent,
-): ReadonlyArray<TerminalSummary> {
-  if (event.type === "snapshot") {
-    return event.terminals;
-  }
-  if (event.type === "remove") {
-    return current.filter(
-      (terminal) =>
-        terminal.threadId !== event.threadId || terminal.terminalId !== event.terminalId,
-    );
-  }
-  const next = current.filter(
-    (terminal) =>
-      terminal.threadId !== event.terminal.threadId ||
-      terminal.terminalId !== event.terminal.terminalId,
-  );
-  return [...next, event.terminal];
-}

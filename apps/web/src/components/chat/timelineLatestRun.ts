@@ -1,4 +1,4 @@
-import type { ThreadRunSummary } from "@goat2/client-runtime/state/models";
+import type { ThreadRunSummary } from "@goat2/client/runtime/state/models";
 export type TimelineLatestRun = Pick<
   ThreadRunSummary,
   | "runId"

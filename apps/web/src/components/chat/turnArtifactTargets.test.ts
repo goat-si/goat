@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 // one chip per artifact with its newest version, through the GOAT 2 projection and v1's row logic as a person sees them.
 import { line, item } from "../../host/fakeHost.ts";
 import type { LogLine } from "../../host/wire.ts";
-import { projectGoat2Thread } from "../../timeline/projectThread.ts";
+import { projectGoat2Thread } from "../../timeline/testing/projectGoat2Thread.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../../session-logic.ts";
 import { deriveMessagesTimelineRows } from "./MessagesTimeline.logic.ts";
 import { artifactCallTarget, artifactOfResult } from "./turnArtifactTargets.ts";

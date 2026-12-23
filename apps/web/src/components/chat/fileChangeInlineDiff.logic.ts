@@ -1,5 +1,5 @@
 import type { OrchestrationV2TurnItem } from "@goat2/contracts";
-import { fileChangeTargetPaths } from "@goat2/client-runtime/work-log/file-change-diff";
+import { fileChangeTargetPaths } from "@goat2/client/work-log";
 import { fileBasename } from "@goat2/shared/path";
 
 type FileChangeItem = Extract<OrchestrationV2TurnItem, { type: "file_change" }>;

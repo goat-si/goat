@@ -1,5 +1,5 @@
 import { CheckIcon, CopyIcon } from "~/components/solar";
-import { commandDisplayText } from "@goat2/client-runtime/work-log/command-label";
+import { commandDisplayText } from "@goat2/client/work-log";
 import { type ReactNode, useState } from "react";
 
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";

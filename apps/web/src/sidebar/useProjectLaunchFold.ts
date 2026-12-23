@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
-import { summarizeLaunchGroup } from "@goat2/client-runtime/state/launch-fold";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import { summarizeLaunchGroup } from "@goat2/client/runtime/state/launchFold";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import type { SidebarPartitionResult } from "./sidebarPartitionCache.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";

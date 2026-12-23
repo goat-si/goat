@@ -4,7 +4,7 @@
 // host-assigned projectId and opens the project's latest unsettled thread if the folder was already a project.
 import { ProjectId, type ScopedProjectRef } from "@goat2/contracts";
 import { scopeProjectRef } from "@goat2/client/scoped-refs";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { latestOpenThreadOf } from "../addProject";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { beginNewThreadDraft, localNewThreadProject, newThreadDraftSession, remoteMachineForEnvironment, targetNewThread, useNewThreadDraft } from "../newThreadDraft";

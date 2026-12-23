@@ -19,7 +19,7 @@ import {
 import {
   formatSubagentDisplayTitle,
   subagentCardDetail,
-} from "@goat2/client-runtime/state/subagent-display";
+} from "@goat2/client/runtime/state/subagentDisplay";
 import {
   ProviderDriverKind,
   type EnvironmentId,

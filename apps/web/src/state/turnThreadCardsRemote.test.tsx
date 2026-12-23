@@ -20,7 +20,7 @@ import type { TurnThreadTarget } from "../components/chat/turnThreadTargets.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../session-logic.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { lookupTurnThreadCard, TurnThreadContextNode } from "./turnThreadCardPlace.ts";
-import { projectGoat2Thread } from "../timeline/projectThread.ts";
+import { projectGoat2Thread } from "../timeline/testing/projectGoat2Thread.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

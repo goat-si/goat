@@ -1,5 +1,5 @@
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
-import { turnItemDetailRevision } from "@goat2/client-runtime/work-log/item-detail";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
+import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetail";
 import type { EnvironmentId, OrchestrationV2TurnItem, ThreadId } from "@goat2/contracts";
 import { backgroundWorkHoldsCompletion } from "@goat2/shared/orchestrationV2PendingBackgroundWork";
 import { ArrowUpRightIcon, SendIcon } from "~/components/solar";

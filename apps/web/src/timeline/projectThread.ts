@@ -13,7 +13,7 @@
 // item inspector (Part 2, details by engine locator), and GOAT 2 has no item before item.completed to hang it on. The
 // host store keeps them out of ThreadView.streaming (HostState.toolOutput, batched 100ms, P3-R), so they never reach here.
 // unknown has no v1 rendering.
-import { workspacePreparationLog } from "@goat2/client-runtime/state/turn-item-presentation";
+import { workspacePreparationLog } from "@goat2/client/runtime/state/turnItemPresentation";
 import type { ChatAttachment } from "@goat2/contracts-rs";
 import { ItemIdOwners } from "./itemKeys.ts";
 import type { FirstSeen } from "../host/firstSeen.ts";
@@ -269,11 +269,6 @@ export interface ProjectedLines extends ProjectedThread {
   readonly botThread?: boolean | undefined;
   /** Bot threads: runs whose result already reached the person; their live assistant text is turn-closing chatter. */
   readonly postResultRunIds?: ReadonlySet<string> | undefined;
-}
-
-/** A whole thread: its lines, then the items still streaming. */
-export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
-  return withStreaming(projectGoat2Lines(input.threadId, input.lines, input.childCards, undefined, input.isBotThread, input.botResultSeed), input);
 }
 
 export interface HistoryAddress {

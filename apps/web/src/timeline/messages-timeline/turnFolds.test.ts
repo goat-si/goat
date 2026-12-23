@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { RunId } from "@goat2/contracts";
 import { line, item } from "../../host/fakeHost.ts";
 import type { LogLine } from "../../host/wire.ts";
-import { projectGoat2Thread } from "../projectThread.ts";
+import { projectGoat2Thread } from "../testing/projectGoat2Thread.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems, formatDuration } from "../../session-logic.ts";
 import { deriveMessagesTimelineRows } from "../../components/chat/MessagesTimeline.logic.ts";
 import { hostFoldedTurnsByRunId, threadFindHistory, type HostFoldedTurn } from "./turnFolds.ts";

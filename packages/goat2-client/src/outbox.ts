@@ -1,6 +1,5 @@
 // Platform-neutral send-first outbox (docs/structure/30_wire.md "UI outbox") and bounded
-// accepted-request confirmation tracker shared by Web (apps/web/src/host/outbox.ts) and Mobile
-// runtime (packages/client-runtime/src/goat2/threadConfirmation.ts).
+// accepted-request confirmation tracker of Web (apps/web/src/host/outbox.ts).
 import {
   parseModelUnavailable,
   type ChatAttachmentInput,

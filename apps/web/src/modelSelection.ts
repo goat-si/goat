@@ -1,4 +1,4 @@
-import { resolveModelShortName } from "@goat2/client-runtime/model-short-name";
+import { resolveModelShortName } from "@goat2/client/model-short-name";
 import {
   DEFAULT_TEXT_GENERATION_MODEL,
   defaultInstanceIdForDriver,

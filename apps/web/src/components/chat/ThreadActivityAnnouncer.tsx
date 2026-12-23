@@ -8,7 +8,7 @@ import {
   nextThreadAnnouncement,
   type ThreadActivitySnapshot,
   type ThreadAnnouncementMemory,
-} from "@goat2/client-runtime/state/thread-activity-announcement";
+} from "@goat2/client/runtime/state/threadActivityAnnouncement";
 import {
   nextTurnDetailAnnouncement,
   NO_TURN_DETAIL,

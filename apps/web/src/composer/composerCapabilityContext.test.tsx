@@ -10,7 +10,7 @@ import {
 } from "../../../../packages/shared/src/composerContextReferences.ts";
 import { turnCapabilityContextRecord } from "../../../../packages/shared/src/turnCapabilities.ts";
 import { UserMessageContextReferenceChip } from "../components/chat/UserMessageContextChips.tsx";
-import { projectGoat2Thread } from "../timeline/projectThread.ts";
+import { projectGoat2Thread } from "../timeline/testing/projectGoat2Thread.ts";
 import {
   collapseCapabilityContextForDraft,
   expandCapabilityChipsForSend,
