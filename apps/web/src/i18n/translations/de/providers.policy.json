@@ -1,0 +1,14 @@
+{
+  "providers.policy.autoSwitch": "Bei erreichtem Limit zum nächsten Konto wechseln",
+  "providers.policy.autoSwitchTerms": "Gilt für Arbeit ohne festgelegtes Konto, etwa von Agenten gestartete Aufgaben. Deine Threads bleiben beim gewählten Konto. Standardmäßig an. Die Bedingungen eines Anbieters können es verbieten, Limits mit mehreren Konten zu umgehen. Prüfe sie und schalte dies aus, falls sie es verbieten.",
+  "providers.policy.excludeApiKeys": "API-Schlüssel-Konten auslassen",
+  "providers.policy.excludeApiKeysNote": "GOAT wechselt nie zu einem Konto mit nutzungsabhängiger Abrechnung.",
+  "providers.policy.extraCredits": "Codex-Zusatzguthaben erlauben",
+  "providers.policy.extraCreditsNote": "Wenn aus, wählt GOAT kein Konto, das über seinem Tariflimit liegt. Ein Thread, der dieses Konto schon nutzt, kann weiterhin Guthaben verbrauchen.",
+  "providers.policy.running": "Bereits laufende Threads",
+  "providers.policy.runningAsk": "Nachfragen",
+  "providers.policy.runningKeep": "Beim bisherigen Konto bleiben",
+  "providers.policy.runningNote": "Was beim Wechsel des Standardkontos passiert. GOAT speichert deine Wahl, aber in dieser Version bleiben Threads bei ihrem Konto.",
+  "providers.policy.runningRestart": "Zum neuen Konto wechseln",
+  "providers.policy.title": "Kontoregeln"
+}

@@ -1,0 +1,16 @@
+{
+  "providers.health.accountDeactivated": "Le fournisseur a fermé ce compte ou son abonnement.",
+  "providers.health.appeal": "Contester",
+  "providers.health.atLimit": "Limite atteinte",
+  "providers.health.billingRefused": "Le fournisseur a refusé une requête pour un motif de facturation.",
+  "providers.health.creditsActive": "La limite du forfait est épuisée. Ce compte utilise des crédits supplémentaires.",
+  "providers.health.creditsProtected": "La limite du forfait est épuisée. GOAT ne choisit pas ce compte pour ses crédits supplémentaires sans votre accord.",
+  "providers.health.duplicate": "Connecté au même compte que {account}.",
+  "providers.health.modelLimit": "Les modèles {model} ont atteint leur limite. Les autres fonctionnent encore.",
+  "providers.health.needsReauth": "Le fournisseur n’accepte plus cette connexion. Reconnectez-vous.",
+  "providers.health.onCredits": "Crédits supplémentaires",
+  "providers.health.orgDisabled": "Le fournisseur a désactivé l’organisation de ce compte.",
+  "providers.health.quotaExhausted": "La limite de ce compte est épuisée.",
+  "providers.health.rateLimited": "Le fournisseur limite les requêtes de ce compte.",
+  "providers.health.someModelsLimit": "Certains modèles ont atteint leur limite. Les autres fonctionnent encore."
+}

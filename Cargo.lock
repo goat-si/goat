@@ -3042,6 +3042,7 @@ dependencies = [
  "goat2-host-worktree",
  "goat2-mesh",
  "goat2-secret-redaction",
+ "hmac 0.12.1",
  "libc",
  "rand 0.9.5",
  "regex",

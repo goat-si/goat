@@ -1,0 +1,13 @@
+{
+  "providers.install.auto": "GOAT가 {name}을(를) 설치해요. 1분 정도 걸려요.",
+  "providers.install.downloading": "{name} 다운로드 중…",
+  "providers.install.downloadingPercent": "{name} 다운로드 중… {percent}%",
+  "providers.install.failed": "{name} 설치에 실패했어요.",
+  "providers.install.manual": "{name}을(를) 설치한 뒤 다시 확인해 주세요.",
+  "providers.install.notInstalled": "이 {machineNoun}에 {name}이(가) 설치되어 있지 않아요.",
+  "providers.install.reinstalling": "다시 설치 중",
+  "providers.install.unpacking": "{name} 압축 푸는 중…",
+  "providers.install.unpackingPercent": "{name} 압축 푸는 중… {percent}%",
+  "providers.install.verifying": "{name} 확인 중…",
+  "providers.install.verifyingPercent": "{name} 확인 중… {percent}%"
+}
