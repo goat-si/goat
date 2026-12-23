@@ -76,9 +76,9 @@ class ConnectAppsProjectionTest {
     fun connectIsOfferedOnlyWhereThePhoneCanInstall() {
         val old = view(Wire.snapshot())
         assertTrue("An older computer promises nothing", old.apps.filter { it.channelPlatform == null && !it.unavailable }.all { it.action == ConnectAppAction.ADD_ON_COMPUTER })
-        val refuses = view(Wire.snapshot { put("phoneCanInstallCatalog", false) })
+        val refuses = view(Wire.snapshot { googleOpen().put("phoneCanInstallCatalog", false) })
         assertEquals(ConnectAppAction.ADD_ON_COMPUTER, refuses.app("gmail")?.action)
-        val able = view(Wire.snapshot { put("phoneCanInstallCatalog", true) })
+        val able = view(Wire.snapshot { googleOpen().put("phoneCanInstallCatalog", true) })
         assertEquals(ConnectAppAction.CONNECT, able.app("notion")?.action)
         assertEquals(ConnectAppAction.CONNECT, able.app("gmail")?.action)
         val released = view(Wire.snapshot { put("phoneCanInstallCatalog", true).getJSONArray("catalog").apply { getJSONObject(0).put("topic", "developer") }.appleApps().remove("unavailableReason") })

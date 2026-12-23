@@ -62,10 +62,14 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
             !entry.macOnly && entry.authMode != ConnectorAuthMode.LOCAL_STDIO
         val turnedOff = installed != null && isTurnedOff(installed)
         val hasOwnClient = installed != null && installed.id in input.ownClientIds
-        val closed = entry != null && (entry.unavailable || (entry.id in KNOWN_UNAVAILABLE && input.catalog.none { it.topic != null || it.featured != null }))
+        val sharesGoogleData = entry?.googleWorkspace == true || installed?.googleWorkspace == true
+        val googleShut = sharesGoogleData && (!input.googleConnectionsOpen || local.googleRulingMissing)
+        val closed = googleShut || entry != null && (entry.unavailable || (entry.id in KNOWN_UNAVAILABLE && input.catalog.none { it.topic != null || it.featured != null }))
         // Someone who has it connected, or has something to decide, keeps that.
-        val unavailable = closed && approval == null && host !in setOf(ConnectAppState.CONNECTED, ConnectAppState.NEEDS_RECONSENT, ConnectAppState.PENDING_APPROVAL)
-        val reconfirm = state == ConnectAppState.CONNECTED && id in local.reconfirm
+        // Allowing a Google app more, or letting a bot add one, is a new connection too, so only one that works is kept.
+        val unavailable = if (googleShut) host != ConnectAppState.CONNECTED
+        else closed && approval == null && host !in setOf(ConnectAppState.CONNECTED, ConnectAppState.NEEDS_RECONSENT, ConnectAppState.PENDING_APPROVAL)
+        val reconfirm = state == ConnectAppState.CONNECTED && id in local.reconfirm && !googleShut
         return ConnectApp(
             id = id,
             name = entry?.name ?: checkNotNull(installed).name,
@@ -86,7 +90,7 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
             reviewTools = if (state == ConnectAppState.NEEDS_RECONSENT) input.reviewTools[installed?.id].orEmpty() else emptyList(),
             hasOwnClient = hasOwnClient,
             unavailable = closed,
-            sharesGoogleData = entry?.googleWorkspace == true || installed?.googleWorkspace == true,
+            sharesGoogleData = sharesGoogleData,
             surfaceHash = installed?.surfaceHash.orEmpty(),
             // The account that is signed out, else the one the app uses. Without an ID the computer means the one named "default".
             signedOutAccountId = installed?.accounts?.let { all -> all.firstOrNull { it.needsSignIn } ?: all.firstOrNull { it.isDefault } }?.id?.takeIf { it != "default" },

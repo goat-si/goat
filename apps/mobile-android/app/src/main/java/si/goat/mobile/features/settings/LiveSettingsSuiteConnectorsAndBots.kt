@@ -377,7 +377,7 @@ internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: Strin
             cachedConnectorsByEnv[envId] = parsed.connectors
             cachedApprovalsByEnv[envId] = parsed.approvals
             cachedConnectorGrantsByEnv[envId] = parsed.grants
-            ConnectorDetailsStore.of(this).put(envId, ConnectorDetails.parse(root))
+            ConnectorDetailsStore.of(this).put(envId, ConnectorDetails.parse(root).copy(googleConnectionsOpen = parsed.apps.googleConnectionsOpen))
             val hashMap = cachedConnectorSurfaceHashByEnv.computeIfAbsent(envId) { ConcurrentHashMap() }
             hashMap.clear()
             hashMap.putAll(parsed.surfaceHashes)
@@ -395,6 +395,7 @@ internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: Strin
             val name = keys.next()
             val entry = mcpObj.optJSONObject(name) ?: continue
             val enabled = entry.optBoolean("enabled", true)
+            val isGoogle = isGoogleWorkspaceConnector(name, url = entry.optNullableString("url"))
             add(
                 SettingsConnector(
                     id = name,
@@ -403,7 +404,9 @@ internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: Strin
                     access = connectorAccessOf(entry.optString("access")) ?: SettingsConnectorAccess.OFF,
                     accessKnown = connectorAccessOf(entry.optString("access")) != null,
                     enabled = enabled,
-                    googleWorkspace = isGoogleWorkspaceConnector(name, url = entry.optNullableString("url")),
+                    googleWorkspace = isGoogle,
+                    // Without the connectors answer nothing says that Google apps are released.
+                    unavailable = isGoogle,
                 ),
             )
         }
@@ -446,6 +449,7 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorApprovalImpl(
         refreshConnectorsImpl(target)
         existing = cachedApprovalsByEnv[target]?.firstOrNull { it.id == approvalId }
     }
+    if (approve && existing?.canApprove == false) return googleShutFailure()
     if (scope != SettingsApprovalScope.ONCE && scope !in existing?.allowedScopes.orEmpty()) {
         return M4CResult.Failure(M4CServiceError.ValidationFailed("This approval does not offer that choice. Refresh and try again."))
     }
@@ -502,6 +506,7 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorToggleImpl(
     val existing = cachedConnectorsByEnv[target]?.firstOrNull { it.id == connectorId }
         ?: run { refreshConnectorsImpl(target); cachedConnectorsByEnv[target]?.firstOrNull { it.id == connectorId } }
     val nextEnabled = !(existing?.enabled ?: true)
+    if (nextEnabled && existing?.isGoogleShut == true) return googleShutFailure()
     return postConnectorHttp(
         target,
         "/api/connectors/update",
@@ -523,6 +528,7 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorReconsentOrOAuthImpl
     val target = envId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
     val existing = cachedConnectorsByEnv[target]?.firstOrNull { it.id == connectorId }
         ?: run { refreshConnectorsImpl(target); cachedConnectorsByEnv[target]?.firstOrNull { it.id == connectorId } }
+    if (existing?.isGoogleShut == true) return googleShutFailure()
     if (existing != null && existing.status != SettingsConnectorStatus.NEEDS_RECONSENT && existing.oauthSupported) {
         return applyConnectorOAuthLoginImpl(target, connectorId)
     }
@@ -541,6 +547,12 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorReconsentOrOAuthImpl
         "Could not re-consent connector.",
     ) { loadSnapshot() }
 }
+
+/** Why nothing was sent for a Google app while its release gate is shut (ConnectAppsInput.googleConnectionsOpen). */
+internal fun LiveSettingsSuiteService.googleShutMessage(): String =
+    text(R.string.connect_apps_state_unavailable, "GOAT can't connect this app yet. It appears here once it is ready.")
+
+private fun LiveSettingsSuiteService.googleShutFailure() = M4CResult.Failure(M4CServiceError.ValidationFailed(googleShutMessage()))
 
 /** The computer sends the browser back to this app only when the app's own scheme is one it knows. */
 internal fun connectorLoginBody(connectorId: String): JSONObject {

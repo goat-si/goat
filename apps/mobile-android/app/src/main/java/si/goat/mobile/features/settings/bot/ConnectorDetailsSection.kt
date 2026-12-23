@@ -33,6 +33,7 @@ import org.json.JSONObject
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.settings.googleShutMessage
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.changeConnectorImpl
@@ -119,8 +120,13 @@ internal class ConnectorDetailsController(
     }
 
     /** The computer reads the code, the state and the issuer from the address itself (connectors_oauth_http.rs). */
-    fun finishSignIn(address: String, onSaved: () -> Unit) =
+    fun finishSignIn(address: String, onSaved: () -> Unit) {
+        if (isGoogleSignInReturn(address) && ConnectorDetailsStore.of(service).all.value[environmentId]?.googleConnectionsOpen != true) {
+            errors[SIGN_IN] = service.googleShutMessage()
+            return
+        }
         send(SIGN_IN, "/api/connectors/oauth/complete", JSONObject().put("callbackUrl", address.trim()), onSaved = onSaved)
+    }
 
     companion object {
         const val DEFAULT_WRITE = "default-write"

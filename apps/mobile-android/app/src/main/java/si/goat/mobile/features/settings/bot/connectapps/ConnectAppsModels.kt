@@ -73,7 +73,15 @@ internal data class ConnectAppsInput(
     val aiTransferPerBot: Map<String, HostAiTransfer> = emptyMap(),
     /** By provider entry, voice and background ones included. */
     val aiTransferPerProvider: Map<String, HostAiTransfer> = emptyMap(),
-)
+    /** The computer deletes what it kept of a Google app when the person disconnects it. False on every computer that does not say so. */
+    val googleDisconnectPurgeSupported: Boolean = false,
+) {
+    /**
+     * The release gate: a new Google connection needs a consent that the computer can tie to one AI, and a disconnect that deletes the
+     * data. Until the computer sends both, nothing here starts one.
+     */
+    val googleConnectionsOpen: Boolean get() = googleDisconnectPurgeSupported && aiTransfer?.fingerprint != null
+}
 
 /** What only this phone knows, by app id: a sign-in it started and how the last one ended. */
 internal data class ConnectAppsLocal(
@@ -82,6 +90,8 @@ internal data class ConnectAppsLocal(
     val cancelled: Set<String> = emptySet(),
     /** Connected Google apps whose AI provider, account or plan is no longer the one the person agreed to. */
     val reconfirm: Set<String> = emptySet(),
+    /** The ruling for the bot in use has no fingerprint of its own, so a yes could not be kept and [ConnectAppsInput.googleConnectionsOpen] is not enough. */
+    val googleRulingMissing: Boolean = false,
 )
 
 enum class ConnectAppState {

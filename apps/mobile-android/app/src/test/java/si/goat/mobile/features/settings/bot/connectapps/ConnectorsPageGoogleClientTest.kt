@@ -45,7 +45,7 @@ class ConnectorsPageGoogleClientTest {
     @Test
     fun aGoogleAppIsSetUpWithItsClientAndNeverWithAnUnreadSlot() = runTest {
         val computer = LiveComputer(listOf("env-1" to "Mac Studio"))
-        computer.snapshot = Wire.snapshot(Wire.connector("gmail", "needs_auth", "needs_auth"))
+        computer.snapshot = Wire.snapshot(Wire.connector("gmail", "needs_auth", "needs_auth")) { googleOpen() }
         val ui = page(computer)
         ui.await("the connector") { ui.has("INSTALLED CONNECTORS (1)") }
         assertFalse("A free text slot is offered: ${ui.texts()}", ui.canClick("Set secret"))
@@ -62,7 +62,7 @@ class ConnectorsPageGoogleClientTest {
     @Test
     fun theSecretIsOptionalAndGoesToItsOwnSlot() = runTest {
         val computer = LiveComputer(listOf("env-1" to "Mac Studio"))
-        computer.snapshot = Wire.snapshot(Wire.connector("google-drive", "needs_auth", "needs_auth"))
+        computer.snapshot = Wire.snapshot(Wire.connector("google-drive", "needs_auth", "needs_auth")) { googleOpen() }
         val ui = page(computer)
         ui.await("the connector") { ui.has("INSTALLED CONNECTORS (1)") }
         ui.click("Set up Google client")
@@ -80,7 +80,7 @@ class ConnectorsPageGoogleClientTest {
     @Test
     fun theSecretLeavesTheScreenEvenWhenTheComputerRefusesIt() = runTest {
         val computer = LiveComputer(listOf("env-1" to "Mac Studio"))
-        computer.snapshot = Wire.snapshot(Wire.connector("google-drive", "needs_auth", "needs_auth"))
+        computer.snapshot = Wire.snapshot(Wire.connector("google-drive", "needs_auth", "needs_auth")) { googleOpen() }
         computer.answers["/api/connectors/vault-secret"] = { 500 to "{}" }
         val ui = page(computer)
         ui.await("the connector") { ui.has("INSTALLED CONNECTORS (1)") }
@@ -115,7 +115,7 @@ class ConnectorsPageGoogleClientTest {
     @Test
     fun thePagesOwnSignInButtonAsksFirstToo() = runTest {
         val computer = LiveComputer(listOf("env-1" to "Mac Studio"))
-        computer.snapshot = Wire.snapshot(Wire.connector("gmail", "connected"), Wire.connector("linear", "needs_auth", "needs_auth"))
+        computer.snapshot = Wire.snapshot(Wire.connector("gmail", "connected"), Wire.connector("linear", "needs_auth", "needs_auth")) { googleOpen() }
         val ui = page(computer)
         ui.await("the connectors") { ui.has("INSTALLED CONNECTORS (2)") }
         ui.click("Re-authenticate")
@@ -133,7 +133,7 @@ class ConnectorsPageGoogleClientTest {
     @Test
     fun theServiceItselfRefusesAGoogleSignInWithoutTheQuestion() = runTest {
         val computer = LiveComputer(listOf("env-1" to "Mac Studio"))
-        computer.snapshot = Wire.snapshot(Wire.connector("gmail", "needs_auth", "needs_auth"))
+        computer.snapshot = Wire.snapshot(Wire.connector("gmail", "needs_auth", "needs_auth")) { googleOpen() }
         computer.attach(this)
         computer.client.settingsSuite.loadSnapshot()
         val answer = computer.client.settingsSuite.apply(SettingsMutation.Act(SettingsControlIds.CONNECTOR_OAUTH_LOGIN_PREFIX + "gmail"))

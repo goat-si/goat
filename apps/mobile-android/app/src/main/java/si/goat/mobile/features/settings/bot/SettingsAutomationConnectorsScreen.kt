@@ -143,7 +143,7 @@ internal fun SettingsConnectorsScreen(
 
         item(key = "connect-apps") {
             val reauth = snapshot.connectors.any { app ->
-                app.enabled && (app.status == SettingsConnectorStatus.EXPIRED || details?.accounts?.get(app.id)?.any { it.needsSignIn } == true)
+                app.enabled && !app.unavailable && (app.status == SettingsConnectorStatus.EXPIRED || details?.accounts?.get(app.id)?.any { it.needsSignIn } == true)
             }
             ConnectAppsEntry(showReauthDot = reauth) { connectAppsOpen = true }
         }
@@ -231,7 +231,7 @@ internal fun SettingsConnectorsScreen(
                     Text(
                         text = localizedSettingsText(
                             if (snapshot.connectorsReachable) {
-                                "No connectors installed on this computer yet. Add official MCP or Google Workspace connectors from GOAT Desktop."
+                                "No connectors installed on this computer yet. Add official MCP connectors from GOAT Desktop."
                             } else {
                                 "Connect to this computer directly first."
                             },
@@ -454,13 +454,15 @@ private fun ConnectorCard(
                         Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                     }
                 }
-                AutomationStatusBadge(label = localizedSettingsText(connector.status.label), tone = connector.status.badgeTone)
+                val isUsable = connector.status == SettingsConnectorStatus.CONNECTED || connector.status == SettingsConnectorStatus.ACTIVE
+                if (connector.unavailable && !isUsable) AutomationStatusBadge(label = stringResource(R.string.connect_apps_action_unavailable))
+                else AutomationStatusBadge(label = localizedSettingsText(connector.status.label), tone = connector.status.badgeTone)
             }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (connector.status == SettingsConnectorStatus.NEEDS_RECONSENT) {
+                if (connector.status == SettingsConnectorStatus.NEEDS_RECONSENT && !connector.isGoogleShut) {
                     AutomationPillButton(label = localizedSettingsText("Approve"), primary = true, enabled = !busy, onClick = onReconsent)
                 }
                 if (connector.oauthSupported) {
@@ -471,7 +473,7 @@ private fun ConnectorCard(
                         AutomationPillButton(label = localizedSettingsText("Sign out"), enabled = !busy, onClick = onSignOut)
                     }
                 }
-                AutomationPillButton(
+                if (connector.enabled || !connector.isGoogleShut) AutomationPillButton(
                     label = localizedSettingsText(if (connector.enabled) "Disable" else "Enable"),
                     enabled = !busy && !isPending,
                     onClick = onToggleEnabled,
