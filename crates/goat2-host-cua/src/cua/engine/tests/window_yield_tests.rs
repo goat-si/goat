@@ -229,7 +229,10 @@ async fn a_quiet_window_a_person_used_is_read_before_input_goes_on() {
         elif name == "get_window_state":
             state = {"pid": 42, "window_id": 7, "snapshot_id": "snap-1", "ax_revision": "obs.1"}
             if args.get("if_ax_revision") == "obs.1":
-                time.sleep(0.3)
+                # Answers once the test lets it, so the person can act while it is still working.
+                deadline = time.monotonic() + 10
+                while not os.path.exists(LOG_PATH + ".go") and time.monotonic() < deadline:
+                    time.sleep(0.01)  # discipline-allow: test-fixed-sleep poll interval of a bounded wait for the test's go file
                 state.update({"since_status": "no_change", "ax_unchanged": {"basis": "notifications", "tree_age_ms": 5}})
             else:
                 state.update({
@@ -258,6 +261,8 @@ async fn a_quiet_window_a_person_used_is_read_before_input_goes_on() {
     let offered = || {
         std::fs::read_to_string(&log).unwrap().lines().filter(|line| line.contains("obs.1")).count()
     };
+    let go = dir.path().join("calls.jsonl.go");
+    std::fs::write(&go, "").unwrap();
     let observe = async |args: Value| {
         engine.call(yield_window_ctx(7), AppMethod::GetAccessibilityTree, args).await.expect("read").value
     };
@@ -291,11 +296,18 @@ async fn a_quiet_window_a_person_used_is_read_before_input_goes_on() {
 
     // The person clicks while the helper is answering: the quiet answer is dropped for a read.
     let base = delta(&read).await;
+    std::fs::remove_file(&go).unwrap();
     let (late, ()) = tokio::join!(delta(&base), async {
-        while offered() < 2 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while offered() < 2 {
+                // discipline-allow: test-fixed-sleep poll interval of a bounded wait for the driver's log line
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the helper is asked");
         note_person(&engine, super::super::input_log::InputKind::Pointer);
+        std::fs::write(&go, "").unwrap();
     });
     assert_eq!(offered(), 2);
     assert_eq!(late["basis"], "tree", "{late}");
