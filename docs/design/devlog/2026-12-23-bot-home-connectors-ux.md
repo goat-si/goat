@@ -81,17 +81,37 @@ Checked on 2026-12-23 against each service's own sign-in discovery. Nobody compl
 1. Host and contract. Done.
 2. App Connections: list, app pages, every state, both entry buttons. Done. Two capture rounds.
 3. Bot Home: owner line, shelf on host pins, list with shared conversations and unread marks, search, dock. Done. Three capture rounds (shelf wrapping, doubled marks, English times under Korean, one-letter names at 390 px).
-4. Merge of `goat2` at `a6f83724d8`, full checks, independent review.
+4. Merges of `goat2`, full checks and the independent review. Done.
+
+### Found late
+- The Gemini paid-key capture showed the personal-plan question. The capture data named a bot id that did not exist, so the window correctly ignored an answer about another AI. The capture script now checks each state before it saves.
+- That check exposed a real gap: a computer-wide refusal that names no provider showed a question nobody could answer. It now refuses.
+- `BotRoom` and `BotRooms` were registered without examples, so the round-trip inventory failed. Both have examples now.
+
+- The secret-access check that came in with `goat2` failed on this branch: the snapshot opened the saved Google client only to say that it exists. It now looks for the sealed entry. The list of secret readers did not grow.
+
+## Independent review
+Opus 5.6, high effort, read only. Round 1 blocked on six P1, round 2 on one (a Google server saved under another name). Both were fixed and confirmed. The final pass read `2fd42bc6f8` with no P0, P1 or new P2. Two later edits have no second reader: the merge of `goat2` at `f3d262c8ad`, which had no conflicts, and two effects joined in `apps/web/src/app/Workspace.tsx`.
 
 ## Active Branches/SHAs
-| Branch | Scope | Tip |
+| Branch | Scope | Base |
 |---|---|---|
-| `feat/bot-home-connectors-ux` | this entry | not pushed yet |
+| `feat/bot-home-connectors-ux` | this entry | `goat2` at `f3d262c8ad` |
 
 ## Verification Proofs
-Audit only so far.
+Linux, on the merge with `goat2` at `f3d262c8ad` unless a line says otherwise.
+- `cargo test -p goat2-contracts`: exit 0.
+- `cargo clippy ... --all-targets -- -D warnings` for goat2-host-core, host-ws, host-mcp, host-connectors, host-secrets and client-core: exit 0.
+- `tsc -p apps/web`: exit 0. `check-ratchets`: exit 0. Focused web tests: 672 passed, 2 skipped.
+- One merge earlier (`goat2` at `519c601d89`): host-ws 671 passed, host-mcp 392, host-secrets 290, host-connectors 41, web i18n and client parity clean, wider web run 1208 passed. One web test timed out there under load and passed three times alone.
+- Earlier on the branch: host-channels 38, host-mcp-dispatch 28 and client-core contract tests passed.
 
-NOT RUN: every build, test and capture. No product code has changed yet.
+NOT RUN:
+- A real sign-in at any service. No account was used. Connected, expired and refused states in the captures come from prepared answers in front of a real host.
+- The host's own Google data policy, consent route and paid-key route. They land in another change.
+- Desktop package, macOS and Windows.
 
 ## Open Gaps
-See Work cycles.
+- 17 web end-to-end tests fail here and fail the same way on `goat2` without this change.
+- A host leaves a `dbus-daemon` and keyring pair behind over time on this Linux machine. About 200 pairs used up the folder-watch limit and made 12 host tests fail until they were stopped. The cause was not looked into. This change does not touch that code.
+- `list_bot_rooms` reads every board on each call. Clients ask every two minutes.
