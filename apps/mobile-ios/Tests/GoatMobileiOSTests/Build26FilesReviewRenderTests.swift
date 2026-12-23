@@ -1,7 +1,67 @@
 import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
-#if canImport(AppKit)
+#if canImport(UIKit)
+import UIKit
+
+/// The editor on the phone is a UIKit view, so only a simulator runs it.
+@MainActor
+final class Build26FileEditorTests: XCTestCase {
+    private struct Client: GoatWorkspaceFilesClientProtocol {
+        func workspacePlace(scope: FilesScope) async -> GoatWorkspacePlace { GoatWorkspacePlace() }
+        func readTextFile(scope: FilesScope, path: String) async throws -> GoatEditableFile { throw CancellationError() }
+        func saveTextFile(
+            scope: FilesScope, path: String, contents: String, expectedVersion: String?, textFormat: WorkspaceFileTextFormat?
+        ) async throws -> String? { throw GoatFileRefusal(reason: "changed_on_disk", message: "Changed") }
+        func searchFileContents(scope: FilesScope, query: String, limit: Int) async throws -> WorkspaceSearchContentsSnapshot { throw CancellationError() }
+        func workspaceGitStatus(scope: FilesScope) async throws -> WorkspaceGitStatusSnapshot { throw CancellationError() }
+    }
+
+    private func textView(in view: UIView) -> UITextView? {
+        (view as? UITextView) ?? view.subviews.lazy.compactMap { self.textView(in: $0) }.first
+    }
+
+    func testTheEditorKeepsCodeAsItIsTyped() async throws {
+        let editor = FileEditModel(
+            scope: FilesScope(environmentId: "e", threadId: "t"), path: "a.swift",
+            file: GoatEditableFile(contents: "let a = 1\n", version: "v1", textFormat: WorkspaceFileTextFormat()), client: Client()
+        )
+        let controller = UIHostingController(rootView: FileEditView(
+            editor: editor, fontSize: 13, locale: Locale(identifier: "en"), onOverwrite: {}, onReload: {}
+        ))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        await waitUntilPolled("the editor is on screen") {
+            controller.view.layoutIfNeeded()
+            return self.textView(in: controller.view)?.text == "let a = 1\n"
+        }
+        let view = try XCTUnwrap(textView(in: controller.view))
+        XCTAssertEqual(view.smartQuotesType, .no)
+        XCTAssertEqual(view.smartDashesType, .no)
+        XCTAssertEqual(view.autocorrectionType, .no)
+        XCTAssertEqual(view.autocapitalizationType, .none)
+        XCTAssertTrue(view.becomeFirstResponder())
+        view.selectedRange = NSRange(location: 0, length: 0)
+        view.insertText("// \"x\" -- y\n")
+        XCTAssertEqual(editor.draft, "// \"x\" -- y\nlet a = 1\n")
+
+        // A redraw while a syllable is being composed leaves the composition alone.
+        view.setMarkedText("하", selectedRange: NSRange(location: 1, length: 0))
+        XCTAssertNotNil(view.markedTextRange)
+        _ = await editor.save()
+        await waitUntilPolled("the conflict is shown") {
+            controller.view.layoutIfNeeded()
+            return editor.conflict == .changed && !editor.isSaving
+        }
+        XCTAssertTrue(view.text.contains("하"))
+        view.unmarkText()
+        view.insertText("나")
+        XCTAssertTrue(editor.draft.contains("하나"), editor.draft)
+    }
+}
+#elseif canImport(AppKit)
 import AppKit
 
 /// Draws the views of Build 26 lane I1. Set GOAT_SNAPSHOT_DIR to keep the pictures.
