@@ -23,6 +23,7 @@ use super::audit_lifecycle;
 use super::auth_shared::{
     extract_validated_auth_url, launch_aside_human_handoff, open_local_browser, project_auth_state,
 };
+use super::check_wait;
 
 #[allow(
     clippy::result_large_err,
@@ -115,7 +116,7 @@ pub(super) async fn handle_login(
     } else {
         None
     };
-    let _fenced = match crate::control::gate::fence_and_authorize_write(
+    let fenced = match crate::control::gate::fence_and_authorize_write(
         host,
         caller,
         PATH,
@@ -242,6 +243,21 @@ pub(super) async fn handle_login(
             "phase": state.phase,
         }),
     );
+    // The check of the account runs in the background, so the run's lock is not needed for the wait.
+    drop(fenced);
+    let state = check_wait::on_this_machine(host, *state).await;
+    if let Some(refused) = check_wait::duplicate_account(host, &state, None) {
+        audit_lifecycle(
+            host,
+            caller,
+            PATH,
+            None,
+            &args.instance_id,
+            "duplicate_account",
+            json!({}),
+        );
+        return refused;
+    }
     SurfaceResult::ok(project_auth_state(
         host,
         &state,
@@ -280,7 +296,7 @@ pub(super) async fn handle_auth_respond(
     let _ = host
         .providers_ready(crate::providers::FIRST_LIST_WAIT)
         .await;
-    let _fenced =
+    let fenced =
         match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
             Ok(g) => g,
             Err(res) => return res,
@@ -520,6 +536,21 @@ pub(super) async fn handle_auth_respond(
         "ok",
         json!({ "responseKind": args.response_kind, "phase": state.phase }),
     );
+    // The check of the account runs in the background, so the run's lock is not needed for the wait.
+    drop(fenced);
+    let state = check_wait::on_this_machine(host, *state).await;
+    if let Some(refused) = check_wait::duplicate_account(host, &state, None) {
+        audit_lifecycle(
+            host,
+            caller,
+            PATH,
+            None,
+            &args.instance_id,
+            "duplicate_account",
+            json!({}),
+        );
+        return refused;
+    }
     SurfaceResult::ok(project_auth_state(
         host,
         &state,

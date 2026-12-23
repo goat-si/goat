@@ -15,15 +15,6 @@ import { copySorted } from "@goat2/client/array";
 
 const DEFAULT_PROVIDER_DRIVER_KIND = ProviderDriverKind.make("codex");
 
-export function modelSelectionCommandType(
-  currentInstanceId: ProviderInstanceId,
-  selection: ModelSelection,
-) {
-  return currentInstanceId === selection.instanceId
-    ? ("thread.model-selection.set" as const)
-    : ("provider.switch" as const);
-}
-
 export interface SelectableModelOption {
   slug: string;
   name: string;
@@ -248,17 +239,6 @@ function getReportedOptionValue(
   return getRawSelectionValueById(reportedSelection.options, id);
 }
 
-export function getProviderOptionStatedValue(
-  id: string,
-  selection?: ModelSelection | null,
-  reportedSelection?: ModelSelection | null,
-) {
-  return (
-    getRawSelectionValueById(selection?.options, id) ??
-    getReportedOptionValue(id, selection, reportedSelection)
-  );
-}
-
 export const DEFAULT_VARIANT_CHOICE_ID = "goat:default";
 
 export function getProviderOptionCurrentValue(
@@ -358,26 +338,6 @@ export function isClaudeUltrathinkPrompt(text: string | null | undefined): boole
 
 export function codexModelFamily(slug: string): string {
   return slug.startsWith("openai.gpt-") ? slug.slice("openai.".length) : slug;
-}
-
-export function formatCodexModelName(name: string): string {
-  return name.replace(/^gpt/i, "GPT").replace(/-([a-z])/g, (_, c) => "-" + c.toUpperCase());
-}
-
-export function formatModelSlugName(slug: string): string {
-  const separator = slug.lastIndexOf("/") + 1;
-  const prefix = slug.slice(0, separator);
-  const name = slug.slice(separator);
-  if (/^gpt-\d/i.test(name)) return prefix + formatCodexModelName(name);
-  if (!/^(claude-(opus|sonnet|haiku|fable)|gemini|grok|composer)-\d/i.test(name)) return slug;
-  return (
-    prefix +
-    name
-      .replace(/^(claude-[a-z]+-\d+)-(\d{1,2})(?=-|\[|$)/i, "$1.$2")
-      .split("-")
-      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-      .join(" ")
-  );
 }
 
 export function normalizeModelSlug(

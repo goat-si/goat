@@ -126,7 +126,7 @@ pub fn hub_text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
         .as_str()
         .filter(|s| !s.is_empty() && *s == s.trim())
 }
-pub use body::PeerRpcBody;
+pub use body::{EnvelopeDevice, PeerRpcBody, envelope_device};
 use validation::deserialize_ui_thread_control;
 
 /// The answer of a host's generic peer RPC handler to [PeerRpcBody::RemoteApp]: that body is served on
@@ -149,6 +149,9 @@ pub fn child_link_off_socket() -> SurfaceResult {
         false,
     )
 }
+
+/// Stands in for text the receiving chat may not get.
+pub const WITHHELD: &str = "Its text was left out because it may hold Google Workspace data that this chat's AI account may not receive. Open that chat to read it.";
 
 impl PeerRpcBody {
     /// Build a replica for this receiver. Version 1 closes the profile to unknown fields,
@@ -310,6 +313,7 @@ impl PeerRpcBody {
             | Self::UiSettings { .. }
             | Self::UiProjects { .. }
             | Self::UiPatchProviderInstance { .. }
+            | Self::UiPatchProviderAccounts { .. }
             | Self::UiProviderFlow { .. }
             | Self::OpencodexChildSync { .. }
             | Self::OpencodexChildLink { .. }

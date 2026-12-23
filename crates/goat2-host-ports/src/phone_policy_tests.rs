@@ -1040,3 +1040,50 @@ async fn device_close_releases_thread_control_and_policy_tracks_open_sessions_fo
     drop(spy);
     watcher.abort();
 }
+
+/// A phone that re-enumerated on USB is missing from the host's list until something lists again. The bind that finds
+/// it has the host do so, or the phone would refuse control.
+#[tokio::test]
+async fn a_phone_back_from_a_usb_flicker_is_listed_again() {
+    const PHONE: &str = "R3CT00FAKE";
+    let phone = || {
+        FakeHubDevice::android(PHONE, "SM-F936N")
+            .booted()
+            .physical()
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = FakeDeviceHost::with_android(vec![phone()]);
+    let devices = DeviceService::with_host(tmp.path().to_path_buf(), "tok".into(), fake.clone());
+    crate::device::test_support::enable_device_support(&devices, true).await;
+    let (_tx, rx) = watch::channel(ComputerUseControlState::default());
+    let policy = HostPhoneAccessPolicy::new(devices.clone(), rx, Arc::new(|_| None));
+    let thread = ThreadId::new("t-usb");
+    // The fake phone has no hardware serial to grant control by; that half is tested in goat2-host-device
+    // (physical_control_tests). Here "unapproved" means the host does not list the phone.
+    let unlisted = |decision| {
+        matches!(
+            decision,
+            PhoneAccessDecision::Denied {
+                code: "device_control_unapproved",
+                ..
+            }
+        )
+    };
+    assert!(!unlisted(policy.check_mutation(&thread, PHONE).await));
+
+    assert!(fake.hub().remove_device(PHONE));
+    devices.list(false, None).await.unwrap();
+    assert!(unlisted(policy.check_mutation(&thread, PHONE).await));
+    assert!(policy.expects_android_phone(PHONE).await);
+    assert!(!policy.expects_android_phone("NOPE1").await);
+
+    fake.hub().add_device(phone());
+    policy.ensure_android_phone_listed(PHONE).await;
+    assert!(!unlisted(policy.check_mutation(&thread, PHONE).await));
+
+    // A listed phone, or one the host never saw, costs no listing.
+    let reads = fake.android().adb_reads();
+    policy.ensure_android_phone_listed(PHONE).await;
+    policy.ensure_android_phone_listed("NOPE1").await;
+    assert_eq!(fake.android().adb_reads(), reads);
+}

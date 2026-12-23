@@ -1,9 +1,7 @@
 // Seam (devlog 2026-12-08-v1-packages-mirror-cleanup-phase3): the web's v1 packages/client-runtime/src/state/decisionInbox.ts,
 // GOAT 1's bytes at 916b5ccc1b2 as the deleted web copy held them, with only the imports of modules the web lifts
-// (entities.ts, models.ts) pointed at @goat2/client-runtime; the rest are sibling kit modules in lib/ (Part 13 P13-3
-// moved them and this file there from runtime-overrides). packages/client-runtime's GOAT 2 edit (secret items, remote-host decisions) types against packages/client-runtime's
-// threadRequests and connection modules, which the web answers from the seam, and the web inbox does not draw secret
-// items; a bridge: line in scripts/v1-lift.d/inbox.txt answers every import of the module with this file.
+// (entities.ts, models.ts) pointed at @goat2/client; the rest are sibling kit modules in lib/ (Part 13 P13-3
+// moved them and this file there from runtime-overrides). A bridge: line in scripts/v1-lift.d/inbox.txt answers every import of the module with this file.
 import type {
   DecisionFeed,
   DecisionHandoff,
@@ -25,8 +23,8 @@ import * as DateTime from "effect/DateTime";
 import { Atom } from "effect/reactivity";
 import type { EnvironmentPresentation } from "./environmentPresentation.ts";
 import type { EnvironmentCatalogState } from "./environmentCatalog.ts";
-import { parseThreadKey, threadKey, threadRefsEqual } from "@goat2/client-runtime/state/entities";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import { parseThreadKey, threadKey, threadRefsEqual } from "@goat2/client/runtime/state/entities";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import type { createEnvironmentThreadDetailAtoms } from "./threadDetailAtoms.ts";
 import type { ThreadPendingApproval, ThreadPendingUserInput } from "./threadRequests.ts";
 

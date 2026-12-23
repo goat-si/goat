@@ -188,6 +188,19 @@ impl Runner {
         Ok(claimed)
     }
 
+    /// The routine still exists and its end has not come. A manual run may start one that is off.
+    fn check_still_runs(&self, store: &ScheduleStore, id: &str) -> Result<(), ScheduleError> {
+        let task = store
+            .get_task(id)?
+            .ok_or_else(|| ScheduleError::NotFound(format!("scheduled task '{id}' was deleted")))?;
+        if task.expired_at(self.now_ms()) {
+            return Err(ScheduleError::PermissionDenied(
+                goat2_host_ports::scheduled_tasks::expiry::EXPIRED.to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) async fn ticker_loop(self: Arc<Self>, host: Host) {
         let mut last_maintenance_ms = self.now_ms();
         let mut error_backoff: Option<Duration> = None;
@@ -211,9 +224,14 @@ impl Runner {
                 last_maintenance_ms = now_ms;
             }
 
-            let earliest = {
+            // Before the claim: an expired routine is never due.
+            let expired = self.expire_due();
+            if let Err(err) = &expired {
+                tracing::warn!(%err, "expired scheduled tasks were not turned off");
+            }
+            let (earliest, first_end) = {
                 let store = self.store().lock().unwrap_or_else(|p| p.into_inner());
-                store.earliest_next_run_ms()
+                (store.earliest_next_run_ms(), store.earliest_expiry_ms())
             };
 
             let earliest = match earliest {
@@ -281,7 +299,9 @@ impl Runner {
             }
 
             error_backoff = None;
-            let sleep_dur = match earliest {
+            // After a failure the next ordinary wake-up tries again, not a past end at once.
+            let next_end = expired.and(first_end).ok().flatten();
+            let sleep_dur = match earliest.into_iter().chain(next_end).min() {
                 Some(next_ms) => {
                     let delta_ms = next_ms.saturating_sub(now_ms).max(1) as u64;
                     Duration::from_millis(delta_ms).min(MAX_TICK_SLEEP)
@@ -387,15 +407,13 @@ impl Runner {
         {
             let store = self.store().lock().unwrap_or_else(|p| p.into_inner());
             if let Some(firing) = &webhook {
-                if let Some(reason) = Self::snapshot_drift(&store, firing.snapshot, firing.routing)?
+                if let Some(reason) =
+                    Self::snapshot_drift(&store, firing.snapshot, firing.routing, self.now_ms())?
                 {
                     return Err(ScheduleError::PermissionDenied(reason.to_owned()));
                 }
-            } else if store.get_task(&task.id)?.is_none() {
-                return Err(ScheduleError::NotFound(format!(
-                    "scheduled task '{}' was deleted",
-                    task.id
-                )));
+            } else {
+                self.check_still_runs(&store, &task.id)?;
             }
         }
 
@@ -472,6 +490,11 @@ impl Runner {
                     return Err(ScheduleError::InvalidRequest(error));
                 }
                 crate::gate_script::GateDecision::Proceed { output } => {
+                    // The script may have run past the routine's end.
+                    self.check_still_runs(
+                        &self.store().lock().unwrap_or_else(|p| p.into_inner()),
+                        &task.id,
+                    )?;
                     outer_gate_output = output;
                 }
             }

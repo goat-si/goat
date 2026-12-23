@@ -396,7 +396,8 @@ private final class SecretSpyClient: GoatCoreClientForwarding, ThreadDetailParit
     }
 
     func dispatchMessage(
-        threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?, dispatchMode: ComposerDispatchMode
+        threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?, dispatchMode: ComposerDispatchMode,
+        clientRequestID: String
     ) async throws -> ComposerDispatchResult {
         if isOffline { throw GoatCoreError.environmentOffline(environmentID: "env") }
         sent.append(text)

@@ -225,25 +225,16 @@ extension ThreadDetailViewModel {
         defer { unpinDraftAttachments(attachmentsSnapshot) }
         isSending = true
         sendErrorMessage = nil
-        clearDraft(keepingSavedCopy: compactsFirst)
+        // While small copies of the photos are made nothing else holds the message yet, so its saved draft stays that long.
+        let makesPictures = PhonePhotoThumbnails.shared.isMissing(anyOf: attachmentsSnapshot)
+        clearDraft(keepingSavedCopy: compactsFirst || makesPictures)
         defer { isSending = false }
 
         // Optimistic user message ensures the utterance never vanishes during network latency (Audit-N2 P1-4).
-        let optimisticID = "optimistic-\(UUID().uuidString)"
-        let attachmentSuffix = attachmentsSnapshot.isEmpty
-            ? ""
-            : "\n\nAttachments: " + attachmentsSnapshot.map(\.fileName).joined(separator: ", ")
-        let optimisticMessage = ThreadMessageItem(
-            id: optimisticID,
-            role: .user,
-            authorLabel: "You",
-            body: trimmed + attachmentSuffix,
-            timestampLabel: ThreadDetailCopy.sending(),
-            isStreaming: false,
-            localTime: .sending
-        )
-        pendingOptimisticMessages.append(optimisticMessage)
-        upsertMessage(optimisticMessage, countAsUnread: false)
+        let requestID = UUID().uuidString
+        let optimistic = await showSentMessage(trimmed, files: attachmentsSnapshot, requestID: requestID)
+        if makesPictures, !compactsFirst { releaseHeldDraft() }
+        let requestsBefore = openSecretRequestIDs
 
         do {
             if compactsFirst {
@@ -261,27 +252,30 @@ extension ThreadDetailViewModel {
                 text: trimmed,
                 attachments: attachmentsSnapshot,
                 configuration: composerConfig,
-                dispatchMode: compactsFirst ? .queue : dispatchMode
+                dispatchMode: compactsFirst ? .queue : dispatchMode,
+                clientRequestID: requestID
             )
-            let appended = result.message
-            if case .queued(let kept) = appended.localTime {
-                secretsHeldBack(secretIDs)
-                showKeptMessage(kept, replacing: optimisticID)
+            if case .queued(let kept) = result.message.localTime {
+                // The host may have the message although its answer never came. Its keys went out with it then.
+                let hostHasIt = hostHasMessage(requestID)
+                if hostHasIt { secretsDispatched(secretIDs, openBefore: requestsBefore) }
+                showKeptMessage(kept, replacing: optimistic)
+                // Last: a message that is in the thread needs no note, and the person reads that a key was removed.
+                if hostHasIt { sendErrorMessage = nil } else { secretsHeldBack(secretIDs) }
                 return true
             }
             secretsDispatched(secretIDs)
             runState = result.runState
-            // Bump ONLY silentRefreshGeneration (never explicitLoadGeneration, so concurrent load() finishes cleanly).
-            silentRefreshGeneration &+= 1
-            pendingOptimisticMessages.removeAll { $0.id == optimisticID }
-            recordSentAttachmentPreviews(from: appended)
-            recordRecentlyConfirmed(appended)
-            replaceOptimisticMessage(optimisticID: optimisticID, with: appended)
-            deleteOwnedStagedFiles(for: attachmentsSnapshot)
+            // Bumps ONLY silentRefreshGeneration (never explicitLoadGeneration, so concurrent load() finishes cleanly).
+            confirmSentMessage(optimistic, with: result.message)
+            return true
+        } catch _ where hostHasMessage(requestID) {
+            // The host's own copy is in the feed, so the message went out. Sending or queueing it again would run it twice.
+            secretsDispatched(secretIDs, openBefore: requestsBefore)
+            confirmSentMessage(optimistic, with: optimistic)
             return true
         } catch GoatCoreError.environmentOffline {
-            pendingOptimisticMessages.removeAll { $0.id == optimisticID }
-            removeMessage(id: optimisticID)
+            withdrawSentMessage(optimistic)
             if keepsSecretsOutOfOutbox(secretIDs) {
                 restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, error: GoatCoreError.environmentOffline(environmentID: machineID ?? ""))
                 return false
@@ -302,8 +296,7 @@ extension ThreadDetailViewModel {
                 return false
             }
         } catch {
-            pendingOptimisticMessages.removeAll { $0.id == optimisticID }
-            removeMessage(id: optimisticID)
+            withdrawSentMessage(optimistic)
             restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, error: error)
             return false
         }
@@ -390,11 +383,7 @@ extension ThreadDetailViewModel {
                 }
                 return
             }
-            recordRecentlyConfirmed(sent)
-            locallyQueuedOutboxEntries.removeAll { $0.entry.id == id }
-            outboxEntries.removeAll { $0.id == id }
-            upsertMessage(sent, countAsUnread: false)
-            deleteOwnedStagedFiles(for: attachmentsSnapshot)
+            confirmRetriedMessage(sent, entryID: id, files: attachmentsSnapshot)
         } catch {
             sendErrorMessage = error.localizedDescription
         }

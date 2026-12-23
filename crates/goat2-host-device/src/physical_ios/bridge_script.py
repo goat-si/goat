@@ -67,13 +67,6 @@ def transform_hid_point(sx, sy, rotation):
     return rotations[rotation]
 
 
-def ensure_live_video_ios_version(version):
-    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", version, re.ASCII):
-        raise ValueError("invalid iOS version")
-    if int(version.split(".")[0]) < 27:
-        raise ValueError("Live video requires iOS/iPadOS 27.0 or newer (26.x emits 0 frames)")
-
-
 async def _maybe_await(value):
     return await value if inspect.isawaitable(value) else value
 
@@ -2959,11 +2952,6 @@ class CoreDeviceTransportAdapter:
                     raise BridgeError(502, "upstream_error", "Failed to stop media stream") from exc
 
     async def start_video_stream(self, udid, ios_version=None, register=True):
-        if ios_version is not None:
-            try:
-                ensure_live_video_ios_version(ios_version)
-            except ValueError as exc:
-                raise BridgeError(422, "unsupported_ios_version", str(exc)) from exc
         rsd = await self._ensure_rsd(udid)
         async with self._display_lock_for(udid):
             old_svc = self._display_svcs.pop(udid, None)

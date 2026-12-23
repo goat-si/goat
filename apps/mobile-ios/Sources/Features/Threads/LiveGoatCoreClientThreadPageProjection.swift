@@ -222,7 +222,7 @@ extension LiveGoatCoreClientProjections {
 
         let cursors = root["cursors"] as? [String: Any], meta = root["metadata"] as? [String: Any]
         return (
-            messages.markingSteers(from: rawEntries),
+            messages.markingSteers(from: rawEntries).markingRequests(from: rawEntries),
             uint64Value(cursors?["maxSeq"]) ?? ownSortedEntries.compactMap { uint64Value($0["seq"]) }.max() ?? 0,
             (meta?["hasOpenRun"] as? Bool) ?? false,
             (meta?["sawRunLifecycle"] as? Bool) ?? false
@@ -339,7 +339,7 @@ extension LiveGoatCoreClientProjections {
             if let idx = messages.lastIndex(where: { $0.role == .assistant && $0.isStreaming }) { messages[idx] = messages[idx].replacing(body: override, isStreaming: true) }
             else if !covered, !trimmed.isEmpty { messages.append(ThreadMessageItem(id: "streaming-tail", role: .assistant, authorLabel: "GOAT", body: override, timestampLabel: "", isStreaming: true, localTime: .now)) }
         }
-        return (messages.markingSteers(from: rawEntries), maxSeq, hasOpenRun, sawRunLifecycle)
+        return (messages.markingSteers(from: rawEntries).markingRequests(from: rawEntries), maxSeq, hasOpenRun, sawRunLifecycle)
     }
 
     private static let ignoredLogLineTypes: Set<String> = [

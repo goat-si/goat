@@ -107,7 +107,7 @@ sealed interface GoatDeepLink {
             val beforeFragment = afterScheme.substringBefore('#')
             val authorityAndPath = beforeFragment.substringBefore('?')
             val lowerAuthorityAndPath = authorityAndPath.lowercase()
-            if (hasUnsafePercentEscape(lowerAuthorityAndPath) || lowerAuthorityAndPath.contains("%2f")) return null
+            if (hasUnsafePercentEscape(lowerAuthorityAndPath) || (lowerAuthorityAndPath.contains("%2f") && !hasSlashOnlyInRepository(lowerAuthorityAndPath))) return null
             if (authorityAndPath.contains('@')) return null
             val rawAuthority = authorityAndPath.substringBefore('/')
             if (rawAuthority.isEmpty() || rawAuthority.contains(':') || rawAuthority.any(Char::isWhitespace)) return null
@@ -117,9 +117,10 @@ sealed interface GoatDeepLink {
             if (rawPath.isEmpty()) return null
             val normalizedPath = rawPath.trim('/')
             if (normalizedPath.isEmpty() || isBlockedNotificationPath(normalizedPath)) return null
-            for (rawSegment in normalizedPath.split('/')) {
+            for ((index, rawSegment) in normalizedPath.split('/').withIndex()) {
                 if (rawSegment.isEmpty() || rawSegment == "." || rawSegment == "..") return null
                 val decoded = GoatLinkMatcher.decodePathSegment(rawSegment)
+                if (index == REPOSITORY_SEGMENT && '/' in decoded && REPOSITORY.matches(decoded)) continue
                 if (decoded.isEmpty() || decoded == "." || decoded == ".." ||
                     decoded.any { it.isISOControl() || it == '/' || it == '\\' }
                 ) {
@@ -299,6 +300,16 @@ sealed interface GoatDeepLink {
             val parsedUri = runCatching { java.net.URI(candidate) }.getOrNull() ?: return null
             if (parsedUri.port != -1 || !parsedUri.rawUserInfo.isNullOrEmpty()) return null
             return candidate.takeIf { parse(it) != null }
+        }
+
+        private const val REPOSITORY_SEGMENT = 3
+        private val REPOSITORY = Regex("""^[\w-][\w.-]*(?:/[\w-][\w.-]*)+$""")
+
+        /** A repository is `owner/name`, so the link of a pull request has to carry its slash encoded. No other link may. */
+        private fun hasSlashOnlyInRepository(lowerAuthorityAndPath: String): Boolean {
+            val segments = lowerAuthorityAndPath.substringAfter('/', "").trim('/').split('/')
+            return segments.size == 5 && segments[0] == "pull-requests" &&
+                segments.withIndex().none { (index, segment) -> index != REPOSITORY_SEGMENT && "%2f" in segment } && "%2f" !in lowerAuthorityAndPath.substringBefore('/')
         }
 
         private fun hasUnsafePercentEscape(lower: String): Boolean {

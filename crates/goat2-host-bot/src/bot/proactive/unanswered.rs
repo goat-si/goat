@@ -279,6 +279,7 @@ fn scan(
             project_id: card.project_id.as_ref().map(ToString::to_string),
             draft_id: None,
             why_surfaced: "This request has been open for at least two hours.".into(),
+            watch: None,
         });
     }
     if !items.is_empty()

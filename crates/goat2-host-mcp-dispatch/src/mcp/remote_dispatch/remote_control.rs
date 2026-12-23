@@ -90,6 +90,8 @@ pub async fn thread_send_remote(
     } else {
         None
     };
+    // The peer's receipt carries ids only; the text is this machine's, so its preview is too.
+    let preview = crate::core::mcp_ops::sent_message_preview(host, &args.text);
     let wire_text = if let Some(ref meta) = verified_reply_to {
         let banner =
             crate::core::external_mailbox::format_external_provenance(&meta.peer_id, &meta.label);
@@ -200,6 +202,10 @@ pub async fn thread_send_remote(
     let input_id = goat2_contracts::InputId::new(id);
     receipt.insert("messageId".into(), json!(input_id));
     receipt.insert("host".into(), json!(peer_name));
+    match preview {
+        Some(preview) => receipt.insert("messagePreview".into(), json!(preview)),
+        None => receipt.remove("messagePreview"),
+    };
     if let Some(meta) = verified_reply_to {
         receipt.insert("replyTo".into(), json!(meta.peer_id));
         if let Some(after_seq) = receipt.get("baselineSeq").and_then(Value::as_u64) {

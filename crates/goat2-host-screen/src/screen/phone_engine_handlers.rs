@@ -1,6 +1,20 @@
 //! The per-method handlers of [`Goat2PhoneEngine`]: bind, observe, tap, type, swipe, press, open
 //! app, fill secret and control claims.
+use std::time::Duration;
+
+use super::gestures::whole_option;
 use super::*;
+
+/// How long `phone.tap` holds the touch (`holdMs`), when the caller says so.
+pub(super) fn tap_hold(args: &Value) -> Result<Option<Duration>, PhoneError> {
+    whole_option(
+        args,
+        &["holdMs", "hold_ms"],
+        1..=10_000,
+        "phone.tap holdMs must be a whole number from 1 to 10000.",
+    )
+    .map(|hold| hold.map(Duration::from_millis))
+}
 
 impl Goat2PhoneEngine {
     pub(super) async fn handle_bind(
@@ -43,52 +57,38 @@ impl Goat2PhoneEngine {
                 Err(err) => return Err(map_bind_adapter_error(&err)),
             },
             Some(explicit) => {
-                let alias = self.access_policy().resolve_device_alias(explicit).await;
-                let match_candidate = |devices: &[DeviceDescriptor]| -> Option<String> {
-                    find_device_match(devices, explicit)
-                        .or_else(|| {
-                            alias
-                                .as_deref()
-                                .and_then(|resolved| find_device_match(devices, resolved))
-                        })
-                        .map(|d| d.device_id.clone())
-                };
-                let current = self
-                    .adapter
-                    .try_list_devices()
-                    .await
-                    .map_err(|err| map_bind_adapter_error(&err))?;
-                if let Some(matched_id) = match_candidate(&current) {
-                    (matched_id, Some(current))
-                } else {
-                    let report = self.adapter.discover_devices().await;
-                    if let Some(matched_id) = match_candidate(&report.devices) {
-                        (matched_id, Some(report.devices))
-                    } else if report.devices.is_empty()
-                        && let Some(first_err) = report.errors.first()
-                    {
-                        return Err(map_discovery_error(&first_err.error));
-                    } else {
-                        let mut candidates = vec![explicit];
-                        candidates.extend(alias.as_deref().filter(|a| *a != explicit));
-                        let complete = report.errors.is_empty();
-                        return Err(self
-                            .unplugged_device_refusal(ctx, &candidates, complete)
-                            .await);
-                    }
-                }
+                let (id, devices) = Box::pin(self.find_requested_phone(ctx, explicit)).await?;
+                (id, Some(devices))
             }
         };
 
-        let descriptor = match discovered {
-            Some(devices) => devices.into_iter().find(|d| d.device_id == device_id),
-            None => self
-                .adapter
-                .list_devices()
-                .await
-                .into_iter()
-                .find(|d| d.device_id == device_id),
+        let devices = match discovered {
+            Some(devices) => devices,
+            None => self.adapter.list_devices().await,
         };
+        let listed = |devices: &[DeviceDescriptor], id: &str| {
+            devices.iter().find(|d| d.device_id == id).cloned()
+        };
+        let mut device_id = device_id;
+        let mut descriptor = listed(&devices, &device_id);
+        // The phone picked without an id may still be connecting: wait for it, never move to another phone. One that
+        // does not trust this computer needs a person, so a device that is ready goes first.
+        if let Some(picked) = descriptor.as_ref().filter(|d| !rebind::is_ready(d)) {
+            let ready: Vec<_> = if rebind::is_unauthorized(picked) {
+                devices.into_iter().filter(rebind::is_ready).collect()
+            } else {
+                Vec::new()
+            };
+            let (id, devices) = match select_preferred_device_id(&ready) {
+                Some(id) => (id, ready),
+                None => Box::pin(self.find_requested_phone(ctx, &device_id)).await?,
+            };
+            descriptor = listed(&devices, &id);
+            device_id = id;
+        }
+        if let Some(device) = descriptor.as_ref() {
+            self.relist_bound_phone(ctx, device).await;
+        }
         let mut control = self.adapter.lock_state(&device_id).await;
         let mutation_decision = self
             .access_policy()
@@ -419,6 +419,7 @@ impl Goat2PhoneEngine {
         args: &Value,
     ) -> Result<PhoneReply, PhoneError> {
         self.check_privacy_curtain(&binding.device_id)?;
+        let hold = tap_hold(args)?;
         if let (Some(raw_x), Some(raw_y)) = (
             args.get("x").and_then(Value::as_f64),
             args.get("y").and_then(Value::as_f64),
@@ -426,11 +427,12 @@ impl Goat2PhoneEngine {
             let (x, y) = self
                 .diagnostics
                 .resolve_point(&binding.device_id, args, raw_x, raw_y)?;
-            let hold_ms = args
-                .get("holdMs")
-                .or_else(|| args.get("hold_ms"))
-                .and_then(Value::as_u64);
-            return self.tap_point_with_hold(binding, x, y, hold_ms).await;
+            return self.tap_point_with_hold(binding, x, y, hold).await;
+        }
+        if hold.is_some() {
+            return Err(invalid_arg(
+                "phone.tap holdMs works on a point only; pass { x, y } inside the element bounds to press and hold.",
+            ));
         }
         let (ref_id, snapshot_id) = parse_phone_ref_and_snapshot(args)?;
         // The snapshot the ref resolves against: the one named, else the one the adapter fills in.
@@ -524,9 +526,9 @@ impl Goat2PhoneEngine {
         binding: &PhoneBinding,
         x: f64,
         y: f64,
-        hold_ms: Option<u64>,
+        hold: Option<Duration>,
     ) -> Result<PhoneReply, PhoneError> {
-        self.tap_point_with_hold_opts(binding, x, y, hold_ms, false)
+        self.tap_point_with_hold_opts(binding, x, y, hold, false)
             .await
     }
 
@@ -535,7 +537,7 @@ impl Goat2PhoneEngine {
         binding: &PhoneBinding,
         x: f64,
         y: f64,
-        hold_ms: Option<u64>,
+        hold: Option<Duration>,
         after_cover_recheck: bool,
     ) -> Result<PhoneReply, PhoneError> {
         if !x.is_finite() || !y.is_finite() {
@@ -546,6 +548,7 @@ impl Goat2PhoneEngine {
                 .try_atomic_tap_point_after_cover_recheck(Self::command_target(binding), x, y)
                 .await
         } else {
+            let hold_ms = hold.and_then(|hold| u64::try_from(hold.as_millis()).ok());
             self.adapter
                 .try_atomic_tap_point(Self::command_target(binding), x, y, hold_ms)
                 .await
@@ -592,8 +595,9 @@ impl Goat2PhoneEngine {
         // the touch is still lifted instead of being left down on the phone.
         let adapter = Arc::clone(&self.adapter);
         let device_id = binding.device_id.clone();
+        let dwell = hold.map_or(PHONE_TAP_DWELL, |hold| hold.max(PHONE_TAP_DWELL));
         let end = tokio::spawn(async move {
-            tokio::time::sleep(PHONE_TAP_DWELL).await;
+            tokio::time::sleep(dwell).await;
             adapter
                 .send_live_input(
                     &device_id,

@@ -165,6 +165,7 @@
   "settings.computerUse.platformAria": "平台权限",
   "settings.computerUse.readiness.copiedCommand": "Copied",
   "settings.computerUse.readiness.copyCommand": "Copy command",
+  "settings.computerUse.readiness.copyFailed": "无法复制。请选中命令后自行复制。",
   "settings.computerUse.readiness.status.actionNeeded": "Action needed",
   "settings.computerUse.readiness.status.limited": "Limited",
   "settings.computerUse.readiness.status.ready": "Ready",

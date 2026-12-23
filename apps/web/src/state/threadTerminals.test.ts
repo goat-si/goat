@@ -5,7 +5,7 @@ import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../host/wire.ts";
-import { terminalOutputReplay } from "../../../../packages/client-runtime/src/state/terminalSession";
+import { terminalOutputReplay } from "@goat2/client/runtime/state/terminalOutput";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { installTerminalHost, setTerminalsVisible, terminalEnvironment } from "./terminal";

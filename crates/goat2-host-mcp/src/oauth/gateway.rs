@@ -973,6 +973,19 @@ async fn handle_gateway(
     {
         return denied;
     }
+    // A thread that asks a Google Workspace connector for content is marked before anything is sent
+    // or resolved for it, so no later answer that repeats the content enters long-term memory.
+    if goat2_host_ports::connectors::provenance::private_output::is_google_workspace_source(
+        &server,
+        Some(&grant.upstream_url),
+        catalog_preset_id.as_deref(),
+    ) && goat2_host_ports::connectors::provenance::private_output::can_return_content(
+        parsed_json.as_ref(),
+        headers.contains_key("last-event-id"),
+    ) && let Some(svc) = broker.connectors_service()
+    {
+        svc.mark_private_output([grant.thread_id.as_str()]);
+    }
     // Lane W2-B12: receipts reserved by the policy checks below, consumed all-or-nothing only
     // right before the request is sent upstream.
     let mut dispatch_receipts: Vec<super::gateway_tiers::DispatchReceipt> = Vec::new();

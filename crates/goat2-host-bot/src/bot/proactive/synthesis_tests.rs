@@ -18,6 +18,7 @@ pub(in crate::bot::proactive) fn item(title: &str, url: Option<&str>) -> Proacti
         project_id: None,
         draft_id: None,
         why_surfaced: "Release failed".into(),
+        watch: None,
     }
 }
 

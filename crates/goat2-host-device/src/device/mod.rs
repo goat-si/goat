@@ -6,6 +6,7 @@ pub mod agent;
 pub mod android_adb;
 mod android_keep_awake;
 mod android_routes;
+pub mod android_tools;
 pub mod emulator_disk_cleaner;
 pub mod host;
 pub mod local_host;
@@ -21,7 +22,10 @@ mod emulator_idle;
 mod emulator_port;
 mod hub_human_input;
 mod hub_proxy;
+mod hub_routes;
 mod local_host_proc;
+#[cfg(test)]
+pub(crate) mod log_capture;
 mod media_tickets;
 mod mjpeg;
 mod phone_relay;
@@ -31,6 +35,8 @@ mod physical_ios_wiring_tests;
 mod proxy_tests;
 mod remote_phone;
 #[cfg(test)]
+mod resilience_tests;
+#[cfg(test)]
 mod seam_tests;
 mod serve_emu_idle;
 mod settings_remote;
@@ -39,14 +45,19 @@ mod test_exec;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 mod types;
+pub(crate) mod warn_limit;
 
 // `DeviceService` methods, one `impl` block per theme; each part reaches the fields, imports and
 // helpers of this module through `use super::*`.
+mod service_absence;
 mod service_build;
 mod service_control;
+mod service_emulator_identity;
+mod service_hub_restart;
 mod service_ops;
 mod service_phone_guards;
 mod service_physical_ios;
+mod service_reconnect;
 mod service_sessions;
 mod service_state;
 
@@ -219,6 +230,11 @@ struct DeviceServiceInner {
     /// off and shutdown revoke too. Each adb transport (USB, Wi-Fi) is its own row and needs its own
     /// grant; revoking one revokes every grant not proven to be a different phone.
     android_control_grants: HashMap<(String, String), Option<String>>,
+    /// The AVD each open emulator session was opened on (see [service_emulator_identity]).
+    emulator_session_avds: HashMap<service_emulator_identity::EmulatorSessionKey, String>,
+    /// Sessions a listing removed because another AVD took over their serial; the next
+    /// [DeviceService::settle_android_grants] ends their control.
+    replaced_emulator_sessions: Vec<DeviceSession>,
     /// Bumped by every Android control revoke (operator, adb disconnect, device support off,
     /// shutdown). A grant that read the phone's identity before a revoke landed is refused, so an
     /// in-flight grant can never undo a revoke that already returned.
@@ -226,6 +242,12 @@ struct DeviceServiceInner {
     /// Android serials whose grant discovery dropped (unplugged, or moved from USB to Wi-Fi): the phone
     /// engine's control of them is ended by the next [DeviceService::settle_android_grants].
     pending_android_revokes: Vec<String>,
+    /// Phones and emulators with an open session that the last complete listings did not show
+    /// (service_absence.rs), keyed by `(host_id, upper-case device id)`.
+    missing_devices: HashMap<(String, String), service_absence::Absence>,
+    /// When each physical Android phone that is no longer listed left the listing (service_reconnect.rs), keyed by
+    /// `(host_id, serial)`.
+    left_android_phones: HashMap<(String, String), Instant>,
     shutting_down: bool,
 }
 
@@ -295,6 +317,9 @@ pub struct DeviceService {
     ui_token: String,
     host: Arc<dyn DeviceHost>,
     lifecycle_lock: AsyncMutex<()>,
+    hub_restart: service_hub_restart::HubRestartCooldown,
+    /// Rate limit of the hub proxy's failure warnings.
+    hub_warnings: warn_limit::WarnLimiter,
     close_lock: AsyncMutex<()>,
     /// Devices a `device.close({ shutdown: true })` is shutting down, keyed by
     /// `(host_id, device_id)`. Session admission checks it under this lock, so no thread can
@@ -314,6 +339,9 @@ pub struct DeviceService {
     android_keep_awake: Arc<android_keep_awake::AndroidKeepAwake>,
     presence_watch: StdMutex<Option<AbortHandle>>,
     presence_probe: StdMutex<PresenceProbe>,
+    simulator_probe: StdMutex<SimulatorProbe>,
+    /// Waits between two looks at adb while a phone reconnects (service_reconnect.rs).
+    reconnect_pause: StdMutex<service_reconnect::ReconnectPause>,
     /// Set by the first full device list (a person or agent asked for devices) and cleared when device support
     /// turns off. Device support is on by default, so presence polling waits for this: event subscribers alone
     /// (the host's own phone-policy watcher subscribes at startup) never start usbmuxd/adb probes or the hub.
@@ -349,7 +377,18 @@ pub(crate) type PresenceProbe = Arc<
         + Sync,
 >;
 
-/// How often the presence watcher looks for attached/detached phones while a client listens.
+/// The ids of the simulators running now; None when that could not be read.
+pub(crate) type SimulatorProbe = Arc<
+    dyn Fn() -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Option<std::collections::BTreeSet<String>>> + Send,
+            >,
+        > + Send
+        + Sync,
+>;
+
+/// How often the presence watcher looks for attached/detached phones while a client listens or a
+/// device session is open.
 pub(crate) const PRESENCE_WATCH_INTERVAL: Duration = Duration::from_secs(6);
 
 impl Drop for DeviceService {
@@ -657,6 +696,12 @@ mod android_control_tests;
 #[cfg(test)]
 #[path = "physical_control_tests.rs"]
 mod physical_control_tests;
+
+#[cfg(test)]
+mod reconnect_tests;
+
+#[cfg(test)]
+mod session_absence_tests;
 
 /// Whether a usbmuxd `ListDevices` XML plist response contains an attached physical iOS device.
 pub(crate) fn parse_usbmuxd_list_has_devices(xml: &str) -> bool {

@@ -206,6 +206,9 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
         {
             return Err(PhysicalIosError::DeveloperModeDisabled);
         }
+        if !s.devices.iter().any(|d| d.udid.eq_ignore_ascii_case(udid)) {
+            return Err(PhysicalIosError::NotFound);
+        }
         Ok(())
     }
 
@@ -2187,6 +2190,55 @@ async fn physical_ios_agent_config_includes_base_url_when_known_and_redacts_toke
     f2.finish().await;
 }
 
+/// D1: an unplugged iPhone's session ends after two complete listings without it, and its credentials go with it.
+#[tokio::test]
+async fn an_unplugged_iphone_ends_its_session_and_credentials_after_two_complete_listings() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    f.service
+        .open(super::DeviceOpenInput {
+            host_id: Some("local".into()),
+            thread_id: "thr-unplugged".into(),
+            device_id: UDID.into(),
+            platform: super::DevicePlatform::Ios,
+            boot: None,
+        })
+        .await
+        .expect("open physical iOS session");
+    f.service
+        .agent_target(
+            "thr-unplugged",
+            "local",
+            UDID,
+            super::DevicePlatform::Ios,
+            None,
+        )
+        .await
+        .expect("agent_target for physical iOS");
+    let [config, _] =
+        super::physical_ios_agent_config_paths(f._dir.path(), "thr-unplugged", "local", UDID);
+    assert!(config.exists());
+    let open = |f: &Fixture| f.service.inner.lock().unwrap().state.sessions.len();
+
+    f.backend.state.lock().unwrap().devices.clear();
+    f.service.list(false, None).await.unwrap();
+    assert_eq!(open(&f), 1, "one listing without it is not enough");
+    // A discovery that failed says nothing about the phone.
+    f.backend.state.lock().unwrap().list_devices_error =
+        Some(PhysicalIosError::UpstreamError("down".into()));
+    f.service.list(false, None).await.unwrap();
+    f.service.list(false, None).await.unwrap();
+    assert_eq!(open(&f), 1);
+    assert!(config.exists());
+    f.backend.state.lock().unwrap().list_devices_error = None;
+    f.service.age_absences_for_test();
+    f.service.list(false, None).await.unwrap();
+    assert_eq!(open(&f), 0);
+    assert!(!config.exists(), "the issued credential file is deleted");
+    assert!(!f.service.agent_releaser.has_pending());
+    f.finish().await;
+}
+
 #[tokio::test]
 async fn physical_ios_close_and_revocation_clean_up_agent_config_and_pending_releaser() {
     let host = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "Simulator").booted()]);
@@ -3220,6 +3272,45 @@ async fn device_open_refuses_physical_ipad_with_developer_mode_off() {
             .await
             .is_empty(),
         "no session may be registered when Developer Mode is off"
+    );
+    f.finish().await;
+}
+
+/// The cached list can outlive an unplug: opening that phone is refused, and its row leaves the panel.
+#[tokio::test]
+async fn opening_an_unplugged_phone_is_refused_and_drops_its_row() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    f.service.list(false, None).await.unwrap();
+    let listed = async || {
+        let state = f.service.state().await;
+        state.devices.iter().any(|d| d.id == UDID)
+    };
+    assert!(listed().await);
+    f.backend
+        .state
+        .lock()
+        .unwrap()
+        .devices
+        .retain(|d| d.udid != UDID);
+    let err = f
+        .service
+        .open(super::DeviceOpenInput {
+            thread_id: "thr-unplugged".into(),
+            host_id: None,
+            device_id: UDID.into(),
+            platform: super::DevicePlatform::Ios,
+            boot: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason, "not_found");
+    assert!(!listed().await);
+    assert!(
+        f.service
+            .sessions_for_thread("thr-unplugged")
+            .await
+            .is_empty()
     );
     f.finish().await;
 }

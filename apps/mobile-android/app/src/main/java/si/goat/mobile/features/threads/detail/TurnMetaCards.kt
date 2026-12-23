@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
+import android.net.Uri
+import si.goat.mobile.features.richcontent.rememberMessageLinkHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,7 +41,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -619,7 +620,7 @@ internal fun WorkLogOutputLinksAndImages(
 ) {
     if (attachments.isEmpty() && links.isEmpty() && errorMessage.isNullOrBlank()) return
     val colors = GoatTheme.colors
-    val uriHandler = LocalUriHandler.current
+    val uriHandler = rememberMessageLinkHandler()
     Column(
         modifier = modifier.fillMaxWidth().padding(start = ThreadWorkLogMetrics.DetailIndent, end = 4.dp, bottom = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -638,8 +639,8 @@ internal fun WorkLogOutputLinksAndImages(
                         if (lower.startsWith("goat-thread://v1/")) {
                             val tid = link.uri.substringAfter("goat-thread://v1/").trim()
                             if (tid.isNotEmpty()) onOpenThread?.invoke(tid)
-                        } else if (lower.startsWith("https://") || lower.startsWith("http://")) {
-                            runCatching { uriHandler.openUri(link.uri) }
+                        } else {
+                            runCatching { uriHandler.openUri(if (lower.startsWith("file://")) Uri.parse(link.uri).path.orEmpty() else link.uri) }
                         }
                     }
                     .padding(horizontal = 8.dp, vertical = 6.dp),

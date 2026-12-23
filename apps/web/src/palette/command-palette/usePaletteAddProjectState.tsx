@@ -34,7 +34,7 @@ import {
   useEnvironmentLookups,
   useSortedProjectGroups,
 } from "../../components/CommandPaletteLookups";
-import { pickableProjectGroups } from "@goat2/client-runtime/state/project-grouping";
+import { pickableProjectGroups } from "@goat2/client/runtime/state/projectGrouping";
 import { buildSidebarProjectPickerEntries } from "../../sidebarProjectGrouping";
 import type { PaletteSessionBag } from "./usePaletteSession";
 

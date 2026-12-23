@@ -31,6 +31,10 @@ pub const HELPER_ENV: &str = "GOAT2_MEMORY_EMBED_HELPER";
 /// Idle time after the last embedding before the manager unloads the model, which stops the worker.
 pub const HELPER_IDLE_UNLOAD: Duration = Duration::from_secs(120);
 
+/// Added to the host's nice value for the worker, so embedding never competes with agent turns.
+#[cfg(unix)]
+const WORKER_NICE: i32 = 10;
+
 /// How to start a worker process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerCommand {
@@ -126,7 +130,8 @@ impl HelperConfig {
             startup_timeout: Duration::from_secs(10),
             load_timeout: Duration::from_secs(120),
             request_base_timeout: Duration::from_secs(2),
-            per_text_timeout: Duration::from_millis(500),
+            // Only detects a hung worker: it runs one thread at low priority on possibly slow machines.
+            per_text_timeout: Duration::from_secs(2),
             worker_idle_exit: HELPER_IDLE_UNLOAD * 2,
             unload_grace: Duration::from_millis(250),
             retry_base: Duration::from_secs(30),
@@ -227,11 +232,18 @@ impl Worker {
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+            cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
         }
         // Pipes are created under the spawn lock so no other child spawned meanwhile inherits them.
         let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
             .map_err(|err| format!("could not start the embedding helper: {err}"))?;
+        // Before the load request, so the inference threads start with it.
+        #[cfg(unix)]
+        if let Err(err) = goat2_engine_api::process::lower_spawned_priority(child.id(), WORKER_NICE)
+        {
+            tracing::warn!(error = %err, "could not lower the embedding helper's priority");
+        }
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             reap(&mut child);
             return Err("embedding helper started without pipes".to_owned());

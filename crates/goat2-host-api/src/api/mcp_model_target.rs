@@ -153,6 +153,9 @@ impl<'de> Deserialize<'de> for ThreadModelSelectionPatch {
 pub struct TaskCreateTarget {
     pub host: Option<String>,
     pub provider_instance_id: Option<String>,
+    /// The provider, when the machine that runs the task shall choose the account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver: Option<String>,
     pub model: Option<String>,
     pub options: Option<ThreadStartMcpOptions>,
 }
@@ -164,6 +167,8 @@ impl<'de> Deserialize<'de> for TaskCreateTarget {
         struct Wire {
             #[serde(default)]
             host: Option<String>,
+            #[serde(default)]
+            driver: Option<String>,
             #[serde(default)]
             provider_instance_id: Option<String>,
             #[serde(default)]
@@ -184,20 +189,52 @@ impl<'de> Deserialize<'de> for TaskCreateTarget {
                     "task.create target.providerInstanceId and target.instanceId name different provider instances; send only providerInstanceId, e.g. {TASK_TARGET_EXAMPLE}"
                 ))
             })?;
+        if provider_instance_id.is_some() && wire.driver.is_some() {
+            return Err(de::Error::custom(format!(
+                "task.create target takes providerInstanceId or driver, not both, e.g. {TASK_TARGET_EXAMPLE}"
+            )));
+        }
         Ok(Self {
             host: wire.host,
             provider_instance_id,
+            driver: wire.driver,
             model: wire.model,
             options: wire.options,
         })
     }
 }
 
-/// thread.launch modelSelection: v1 ModelSelection (unknown keys ignored, as before), with
-/// providerInstanceId read as an alias of instanceId.
+/// thread.launch `modelSelection`: an account with its model, or no account and then the provider (driver), the
+/// model or both, so the machine that runs the thread chooses the account.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchModelSelection {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<ProviderInstanceId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<ProviderOptionSelection>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver: Option<String>,
+}
+
+impl From<ModelSelection> for LaunchModelSelection {
+    fn from(selection: ModelSelection) -> Self {
+        Self {
+            instance_id: Some(selection.instance_id),
+            model: Some(selection.model),
+            options: selection.options,
+            driver: None,
+        }
+    }
+}
+
+/// thread.launch modelSelection (unknown keys ignored, as in v1), with providerInstanceId read as an alias of
+/// instanceId.
 pub(super) fn read_launch_model_selection<'de, D: Deserializer<'de>>(
     d: D,
-) -> Result<Option<ModelSelection>, D::Error> {
+) -> Result<Option<LaunchModelSelection>, D::Error> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Wire {
@@ -205,7 +242,10 @@ pub(super) fn read_launch_model_selection<'de, D: Deserializer<'de>>(
         instance_id: Option<String>,
         #[serde(default)]
         provider_instance_id: Option<String>,
-        model: String,
+        #[serde(default)]
+        driver: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
         #[serde(default)]
         options: Option<Vec<ProviderOptionSelection>>,
     }
@@ -222,15 +262,26 @@ pub(super) fn read_launch_model_selection<'de, D: Deserializer<'de>>(
             "thread.launch modelSelection.instanceId and modelSelection.providerInstanceId name different provider instances; send only instanceId, e.g. {LAUNCH_MODEL_EXAMPLE}"
         ))
     })?;
-    let Some(instance) = instance else {
-        return Err(de::Error::custom(format!(
-            "thread.launch modelSelection needs instanceId, e.g. {LAUNCH_MODEL_EXAMPLE}"
-        )));
+    let refuse = |why: &str| {
+        Err(de::Error::custom(format!(
+            "thread.launch modelSelection {why}, e.g. {LAUNCH_MODEL_EXAMPLE}"
+        )))
     };
-    Ok(Some(ModelSelection {
-        instance_id: ProviderInstanceId::new(instance),
+    let blank = |text: &Option<String>| text.as_deref().is_some_and(|t| t.trim().is_empty());
+    if blank(&wire.driver) || blank(&wire.model) {
+        return refuse("has an empty driver or model");
+    }
+    match (&instance, &wire.driver, &wire.model) {
+        (Some(_), Some(_), _) => return refuse("takes instanceId or driver, not both"),
+        (Some(_), None, None) => return refuse("with an instanceId is missing field `model`"),
+        (None, None, None) => return refuse("needs instanceId, driver or model"),
+        _ => {}
+    }
+    Ok(Some(LaunchModelSelection {
+        instance_id: instance.map(ProviderInstanceId::new),
         model: wire.model,
         options: wire.options,
+        driver: wire.driver,
     }))
 }
 
@@ -328,7 +379,7 @@ mod tests {
         assert!(err.contains(TASK_TARGET_EXAMPLE), "{err}");
     }
 
-    fn launch(v: Value) -> Result<Option<ModelSelection>, String> {
+    fn launch(v: Value) -> Result<Option<LaunchModelSelection>, String> {
         read_launch_model_selection(v).map_err(|e| e.to_string())
     }
 
@@ -343,16 +394,17 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(alias, canonical);
-        assert_eq!(alias.instance_id.as_str(), "codex");
+        assert_eq!(alias.instance_id.unwrap().as_str(), "codex");
         assert_eq!(launch(Value::Null).unwrap(), None);
         // Wired into thread.launch's arguments.
         let args: crate::ThreadLaunchArgs = serde_json::from_value(json!({"title":"t",
             "modelSelection":{"providerInstanceId":"codex","model":"gpt-6.1-terra"}}))
         .unwrap();
-        assert_eq!(args.model_selection.unwrap().instance_id.as_str(), "codex");
+        let named = args.model_selection.unwrap().instance_id;
+        assert_eq!(named.unwrap().as_str(), "codex");
         let args: crate::ThreadLaunchArgs = serde_json::from_value(json!({"title":"t"})).unwrap();
         assert_eq!(args.model_selection, None);
-        let args = json!({"title":"t","modelSelection":{"model":"m"}});
+        let args = json!({"title":"t","modelSelection":{}});
         assert!(serde_json::from_value::<crate::ThreadLaunchArgs>(args).is_err());
     }
 
@@ -363,11 +415,30 @@ mod tests {
                 .unwrap_err();
         assert!(err.contains("name different provider instances"), "{err}");
         assert!(err.contains(LAUNCH_MODEL_EXAMPLE), "{err}");
-        let err = launch(json!({"model":"m"})).unwrap_err();
-        assert!(err.contains("needs instanceId"), "{err}");
+        let err = launch(json!({"options":[]})).unwrap_err();
+        assert!(err.contains("needs instanceId, driver or model"), "{err}");
+        let err = launch(json!({"instanceId":"codex","driver":"codex","model":"m"})).unwrap_err();
+        assert!(err.contains("not both"), "{err}");
         let err = launch(json!({"instanceId":"codex"})).unwrap_err();
         assert!(err.contains("missing field `model`"), "{err}");
         assert!(err.contains(LAUNCH_MODEL_EXAMPLE), "{err}");
+    }
+
+    #[test]
+    fn a_launch_or_task_may_leave_the_account_to_the_machine_that_runs_it() {
+        let by_model = launch(json!({"model":"m"})).unwrap().unwrap();
+        assert_eq!((by_model.instance_id, by_model.driver), (None, None));
+        let by_driver = launch(json!({"driver":"claudeAgent"})).unwrap().unwrap();
+        assert_eq!(by_driver.driver.as_deref(), Some("claudeAgent"));
+        assert_eq!(by_driver.model, None);
+        let task: TaskCreateTarget =
+            serde_json::from_value(json!({"driver":"claudeAgent"})).unwrap();
+        assert_eq!(task.driver.as_deref(), Some("claudeAgent"));
+        let both = json!({"driver":"codex","providerInstanceId":"codex"});
+        assert!(serde_json::from_value::<TaskCreateTarget>(both).is_err());
+        // A named account reads and writes as before, so receipts of earlier launches still match.
+        let named = json!({"instanceId":"codex","model":"m"});
+        assert_eq!(json!(launch(named.clone()).unwrap().unwrap()), named);
     }
 
     #[test]

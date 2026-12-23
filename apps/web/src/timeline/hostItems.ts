@@ -14,17 +14,23 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import type { HostClient } from "../host/client.ts";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { thisMachineEn } from "../i18n/machine.ts";
+import { trimOldest } from "../lib/boundedMap.ts";
 
 export type ToolOutputImageSource =
   | { readonly kind: "attachment"; readonly threadId: string; readonly attachmentId: string }
   | { readonly kind: "data-url"; readonly url: string };
 
 const MAX_CACHED_TOOL_IMAGE_ITEMS = 256;
+/** Inline images are held as data URLs; an item past this is read from the host again when its row is opened. */
+export const MAX_CACHED_TOOL_IMAGE_CHARS = 16 * 1024 * 1024;
 interface CachedToolImages {
   readonly revision: string | null;
   readonly sources: ReadonlyArray<ToolOutputImageSource | null>;
 }
 const toolImageSourcesByClient = new WeakMap<HostClient, Map<string, CachedToolImages>>();
+
+const inlineImageChars = ({ sources }: CachedToolImages): number =>
+  sources.reduce((sum, source) => sum + (source?.kind === "data-url" ? source.url.length : 0), 0);
 
 function toolImageCacheKey(threadId: string, itemId: string): string {
   return JSON.stringify([threadId, itemId]);
@@ -48,10 +54,7 @@ function writeToolImageCache(
   const cache = getClientToolImageCache(client);
   cache.delete(key);
   cache.set(key, { revision, sources });
-  if (cache.size > MAX_CACHED_TOOL_IMAGE_ITEMS) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
-  }
+  trimOldest(cache, { max: MAX_CACHED_TOOL_IMAGE_ITEMS, maxWeight: MAX_CACHED_TOOL_IMAGE_CHARS, weigh: inlineImageChars });
 }
 
 function extractToolOutputImageSources(

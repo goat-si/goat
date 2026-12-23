@@ -1,4 +1,3 @@
-// Parity-Pair: packages/goat2-client/src/shared/pullRequestQuery.ts
 //! The pull request list's search grammar.
 //!
 //! Ported from `packages/goat2-client/src/shared/pullRequestQuery.ts` (qualifiers, menu filters),

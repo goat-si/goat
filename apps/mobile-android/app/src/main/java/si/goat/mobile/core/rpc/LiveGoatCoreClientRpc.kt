@@ -161,13 +161,15 @@ internal class LiveGoatCoreClientRpc(
 
     private suspend fun dispatchValidated(
         attached: LiveGoatCoreClientRuntime.AttachedSocket, rawMethod: String, canonicalMethod: String,
-        params: JSONObject, clientRequestId: String?, timeoutMs: Long,
-    ): CoreValueResult<String> =
-        if (isSingleFlightReadMethod(rawMethod, canonicalMethod)) {
+        params: JSONObject, clientRequestId: String?, requestedTimeoutMs: Long,
+    ): CoreValueResult<String> {
+        val timeoutMs = maxOf(requestedTimeoutMs, SLOW_METHOD_TIMEOUT_MS[canonicalMethod] ?: 0L)
+        return if (isSingleFlightReadMethod(rawMethod, canonicalMethod)) {
             performSingleFlightReadRpc(attached, canonicalMethod, params, clientRequestId, timeoutMs)
         } else {
             performDirectRpc(attached, canonicalMethod, params, clientRequestId, timeoutMs)
         }
+    }
 
     private fun sendBridgeRequest(
         attached: LiveGoatCoreClientRuntime.AttachedSocket, canonicalMethod: String,
@@ -225,7 +227,7 @@ internal class LiveGoatCoreClientRpc(
         return try {
             withTimeoutOrNull(timeoutMs) { flight.deferred.await() }
                 ?: patience?.awaitLonger(timeoutMs) { flight.deferred.await() }
-                ?: CoreValueResult.Failure("Request '$canonicalMethod' timed out.", isUnavailable = true)
+                ?: CoreValueResult.Failure(timeoutMessage(canonicalMethod), isUnavailable = true, errorCode = RPC_OUTCOME_UNKNOWN)
         } finally {
             val cancelledReqId = synchronized(lock) {
                 flight.activeWaiters = (flight.activeWaiters - 1).coerceAtLeast(0)
@@ -265,7 +267,7 @@ internal class LiveGoatCoreClientRpc(
         }
         if (awaited == null) {
             if (synchronized(lock) { pendingRpcs.remove(reqId) } != null) runCatching { bridge.cancelRpcRequest(reqId) }
-            return CoreValueResult.Failure("Request '$canonicalMethod' timed out.", isUnavailable = true)
+            return CoreValueResult.Failure(timeoutMessage(canonicalMethod), isUnavailable = true, errorCode = RPC_OUTCOME_UNKNOWN)
         }
         return awaited
     }
@@ -290,13 +292,19 @@ internal class LiveGoatCoreClientRpc(
             toFail.toList() to toCancel.distinct()
         }
         cancelledIds.forEach { runCatching { bridge.cancelRpcRequest(it) } }
-        val failure = CoreValueResult.Failure(message, isUnavailable = true)
+        // These requests left the phone. Whether the computer still did them is not known.
+        val failure = CoreValueResult.Failure(message, isUnavailable = true, errorCode = RPC_OUTCOME_UNKNOWN)
         matching.forEach { it.complete(failure) }
     }
 
     companion object {
         const val DEFAULT_RPC_TIMEOUT_MS: Long = 15_000L
         private const val MAX_EARLY_RPC_RESPONSES: Int = 128
+
+        /** Restoring files can take a computer this long (goat2-client hostClient/threads.ts checkpointRequest). */
+        private val SLOW_METHOD_TIMEOUT_MS = mapOf("rewind_branch" to 120_000L, "checkpoint_restore" to 120_000L, "checkpoint_redo" to 120_000L)
+
+        private fun timeoutMessage(canonicalMethod: String): String = "Request '$canonicalMethod' timed out."
 
         private val BACKPRESSURE_TOKENS = arrayOf(
             "outbound queue full", "queue full", "queue_full", "backpressure",
@@ -367,8 +375,9 @@ internal class LiveGoatCoreClientRpc(
             return "Host rejected '$method'${errorCode?.let { " (code $it)" }.orEmpty()}."
         }
 
+        /** Not terminal_list: a list asked for after a close may not share the answer to one from before it. */
         private val SINGLE_FLIGHT_READ_METHODS: Set<String> = setOf(
-            "read_page", "terminal_list", "search_threads", "query_usage", "list_refs",
+            "read_page", "search_threads", "query_usage", "list_refs",
             "git_status", "git_diff", "git_log", "git_list_branches", "git_list_refs",
             "list_files", "read_file", "search_files", "diff_snapshot", "diff_file", "diff_review_comments",
             "pull_request_list", "pull_request_get", "pull_request_linked_threads",

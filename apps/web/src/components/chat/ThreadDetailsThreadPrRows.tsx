@@ -1,7 +1,7 @@
 // GOAT 2 seam (lane F, docs/PROVENANCE.md bridge table): v1 components/chat/ThreadDetailsThreadPrRows.tsx @916b5ccc1b2.
 import type { MouseEvent } from "react";
 import type { ScopedThreadRef } from "@goat2/contracts";
-import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 import { useOpenPrLink } from "../../forge/openPullRequestLink.ts";
 import { useQuietThreadShell } from "../../state/entities.ts";

@@ -145,6 +145,83 @@
       "type": "object"
     },
     {
+      "description": "Starts to look out for words in the watched channels, or for news at a web address.",
+      "properties": {
+        "action": {
+          "const": "add_watch",
+          "type": "string"
+        },
+        "channels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "expiresAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "terms": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "set_watch_muted",
+          "type": "string"
+        },
+        "muted": {
+          "type": "boolean"
+        },
+        "watchId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "watchId",
+        "muted"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "remove_watch",
+          "type": "string"
+        },
+        "watchId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "watchId"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "action": {
           "const": "prepare_draft_send",

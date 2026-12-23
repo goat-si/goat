@@ -1,14 +1,12 @@
 import type { ElementType } from "react";
 import type { SourceControlProviderInfo } from "@goat2/contracts";
-import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
-import type {
-  ChangeRequestTerminology,
-  SourceControlDefinition,
-} from "@goat2/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
+import type { ChangeRequestTerminology } from "@goat2/client/forge-definitions";
+import type { SourceControlDefinition } from "@goat2/client/runtime/sourceControlClients";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { SourceControlIconArtwork } from "./components/SourceControlIconArtwork";
 
-export type { ChangeRequestTerminology } from "@goat2/client-runtime/source-control-clients";
+export type { ChangeRequestTerminology } from "@goat2/client/forge-definitions";
 
 type SourceControlIcon = ElementType<{ className?: string }>;
 

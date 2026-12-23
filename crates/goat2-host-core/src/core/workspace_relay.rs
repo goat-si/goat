@@ -10,14 +10,13 @@ pub use goat2_host_ports::core::workspace_screen::ResultReader;
 use goat2_host_ports::core::workspace_screen::{WorkspaceThreads, boards_in, screen_result};
 use serde_json::Value;
 
+pub(crate) use goat2_host_peer::rpc::WITHHELD;
+
 use super::Host;
 use super::actor::NewInput;
 use super::google_ai_transfer::TransferRefusal;
 use super::workspace_taint::{TaintUnavailable, WorkspaceSet};
 use crate::api::{ErrorCode, SurfaceResult};
-
-/// Stands in for text the receiving chat may not get.
-pub(crate) const WITHHELD: &str = "Its text was left out because it may hold Google Workspace data that this chat's AI account may not receive. Open that chat to read it.";
 
 impl WorkspaceThreads for Host {
     fn held(&self, id: &ThreadId) -> Option<Result<WorkspaceSet, TaintUnavailable>> {

@@ -2,16 +2,12 @@
 import { describe, expect, it } from "vitest";
 import type { FleetSnapshot, PoolBrainStatus } from "@goat2/contracts-rs";
 import {
-  GOAT2_POOL_PRIMARY_SET_METHOD,
   MAX_DISMISSED_FAILOVERS,
   addDismissedFailover,
   parseDismissedFailovers,
   poolMachineName,
   poolMachinesFromFleet,
   poolPrimaryChoices,
-  poolPrimaryFailure,
-  poolPrimaryOutcomeFromValue,
-  poolPrimarySetFrame,
   visibleFailover,
 } from "./poolBrain.ts";
 
@@ -49,20 +45,6 @@ describe("poolPrimaryChoices", () => {
       ["m-home", "Home Mac", false, false],
     ]);
     expect(poolPrimaryChoices({ machine: "m-b" }, null).map((c) => [c.nodeId, c.online, c.local])).toEqual([["m-b", true, true]]);
-  });
-});
-
-describe("pool_primary_set", () => {
-  it("builds the frame for a machine and for Auto and reads the record's answer", () => {
-    expect(poolPrimarySetFrame("m-c")).toEqual({ type: "pool_primary_set", primary: "m-c" });
-    expect(poolPrimarySetFrame(null)).toEqual({ type: "pool_primary_set" });
-    expect(poolPrimaryOutcomeFromValue({ poolPrimary: { primarySet: "m-c" } })).toEqual({ ok: true, primarySet: "m-c" });
-    expect(poolPrimaryOutcomeFromValue({ poolPrimary: {} })).toEqual({ ok: true, primarySet: null });
-    expect(poolPrimaryOutcomeFromValue(null)).toEqual({ ok: true, primarySet: null });
-    expect(poolPrimaryFailure(new Error("a worker"))).toEqual({ ok: false, message: "a worker" });
-    expect(poolPrimaryFailure({ message: "no leader" })).toEqual({ ok: false, message: "no leader" });
-    expect(poolPrimaryFailure("boom")).toEqual({ ok: false, message: null });
-    expect(GOAT2_POOL_PRIMARY_SET_METHOD).toBe("goat2.poolPrimarySet");
   });
 });
 

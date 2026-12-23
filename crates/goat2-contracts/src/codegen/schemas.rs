@@ -276,6 +276,16 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ScreenRunRequest>(&mut files, "ScreenRunRequest");
     schema_file::<ScreenRunResult>(&mut files, "ScreenRunResult");
     schema_file::<SecretRequest>(&mut files, "SecretRequest");
+    schema_file::<SecretEnvelopeMeta>(&mut files, "SecretEnvelopeMeta");
+    schema_file::<SecretIntakeOffer>(&mut files, "SecretIntakeOffer");
+    schema_file::<SealedSecretEnvelope>(&mut files, "SealedSecretEnvelope");
+    schema_file::<SecretReceiptOutcome>(&mut files, "SecretReceiptOutcome");
+    schema_file::<SecretReceipt>(&mut files, "SecretReceipt");
+    schema_file::<SecretRouteTrustKind>(&mut files, "SecretRouteTrustKind");
+    schema_file::<SecretRouteTrust>(&mut files, "SecretRouteTrust");
+    schema_file::<VaultSkipReason>(&mut files, "VaultSkipReason");
+    schema_file::<VaultChoiceSummary>(&mut files, "VaultChoiceSummary");
+    schema_file::<SecretIntakeReply>(&mut files, "SecretIntakeReply");
     schema_file::<SecretRequestAnswerInput>(&mut files, "SecretRequestAnswerInput");
     schema_file::<SecretRequestFailureReason>(&mut files, "SecretRequestFailureReason");
     schema_file::<McpAppRequestErrorReason>(&mut files, "McpAppRequestErrorReason");

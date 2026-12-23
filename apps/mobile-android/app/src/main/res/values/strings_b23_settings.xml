@@ -232,7 +232,7 @@
     <string name="b23_conn_scope_header">BOT CONNECTOR SCOPE</string>
     <string name="b23_conn_pending_header">PENDING OWNER APPROVALS</string>
     <string name="b23_conn_installed_header">INSTALLED CONNECTORS (%1$s)</string>
-    <string name="b23_conn_none_installed">No connectors installed on this computer yet. Add official MCP or Google Workspace connectors from GOAT Desktop.</string>
+    <string name="b23_conn_none_installed">No connectors installed on this computer yet. Add official MCP connectors from GOAT Desktop.</string>
     <string name="b23_conn_builtin_header">BUILT-IN INTEGRATIONS</string>
     <string name="b23_conn_manual_oauth">Manual OAuth callback fallback</string>
     <string name="b23_conn_oauth_state">OAuth state</string>

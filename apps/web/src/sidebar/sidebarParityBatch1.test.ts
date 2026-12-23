@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { ProjectId } from "@goat2/contracts";
-import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
+import type { EnvironmentProject } from "@goat2/client/runtime/state/models";
 import type { Goat2SidebarCard } from "./cardShell";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { afterEach, describe, expect, it, vi } from "vitest";

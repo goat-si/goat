@@ -2,8 +2,8 @@
 //! `provider.*` tools (`MESH_CAP_UI_REMOTE_SETTINGS`, `PeerCapability::ManageSettings`).
 
 use goat2_contracts::{
-    ClientFrame, HostSettings, MachineRef, ProviderCodeMode, ProviderInstanceId,
-    ServerProviderEntry,
+    ClientFrame, HostSettings, MachineRef, ProviderAccountEdit, ProviderAccounts, ProviderCodeMode,
+    ProviderInstanceId, ServerProviderEntry,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -265,6 +265,45 @@ pub(crate) async fn patch_remote_provider_instance(
     Ok((reply.enabled, reply.code_mode, machine))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteAccountsReply {
+    provider_accounts: ProviderAccounts,
+}
+
+/// Applies one account edit on target, which owns the accounts. A target that does not take account edits is
+/// refused with remote_outdated before anything is sent.
+pub(crate) async fn patch_remote_provider_accounts(
+    host: &Host,
+    target: &MachineRef,
+    client_request_id: String,
+    driver: String,
+    edit: ProviderAccountEdit,
+) -> Result<ProviderAccounts, SurfaceResult> {
+    let (value, machine) = crate::mcp::remote_dispatch::ui_remote_patch_provider_accounts(
+        host,
+        target,
+        client_request_id,
+        driver,
+        edit,
+    )
+    .await
+    .map_err(|err| map_remote_error(host, err))?;
+    let reply: RemoteAccountsReply = serde_json::from_value(value).map_err(|_| {
+        // The edit was sent, so it may have been applied.
+        SurfaceResult::err(
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            format!(
+                "{} returned an invalid answer to an account change, which it may have applied",
+                safe_machine_label(&machine)
+            ),
+            false,
+        )
+    })?;
+    Ok(reply.provider_accounts)
+}
+
 /// Executes one allowlisted `PeerRpcBody::UiSettings` frame against `target`.
 pub async fn call_remote(
     host: &Host,
@@ -291,7 +330,7 @@ struct RemoteProvidersSnapshot {
 }
 
 /// Reads current `HostSettings` from `target` over `/mesh/rpc` (`PeerRpcBody::UiSettings`).
-pub(crate) async fn fetch_remote_settings(
+pub async fn fetch_remote_settings(
     host: &Host,
     target: &MachineRef,
 ) -> Result<(HostSettings, MachineRef), SurfaceResult> {

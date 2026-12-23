@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// The notices above the composer about the thread's workspace, its provider, its goal and the next send
+/// The notices above the composer about the thread's workspace, its provider and the next send. The goal has its place in the
+/// status line (`ThreadStatusLine`)
 /// (RN ThreadDetailScreen.tsx, ComposerNotices.tsx, ComposerStatusBanners.tsx, CompactBeforeSendNotice.tsx).
 struct ThreadTurnNoticesView: View {
     @Bindable var viewModel: ThreadDetailViewModel
@@ -30,8 +31,6 @@ struct ThreadTurnNoticesView: View {
                 ]
             )
         }
-        if let goal = state.control.goal { goalCard(goal, state: state, isKorean: isKorean) }
-        persistenceCard(state: state, isKorean: isKorean)
         if let error = state.actionError {
             ThreadTurnNoticeCard(title: error, isError: true, actions: [
                 .init(title: isKorean ? "닫기" : "Dismiss") { state.actionError = nil },
@@ -42,53 +41,6 @@ struct ThreadTurnNoticesView: View {
             if let tokens = viewModel.compactBeforeSendTokens(now: context.date) {
                 compactCard(tokens: tokens, state: state, isKorean: isKorean)
             }
-        }
-    }
-
-    private func goalCard(_ goal: ThreadProviderGoalSnapshot, state: ThreadTurnControlViewState, isKorean: Bool) -> some View {
-        let working = viewModel.isStreamingActive
-        let canResume = goal.status != "active" && goal.status != "complete" && !working
-        var actions: [ThreadTurnNoticeCard.Action] = []
-        if viewModel.canUseThreadOpsControl, !viewModel.isMachineOffline {
-            if goal.status == "active" {
-                actions.append(.init(title: isKorean ? "일시 중지" : "Pause", isBusy: state.busyAction == .pauseGoal) {
-                    Task { await viewModel.perform(.pauseGoal) }
-                })
-            }
-            if canResume {
-                actions.append(.init(title: isKorean ? "재개" : "Resume", isBusy: state.busyAction == .resumeGoal) {
-                    Task { await viewModel.perform(.resumeGoal) }
-                })
-            }
-            actions.append(.init(title: isKorean ? "지우기" : "Clear", isBusy: state.busyAction == .clearGoal) {
-                Task { await viewModel.perform(.clearGoal) }
-            })
-        }
-        return ThreadTurnNoticeCard(
-            symbol: "target", title: ThreadGoalWords.heading(goal, working: working, isKorean: isKorean),
-            detail: goal.objective, actions: actions
-        )
-    }
-
-    /// Persistence mode: Pause while its run works, Resume once it paused. A goal has its own controls.
-    @ViewBuilder
-    private func persistenceCard(state: ThreadTurnControlViewState, isKorean: Bool) -> some View {
-        let paused = state.control.persistencePausedRunID != nil && !viewModel.isStreamingActive
-        let running = viewModel.isStreamingActive && viewModel.activeRunIDForStop != nil
-        if viewModel.isPersistenceOn, paused || running, state.control.goal?.status != "active" {
-            let canControl = viewModel.canUseThreadOpsControl && !viewModel.isMachineOffline && viewModel.activeRunStopState == nil
-                && !viewModel.hasOpenApproval && !viewModel.hasOpenUserInputRequest
-            let action: ThreadTurnAction = paused ? .resumePersistence : .pausePersistence
-            ThreadTurnNoticeCard(
-                symbol: "infinity", title: isKorean ? "지속 모드" : "Persistence mode",
-                detail: paused ? (isKorean ? "일시 중지됨" : "Paused") : (isKorean ? "실행 중" : "Running"),
-                actions: !canControl ? [] : [
-                    .init(
-                        title: paused ? (isKorean ? "재개" : "Resume") : (isKorean ? "일시 중지" : "Pause"),
-                        isBusy: state.busyAction == action
-                    ) { Task { await viewModel.perform(action) } },
-                ]
-            )
         }
     }
 
@@ -218,30 +170,8 @@ struct ThreadProviderWaitWords: Equatable {
     }
 }
 
-/// RN threadExecution.ts, presentProviderGoal.
+/// Short token counts (RN threadExecution.ts, presentProviderGoal).
 enum ThreadGoalWords {
-    static func heading(_ goal: ThreadProviderGoalSnapshot, working: Bool, isKorean: Bool) -> String {
-        let title = switch goal.status {
-        case "active": working ? (isKorean ? "목표 진행 중" : "Pursuing goal") : (isKorean ? "목표 설정됨" : "Goal set")
-        case "paused": isKorean ? "목표 일시 중지됨" : "Goal paused"
-        case "blocked": isKorean ? "목표가 막힘" : "Goal blocked"
-        case "usage_limited": isKorean ? "목표가 사용량 한도에 도달함" : "Goal hit a usage limit"
-        case "budget_limited": isKorean ? "목표가 토큰 예산에 도달함" : "Goal reached its token budget"
-        case "complete": isKorean ? "목표 완료" : "Goal complete"
-        default: isKorean ? "목표" : "Goal"
-        }
-        var parts = [title]
-        if let used = goal.tokensUsed, used > 0 {
-            let amount = goal.tokenBudget.map { "\(tokens(used)) / \(tokens($0))" } ?? tokens(used)
-            parts.append(isKorean ? "\(amount) 토큰" : "\(amount) tokens")
-        }
-        if let seconds = goal.timeUsedSeconds, seconds >= 60 {
-            parts.append(Duration.seconds(Int64(clamping: seconds)).formatted(.units(allowed: [.hours, .minutes], width: .narrow)))
-        }
-        if let checks = goal.checks, checks > 0 { parts.append(isKorean ? "확인 \(checks)회" : "\(checks) \(checks == 1 ? "check" : "checks")") }
-        return parts.joined(separator: " · ")
-    }
-
     static func tokens(_ count: UInt64) -> String {
         if count < 1_000 { return "\(count)" }
         if count < 999_500 { return "\(Int((Double(count) / 1_000).rounded()))k" }

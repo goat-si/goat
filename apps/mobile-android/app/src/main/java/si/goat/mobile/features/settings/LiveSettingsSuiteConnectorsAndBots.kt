@@ -2,35 +2,43 @@ package si.goat.mobile.features.settings
 
 import android.content.Intent
 import android.net.Uri
+import java.lang.ref.WeakReference
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 import si.goat.mobile.BuildConfig
-import si.goat.mobile.core.models.HostScopedThreadId
-import si.goat.mobile.features.bots.parseBotModelSelectionJson
-import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.persistence.HotShellOverlayGoatCoreClient
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
-import si.goat.mobile.R
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.features.bots.GoatBotRosterClient
+import si.goat.mobile.features.bots.parseBotModelSelectionJson
+import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.settings.bot.BotChannelOutcome
-import si.goat.mobile.features.settings.bot.ChannelSupport
-import si.goat.mobile.features.settings.bot.channelsHomeComputer
 import si.goat.mobile.features.settings.bot.BotConnectorBindings
 import si.goat.mobile.features.settings.bot.BotProfileDraft
 import si.goat.mobile.features.settings.bot.CONNECTOR_MOBILE_SCHEMES
+import si.goat.mobile.features.settings.bot.ChannelSupport
 import si.goat.mobile.features.settings.bot.ConnectorOAuthReturns
 import si.goat.mobile.features.settings.bot.FAST_REPLIES_UNKNOWN
 import si.goat.mobile.features.settings.bot.SettingsApprovalScope
 import si.goat.mobile.features.settings.bot.SettingsBotAlerts
-import si.goat.mobile.features.settings.bot.connectorAccessOf
+import si.goat.mobile.features.settings.bot.addBackupModelCall
 import si.goat.mobile.features.settings.bot.botHasPatch
-import kotlinx.coroutines.delay
+import si.goat.mobile.features.settings.bot.channelsHomeComputer
+import si.goat.mobile.features.settings.bot.connectorAccessOf
+import si.goat.mobile.features.settings.bot.isGoogleWorkspaceConnector
+import si.goat.mobile.features.settings.bot.keepBackupModels
+import si.goat.mobile.features.settings.bot.removeBackupModelCall
+import si.goat.mobile.features.settings.bot.syncLiveBotSettings
 import si.goat.mobile.features.settings.pages.ComputerThemeChoice
 import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsMutation
-import java.lang.ref.WeakReference
-import java.util.concurrent.ConcurrentHashMap
+import si.goat.mobile.features.settings.bot.ConnectorDetailsStore
+import si.goat.mobile.features.settings.bot.ConnectorDetails
+import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsLoad
 
 /**
  * The live service of the client the app shows now. Preview and demo clients resolve to null, so a settings screen
@@ -121,7 +129,9 @@ internal fun LiveSettingsSuiteService.buildUpdateBotProfileCallImpl(
 /** The computer whose bot and alert settings the GOAT Bot page shows and changes. */
 internal fun LiveSettingsSuiteService.botPageEnvironmentImpl(targetEnvId: String?): String? {
     val hosts = runtime.workspaceFlow.value.hosts
-    return chosenHomeEnvId ?: targetEnvId ?: hosts.firstOrNull { it.isOnline || runtime.isConnected(it.id) }?.id ?: hosts.firstOrNull()?.id
+    val home = chosenHomeEnvId ?: targetEnvId ?: hosts.firstOrNull { it.isOnline || runtime.isConnected(it.id) }?.id ?: hosts.firstOrNull()?.id
+    home?.let(::syncLiveBotSettings)
+    return home
 }
 
 /**
@@ -150,6 +160,10 @@ internal suspend fun LiveSettingsSuiteService.applyFastRepliesImpl(envId: String
         loadSnapshot()
     }
 }
+
+/** Replaces the main bot's cache settings as a whole, so [policy] carries the parts the person did not touch. */
+internal suspend fun LiveSettingsSuiteService.saveCachePolicyImpl(envId: String, policy: JSONObject): M4CResult<Unit> =
+    translated(envId, rpcOrFail(envId, "update_bot", JSONObject().put("botId", resolvedMainBotId(envId)).put("cachePolicy", policy)) { M4CResult.Success(Unit) })
 
 internal fun LiveSettingsSuiteService.botAlertsImpl(envId: String?): SettingsBotAlerts? {
     val settings = envId?.let { runtime.frames.hostSettingsFor(it) }
@@ -211,9 +225,7 @@ internal suspend fun LiveSettingsSuiteService.hydrateBotsFromHostImpl(envId: Str
 internal fun LiveSettingsSuiteService.ingestBotObjectImpl(envId: String?, botObj: JSONObject) {
     val botId = botObj.optNonBlank("botId", "id").ifBlank { return }
     val key = botCacheKey(envId, botId)
-    if (botObj.has("approvedFallbacks")) {
-        cachedFallbacksByBot[key] = LiveSettingsSuiteParsers.parseBotFallbackEntries(botObj.optJSONArray("approvedFallbacks"))
-    }
+    botObj.optJSONArray("approvedFallbacks")?.let { keepBackupModels(key, it) }
     if (botObj.has("excludeSharedMemory")) {
         cachedBotExcludeSharedMemoryByKey[key] = botObj.optBoolean("excludeSharedMemory", false)
     }
@@ -223,7 +235,7 @@ internal fun LiveSettingsSuiteService.ingestBotObjectImpl(envId: String?, botObj
     botObj.optNullableString("sessionThreadId")?.let { cachedBotSessionThreadByKey[key] = it }
 }
 
-private fun LiveSettingsSuiteService.text(id: Int, fallback: String): String = contextProvider()?.getString(id) ?: fallback
+internal fun LiveSettingsSuiteService.text(id: Int, fallback: String): String = contextProvider()?.getString(id) ?: fallback
 
 /** The client's own words for an unreachable computer are English only, so the translated text replaces them. */
 private fun <T> LiveSettingsSuiteService.translated(envId: String, result: M4CResult<T>): M4CResult<T> =
@@ -242,7 +254,8 @@ internal fun LiveSettingsSuiteService.mainBotDraftImpl(envId: String, prefs: Set
         name = prefs.mainBotName, purpose = prefs.mainBotPurpose, instructions = full?.instructions, faceKnown = entry != null,
         avatar = entry?.avatar?.ifBlank { null } ?: "goat", color = entry?.avatarColor,
         imageUrl = entry?.avatarImageUrl, imageCrop = entry?.avatarCrop,
-        runtimeMode = full?.runtimeMode, finalConfirm = full?.finalConfirm,
+        runtimeMode = full?.runtimeMode, finalConfirm = full?.finalConfirm, tools = full?.tools,
+        workMachineId = full?.defaultWorkMachineId,
     )
 }
 
@@ -330,60 +343,16 @@ internal fun LiveSettingsSuiteService.currentBotProviderImpl(envId: String?, bot
     return runtime.workspaceFlow.value.bots.firstOrNull { it.id == botId }?.defaultProviderInstanceId.orEmpty()
 }
 
-internal suspend fun LiveSettingsSuiteService.buildAddBackupModelCallImpl(
+internal fun LiveSettingsSuiteService.buildAddBackupModelCallImpl(
     envId: String?,
     id: String,
     model: String,
     provider: String,
     explicitFromProvider: String? = null,
-): LiveSettingsSuiteService.PlannedHostRpc {
-    if (envId != null && envId !in hydratedBotEnvs && runtime.isConnected(envId)) hydrateBotsFromHostImpl(envId)
-    val botId = resolvedMainBotId(envId)
-    val cacheKey = botCacheKey(envId, botId)
-    val fromProvider = explicitFromProvider?.takeIf { it.isNotBlank() } ?: currentBotProviderImpl(envId, botId)
-    val deduped = cachedFallbacksByBot[cacheKey].orEmpty().filterNot {
-        it.id == id || (it.provider.equals(provider, ignoreCase = true) && it.model == model)
-    }
-    val entry = BotFallbackEntry(
-        id = id.ifBlank { "$provider:$model" },
-        model = model,
-        provider = provider,
-        fromProvider = fromProvider.takeIf { it.isNotBlank() && !it.equals(provider, ignoreCase = true) },
-        consentedAt = si.goat.mobile.core.rpc.LiveGoatCoreClientProjections.formatRfc3339Utc(runtime.clockMs()),
-    )
-    val updated = deduped + entry
-    return LiveSettingsSuiteService.PlannedHostRpc(
-        method = "update_bot",
-        params = JSONObject().put("botId", botId).put("approvedFallbacks", LiveSettingsSuiteParsers.encodeApprovedFallbacks(updated, runtime.clockMs())),
-        onSuccess = { raw -> commitFallbacksAfterUpdateImpl(envId, cacheKey, updated, raw) },
-    )
-}
+): LiveSettingsSuiteService.PlannedHostRpc = addBackupModelCall(envId, model.ifBlank { id.substringAfter(':') }, provider, explicitFromProvider)
 
-internal suspend fun LiveSettingsSuiteService.buildRemoveBackupModelCallImpl(
-    envId: String?,
-    idOrModel: String,
-): LiveSettingsSuiteService.PlannedHostRpc {
-    if (envId != null && envId !in hydratedBotEnvs && runtime.isConnected(envId)) hydrateBotsFromHostImpl(envId)
-    val botId = resolvedMainBotId(envId)
-    val cacheKey = botCacheKey(envId, botId)
-    val remaining = cachedFallbacksByBot[cacheKey].orEmpty().filterNot { it.id == idOrModel || it.model == idOrModel }
-    return LiveSettingsSuiteService.PlannedHostRpc(
-        method = "update_bot",
-        params = JSONObject().put("botId", botId).put("approvedFallbacks", LiveSettingsSuiteParsers.encodeApprovedFallbacks(remaining, runtime.clockMs())),
-        onSuccess = { raw -> commitFallbacksAfterUpdateImpl(envId, cacheKey, remaining, raw) },
-    )
-}
-
-private fun LiveSettingsSuiteService.commitFallbacksAfterUpdateImpl(
-    envId: String?,
-    cacheKey: String,
-    fallbackExpected: List<BotFallbackEntry>,
-    rawResponse: String,
-) {
-    val botObj = runCatching { JSONObject(rawResponse) }.getOrNull()?.optJSONObject("bot")
-    if (botObj != null && botObj.has("approvedFallbacks")) ingestBotObjectImpl(envId, botObj)
-    else cachedFallbacksByBot[cacheKey] = fallbackExpected
-}
+internal fun LiveSettingsSuiteService.buildRemoveBackupModelCallImpl(envId: String?, idOrModel: String): LiveSettingsSuiteService.PlannedHostRpc =
+    removeBackupModelCall(envId, idOrModel)
 
 /**
  * True for a computer this phone reaches through another one. The connector routes name no machine, so a request for it
@@ -391,36 +360,43 @@ private fun LiveSettingsSuiteService.commitFallbacksAfterUpdateImpl(
  */
 internal fun LiveSettingsSuiteService.isRelayedImpl(envId: String): Boolean = runtime.resolveTransportAndMachine(envId).second != null
 
-internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: String) {
+/** Reads the connectors of one computer for the Settings pages, and returns the same answer for Connect apps. */
+internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: String): ConnectAppsLoad {
     if (isRelayedImpl(envId)) {
         cachedConnectorsByEnv.remove(envId)
         cachedApprovalsByEnv.remove(envId)
         cachedConnectorGrantsByEnv.remove(envId)
-        return
+        ConnectorDetailsStore.of(this).remove(envId)
+        return ConnectAppsLoad.Relayed
     }
     val snapPair = performHostHttp(envId, "GET", "/api/connectors/snapshot")
     if (snapPair != null && snapPair.first in 200..299) {
         runCatching { JSONObject(snapPair.second) }.getOrNull()?.let { root ->
             fetchBotConnectorBindingsImpl(envId)?.let { cachedBotConnectorBindingsByEnv[envId] = it }
-            val parsed = LiveSettingsSuiteParsers.parseConnectorsSnapshot(root, connectorBindingsImpl(envId, connectorBotIdImpl(envId)))
+            val bindings = connectorBindingsImpl(envId, connectorBotIdImpl(envId))
+            val parsed = LiveSettingsSuiteParsers.parseConnectorsSnapshot(root, bindings, googleDisconnectPurgeConfirmationUIImplemented)
             cachedConnectorsByEnv[envId] = parsed.connectors
             cachedApprovalsByEnv[envId] = parsed.approvals
             cachedConnectorGrantsByEnv[envId] = parsed.grants
+            ConnectorDetailsStore.of(this).put(envId, ConnectorDetails.parse(root).copy(googleConnectionsOpen = parsed.apps.googleConnectionsOpen))
             val hashMap = cachedConnectorSurfaceHashByEnv.computeIfAbsent(envId) { ConcurrentHashMap() }
             hashMap.clear()
             hashMap.putAll(parsed.surfaceHashes)
-            return
+            return ConnectAppsLoad.Ready(parsed.apps)
         }
     }
+    val unread = if (snapPair == null || snapPair.first == 503) ConnectAppsLoad.Offline
+    else ConnectAppsLoad.Failed(LiveSettingsSuiteParsers.extractHttpError(snapPair.second, "").ifBlank { null })
     // The settings know nothing about health, so they never replace a list the computer sent before.
-    if (cachedConnectorsByEnv[envId] != null && cachedConnectorSurfaceHashByEnv[envId] != null) return
-    val mcpObj = runtime.frames.hostSettingsFor(envId)?.optJSONObject("mcpServers") ?: return
+    if (cachedConnectorsByEnv[envId] != null && cachedConnectorSurfaceHashByEnv[envId] != null) return unread
+    val mcpObj = runtime.frames.hostSettingsFor(envId)?.optJSONObject("mcpServers") ?: return unread
     val list = buildList {
         val keys = mcpObj.keys()
         while (keys.hasNext()) {
             val name = keys.next()
             val entry = mcpObj.optJSONObject(name) ?: continue
             val enabled = entry.optBoolean("enabled", true)
+            val isGoogle = isGoogleWorkspaceConnector(name, url = entry.optNullableString("url"))
             add(
                 SettingsConnector(
                     id = name,
@@ -429,11 +405,15 @@ internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: Strin
                     access = connectorAccessOf(entry.optString("access")) ?: SettingsConnectorAccess.OFF,
                     accessKnown = connectorAccessOf(entry.optString("access")) != null,
                     enabled = enabled,
+                    googleWorkspace = isGoogle,
+                    // Without the connectors answer nothing says that Google apps are released.
+                    unavailable = isGoogle,
                 ),
             )
         }
     }
     if (list.isNotEmpty()) cachedConnectorsByEnv[envId] = list
+    return unread
 }
 
 /** The bot whose access the Connectors page shows. */
@@ -470,6 +450,7 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorApprovalImpl(
         refreshConnectorsImpl(target)
         existing = cachedApprovalsByEnv[target]?.firstOrNull { it.id == approvalId }
     }
+    if (approve && existing?.canApprove == false) return googleShutFailure()
     if (scope != SettingsApprovalScope.ONCE && scope !in existing?.allowedScopes.orEmpty()) {
         return M4CResult.Failure(M4CServiceError.ValidationFailed("This approval does not offer that choice. Refresh and try again."))
     }
@@ -526,6 +507,7 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorToggleImpl(
     val existing = cachedConnectorsByEnv[target]?.firstOrNull { it.id == connectorId }
         ?: run { refreshConnectorsImpl(target); cachedConnectorsByEnv[target]?.firstOrNull { it.id == connectorId } }
     val nextEnabled = !(existing?.enabled ?: true)
+    if (nextEnabled && existing?.isGoogleShut == true) return googleShutFailure()
     return postConnectorHttp(
         target,
         "/api/connectors/update",
@@ -547,6 +529,7 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorReconsentOrOAuthImpl
     val target = envId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
     val existing = cachedConnectorsByEnv[target]?.firstOrNull { it.id == connectorId }
         ?: run { refreshConnectorsImpl(target); cachedConnectorsByEnv[target]?.firstOrNull { it.id == connectorId } }
+    if (existing?.isGoogleShut == true) return googleShutFailure()
     if (existing != null && existing.status != SettingsConnectorStatus.NEEDS_RECONSENT && existing.oauthSupported) {
         return applyConnectorOAuthLoginImpl(target, connectorId)
     }
@@ -566,33 +549,59 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorReconsentOrOAuthImpl
     ) { loadSnapshot() }
 }
 
+/** Why nothing was sent for a Google app while its release gate is shut (ConnectAppsInput.googleConnectionsOpen). */
+internal fun LiveSettingsSuiteService.googleShutMessage(): String =
+    text(R.string.connect_apps_state_unavailable, "GOAT can't connect this app yet. It appears here once it is ready.")
+
+internal fun LiveSettingsSuiteService.mustSignOutOnComputer(envId: String, connectorId: String): Boolean =
+    cachedConnectorsByEnv[envId].orEmpty().any { it.id == connectorId && it.signOutOnComputer }
+
+internal fun LiveSettingsSuiteService.signOutOnComputerMessage(): String =
+    text(R.string.connect_apps_disconnect_on_computer, "Disconnecting this app also deletes its data on the computer. Do that in GOAT on the computer.")
+
+private fun LiveSettingsSuiteService.googleShutFailure() = M4CResult.Failure(M4CServiceError.ValidationFailed(googleShutMessage()))
+
+/** The computer sends the browser back to this app only when the app's own scheme is one it knows. */
+internal fun connectorLoginBody(connectorId: String): JSONObject {
+    val scheme = BuildConfig.APP_SCHEME.trim().takeIf { it in CONNECTOR_MOBILE_SCHEMES }
+    return JSONObject().put("server", connectorId).put("returnToMobileApp", scheme != null).apply {
+        if (scheme != null) put("mobileScheme", scheme)
+    }
+}
+
+/** Opens the sign-in page the computer answered with. False without a browser, null when the answer names no safe page. */
+internal fun LiveSettingsSuiteService.openConnectorSignInImpl(connectorId: String, raw: String): Boolean? {
+    val authUrl = runCatching { JSONObject(raw) }.getOrNull()?.optNullableString("authorizationUrl")?.takeIf { it.startsWith("https://") } ?: return null
+    cachedConnectorOAuthUrlById[connectorId] = authUrl
+    ConnectorOAuthReturns.expect(authUrl)
+    return openBrowserUrl(authUrl)
+}
+
 internal suspend fun LiveSettingsSuiteService.applyConnectorOAuthLoginImpl(
     envId: String?,
     connectorId: String,
 ): M4CResult<SettingsSuiteSnapshot> {
     val target = envId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
-    val scheme = BuildConfig.APP_SCHEME.trim().takeIf { it in CONNECTOR_MOBILE_SCHEMES }
-    val body = JSONObject().put("server", connectorId).put("returnToMobileApp", scheme != null).apply {
-        if (scheme != null) put("mobileScheme", scheme)
+    // Google data needs the person's clear yes first, which only Connect apps asks for. This way in never opens Google's page.
+    if (cachedConnectorsByEnv[target]?.firstOrNull { it.id == connectorId }?.googleWorkspace ?: isGoogleWorkspaceConnector(connectorId)) {
+        return M4CResult.Failure(M4CServiceError.ValidationFailed(text(R.string.connect_apps_google_elsewhere, "Sign in to this app from Connect apps.")))
     }
     return postConnectorHttp(
         target,
         "/api/connectors/oauth/login",
-        body,
+        connectorLoginBody(connectorId),
         fallbackForStatus = { status ->
             if (status == 412) "Configure GOAT2_MCP_OAUTH_MOBILE_REDIRECT_URI on your computer or complete OAuth on GOAT Desktop and use the manual callback fallback."
             else "Could not start connector OAuth sign-in."
         },
     ) { raw ->
-        val authUrl = runCatching { JSONObject(raw) }.getOrNull()?.optNullableString("authorizationUrl")?.takeIf { it.startsWith("https://") }
-            ?: return@postConnectorHttp M4CResult.Failure(M4CServiceError.ValidationFailed("Host did not return a valid OAuth sign-in URL."))
-        cachedConnectorOAuthUrlById[connectorId] = authUrl
-        ConnectorOAuthReturns.expect(authUrl)
-        if (!openBrowserUrl(authUrl)) {
-            M4CResult.Failure(
+        when (openConnectorSignInImpl(connectorId, raw)) {
+            null -> M4CResult.Failure(M4CServiceError.ValidationFailed("Host did not return a valid OAuth sign-in URL."))
+            false -> M4CResult.Failure(
                 M4CServiceError.ValidationFailed("Could not open a browser for connector sign-in. Complete OAuth on GOAT Desktop or use the manual callback fallback."),
             )
-        } else loadSnapshot()
+            true -> loadSnapshot()
+        }
     }
 }
 
@@ -607,6 +616,9 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorOAuthCompleteImpl(
     if (trimmedState.isEmpty() || trimmedCode.isEmpty()) {
         return M4CResult.Failure(M4CServiceError.ValidationFailed("OAuth state and authorization code are required."))
     }
+    val hasShutGoogleApp = cachedConnectorsByEnv[target].orEmpty().any { it.googleWorkspace } &&
+        ConnectorDetailsStore.of(this).all.value[target]?.googleConnectionsOpen != true
+    if (hasShutGoogleApp && !ConnectorOAuthReturns.isOwn(trimmedState)) return googleShutFailure()
     return postConnectorHttp(
         target,
         "/api/connectors/oauth/complete",
@@ -617,6 +629,7 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorOAuthCompleteImpl(
 
 internal suspend fun LiveSettingsSuiteService.applyConnectorSignOutImpl(envId: String?, connectorId: String): M4CResult<SettingsSuiteSnapshot> {
     val target = envId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
+    if (mustSignOutOnComputer(target, connectorId)) return M4CResult.Failure(M4CServiceError.ValidationFailed(signOutOnComputerMessage()))
     return postConnectorHttp(
         target, "/api/connectors/oauth/revoke", JSONObject().put("server", connectorId), "Could not sign out of this connector.",
     ) { loadSnapshot() }
@@ -651,6 +664,21 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorVaultSecretImpl(
         JSONObject().put("connectorId", connectorId).put("slotName", trimmedSlot).put("value", value),
         "Could not save connector secret to host vault.",
     ) { loadSnapshot() }
+}
+
+/** One change to a connector's details, then the connectors as the computer has them now. */
+internal suspend fun LiveSettingsSuiteService.changeConnectorImpl(envId: String, path: String, body: JSONObject): M4CResult<SettingsSuiteSnapshot> =
+    postConnectorHttp(envId, path, body, text(R.string.b25_conn_refused, "The host refused this change.")) {
+        refreshConnectorsImpl(envId)
+        loadSnapshot()
+    }
+
+/** The instructions the computer has for a connector right now. Null when it cannot be read. */
+internal suspend fun LiveSettingsSuiteService.storedConnectorInstructionsImpl(envId: String, connectorId: String): String? {
+    val (status, body) = performHostHttp(envId, "GET", "/api/connectors/snapshot") ?: return null
+    if (status !in 200..299) return null
+    val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
+    return ConnectorDetails.parse(root).instructions[connectorId]
 }
 
 private suspend fun LiveSettingsSuiteService.postConnectorHttp(

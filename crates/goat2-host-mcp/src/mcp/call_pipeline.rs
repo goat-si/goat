@@ -92,6 +92,10 @@ impl Service {
             );
         };
         let path = e["path"].as_str().unwrap_or("");
+        if path == "screen.run" {
+            // The thread's code cells run in the same process and can return its globals.
+            self.private_threads.add(&grant.thread_id);
+        }
         let resolved_caller = if let Some(remote) = crate::auth::active_remote_mcp() {
             let caller = match self.host.caller(&grant).await {
                 Ok(c) => c,
@@ -325,6 +329,7 @@ impl Service {
                 | "provider.set_enabled"
                 | "provider.update"
                 | "provider.set_default"
+                | "provider.use"
                 | "provider.check"
                 | "machine.connect"
                 | "machine.trust"
@@ -360,24 +365,30 @@ impl Service {
             path,
             "schedule.create" | "schedule.update" | "schedule.delete" | "schedule.run"
         ) {
-            let (target_task_id, mutates_execution) = match path {
+            let from_outside = |t: &schedule::ScheduleTriggerInput| t.kind.is_event_driven();
+            let (target_task_id, mutates_execution, event_driven) = match path {
                 "schedule.update" => {
                     let decoded: schedule::ScheduleUpdateArgs =
                         decode_or_invalid!(args.clone(), e, std::convert::identity);
                     let mutates = decoded.mutates_execution();
-                    (Some(decoded.scheduled_task_id), mutates)
+                    let event_driven = decoded.schedule.as_ref().is_some_and(from_outside);
+                    (Some(decoded.scheduled_task_id), mutates, event_driven)
                 }
                 "schedule.delete" => {
                     let decoded: schedule::ScheduleDeleteArgs =
                         decode_or_invalid!(args.clone(), e, std::convert::identity);
-                    (Some(decoded.scheduled_task_id), true)
+                    (Some(decoded.scheduled_task_id), true, false)
                 }
                 "schedule.run" => {
                     let decoded: schedule::ScheduleRunArgs =
                         decode_or_invalid!(args.clone(), e, std::convert::identity);
-                    (Some(decoded.task_id), true)
+                    (Some(decoded.task_id), true, false)
                 }
-                _ => (None, true),
+                _ => {
+                    let decoded: schedule::ScheduleCreateArgs =
+                        decode_or_invalid!(args.clone(), e, std::convert::identity);
+                    (None, true, from_outside(&decoded.schedule))
+                }
             };
             // With host the task may live on another machine, which checks it there; a host naming
             // this machine reaches the local handler, which runs this gate again with the task id.
@@ -388,6 +399,7 @@ impl Service {
                 path,
                 target_task_id.as_deref(),
                 mutates_execution,
+                event_driven,
             );
             // A person asked to approve the write sees the machine it names.
             let gated = goat2_host_ports::remote_symmetry::with_schedule_machine(machine, gate);

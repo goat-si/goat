@@ -111,6 +111,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_settings: false,
         remote_provider_setup: false,
         remote_provider_flows: false,
+        secret_intake: false,
         remote_storage: false,
         remote_skills_mcp: false,
         remote_mcp_edit: false,
@@ -170,6 +171,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         bot_cache_keepwarm: false,
         machine_identity: false,
         thread_find: false,
+        multi_account_settings: false,
         conversation_branching: false,
         dev_import: Some(DevImportStatus {
             available: true,

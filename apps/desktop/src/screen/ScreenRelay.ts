@@ -129,7 +129,12 @@ export interface ScreenRelayDeps {
   /** #7090: whether this desktop can currently host/bootstrap browser tabs (defaults to true). */
   readonly canHostTabs?: () => boolean;
   readonly guide?: { showPermissionGuide(id: string, permission: "accessibility" | "screen-recording", source: "host", options: { target: { bundlePath: string; name: string }; expired: () => boolean }): Promise<GuideResult>; closePermissionGuide(id: string): void };
-  readonly automation: { readonly epoch: string; portFor(threadKey: string): AutomationPort };
+  readonly automation: {
+    readonly epoch: string;
+    portFor(threadKey: string): AutomationPort;
+    /** Every open agent tab as a state event; without it the host is not told which tabs are left after a reconnect. */
+    openAgentTabs?(): ReadonlyArray<{ readonly threadKey: string; readonly event: AutomationEvent }>;
+  };
   readonly connect: (url: string, options?: RelayConnectOptions) => RelaySocket;
   /** A display label for this machine (attach.machine). */
   readonly machine: string;
@@ -456,6 +461,8 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
   let attachReqId: string | null = null;
   let attached = false;
   let hostSupportsCapUpdate = false;
+  /** This connection's list of open agent tabs was sent (listTabs). */
+  let tabsListed = false;
   let stopped = false;
   let tabsAvailable = deps.canHostTabs ? deps.canHostTabs() : true;
   let lastSentTabsAvailable: boolean | null = null;
@@ -538,6 +545,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     socket = null;
     attached = false;
     hostSupportsCapUpdate = false;
+    tabsListed = false;
     attachReqId = null;
     lastSentTabsAvailable = null;
     pendingTabAvailabilitySync = false;
@@ -579,6 +587,21 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     });
     ports.set(threadKey, { port, off });
     return port;
+  };
+  /**
+   * Names every open agent tab to the host, once per connection, then ends the list by announcing "tabs_listed" on the
+   * same connection: the host closes the records of tabs that went while the two were apart. Each listed thread is
+   * followed from here on, so a tab that closes before the host asks about its thread is still reported.
+   */
+  const listTabs = (own: RelaySocket) => {
+    for (const { threadKey, event } of deps.automation.openAgentTabs?.() ?? []) {
+      portFor(own, threadKey);
+      const frame = eventFrame(threadKey, event);
+      if (frame) send(own, frame);
+      if (socket !== own) return;
+    }
+    tabsListed = true;
+    attachTo?.(own);
   };
   const onRequest = (own: RelaySocket, frame: Record<string, unknown>) => {
     const arrived = monotonic();
@@ -748,6 +771,10 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
             resetAgentBrowserPolicyFloor();
             backoff = retry.min;
             deps.log("screen relay: attached to the host");
+            if (hostSupportsCapUpdate && deps.automation.openAgentTabs) {
+              listTabs(own);
+              return;
+            }
           }
           const desired = deps.canHostTabs ? deps.canHostTabs() : tabsAvailable;
           if (hostSupportsCapUpdate && (pendingTabAvailabilitySync || desired !== lastSentTabsAvailable) && socket === own && attachReqId === null) {
@@ -830,6 +857,10 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
         "blocked_browser_hosts",
         ...(deps.permissionGuideAvailable ? ["permission_guide"] : []),
         ...(canHost ? [] : ["tabs_unavailable"]),
+        // tab_list: this desktop names its open agent tabs after it attaches; tabs_listed: it has named them all. Only
+        // for a host that takes a capability update on the same connection (a new attach would drop the list).
+        ...(hostSupportsCapUpdate && deps.automation.openAgentTabs ? ["tab_list"] : []),
+        ...(tabsListed ? ["tabs_listed"] : []),
       ];
       send(own2, {
         type: "desktop_screen_attach",

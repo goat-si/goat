@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { withClientRuntimeImports } from "./testing/clientRuntimeImports.ts";
 
 // Lane F (owner P1 2026-12-01; recorded in scripts/v1-lift.d/timeline_render.txt): v1's two output panels render a failed
 // read through seam OutputLoadError. Without the import and the one changed line, each lifted file is v1's byte for byte.
@@ -43,7 +44,7 @@ const undoPackageRename = (source: string) =>
 describe("v1 output panels: OutputLoadError (recorded adaptation)", () => {
   for (const f of FILES) {
     it(f.file + " is v1's byte for byte without the adaptation", () => {
-      let source = readFileSync(fileURLToPath(new URL("../components/chat/" + f.file, import.meta.url)), "utf8");
+      let source = withClientRuntimeImports(f.file, readFileSync(fileURLToPath(new URL("../components/chat/" + f.file, import.meta.url)), "utf8"));
       expect(source.split(IMPORT).length - 1).toBe(1);
       expect(source.split(f.adapted).length - 1).toBe(1);
       source = source.replace(IMPORT, () => "").replace(f.adapted, () => f.original);

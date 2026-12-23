@@ -242,7 +242,14 @@ impl Shared {
                     .and_then(|()| terminals.create(&params));
                 respond_terminal(responder, result);
             }
-            "terminal/output" => respond_terminal(responder, terminals.output(&params)),
+            "terminal/output" => match terminals.output(&params) {
+                Ok(output) => {
+                    tokio::spawn(async move {
+                        respond_terminal(responder, Ok(output.await));
+                    });
+                }
+                Err(error) => respond_terminal(responder, Err(error)),
+            },
             "terminal/kill" => respond_terminal(responder, terminals.kill(&params)),
             "terminal/wait_for_exit" => {
                 tokio::spawn(async move {

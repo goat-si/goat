@@ -82,6 +82,9 @@ public struct TerminalView: View {
                         .accessibilityLabel(viewModel.browseMode ? t(.resumeTyping) : t(.browseMode))
                         .tint(palette.foreground.color)
                     }
+                    Button(t(.closeTerminal), systemImage: "xmark", action: requestClose)
+                        .tint(palette.foreground.color)
+                        .disabled(!viewModel.canClose)
                 }
             }
             .task(id: ObjectIdentifier(viewModel)) {
@@ -99,7 +102,7 @@ public struct TerminalView: View {
             .onAppear { terminalVisible = true }
             .onDisappear { terminalVisible = false }
             .alert(closeCopy.title, isPresented: $showClose) {
-                Button(GoatL10n.string(.actionConfirm, locale: language), role: .destructive) { Task { await viewModel.closeTerminal() } }
+                Button(GoatL10n.string(.actionClose, locale: language), role: .destructive) { Task { await viewModel.closeTerminal() } }
                 Button(GoatL10n.string(.actionCancel, locale: language), role: .cancel) { }
             } message: { Text(closeCopy.message) }
             .alert(
@@ -149,6 +152,11 @@ public struct TerminalView: View {
         } else {
             dismiss()
         }
+    }
+
+    /// A terminal that already ended closes at once.
+    private func requestClose() {
+        if viewModel.activeSession?.asksBeforeClose == true { showClose = true } else { Task { await viewModel.closeTerminal() } }
     }
 
     private func dismissKeyboard() {
@@ -292,11 +300,11 @@ public struct TerminalView: View {
                     icon: { Image(systemName: "arrow.clockwise") }
             }
                 .disabled(!viewModel.access.canOperate || viewModel.activeSession == nil || viewModel.isReconnecting)
-            Button(role: .destructive) { showClose = true } label: {
+            Button(role: .destructive, action: requestClose) {
                 Label { Text(t(.closeTerminal)); Text(t(.stopsItsShellAndClearsItsHistory)) }
                     icon: { Image(systemName: "xmark") }
             }
-                .disabled(!viewModel.access.canOperate || viewModel.activeSession == nil)
+                .disabled(!viewModel.canClose)
         } label: { Image(systemName: "terminal") }
         .accessibilityLabel(t(.terminalOptions))
     }

@@ -8266,6 +8266,10 @@
           "$ref": "#/$defs/ProjectOpened",
           "description": "`open_project_folder`: the folder's project and whether this command created it."
         },
+        "providerAccounts": {
+          "$ref": "#/$defs/ProviderAccounts",
+          "description": "Result of patch_provider_accounts: the driver's account settings right after the edit."
+        },
         "publishRepository": {
           "$ref": "#/$defs/PublishRepositoryResult",
           "description": "Result of `publish_repository`. Absent-only; null is invalid."
@@ -8466,6 +8470,28 @@
         "secret": {
           "$ref": "#/$defs/ManagedSecretEntry",
           "description": "Result of `create_secret` and `rotate_secret`: metadata-only secret entry (never raw value)."
+        },
+        "secretIntake": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretIntakeReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `open_secret_intake`."
+        },
+        "secretReceipt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `answer_secret_envelope`."
         },
         "secrets": {
           "description": "Result of `list_secrets`: metadata-only secret entries (never raw values).",
@@ -8795,8 +8821,24 @@
       "additionalProperties": true,
       "description": "v1 `CompactToolOutput.threads` entry: a thread id, a rollback flag, or both.",
       "properties": {
+        "botId": {
+          "description": "GOAT 2: the bot whose own chat this thread is. Absent on a thread a bot only started.",
+          "type": "string"
+        },
+        "botName": {
+          "description": "GOAT 2: that bot's name at the time, secrets removed.",
+          "type": "string"
+        },
         "host": {
           "description": "GOAT 2: the machine name this row's thread was started on ([CompactToolOutput::host]).",
+          "type": "string"
+        },
+        "messageId": {
+          "description": "GOAT 2: the message a `thread.send` delivered to this thread.",
+          "type": "string"
+        },
+        "messagePreview": {
+          "description": "GOAT 2: the sent message on one line, secrets removed, at most\n[crate::MESSAGE_PREVIEW_MAX_CHARS] characters.",
           "type": "string"
         },
         "peerNodeId": {
@@ -8807,6 +8849,14 @@
           "$ref": "#/$defs/CompactToolStatus"
         },
         "threadId": {
+          "type": "string"
+        },
+        "threadKind": {
+          "$ref": "#/$defs/ThreadKind",
+          "description": "GOAT 2: what the thread is. `bot` means the message went to a bot's own chat."
+        },
+        "title": {
+          "description": "GOAT 2: the thread's title when a `thread.send` reached it, secrets removed.",
           "type": "string"
         }
       },
@@ -9033,6 +9083,20 @@
         },
         {
           "properties": {
+            "botId": {
+              "description": "The bot whose own chat this thread is, when the person picked it as a bot. Display\nidentity only: the record stays context, and only [Self::Bot] addresses a message.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "botName": {
+              "description": "Display snapshot of that bot's name when it was picked.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "kind": {
               "const": "thread",
               "type": "string"
@@ -14682,7 +14746,7 @@
           "type": "boolean"
         },
         "automaticAccountSwitching": {
-          "description": "Let GOAT move work off an account that cannot take it. Default true (owner 2026-12-23).",
+          "description": "Let new work that names no account pass over accounts whose limits are used up. Off, it stops at the first\nof them and is refused until the limit ends; signed-out and paused accounts are passed over either way.\nDefault true (owner 2026-12-23).",
           "type": "boolean"
         },
         "automaticGitFetchInterval": {
@@ -19667,6 +19731,7 @@
       "type": "string"
     },
     "MemorySemanticStatus": {
+      "description": "Live status for local semantic search (`hotchpotch/bekko-embedding-v1-a8m`).",
       "properties": {
         "downloadPercent": {
           "format": "uint8",
@@ -20100,9 +20165,10 @@
       "type": "object"
     },
     "MemoryVectorBuildStatus": {
-      "description": "Live status for local semantic search (`hotchpotch/bekko-embedding-v1-a8m`).",
+      "description": "The latest build of the semantic vector index.",
       "properties": {
         "chunks": {
+          "description": "Chunks this build embeds.",
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 0,
@@ -20124,6 +20190,7 @@
           ]
         },
         "items": {
+          "description": "Files with at least one chunk this build embeds.",
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 0,
@@ -20137,6 +20204,16 @@
         },
         "reason": {
           "type": "string"
+        },
+        "reusedChunks": {
+          "description": "Chunks whose existing vector this build keeps (0 for a full rebuild). Absent from older hosts.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -20701,6 +20778,17 @@
       "properties": {
         "kind": {
           "$ref": "#/$defs/RequestKind"
+        },
+        "requestId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The open request's id, so another machine's Inbox answers exactly this request. Absent on a\ncard from an older host and for a full-access escalation ([NeedsYou::shared_request_id])."
         },
         "summary": {
           "description": "At most [NEEDS_YOU_SUMMARY_MAX_CHARS] characters.",
@@ -22349,6 +22437,17 @@
         "urgency": {
           "$ref": "#/$defs/ProactiveUrgencyTier"
         },
+        "watch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProactiveItemWatch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The watch rule that found it, when only a rule did."
+        },
         "whySurfaced": {
           "description": "Short explanation shown in the Provenance Drawer (\"Why this surfaced\").",
           "type": "string"
@@ -22556,6 +22655,22 @@
       ],
       "type": "string"
     },
+    "ProactiveItemWatch": {
+      "description": "The rule that found an item. A web item has the source kind `threads`, which every older reader knows, so\nthat a phone or a second machine without this field still reads the whole message.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ProactiveWatchKind"
+        },
+        "ruleId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ruleId",
+        "kind"
+      ],
+      "type": "object"
+    },
     "ProactiveLevel": {
       "description": "Overall proactivity dial controlling briefings and contextual nudges.",
       "oneOf": [
@@ -22707,6 +22822,14 @@
           "default": true,
           "description": "Harvest incremental thread completions, failures, and needs-you deltas per project.",
           "type": "boolean"
+        },
+        "watches": {
+          "description": "What to look out for in the listed channels and on the web.",
+          "items": {
+            "$ref": "#/$defs/ProactiveWatchRule"
+          },
+          "maxItems": 20,
+          "type": "array"
         }
       },
       "type": "object"
@@ -22824,6 +22947,71 @@
         "interrupt"
       ],
       "type": "string"
+    },
+    "ProactiveWatchKind": {
+      "description": "What kind of rule found an item.",
+      "enum": [
+        "keyword",
+        "web"
+      ],
+      "type": "string"
+    },
+    "ProactiveWatchRule": {
+      "description": "One rule. With `url` it reads that page or feed, without it the watched Slack and Discord channels.\nRules change only through their own actions; saving settings never touches them.",
+      "properties": {
+        "addedAtMs": {
+          "default": 0,
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "channels": {
+          "description": "Only these watched channels (`slack:<id>`, `discord:<id>`). Empty means all of them.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "expiresAtMs": {
+          "description": "From this time on the rule finds nothing. It stays listed until someone removes it.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "muted": {
+          "default": false,
+          "type": "boolean"
+        },
+        "terms": {
+          "default": [],
+          "description": "Any of these words is a match. Empty only for a web rule: then everything new counts.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10,
+          "type": "array"
+        },
+        "url": {
+          "description": "The https address of a page or feed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
     },
     "ProactiveWatchedChannel": {
       "description": "What is known about a listed channel. The lists of ids decide what is read. This only says\nthrough which connection, under which name and on whose choice.",
@@ -23857,6 +24045,50 @@
       ],
       "type": "object"
     },
+    "ProviderAccounts": {
+      "description": "The account settings of one driver right after a patch_provider_accounts edit.",
+      "properties": {
+        "defaultInstanceId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The account new work uses when it names none: the person's choice, else the driver's first account.\nAbsent when there is neither."
+        },
+        "displayName": {
+          "description": "The new name after set_display_name. Absent when it was cleared and for the other edits.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "driver": {
+          "type": "string"
+        },
+        "order": {
+          "items": {
+            "$ref": "#/$defs/ProviderInstanceId"
+          },
+          "type": "array"
+        },
+        "paused": {
+          "items": {
+            "$ref": "#/$defs/ProviderInstanceId"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "driver",
+        "order",
+        "paused"
+      ],
+      "type": "object"
+    },
     "ProviderAuth": {
       "properties": {
         "account": {
@@ -23894,6 +24126,43 @@
         "detail"
       ],
       "type": "object"
+    },
+    "ProviderAuthFailure": {
+      "description": "A refused sign-in and the entry it conflicts with. Names no email or token.",
+      "properties": {
+        "alias": {
+          "description": "The name a person gave that entry.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId",
+          "description": "The entry that already uses the account."
+        },
+        "reason": {
+          "$ref": "#/$defs/ProviderAuthFailureReason"
+        }
+      },
+      "required": [
+        "reason",
+        "instanceId"
+      ],
+      "type": "object"
+    },
+    "ProviderAuthFailureReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "duplicate_account"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ProviderAuthInteraction": {
       "description": "v1 `ProviderAuthInteraction`: what the person must do next in a sign-in flow.",
@@ -24122,6 +24391,17 @@
             "string",
             "null"
           ]
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderAuthFailure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why a finished sign-in was refused, for a reason a client can act on. Absent for every other state;\nmessage says the same in words."
         },
         "flowId": {
           "type": [
@@ -29287,6 +29567,13 @@
         "enabled": {
           "type": "boolean"
         },
+        "expiresAt": {
+          "description": "When the routine ends (RFC 3339); absent without an end. It then turns itself off.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "freshSession": {
           "type": "boolean"
         },
@@ -32341,6 +32628,150 @@
         }
       ]
     },
+    "SecretEnvelopeMeta": {
+      "description": "The request an offer or envelope is for. Both signatures and the encryption cover every field.",
+      "properties": {
+        "canonicalOrigin": {
+          "description": "The site the answer is for. A client locks its form when this differs from the request's siteOrigin.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expiresAt": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "hostId": {
+          "description": "Node id of the machine that asks, derived from its signing key.",
+          "type": "string"
+        },
+        "intakePub": {
+          "description": "The machine's X25519 key for this request and device.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SecretRequestKind"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "suite": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "version": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "suite",
+        "hostId",
+        "threadId",
+        "requestId",
+        "kind",
+        "expiresAt",
+        "intakePub"
+      ],
+      "type": "object"
+    },
+    "SecretIntakeOffer": {
+      "properties": {
+        "hostSig": {
+          "type": "string"
+        },
+        "hostSignPub": {
+          "type": "string"
+        },
+        "meta": {
+          "$ref": "#/$defs/SecretEnvelopeMeta"
+        }
+      },
+      "required": [
+        "meta",
+        "hostSignPub",
+        "hostSig"
+      ],
+      "type": "object"
+    },
+    "SecretIntakeReply": {
+      "description": "Result of open_secret_intake, worked out for the device that asked.",
+      "properties": {
+        "offer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretIntakeOffer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent when this device cannot send a sealed answer."
+        },
+        "phoneVaultCreate": {
+          "description": "Whether this device may save a new Vault item on that machine.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "routeTrust": {
+          "$ref": "#/$defs/SecretRouteTrust"
+        }
+      },
+      "required": [
+        "routeTrust"
+      ],
+      "type": "object"
+    },
+    "SecretReceipt": {
+      "description": "The answer to a sealed secret. It never holds the value.",
+      "properties": {
+        "outcome": {
+          "$ref": "#/$defs/SecretReceiptOutcome"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "requestId",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "SecretReceiptOutcome": {
+      "anyOf": [
+        {
+          "enum": [
+            "accepted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "SecretRequestKind": {
       "anyOf": [
         {
@@ -32349,6 +32780,76 @@
             "code",
             "secret",
             "card"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SecretRouteTrust": {
+      "properties": {
+        "fileTtlSeconds": {
+          "description": "How long a delivered file is kept. Absent when no limit is enforced.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hubName": {
+          "description": "The machine that passes the answer on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SecretRouteTrustKind"
+        },
+        "penLockEnabled": {
+          "description": "Without pen lock, a client must not claim that only the target machine can decrypt.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "penLockRequired": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "pqNegotiated": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "targetMachine": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "targetMachine"
+      ],
+      "type": "object"
+    },
+    "SecretRouteTrustKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "local",
+            "direct_encrypted",
+            "direct_unpinned_sas",
+            "pen_relay_sealed",
+            "hub_forwarded_sealed",
+            "hub_web_relayed",
+            "unverified"
           ],
           "type": "string"
         },
@@ -42298,6 +42799,10 @@
           "description": "This host lets a paired owner phone create, edit and delete scheduled tasks and\nrotate a webhook routine's token (`create_scheduled_task`, `update_scheduled_task`\nbeyond `enabled`, `delete_scheduled_task`, `rotate_scheduled_task_webhook_token`\nwith `orchestration:operate` and `settings:write`). Phones offer those controls only\nwhen this is true. Omitted when false, which is also what a host before it sends.",
           "type": "boolean"
         },
+        "multiAccountSettings": {
+          "description": "True when this host answers patch_provider_accounts, for its own accounts and for those of another\nmachine. Omitted when false, as a host before this field sends.",
+          "type": "boolean"
+        },
         "multiFolderThreads": {
           "description": "Local chats can include additional workspace folders for Codex and Claude.",
           "type": "boolean"
@@ -42508,6 +43013,10 @@
         },
         "screenRelayReady": {
           "description": "True while a desktop adapter is attached to this host's screen relay, so screen cells\ncan drive its tabs (P3-S). Meaningful only together with `screenRelay`: the host sends\nit only when both hold, and a client ignores it without `screenRelay`. Omitted when\nfalse (no desktop attached, or the relay off), as a host before this field sends; tab\ncalls then answer browser_unavailable with a next step.",
+          "type": "boolean"
+        },
+        "secretIntake": {
+          "description": "This host takes `open_secret_intake` and `answer_secret_envelope`.",
           "type": "boolean"
         },
         "secrets": {
@@ -43643,6 +44152,10 @@
         },
         "subId": {
           "type": "string"
+        },
+        "tabsComplete": {
+          "description": "True when this replay named every open tab the host knows for the thread, in the\ndesktop and in the headless browser, so one of those it did not name is closed. Tabs\nin another browser engine (the person's own Chrome) are never in the replay, and it\nsays nothing about them. Missing when the list may be short, and on older hosts,\nwhose replay leaves headless tabs out: a client then removes nothing.",
+          "type": "boolean"
         },
         "threadId": {
           "$ref": "#/$defs/ThreadId"

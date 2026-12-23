@@ -90,6 +90,36 @@ pub(super) async fn dispatch(
     args: Value,
     e: &Value,
 ) -> SurfaceResult {
+    let result = dispatch_fenced(
+        service,
+        caller,
+        screen_capable,
+        code_mode_exposed,
+        path,
+        args,
+        e,
+    )
+    .await;
+    // Reads of threads and tasks return their answers. Other reads may name a thread and show none
+    // of its content.
+    if (path.starts_with("thread.") || path.starts_with("task."))
+        && e.get("effect").and_then(Value::as_str) == Some("read")
+        && let SurfaceResult::Ok { value, .. } = &result
+    {
+        service.host.note_read_result(caller, value);
+    }
+    result
+}
+
+async fn dispatch_fenced(
+    service: &Service,
+    caller: &api::Caller,
+    screen_capable: bool,
+    code_mode_exposed: bool,
+    path: &str,
+    args: Value,
+    e: &Value,
+) -> SurfaceResult {
     let host = service.host.as_ref();
     if brain_fenced_path(path, e) {
         if let Err(refused) = host.brain_fence(caller, path).await {
@@ -632,6 +662,10 @@ async fn run_handler(
         }
         "provider.set_default" => {
             host.provider_set_default(caller, decode!(args, e, api::ProviderSetDefaultArgs))
+                .await
+        }
+        "provider.use" => {
+            host.provider_use(caller, decode!(args, e, api::ProviderUseArgs))
                 .await
         }
         "provider.check" => {

@@ -11,10 +11,8 @@ import {
 } from "@goat2/contracts";
 import { resolveSelectableModel } from "@goat2/client/runtime/shared/model";
 import { useAtomValue } from "@effect/atom-react";
-import {
-  formatProviderUpdateRequiredNotice,
-  providerUpdateChannelLags,
-} from "@goat2/client-runtime/providerUpdateRequiredModels";
+import { formatProviderUpdateRequiredNotice } from "@goat2/client/runtime/providerUpdateRequiredModels";
+import { providerUpdateChannelLags } from "@goat2/client/provider-update-required-models";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import {
   memo,

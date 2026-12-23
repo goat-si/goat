@@ -24,6 +24,7 @@ pub(super) fn remote_task(task: &str, key: &str) -> TaskCreateArgs {
         host: None,
         model: None,
         target: Some(TaskCreateTarget {
+            driver: None,
             host: Some("peer-b".into()),
             provider_instance_id: None,
             model: None,

@@ -1,6 +1,5 @@
 package si.goat.mobile.designsystem.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -27,7 +25,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,7 +41,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
@@ -56,16 +52,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
-import si.goat.mobile.designsystem.theme.LocalGoatTextAppearance
-import si.goat.mobile.designsystem.theme.readerTextStyle
 
-/**
- * Shared compact pill chip matching RN `Chip` (components/ui/Chip.tsx:16-102) and native iOS
- * `RNCompactChip` geometry, keeping a 48dp vertical touch target on Android.
- */
+/** Filter chip with a label and optional icons (RN `Chip`, components/ui/Chip.tsx:16-102). */
 @Composable
 fun GoatCompactChip(
     label: String,
@@ -76,63 +66,10 @@ fun GoatCompactChip(
     leadingIcon: ImageVector? = null,
     trailingIcon: ImageVector? = null,
 ) {
-    val colors = GoatTheme.colors
-    val container = if (selected) colors.primary else colors.card
-    val textColor = if (selected) colors.onPrimary else colors.foreground
-    val iconColor = if (selected) colors.onPrimary else colors.foregroundMuted
-    val border = if (selected) null else BorderStroke(GoatTokens.BorderWidth, colors.border)
-    // The label follows the reader's text size and the phone's font size, and its icons and widest width follow the label.
-    val textScale = LocalGoatTextAppearance.current.textScale * LocalDensity.current.fontScale
-    val iconSize = 14.dp * textScale
-
-    Box(
-        modifier = modifier
-            .heightIn(min = GoatTokens.MinTouchTarget)
-            .semantics(mergeDescendants = true) {
-                contentDescription = accessibilityLabel
-                this.selected = selected
-            }
-            .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = container,
-            border = border,
-        ) {
-            Row(
-                modifier = Modifier
-                    .heightIn(min = 34.dp)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                if (leadingIcon != null) {
-                    Icon(
-                        imageVector = leadingIcon,
-                        contentDescription = null,
-                        tint = iconColor,
-                        modifier = Modifier.size(iconSize),
-                    )
-                }
-                Text(
-                    text = label,
-                    style = readerTextStyle(MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, lineHeight = 18.sp)),
-                    color = textColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 160.dp * textScale),
-                )
-                if (trailingIcon != null) {
-                    Icon(
-                        imageVector = trailingIcon,
-                        contentDescription = null,
-                        tint = iconColor,
-                        modifier = Modifier.size(iconSize),
-                    )
-                }
-            }
-        }
+    GoatPillChip(selected, onClick, modifier, accessibilityLabel) { colors ->
+        leadingIcon?.let { GoatPillIcon(it, colors.muted) }
+        GoatPillLabel(label, colors.content)
+        trailingIcon?.let { GoatPillIcon(it, colors.muted) }
     }
 }
 

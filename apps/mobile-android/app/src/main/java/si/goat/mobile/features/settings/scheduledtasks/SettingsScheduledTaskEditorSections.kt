@@ -212,6 +212,41 @@ private fun attachedBotsByThread(environmentId: String?): Map<String, String> {
     }.toMap()
 }
 
+/** The bots of a computer that have a chat a task can run in. */
+@Composable
+internal fun attachedTaskBots(environmentId: String?): List<ScheduledTaskBot> {
+    val roster = AttachedLiveSettings.service?.runtime?.frames?.botRoster ?: return emptyList()
+    val machines by roster.machines.collectAsStateWithLifecycle()
+    return machines[environmentId]?.profiles?.values.orEmpty()
+        .filter { it.session.isNotBlank() }
+        .map { ScheduledTaskBot(it.session, it.entry.name) }
+}
+
+/** Lets a new task answer in a bot's chat (iOS SettingsScheduledTaskDestinationSection.swift). */
+@Composable
+internal fun ScheduledTaskBotSection(
+    bots: List<ScheduledTaskBot>,
+    draft: ScheduledTaskDraft,
+    enabled: Boolean,
+    onSelect: (threadId: String?) -> Unit,
+) {
+    if (draft.task != null || bots.isEmpty()) return
+    val noBot = stringResource(R.string.b26_task_no_bot)
+    val chosen = bots.firstOrNull { it.threadId == draft.botThreadId }
+    TaskSectionCard(
+        title = stringResource(R.string.b26_task_bot),
+        footer = if (chosen == null) stringResource(R.string.b26_task_bot_footer) else stringResource(R.string.b21_routine_note, chosen.name),
+    ) {
+        TaskSelectRow(
+            label = stringResource(R.string.b26_task_bot),
+            value = chosen?.name ?: noBot,
+            enabled = enabled,
+            choices = listOf(TaskMenuChoice("", noBot, chosen == null)) + bots.map { TaskMenuChoice(it.threadId, it.name, it == chosen) },
+            onSelect = { onSelect(it.ifEmpty { null }) },
+        )
+    }
+}
+
 /** RN ScheduledTaskContextSections.tsx:77-279. */
 @Composable
 internal fun ScheduledTaskContextBlocks(
@@ -246,7 +281,12 @@ internal fun ScheduledTaskContextBlocks(
 
     val projects = state.availableProjects
     if (state.fixedRunContext) {
-        ScheduledTaskFixedContext(state, draft, viewModel, locked)
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            ScheduledTaskFixedContext(state, draft, viewModel, locked)
+            ScheduledTaskBotSection(attachedTaskBots(state.environmentId), draft, enabled = !locked) { thread ->
+                viewModel.updateDraft { withBot(it, thread) }
+            }
+        }
         return
     }
     val models = state.availableModels
@@ -278,31 +318,7 @@ internal fun ScheduledTaskContextBlocks(
     }
 
     if (state.activeEnvironment?.supportsThreadModes == true) {
-        val footer = when {
-            draft.threadMode == ScheduledTaskThreadMode.NEW_THREAD -> "Each run starts a new thread."
-            keepsThread(draft) && draft.threadMode == ScheduledTaskThreadMode.CONTINUE ->
-                "Each run continues this conversation. Deleting the thread also deletes this task."
-            keepsThread(draft) ->
-                "Each run starts a fresh session in this thread, without earlier runs' context. Deleting the thread also deletes this task."
-            draft.threadMode == ScheduledTaskThreadMode.CONTINUE ->
-                "Runs continue one conversation. The first run starts the thread. Deleting it also deletes this task."
-            else ->
-                "Runs share one thread, each in a fresh session without earlier runs' context. The first run starts the thread. Deleting it also deletes this task."
-        }
-        TaskSectionCard(title = localizedSettingsText("Destination"), footer = localizedSettingsText(footer)) {
-            TaskSelectRow(
-                label = "Runs go to",
-                value = localizedSettingsText(draft.threadMode.label),
-                enabled = !locked,
-                choices = ScheduledTaskThreadMode.entries.map {
-                    TaskMenuChoice(it.id, localizedSettingsText(it.label), it == draft.threadMode)
-                },
-                onSelect = { id ->
-                    val mode = ScheduledTaskThreadMode.entries.firstOrNull { it.id == id } ?: return@TaskSelectRow
-                    viewModel.updateDraft { withThreadMode(it, mode) }
-                },
-            )
-        }
+        ScheduledTaskDestination(draft, ScheduledTaskThreadMode.entries, enabled = !locked, viewModel)
     }
 
     TaskSectionCard(localizedSettingsText("Workspace")) {
@@ -344,6 +360,36 @@ internal fun ScheduledTaskContextBlocks(
     }
 }
 
+/** Where the runs go, with what each choice means for the thread. */
+@Composable
+internal fun ScheduledTaskDestination(
+    draft: ScheduledTaskDraft,
+    modes: List<ScheduledTaskThreadMode>,
+    enabled: Boolean,
+    viewModel: SettingsScheduledTaskEditorViewModel,
+) {
+    val footer = when {
+        draft.threadMode == ScheduledTaskThreadMode.NEW_THREAD -> "Each run starts a new thread."
+        keepsThread(draft) && draft.threadMode == ScheduledTaskThreadMode.CONTINUE ->
+            "Each run continues this conversation. Deleting the thread also deletes this task."
+        keepsThread(draft) ->
+            "Each run starts a fresh session in this thread, without earlier runs' context. Deleting the thread also deletes this task."
+        draft.threadMode == ScheduledTaskThreadMode.CONTINUE ->
+            "Runs continue one conversation. The first run starts the thread. Deleting it also deletes this task."
+        else ->
+            "Runs share one thread, each in a fresh session without earlier runs' context. The first run starts the thread. Deleting it also deletes this task."
+    }
+    TaskSectionCard(title = localizedSettingsText("Destination"), footer = localizedSettingsText(footer)) {
+        TaskSelectRow(
+            label = "Runs go to",
+            value = localizedSettingsText(draft.threadMode.label),
+            enabled = enabled,
+            choices = modes.map { TaskMenuChoice(it.id, localizedSettingsText(it.label), it == draft.threadMode) },
+            onSelect = { id -> modes.firstOrNull { it.id == id }?.let { mode -> viewModel.updateDraft { withThreadMode(it, mode) } } },
+        )
+    }
+}
+
 /** RN SettingsScheduledTasksRouteScreen.tsx:833-902, 964-1053. */
 @Composable
 internal fun ScheduledTaskWebhookFields(
@@ -365,14 +411,18 @@ internal fun ScheduledTaskWebhookFields(
             color = colors.foregroundMuted,
         )
         val webhookUrl = task?.webhookUrl
-        if (task == null || webhookUrl.isNullOrBlank()) {
+        if (task == null) {
             Text(
                 localizedSettingsText("Save the task to get its webhook URL."),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
             )
         } else {
-            Column(
+            if (webhookUrl.isNullOrBlank()) Text(
+                stringResource(R.string.b25_task_webhook_address),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.foregroundMuted,
+            ) else Column(
                 Modifier
                     .fillMaxWidth()
                     .clickable(role = Role.Button) { clipboard.setText(AnnotatedString(webhookUrl)) }

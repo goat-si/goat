@@ -682,9 +682,14 @@ pub fn validate_phone_client_frame(method: &str, params_json: &str) -> ContractV
         }
         "proactive_action" => match nested_op(obj, "action") {
             Some("get_status" | "list_briefings" | "list_audit") => ok(&["orchestration:read"]),
-            Some("prepare_draft_send" | "send_draft" | "update_discord_token") => {
-                ok(&["settings:write"])
-            }
+            Some(
+                "prepare_draft_send"
+                | "send_draft"
+                | "update_discord_token"
+                | "add_watch"
+                | "set_watch_muted"
+                | "remove_watch",
+            ) => ok(&["settings:write"]),
             _ => ok(&["orchestration:operate"]),
         },
         "subscribe_usage" | "query_usage" => ok(&["diagnostics:read"]),

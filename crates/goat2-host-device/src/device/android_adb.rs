@@ -1,7 +1,7 @@
 //! Android Debug Bridge discovery and scoped operations.
 use super::actions::run_direct_command;
 use super::operations::{is_android_emulator_serial, validate_udid};
-use super::{DeviceError, DevicePlatform, DeviceSummary};
+use super::{DeviceError, DevicePlatform};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
@@ -65,7 +65,7 @@ pub fn validate_adb_address(raw: &str) -> Result<String, DeviceError> {
 /// (with optional trailing DNS root dot), strictly rejecting shell metacharacters or traversal.
 pub fn validate_adb_disconnect_target(raw: &str) -> Result<String, DeviceError> {
     let s = raw.trim();
-    if validate_adb_address(s).is_ok() {
+    if validate_adb_address(s).is_ok() || is_spaced_mdns_serial(s) {
         return Ok(s.to_owned());
     }
     let valid_mdns = (|| {
@@ -214,6 +214,65 @@ pub struct AdbDeviceEntry {
     pub hardware_serial: Option<String>,
     pub duplicate_usb_tcp: bool,
 }
+/// Every state word adb prints after a serial (`no` starts `no permissions ...`).
+const ADB_STATES: &[&str] = &[
+    "device",
+    "offline",
+    "unauthorized",
+    "authorizing",
+    "connecting",
+    "recovery",
+    "rescue",
+    "sideload",
+    "bootloader",
+    "host",
+    "detached",
+    "no",
+];
+
+/// Splits an `adb devices` line before its state. Only a serial of the exact form [is_spaced_mdns_serial] may hold
+/// a space; every other line splits at its first gap.
+fn split_adb_serial(line: &str) -> Option<(&str, &str)> {
+    let gaps = line.match_indices(char::is_whitespace).map(|(at, _)| at);
+    for at in gaps {
+        let (serial, rest) = (&line[..at], line[at..].trim_start());
+        if rest
+            .split_whitespace()
+            .next()
+            .is_some_and(|word| ADB_STATES.contains(&word))
+            && is_spaced_mdns_serial(serial)
+        {
+            return Some((serial, rest));
+        }
+    }
+    line.split_once(char::is_whitespace)
+}
+
+/// Whether `serial` is exactly an mDNS Wireless debugging name whose duplicate number adds a space:
+/// `adb-<serial>-<id> (<n>)._adb-tls-connect._tcp`, with nothing in it a shell could read except that ` (<n>)`.
+pub(crate) fn is_spaced_mdns_serial(serial: &str) -> bool {
+    (|| {
+        let name = serial
+            .strip_suffix("._adb-tls-connect._tcp")?
+            .strip_prefix("adb-")?;
+        let (base, copy) = name.split_once(" (")?;
+        let copy = copy.strip_suffix(')')?;
+        let (usb, id) = base.rsplit_once('-')?;
+        let word = |s: &str| {
+            s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+                && !s.contains("..")
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+        };
+        (serial.len() <= 256
+            && word(usb)
+            && word(id)
+            && (1..=3).contains(&copy.len())
+            && copy.bytes().all(|c| c.is_ascii_digit()))
+        .then_some(())
+    })()
+    .is_some()
+}
 pub fn parse_adb_devices_l(stdout: &str) -> Vec<AdbDeviceEntry> {
     stdout
         .lines()
@@ -222,8 +281,9 @@ pub fn parse_adb_devices_l(stdout: &str) -> Vec<AdbDeviceEntry> {
             if line.starts_with("List of devices attached") || line.starts_with('*') {
                 return None;
             }
-            let mut fields = line.split_whitespace();
-            let serial = fields.next()?.to_owned();
+            let (serial, rest) = split_adb_serial(line)?;
+            let serial = serial.to_owned();
+            let mut fields = rest.split_whitespace();
             let state = match fields.next()? {
                 "device" => AdbDeviceState::Device,
                 "offline" => AdbDeviceState::Offline,
@@ -293,7 +353,7 @@ pub fn parse_getprop(stdout: &str) -> HashMap<String, String> {
         })
         .collect()
 }
-async fn props(serial: &str) -> HashMap<String, String> {
+pub(super) async fn props(serial: &str) -> HashMap<String, String> {
     if !valid_serial(serial) {
         return HashMap::new();
     }
@@ -331,12 +391,15 @@ pub(crate) async fn avd_name(serial: &str) -> Option<String> {
         .find(|s| !s.is_empty() && *s != "OK" && !s.starts_with("KO"))
         .map(str::to_owned)
 }
-pub async fn list_adb_device_entries() -> Option<Vec<AdbDeviceEntry>> {
+/// `adb devices -l` read once; `None` when adb could not list.
+pub(super) async fn read_adb_devices() -> Option<Vec<AdbDeviceEntry>> {
     let out = run_adb(&["devices", "-l"], SHORT).await.ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let mut entries = parse_adb_devices_l(&String::from_utf8_lossy(&out.stdout));
+    out.status
+        .success()
+        .then(|| parse_adb_devices_l(&String::from_utf8_lossy(&out.stdout)))
+}
+pub async fn list_adb_device_entries() -> Option<Vec<AdbDeviceEntry>> {
+    let mut entries = read_adb_devices().await?;
     for e in entries
         .iter_mut()
         .filter(|e| e.state == AdbDeviceState::Device)
@@ -346,77 +409,11 @@ pub async fn list_adb_device_entries() -> Option<Vec<AdbDeviceEntry>> {
     mark_duplicate_usb_tcp(&mut entries);
     Some(entries)
 }
-pub async fn list_adb_devices(host_id: &str) -> Option<(Vec<DeviceSummary>, Vec<String>)> {
-    let entries = list_adb_device_entries().await?;
-    let mut devices = Vec::new();
-    let mut notes = adb_state_notes(&entries);
-    for e in entries.iter().filter(|e| e.state == AdbDeviceState::Device) {
-        let p = props(&e.serial).await;
-        let emulator = e.transport == AdbTransportKind::Emulator
-            || p.get("ro.kernel.qemu").is_some_and(|v| v == "1")
-            || p.get("ro.boot.qemu").is_some_and(|v| v == "1");
-        let name = if emulator {
-            avd_name(&e.serial)
-                .await
-                .unwrap_or_else(|| e.serial.clone())
-        } else if let Some(model) = p.get("ro.product.model").filter(|s| !s.is_empty()) {
-            [
-                p.get("ro.product.manufacturer")
-                    .map(String::as_str)
-                    .unwrap_or(""),
-                model,
-            ]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
-        } else {
-            e.serial.clone()
-        };
-        let version = p
-            .get("ro.build.version.release")
-            .filter(|s| !s.is_empty())
-            .map(|s| {
-                format!(
-                    "Android {}",
-                    if s.bytes().all(|b| b.is_ascii_digit()) {
-                        format!("{s}.0")
-                    } else {
-                        s.clone()
-                    }
-                )
-            })
-            .unwrap_or_else(|| "Android".into());
-        let physical = !emulator;
-        let transport = physical.then(|| {
-            if is_usb_serial(&e.serial) {
-                "usb".to_owned()
-            } else {
-                "wifi".to_owned()
-            }
-        });
-        devices.push(DeviceSummary {
-            host_id: host_id.into(),
-            id: e.serial.clone(),
-            platform: DevicePlatform::Android,
-            name,
-            version,
-            booted: true,
-            physical,
-            transport,
-            paused: None,
-            allow_control: None,
-            locked: None,
-            wait_auth: None,
-        });
-        if e.duplicate_usb_tcp {
-            notes.push(format!(
-                "Android device {} has both USB and TCP transports.",
-                e.serial
-            ));
-        }
-    }
-    Some((devices, notes))
+/// What the person does about a phone that has not allowed USB debugging for this computer.
+pub(super) fn unauthorized_note(serial: &str) -> String {
+    format!(
+        "Android device {serial} is unauthorized: unlock it and accept the \"Allow USB debugging\" prompt (or re-pair Wireless debugging)."
+    )
 }
 /// Diagnostics for adb entries GOAT cannot use yet, so an unauthorized or offline phone shows
 /// why it is missing instead of silently disappearing from the device list.
@@ -425,10 +422,7 @@ pub fn adb_state_notes(entries: &[AdbDeviceEntry]) -> Vec<String> {
         .iter()
         .filter_map(|e| match &e.state {
             AdbDeviceState::Device => None,
-            AdbDeviceState::Unauthorized => Some(format!(
-                "Android device {} is unauthorized: unlock it and accept the \"Allow USB debugging\" prompt (or re-pair Wireless debugging).",
-                e.serial
-            )),
+            AdbDeviceState::Unauthorized => Some(unauthorized_note(&e.serial)),
             AdbDeviceState::Offline => Some(format!(
                 "Android device {} is offline: reconnect the cable or Wi-Fi debugging, then refresh.",
                 e.serial
@@ -437,6 +431,27 @@ pub fn adb_state_notes(entries: &[AdbDeviceEntry]) -> Vec<String> {
                 "Android device {} is not ready (adb state: {state}).",
                 e.serial
             )),
+        })
+        .collect()
+}
+/// Notes for online phones whose Wireless debugging name holds a space and that the hub does not list
+/// (`hub_lists`): it cuts such a name at the space, so it cannot show them.
+pub(super) fn unstreamable_notes(
+    entries: &[AdbDeviceEntry],
+    hub_lists: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    entries
+        .iter()
+        .filter(|e| {
+            e.state == AdbDeviceState::Device
+                && is_spaced_mdns_serial(&e.serial)
+                && !hub_lists(&e.serial)
+        })
+        .map(|e| {
+            format!(
+                "Android device {} is connected, but its live view is not available because its Wireless debugging name has a duplicate number. Turn Wireless debugging off and on, or connect it by USB, then refresh.",
+                e.serial
+            )
         })
         .collect()
 }

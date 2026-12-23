@@ -232,7 +232,7 @@
     <string name="b23_conn_scope_header">ОБЛАСТЬ КОННЕКТОРОВ БОТА</string>
     <string name="b23_conn_pending_header">ОЖИДАЮТ ОДОБРЕНИЯ ВЛАДЕЛЬЦА</string>
     <string name="b23_conn_installed_header">УСТАНОВЛЕННЫЕ КОННЕКТОРЫ (%1$s)</string>
-    <string name="b23_conn_none_installed">На этом компьютере пока нет установленных коннекторов. Добавьте официальные коннекторы MCP или Google Workspace в GOAT Desktop.</string>
+    <string name="b23_conn_none_installed">На этом компьютере пока нет установленных коннекторов. Добавьте официальные коннекторы MCP в GOAT Desktop.</string>
     <string name="b23_conn_builtin_header">ВСТРОЕННЫЕ ИНТЕГРАЦИИ</string>
     <string name="b23_conn_manual_oauth">Ручной обратный вызов OAuth (запасной способ)</string>
     <string name="b23_conn_oauth_state">Параметр state OAuth</string>

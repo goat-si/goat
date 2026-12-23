@@ -43,7 +43,17 @@ pub fn enter_user_namespace(map: &str) -> io::Result<()> {
     }
 }
 
+/// With GOAT2_REQUIRE_USERNS=1 a system that blocks them fails the test, so that a passing run proves the fence.
 pub fn namespaces_work() -> bool {
+    let work = probe();
+    assert!(
+        work || std::env::var_os("GOAT2_REQUIRE_USERNS").is_none(),
+        "GOAT2_REQUIRE_USERNS is set and this system blocks user namespaces"
+    );
+    work
+}
+
+fn probe() -> bool {
     static WORK: LazyLock<bool> = LazyLock::new(|| {
         // SAFETY: infallible query.
         let map = format!("0 {} 1", unsafe { libc::geteuid() });

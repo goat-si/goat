@@ -265,7 +265,7 @@ private fun buildBackupModelsSection(
                 )
             }
         }
-        if (prefs.backupModelsSupported && allowed.size < prefs.backupLimit) {
+        if (prefs.backupModelsSupported && allowed.size < BOT_BACKUP_MODELS_MAX) {
             pending.forEach { backup ->
                 add(
                     SettingsControl.Action(
@@ -379,7 +379,7 @@ internal fun connectors(snapshot: SettingsSuiteSnapshot): SettingsPage {
         if (snapshot.connectorApprovals.isNotEmpty()) {
             val approvalControls = snapshot.connectorApprovals.flatMap { approval ->
                 buildList {
-                    add(
+                    if (approval.canApprove) add(
                         SettingsControl.Action(
                             id = "connector.approve.${approval.id}",
                             label = SettingsConnectorsLogic.approveButtonLabel(approval),
@@ -410,7 +410,7 @@ internal fun connectors(snapshot: SettingsSuiteSnapshot): SettingsPage {
             add(SettingsControl.Action(id = SettingsControlIds.CONNECTOR_REFRESH, label = "Refresh"))
             snapshot.connectors.forEach { connector ->
                 add(info("connector.status.${connector.id}", connector.name, connector.status.label))
-                if (connector.status == SettingsConnectorStatus.NEEDS_RECONSENT) {
+                if (connector.status == SettingsConnectorStatus.NEEDS_RECONSENT && !connector.isGoogleShut) {
                     add(
                         SettingsControl.Action(
                             id = SettingsControlIds.CONNECTOR_RECONSENT_PREFIX + connector.id,
@@ -424,7 +424,7 @@ internal fun connectors(snapshot: SettingsSuiteSnapshot): SettingsPage {
                         id = SettingsControlIds.CONNECTOR_TOGGLE_PREFIX + connector.id,
                         label = if (connector.enabled) "Disable" else "Enable",
                         subtitle = connector.name,
-                        enabled = connector.status != SettingsConnectorStatus.PENDING_APPROVAL,
+                        enabled = connector.status != SettingsConnectorStatus.PENDING_APPROVAL && (connector.enabled || !connector.isGoogleShut),
                     ),
                 )
                 add(
@@ -442,7 +442,7 @@ internal fun connectors(snapshot: SettingsSuiteSnapshot): SettingsPage {
                 *connectorControls.toTypedArray(),
                 title = "Installed connectors",
                 footer = if (snapshot.connectors.isEmpty()) {
-                    "No connectors installed on this computer yet. Add official MCP or Google Workspace connectors from GOAT Desktop."
+                    "No connectors installed on this computer yet. Add official MCP connectors from GOAT Desktop."
                 } else {
                     null
                 },

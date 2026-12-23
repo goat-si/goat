@@ -11,9 +11,11 @@ struct AddProjectNewPage: View {
     @State private var publishKind: String?
     @State private var errorText: String?
     @State private var awaitedLoad = false
+    /// The accounts each computer can publish with, by computer.
+    @State private var loadedTargets: [String: [NewProjectPublishTarget]] = [:]
 
     private var options: [AddProjectEnvironment] {
-        viewModel.environments.filter { $0.newProjectsRoot != nil }
+        viewModel.environments.filter(\.offersNewProject)
     }
 
     private var environment: AddProjectEnvironment? {
@@ -29,7 +31,8 @@ struct AddProjectNewPage: View {
     }
 
     private var publishTargets: [NewProjectPublishTarget] {
-        environment?.newProjectPublishTargets ?? []
+        guard let environment else { return [] }
+        return environment.newProjectPublishTargets.isEmpty ? loadedTargets[environment.id] ?? [] : environment.newProjectPublishTargets
     }
 
     private var publishTarget: NewProjectPublishTarget? {
@@ -60,6 +63,11 @@ struct AddProjectNewPage: View {
         .task {
             if viewModel.environments.isEmpty { await viewModel.refresh() }
             awaitedLoad = true
+        }
+        // Asked of the chosen computer only. Without an answer the project can still be made, just not published.
+        .task(id: environment?.id) {
+            guard let id = environment?.id, let targets = try? await viewModel.client.newProjectPublishTargets(environmentID: id) else { return }
+            loadedTargets[id] = targets
         }
     }
 

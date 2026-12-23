@@ -443,6 +443,7 @@ fn task(id: &str, gated: bool) -> TaskRecord {
         timing: StoredTiming::default(),
         created_at_ms: START_MS as i64 - 10_000,
         updated_at_ms: START_MS as i64 - 9_000,
+        expires_at_ms: None,
     }
 }
 

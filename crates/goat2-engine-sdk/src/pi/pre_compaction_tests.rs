@@ -14,7 +14,7 @@ use tokio::sync::{Barrier, Notify};
 use super::pre_compaction::{
     ContextUsageSnapshot, DEFAULT_PRE_COMPACTION_THRESHOLD_PCT, PreCompactionClock,
     PreCompactionCoordinator, PreCompactionOutcome, PreCompactionPolicy, PreCompactionReport,
-    PreCompactionRequest, PreCompactionRunError, PreCompactionRunner, SkipReason,
+    PreCompactionRequest, PreCompactionRunError, PreCompactionRunner, SkipReason, TurnBudget,
     classify_rpc_compact_error,
 };
 
@@ -561,4 +561,115 @@ fn rpc_error_classifier_distinguishes_unsupported_without_retaining_raw_secrets(
     let err3 = classify_rpc_compact_error(&format!("Already compacting session {secret}"));
     assert_eq!(err3, PreCompactionRunError::Rejected);
     assert!(!format!("{err3:?}").contains(secret));
+}
+
+fn budget(used: u64, window: u64, max_output: Option<u64>, pending: u64) -> TurnBudget {
+    TurnBudget {
+        usage: ContextUsageSnapshot {
+            used_tokens: used,
+            context_window: window,
+        },
+        max_output_tokens: max_output,
+        pending_tokens: pending,
+    }
+}
+
+#[test]
+fn the_answer_and_a_buffer_keep_their_room() {
+    let policy = PreCompactionPolicy::default();
+    // 128,000 less an eighth for the answer and a twentieth as a buffer.
+    assert!(!policy.should_trigger(budget(105_600, 128_000, Some(64_000), 0)));
+    assert!(policy.should_trigger(budget(105_601, 128_000, Some(64_000), 0)));
+    // A model that writes little leaves the percentage in charge.
+    assert!(!policy.should_trigger(budget(108_799, 128_000, Some(4_096), 0)));
+    assert!(policy.should_trigger(budget(108_800, 128_000, Some(4_096), 0)));
+    // The reserves are capped, so a large window keeps its 85%.
+    assert!(!policy.should_trigger(budget(849_999, 1_000_000, Some(128_000), 0)));
+    assert!(policy.should_trigger(budget(850_000, 1_000_000, Some(128_000), 0)));
+    // A small window keeps the plain percentage.
+    assert!(!policy.should_trigger(budget(849, 1_000, Some(64_000), 0)));
+    assert!(policy.should_trigger(budget(u64::MAX, u64::MAX, Some(u64::MAX), u64::MAX)));
+}
+
+#[test]
+fn pending_input_counts_by_its_real_size_and_only_with_a_history() {
+    let policy = PreCompactionPolicy::default();
+    let image = goat2_engine_api::image_tokens::vision_tokens(1280, 720);
+    assert!(!policy.should_trigger(budget(100_000, 128_000, None, image)));
+    // The base64 text of the same two megabyte image would have compacted a third-full context.
+    let from_base64_text = 2 * 1024 * 1024 / 3;
+    assert!(policy.should_trigger(budget(40_000, 128_000, None, from_base64_text)));
+    assert!(!policy.should_trigger(budget(40_000, 128_000, None, image)));
+    assert!(policy.should_trigger(budget(100_000, 128_000, None, 20_000)));
+    // Compacting a nearly empty history frees nothing for a large paste.
+    assert!(!policy.should_trigger(budget(5_000, 128_000, None, 110_000)));
+}
+
+async fn compact_with(
+    coordinator: &PreCompactionCoordinator,
+    runner: &StubRunner,
+    budget: TurnBudget,
+) -> PreCompactionOutcome {
+    let policy = PreCompactionPolicy::default();
+    coordinator
+        .maybe_pre_compact(&policy, "pi-1", "sess-1", budget, runner)
+        .await
+}
+
+const JUST_COMPACTED: PreCompactionOutcome =
+    PreCompactionOutcome::Skipped(SkipReason::JustCompacted);
+
+#[tokio::test]
+async fn a_compaction_that_freed_too_little_is_not_repeated_every_turn() {
+    let coordinator = PreCompactionCoordinator::with_clock(ManualClock::new());
+    let runner = StubRunner::ok(Some(880_000), Some(860_000));
+    let at = |used, pending| budget(used, 1_000_000, None, pending);
+    compact_with(&coordinator, &runner, at(880_000, 0)).await;
+    assert_eq!(runner.call_count(), 1);
+    assert_eq!(
+        compact_with(&coordinator, &runner, at(870_000, 0)).await,
+        JUST_COMPACTED
+    );
+    assert_eq!(
+        compact_with(&coordinator, &runner, at(909_999, 0)).await,
+        JUST_COMPACTED
+    );
+    assert_eq!(runner.call_count(), 1);
+    // Pending input is growth too.
+    compact_with(&coordinator, &runner, at(905_000, 5_000)).await;
+    assert_eq!(runner.call_count(), 2);
+}
+
+#[tokio::test]
+async fn the_wait_never_holds_back_a_needed_compaction() {
+    let coordinator = PreCompactionCoordinator::with_clock(ManualClock::new());
+    // A smaller window after a model change.
+    let runner = StubRunner::ok(Some(180_000), Some(90_000));
+    compact_with(&coordinator, &runner, budget(180_000, 200_000, None, 0)).await;
+    compact_with(&coordinator, &runner, budget(90_000, 100_000, None, 0)).await;
+    assert_eq!(runner.call_count(), 2);
+
+    // No room left for the answer.
+    let coordinator = PreCompactionCoordinator::with_clock(ManualClock::new());
+    let runner = StubRunner::ok(Some(115_000), Some(110_000));
+    compact_with(&coordinator, &runner, budget(115_000, 128_000, None, 0)).await;
+    compact_with(&coordinator, &runner, budget(112_000, 128_000, None, 1_000)).await;
+    assert_eq!(runner.call_count(), 2);
+
+    // A small window, where the threshold keeps no reserve.
+    let coordinator = PreCompactionCoordinator::with_clock(ManualClock::new());
+    let runner = StubRunner::ok(Some(15_000), Some(13_800));
+    compact_with(&coordinator, &runner, budget(15_000, 16_000, None, 0)).await;
+    compact_with(&coordinator, &runner, budget(13_900, 16_000, None, 0)).await;
+    assert_eq!(runner.call_count(), 1);
+    compact_with(&coordinator, &runner, budget(14_100, 16_000, None, 0)).await;
+    assert_eq!(runner.call_count(), 2);
+
+    // Compacted some other way in between: the old result says nothing any more.
+    let coordinator = PreCompactionCoordinator::with_clock(ManualClock::new());
+    let runner = StubRunner::ok(Some(880_000), Some(860_000));
+    compact_with(&coordinator, &runner, budget(880_000, 1_000_000, None, 0)).await;
+    compact_with(&coordinator, &runner, budget(100_000, 1_000_000, None, 0)).await;
+    compact_with(&coordinator, &runner, budget(870_000, 1_000_000, None, 0)).await;
+    assert_eq!(runner.call_count(), 2);
 }

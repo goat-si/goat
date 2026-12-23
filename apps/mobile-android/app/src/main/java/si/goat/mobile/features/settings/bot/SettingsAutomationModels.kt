@@ -531,9 +531,9 @@ private fun addBackupModel(
 ): M4CResult<SettingsSuiteSnapshot> {
     val allowedCount = snapshot.goatBot.backupModels.count { it.allowed }
     val exists = snapshot.goatBot.backupModels.any { it.id == id || it.model == model }
-    if (!exists && allowedCount >= snapshot.goatBot.backupLimit) {
+    if (!exists && allowedCount >= BOT_BACKUP_MODELS_MAX) {
         return M4CResult.Failure(
-            M4CServiceError.ValidationFailed("Up to ${snapshot.goatBot.backupLimit} backup models."),
+            M4CServiceError.ValidationFailed("Up to $BOT_BACKUP_MODELS_MAX backup models."),
         )
     }
     val next = if (exists) {

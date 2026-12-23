@@ -223,7 +223,7 @@ internal val SETTINGS_TEXT_CATALOG_1: Map<String, Int> = hashMapOf(
     "BOT CONNECTOR SCOPE" to R.string.b23_conn_scope_header,
     "PENDING OWNER APPROVALS" to R.string.b23_conn_pending_header,
     "INSTALLED CONNECTORS (%1\$s)" to R.string.b23_conn_installed_header,
-    "No connectors installed on this computer yet. Add official MCP or Google Workspace connectors from GOAT Desktop." to R.string.b23_conn_none_installed,
+    "No connectors installed on this computer yet. Add official MCP connectors from GOAT Desktop." to R.string.b23_conn_none_installed,
     "BUILT-IN INTEGRATIONS" to R.string.b23_conn_builtin_header,
     "Manual OAuth callback fallback" to R.string.b23_conn_manual_oauth,
     "OAuth state" to R.string.b23_conn_oauth_state,

@@ -186,7 +186,7 @@ class Wave12F2InterfaceTest {
         val noDynamic = SettingsSuiteFixtures.snapshot().copy(dynamicColorAvailable = false)
         val noDynamicPage = SettingsPages.build(SettingsRoute.APPEARANCE, noDynamic, SettingsPageUi())
         assertEquals(
-            listOf("Theme", "Computer theme", "Text", "Terminal", "Code & Diffs"),
+            listOf("Theme", "Computer theme", "Text", "Terminal", "Code & Diffs", "Accessibility"),
             noDynamicPage.sections.map { it.title },
         )
         val noDynamicControls = noDynamicPage.sections.flatMap { it.controls }
@@ -207,7 +207,7 @@ class Wave12F2InterfaceTest {
         )
         val fullPage = SettingsPages.build(SettingsRoute.APPEARANCE, withDynamicAndAgent, SettingsPageUi())
         assertEquals(
-            listOf("Theme", "Computer theme", "Agent theme", "Text", "Terminal", "Code & Diffs"),
+            listOf("Theme", "Computer theme", "Agent theme", "Text", "Terminal", "Code & Diffs", "Accessibility"),
             fullPage.sections.map { it.title },
         )
         val fullControls = fullPage.sections.flatMap { it.controls }
@@ -330,7 +330,8 @@ class Wave12F2InterfaceTest {
         assertTrue(unconfigured.removeVoiceModel("env-studio", "whisper-small") is M4CResult.Failure)
         assertTrue(unconfigured.linkVoiceModels("env-studio", "/models") is M4CResult.Failure)
 
-        val base = SettingsSuiteFixtures.snapshot()
+        // The first section says that the phone cannot record, so only a phone without a microphone has it.
+        val base = SettingsSuiteFixtures.snapshot().copy(microphoneAvailable = false)
         val initialPage = SettingsPages.build(SettingsRoute.MICROPHONE, base, SettingsPageUi())
         assertEquals(listOf("Voice input", "Environment voice models"), initialPage.sections.map { it.title })
         val envSection = initialPage.sections[1]

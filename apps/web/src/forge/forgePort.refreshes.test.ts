@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import type { HostFrame, PullRequestDetail, PullRequestSummary } from "@goat2/contracts-rs";
 import { createHostForgePort } from "./forgePort.ts";
-import { makeHarness } from "./forgePortTestHarness.ts";
+import { makeHarness } from "./testing/forgePortTestHarness.ts";
 
 const PR: PullRequestSummary = {
   host: "github.com",

@@ -48,6 +48,7 @@ mod child_wait;
 mod connectors;
 mod decisions_tasks;
 mod environment;
+pub(crate) mod event_routines;
 mod handoffs;
 mod inbox_watch;
 mod long_output;
@@ -55,6 +56,7 @@ mod mailbox;
 mod organize;
 mod peer_search;
 mod projects;
+mod provider_list;
 mod providers_worktrees;
 mod repo_map;
 mod schedules;
@@ -73,6 +75,7 @@ use self::child_start::*;
 #[cfg(test)]
 use self::screen_run::image_size;
 use self::summaries::*;
+pub(crate) use self::thread_send::sent_message_preview;
 use self::workspace::*;
 
 fn mcp_command_key(caller: &Caller, path: &str, id: &str) -> String {
@@ -256,6 +259,9 @@ const INBOX_WATCH_ATTEMPTS: u32 = 5;
 impl McpHost for McpSurface {
     fn call_busy(&self) -> Option<Box<dyn std::any::Any + Send>> {
         Some(Box::new(self.stall_recorder().busy()))
+    }
+    fn note_read_result(&self, caller: &Caller, value: &serde_json::Value) {
+        self.note_private_output_read(&caller.thread_id, value);
     }
     fn bot_proposals_enabled(&self) -> bool {
         self.options().bot_proposals_enabled
@@ -600,6 +606,21 @@ impl McpHost for McpSurface {
         Some(self.options().data_dir.clone())
     }
 
+    fn write_tool_output(
+        &self,
+        thread: &ThreadId,
+        name: &str,
+        text: &str,
+    ) -> Option<std::path::PathBuf> {
+        self.may_read_saved_files(thread)
+            .then(|| Host::write_tool_output(self, thread, name, text))
+            .flatten()
+    }
+
+    fn mark_private_cells(&self, thread: &ThreadId) {
+        self.mcp_state().mark_private_cells(thread);
+    }
+
     fn save_long_output(
         &self,
         thread: &ThreadId,
@@ -714,7 +735,11 @@ impl McpHost for McpSurface {
     }
 
     async fn thread_send(&self, caller: &Caller, args: ThreadSendArgs) -> SurfaceResult {
-        self.mcp_thread_send(caller, args).await
+        // A waited reply can hold private connector content.
+        let target = args.thread_id.clone();
+        let sent = self.mcp_thread_send(caller, args).await;
+        self.carry_private_output(&target, &caller.thread_id);
+        sent
     }
 
     async fn thread_replies_read(&self, caller: &Caller, thread_id: ThreadId) -> SurfaceResult {
@@ -735,6 +760,8 @@ impl McpHost for McpSurface {
             .store()
             .card_and_fold(&card.id)
             .is_some_and(|(_, fold)| fold.active_run_id.is_some());
+        // Also read as a resource, which does not pass the tool dispatcher.
+        self.carry_private_output(&card.id, &caller.thread_id);
         match serde_json::to_value(crate::api::replies_snapshot(&card.id, &lines, running)) {
             Ok(value) => SurfaceResult::ok(value),
             Err(e) => internal(e),
@@ -846,7 +873,10 @@ impl McpHost for McpSurface {
     }
 
     async fn thread_read(&self, caller: &Caller, args: ThreadReadArgs) -> SurfaceResult {
-        self.mcp_thread_read(caller, args).await
+        let source = args.thread_id.clone();
+        let read = self.mcp_thread_read(caller, args).await;
+        self.carry_private_output(&source, &caller.thread_id);
+        read
     }
 
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult {
@@ -865,7 +895,10 @@ impl McpHost for McpSurface {
     }
 
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult {
-        self.mcp_thread_wait(caller, args).await
+        let source = args.thread_id.clone();
+        let waited = self.mcp_thread_wait(caller, args).await;
+        self.carry_private_output(&source, &caller.thread_id);
+        waited
     }
 
     fn thread_wait_uses_remote_host(&self, caller: &Caller, thread_id: &ThreadId) -> bool {
@@ -1159,6 +1192,7 @@ impl McpHost for McpSurface {
         path: &str,
         target_task_id: Option<&str>,
         mutates_execution: bool,
+        event_driven: bool,
     ) -> Result<(), SurfaceResult> {
         crate::scheduled_tasks::gate::fence_and_authorize_schedule_write(
             self,
@@ -1166,6 +1200,7 @@ impl McpHost for McpSurface {
             path,
             target_task_id,
             mutates_execution,
+            event_driven,
         )
         .await
         .map(|_fenced| ())
@@ -1205,7 +1240,13 @@ impl McpHost for McpSurface {
             .scheduled_tasks()
             .list_tasks(Some(filter_project.as_str()))
         {
-            Ok(tasks) => SurfaceResult::ok(json!({ "tasks": tasks })),
+            Ok(tasks) => {
+                let mut value = json!({ "tasks": tasks });
+                if caller.kind == ThreadKind::Bot {
+                    value["appEventConnections"] = event_routines::connections(self);
+                }
+                SurfaceResult::ok(value)
+            }
             Err(e) => schedule_error_to_surface(e),
         }
     }
@@ -1254,7 +1295,10 @@ impl McpHost for McpSurface {
             .scheduled_tasks()
             .list_deliveries(&args.scheduled_task_id, Some(&caller_project_id))
         {
-            Ok(deliveries) => SurfaceResult::ok(json!({ "deliveries": deliveries })),
+            Ok(deliveries) => {
+                let seen: Vec<_> = deliveries.into_iter().map(|d| d.for_agent()).collect();
+                SurfaceResult::ok(json!({ "deliveries": seen }))
+            }
             Err(e) => schedule_error_to_surface(e),
         }
     }
@@ -2130,6 +2174,14 @@ impl McpHost for McpSurface {
         crate::control::provider::set_default(self, caller, args).await
     }
 
+    async fn provider_use(
+        &self,
+        caller: &Caller,
+        args: crate::api::ProviderUseArgs,
+    ) -> SurfaceResult {
+        crate::control::accounts::use_account(self, caller, args).await
+    }
+
     async fn provider_diagnose(
         &self,
         _caller: &Caller,
@@ -2407,6 +2459,9 @@ impl ThreadReadView {
 #[cfg(test)]
 mod paging_tests;
 
+#[cfg(test)]
+#[path = "mcp_ops/event_routines_tests.rs"]
+mod event_routines_tests;
 #[cfg(test)]
 mod proactive_channels_tests;
 

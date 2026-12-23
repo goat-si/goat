@@ -24,6 +24,11 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
 use tokio::task::JoinHandle;
 
+mod faults;
+
+pub use faults::FakeAndroidTools;
+
+use super::android_tools::AndroidTools;
 use super::host::{DeviceHost, HostPhaseFn};
 use super::local_host::LocalHostReady;
 use super::toolchain::{DeviceHelperPaths, DeviceToolKind};
@@ -178,6 +183,9 @@ pub struct FakeHubState {
     fail_boots: std::sync::atomic::AtomicBool,
     /// When set, a boot request answers ok but the device stays stopped (someone stopped it at once).
     boots_leave_stopped: std::sync::atomic::AtomicBool,
+    fail_android_list: std::sync::atomic::AtomicBool,
+    /// When set, the hub cannot list simulators.
+    fail_simulator_list: std::sync::atomic::AtomicBool,
 }
 
 impl FakeHubState {
@@ -197,7 +205,14 @@ impl FakeHubState {
             reset_on_close: std::sync::atomic::AtomicBool::new(false),
             fail_boots: std::sync::atomic::AtomicBool::new(false),
             boots_leave_stopped: std::sync::atomic::AtomicBool::new(false),
+            fail_android_list: std::sync::atomic::AtomicBool::new(false),
+            fail_simulator_list: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Every later listing answers without simulators, with the hub's simctl failure.
+    pub fn fail_simulator_list(&self, fail: bool) {
+        self.fail_simulator_list.store(fail, Ordering::SeqCst);
     }
 
     /// Every later boot request is refused (a boot that fails).
@@ -447,6 +462,21 @@ async fn hub_list(State(state): State<Arc<FakeHubState>>) -> Json<Value> {
             .map(FakeHubDevice::to_hub_json)
             .collect()
     };
+    if state.fail_android_list.load(Ordering::SeqCst) {
+        return Json(json!({
+            "simulators": pick(DevicePlatform::Ios),
+            "emulators": [],
+            "errors": [{ "message": "[android-utils] Failed to list devices:", "error": "fake" }],
+        }));
+    }
+    if state.fail_simulator_list.load(Ordering::SeqCst) {
+        let message = "[apple-utils] Failed to list devices:";
+        return Json(json!({
+            "simulators": [],
+            "emulators": pick(DevicePlatform::Android),
+            "errors": [{ "message": message }],
+        }));
+    }
     Json(json!({
         "simulators": pick(DevicePlatform::Ios),
         "emulators": pick(DevicePlatform::Android),
@@ -775,6 +805,9 @@ pub struct FakeDeviceHost {
     hub: AsyncMutex<Option<FakeServer>>,
     hub_starts: AtomicUsize,
     hub_stops: AtomicUsize,
+    hub_start_attempts: AtomicUsize,
+    hub_start_fails: std::sync::atomic::AtomicBool,
+    android: FakeAndroidTools,
 }
 
 impl FakeDeviceHost {
@@ -795,17 +828,21 @@ impl FakeDeviceHost {
     }
 
     fn build(devices: Vec<FakeHubDevice>, ios_available: bool) -> Self {
+        let hub_state = FakeHubState::new(devices);
         Self {
+            android: FakeAndroidTools::new(hub_state.clone()),
             http: reqwest::Client::builder()
                 .no_proxy()
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
             ios_available,
             android_available: false,
-            hub_state: FakeHubState::new(devices),
+            hub_state,
             hub: AsyncMutex::new(None),
             hub_starts: AtomicUsize::new(0),
             hub_stops: AtomicUsize::new(0),
+            hub_start_attempts: AtomicUsize::new(0),
+            hub_start_fails: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -879,6 +916,13 @@ impl DeviceHost for FakeDeviceHost {
         let mut hub = self.hub.lock().await;
         if hub.is_none() {
             on_phase(DeviceHostStatus::Starting, None);
+            self.hub_start_attempts.fetch_add(1, Ordering::SeqCst);
+            if self.hub_start_fails.load(Ordering::SeqCst) {
+                return Err(DeviceError::host_unavailable(
+                    LOCAL_DEVICE_HOST_ID,
+                    "Fake device hub refused to start.",
+                ));
+            }
             self.hub_state.restart_streams();
             let server = FakeServer::bind(fake_hub_router(self.hub_state.clone()))
                 .await
@@ -909,6 +953,10 @@ impl DeviceHost for FakeDeviceHost {
 
     async fn install_tool(&self, _tool: DeviceToolKind) -> Result<(), DeviceError> {
         Ok(())
+    }
+
+    fn android_tools(&self) -> &dyn AndroidTools {
+        &self.android
     }
 }
 

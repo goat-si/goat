@@ -1,0 +1,7 @@
+{
+  "providers.repair.cantStart": "{name} no puede iniciarse.",
+  "providers.repair.cantStartReason": "{name} no puede iniciarse: {reason}",
+  "providers.repair.reinstallManual": "Reinstala {name} en este {machineNoun} y vuelve a comprobar.",
+  "providers.repair.reinstallNote": "Reinstalar conserva tus ajustes y tu cuenta. Tarda aproximadamente un minuto.",
+  "providers.repair.showFailure": "Mostrar qué falló"
+}

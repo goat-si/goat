@@ -755,6 +755,7 @@ fn state(
         interaction: Some(interaction),
         credential_owner: Some(CredentialOwner::Provider),
         loopback_relay: None,
+        failure: None,
     }
 }
 

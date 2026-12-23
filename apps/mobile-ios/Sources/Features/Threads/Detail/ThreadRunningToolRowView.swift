@@ -250,7 +250,7 @@ struct ThreadRunningToolRowView: View {
         if let openLive {
             openLive()
         } else {
-            withAnimation(ThreadWorkLogMetrics.disclosureAnimation) { onToggle() }
+            onToggle()
         }
     }
 

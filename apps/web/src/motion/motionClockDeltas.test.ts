@@ -237,6 +237,53 @@ describe("motion controller deltas", () => {
     expect(frames).not.toHaveBeenCalled();
   });
 
+  it("lets an unfocused window rest while text still streams, and wakes it when the person returns", () => {
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const timers = fakeTimers();
+    const controller = createMotionController({ doc: document, win: window, scheduler: timers.scheduler, idleFreezeMs: 20_000 });
+    cleanups.push(() => controller.dispose());
+
+    for (let i = 0; i < 19; i += 1) {
+      timers.advance(1_000);
+      animationStart("goat-word-reveal");
+      controller.markDelta();
+    }
+    expect(resting()).toBe(false);
+    timers.advance(1_000);
+    expect(resting()).toBe(true);
+    controller.markDelta();
+    animationStart("goat-word-reveal");
+    expect(resting()).toBe(true);
+
+    window.dispatchEvent(new Event("wheel"));
+    expect(resting()).toBe(false);
+    timers.advance(20_000);
+    expect(resting()).toBe(true);
+    focus.mockReturnValue(true);
+    window.dispatchEvent(new Event("focus"));
+    expect(resting()).toBe(false);
+  });
+
+  it("counts a browser tab inside the window as the window in use", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const guest = document.createElement("webview");
+    guest.tabIndex = 0;
+    document.body.append(guest);
+    cleanups.push(() => guest.remove());
+    const timers = fakeTimers();
+    const controller = createMotionController({ doc: document, win: window, scheduler: timers.scheduler, idleFreezeMs: 20_000 });
+    cleanups.push(() => controller.dispose());
+    guest.focus();
+    timers.advance(15_000);
+    controller.markDelta();
+    timers.advance(15_000);
+    expect(resting()).toBe(false);
+    guest.blur();
+    controller.markDelta();
+    timers.advance(5_000);
+    expect(resting()).toBe(true);
+  });
+
   it("sets data-motion-rest immediately when the page becomes hidden and clears it when visible", () => {
     let visibility: DocumentVisibilityState = "visible";
     vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);

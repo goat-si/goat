@@ -31,7 +31,7 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.features.bots.chat.GoatBotComposerTarget
 import si.goat.mobile.features.bots.chat.GoatBotPendingDraftBridge
-import si.goat.mobile.features.bots.chat.GoatBotSendContextBridge
+import si.goat.mobile.features.bots.chat.GoatBotSendContext
 import si.goat.mobile.features.bots.chat.GoatBotTriggerBot
 import si.goat.mobile.features.bots.chat.GoatBotTriggerEngine
 import si.goat.mobile.features.bots.chat.GoatBotTriggerMachine
@@ -75,7 +75,7 @@ import si.goat.mobile.navigation.GoatThreadRef
  * Behavioral & contract verification suite for Android Beta .19 Wave-5B (`AND-19-W5B`):
  * - W5-P0-9: New Task Composer Parity ($, @, /, dictation, expanded model chip, contextRecords/<goat_context>,
  *            explicit cwd + fleet machine routing on workspace_search_entries / CUA / skills)
- * - W5-P1-1: Bot Chat Composer Parity ($, @, /, @bot "To <bot>" chip, sync roster lookup, GoatBotSendContextBridge)
+ * - W5-P1-1: Bot Chat Composer Parity ($, @, /, @bot "To <bot>" chip, sync roster lookup, GoatBotSendContext)
  * - W5-P1-4: Thread Header Overflow & Actions (no GOAT 1 channel.followThread RPCs, goal state gating,
  *            workspace_read_file scripts without caching transient failures, liveTerminalCount, icons, resolvedOnOpenThread)
  * - W5-P1-5: Normal Thread Message Action Sheet (Copy, Copy Markdown, Select, Share, Quote, Edit & Resend,
@@ -417,7 +417,7 @@ class Beta19NewTaskBotMenusW5BTest {
     // ---- W5-P1-1: Bot Chat Composer Parity ----
 
     @Test
-    fun w5p11_botTriggersSyncRosterAndSendContextBridgePreserveBotRoutingAndAttachments() {
+    fun w5p11_botTriggersSyncRosterAndSendContextPreserveBotRoutingAndAttachments() {
         val client = RecordingRpcCoreClient(sampleWorkspace())
         // Even with empty async triggerSources, synchronous workspace roster resolves pasted Korean '@셔플'.
         val (syncBots, syncMachines) = resolveSyncBotAddressRoster(client, GoatBotTriggerSources(currentBotId = "bot-main"))
@@ -471,15 +471,8 @@ class Beta19NewTaskBotMenusW5BTest {
         assertEquals("thread", botContext.getJSONObject(1).getString("kind"))
         assertEquals("t-99", botContext.getJSONObject(1).getString("threadId"))
 
-        // GoatBotSendContextBridge normalizes host-scoped thread IDs ("env-hub::t-bot-main" -> "t-bot-main")
-        // so LiveGoatBotFullService.sendMessageInternal always consumes contextRecords with expectedPoolOwner & attachments.
-        GoatBotSendContextBridge.clearForTest()
-        GoatBotSendContextBridge.stage("env-hub", "env-hub::t-bot-main", botContext, overrideText = "오늘 요약해줘")
-        val taken = GoatBotSendContextBridge.take("env-hub", "t-bot-main")
-        assertNotNull(taken)
-        assertEquals(2, taken!!.contextRecords.length())
-        assertEquals("오늘 요약해줘", taken.overrideText)
-        assertNull(GoatBotSendContextBridge.take("env-hub", "t-bot-main"))
+        // The context goes with its message, so nothing is staged that another message could pick up.
+        assertTrue(GoatBotSendContext("env-hub::t-bot-main", botContext, text = "오늘 요약해줘").isRouted)
     }
 
     // ---- W5-P1-4: Thread Header Overflow & Actions ----
@@ -644,6 +637,7 @@ class Beta19NewTaskBotMenusW5BTest {
                 threadId: String,
                 targetRunId: String,
                 newText: String?,
+                clientRequestId: String?,
             ): CoreActionResult {
                 rewound += Triple(threadId, targetRunId, newText)
                 return CoreActionResult.Accepted

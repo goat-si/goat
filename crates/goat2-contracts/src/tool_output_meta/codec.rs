@@ -28,6 +28,13 @@ pub fn compact_tool_output_is_writable(value: &CompactToolOutput) -> bool {
                     .is_ok_and(|read| !read.is_known())
         })
     }
+    fn canonical_kind(kind: &Option<ThreadKind>) -> bool {
+        kind.as_ref().is_none_or(|k| {
+            k.is_known()
+                || serde_json::from_value::<ThreadKind>(serde_json::json!(k.as_str()))
+                    .is_ok_and(|read| !read.is_known())
+        })
+    }
     let html = value
         .html_render
         .as_ref()
@@ -43,11 +50,9 @@ pub fn compact_tool_output_is_writable(value: &CompactToolOutput) -> bool {
         .thread
         .as_ref()
         .is_none_or(|t| clear(&t.extra, keys::THREAD));
-    let threads = value
-        .threads
-        .iter()
-        .flatten()
-        .all(|t| clear(&t.extra, keys::ENTRY) && canonical(&t.status));
+    let threads = value.threads.iter().flatten().all(|t| {
+        clear(&t.extra, keys::ENTRY) && canonical(&t.status) && canonical_kind(&t.thread_kind)
+    });
     let settle = value
         .settle
         .as_ref()
@@ -86,11 +91,19 @@ pub fn compact_tool_output_is_writable(value: &CompactToolOutput) -> bool {
         && compact_tool_output_bytes(value) <= COMPACT_TOOL_OUTPUT_MAX_BYTES
 }
 
-/// Trim variable-length code/screen metadata fields in place until
+/// Trim variable-length thread label and code/screen metadata fields in place until
 /// [compact_tool_output_is_writable] holds (or only non-cell fields remain). Shared by host
 /// recovery, live approval redaction, and thread-store sealing so all layers enforce the same
 /// 8 KiB fallback order.
 pub fn fit_compact_tool_output(meta: &mut CompactToolOutput) {
+    if compact_tool_output_is_writable(meta) {
+        return;
+    }
+    for entry in meta.threads.iter_mut().flatten() {
+        entry.message_preview = None;
+        entry.title = None;
+        entry.bot_name = None;
+    }
     if compact_tool_output_is_writable(meta) {
         return;
     }
@@ -219,7 +232,18 @@ pub(super) mod keys {
     ];
     pub const PERMISSIONS: &[&str] = &["camera", "microphone", "geolocation", "clipboardWrite"];
     pub const THREAD: &[&str] = &["threadId"];
-    pub const ENTRY: &[&str] = &["threadId", "status", "host", "peerNodeId"];
+    pub const ENTRY: &[&str] = &[
+        "threadId",
+        "status",
+        "host",
+        "peerNodeId",
+        "messageId",
+        "title",
+        "threadKind",
+        "botId",
+        "botName",
+        "messagePreview",
+    ];
     pub const SETTLE: &[&str] = &["outcome", "reason"];
     pub const INNER_CALL: &[&str] = &[
         "path",

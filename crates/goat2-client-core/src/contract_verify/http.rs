@@ -76,16 +76,6 @@ pub fn validate_phone_http_route(method: &str, path: &str) -> ContractValidation
     }
 
     let segs: Vec<&str> = path_only.split('/').filter(|s| !s.is_empty()).collect();
-    if matches!(
-        segs.as_slice(),
-        ["api", "device", ..] | ["api", "device-hub", ..]
-    ) {
-        return fail(
-            "route_not_mounted",
-            format!("'{path_only}' is NOT mounted on phone_router"),
-        );
-    }
-
     let matched: Option<&[&str]> = match (verb.as_str(), segs.as_slice()) {
         ("GET", ["ws"])
         | ("POST", ["api", "pen", "pair"])
@@ -121,6 +111,34 @@ pub fn validate_phone_http_route(method: &str, path: &str) -> ContractValidation
         )
         | ("PATCH" | "DELETE", ["api", "media-gen", "library", _])
         | ("POST", ["api", "media-gen", "library", _, "delete"]) => {
+            Some(&["orchestration:operate"])
+        }
+        // The host's phone_device_preview.rs. Every other device route is for the desktop only.
+        ("GET", ["ws", "device-stream"])
+        | ("GET", ["api", "device", "state"])
+        | (
+            "POST",
+            [
+                "api",
+                "device",
+                "list" | "action" | "input" | "close" | "shutdown",
+            ],
+        )
+        | ("GET", ["api", "device", "physical-ios", "devices"])
+        | ("GET", ["api", "device", "physical-ios", _, "screenshot"])
+        | ("POST", ["api", "device", "physical-ios", _, "act"])
+        | (
+            "GET",
+            [
+                "api",
+                "device-hub",
+                "vendor",
+                "serve-sim" | "serve-emu",
+                "api",
+                "screenshot",
+            ],
+        )
+        | ("GET", ["api", "device-hub", "vendor", "serve-emu", "ws"]) => {
             Some(&["orchestration:operate"])
         }
         ("GET", ["api", "account", "status" | "room-key" | "web-sessions"])

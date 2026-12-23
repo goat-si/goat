@@ -609,8 +609,24 @@
       "additionalProperties": true,
       "description": "v1 `CompactToolOutput.threads` entry: a thread id, a rollback flag, or both.",
       "properties": {
+        "botId": {
+          "description": "GOAT 2: the bot whose own chat this thread is. Absent on a thread a bot only started.",
+          "type": "string"
+        },
+        "botName": {
+          "description": "GOAT 2: that bot's name at the time, secrets removed.",
+          "type": "string"
+        },
         "host": {
           "description": "GOAT 2: the machine name this row's thread was started on ([CompactToolOutput::host]).",
+          "type": "string"
+        },
+        "messageId": {
+          "description": "GOAT 2: the message a `thread.send` delivered to this thread.",
+          "type": "string"
+        },
+        "messagePreview": {
+          "description": "GOAT 2: the sent message on one line, secrets removed, at most\n[crate::MESSAGE_PREVIEW_MAX_CHARS] characters.",
           "type": "string"
         },
         "peerNodeId": {
@@ -621,6 +637,14 @@
           "$ref": "#/$defs/CompactToolStatus"
         },
         "threadId": {
+          "type": "string"
+        },
+        "threadKind": {
+          "$ref": "#/$defs/ThreadKind",
+          "description": "GOAT 2: what the thread is. `bot` means the message went to a bot's own chat."
+        },
+        "title": {
+          "description": "GOAT 2: the thread's title when a `thread.send` reached it, secrets removed.",
           "type": "string"
         }
       },
@@ -847,6 +871,20 @@
         },
         {
           "properties": {
+            "botId": {
+              "description": "The bot whose own chat this thread is, when the person picked it as a bot. Display\nidentity only: the record stays context, and only [Self::Bot] addresses a message.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "botName": {
+              "description": "Display snapshot of that bot's name when it was picked.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "kind": {
               "const": "thread",
               "type": "string"
@@ -2933,6 +2971,21 @@
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
       "type": "string"
+    },
+    "ThreadKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "bot",
+            "worker",
+            "user"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ThreadReport": {
       "properties": {

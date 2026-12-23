@@ -1,5 +1,8 @@
 package si.goat.mobile.features.bots.tab
 
+import si.goat.mobile.core.transport.fleetMachines
+import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsController
+import si.goat.mobile.features.settings.bot.connectapps.LiveConnectAppsSource
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +63,18 @@ internal class BotsTabState(
     var refreshError by mutableStateOf<String?>(null)
     var showAll by mutableStateOf(false)
     var hiddenOpen by mutableStateOf(false)
+    var query by mutableStateOf("")
+    /** The search row under the header, as on Threads. */
+    var searchOpen by mutableStateOf(false); private set
+    var connectAppsOpen by mutableStateOf(false)
+    /** One for the header's dot, the entry under the list and the sheet, so they never disagree. */
+    val connectApps by lazy { ConnectAppsController(LiveConnectAppsSource.of(client), scope) }
+
+    /** Follows the computer this tab shows and reads its apps for the dot, at most once in a while. */
+    fun syncConnectApps(snapshot: WorkspaceSnapshot) {
+        connectApps.machinesChanged(snapshot.fleetMachines(), fleetState.selectedMachineId ?: rosterClient?.botRoster?.value?.environmentId)
+        connectApps.refreshIfOld()
+    }
     var revision by mutableIntStateOf(0); private set
     private var onBotsTab = false
     private var navigationRevision = 0L
@@ -78,6 +93,7 @@ internal class BotsTabState(
     }
     suspend fun observeFleet() {
         fleet.stateFlow.collect {
+            if (it.selectedMachineId != fleetState.selectedMachineId) cancelSearch()
             fleetState = it
             synchronizeSelection(client.workspace.value)
         }
@@ -112,11 +128,13 @@ internal class BotsTabState(
             else -> Unit
         }
         synchronizedMachineId = id
-        fleet.select(id); fleetState = fleet.state; showAll = false; hiddenOpen = false; selectionRevision++
+        fleet.select(id); fleetState = fleet.state; showAll = false; hiddenOpen = false; cancelSearch(); selectionRevision++
     }
+    fun openSearch() { searchOpen = true }
+    fun cancelSearch() { searchOpen = false; query = "" }
     fun toggleMachinePin(id: String) { fleet.togglePin(id); fleetState = fleet.state }
     fun sections(computer: String, entries: List<BotRosterEntry>): RosterSections =
-        revision.let { pins.sections(computer, entries, showAll) }
+        revision.let { if (query.isBlank()) pins.sections(computer, entries, showAll) else botSearchSections(entries, query) }
     fun pin(computer: String, entries: List<BotRosterEntry>, id: String) { pins.pin(computer, entries, id); revision++ }
     fun unpin(computer: String, entries: List<BotRosterEntry>, id: String) { pins.unpin(computer, entries, id); revision++ }
     fun openBot(bot: BotRosterEntry, roster: BotRosterSnapshot) {

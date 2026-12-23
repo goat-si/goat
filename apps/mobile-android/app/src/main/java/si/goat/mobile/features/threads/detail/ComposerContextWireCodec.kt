@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.threads.composer.ComposerInlineTokens
 import java.net.URLDecoder
 import java.net.URLEncoder
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -48,6 +49,9 @@ sealed interface ComposerContextWireRecord {
         val threadId: String,
         val title: String? = null,
         val machine: ComposerMachineRef? = null,
+        /** The bot whose own chat this thread is, when it was picked as a bot. */
+        val botId: String? = null,
+        val botName: String? = null,
     ) : ComposerContextWireRecord
 
     data class Bot(
@@ -101,7 +105,7 @@ object ComposerContextWireCodec {
         """(?<!!)(?:\[@Browser\]\(capability:browser\)|\[@Computer\]\(capability:computer-use\)|\[@Phone\]\(capability:phone\))""",
     )
     private val APP_LINK_REGEX = Regex("""(?<!!)\[@([^\]\n]+)\]\(app:([^)\s]+)\)""")
-    private val THREAD_LINK_REGEX = Regex("""(?<!!)\[Thread:\s*([^\]\n]+)\]\(thread:([^)\s]+)\)""")
+    private val THREAD_LINK_REGEX = Regex("""(?<!!)\[(?:Thread|Bot):\s*([^\]\n]+)\]\(thread:([^)\s]+)\)""")
     private val FENCE_OPENER_REGEX = Regex("""^[ \t>]*(`{3,}|~{3,})(.*)$""")
     private val FENCE_CLOSER_REGEX = Regex("""^[ \t>]*(`{3,}|~{3,})[ \t]*$""")
     private val VALID_MENTION_ID_REGEX = Regex("""^[A-Za-z0-9_-]{1,128}$""")
@@ -118,7 +122,8 @@ object ComposerContextWireCodec {
         rawThreadId: String,
         remoteHostNodeId: String? = null,
     ): String {
-        val label = escapeReadableLabel(title.ifBlank { rawThreadId })
+        // A backtick would make the link look like code, and the reference would be lost. Every reader takes 200 characters.
+        val label = escapeReadableLabel(title.ifBlank { rawThreadId }.replace('`', '\'').trim().take(MAX_CONTEXT_LABEL_CHARS))
         val safeId = encodeUriSegment(rawThreadId.trim())
         val host = remoteHostNodeId?.trim()?.takeIf { it.isNotEmpty() }
         return if (host != null) {
@@ -127,6 +132,10 @@ object ComposerContextWireCodec {
             "[Thread: $label](thread:$safeId) "
         }
     }
+
+    /** A reference to a bot's own chat. A reader that does not know bots still finds the thread in it. */
+    fun formatBotMention(name: String, rawThreadId: String): String =
+        formatThreadMention(name, rawThreadId).replaceFirst("[Thread: ", "[Bot: ")
 
     fun prepareForWire(
         text: String,
@@ -199,9 +208,11 @@ object ComposerContextWireCodec {
             ordered.add(sanitized)
         }
 
-        val nonCodeSegments = collectOutsideCodeSegments(text)
-        for (segment in nonCodeSegments) {
-            for (match in APP_LINK_REGEX.findAll(segment)) {
+        // A link quoted as code is an example. One whose own title holds a code span still refers to its thread.
+        val code = ComposerInlineTokens.codeRanges(text)
+        fun isExample(match: MatchResult) = code.any { (from, to) -> from <= match.range.first && match.range.last < to }
+        run {
+            for (match in APP_LINK_REGEX.findAll(text).filterNot(::isExample)) {
                 val label = unescapeReadableLabel(match.groupValues[1])
                 val bundleId = decodeUriSegment(match.groupValues[2]).trim()
                 if (bundleId.isEmpty()) continue
@@ -213,7 +224,7 @@ object ComposerContextWireCodec {
                 )
                 addIfValid(record, "app:$bundleId")
             }
-            for (match in THREAD_LINK_REGEX.findAll(segment)) {
+            for (match in THREAD_LINK_REGEX.findAll(text).filterNot(::isExample)) {
                 val label = unescapeReadableLabel(match.groupValues[1])
                 val rawTarget = match.groupValues[2]
                 val colon = rawTarget.indexOf(':')
@@ -244,6 +255,7 @@ object ComposerContextWireCodec {
             }
         }
 
+        val nonCodeSegments = if (passthroughRecords.isEmpty()) emptyList() else collectOutsideCodeSegments(text)
         for (extra in passthroughRecords) {
             val key = when (extra) {
                 is ComposerContextWireRecord.Tab -> "tab:${extra.tabId}"
@@ -302,6 +314,8 @@ object ComposerContextWireCodec {
                 record.machine?.let { m ->
                     put("machine", JSONObject().put("nodeId", m.nodeId).put("name", m.name))
                 }
+                record.botId?.takeIf { it.isNotBlank() }?.let { put("botId", it) }
+                record.botName?.takeIf { it.isNotBlank() }?.let { put("botName", it) }
             }
         is ComposerContextWireRecord.Bot -> JSONObject()
             .put("kind", "bot")
@@ -361,7 +375,7 @@ object ComposerContextWireCodec {
                 } else {
                     null
                 }
-                ComposerContextWireRecord.Thread(mentionId, tid, cleanLabel(record.title), machine)
+                ComposerContextWireRecord.Thread(mentionId, tid, cleanLabel(record.title), machine, cleanField(record.botId), cleanLabel(record.botName))
             }
             is ComposerContextWireRecord.Tab -> {
                 val tabId = cleanField(record.tabId) ?: return null

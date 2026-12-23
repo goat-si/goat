@@ -8,8 +8,8 @@
 //! - `[58..]`: AES-256-GCM ciphertext + 16-byte authentication tag over JSON bundle
 //!
 //! Cryptographic & operational invariants:
-//! - Derives a fresh 32-byte subkey per write via `ring::hkdf::HKDF_SHA256` from the owner-only
-//!   master sealing key (`mcp-oauth-seal-key`), binding domain info `b"goat2-mcp-oauth-sealed-v1"`.
+//! - Derives a fresh 32-byte subkey per write via `ring::hkdf::HKDF_SHA256` from the
+//!   store's sealing key (a sealed record of the secret vault), binding domain info `b"goat2-mcp-oauth-sealed-v1"`.
 //! - Authenticates header metadata (`magic || version || salt`) via AEAD AAD so any header,
 //!   version, or salt tampering fails decryption closed.
 //! - Encrypts ALL server names, access tokens, refresh tokens, and client secrets (nothing
@@ -29,7 +29,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::mcp_oauth_store::McpOAuthRecord;
+use crate::mcp_oauth_store::{McpOAuthRecord, RecordBody};
 use crate::store::{StoreError, replace_file, write_exclusive};
 
 /// Filename of the encrypted MCP OAuth bundle inside `<data_dir>/secrets/`.
@@ -48,10 +48,37 @@ impl KeyType for Aes256KeyLen {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Deserialize)]
 struct SealedBundlePayload {
     version: u8,
     records: BTreeMap<String, McpOAuthRecord>,
+}
+
+/// [SealedBundlePayload] as it is written, borrowed.
+#[derive(Serialize)]
+struct SealedBundleBody<'a> {
+    version: u8,
+    records: BTreeMap<&'a str, RecordBody<'a>>,
+}
+
+/// JSON for a value about to be sealed in place, in a buffer with room for the tag: it never
+/// grows, so no copy of the tokens is left behind in freed memory.
+pub(crate) fn sealing_json<T: Serialize>(value: &T) -> Result<Vec<u8>, StoreError> {
+    struct Count(usize);
+    impl io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, value).map_err(|_| corrupt())?;
+    let mut json = Zeroizing::new(Vec::with_capacity(count.0 + AES_256_GCM.tag_len()));
+    serde_json::to_writer(&mut *json, value).map_err(|_| corrupt())?;
+    Ok(std::mem::take(&mut *json))
 }
 
 fn corrupt() -> StoreError {
@@ -85,6 +112,14 @@ pub fn seal_oauth_bundle(
     master_key: &[u8],
     records: &BTreeMap<String, McpOAuthRecord>,
 ) -> Result<Vec<u8>, StoreError> {
+    let records = records.iter().map(|(name, record)| (name.as_str(), record));
+    seal_records(master_key, records)
+}
+
+fn seal_records<'a>(
+    master_key: &[u8],
+    records: impl Iterator<Item = (&'a str, &'a McpOAuthRecord)>,
+) -> Result<Vec<u8>, StoreError> {
     let rng = SystemRandom::new();
     let mut salt = [0u8; SALT_LEN];
     let mut nonce = [0u8; NONCE_LEN];
@@ -92,11 +127,13 @@ pub fn seal_oauth_bundle(
     rng.fill(&mut nonce).map_err(|_| corrupt())?;
 
     let key = derive_subkey(master_key, &salt)?;
-    let payload = SealedBundlePayload {
+    let payload = SealedBundleBody {
         version: SEALED_VERSION,
-        records: records.clone(),
+        records: records
+            .map(|(name, record)| (name, RecordBody::from(record)))
+            .collect(),
     };
-    let mut plain = Zeroizing::new(serde_json::to_vec(&payload).map_err(|_| corrupt())?);
+    let mut plain = Zeroizing::new(sealing_json(&payload)?);
     let aad = header_aad(&salt);
     key.seal_in_place_append_tag(
         Nonce::assume_unique_for_key(nonce),
@@ -189,12 +226,15 @@ impl SealedMcpOAuthStore {
         master_key: &[u8],
         records: &BTreeMap<String, McpOAuthRecord>,
     ) -> Result<(), StoreError> {
-        let sealed = seal_oauth_bundle(master_key, records)?;
+        self.write(&seal_oauth_bundle(master_key, records)?)
+    }
+
+    fn write(&self, sealed: &[u8]) -> Result<(), StoreError> {
         let mut temp_name = self.path.as_os_str().to_owned();
         temp_name.push(format!(".{}.tmp", uuid::Uuid::new_v4()));
         let temp_path = PathBuf::from(temp_name);
 
-        let result = write_exclusive(&temp_path, &sealed, true)
+        let result = write_exclusive(&temp_path, sealed, true)
             .and_then(|()| replace_file(&temp_path, &self.path));
         result.map_err(|e| {
             let _ = fs::remove_file(&temp_path);
@@ -204,9 +244,14 @@ impl SealedMcpOAuthStore {
 
     /// Upsert one record atomically inside `mcp-oauth.sealed`.
     pub fn upsert(&self, master_key: &[u8], record: &McpOAuthRecord) -> Result<(), StoreError> {
-        let mut map = self.load_all(master_key)?;
-        map.insert(record.storage_key(), record.clone());
-        self.save_all(master_key, &map)
+        let map = self.load_all(master_key)?;
+        let key = record.storage_key();
+        let others = map
+            .iter()
+            .filter(|(name, _)| **name != key)
+            .map(|(name, other)| (name.as_str(), other));
+        let all = others.chain(std::iter::once((key.as_str(), record)));
+        self.write(&seal_records(master_key, all)?)
     }
 
     /// Remove one storage key's record from `mcp-oauth.sealed` (no-op if absent).

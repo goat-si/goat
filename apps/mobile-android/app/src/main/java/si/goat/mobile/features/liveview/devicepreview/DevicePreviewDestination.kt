@@ -10,9 +10,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.StateFlow
+import si.goat.mobile.features.liveview.overlay.Wave11FText
 import si.goat.mobile.navigation.GoatStackEntry
 
 /**
@@ -24,10 +26,19 @@ import si.goat.mobile.navigation.GoatStackEntry
 interface DevicePreviewSource {
     val devices: StateFlow<List<DevicePreview>?>
     /** The device-list load failure to show with Retry, or null. */
-    val loadError: StateFlow<String?>
+    val loadError: StateFlow<Wave11FText?>
     /** Host capabilities, tool inspection results, and per-host statuses (RN `DeviceServiceState`). */
     val hostState: StateFlow<DevicePreviewHostState>
     val client: DevicePreviewClient
+
+    /** The same for the computer of [threadId] only. A source with a single computer has nothing to tell apart. */
+    fun devicesOf(threadId: String): StateFlow<List<DevicePreview>?> = devices
+    fun loadErrorOf(threadId: String): StateFlow<Wave11FText?> = loadError
+    fun hostStateOf(threadId: String): StateFlow<DevicePreviewHostState> = hostState
+    fun clientOf(threadId: String): DevicePreviewClient = client
+
+    /** Keeps [devicesOf] current until the handle closes. */
+    fun watchDevices(threadId: String): AutoCloseable = AutoCloseable {}
 
     /** Retries loading the host's device list after a [loadError] (RN `state.refresh`). */
     fun retryLoad()
@@ -53,15 +64,15 @@ fun DevicePreviewDestination(
         key = "device-preview:$threadId:${normalizedInitialKey.orEmpty()}",
     ) {
         DevicePreviewViewModel(
-            client = source.client,
+            client = source.clientOf(threadId),
             threadId = threadId,
             initialDeviceKey = normalizedInitialKey,
         )
     }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val devices by source.devices.collectAsStateWithLifecycle()
-    val loadError by source.loadError.collectAsStateWithLifecycle()
-    val hostState by source.hostState.collectAsStateWithLifecycle()
+    val devices by remember(source, threadId) { source.devicesOf(threadId) }.collectAsStateWithLifecycle()
+    val loadError by remember(source, threadId) { source.loadErrorOf(threadId) }.collectAsStateWithLifecycle()
+    val hostState by remember(source, threadId) { source.hostStateOf(threadId) }.collectAsStateWithLifecycle()
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var lifecycleFocused by remember(lifecycleOwner) {
@@ -99,6 +110,10 @@ fun DevicePreviewDestination(
     DisposableEffect(source, threadId, viewModel, uiState.reloadAttempt) {
         val feed = source.connect(threadId, viewModel)
         onDispose { feed.close() }
+    }
+    LifecycleStartEffect(source, threadId) {
+        val watch = source.watchDevices(threadId)
+        onStopOrDispose { watch.close() }
     }
     DevicePreviewScreen(
         viewModel = viewModel,

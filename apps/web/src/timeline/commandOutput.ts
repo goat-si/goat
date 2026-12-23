@@ -1,4 +1,4 @@
-// GOAT 2 seam (P3-R): one command row's output as v1's CommandOutputPanel reads it (client-runtime CommandOutputView),
+// GOAT 2 seam (P3-R): one command row's output as v1's CommandOutputPanel reads it (CommandOutputView),
 // from GOAT 2's host state. v1 streamed it from its server's CommandOutputHub (orchestration.subscribeCommandOutput,
 // CommandOutputHub.ts @916b5ccc1b2): a bounded tail while the command runs, then the final output. GOAT 2 has the same
 // pieces in the client: a running row (ThreadView.running, host item_started), its live output (HostState.toolOutput,
@@ -6,8 +6,7 @@
 // when the log omitted it, the host's get_turn_item (hostItems.ts).
 // Perf: the live text is fed to v1's terminal model incrementally (only the new tail of each wake), so a 1 MiB stream costs
 // one pass, not one per wake; nothing is recomputed when the row's own text and status did not change.
-import type { CommandOutputView } from "@goat2/client-runtime/state/command-output";
-import { appendTerminalOutput, EMPTY_TERMINAL_OUTPUT } from "@goat2/shared/terminalOutput";
+import { appendTerminalOutput, EMPTY_TERMINAL_OUTPUT, type TerminalOutputState } from "@goat2/shared/terminalOutput";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { HostClient } from "../host/client.ts";
@@ -17,6 +16,13 @@ import { fetchTurnItemDetail, findHistoryAddress, historyAddressRevisionAtom, Tu
 import type { HistoryAddress } from "./projectThread.ts";
 import { parseItemKey } from "./itemKeys.ts";
 import { thisMachineEn } from "../i18n/machine.ts";
+
+/** One command row's output as a client holds it. */
+export interface CommandOutputView {
+  readonly output: TerminalOutputState;
+  /** False once the command settled and "output" is final. */
+  readonly running: boolean;
+}
 
 /** What the row shows now: live text (running or not), a logged final output, or "ask the host". */
 export type OutputSource =

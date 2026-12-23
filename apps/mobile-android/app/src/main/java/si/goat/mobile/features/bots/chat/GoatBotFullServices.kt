@@ -22,6 +22,9 @@ interface GoatBotFullService {
 
     suspend fun loadSnapshot(): M4CResult<GoatBotFullSnapshot>
 
+    /** The chat as this phone saved it, without asking the computer. Null when nothing is saved. */
+    suspend fun loadSavedSnapshot(): GoatBotFullSnapshot? = null
+
     suspend fun sendMessage(text: String): M4CResult<GoatBotFullSnapshot>
 
     suspend fun resetSession(): M4CResult<GoatBotFullSnapshot>
@@ -56,6 +59,10 @@ interface GoatBotFullService {
     /** Closes an open chat tab (`MobileBotChatSwitcher.tsx:140`, `bot_chat_tab` op=close; `S3-04`). */
     suspend fun closeChatTab(threadId: String): M4CResult<GoatBotFullSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("closeChatTab"))
+
+    /** Gives a chat a title of the person's own. */
+    suspend fun renameChatTab(threadId: String, title: String): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("rename_thread"))
 
     /** Switches to a specific bot chat tab (supports >32 tabs). */
     suspend fun selectChatTab(tabId: String, threadId: String): M4CResult<GoatBotFullSnapshot> =
@@ -119,6 +126,14 @@ interface GoatBotFullService {
         } else {
             M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("sendMessageWithAttachments"))
         }
+
+    /** [uploadAttachments] for a message with a [context]: a file is bound to the thread that takes the message. */
+    suspend fun uploadAttachments(attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext): M4CResult<List<GoatBotDraftAttachment>> =
+        if (context.isRouted) M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("uploadAttachments")) else uploadAttachments(attachments)
+
+    /** Sends a message with its [context]. A service that cannot carry the context refuses, so no recipient is dropped. */
+    suspend fun sendMessageWithContext(text: String, attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("sendMessageWithContext"))
 
     /** Wipes bot-scoped memory (`GoatBotScreen.tsx:1358`, `goat2SessionActions.ts:48-70`, `GOAT2_MEMORY_METHODS.resetBotMemory`). */
     suspend fun resetBotMemory(): M4CResult<GoatBotFullSnapshot> =
@@ -559,6 +574,12 @@ open class PreviewGoatBotFullService(
         )
         return M4CResult.Success(current)
     }
+
+    /** Another bot's chat is not on this screen, so a message written to it adds nothing here. */
+    override suspend fun sendMessageWithContext(text: String, attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext): M4CResult<GoatBotFullSnapshot> =
+        if (context.isRouted) M4CResult.Success(current) else sendMessageWithAttachments(context.text ?: text, attachments)
+
+    override suspend fun uploadAttachments(attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext) = uploadAttachments(attachments)
 
     override suspend fun resetBotMemory(): M4CResult<GoatBotFullSnapshot> {
         current = current.copy(memoryNotes = emptyList())

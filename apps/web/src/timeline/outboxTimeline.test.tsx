@@ -71,7 +71,7 @@ import { V1I18n } from "../i18n.tsx";
 import { expandCapabilityChipsForSend } from "../composer/composerCapabilityContext.ts";
 import { V1ThreadTimeline } from "./V1ThreadTimeline.tsx";
 import { userMessageIdForRequest } from "./outboxTimeline.tsx";
-import { projectGoat2Thread } from "./projectThread.ts";
+import { projectGoat2Thread } from "./testing/projectGoat2Thread.ts";
 import { findProjectedMatches, initialFindIndex } from "./ThreadFind.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;

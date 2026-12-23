@@ -14,15 +14,11 @@ import kotlinx.coroutines.sync.withLock
 import si.goat.mobile.features.settings.notifications.InMemoryLockScreenPreviewStore
 import si.goat.mobile.features.settings.memory.InMemoryUndoNoticeStore
 import si.goat.mobile.features.settings.memory.MemoryReconnectAction
+import si.goat.mobile.features.settings.memory.MemoryShrinkRule
 import si.goat.mobile.features.settings.memory.MemoryUndoController
 import si.goat.mobile.features.settings.memory.MemoryUndoNoticeStore
 import si.goat.mobile.features.settings.memory.MemoryUndoRunner
-import si.goat.mobile.features.settings.scheduledtasks.ScheduledListController
-import si.goat.mobile.core.i18n.SettingsAppLocaleStore
-import si.goat.mobile.features.settings.pages.SettingsAppThemeStore
-import si.goat.mobile.features.settings.pages.SettingsControlIds
-import si.goat.mobile.features.settings.pages.SettingsDecisionsModel
-import si.goat.mobile.features.settings.notifications.SettingsLockScreenPreviewStore
+import si.goat.mobile.features.settings.memory.NewMemoryPage
 import si.goat.mobile.features.settings.memory.SettingsMemoryPresentation
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2Config
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2ConfigPatch
@@ -30,6 +26,16 @@ import si.goat.mobile.features.settings.memory.SettingsMemoryV2ControlIds
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryFilter
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2Tab
 import si.goat.mobile.features.settings.memory.afterPermanentForget
+import si.goat.mobile.features.settings.memory.basedOnTheirs
+import si.goat.mobile.features.settings.memory.launchCreateMemoryPageOp
+import si.goat.mobile.features.settings.memory.launchSaveMemoryV2DraftOp
+import si.goat.mobile.features.settings.memory.withTheirVersion
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledListController
+import si.goat.mobile.core.i18n.SettingsAppLocaleStore
+import si.goat.mobile.features.settings.pages.SettingsAppThemeStore
+import si.goat.mobile.features.settings.pages.SettingsControlIds
+import si.goat.mobile.features.settings.pages.SettingsDecisionsModel
+import si.goat.mobile.features.settings.notifications.SettingsLockScreenPreviewStore
 import si.goat.mobile.features.settings.pages.SettingsMicrophoneModel
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.notifications.SettingsNotificationPrivacyController
@@ -246,7 +252,7 @@ class SettingsSuiteViewModel(
             return
         }
         if (confirmation is SettingsConfirmation.ForgetMemory) {
-            runMemoryUndoOp { start -> MemoryUndoRunner.forgetWithUndoTransform(service, start, confirmation.memoryId) }
+            runMemoryUndoOp { start -> MemoryUndoRunner.forgetWithUndoTransform(service, start, confirmation.memoryId, confirmation.environmentId) }
             return
         }
         if (confirmation is SettingsConfirmation.DeleteArchivedThread) {
@@ -641,9 +647,14 @@ class SettingsSuiteViewModel(
         state.update { it.copy(memoryV2Editor = null) }
     }
 
-    fun saveMemoryV2Draft() {
+    /** A cut the computer would refuse is asked about first; [allowShrink] is the person's answer. */
+    fun saveMemoryV2Draft(allowShrink: Boolean = false) {
         val draft = state.value.memoryV2Editor ?: return
-        if (draft.saving) return
+        if (draft.saving || draft.conflict != null) return
+        if (!allowShrink && MemoryShrinkRule.needsConfirmation(draft.originalContent, draft.content)) {
+            state.update { it.copy(memoryV2Editor = draft.copy(confirmsShrink = true)) }
+            return
+        }
         val gen = ++memoryEditorGeneration
         launchSaveMemoryV2DraftOp(
             scope = viewModelScope,
@@ -651,10 +662,29 @@ class SettingsSuiteViewModel(
             state = state,
             service = service,
             draft = draft,
+            allowShrink = allowShrink,
             gen = gen,
             currentEditorGen = { memoryEditorGeneration },
             bumpLoadGeneration = { ++loadGeneration },
             reconcile = { it.withReconciledScope() },
+        )
+    }
+
+    fun dismissMemoryShrink() = state.update { it.copy(memoryV2Editor = it.memoryV2Editor?.copy(confirmsShrink = false)) }
+
+    fun loadTheirMemory() = state.update { it.copy(memoryV2Editor = it.memoryV2Editor?.withTheirVersion()) }
+
+    /** Saves this text over the version the person was just told about. A still newer one conflicts again. */
+    fun keepMyMemory() {
+        state.update { it.copy(memoryV2Editor = it.memoryV2Editor?.basedOnTheirs()) }
+        if (state.value.memoryV2Editor?.canSave == true) saveMemoryV2Draft()
+    }
+
+    fun createMemoryPage(environmentId: String, page: NewMemoryPage) {
+        if (state.value.memoryV2Editor?.dirty == true) return
+        launchCreateMemoryPageOp(
+            viewModelScope, writeMutex, state, service, environmentId, page, ++memoryEditorGeneration,
+            { memoryEditorGeneration }, { ++loadGeneration }, { it.withReconciledScope() },
         )
     }
 

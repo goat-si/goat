@@ -1078,8 +1078,8 @@ final class LiveTF3GoatBotParityTests: XCTestCase {
             "checkpoint.fold.lastResultByRun watermark must suppress post-result closing chatter"
         )
         XCTAssertTrue(
-            snap.rows.contains(where: { $0.kind == .user && $0.text == "receipt.png" }),
-            "Attachment-only user input must remain visible with filename fallback"
+            snap.rows.contains(where: { $0.kind == .user && $0.text.isEmpty && $0.attachments.map(\.id) == ["att-r1"] }),
+            "A photo without words stays visible as its attachment, without its file name as text"
         )
         let ids = snap.rows.map(\.id)
         XCTAssertEqual(Set(ids).count, ids.count, "Projected rows must always carry unique IDs")

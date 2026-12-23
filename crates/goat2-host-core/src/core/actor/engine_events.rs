@@ -53,6 +53,7 @@ impl Actor {
                 text,
             } => self.stream_delta(&turn_id, &item_id, stream_kind, &text),
             EngineEvent::ItemStarted { turn_id, mut item } => {
+                self.note_private_tool(&item);
                 if let Phase::Running(run) = &self.phase
                     && run.turn_id == turn_id
                 {
@@ -93,6 +94,7 @@ impl Actor {
                 item,
                 locator,
             } => {
+                self.note_private_tool(&item);
                 // A subagent's finished item ends its hold on its turn and on the engine, also
                 // when the item itself cannot be filed.
                 if let TurnItemBody::Subagent { subagent_id, .. } = &item.body

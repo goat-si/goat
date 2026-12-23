@@ -45,10 +45,11 @@ extension ThreadDetailViewModel {
     /// Chips that the message being sent names. Chips added later stay in the composer.
     var outgoingSecretIDs: Set<UUID> { Set(composerSecretChips.map(\.id)) }
 
-    /// The host has the message. Its keys may now answer a request that opens from here on.
-    func secretsDispatched(_ ids: Set<UUID>) {
+    /// The host has the message. Its keys may now answer a request that opens from here on, or since `openBefore` when that the
+    /// host has it was learned late.
+    func secretsDispatched(_ ids: Set<UUID>, openBefore: Set<String>? = nil) {
         guard !ids.isEmpty else { return }
-        secretStore.markDispatched(ids, in: draftKey, openRequestIDs: openSecretRequestIDs)
+        secretStore.markDispatched(ids, in: draftKey, openRequestIDs: openBefore ?? openSecretRequestIDs)
     }
 
     /// The message waits on this phone. A key cannot wait with it, so the key is dropped and the person is told.

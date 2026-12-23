@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) fn summarize_provider(entry: &ServerProviderEntry) -> Value {
+pub(crate) fn summarize_provider(entry: &ServerProviderEntry) -> Value {
     let mut out = json!({
         "instanceId": entry.instance_id.as_str(),
         "driver": entry.driver,
@@ -19,27 +19,6 @@ pub(super) fn summarize_provider(entry: &ServerProviderEntry) -> Value {
         out["codeModeNote"] = json!(note);
     }
     out
-}
-
-pub(super) async fn execute_provider_list(data_dir: &Path) -> CliOutcome {
-    let mut client = match HostClient::connect(data_dir).await {
-        Ok(c) => c,
-        Err(err) => return err,
-    };
-
-    let res = client.get_providers().await;
-    let secrets = client.secrets.clone();
-    client.close().await;
-
-    let providers = match res {
-        Ok(p) => p,
-        Err(err) => return err,
-    };
-
-    let summaries: Vec<Value> = providers.iter().map(summarize_provider).collect();
-    let mut payload = json!({ "providers": summaries });
-    crate::control::redact_value(&mut payload, &secrets);
-    CliOutcome::Applied(payload)
 }
 
 pub(super) async fn execute_provider_toggle(

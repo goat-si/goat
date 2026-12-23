@@ -23,11 +23,13 @@ import {
   SETTINGS_SECRETS_PATH,
   SETTINGS_SECURITY_SYSTEM_PATH,
   SETTINGS_SKILLS_MCP_PATH,
+  certTrustSettingsAvailable,
+  isMacSettingsPlatform,
   resolveSettingsRoute,
   withPreservedScope,
 } from "./SettingsMode.tsx";
 import { permissionsAvailable } from "./PermissionsPage.tsx";
-import { isSettingsSearchEntryVisible, normalizeSettingsQuery, rankSettingsEntry, SETTINGS_SEARCH_ENTRIES, type SettingsSearchEntry } from "./settingsSearch.ts";
+import { isSettingsSearchEntryVisible, normalizeSettingsQuery, rankSettingsEntry, SETTINGS_SEARCH_ENTRIES, type SettingsSearchEntry, type SettingsSearchVisibility } from "./settingsSearch.ts";
 import { EXTRA_SETTINGS_SEARCH_ENTRIES } from "./settingsSearchExtra.ts";
 import {
   SettingsAccountSvg,
@@ -143,10 +145,7 @@ const RESULTS_LISTBOX_ID = "settings-nav-search-results";
 
 function isAdvancedTypographyTargetId(targetId: string): boolean {
   if (targetId === "prompt-font" || targetId === "terminal-font") return true;
-  if (targetId === "font-smoothing" && typeof navigator !== "undefined") {
-    return /mac/i.test(navigator.platform ?? "");
-  }
-  return false;
+  return targetId === "font-smoothing" && isMacSettingsPlatform();
 }
 
 function revealTargetBeforeScroll(targetId: string): void {
@@ -158,17 +157,25 @@ function revealTargetBeforeScroll(targetId: string): void {
   }
 }
 
-export function searchSettingsNav(query: string): ReadonlyArray<SettingsSearchEntry> {
+export function searchSettingsNav(
+  query: string,
+  currentSearch?: Readonly<Record<string, string>>,
+): ReadonlyArray<SettingsSearchEntry> {
   const normalized = normalizeSettingsQuery(query);
   if (normalized.length === 0) return [];
   const tokens = normalized.split(" ");
-  const macPermissionsOk = permissionsAvailable();
+  const visibility: SettingsSearchVisibility = {
+    isMac: isMacSettingsPlatform(),
+    osPermissions: permissionsAvailable(),
+    // Certificates belong to this computer, so the card is not there while Settings shows another machine.
+    certTrust: certTrustSettingsAvailable() && !currentSearch?.scopeMachine,
+  };
   const ranked: Array<{ readonly item: SettingsSearchEntry; readonly score: number; readonly index: number }> = [];
 
   for (let index = 0; index < UNIFIED_NAV_SEARCH_ITEMS.length; index += 1) {
     const item = UNIFIED_NAV_SEARCH_ITEMS[index];
     if (!item) continue;
-    if (!isSettingsSearchEntryVisible(item, { isMac: macPermissionsOk })) continue;
+    if (!isSettingsSearchEntryVisible(item, visibility)) continue;
     const score = rankSettingsEntry(item, normalized, tokens);
     if (score >= 0) ranked.push({ item, score, index });
   }
@@ -304,7 +311,7 @@ export function SettingsNav({
   }, { capture: true });
 
   const isSearching = query.trim().length > 0;
-  const results = isSearching ? searchSettingsNav(query) : [];
+  const results = isSearching ? searchSettingsNav(query, currentSearch) : [];
   const clampedActiveIndex =
     results.length === 0 ? -1 : Math.min(Math.max(activeIndex, 0), results.length - 1);
   const activeResult = clampedActiveIndex >= 0 ? results[clampedActiveIndex] : undefined;

@@ -29,6 +29,12 @@ struct ThreadFeedPlaceholderView: View {
         return LoadedPlaceholder(title: empty.title, detail: empty.detail)
     }
 
+    /// Everything in the thread is work that the Tool calls setting leaves out.
+    static func hiddenContent(for detail: ThreadDetailSnapshot, rows: [ThreadFeedRow]) -> LoadedPlaceholder? {
+        guard rows.isEmpty, detail.feed?.entries.isEmpty == false || !detail.messages.isEmpty else { return nil }
+        return LoadedPlaceholder(title: ThreadDetailCopy.workHidden(), detail: ThreadDetailCopy.workHiddenDetail())
+    }
+
     var body: some View {
         VStack(spacing: 10) {
             Text(title)

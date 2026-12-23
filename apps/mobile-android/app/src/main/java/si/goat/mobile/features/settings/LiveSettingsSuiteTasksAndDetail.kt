@@ -41,7 +41,6 @@ import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskWebhookSecre
 import si.goat.mobile.features.settings.scheduledtasks.SettingsTaskPatch
 import si.goat.mobile.features.settings.scheduledtasks.TEAM_REDACTION
 import java.util.Locale
-import java.util.TimeZone
 
 internal fun LiveSettingsSuiteService.loadEnvironmentDetailImpl(environmentId: String): M4CResult<EnvironmentDetailData?> {
     val ws = runtime.workspaceFlow.value
@@ -221,15 +220,15 @@ internal suspend fun LiveSettingsSuiteService.checkEnvironmentUpdateImpl(environ
     }
 }
 
+internal const val ONE_CONVERSATION_NEEDS_THREAD =
+    "One conversation needs a thread that already exists. Choose a fresh session in one thread, or a new thread for each run."
 internal const val TASKS_NOT_LOADED = "Could not load scheduled tasks."
 
 internal suspend fun LiveSettingsSuiteService.loadScheduledTaskEditorDataImpl(): M4CResult<ScheduledTaskEditorCatalog> {
     val envs = runtime.workspaceFlow.value.hosts.filter { it.isOnline || runtime.isConnected(it.id) }.map { host ->
-        val hostSettings = runtime.frames.hostSettingsFor(host.id)
-        val timeZone = hostSettings?.optNullableString("timeZone") ?: TimeZone.getDefault().id
         val access = SettingsHostPermissionStore.current(host.id)
         ScheduledTaskEnvironmentCatalog(
-            environmentId = host.id, label = host.name, timeZone = timeZone, goat2Host = true,
+            environmentId = host.id, label = host.name, timeZone = null, goat2Host = true,
             canOperate = access.canOperate, mobileRoutineCrud = access.canEditRoutines, settingsWrite = access.canWriteSettings,
             projects = runtime.frames.projectsForEnvironment(host.id).map { ScheduledTaskProjectOption(it.id, host.id, it.title, it.workspaceRoot) },
             models = runtime.frames.usageAndCatalog.availableModels(host.id).mapIndexed { idx, m ->
@@ -239,19 +238,24 @@ internal suspend fun LiveSettingsSuiteService.loadScheduledTaskEditorDataImpl():
     }
     val tasks = mutableListOf<ScheduledTaskRecord>()
     val errors = LinkedHashMap<String, String>()
+    val zones = HashMap<String, String>()
     for (env in envs) {
         when (val res = performScopedRpc(env.environmentId, "list_scheduled_tasks", JSONObject())) {
             is CoreValueResult.Failure -> errors[env.environmentId] = res.message.ifBlank { TASKS_NOT_LOADED }
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull()
                 if (root == null) errors[env.environmentId] = TASKS_NOT_LOADED
+                root?.optNullableString("timeZone")?.let { zones[env.environmentId] = it }
                 (root?.optJSONArray("scheduledTasks") ?: root?.optJSONArray("tasks")).mapObjects { obj ->
-                    if (!LiveSettingsSuiteParsers.isAppEventSchedule(obj)) tasks.add(LiveSettingsSuiteParsers.parseScheduledTaskRecord(env.environmentId, obj))
+                    tasks.add(LiveSettingsSuiteParsers.parseScheduledTaskRecord(env.environmentId, obj))
                 }
             }
         }
     }
-    return M4CResult.Success(ScheduledTaskEditorCatalog(environments = envs, tasks = tasks, taskErrors = errors))
+    return M4CResult.Success(ScheduledTaskEditorCatalog(environments = envs.map { env ->
+        // The computer keeps the time. The phone's own zone says nothing about it, so an unknown zone stays unknown.
+        env.copy(timeZone = zones[env.environmentId] ?: runtime.frames.hostSettingsFor(env.environmentId)?.optNullableString("timeZone"))
+    }, tasks = tasks, taskErrors = errors))
 }
 
 internal suspend fun LiveSettingsSuiteService.loadScheduledTaskBranchesImpl(environmentId: String, projectId: String, query: String): M4CResult<List<ScheduledTaskBranchOption>> {
@@ -272,7 +276,10 @@ internal suspend fun LiveSettingsSuiteService.loadScheduledTaskBranchesImpl(envi
 internal suspend fun LiveSettingsSuiteService.upsertScheduledTaskImpl(environmentId: String, input: ScheduledTaskUpsertRequest): M4CResult<ScheduledTaskRecord> {
     val isUpdate = !input.id.isNullOrBlank() && input.requireExisting
     if (!isUpdate && input.schedule is ScheduledTaskSchedule.Webhook) return desktopOnlyFailure("Webhook routines can only be created on GOAT Desktop.")
+    // Without a thread to continue the computer would start a new one on every run.
+    if (!isUpdate && input.threadMode == ScheduledTaskThreadMode.CONTINUE && input.threadId.isNullOrBlank()) return desktopOnlyFailure(ONE_CONVERSATION_NEEDS_THREAD)
     val trimmedPrompt = input.prompt.trim()
+    // The frame is closed (closed_frames.rs): one key it does not know, such as a workspace, and the whole save is refused.
     val params = JSONObject().apply {
         if (isUpdate) put("scheduledTaskId", input.id)
         else {
@@ -305,6 +312,7 @@ internal suspend fun LiveSettingsSuiteService.updateScheduledTaskImpl(environmen
         patch.title?.trim()?.takeIf { it.isNotEmpty() }?.let { put("title", it.take(200)) }
         patch.prompt?.trim()?.takeIf { it.isNotEmpty() && it != TEAM_REDACTION }?.let { put("prompt", it) }
         patch.enabled?.let { put("enabled", it) }
+        patch.freshSession?.let { put("freshSession", it) }
         patch.schedule?.takeIf { it !is ScheduledTaskSchedule.Webhook }?.let { put("schedule", LiveSettingsSuiteParsers.encodeSchedule(it)) }
         LiveSettingsSuiteParsers.normalizeNotificationPolicy(patch.notificationPolicy)?.let { put("notificationPolicy", it) }
     }

@@ -53,6 +53,7 @@ pub(super) struct Translator {
     async_latest: Vec<Value>,
     async_emitted: HashMap<(String, String), (String, String, String)>,
     context_window: Option<u64>,
+    max_output_tokens: Option<u64>,
     last_live: Option<u64>,
     /// Session-scoped most recent observed token usage (persists across turns for pre-compaction).
     latest_used_tokens: Option<u64>,
@@ -317,6 +318,7 @@ impl Translator {
             async_latest: Vec::new(),
             async_emitted: HashMap::new(),
             context_window: None,
+            max_output_tokens: None,
             last_live: None,
             latest_used_tokens: None,
             compaction_generation: 0,
@@ -353,13 +355,20 @@ impl Translator {
     }
     pub(super) fn set_model(&mut self, model: &Value) {
         self.context_window = number(model, "contextWindow").filter(|n| *n > 0);
+        self.max_output_tokens = number(model, "maxTokens").filter(|n| *n > 0);
     }
-    pub(super) fn latest_context_usage(
+    /// What a turn that sends `pending_tokens` needs of the context window.
+    pub(super) fn turn_budget(
         &self,
-    ) -> Option<super::pre_compaction::ContextUsageSnapshot> {
-        Some(super::pre_compaction::ContextUsageSnapshot {
-            used_tokens: self.latest_used_tokens?,
-            context_window: self.context_window?,
+        pending_tokens: u64,
+    ) -> Option<super::pre_compaction::TurnBudget> {
+        Some(super::pre_compaction::TurnBudget {
+            usage: super::pre_compaction::ContextUsageSnapshot {
+                used_tokens: self.latest_used_tokens?,
+                context_window: self.context_window?,
+            },
+            max_output_tokens: self.max_output_tokens,
+            pending_tokens,
         })
     }
     pub(super) fn compaction_generation(&self) -> u64 {

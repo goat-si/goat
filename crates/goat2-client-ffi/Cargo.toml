@@ -31,6 +31,8 @@ required-features = ["bindgen-cli"]
 bindgen-cli = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]
+# The 3D bot face (src/bot_face_ffi.rs).
+goat2-bot-face.workspace = true
 goat2-client-core.workspace = true
 goat2-client-markdown.workspace = true
 goat2-client-rich.workspace = true

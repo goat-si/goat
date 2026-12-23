@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.files
 
+import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import androidx.compose.foundation.background
 import si.goat.mobile.features.prs.ui.rememberRetained
 import si.goat.mobile.features.prs.ui.retainedKey
@@ -103,6 +104,7 @@ internal fun PullRequestFilesSheetContent(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     Column(
         modifier
@@ -111,7 +113,7 @@ internal fun PullRequestFilesSheetContent(
             .navigationBarsPadding(),
     ) {
         PullRequestSheetHeader(
-            title = "Changed files",
+            title = tr("Changed files"),
             subtitle = state.subtitle,
             onClose = onClose,
             actions = {
@@ -162,6 +164,7 @@ private fun FilesStatusHeader(
     state: PullRequestFilesUiState,
     onShowAllFiles: () -> Unit,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     if (state.unavailableMessage != null) {
         Text(
@@ -174,7 +177,7 @@ private fun FilesStatusHeader(
     }
     if (state.error != null && state.parsed !is PullRequestParsedDiff.Files) {
         PullRequestEmptyState(
-            title = "Couldn't load this ${state.terminology.singular}",
+            title = tr("Couldn't load this ${state.terminology.singular}"),
             detail = state.error,
         )
     }
@@ -187,7 +190,7 @@ private fun FilesStatusHeader(
         ) {
             state.summaryDescription?.let { desc ->
                 Text(
-                    text = desc,
+                    text = translatedParts(desc, tr),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                     modifier = Modifier.weight(1f),
@@ -204,14 +207,15 @@ internal fun NoVisibleFilesContent(
     state: PullRequestFilesUiState,
     onShowAllFiles: () -> Unit,
 ) {
+    val tr = pullRequestTranslator()
     if (state.unavailableMessage != null) return
     val parsed = state.parsed
     if (parsed is PullRequestParsedDiff.Files) {
         if (parsed.files.isEmpty() && state.hiddenTestFileCount > 0) {
             PullRequestEmptyState(
-                title = if (state.nextCursor != null) "No non-test files loaded yet" else "Only test files changed",
-                detail = "Test files are hidden from this review.",
-                actionLabel = "Show test files",
+                title = if (state.nextCursor != null) tr("No non-test files loaded yet") else tr("Only test files changed"),
+                detail = tr("Test files are hidden from this review."),
+                actionLabel = tr("Show test files"),
                 onAction = onShowAllFiles,
             )
         }
@@ -219,7 +223,7 @@ internal fun NoVisibleFilesContent(
     }
     if (!state.isLoading && state.error == null) {
         Text(
-            text = "No text changes available.",
+            text = tr("No text changes available."),
             style = MaterialTheme.typography.bodyMedium,
             color = GoatTheme.colors.foregroundMuted,
             modifier = Modifier.padding(vertical = 24.dp),
@@ -233,6 +237,7 @@ internal fun FilesFooterContent(
     onLoadMore: () -> Unit,
     onRetry: () -> Unit,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (state.nextCursor != null) {
@@ -255,7 +260,7 @@ internal fun FilesFooterContent(
                     )
                 } else {
                     Text(
-                        text = if (state.error != null) "Retry loading files" else "Load more files",
+                        text = if (state.error != null) tr("Retry loading files") else tr("Load more files"),
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }
@@ -286,11 +291,12 @@ internal fun FileFilterMenuButton(
     hideTestFiles: Boolean,
     onToggle: () -> Unit,
 ) {
+    val tr = pullRequestTranslator()
     PullRequestMenuButton(
-        contentDescription = "Filter review files",
+        contentDescription = tr("Filter review files"),
         icon = Icons.Rounded.FilterList,
         items = listOf(
-            PullRequestMenuItem(id = "hide-tests", title = "Hide test files", checked = hideTestFiles),
+            PullRequestMenuItem(id = "hide-tests", title = tr("Hide test files"), checked = hideTestFiles),
         ),
         onSelect = { onToggle() },
     )

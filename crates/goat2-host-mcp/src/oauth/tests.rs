@@ -28,6 +28,7 @@ use super::{GatewaySession, McpOAuthBroker, McpOAuthScope, NetGuard, gateway_rou
 mod challenge;
 mod issuer;
 mod lifecycle;
+mod private_content;
 mod records;
 mod tiers;
 mod transfer;
@@ -79,6 +80,8 @@ struct Fake {
     mcp_return_wrong_id: AtomicBool,
     /// Optional one-shot or persistent custom (status, WWW-Authenticate) challenge returned by `mcp`.
     mcp_challenge_override: Mutex<Option<(StatusCode, String)>>,
+    /// Optional custom (status, body) answer of the MCP endpoint.
+    mcp_body_override: Mutex<Option<(StatusCode, String)>>,
 }
 
 type S = Arc<Fake>;
@@ -105,6 +108,9 @@ async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
     s.upstream_auth_seen.lock().unwrap().push(auth.clone());
     if let Some((status, challenge)) = s.mcp_challenge_override.lock().unwrap().clone() {
         return (status, [(header::WWW_AUTHENTICATE, challenge)]).into_response();
+    }
+    if let Some((status, body)) = s.mcp_body_override.lock().unwrap().clone() {
+        return (status, [(header::CONTENT_TYPE, "application/json")], body).into_response();
     }
     let valid = format!("Bearer {}", s.valid_access.lock().unwrap());
     if auth != valid || valid == "Bearer " || s.mcp_always_unauthorized.load(Ordering::SeqCst) {

@@ -323,6 +323,7 @@ fun describeRemoteBrowserUnavailable(reason: String, surface: RemoteBrowserSurfa
             R.string.w11f_remote_unavailable_stopped
         },
     )
+    REMOTE_BROWSER_FINISHED_REASON -> Wave11FText.Res(R.string.b26_live_finished)
     "windowGone" -> Wave11FText.Res(
         if (surface == RemoteBrowserSurface.BROWSER) {
             R.string.w11f_remote_unavailable_tab_closed
@@ -385,6 +386,7 @@ fun remoteBrowserReasonBlocksTakeControl(reason: String?): Boolean {
         reason == "remote_unsupported" ||
         reason == "permission_denied" ||
         reason == "stopped" ||
+        reason == REMOTE_BROWSER_FINISHED_REASON ||
         reason == "windowGone" ||
         reason.startsWith("live_access_")
 }
@@ -432,12 +434,27 @@ interface RemoteBrowserClient {
         input: RemoteBrowserInput,
     )
 
+    /** Presses and releases [key] on the page. The preview's demo pages react to no keys. */
+    suspend fun pressKey(
+        threadId: String,
+        surface: RemoteBrowserSurface,
+        tabId: String?,
+        generation: Long,
+        key: RemoteBrowserKey,
+    ) = Unit
+
     suspend fun openAddress(threadId: String, tabId: String?, url: String): RemoteBrowserOpenResult
+
+    /** Opens [url] in a tab of its own, also when the thread has none yet. Needs no control of another tab. */
+    suspend fun openNewTab(threadId: String, url: String): RemoteBrowserOpenResult = openAddress(threadId, null, url)
 
     suspend fun closeTab(threadId: String, tabId: String) = Unit
 
     suspend fun emergencyStop(threadId: String, surface: RemoteBrowserSurface, reason: String)
 }
+
+/** A failure the app words itself, as [text] in the person's language. [message] is for logs. */
+class LiveViewProblemException(val text: Wave11FText, message: String) : IllegalStateException(message)
 
 /**
  * Structured transport session closure error (RN liveViewControlQueue.ts:68-84).

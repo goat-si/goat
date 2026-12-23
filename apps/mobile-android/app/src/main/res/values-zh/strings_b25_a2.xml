@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b25_cell_blocked">被阻止的调用</string>
+    <string name="b25_cell_blocked_at">被阻止的调用，第 %1$d 行</string>
+    <string name="b25_cell_arguments">参数</string>
+    <string name="b25_cell_done">已完成</string>
+    <string name="b25_clear_relayed">此会话所在的电脑需经由另一台电脑连接，因此无法执行 /clear。</string>
+    <string name="b25_mention_remove">移除 %1$s</string>
+    <string name="b25_model_switch_waits">本轮结束后将切换到 %1$s。</string>
+    <string name="b25_model_switch_now">立即切换</string>
+    <string name="b25_model_switch_cancel">保留当前模型</string>
+    <string name="b25_open_browser">打开浏览器</string>
+    <string name="b25_exit_code">退出代码 %1$d</string>
+    <string name="b25_work_locally_file">无法读取 %1$s，因此未移动任何内容。</string>
+    <string name="b25_work_locally_failed">无法在项目文件夹中启动会话。</string>
+    <string name="b25_restore_created">新增</string>
+    <string name="b25_restore_modified">已更改</string>
+    <string name="b25_restore_deleted">已删除</string>
+    <string name="b25_restore_outside">在 GOAT 之外编辑过，这些编辑将会丢失。</string>
+    <string name="b25_drop_refused">无法添加：%1$s</string>
+    <string name="b25_localhost_elsewhere">%1$s 运行在 %2$s 上，此手机无法访问。请在那台电脑上打开。</string>
+    <string name="b25_work_locally_started">此会话已经开始，因此消息会保留在这里。</string>
+    <string name="b25_work_locally_maybe">这可能已在新会话中开始。请先查看会话列表。如仍要启动，请再次点按“Work locally”。</string>
+    <plurals name="b25_restore_more">
+        <item quantity="other">另有 %d 个文件</item>
+    </plurals>
+</resources>

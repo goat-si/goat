@@ -57,6 +57,39 @@ fn curtain() -> Arc<PrivacyCurtainGate> {
     Arc::new(PrivacyCurtainGate::new())
 }
 
+/// When each observation of a wait for text that never shows began, in ms from its start.
+async fn observation_times(timeout_ms: u64) -> Vec<u128> {
+    let gate = curtain();
+    let started = tokio::time::Instant::now();
+    let times = std::sync::Mutex::new(Vec::new());
+    let out = wait_for_text(
+        "phone.waitFor",
+        "Done",
+        WaitMode::Appear,
+        timeout_ms,
+        || async {
+            times.lock().unwrap().push(started.elapsed().as_millis());
+            observation(labelled("Loading"))
+        },
+        || gate.snapshot("d1"),
+    )
+    .await;
+    assert_eq!(out.error_code.as_deref(), Some("wait_timeout"), "{out:?}");
+    assert_eq!(started.elapsed().as_millis(), u128::from(timeout_ms));
+    times.into_inner().unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_looks_again_soon_and_then_every_quarter_second() {
+    assert_eq!(
+        observation_times(1_100).await,
+        [0, 50, 125, 250, 500, 750, 1_000]
+    );
+    // The deadline cuts a pause short, and nothing is observed at or after it.
+    assert_eq!(observation_times(60).await, [0, 50]);
+    assert_eq!(observation_times(40).await, [0]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn wait_for_returns_the_matching_ref_and_snapshot() {
     let gate = curtain();

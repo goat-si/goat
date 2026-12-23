@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.threads.ComposerAttachHostCalls
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.threads.ComposerFileAttachmentCapability
 import si.goat.mobile.features.liveview.overlay.Wave11FDictationControl
 import si.goat.mobile.features.liveview.overlay.wave11fDictationActive
 import androidx.compose.foundation.layout.Box
@@ -80,6 +83,8 @@ internal fun ThreadComposerSection(
     ref: GoatThreadRef,
     /** Outlives the composition, so a send in progress is not cut off by leaving the thread. */
     scope: CoroutineScope,
+    /** The cards of open requests. They share the height of the other bars. */
+    requests: @Composable () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val feedSliceFlow = remember(feedController) {
@@ -95,6 +100,7 @@ internal fun ThreadComposerSection(
         if (state.hasSnapshot) providerSubagentThread(coreClient, threadKey, feedSlice.canOperateThread) else null
     }
     if (providerSubagent != null) {
+        requests()
         ThreadProviderSubagentBar(
             modelLabel = state.composerSelection.modelLabel.ifBlank { state.title },
             status = stringResource(if (state.isStreaming) R.string.bots_status_running else R.string.bots_status_idle),
@@ -181,6 +187,10 @@ internal fun ThreadComposerSection(
     val pasteController = remember(context, coreClient, viewModel) {
         ThreadComposerPasteController(context, coreClient, viewModel, pasteScope)
     }
+    ThreadComposerDropEffect(isReady = state.hasSnapshot && !state.isSending, scope = pasteScope, paste = pasteController) {
+        val answer = (coreClient as? ComposerAttachHostCalls)?.getComposerFileAttachmentCapability(environmentId)
+        (answer as? CoreValueResult.Success<ComposerFileAttachmentCapability>)?.value?.takeIf { it.supported }?.maxUploadBytes
+    }
     val takeKeysOut: (String) -> ComposerPasteRoute = remember(pasteController, secrets) {
         { text ->
             pasteController.pasteText(secrets.threadKey, text).also {
@@ -189,46 +199,55 @@ internal fun ThreadComposerSection(
         }
     }
 
-    ThreadWorkspaceBannerSlot(
-        coreClient = coreClient,
-        threadKey = threadKey,
-        isOnline = !state.isOffline,
-        canOperateThread = feedSlice.canOperateThread,
-        turnEpoch = state.runBoundaries.lastOrNull(),
+    ThreadBarsColumn(
+        hasOpenRequest = feedSlice.hasOpenRequest,
+        notices = {
+            requests()
+            ThreadWorkspaceBannerSlot(
+                coreClient = coreClient,
+                threadKey = threadKey,
+                isOnline = !state.isOffline,
+                canOperateThread = feedSlice.canOperateThread,
+                turnEpoch = state.runBoundaries.lastOrNull(),
+            )
+            ThreadComputerUseGrantSlot(
+                coreClient = coreClient, threadKey = threadKey, isActive = state.isStreaming && !state.isOffline, canOperateThread = feedSlice.canOperateThread,
+                turnEpoch = state.runBoundaries.lastOrNull()?.runId, newestUse = remember(state.items) { newestComputerUse(state.items) },
+                onProblem = viewModel::showFeedback,
+            )
+            ThreadOperationalBanners(
+                operations = operations,
+                coreClient = coreClient,
+                ref = ref,
+                state = state,
+                canOperateThread = feedSlice.canOperateThread,
+                hasOpenRequest = feedSlice.hasOpenRequest,
+                showsUsageLimitCard = feedSlice.hasUsageLimitCard,
+                onChangeModel = viewModel::openModelPicker,
+                onStop = viewModel::stopRun,
+            )
+        },
+        line = {
+            ThreadStatusLineSlot(
+                operations = operations, coreClient = coreClient, ref = ref, state = state,
+                canOperateThread = feedSlice.canOperateThread, navigator = si.goat.mobile.navigation.LocalGoatNavigator.current,
+            )
+        },
+        queue = {
+            ThreadQueueStripSlot(
+                coreClient = coreClient,
+                isRunning = state.isStreaming,
+                onFeedback = viewModel::showFeedback,
+                outbox = state.outbox,
+                heldTurnId = feedSlice.heldTurnId,
+                canOperateThread = feedSlice.canOperateThread,
+                controlCoordinator = controlCoordinator,
+                onCancelOutbox = viewModel::cancelOutbox,
+            )
+            ThreadCompactBeforeSendNotice(compactFirst)
+            ThreadModelSwitchHoldNotice(viewModel.modelSwitchHold)
+        },
     )
-
-    ThreadComputerUseGrantSlot(
-        coreClient = coreClient, threadKey = threadKey, isActive = state.isStreaming && !state.isOffline, canOperateThread = feedSlice.canOperateThread,
-        turnEpoch = state.runBoundaries.lastOrNull()?.runId, onProblem = viewModel::showFeedback,
-    )
-
-    ThreadOperationalBannersSlot {
-        ThreadOperationalBanners(
-            operations = operations,
-            coreClient = coreClient,
-            ref = ref,
-            state = state,
-            canOperateThread = feedSlice.canOperateThread,
-            hasOpenRequest = feedSlice.hasOpenRequest,
-            showsUsageLimitCard = feedSlice.hasUsageLimitCard,
-            navigator = si.goat.mobile.navigation.LocalGoatNavigator.current,
-            onChangeModel = viewModel::openModelPicker,
-            onStop = viewModel::stopRun,
-        )
-    }
-
-    ThreadQueueStripSlot(
-        coreClient = coreClient,
-        isRunning = state.isStreaming,
-        onFeedback = viewModel::showFeedback,
-        outbox = state.outbox,
-        heldTurnId = feedSlice.heldTurnId,
-        canOperateThread = feedSlice.canOperateThread,
-        controlCoordinator = controlCoordinator,
-        onCancelOutbox = viewModel::cancelOutbox,
-    )
-
-    ThreadCompactBeforeSendNotice(compactFirst)
 
     ThreadComposerSecretsSlot(secrets, state.draftText, state.isSending, rememberSecretProviders(coreClient, ref.environmentId), viewModel::updateDraftText, viewModel::showFeedback)
 
@@ -244,6 +263,7 @@ internal fun ThreadComposerSection(
         ThreadComposerBar(
             state = composerState, onDraftChange = viewModel::updateDraftText, onSend = send, onAlternateSend = sendAlternate,
             onPasteImageUris = pasteController::paste,
+            onSelectionChange = viewModel::updateComposerCursor,
             onStop = viewModel::stopRun, onOpenModelPicker = viewModel::openModelPicker, onRemoveAttachment = viewModel::removeAttachment,
             attachButton = {
                 ComposerAttachmentMenuButton(

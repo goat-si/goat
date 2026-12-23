@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.BotRunStatus
 import si.goat.mobile.core.models.BotSummary
@@ -12,6 +13,7 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.HostStatusRecord
 import si.goat.mobile.core.rpc.PoolOwnerRecord
 import si.goat.mobile.features.bots.pool.BotHostStatusStore
+import si.goat.mobile.features.bots.editor.BotTools
 
 internal data class LiveBotChatTabRecord(
     val tabId: String,
@@ -41,7 +43,20 @@ internal data class LiveBotProfile(
     val defaultWorkMachineId: String? = null,
     /** The fast reply settings as sent; null when the bot has none, or when a relaying computer left them out. */
     val fastRouting: JSONObject? = null,
+    /** The backup models exactly as sent, options and consent included. The computer leaves an empty list and a false flag out. */
+    val approvedFallbacks: JSONArray = JSONArray(),
+    val excludeSharedMemory: Boolean = false,
+    val tools: BotTools = BotTools(),
+    /** The cache settings as sent. Null for a bot that has none. */
+    val cachePolicy: JSONObject? = null,
 )
+
+/** The threads of a bot's own chats, closed ones too, and [open], which counts before the profile arrives. */
+internal fun LiveBotProfile?.chatThreadIds(open: String?): Set<String> = buildSet {
+    open?.let(::add)
+    this@chatThreadIds?.session?.takeIf { it.isNotBlank() }?.let { add(LiveGoatBotFullSupport.stripRawThreadId(it)) }
+    this@chatThreadIds?.chatTabs?.forEach { add(LiveGoatBotFullSupport.stripRawThreadId(it.threadId)) }
+}
 
 internal fun parseBotModelSelectionJson(raw: String?): ParsedBotModelSelection? =
     LiveGoatBotModelSelection.parseModelSelectionWithDescriptors(raw, descriptors = null)
@@ -96,6 +111,10 @@ internal fun parseLiveBotProfile(row: JSONObject): LiveBotProfile? {
         finalConfirm = row.optBoolean("finalConfirm", false),
         defaultWorkMachineId = row.string("defaultWorkMachineId"),
         fastRouting = row.optJSONObject("fastRouting"),
+        approvedFallbacks = row.optJSONArray("approvedFallbacks") ?: JSONArray(),
+        excludeSharedMemory = row.optBoolean("excludeSharedMemory", false),
+        tools = BotTools.of(row.optJSONObject("tools")),
+        cachePolicy = row.optJSONObject("cachePolicy"),
     )
 }
 
@@ -663,8 +682,11 @@ internal object BotFaceContractBridge {
         return deriveBotFaceFallback(botId)
     }
 
+    /** The hex of a saved color: a name of the palette, or a hex with 3 or 6 digits (packages/bot-face/src/shapes.ts resolveFaceColorHex). Null for anything else. */
     internal fun isExplicitHexColor(raw: String?): String? {
-        val trimmed = raw?.trim().orEmpty()
+        val saved = raw?.trim().orEmpty()
+        COLORS.firstOrNull { it.first.equals(saved, ignoreCase = true) }?.let { return it.second }
+        val trimmed = if (saved.length == 4 && saved[0] == '#') "#" + saved.drop(1).map { "$it$it" }.joinToString("") else saved
         if (trimmed.length != 7 || trimmed[0] != '#') return null
         for (i in 1..6) {
             val c = trimmed[i]

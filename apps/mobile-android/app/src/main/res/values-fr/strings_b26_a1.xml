@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b26_terminal_close_row_a11y">Fermer le terminal %1$s</string>
+    <string name="b26_terminal_close_title">Fermer le terminal « %1$s » ?</string>
+    <string name="b26_terminal_close_body">Le processus en cours s’arrête et son historique est effacé.</string>
+    <string name="b26_terminal_close_exited">Fermer tous les terminaux terminés (%1$d)</string>
+    <string name="b26_terminal_close_exited_title">Fermer tous les terminaux terminés (%1$d) ?</string>
+    <string name="b26_terminal_close_exited_body">Leur historique est effacé.</string>
+    <string name="b26_terminal_close_exited_body_machines">Leur historique sur %1$s est effacé.</string>
+    <string name="b26_terminal_close_not_allowed">Ce téléphone peut seulement voir les terminaux de %1$s. Autorisez-y le contrôle des terminaux pour les fermer.</string>
+    <string name="b26_terminal_close_not_allowed_here">Ce téléphone peut seulement voir les terminaux de cet ordinateur. Autorisez-y le contrôle des terminaux pour les fermer.</string>
+    <string name="b26_terminal_close_failed">Impossible de fermer %1$s. %2$s</string>
+    <string name="b26_terminal_close_some_failed">Terminaux qui n’ont pas pu être fermés : %1$d</string>
+    <string name="b26_terminal_link_refused">GOAT n’ouvre pas les liens de jumelage ou d’approbation depuis un terminal.</string>
+    <string name="b26_that_computer">son ordinateur</string>
+    <string name="b26_live_no_tabs">Aucun onglet ouvert</string>
+    <string name="b26_live_no_window">Aucune fenêtre ouverte</string>
+    <string name="b26_live_no_window_detail">Quand l’agent en ouvre une, elle s’affiche ici.</string>
+    <string name="b26_live_finished">L’agent a terminé.</string>
+    <string name="b26_live_controls_browser">Contrôle le navigateur</string>
+    <string name="b26_live_controls_desktop">Contrôle l’écran</string>
+    <string name="b26_live_controls_phone">Contrôle un appareil</string>
+    <string name="b26_live_unreachable">L’ordinateur n’est pas joignable pour le moment.</string>
+    <string name="b26_device_remove_from_thread">Retirer du fil</string>
+    <string name="b26_device_remove_unsupported">Le GOAT de cet ordinateur ne peut pas encore retirer un appareil d’un fil. Mettez-le à jour ou retirez l’appareil là-bas.</string>
+    <string name="b26_device_remove_failed">Impossible de retirer l’appareil de ce fil.</string>
+    <string name="b26_task_app_event">Événement d’une app</string>
+    <string name="b26_task_unknown_trigger">Un déclencheur que cette app ne connaît pas</string>
+    <string name="b26_task_read_only">Configurée sur l’ordinateur. Ici, vous pouvez seulement la mettre en pause et la reprendre.</string>
+    <string name="b26_task_bot">Bot</string>
+    <string name="b26_task_no_bot">Aucun bot</string>
+    <string name="b26_task_bot_footer">Confiez la tâche à un bot et il répondra dans sa propre discussion.</string>
+    <string name="b26_live_no_history">L’ordinateur n’a pas encore été utilisé dans ce fil.</string>
+    <string name="b26_device_input_needs_stream">Les touchers et les boutons n’atteignent pas cet appareil pour le moment.</string>
+    <string name="b26_device_no_picture">Pas encore d’image de l’appareil.</string>
+    <string name="b26_device_unsupported">Le GOAT de cet ordinateur ne le permet pas encore depuis un téléphone. Mettez-le à jour ou utilisez l’appareil là-bas.</string>
+    <string name="b26_device_list_failed">Impossible de charger les appareils.</string>
+</resources>

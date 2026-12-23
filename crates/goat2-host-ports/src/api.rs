@@ -127,6 +127,21 @@ pub struct TransferStates {
         std::collections::BTreeMap<String, goat2_contracts::GoogleAiTransferPolicyState>,
 }
 
+/// Who sent a sealed secret frame, as the connection authenticated it.
+#[derive(Debug, Clone)]
+pub enum SealedSender {
+    /// The window of this computer. Like the next two it has no device key.
+    LocalWindow,
+    /// A temporary web session, over an encrypted Pen session.
+    WebSession,
+    /// A browser that this host cannot place.
+    Browser,
+    Phone {
+        id: String,
+        noise_pub: String,
+    },
+}
+
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
@@ -287,6 +302,15 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> CommandReply {
         let _ = (conn_id, conn_alive);
         self.command(command).await
+    }
+    /// open_secret_intake and answer_secret_envelope, with the sender that the connection authenticated. The other
+    /// command entries refuse both frames, because they do not know it.
+    async fn sealed_secret_command(&self, sender: SealedSender, command: Command) -> CommandReply {
+        let _ = (sender, command);
+        Err(command_error(
+            Reason::NotAvailable,
+            "sealed answers are not available on this machine",
+        ))
     }
     /// Phone commands carry a trusted transport identity, never a client-supplied flag.
     /// Hosts that do not implement phone workspace authorization fail closed for rebinds.
@@ -1293,6 +1317,9 @@ pub trait McpHost: Send + Sync + 'static {
     fn call_busy(&self) -> Option<Box<dyn std::any::Any + Send>> {
         None
     }
+    /// Sees what a read tool is about to hand its caller, so a thread that is shown another
+    /// thread's private connector content counts as holding it.
+    fn note_read_result(&self, _caller: &Caller, _value: &serde_json::Value) {}
     /// Whether bot proposal tools are enabled on this host.
     fn bot_proposals_enabled(&self) -> bool {
         false
@@ -1332,9 +1359,23 @@ pub trait McpHost: Send + Sync + 'static {
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// Keep one tool answer of the thread as the file `name` in its scratch folder, under the thread
+    /// store's write gate, and answer the path. The caller removed secrets from `text` first
+    /// ([McpHost::redact_untrusted_value]). Blocking. None: nothing was kept.
+    fn write_tool_output(
+        &self,
+        _thread: &ThreadId,
+        _name: &str,
+        _text: &str,
+    ) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Redact host vault secrets and live approval values from an untrusted JSON value before
     /// returning it over MCP resource reads (`goat://mcp/events*`, etc.).
     fn redact_untrusted_value(&self, _value: &mut serde_json::Value) {}
+    /// From now until the host stops, a cell of this thread may return memory text or the reply to a
+    /// request sent with a secret: [McpHost::save_long_output] keeps nothing of it.
+    fn mark_private_cells(&self, _thread: &ThreadId) {}
     /// Keeps the whole of a tool output that is too long to show, where this thread's agent can read
     /// it. None when it may not read this machine's files, or nothing was saved.
     fn save_long_output(
@@ -2092,7 +2133,8 @@ pub trait McpHost: Send + Sync + 'static {
     /// `schedule.update`, `schedule.delete`, `schedule.run`): enforces run fence, hard-blocks
     /// recursive `schedule.create` from scheduled task runs, enforces privilege ceilings, and
     /// opens an inline dock approval request for `ApprovalRequired` callers without burning
-    /// `clientRequestId`.
+    /// `clientRequestId`. `event_driven`: the call asks for a webhook or app event trigger, which
+    /// only the person may set up.
     #[allow(clippy::result_large_err)]
     async fn authorize_schedule_write(
         &self,
@@ -2100,8 +2142,15 @@ pub trait McpHost: Send + Sync + 'static {
         path: &str,
         target_task_id: Option<&str>,
         mutates_execution: bool,
+        event_driven: bool,
     ) -> Result<(), SurfaceResult> {
-        let _ = (caller, path, target_task_id, mutates_execution);
+        let _ = (
+            caller,
+            path,
+            target_task_id,
+            mutates_execution,
+            event_driven,
+        );
         Ok(())
     }
     /// `environment.settings_read`: read host settings (redacted; person-only values omitted).
@@ -2278,6 +2327,16 @@ pub trait McpHost: Send + Sync + 'static {
             ErrorCode::Unavailable,
             "not_supported",
             "provider.set_default is not supported here",
+            false,
+        )
+    }
+    /// provider.use: choose the account new work of a driver uses when it names none.
+    async fn provider_use(&self, caller: &Caller, args: ProviderUseArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "provider.use is not supported here",
             false,
         )
     }

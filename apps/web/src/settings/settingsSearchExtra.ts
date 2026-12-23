@@ -6,14 +6,18 @@ import {
   SETTINGS_BOTS_CHANNELS_PATH,
   SETTINGS_BROWSER_PATH,
   SETTINGS_COMPUTER_USE_PATH,
+  SETTINGS_DEVELOPER_PATH,
+  SETTINGS_DEVICES_PATH,
   SETTINGS_FLEET_PATH,
   SETTINGS_GENERAL_PATH,
   SETTINGS_MACHINES_PATH,
   SETTINGS_MEMORY_STORAGE_PATH,
+  SETTINGS_NOTIFICATIONS_LEGACY_PATH,
   SETTINGS_PROJECTS_GIT_PATH,
   SETTINGS_PROVIDERS_PATH,
   SETTINGS_SECRETS_PATH,
   SETTINGS_SECURITY_SYSTEM_PATH,
+  SETTINGS_SKILLS_MCP_PATH,
 } from "./SettingsMode.tsx";
 import {
   defineSettingsSearchEntry,
@@ -31,6 +35,7 @@ interface ExtraEntrySpec {
   readonly targetId?: string;
   readonly keywords: ReadonlyArray<string>;
   readonly macOnly?: boolean;
+  readonly certTrustOnly?: boolean;
 }
 
 function defineExtraEntry(spec: ExtraEntrySpec): SettingsSearchEntry {
@@ -38,6 +43,20 @@ function defineExtraEntry(spec: ExtraEntrySpec): SettingsSearchEntry {
     ...spec,
     scope: "page",
   });
+}
+
+type PageRow = Pick<ExtraEntrySpec, "titleKey" | "descriptionKey" | "keywords" | "certTrustOnly"> & {
+  /** The id of the rendered row, which is also the entry id unless one is given. */
+  readonly targetId: string;
+  readonly id?: string;
+};
+
+/** Rows of one Settings page, named by the strings the rows themselves show. */
+function pageRows(
+  page: Pick<ExtraEntrySpec, "path" | "pageLabelKey" | "sectionKey">,
+  rows: ReadonlyArray<PageRow>,
+): ReadonlyArray<SettingsSearchEntry> {
+  return rows.map((row) => defineExtraEntry({ ...page, ...row, id: row.id ?? row.targetId }));
 }
 
 export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> = [
@@ -98,6 +117,7 @@ export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     path: SETTINGS_APPEARANCE_PATH,
     pageLabelKey: "settings.section.appearance",
     targetId: "font-smoothing",
+    macOnly: true,
     keywords: ["typography", "font", "text", "grayscale", "anti aliasing", "antialiasing", "macos", "thin"],
   }),
   defineExtraEntry({
@@ -109,16 +129,6 @@ export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     pageLabelKey: "settings.section.appearance",
     targetId: "word-wrap",
     keywords: ["typography", "wrap", "soft wrap", "long lines", "code blocks", "diffs"],
-  }),
-  defineExtraEntry({
-    id: "provider-health-interval",
-    titleKey: "settings.search.providerHealthChecks.title",
-    descriptionKey: "settings.search.providerHealthChecks.description",
-    sectionKey: "settings.section.providers",
-    path: SETTINGS_PROVIDERS_PATH,
-    pageLabelKey: "settings.section.providers",
-    targetId: "provider-health-interval",
-    keywords: ["refresh", "availability", "versions", "auth", "models", "background", "probes", "interval"],
   }),
   defineExtraEntry({
     id: "thread-notifications",
@@ -167,7 +177,8 @@ export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     sectionKey: "settings.section.storage",
     path: SETTINGS_MEMORY_STORAGE_PATH,
     pageLabelKey: "settings.section.memoryStorage",
-    targetId: "storage-worktree-keep-when",
+    // The row has no id of its own, so this opens the Worktrees section that holds it.
+    targetId: "storage-worktrees",
     keywords: ["worktree", "local changes", "uncommitted", "keep", "cleanup"],
   }),
   defineExtraEntry({
@@ -197,7 +208,7 @@ export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     sectionKey: "settings.section.fleet",
     path: SETTINGS_FLEET_PATH,
     pageLabelKey: "settings.section.fleet",
-    targetId: "routing",
+    targetId: "fleet-routing-panel",
     keywords: ["fleet", "tailscale", "proxy", "routing", "relay", "remote mcp", "tailnet"],
   }),
   defineExtraEntry({
@@ -207,7 +218,7 @@ export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     sectionKey: "settings.section.fleet",
     path: SETTINGS_FLEET_PATH,
     pageLabelKey: "settings.section.fleet",
-    targetId: "analysis",
+    targetId: "fleet-analysis-panel",
     keywords: ["fleet", "analysis", "threads", "load", "cordon", "drain"],
   }),
   defineExtraEntry({
@@ -428,4 +439,303 @@ export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     targetId: "vault-passkeys",
     keywords: ["passkeys", "passkey", "webauthn", "touch id", "biometric", "vault", "password", "패스키", "생체인증", "볼트", "비밀번호"],
   }),
+  ...pageRows({ path: SETTINGS_APPEARANCE_PATH, pageLabelKey: "settings.section.appearance", sectionKey: "settings.appearance.themeSection" }, [
+    {
+      targetId: "theme-mode",
+      titleKey: "settings.appearance.mode.title",
+      descriptionKey: "settings.appearance.mode.description",
+      keywords: ["theme", "dark mode", "light mode", "system", "색상 모드", "다크 모드", "라이트 모드", "테마"],
+    },
+    {
+      targetId: "color-palette",
+      titleKey: "settings.appearance.palette.title",
+      descriptionKey: "settings.appearance.palette.description",
+      keywords: ["theme", "palette", "colors", "accent", "색상 테마", "팔레트", "색상"],
+    },
+    {
+      targetId: "theme-search",
+      titleKey: "settings.appearance.openVsx.title",
+      descriptionKey: "settings.appearance.openVsx.description",
+      keywords: ["open vsx", "vs code theme", "community", "download theme", "커뮤니티 테마", "테마 검색"],
+    },
+    {
+      targetId: "theme-import",
+      titleKey: "settings.appearance.import.title",
+      descriptionKey: "settings.appearance.import.description",
+      keywords: ["vs code theme", "json", "upload", "import", "테마 가져오기", "가져오기"],
+    },
+    {
+      targetId: "appearance-prompt",
+      titleKey: "settings.appearance.prompt.title",
+      descriptionKey: "settings.appearance.prompt.description",
+      keywords: ["customize", "prompt", "toolbar", "layout", "look", "프롬프트로 꾸미기", "꾸미기"],
+    },
+    {
+      targetId: "agent-theme-writes",
+      titleKey: "settings.appearance.agentThemes.title",
+      descriptionKey: "settings.appearance.agentThemes.description",
+      keywords: ["agent themes", "allow", "permission", "에이전트 테마", "테마 변경 허용"],
+    },
+    {
+      targetId: "appearance-history",
+      titleKey: "settings.appearance.history.title",
+      descriptionKey: "settings.appearance.history.description",
+      keywords: ["recent themes", "undo", "restore", "최근 테마", "테마 기록"],
+    },
+    {
+      targetId: "appearance-reset",
+      titleKey: "settings.appearance.reset.title",
+      descriptionKey: "settings.appearance.reset.description",
+      keywords: ["reset", "default look", "초기화", "기본값", "모양 초기화"],
+    },
+    {
+      targetId: "high-contrast",
+      titleKey: "settings.appearance.highContrast.title",
+      descriptionKey: "settings.appearance.highContrast.description",
+      keywords: ["contrast", "accessibility", "a11y", "고대비", "대비"],
+    },
+    {
+      targetId: "diff-color-scheme",
+      titleKey: "settings.appearance.diffColors.title",
+      descriptionKey: "settings.appearance.diffColors.description",
+      keywords: ["diff", "color blind", "added", "removed", "diff 색상", "색맹", "색약"],
+    },
+  ]),
+  ...pageRows({ path: SETTINGS_APPEARANCE_PATH, pageLabelKey: "settings.section.appearance", sectionKey: "settings.appearance.interfaceSection" }, [
+    {
+      targetId: "chat-width",
+      titleKey: "settings.appearance.chatWidth.title",
+      descriptionKey: "settings.appearance.chatWidth.description",
+      keywords: ["chat width", "column", "transcript", "wide", "읽기 너비", "채팅 너비", "너비"],
+    },
+    {
+      targetId: "bot-fold-long-answers",
+      titleKey: "settings.appearance.botFold.title",
+      descriptionKey: "settings.appearance.botFold.description",
+      keywords: ["fold", "collapse", "show more", "long answers", "긴 답변 접기", "접기"],
+    },
+  ]),
+  ...pageRows({ path: SETTINGS_APPEARANCE_PATH, pageLabelKey: "settings.section.appearance", sectionKey: "settings.appearance.motionSection" }, [
+    {
+      targetId: "reduced-motion",
+      titleKey: "settings.appearance.reducedMotion.title",
+      descriptionKey: "settings.appearance.reducedMotion.description",
+      keywords: ["reduced motion", "animation", "accessibility", "동작 줄이기", "애니메이션"],
+    },
+  ]),
+  ...pageRows({ path: SETTINGS_NOTIFICATIONS_LEGACY_PATH, pageLabelKey: "settings.section.general", sectionKey: "settings.notifications.sectionTitle" }, [
+    {
+      targetId: "thread-alerts",
+      titleKey: "settings.notifications.threadAlertsTitle",
+      descriptionKey: "settings.notifications.threadAlertsDescription",
+      keywords: ["alerts", "needs you", "results", "approvals", "스레드 알림", "승인"],
+    },
+    {
+      targetId: "notification-sound-completed",
+      titleKey: "settings.notifications.soundCompletedTitle",
+      descriptionKey: "settings.notifications.soundCompletedDescription",
+      keywords: ["sound", "chime", "done", "완료 소리", "알림음", "소리"],
+    },
+    {
+      targetId: "notification-sound-needs-input",
+      titleKey: "settings.notifications.soundNeedsInputTitle",
+      descriptionKey: "settings.notifications.soundNeedsInputDescription",
+      keywords: ["sound", "chime", "approval", "입력 필요 소리", "알림음", "소리"],
+    },
+    {
+      targetId: "test-notification",
+      titleKey: "settings.notifications.test.rowTitle",
+      descriptionKey: "settings.notifications.test.description",
+      keywords: ["test", "check", "send", "테스트 알림", "알림 확인"],
+    },
+    {
+      targetId: "goat-bot-alerts",
+      titleKey: "settings.notifications.botSectionTitle",
+      descriptionKey: "settings.search.botAlerts.description",
+      keywords: ["bot alerts", "bots", "봇 알림"],
+    },
+  ]),
+  ...pageRows({ path: SETTINGS_NOTIFICATIONS_LEGACY_PATH, pageLabelKey: "settings.section.general", sectionKey: "settings.notifications.hostSectionTitle" }, [
+    {
+      targetId: "quiet-hours",
+      titleKey: "settings.notifications.quietHoursTitle",
+      descriptionKey: "settings.notifications.quietHoursDescription",
+      keywords: ["do not disturb", "dnd", "mute", "schedule", "방해 금지", "조용한 시간", "음소거"],
+    },
+    {
+      targetId: "turn-complete-notifications",
+      titleKey: "settings.notifications.turnCompleteTitle",
+      descriptionKey: "settings.notifications.turnCompleteDescription",
+      keywords: ["finished", "completed", "done", "완료 알림", "완료된 턴"],
+    },
+    {
+      targetId: "agent-notification-scope",
+      titleKey: "settings.notifications.agentsTitle",
+      descriptionKey: "settings.notifications.agentsDescription",
+      keywords: ["all agents", "only my agents", "scope", "내 에이전트", "알림 범위"],
+    },
+    {
+      targetId: "phone-only-when-away",
+      titleKey: "settings.notifications.phoneAwayTitle",
+      descriptionKey: "settings.notifications.phoneAwayDescription",
+      keywords: ["phone", "mobile", "push", "away", "휴대폰 알림", "자리 비움", "푸시"],
+    },
+    {
+      targetId: "held-escalation-delay",
+      titleKey: "settings.notifications.heldEscalationTitle",
+      descriptionKey: "settings.notifications.heldEscalationDescription",
+      keywords: ["delay", "grace", "wait", "escalate", "phone", "알림 지연", "대기 시간"],
+    },
+    {
+      targetId: "hide-notification-previews",
+      titleKey: "settings.notifications.hidePreviewsTitle",
+      descriptionKey: "settings.notifications.hidePreviewsDescription",
+      keywords: ["preview", "privacy", "snippet", "알림 미리보기"],
+    },
+  ]),
+  ...pageRows({ path: SETTINGS_GENERAL_PATH, pageLabelKey: "settings.section.general", sectionKey: "settings.section.voice" }, [
+    {
+      targetId: "voice",
+      id: "voice-byok",
+      titleKey: "settings.search.voiceByok.title",
+      descriptionKey: "settings.search.voiceByok.description",
+      keywords: ["byok", "api key", "elevenlabs", "openai", "gemini", "grok", "xai", "live voice", "text to speech", "tts", "stt", "음성 키", "실시간 음성"],
+    },
+  ]),
+  ...pageRows({ path: SETTINGS_GENERAL_PATH, pageLabelKey: "settings.section.general", sectionKey: "settings.general.sidebar.sectionTitle" }, [
+    {
+      targetId: "sidebar-view",
+      titleKey: "settings.general.sidebar.viewTitle",
+      descriptionKey: "settings.general.sidebar.viewDescription",
+      keywords: ["sidebar", "activity", "projects", "group", "사이드바 보기", "사이드바"],
+    },
+    {
+      targetId: "sidebar-row-layout",
+      titleKey: "settings.general.sidebar.rowLayoutTitle",
+      descriptionKey: "settings.general.sidebar.rowLayoutDescription",
+      keywords: ["sidebar", "density", "one line", "two lines", "compact", "행 레이아웃", "한 줄", "두 줄"],
+    },
+  ]),
+  ...pageRows({ path: SETTINGS_GENERAL_PATH, pageLabelKey: "settings.section.general", sectionKey: "settings.general.section.textGeneration" }, [
+    {
+      targetId: "source-control-writing-style",
+      titleKey: "settings.general.sourceControl.title",
+      descriptionKey: "settings.search.writingStyle.description",
+      keywords: ["commit message", "conventional commits", "pull request", "style", "커밋 메시지", "커밋"],
+    },
+    {
+      targetId: "follow-change-request-templates",
+      titleKey: "settings.general.sourceControl.templatesTitle",
+      descriptionKey: "settings.general.sourceControl.templatesDescription",
+      keywords: ["template", "pull request", "pr template", "merge request", "템플릿", "풀 리퀘스트"],
+    },
+  ]),
+  ...pageRows({ path: SETTINGS_GENERAL_PATH, pageLabelKey: "settings.section.general", sectionKey: "settings.general.related.title" }, [
+    {
+      targetId: "related-help-docs",
+      titleKey: "help.docs.dialogTitle",
+      descriptionKey: "help.docs.dialogSubtitle",
+      keywords: ["help", "docs", "guide", "support", "manual", "도움말", "가이드", "사용법"],
+    },
+    {
+      targetId: "related-report-problem",
+      titleKey: "help.report.dialogTitle",
+      descriptionKey: "help.report.dialogSubtitle",
+      keywords: ["bug", "report", "issue", "feedback", "support", "문제 신고", "버그", "피드백"],
+    },
+  ]),
+  ...pageRows({ path: SETTINGS_GENERAL_PATH, pageLabelKey: "settings.section.general", sectionKey: "welcome.flow.dialog" }, [
+    {
+      targetId: "welcome-replay",
+      titleKey: "welcome.flow.dialog",
+      descriptionKey: "welcome.flow.greeting",
+      keywords: ["welcome", "onboarding", "intro", "replay", "tour", "환영", "온보딩", "시작 안내"],
+    },
+  ]),
+  ...pageRows({ path: SETTINGS_SKILLS_MCP_PATH, pageLabelKey: "settings.section.skillsMcp", sectionKey: "settings.section.skillsMcp" }, [
+    {
+      targetId: "connectors-hub",
+      titleKey: "settings.connectors.hubTitle",
+      descriptionKey: "settings.search.connectorsHub.description",
+      keywords: ["connectors", "notion", "linear", "figma", "google workspace", "integrations", "커넥터", "연동", "노션"],
+    },
+    {
+      targetId: "mcp-servers",
+      titleKey: "settings.skillsMcp.mcpTitle",
+      descriptionKey: "settings.search.mcpServers.description",
+      keywords: ["mcp", "server", "external tools", "stdio", "mcp 서버", "외부 도구"],
+    },
+    {
+      targetId: "global-skills",
+      titleKey: "settings.skillsMcp.globalSkillsTitle",
+      descriptionKey: "settings.search.globalSkills.description",
+      keywords: ["skills", "skill.md", "disable", "전역 스킬", "스킬"],
+    },
+    {
+      targetId: "agent-tools",
+      titleKey: "settings.skillsMcp.agentToolsTitle",
+      descriptionKey: "settings.search.agentTools.description",
+      keywords: ["tools", "built-in skills", "tool list", "에이전트 도구", "기본 스킬", "도구"],
+    },
+  ]),
+  ...pageRows({ path: SETTINGS_COMPUTER_USE_PATH, pageLabelKey: "settings.section.computerUse", sectionKey: "settings.section.computerUse" }, [
+    {
+      targetId: "computer-use-screen-capture",
+      titleKey: "settings.computerUse.screenCapture.title",
+      descriptionKey: "settings.computerUse.screenCapture.description",
+      keywords: ["screenshot", "capture", "pixels", "accessibility tree", "화면 캡처", "스크린샷"],
+    },
+  ]),
+  ...pageRows({ path: SETTINGS_DEVICES_PATH, pageLabelKey: "settings.section.phoneDevices", sectionKey: "settings.deviceSettings.agentCardTitle" }, [
+    {
+      targetId: "device-block-sensitive-apps",
+      titleKey: "settings.deviceSettings.blockSensitiveAppsTitle",
+      descriptionKey: "settings.deviceSettings.blockSensitiveAppsDescription",
+      keywords: ["banking", "wallet", "password apps", "block", "민감한 앱", "은행 앱", "앱 차단"],
+    },
+    {
+      targetId: "device-phone-secure-screen-curtain",
+      titleKey: "settings.deviceSettings.phoneSecureScreenCurtainTitle",
+      descriptionKey: "settings.deviceSettings.phoneSecureScreenCurtainDescription",
+      keywords: ["flag_secure", "secure screen", "curtain", "android", "화면 가리기"],
+    },
+  ]),
+  ...pageRows({ path: SETTINGS_MEMORY_STORAGE_PATH, pageLabelKey: "settings.section.memoryStorage", sectionKey: "settings.section.storage" }, [
+    {
+      targetId: "storage-disk-usage",
+      titleKey: "settings.search.diskUsage.title",
+      descriptionKey: "settings.search.diskUsage.description",
+      keywords: ["disk", "free space", "storage", "size", "디스크 사용량", "남은 공간", "용량"],
+    },
+    {
+      targetId: "storage-worktree-rules",
+      titleKey: "settings.storage.worktreeRules.title",
+      descriptionKey: "settings.storage.worktreeRules.description",
+      keywords: ["worktree", "agent rules", "instructions", "워크트리 규칙", "에이전트 규칙"],
+    },
+  ]),
+  ...pageRows({ path: SETTINGS_DEVELOPER_PATH, pageLabelKey: "settings.section.securitySystem", sectionKey: "settings.section.developer" }, [
+    {
+      targetId: "developer-providers",
+      titleKey: "settings.developer.providersTitle",
+      descriptionKey: "settings.search.developerProviders.description",
+      keywords: ["provider health", "status", "diagnostics", "프로바이더 상태", "진단"],
+    },
+    {
+      targetId: "developer-snapshot",
+      titleKey: "settings.developer.snapshotTitle",
+      descriptionKey: "settings.developer.snapshotDescription",
+      keywords: ["diagnostics", "copy json", "support", "debug", "진단 스냅샷", "진단 복사"],
+    },
+  ]),
+  ...pageRows({ path: SETTINGS_SECURITY_SYSTEM_PATH, pageLabelKey: "settings.section.securitySystem", sectionKey: "settings.section.secrets" }, [
+    {
+      targetId: "certificates",
+      id: "cert-trust",
+      certTrustOnly: true,
+      titleKey: "settings.certTrust.title",
+      descriptionKey: "settings.certTrust.description",
+      keywords: ["certificate", "https", "ssl", "tls", "self-signed", "localhost", "revoke", "인증서", "인증서 신뢰", "로컬 https"],
+    },
+  ]),
 ];

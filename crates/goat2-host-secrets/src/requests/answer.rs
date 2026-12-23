@@ -10,7 +10,7 @@ impl SecretRequests {
         let SecretRequestAnswerInput {
             thread_id,
             request_id,
-            answer,
+            mut answer,
         } = input;
         let entry = self
             .ledger
@@ -159,15 +159,18 @@ impl SecretRequests {
         // answer left without a record (a crash, or a removal that failed): this answer's value
         // replaces it (final review 6; v1 kept the old one, :244-245).
         if !declined {
-            let value = match answer {
+            let value = match &mut answer {
                 SecretRequestAnswer::Reference { .. } => reference_value
                     .ok_or(Reason::ReferenceUnreadable)?
                     .into_inner(),
-                SecretRequestAnswer::Save { secret } => secret,
+                SecretRequestAnswer::Save { secret } => std::mem::take(secret),
                 SecretRequestAnswer::SaveLogin {
                     username, password, ..
-                } => serde_json::to_string(&LoginItem { username, password })
-                    .map_err(|_| Reason::StoreFailed)?,
+                } => serde_json::to_string(&LoginItem {
+                    username: std::mem::take(username),
+                    password: std::mem::take(password),
+                })
+                .map_err(|_| Reason::StoreFailed)?,
                 SecretRequestAnswer::SaveCard { .. } => {
                     let card = card.ok_or(Reason::InvalidCard)?;
                     serde_json::to_string(&CardItem {

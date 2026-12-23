@@ -11,15 +11,26 @@ struct WaitingMessages: Equatable, Sendable {
 }
 
 /// A `start_thread` command, ready to be sent, and sent again unchanged.
-struct LocalThreadStart: Sendable {
-    let commandID = UUID().uuidString
+struct LocalThreadStart: Codable, Equatable, Sendable {
+    let commandID: String
     let paramsJSON: String
     let transportEnvironmentID: String
     let ownerEnvironmentID: String
+
+    init(commandID: String = UUID().uuidString, paramsJSON: String, transportEnvironmentID: String, ownerEnvironmentID: String) {
+        self.commandID = commandID
+        self.paramsJSON = paramsJSON
+        self.transportEnvironmentID = transportEnvironmentID
+        self.ownerEnvironmentID = ownerEnvironmentID
+    }
 }
 
 /// The machine answered and started nothing.
-struct LocalThreadRefusal: Error { let message: String }
+struct LocalThreadRefusal: Error {
+    let message: String
+    /// The thread's own machine was not reached this time, which says nothing about an earlier try.
+    var isUnreachable = false
+}
 
 extension LiveGoatCoreClient {
     /// Builds the command from what the machine holds of the messages: their context records, and the account and model of
@@ -72,7 +83,8 @@ extension LiveGoatCoreClient {
             let text = "\(error.reason) \(error.message)".lowercased()
             let mayHaveStarted = ["unknown_outcome", "no_answer", "timeout", "timed out", "already used"].contains { text.contains($0) }
             if mayHaveStarted { throw GoatCoreError.rpcFailure(message: error.message) }
-            throw LocalThreadRefusal(message: error.message)
+            let isUnreachable = ["not_available", "remote_unreachable", "peer_unreachable"].contains { text.contains($0) }
+            throw LocalThreadRefusal(message: error.message, isUnreachable: isUnreachable)
         }
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let value = (root["value"] as? [String: Any]) ?? root

@@ -1,0 +1,9 @@
+{
+  "providers.limit.noAccount": "没有其他可用账户",
+  "providers.limit.noAccountHint": "其他账户已达限额、已暂停、已退出或不提供此模型。",
+  "providers.limit.otherProvider": "选择其他模型",
+  "providers.limit.paidApi": "使用付费 API 继续",
+  "providers.limit.resetCredit": "使用限额重置",
+  "providers.limit.useAccount": "在此线程中使用 {account}",
+  "providers.limit.wait": "等待重置"
+}

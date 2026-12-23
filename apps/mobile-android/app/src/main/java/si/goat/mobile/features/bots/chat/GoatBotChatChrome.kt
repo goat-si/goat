@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,6 +47,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.bots.face.BotFaceCues
+import si.goat.mobile.features.bots.face.BotFacePlace
 import si.goat.mobile.features.threads.find.ConversationFindBar
 import si.goat.mobile.features.threads.find.ConversationFindEntry
 import si.goat.mobile.features.threads.find.ConversationFindMatch
@@ -91,7 +94,7 @@ object GoatBotEmptyStateResolver {
                 detail = state.loadState.message.takeIf { it.isNotBlank() },
             )
         }
-        if (availability == GoatBotAvailability.ERROR) {
+        if (availability == GoatBotAvailability.ERROR || snapshot?.historyFailed == true) {
             return GoatBotEmptyState.Error(
                 headline = GoatBotEmptyCopy.historyFailure(name),
                 detail = null,
@@ -187,6 +190,8 @@ internal fun GoatBotEmptyChat(
             }
             is GoatBotEmptyState.Ready -> {
                 val snap = state.snapshot
+                val cues = remember { BotFaceCues() }
+                FaceFollowsComposer(state, cues)
                 GoatBotFaceMark(
                     size = 56.dp,
                     botName = resolved.botName,
@@ -197,6 +202,9 @@ internal fun GoatBotEmptyChat(
                     avatarImageUrl = snap?.avatarImageUrl,
                     avatarCrop = snap?.avatarCrop,
                     loadAvatarImage = loadAvatarImage,
+                    place = BotFacePlace.HERO,
+                    face = rememberFaceInput(state),
+                    cues = cues,
                 )
                 Text(
                     text = resolved.greeting,

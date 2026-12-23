@@ -56,6 +56,12 @@ pub const SECRET_CONFIG_PREFIX: &str = "__config__:";
 /// Environment variables per instance.
 const MAX_VARIABLES: usize = 32;
 
+/// Whether another value of a config key can mean another sign-in, or other limits than the ones held. A key nobody
+/// listed here can.
+pub fn may_change_sign_in(key: &str) -> bool {
+    !matches!(key, CODE_MODE | AUTO_COMPACT_WINDOW)
+}
+
 /// Whether a provider config patch touches an Antigravity authentication key (mode, storage, or
 /// credentials), requiring live Antigravity sessions to recycle onto the updated configuration.
 pub fn is_antigravity_auth_patch(driver: &str, patch: &ProviderConfigPatch) -> bool {

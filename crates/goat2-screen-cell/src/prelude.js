@@ -343,6 +343,16 @@ const __only = (what, given, allowed) => {
   }
   return given;
 };
+// An app input's waitForSettle as the host takes it: true, or the times to use. The host keeps them
+// in bounds; a time that is not a whole number of milliseconds is refused unsent.
+const __settleWait = (given) => {
+  if (given === undefined || given === false) return {};
+  if (given === true) return { waitForSettle: true };
+  const times = __only('waitForSettle', given, ['quietMs', 'noisyCeilingMs', 'timeoutMs']);
+  if (given === null || Object.values(times).some((ms) => !Number.isSafeInteger(ms) || ms < 1))
+    throw new ScreenError('invalid_argument', 'waitForSettle is true or { quietMs, noisyCeilingMs, timeoutMs } in whole milliseconds; nothing was sent.', true);
+  return { waitForSettle: { ...times } };
+};
 const __winPt = (arg) =>
   arg !== null && typeof arg === 'object' && !Array.isArray(arg) &&
   Array.isArray(arg.window) && arg.window.length === 2;
@@ -1427,7 +1437,23 @@ const __target = (binding, note, owner, extraProps = {}) => {
           ...(typeof value.helpText === 'string' && value.helpText.length > 0 ? { helpText: value.helpText } : {}),
         }
       : {};
-    return { ok: true, verdict, ...hover, ...(note ? { note } : {}), ...(reply.w?.length ? { warnings: reply.w } : {}), ...(debug ? { result: { debug: { value, evidence: reply.e ?? [] } } } : {}) };
+    // Only an input that asked to wait says how the wait ended.
+    const wait = !tab && isObj && arg.waitForSettle !== undefined && value.settle !== null && typeof value.settle === 'object' ? value.settle : undefined;
+    const settle = wait === undefined
+      ? {}
+      : {
+          settle: {
+            settled: wait.settled === true,
+            outcome: wait.outcome,
+            reason: wait.reason,
+            quietMs: wait.observed_quiet_ms,
+            // Without event listeners only the window list was compared, which misses its content.
+            watched: wait.settleMode === 'bounded_poll' ? 'window_list' : 'events',
+            ...(wait.pageLoading === true ? { pageLoading: true } : {}),
+            ...(typeof wait.nativeReason === 'string' ? { nativeReason: wait.nativeReason } : {}),
+          },
+        };
+    return { ok: true, verdict, ...hover, ...settle, ...(note ? { note } : {}), ...(reply.w?.length ? { warnings: reply.w } : {}), ...(debug ? { result: { debug: { value, evidence: reply.e ?? [] } } } : {}) };
 
   };
   const checkEmptyTarget = (target) => {
@@ -1923,10 +1949,10 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (!tab && options !== null && typeof options === 'object' && !Array.isArray(options) && 'foreground' in options)
         throw new ScreenError(
           'invalid_argument',
-          'click options does not take foreground; call await app.bringToFront() first (after computer_use.request({ foreground: true })). It takes button, count, send, verify, modifiers, throwOnRefusal, action; nothing was sent.',
+          'click options does not take foreground; call await app.bringToFront() first (after computer_use.request({ foreground: true })). It takes button, count, send, verify, modifiers, throwOnRefusal, action, waitForSettle; nothing was sent.',
           true,
         );
-      options = __only('click options', options, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', ...(tab ? ['timeoutMs', 'checked'] : ['action'])]);
+      options = __only('click options', options, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', ...(tab ? ['timeoutMs', 'checked'] : ['action', 'waitForSettle'])]);
       if (['send', 'verify', 'checked', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send, verify and checked must be booleans; nothing was sent.', true);
       if (options.button !== undefined && options.button !== 'left' && options.button !== 'right')
@@ -1935,6 +1961,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         throw new ScreenError('invalid_argument', 'A tab click count is 1, 2 or 3.', true);
       if (options.modifiers !== undefined && (!Array.isArray(options.modifiers) || !options.modifiers.every((m) => ['cmd', 'shift', 'alt', 'ctrl'].includes(m))))
         throw new ScreenError('invalid_argument', 'modifiers must contain only cmd, shift, alt or ctrl; nothing was sent.', true);
+      const settle = __settleWait(options.waitForSettle);
       const run = () =>
         act('click', options.button === 'right' ? 'right_click' : 'click', {
           ...aim(target),
@@ -1945,6 +1972,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
           ...(!tab && options.action !== undefined ? { action: options.action } : {}),
           ...(options.modifiers !== undefined ? { modifiers: options.modifiers } : {}),
           ...(!tab && options.verify === true ? { verify: true } : {}),
+          ...settle,
         }, options.verify === true, options.throwOnRefusal === true);
       if (needsImplicitObserve(target)) {
         preflight(options);
@@ -1972,11 +2000,12 @@ const __target = (binding, note, owner, extraProps = {}) => {
       return run();
     },
     type: (text, target, options = {}) => {
-      options = __only('type options', options, tab ? ['send', 'verify', 'throwOnRefusal'] : ['send', 'replace', 'verify', 'throwOnRefusal']);
+      options = __only('type options', options, tab ? ['send', 'verify', 'throwOnRefusal'] : ['send', 'replace', 'verify', 'throwOnRefusal', 'waitForSettle']);
       if (typeof text !== 'string' || ['send', 'replace', 'verify', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'type needs text and boolean options; nothing was sent.', true);
       if (Array.isArray(target) || __winPt(target) || cssPt(target))
         throw new ScreenError('invalid_argument', 'Click the point first, then type without a target.', true);
+      const settle = __settleWait(options.waitForSettle);
       const run = () =>
         act('type', 'type_text', {
           text,
@@ -1984,6 +2013,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
           ...(!tab && options && options.replace === true ? { replace: true } : {}),
           ...(!tab && options && options.send === true ? { send: true } : {}),
           ...(!tab && options && options.verify === true ? { verify: true } : {}),
+          ...settle,
         }, options.verify === true, options.throwOnRefusal === true);
       if (target !== undefined && needsImplicitObserve(target)) {
         preflight({ text, ...options });
@@ -1992,12 +2022,14 @@ const __target = (binding, note, owner, extraProps = {}) => {
       return run();
     },
     press: async (key, target, options = {}) => {
+      const allowed = ['send', 'destructive', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal', ...(tab ? [] : ['waitForSettle'])];
       // An object naming no element is the options, so a misspelt key is refused rather than aimed at.
       const targetIsSendOpts =
         target !== null && typeof target === 'object' && !Array.isArray(target) && !__winPt(target) &&
-        Object.keys(target).length > 0 && Object.keys(target).every((key) => ['send', 'destructive', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal'].includes(key));
+        Object.keys(target).length > 0 && Object.keys(target).every((key) => allowed.includes(key));
       const actualTarget = targetIsSendOpts ? undefined : target;
-      const actualOpts = __only('press options', targetIsSendOpts ? target : options, ['send', 'destructive', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal']);
+      const actualOpts = __only('press options', targetIsSendOpts ? target : options, allowed);
+      const settle = __settleWait(actualOpts.waitForSettle);
       const deliveryMode = actualOpts.delivery_mode ?? actualOpts.deliveryMode;
       if (actualOpts.delivery_mode !== undefined && actualOpts.deliveryMode !== undefined && actualOpts.delivery_mode !== actualOpts.deliveryMode)
         throw new ScreenError('invalid_argument', 'Pass either delivery_mode or deliveryMode, not conflicting values; nothing was sent.', true);
@@ -2026,6 +2058,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         ...(!tab && actualOpts && actualOpts.verify === true ? { verify: true } : {}),
         ...(!tab && actualOpts.holdMs !== undefined ? { holdMs: actualOpts.holdMs } : {}),
         ...(!tab && deliveryMode === 'foreground' ? { delivery_mode: 'foreground' } : {}),
+        ...settle,
       }, actualOpts.verify === true, actualOpts.throwOnRefusal === true);
       const run = () => tab && actualTarget !== undefined
         ? __afterInput(() => common.click(actualTarget), sendPress)
@@ -2098,11 +2131,12 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (typeof value !== 'string') throw new ScreenError('invalid_argument', 'value must be text; nothing was sent.', true);
       if (Array.isArray(target) || __winPt(target))
         throw new ScreenError('invalid_argument', 'Name the field by number, selector or role and name; a point cannot hold a value.', true);
-      const opts = __only('setValue options', options, ['throwOnRefusal']);
+      const opts = __only('setValue options', options, ['throwOnRefusal', ...(tab ? [] : ['waitForSettle'])]);
+      const settle = __settleWait(opts.waitForSettle);
       if (opts.throwOnRefusal !== undefined && typeof opts.throwOnRefusal !== 'boolean')
         throw new ScreenError('invalid_argument', 'throwOnRefusal must be a boolean; nothing was sent.', true);
       const run = () =>
-        act('setValue', 'set_value', tab ? { ...aim(target), text: value } : { ...aim(target), value }, false, opts.throwOnRefusal === true);
+        act('setValue', 'set_value', tab ? { ...aim(target), text: value } : { ...aim(target), value, ...settle }, false, opts.throwOnRefusal === true);
       if (needsImplicitObserve(target)) {
         preflight({ value });
         return ensureObserved().then(run);
@@ -2143,7 +2177,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         }
         return legacyInput('drag', from);
       }
-      options = __only('drag options', options, tab ? ['send', 'verify', 'throwOnRefusal', 'steps'] : ['send', 'verify', 'throwOnRefusal']);
+      options = __only('drag options', options, tab ? ['send', 'verify', 'throwOnRefusal', 'steps'] : ['send', 'verify', 'throwOnRefusal', 'waitForSettle']);
       if (['send', 'verify', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send and verify must be booleans; nothing was sent.', true);
       const steps = tab ? __dragSteps(options.steps) : undefined;
@@ -2164,12 +2198,14 @@ const __target = (binding, note, owner, extraProps = {}) => {
       }
       checkTarget(from);
       checkTarget(to);
+      const settle = __settleWait(options.waitForSettle);
       const run = () =>
         act('drag', 'drag', {
           fromEnd: aim(from),
           toEnd: aim(to),
           ...(options && options.send === true ? { send: true } : {}),
           ...(options && options.verify === true ? { verify: true } : {}),
+          ...settle,
         }, options.verify === true, options.throwOnRefusal === true);
       return needsImplicitObserve(from) || needsImplicitObserve(to)
         ? ensureObserved().then(run)
@@ -2668,13 +2704,14 @@ const __target = (binding, note, owner, extraProps = {}) => {
     ...__tabExtras(tab, call, aim, act, seen, preflight),
     ...extraProps,
     menu: (path, options = {}) => {
-      const opts = __only('menu options', options, ['send', 'verify', 'throwOnRefusal']);
+      const opts = __only('menu options', options, ['send', 'verify', 'throwOnRefusal', 'waitForSettle']);
       if (['send', 'verify', 'throwOnRefusal'].some((field) => opts[field] !== undefined && typeof opts[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send, verify and throwOnRefusal must be booleans; nothing was sent.', true);
       return act('menu', 'invoke_menu', {
         path,
         ...(opts.send === true ? { send: true } : {}),
         ...(opts.verify === true ? { verify: true } : {}),
+        ...__settleWait(opts.waitForSettle),
       }, opts.verify === true, opts.throwOnRefusal === true);
     },
     // Chooses an option of a macOS drop-down without clicking its menu open.
@@ -2950,6 +2987,28 @@ const __phoneWaitText = (name, text, opts) => {
     throw new ScreenError('invalid_argument', name + ' timeoutMs must be an integer from 1 to 60000; nothing was sent.', true);
   return { text: text.trim(), ...(checked.timeoutMs !== undefined ? { timeoutMs: checked.timeoutMs } : {}) };
 };
+// Refuses an option that is present but unusable: a wrong number never becomes a silent default.
+const __phoneOption = (name, options, key, valid, wants) => {
+  if (options[key] !== undefined && !valid(options[key]))
+    throw new ScreenError('invalid_argument', name + ' ' + key + ' must be ' + wants + '; nothing was sent.', true);
+};
+const __phoneWhole = (min, max) => (value) => Number.isInteger(value) && value >= min && value <= max;
+const __phoneRatio = (value) => Number.isFinite(value) && value > 0 && value <= 1;
+const __phonePositive = (value) => Number.isFinite(value) && value > 0;
+const __phoneText = (value) => typeof value === 'string' && value.trim().length > 0;
+const __phoneOneOf = (...names) => (value) => names.includes(value);
+const __phoneGesture = (name, options) => {
+  __phoneOption(name, options, 'durationMs', __phoneWhole(1, 30000), 'an integer from 1 to 30000');
+  __phoneOption(name, options, 'coordSpace', __phoneOneOf('logical', 'screenshot'), '"logical" or "screenshot"');
+};
+// Names other surfaces use, and the phone call that does the job.
+const __phoneHints = [
+  ['status', 'phone.describe()', 'reads lock and control state, orientation and geometry'],
+  ['screenshot', 'phone.observe({ screenshot: true })', 'returns the screenshot with the elements'],
+  ['click', 'phone.tap(target)', 'taps an @eN ref, obs.ref(n) or { x, y }'],
+  ['scroll', 'phone.scrollUntilVisible({ targetText })', 'scrolls to an element; phone.swipe(from, to) moves by a distance'],
+  ['close', 'phone.releaseControl()', 'gives control back; device.close drops the phone from the open devices'],
+];
 const __phone = (bound) => {
   const bindingKey = __bindingKeys.get(bound);
   if (bindingKey === undefined)
@@ -3043,7 +3102,7 @@ const __phone = (bound) => {
     identity: ref.id,
     ...(deviceId !== undefined ? { deviceId } : {}),
     environment: ref.environmentId,
-    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'pressKey', 'openApp', 'fillSecret', 'waitFor', 'waitGone', 'waitStable', 'waitAuth', 'claimControl', 'releaseControl', 'releaseHid', 'emergencyStop', 'batch', 'scrollUntilVisible', 'pinch', 'rotate']),
+    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'pressKey', 'openApp', 'openUrl', 'clipboard', 'fillSecret', 'waitFor', 'waitGone', 'waitStable', 'waitAuth', 'claimControl', 'releaseControl', 'releaseHid', 'emergencyStop', 'batch', 'scrollUntilVisible', 'pinch', 'rotate']),
     describe: (...extra) => {
       if (extra.length > 0 && extra[0] !== undefined)
         throw new ScreenError('invalid_argument', 'phone.describe() takes no arguments; nothing was sent.', true);
@@ -3092,6 +3151,8 @@ const __phone = (bound) => {
         throw new ScreenError('invalid_argument', 'phone.tap coordSpace must be "logical" or "screenshot"; nothing was sent.', true);
       if (checked.holdMs !== undefined && (!Number.isFinite(checked.holdMs) || checked.holdMs < 1 || checked.holdMs > 10000))
         throw new ScreenError('invalid_argument', 'phone.tap holdMs must be a finite number from 1 to 10000; nothing was sent.', true);
+      if (checked.holdMs !== undefined && base.ref !== undefined)
+        throw new ScreenError('invalid_argument', 'phone.tap holdMs works on a point only; pass { x, y } inside the element bounds to press and hold. Nothing was sent.', true);
       return phoneCall('phone_tap', {
         ...base,
         ...(checked.coordSpace !== undefined ? { coordSpace: checked.coordSpace } : {}),
@@ -3131,6 +3192,18 @@ const __phone = (bound) => {
         'targetText', 'targetRole', 'targetRefId', 'direction', 'maxSwipes', 'stepRatio',
         'movement', 'centerTarget', 'spinnerGraceMs', 'minVisibleRatio', 'expectedForegroundBundle',
       ]);
+      const name = 'phone.scrollUntilVisible';
+      if (checked.targetText === undefined && checked.targetRefId === undefined)
+        throw new ScreenError('invalid_argument', name + ' needs targetText (or targetRefId); nothing was sent.', true);
+      for (const key of ['targetText', 'targetRole', 'targetRefId', 'expectedForegroundBundle'])
+        __phoneOption(name, checked, key, __phoneText, 'a nonempty string');
+      __phoneOption(name, checked, 'direction', __phoneOneOf('down', 'up', 'left', 'right'), '"down", "up", "left" or "right"');
+      __phoneOption(name, checked, 'movement', __phoneOneOf('exact', 'flick'), '"exact" or "flick"');
+      __phoneOption(name, checked, 'centerTarget', (value) => typeof value === 'boolean', 'a boolean');
+      __phoneOption(name, checked, 'maxSwipes', __phoneWhole(1, 50), 'an integer from 1 to 50');
+      __phoneOption(name, checked, 'spinnerGraceMs', __phoneWhole(0, 60000), 'an integer from 0 to 60000');
+      for (const key of ['stepRatio', 'minVisibleRatio'])
+        __phoneOption(name, checked, key, __phoneRatio, 'a number above 0 and at most 1');
       return phoneCall('phone_scroll_until_visible', checked);
     },
     pinch: (center, scale, opts = {}) => {
@@ -3138,6 +3211,8 @@ const __phone = (bound) => {
       if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0)
         throw new ScreenError('invalid_argument', 'phone.pinch scale must be a finite positive number; nothing was sent.', true);
       const checked = __only('phone pinch options', opts, ['spanPt', 'durationMs', 'coordSpace']);
+      __phoneOption('phone.pinch', checked, 'spanPt', __phonePositive, 'a positive number');
+      __phoneGesture('phone.pinch', checked);
       return phoneCall('phone_pinch', {
         centerX: pt.x,
         centerY: pt.y,
@@ -3150,6 +3225,8 @@ const __phone = (bound) => {
       if (typeof angleRadians !== 'number' || !Number.isFinite(angleRadians))
         throw new ScreenError('invalid_argument', 'phone.rotate angleRadians must be a finite number; nothing was sent.', true);
       const checked = __only('phone rotate options', opts, ['radiusPt', 'durationMs', 'coordSpace']);
+      __phoneOption('phone.rotate', checked, 'radiusPt', __phonePositive, 'a positive number');
+      __phoneGesture('phone.rotate', checked);
       return phoneCall('phone_rotate', {
         centerX: pt.x,
         centerY: pt.y,
@@ -3216,23 +3293,24 @@ const __phone = (bound) => {
       return phoneCall('phone_wait_auth', { reason: reason.trim(), ...checked });
     },
     // The optional target names the secure field (or keypad) to fill: a text fill on an unlocked
-    // screen is refused without one (secure_target_required).
-    fillSecret: (handle, mode = 'keypad', target, ...extra) => {
+    // screen is refused without one (secure_target_required). Without a mode the host picks it: text
+    // for a target or an Android phone, else the keypad.
+    fillSecret: (handle, mode, target, ...extra) => {
       __secretRef(handle);
-      if (mode !== 'keypad' && mode !== 'ax_press' && mode !== 'text')
+      if (mode !== undefined && mode !== 'keypad' && mode !== 'ax_press' && mode !== 'text')
         throw new ScreenError('invalid_argument', 'phone.fillSecret(handle, mode?, target?) mode must be "keypad", "ax_press", or "text"; nothing was sent.', true);
       if (extra.length > 0)
         throw new ScreenError('invalid_argument', 'phone.fillSecret(handle, mode?, target?) takes at most three arguments; nothing was sent.', true);
       if (target === undefined)
         return phoneCall('phone_fill_secret', {
           handle,
-          mode,
+          ...(mode !== undefined ? { mode } : {}),
           ...(currentSnapshotId ? { snapshotId: currentSnapshotId } : {}),
         });
       const aimed = resolvePhoneTarget(target, false);
       return phoneCall('phone_fill_secret', {
         handle,
-        mode,
+        ...(mode !== undefined ? { mode } : {}),
         refId: aimed.ref,
         ...(aimed.snapshotId !== undefined ? { snapshotId: aimed.snapshotId } : {}),
       });
@@ -3334,6 +3412,11 @@ const __phone = (bound) => {
     targetRef: { get: () => guestRef, enumerable: true },
     controlEpoch: { get: () => currentControlEpoch, enumerable: true },
   });
+  // Not enumerable and not in capabilities: these only say which call to use.
+  for (const [name, call, does] of __phoneHints)
+    Object.defineProperty(surface, name, { value: () => {
+      throw new ScreenError('unsupported', 'phone.' + name + '() does not exist; nothing was sent. Use ' + call + '.', true, { nextStep: call + ' ' + does + '.' });
+    } });
   Object.setPrototypeOf(surface, __guestObjectPrototype);
   __surfaces.add(surface);
   return Object.freeze(surface);

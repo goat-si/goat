@@ -858,12 +858,15 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
         let stagedAURL = try XCTUnwrap(URL(string: vm.stagedAttachments[0].localURI))
         XCTAssertTrue(FileManager.default.fileExists(atPath: stagedAURL.path))
 
-        // Send succeeds -> owned staged file A must be unlinked
+        // Send succeeds -> owned staged file A is unlinked once the thread shows the host's copy (Build 27)
         await vm.sendDraft()
         await vm.waitForPendingAttachmentCleanup()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: stagedAURL.path), "Staged file must be deleted after send succeeds")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stagedAURL.path), "The bubble still reads it")
+        await vm.load()
+        await vm.waitForPendingAttachmentCleanup()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagedAURL.path), "Staged file must be deleted after the echo")
 
-        // 2. Offline outbox retry succeeds -> staged file B survives while queued, deleted on retry success
+        // 2. Offline outbox retry succeeds -> staged file B survives while queued, deleted with the host's copy
         let stageDir = tempDir.appendingPathComponent("custom-stage")
         await vm.stageImportedFileURLsAsync([fileB], stagingDirectory: stageDir)
         let stagedBURL = try XCTUnwrap(URL(string: vm.stagedAttachments[0].localURI))
@@ -873,7 +876,10 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
         let retryEntryID = try XCTUnwrap(vm.outboxEntries.last?.id)
         await vm.retryOutboxEntry(id: retryEntryID)
         await vm.waitForPendingAttachmentCleanup()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: stagedBURL.path), "Staged file must be deleted after outbox retry succeeds")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stagedBURL.path), "The bubble still reads it")
+        await vm.load()
+        await vm.waitForPendingAttachmentCleanup()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagedBURL.path), "Staged file must be deleted after the echo of the retry")
 
         // 3. Outbox cancel -> staged file C deleted
         await vm.stageImportedFileURLsAsync([fileC], stagingDirectory: stageDir)

@@ -6,14 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
-  DEFAULT_ED25519_SIGNING_KEY_ENV, GOAT2_APPLE_TEAM_ID, GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_RELEASES_REPO,
+  DEFAULT_ED25519_SIGNING_KEY_ENV, GOAT2_APPLE_TEAM_ID, GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_RELEASES_REPO, GOAT2_SANDBOX_BINARY,
   cliArchiveFileName, cliArchiveStem, desktopPackageFileName, expectedCuHelperBundleId, expectedDesktopBundleId,
   macDmgFileName, macZipFileName, parseSha256Sums, releaseManifestFileName,
   verifyEd25519Base64, verifyReportFileName,
   type CommandResult, type CommandRunner, type CrossArch, type CrossPlatform, type MacVerifyReport, type PlatformVerifyReport,
 } from "./release-types.ts";
 import {
-  assembleReleaseArtifacts, checkEntitlementsProblems, checkInfoPlistProblems, parseVerifyArgs, parseXmlPlist,
+  assembleReleaseArtifacts, checkEntitlementsProblems, checkInfoPlistProblems, checkNestedEntitlementsProblems, parseVerifyArgs, parseXmlPlist,
   verifyMacArtifacts, verifyPlatformArtifacts,
 } from "./verify-release-artifacts.ts";
 import {
@@ -62,6 +62,8 @@ function makeValidInfoPlistXml(
   <false/>
   <key>NSMicrophoneUsageDescription</key>
   <string>GOAT 2 uses this Mac&apos;s microphone for voice input.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Shows the screen of an iPhone or iPad connected by USB.</string>
   ${macAsarIntegrityPlistEntry(asarHash)}
   ${extra}
 </dict>
@@ -78,6 +80,7 @@ const VALID_ENTITLEMENTS_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <dict>
   <key>com.apple.security.cs.allow-jit</key><true/>
   <key>com.apple.security.device.audio-input</key><true/>
+  <key>com.apple.security.device.camera</key><true/>
 </dict>
 </plist>`;
 
@@ -127,7 +130,7 @@ async function seedMockAppTree(
   );
   const machBuf = buildMinimalMachOBuffer(machOArch);
   stageMacAppFuseFixture(appDir, machBuf, fuseWire);
-  for (const bin of [...GOAT2_CLI_BINARIES, "hc", ...(omitPen ? [] : GOAT2_PEN_BINARIES)]) {
+  for (const bin of [...GOAT2_CLI_BINARIES, "hc", ...(omitPen ? [] : [...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY])]) {
     await writeFile(join(appDir, "Contents", "Resources", "bin", bin), machBuf);
   }
   if (pubKeyPem !== undefined) {
@@ -187,6 +190,7 @@ function createMockVerifyRunner(
       };
     }
     if (program === "codesign" && args[0] === "-d" && args[1] === "--entitlements") {
+      if (!(args.at(-1) ?? "").endsWith(".app")) return { exitCode: 0, stdout: "", stderr: "" };
       return { exitCode: 0, stdout: cfg.entitlementsXml ?? VALID_ENTITLEMENTS_XML, stderr: "" };
     }
     if (program === "plutil") {
@@ -262,7 +266,7 @@ function createMockVerifyRunner(
           commit: cfg.manifestCommit ?? cfg.sha,
           platform: "darwin",
           arch: "arm64",
-          binaries: [...GOAT2_CLI_BINARIES, "goat2-pen", "goat2-pen-rust"],
+          binaries: [...GOAT2_CLI_BINARIES, "goat2-pen", "goat2-pen-rust", GOAT2_SANDBOX_BINARY],
         }),
       );
       await seedServerPieces(rootDir, "darwin", "arm64", machBuf, cfg.dmgPubKeyPem ?? SERVER_ONLY_KEY_PEM);
@@ -342,7 +346,7 @@ describe("XML plist, binary format, and bundled public key validators", () => {
     assert.deepEqual(checkInfoPlistProblems(parsed, { version: NIGHTLY_VERSION, sha: TEST_SHA, bundleId: "si.goat.goat2.nightly" }), []);
     assert.ok(checkInfoPlistProblems({ ...parsed, LSMinimumSystemVersion: "13.0" }, { version: NIGHTLY_VERSION, sha: TEST_SHA }).some((issue) => issue.includes("LSMinimumSystemVersion")));
     const badInfo = checkInfoPlistProblems(
-      { CFBundleIdentifier: "si.goat.goat2.nightly", CFBundleShortVersionString: "0.0.1", GOAT2Commit: "deadbeef", GOAT2Dirty: true, NSCameraUsageDescription: "cam" },
+      { CFBundleIdentifier: "si.goat.goat2.nightly", CFBundleShortVersionString: "0.0.1", GOAT2Commit: "deadbeef", GOAT2Dirty: true, NSCameraUsageDescription: "camera" },
       { version: STABLE_VERSION, sha: TEST_SHA, bundleId: "si.goat.goat2" },
     );
     assert.equal(badInfo.length, 7);
@@ -350,11 +354,18 @@ describe("XML plist, binary format, and bundled public key validators", () => {
     assert.equal(
       checkEntitlementsProblems({
         "com.apple.security.device.audio-input": false,
-        "com.apple.security.device.camera": true,
+        "com.apple.security.device.camera": false,
         "com.apple.security.cs.disable-library-validation": true,
       }).length,
       3,
     );
+    // The camera is the main executable's alone, and its usage text must name what it is for.
+    assert.deepEqual(checkEntitlementsProblems({ "com.apple.security.device.audio-input": true }), ["missing or false com.apple.security.device.camera"]);
+    assert.deepEqual(checkNestedEntitlementsProblems({ "com.apple.security.cs.allow-jit": true }), []);
+    assert.deepEqual(checkNestedEntitlementsProblems({ "com.apple.security.device.camera": false }), ["claims forbidden com.apple.security.device.camera"]);
+    const { NSCameraUsageDescription: _camera, ...withoutCamera } = parsed;
+    assert.equal(checkInfoPlistProblems(withoutCamera, { version: NIGHTLY_VERSION, sha: TEST_SHA }).length, 1);
+
     assert.throws(() => parseXmlPlist("<not-plist/>"));
 
     const work = await mkdtemp(join(tmpdir(), "goat2-binfmt-"));
@@ -430,6 +441,7 @@ describe("verifyMacArtifacts (P1-1, P1-7, R2-P1-2)", () => {
         assert.ok(report.checks.some((c) => c.includes(archive) && c.includes("Electron fuses 7/7 (1 wire): RunAsNode=DISABLE")), `${archive} app fuses checked`);
         assert.ok(report.checks.some((c) => c.includes(archive) && c.endsWith("Electron fuses read from validly signed bytes (mach-o)")), `${archive} app fuses read post-sign`);
         assert.ok(report.checks.some((c) => c.includes(archive) && c.endsWith(`ASAR integrity: Resources/app.asar SHA256=${MAC_ASAR_HASH}`)), `${archive} app.asar checked`);
+        assert.ok(report.checks.some((c) => c.includes(archive) && c.includes("no camera entitlement outside the main executable")), `${archive} nested entitlements checked`);
       }
       assert.equal(state.attached, true);
       assert.equal(state.detached, true);
@@ -737,7 +749,7 @@ describe("verifyPlatformArtifacts server archive pieces", () => {
       assert.match(missing, /missing server piece engine-helper\/node_modules\//u);
       // The Pen 2 node ships beside goat2-host in every server archive; one without it, or not this release's build, is refused.
       assert.ok(ok.checks.some((c) => c.includes(`goat2-pen version (pen ${STABLE_VERSION})`)), ok.checks.join("\n"));
-      const penCases = [["no-pen", { omitServerPieces: ["goat2-pen"] }, /missing server piece goat2-pen/u], ["pen-version", { penVersionStdout: "pen dev\n" }, /goat2-pen version printed "pen dev", expected "pen /u]] as const;
+      const penCases = [["no-pen", { omitServerPieces: ["goat2-pen"] }, /missing server piece goat2-pen/u], ["no-sandbox", { omitServerPieces: ["goat2-sandbox-exec"] }, /missing server piece goat2-sandbox-exec/u], ["pen-version", { penVersionStdout: "pen dev\n" }, /goat2-pen version printed "pen dev", expected "pen /u]] as const;
       for (const [name, opts, problem] of penCases) {
         const reportPath = join(work, `${name}.json`);
         await assert.rejects(() => verifyPlatformArtifacts({ platform: "linux", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath }, createMockPlatformRunner({ ...base, ...opts })));

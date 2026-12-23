@@ -1,7 +1,6 @@
 package si.goat.mobile.features.devtools.terminal
 
 import java.net.URLDecoder
-import java.util.Locale
 import java.util.UUID
 import org.json.JSONObject
 import si.goat.mobile.core.models.GoatCoreClient
@@ -16,30 +15,6 @@ internal const val METHOD_TERMINAL_OPEN_TUI = "terminal_open_tui"
 internal const val DEFAULT_TUI_COLS = 100
 internal const val DEFAULT_TUI_ROWS = 32
 private const val REMOTE_THREAD_PREFIX = "goat2-remote:"
-
-/** EN/KO strings for `terminal_open_tui` interactive CLI handoff in [TerminalScreen]. */
-object TerminalTuiStrings {
-    fun isKorean(locale: Locale = Locale.getDefault()): Boolean =
-        locale.language.lowercase(Locale.US) == "ko"
-
-    fun openTuiTitle(locale: Locale = Locale.getDefault()): String =
-        if (isKorean(locale)) "CLI TUI 열기" else "Open CLI TUI"
-
-    fun openTuiSubtitle(locale: Locale = Locale.getDefault()): String =
-        if (isKorean(locale)) "유휴 스레드 세션을 대화형 CLI 터미널로 전환"
-        else "Hand idle thread session to interactive CLI"
-
-    fun openedBanner(title: String, locale: Locale = Locale.getDefault()): String =
-        if (isKorean(locale)) "$title TUI 세션을 열었어요." else "Opened $title TUI session."
-
-    fun unavailableError(locale: Locale = Locale.getDefault()): String =
-        if (isKorean(locale)) "실시간 호스트에 연결된 상태에서만 CLI TUI를 열 수 있어요."
-        else "Opening CLI TUI requires a live connected host."
-
-    fun noThreadError(locale: Locale = Locale.getDefault()): String =
-        if (isKorean(locale)) "CLI TUI를 열려면 스레드를 열어 주세요."
-        else "Open a thread to launch CLI TUI."
-}
 
 /**
  * Hand an idle thread's engine session to its interactive CLI in a terminal (`terminal_open_tui`).
@@ -116,7 +91,7 @@ internal suspend fun openTerminalTuiForClient(
     rows: Int = DEFAULT_TUI_ROWS,
 ): CoreValueResult<TerminalSessionItem> {
     val live = client.unwrapLiveCoreClient()
-        ?: return CoreValueResult.Failure(TerminalTuiStrings.unavailableError(), isUnavailable = true)
+        ?: return CoreValueResult.Failure(TerminalStrings.tuiUnavailable, isUnavailable = true)
     return openTerminalTuiOnRuntime(live.runtime, threadId, environmentId, cols, rows)
 }
 

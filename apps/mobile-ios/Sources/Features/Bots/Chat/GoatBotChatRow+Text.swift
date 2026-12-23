@@ -9,6 +9,12 @@ extension GoatBotChatRow {
     /// The words where nothing draws links: Copy, Quote, Find, VoiceOver and the queued list.
     var plainText: String { kind == .user ? ThreadUserMessageText.plain(GoatBotThreadLinks.native(text, namingMachine: true)) : text }
 
+    /// What a list says for a message without words: how many photos, and the names of its documents.
+    func attachmentLabel(_ locale: Locale) -> String {
+        let photos = attachments.filter(GoatBotPageProjection.isMedia).count, names = GoatBotPageProjection.attachmentFallbackText(attachments)
+        return [photos == 0 ? "" : BotL10n.chatPhotos(photos, locale), names].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
     /// The words as a draft, with capabilities as links again.
     var draftText: String { draftText(namingMachine: false) }
 

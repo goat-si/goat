@@ -1,7 +1,5 @@
-import {
-  liveThoughtLine,
-  workEntryHiddenByToolCallVisibility,
-} from "@goat2/client-runtime/work-log/presentation";
+import { liveThoughtLine } from "@goat2/client/work-log";
+import { workEntryHiddenByToolCallVisibility } from "@goat2/client/runtime/work-log/presentation";
 import type { MessageId, RunId } from "@goat2/contracts";
 import type { ToolCallVisibility } from "@goat2/contracts/settings";
 

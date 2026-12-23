@@ -16,6 +16,7 @@ extension LiveGoatCoreClient {
                 payload["machine"] = remoteMachine.wireObject
             }
             let params = LiveGoatCoreClientProjections.encodeJSON(payload)
+            let ticket = frames.botSettings.terminalSessions.beginList()
             let raw = try await performCanonicalRPC(
                 environmentID: target.transportEnvironmentID,
                 method: "terminal_list",
@@ -24,12 +25,12 @@ extension LiveGoatCoreClient {
             )
             let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
             let rawSessions = (root?["terminals"] as? [[String: Any]]) ?? (root?["sessions"] as? [[String: Any]]) ?? []
-            let stored = rawSessions.compactMap { projectStoredTerminalSession($0, target: target) }
-            frames.botSettings.terminalSessions.reconcile(
+            let stored = frames.botSettings.terminalSessions.reconcile(
                 transportEnvironmentID: target.transportEnvironmentID,
                 remoteNodeID: target.remoteMachine?.nodeID,
                 wireThreadID: target.wireThreadID,
-                entries: stored
+                entries: rawSessions.compactMap { projectStoredTerminalSession($0, target: target) },
+                ticket: ticket
             )
             let sessions = stored.map(\.item)
             reconcileTerminalSessions(
@@ -145,7 +146,9 @@ extension LiveGoatCoreClient {
 
         let maxConcurrentRPCs = 3
         var completedResponses = 0
-        await withTaskGroup(of: (LiveTerminalRouteTarget, [LiveStoredTerminalSession]?).self) { group in
+        await withTaskGroup(
+            of: (LiveTerminalRouteTarget, [LiveStoredTerminalSession]?, LiveTerminalSessionStore.ListTicket).self
+        ) { group in
             var nextIndex = 0
             func enqueueNext() {
                 guard nextIndex < targets.count else { return }
@@ -157,6 +160,7 @@ extension LiveGoatCoreClient {
                         payload["machine"] = remoteMachine.wireObject
                     }
                     let params = LiveGoatCoreClientProjections.encodeJSON(payload)
+                    let ticket = self.frames.botSettings.terminalSessions.beginList()
                     guard let raw = try? await self.performCanonicalRPC(
                         environmentID: target.transportEnvironmentID,
                         method: "terminal_list",
@@ -164,27 +168,28 @@ extension LiveGoatCoreClient {
                         clientRequestID: UUID().uuidString,
                         timeoutMs: 3_000
                     ) else {
-                        return (target, nil)
+                        return (target, nil, ticket)
                     }
                     let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
                     let rawSessions = (root?["terminals"] as? [[String: Any]]) ?? (root?["sessions"] as? [[String: Any]]) ?? []
                     let projected = rawSessions.compactMap {
                         self.projectStoredTerminalSession($0, target: target)
                     }
-                    return (target, projected)
+                    return (target, projected, ticket)
                 }
             }
             for _ in 0..<min(maxConcurrentRPCs, targets.count) {
                 enqueueNext()
             }
-            for await (target, projected) in group {
-                if let projected {
+            for await (target, listed, ticket) in group {
+                if let listed {
                     completedResponses += 1
-                    frames.botSettings.terminalSessions.reconcile(
+                    let projected = frames.botSettings.terminalSessions.reconcile(
                         transportEnvironmentID: target.transportEnvironmentID,
                         remoteNodeID: target.remoteMachine?.nodeID,
                         wireThreadID: target.wireThreadID,
-                        entries: projected
+                        entries: listed,
+                        ticket: ticket
                     )
                     reconcileTerminalSessions(
                         environmentID: target.transportEnvironmentID,
@@ -416,6 +421,22 @@ extension LiveGoatCoreClient {
         return restartedStored.item
     }
 
+    /// Asks the hub that refused, because another hub can reach the same computer and names its terminals differently.
+    private func hubListsNoMore(_ target: LiveResolvedStoredTerminalTarget) async -> Bool {
+        guard let machine = target.remoteMachine, let thread = target.wireThreadID, !thread.isEmpty,
+              let raw = try? await performCanonicalRPC(
+                  environmentID: target.transportEnvironmentID,
+                  method: "terminal_list",
+                  paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["threadId": thread, "machine": machine.wireObject]),
+                  clientRequestID: UUID().uuidString
+              ),
+              let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
+              let rows = (root["terminals"] as? [[String: Any]]) ?? (root["sessions"] as? [[String: Any]]) else { return false }
+        return !rows.contains { row in
+            ((row["terminalId"] ?? row["id"]) as? String).map(LiveTerminalSessionID.rawTerminalIDValue(from:)) == target.rawTerminalID
+        }
+    }
+
     public func closeTerminalSession(sessionID: String) async throws -> TerminalSnapshot {
         let target = try resolveStoredTerminalTarget(sessionID: sessionID)
         var payload: [String: Any] = ["terminalId": target.rawTerminalID]
@@ -425,18 +446,23 @@ extension LiveGoatCoreClient {
         if let remoteMachine = target.remoteMachine {
             payload["machine"] = remoteMachine.wireObject
         }
-        _ = try await performCanonicalRPC(
-            environmentID: target.transportEnvironmentID,
-            method: "terminal_close",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
-            clientRequestID: UUID().uuidString
-        )
+        do {
+            _ = try await performCanonicalRPC(
+                environmentID: target.transportEnvironmentID,
+                method: "terminal_close",
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+                clientRequestID: UUID().uuidString
+            )
+        } catch {
+            // A hub refuses to close a terminal that is already gone, which the person asked for anyway.
+            guard await hubListsNoMore(target) else { throw error }
+        }
         let oldKey = target.existing?.compositeKey ?? LiveTerminalSessionID.compositeKey(
             environmentID: target.transportEnvironmentID,
             remoteNodeID: target.remoteMachine?.nodeID,
             rawTerminalID: target.rawTerminalID
         )
-        frames.botSettings.terminalSessions.remove(compositeKey: oldKey)
+        frames.botSettings.terminalSessions.close(compositeKey: oldKey)
         frames.botSettings.terminalOutput.forgetCursor(
             environmentID: target.transportEnvironmentID,
             remoteNodeID: target.remoteMachine?.nodeID,
