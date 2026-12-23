@@ -20,6 +20,7 @@ export const PAGE_SCRIPT_FILES = [
   "clear_session_storage.js",
   "collect_redaction.js",
   "file_input_by_id.js",
+  "match_value_by_id.js",
   "observe.js",
   "page_wait.js",
   "page_witness.js",

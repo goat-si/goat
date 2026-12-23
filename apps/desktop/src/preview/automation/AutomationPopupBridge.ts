@@ -19,6 +19,7 @@ import {
 export interface PopupBridgeTabRecord {
   readonly threadKey: string;
   readonly tabId: string;
+  readonly origin: "agent" | "person";
   generation: number;
   controller: AutomationController;
   surfaceGeneration: number;
@@ -235,6 +236,7 @@ export function createAutomationPopupActions(
     const record: PopupBridgeTabRecord = {
       threadKey: ctx.threadKey,
       tabId: popup.tabId,
+      origin: "agent",
       generation: 1,
       controller: "agent",
       surfaceGeneration: 1,

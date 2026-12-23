@@ -20,7 +20,8 @@ export type PageWaitReason =
   | "still_visible"
   | "still_attached"
   | "state_mismatch"
-  | "text_not_found";
+  | "text_not_found"
+  | "text_offscreen";
 
 export interface PageWaitResult {
   readonly met: boolean;
@@ -147,8 +148,25 @@ const PAGE_WAIT_FUNCTION = `function (args) {
     }
     return roots;
   }
+  // Whether a box or text node is inside the viewport, by the rule observe() uses for "offscreen". A page that reports no
+  // viewport or no geometry cannot be judged, so everything counts as inside.
+  function inView(node) {
+    var w = typeof innerWidth === "number" ? innerWidth : 0;
+    var h = typeof innerHeight === "number" ? innerHeight : 0;
+    if (!(w > 0 && h > 0)) return true;
+    var r;
+    if (node.nodeType === 3) {
+      if (typeof document.createRange !== "function") return true;
+      var range = document.createRange();
+      range.selectNodeContents(node);
+      r = range.getBoundingClientRect();
+    } else r = node.getBoundingClientRect();
+    if (typeof r.left !== "number" || typeof r.top !== "number") return true;
+    return r.right > 0 && r.bottom > 0 && r.left < w && r.top < h;
+  }
   // Rendered text outside sensitive regions, inline runs joined as innerText joins them (one space between blocks).
-  function safeText(root) {
+  // onlyInView leaves out the text outside the viewport.
+  function safeText(root, onlyInView) {
     var parts = [];
     var lastBlock = null;
     var blockOf = function (el) {
@@ -166,6 +184,7 @@ const PAGE_WAIT_FUNCTION = `function (args) {
       if (!parent || parent.tagName === "SCRIPT" || parent.tagName === "STYLE" || parent.tagName === "NOSCRIPT") return;
       if (!shown.has(parent)) shown.set(parent, typeof parent.checkVisibility === "function" ? parent.checkVisibility({ visibilityProperty: true }) : true);
       if (!shown.get(parent) || sensitiveEl(parent) || (node.assignedSlot && sensitiveEl(node.assignedSlot))) return;
+      if (onlyInView && !inView(node)) return;
       var block = blockOf(parent);
       if (lastBlock !== null && block !== lastBlock) parts.push(" ");
       lastBlock = block;
@@ -173,23 +192,31 @@ const PAGE_WAIT_FUNCTION = `function (args) {
     });
     return norm(parts.join(""));
   }
-  function textPresent() {
+  // "yes": in the viewport; "offscreen": only outside it; "no": not on the page.
+  function textPlace() {
     var root = document.body || document.documentElement;
-    if (!root) return false;
+    if (!root) return "no";
+    var place = "no";
     sensitiveCache = new Map();
     // innerText is the cheap negative, but it leaves out shadow trees: with open shadow roots the walk always runs.
     // A positive is confirmed without the text of sensitive regions.
     var roots = openRoots();
-    if ((roots.length > 1 || norm(root.innerText || "").indexOf(needle) !== -1) && safeText(root).indexOf(needle) !== -1) return true;
+    if ((roots.length > 1 || norm(root.innerText || "").indexOf(needle) !== -1) && safeText(root, false).indexOf(needle) !== -1) {
+      if (safeText(root, true).indexOf(needle) !== -1) return "yes";
+      place = "offscreen";
+    }
     for (var r = 0, seen = 0; r < roots.length && seen < 5000; r += 1) {
       var named = roots[r].querySelectorAll("[aria-label],input[type=submit],input[type=button],input[type=reset],img[alt]");
       for (var i = 0; i < named.length && seen < 5000; i += 1, seen += 1) {
         var el = named[i];
         var label = el.tagName === "INPUT" ? el.value : el.tagName === "IMG" ? attr(el, "alt") : attr(el, "aria-label");
-        if (label && norm(label).indexOf(needle) !== -1 && visible(el) && !sensitiveEl(el)) return true;
+        if (label && norm(label).indexOf(needle) !== -1 && visible(el) && !sensitiveEl(el)) {
+          if (inView(el)) return "yes";
+          place = "offscreen";
+        }
       }
     }
-    return false;
+    return place;
   }
   function check() {
     var matched;
@@ -223,7 +250,10 @@ const PAGE_WAIT_FUNCTION = `function (args) {
         }
       }
     }
-    if (needle !== null && !textPresent()) return { met: false, selectorMatched: matched, reason: "text_not_found" };
+    if (needle !== null) {
+      var place = textPlace();
+      if (place !== "yes") return { met: false, selectorMatched: matched, reason: place === "offscreen" ? "text_offscreen" : "text_not_found" };
+    }
     return { met: true, selectorMatched: matched };
   }
   function fin(r) {
@@ -232,7 +262,15 @@ const PAGE_WAIT_FUNCTION = `function (args) {
     if (!out.met && r.reason) out.reason = r.reason;
     return out;
   }
+  // Text that stays outside the viewport ends the wait early: only scrolling shows it, and the caller decides that.
+  var offscreenSince = null;
+  function settled(r) {
+    if (r.reason !== "text_offscreen") { offscreenSince = null; return r.met || r.final === true; }
+    if (offscreenSince === null) offscreenSince = Date.now();
+    return Date.now() - offscreenSince >= 1500;
+  }
   var first = check();
+  settled(first);
   if (first.met || first.final || !(args.timeoutMs > 0)) return Promise.resolve(fin(first));
   return new Promise(function (resolve) {
     var done = false;
@@ -253,7 +291,7 @@ const PAGE_WAIT_FUNCTION = `function (args) {
       if (done || t <= ran) return;
       ran = t;
       var r = check();
-      if (r.met || r.final) finish(r);
+      if (settled(r)) finish(r);
     }
     function schedule() {
       if (done || token > ran) return;
@@ -407,6 +445,7 @@ const WAIT_REASONS: ReadonlySet<string> = new Set([
   "still_attached",
   "state_mismatch",
   "text_not_found",
+  "text_offscreen",
 ]);
 
 export function parsePageWaitResult(raw: unknown): PageWaitResult | null {

@@ -273,19 +273,17 @@ export function collectElementStates(input: {
   if (occluded) {
     add("occluded");
   }
-  if (viewport !== undefined && viewport.width > 0 && viewport.height > 0 && bounds !== undefined) {
-    const vx = bounds.x - viewport.scrollX;
-    const vy = bounds.y - viewport.scrollY;
-    if (
-      bounds.width <= 0 ||
-      bounds.height <= 0 ||
-      vx + bounds.width <= 0 ||
-      vy + bounds.height <= 0 ||
-      vx >= viewport.width ||
-      vy >= viewport.height
-    ) {
-      add("offscreen");
-    }
-  }
+  if (isOutsideViewport(bounds, viewport)) add("offscreen");
   return states;
+}
+
+/** Whether a box has no part inside the viewport; false when either is unknown. */
+export function isOutsideViewport(
+  bounds: Rect | undefined,
+  viewport: { readonly width: number; readonly height: number; readonly scrollX: number; readonly scrollY: number } | undefined,
+): boolean {
+  if (bounds === undefined || viewport === undefined || viewport.width <= 0 || viewport.height <= 0) return false;
+  const x = bounds.x - viewport.scrollX;
+  const y = bounds.y - viewport.scrollY;
+  return bounds.width <= 0 || bounds.height <= 0 || x + bounds.width <= 0 || y + bounds.height <= 0 || x >= viewport.width || y >= viewport.height;
 }

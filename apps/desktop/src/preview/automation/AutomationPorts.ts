@@ -87,7 +87,7 @@ export function createAutomationPorts(deps: {
   const heldInput = createHeldInputTracker();
   /** Idle agent tabs may hibernate; the agent's next step wakes them (AutomationAgentTabSleep.ts). */
   const sleep = createAgentTabSleep({ agentTabs, now, state: (id) => deps.tabs.state(id), ...(deps.tabs.guestPartition ? { guestPartition: (id: string) => deps.tabs.guestPartition?.(id) ?? null } : {}), busy: (id) => pendingOpens.has(id) || pendingInitialCommits.has(id) || heldInput.hasLiveLease(id) || heldInput.busy(id), fenced: (id) => fence.hasTabFence(id), ...(deps.renderer.wake ? { wake: deps.renderer.wake } : {}),
-    dropGuest: (id, tab) => { tab.logs?.stop(); tab.logs = undefined; tab.network = undefined; pendingLogs.delete(id); emulation.drop(tab); clearLiveControlTab(id); collabGuards.clearTab(id); },
+    dropGuest: (id, tab) => { tab.logs?.stop(); tab.logs = undefined; tab.network = undefined; tab.networkIdle = undefined; pendingLogs.delete(id); emulation.drop(tab); clearLiveControlTab(id); collabGuards.clearTab(id); },
     closeTab: (id, tab) => { deps.renderer.close({ threadKey: tab.threadKey, tabId: tab.tabId }); finalizeClosedTab(id, tab, deps.tabs.state(id)); } });
   /** Per-popup navigation listener cleanups keyed by popup runtime tabId. */
   const popupCleanups = new Map<string, () => void>();
@@ -179,7 +179,7 @@ export function createAutomationPorts(deps: {
         if (state.webContentsId !== tab.webContentsId) fence.onGuestReplaced(runtimeTabId); // a crashed guest keeps its history, and a failed-closed fence
         collabGuards.clearTab(runtimeTabId);
         // A new guest: a new collector (the old one's entries belong to the old page).
-        tab.logs?.stop(); tab.logs = undefined; tab.network = undefined;
+        tab.logs?.stop(); tab.logs = undefined; tab.network = undefined; tab.networkIdle = undefined;
         emulation.drop(tab);
         pendingLogs.delete(runtimeTabId);
       } else reset = "opened";
@@ -426,7 +426,7 @@ export function createAutomationPorts(deps: {
         }
         const loopbackOrigin = canonicalLoopbackOrigin(checkedUrl.normalized);
         const openAt = now();
-        const tab: AgentTab = { threadKey, tabId, seen: false, generation: 1, surfaceGeneration: 0, controller: "agent", humanInputActive: false, webContentsId: null, url: null, authorizedLoopbackOrigin: loopbackOrigin, inFlightAgentNavOrigin: loopbackOrigin, closed: false, kept: false, lastTouchAt: openAt, lastEffectStartedAt: openAt };
+        const tab: AgentTab = { threadKey, tabId, origin: "agent", seen: false, generation: 1, surfaceGeneration: 0, controller: "agent", humanInputActive: false, webContentsId: null, url: null, authorizedLoopbackOrigin: loopbackOrigin, inFlightAgentNavOrigin: loopbackOrigin, closed: false, kept: false, lastTouchAt: openAt, lastEffectStartedAt: openAt };
         agentTabs.set(runtimeTabId, tab);
         const startedAt = deadlineClock();
         const attached = new Promise<AgentTab>((resolve) => pendingOpens.set(runtimeTabId, resolve));
@@ -854,7 +854,7 @@ export function createAutomationPorts(deps: {
       },
       ...actions,
       ...createInspectActions({
-        threadKey, tabs: deps.tabs, sessions, fence, effect, live, requestEmulationClear: emulation.requestClear,
+        threadKey, tabs: deps.tabs, sessions, fence, effect, live, now, requestEmulationClear: emulation.requestClear,
         startRecording: (id) => { const t = agentTabs.get(id); return t ? startLogs(id, t) : Promise.resolve("unavailable" as const); },
         consoleErrorsOf: async (id) => {
           await agentTabs.get(id)?.logs?.enableConsole();

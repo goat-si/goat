@@ -418,7 +418,29 @@ pub(super) fn parse_modifiers(val: Option<&Value>) -> Result<Option<Vec<ScreenTa
 
 pub(super) enum ConditionParseError {
     Invalid,
+    LoadState,
     Unsupported(&'static str, &'static str),
+}
+
+const LOAD_STATES: [ScreenTabLoadState; 7] = [
+    ScreenTabLoadState::Load,
+    ScreenTabLoadState::DomContentLoaded,
+    ScreenTabLoadState::NetworkIdle,
+    ScreenTabLoadState::Loaded,
+    ScreenTabLoadState::Loading,
+    ScreenTabLoadState::Idle,
+    ScreenTabLoadState::Failed,
+];
+
+/// The next step of a refused load state: every value it may have.
+pub(super) const LOAD_STATE_STEP: &str = "Pass load as one of \"load\", \"domContentLoaded\", \"networkIdle\", \"loaded\", \"loading\", \"idle\" or \"failed\" (any letter case).";
+
+/// A load state in any letter case ("domcontentloaded" and "networkidle" are common spellings).
+fn parse_load_state(raw: &Value) -> Option<ScreenTabLoadState> {
+    let wanted = raw.as_str()?;
+    LOAD_STATES
+        .into_iter()
+        .find(|state| state.as_str().eq_ignore_ascii_case(wanted))
 }
 
 pub(super) fn parse_condition(args: &Value) -> Result<ScreenTabCondition, ConditionParseError> {
@@ -458,14 +480,7 @@ pub(super) fn parse_condition(args: &Value) -> Result<ScreenTabCondition, Condit
     };
     let load_state = match src.get("loadState") {
         None => None,
-        Some(v) => {
-            let parsed = serde_json::from_value::<ScreenTabLoadState>(v.clone())
-                .map_err(|_| ConditionParseError::Invalid)?;
-            if !parsed.is_known() {
-                return Err(ConditionParseError::Invalid);
-            }
-            Some(parsed)
-        }
+        Some(v) => Some(parse_load_state(v).ok_or(ConditionParseError::LoadState)?),
     };
     let value = match src.get("value") {
         None => None,

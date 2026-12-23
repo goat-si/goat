@@ -62,6 +62,8 @@ pub(crate) mod ops_upload;
 #[cfg(test)]
 mod ops_upload_tests;
 pub(crate) mod ops_wait;
+#[cfg(test)]
+mod ops_wait_contract_tests;
 pub(crate) mod outcome;
 pub mod paint_guard;
 pub(crate) mod pdf_text;

@@ -345,6 +345,7 @@ export function parseCondition(raw: unknown): ScreenTabCondition | null {
 }
 
 import { findByRoleSelector, parseRoleSelector } from "./ScreenTabRoleMatch.ts";
+import { NETWORK_RECORD_INCOMPLETE, networkIdleOf } from "./ScreenTabNetworkIdle.ts";
 export { findByRoleSelector, parseRoleSelector };
 
 export async function resolveTargetNode(
@@ -495,8 +496,8 @@ export function findElementForTarget(
   );
 }
 
-// Note: Playwright's "load", "domContentLoaded", and "networkIdle" currently map to navPhase === "loaded"
-// on AutomationNavState (which exposes coarse idle/loading/loaded/failed phases).
+// "load" and "domContentLoaded" both mean navPhase === "loaded" (AutomationNavState has coarse phases). For "networkIdle" that
+// is only the first half: networkIdleOf (ScreenTabNetworkIdle.ts) answers the rest.
 export function loadStateMet(navPhase: string, expected: ScreenTabLoadState): boolean {
   if (expected === "load" || expected === "domContentLoaded" || expected === "networkIdle") {
     return navPhase === "loaded";
@@ -508,10 +509,12 @@ export async function checkCondition(
   port: AutomationPort,
   tabRef: AgentTabRef,
   condition: ScreenTabCondition,
-): Promise<{ readonly met: boolean; readonly url: string; readonly title: string; readonly navPhase: string } | ScreenTabOutcome> {
+): Promise<{ readonly met: boolean; readonly url: string; readonly title: string; readonly navPhase: string; readonly reason?: string } | ScreenTabOutcome> {
   const status = await port.tabStatus(tabRef);
   if (isRefusal(status)) return refused(status.reason);
-  let met = true;
+  const idle = await networkIdleOf(port, tabRef, condition.loadState);
+  if (isRefusal(idle)) return refused(idle.reason);
+  let met = idle === "quiet";
   if (condition.loadState !== undefined && !loadStateMet(status.navPhase, condition.loadState)) met = false;
   if (met && condition.urlIncludes !== undefined && !status.url.includes(condition.urlIncludes)) met = false;
   if (met && condition.urlGlob !== undefined && !globMatches(condition.urlGlob, status.url)) met = false;
@@ -598,7 +601,7 @@ export async function checkCondition(
       if (!anyMatch) met = false;
     }
   }
-  return { met, url: status.url, title: status.title, navPhase: status.navPhase };
+  return { met, url: status.url, title: status.title, navPhase: status.navPhase, ...(idle === "incomplete" ? { reason: NETWORK_RECORD_INCOMPLETE } : {}) };
 }
 
 function sameStringList(a: ReadonlyArray<string> | undefined, b: ReadonlyArray<string> | undefined): boolean {

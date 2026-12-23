@@ -1,6 +1,7 @@
 // The record AutomationPorts.ts keeps for each agent tab: thread and runtime ids, controller and human-input state,
 // navigation origins, and popup/keep flags.
 import type { AgentScopeFields } from "./AutomationAgentScope.ts";
+import type { NetworkIdleTracker } from "./AutomationNetworkIdle.ts";
 import type { AutomationController } from "./AutomationPort.ts";
 import type { LogCollector } from "./AutomationPortLogs.ts";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
@@ -8,6 +9,10 @@ import type { DesktopPreviewTabState } from "../previewContracts.ts";
 export interface AgentTab extends AgentScopeFields {
   readonly threadKey: string;
   readonly tabId: string;
+  /** Who opened the tab: a person's tab is only borrowed, and goes back to them open (AutomationPersonTabs.ts). */
+  readonly origin: "agent" | "person";
+  /** Whether the page's network is idle, while its collector runs. */
+  networkIdle?: NetworkIdleTracker | undefined;
   logs?: LogCollector | undefined;
   logsStarting?: boolean;
   /** The renderer created the desktop tab (any state seen). */

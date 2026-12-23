@@ -631,6 +631,15 @@ pub(super) fn input_request(
                 Err(ConditionParseError::Unsupported(message, next_step)) => {
                     return Err((refused("unsupported", message, next_step), false));
                 }
+                Err(ConditionParseError::LoadState) => {
+                    return Err((
+                        invalid_arg(
+                            "verify_state has an unknown load state; nothing was sent.",
+                            LOAD_STATE_STEP,
+                        ),
+                        false,
+                    ));
+                }
                 Err(ConditionParseError::Invalid) => {
                     return Err((
                         invalid_arg(
@@ -657,6 +666,15 @@ pub(super) fn input_request(
                 Ok(condition) => condition,
                 Err(ConditionParseError::Unsupported(message, next_step)) => {
                     return Err((refused("unsupported", message, next_step), false));
+                }
+                Err(ConditionParseError::LoadState) => {
+                    return Err((
+                        invalid_arg(
+                            "wait_for has an unknown load state; nothing was sent.",
+                            LOAD_STATE_STEP,
+                        ),
+                        false,
+                    ));
                 }
                 Err(ConditionParseError::Invalid) => {
                     return Err((
