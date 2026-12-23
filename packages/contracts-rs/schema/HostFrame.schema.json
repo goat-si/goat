@@ -19689,6 +19689,7 @@
       "type": "string"
     },
     "MemorySemanticStatus": {
+      "description": "Live status for local semantic search (`hotchpotch/bekko-embedding-v1-a8m`).",
       "properties": {
         "downloadPercent": {
           "format": "uint8",
@@ -20122,9 +20123,10 @@
       "type": "object"
     },
     "MemoryVectorBuildStatus": {
-      "description": "Live status for local semantic search (`hotchpotch/bekko-embedding-v1-a8m`).",
+      "description": "The latest build of the semantic vector index.",
       "properties": {
         "chunks": {
+          "description": "Chunks this build embeds.",
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 0,
@@ -20146,6 +20148,7 @@
           ]
         },
         "items": {
+          "description": "Files with at least one chunk this build embeds.",
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 0,
@@ -20159,6 +20162,16 @@
         },
         "reason": {
           "type": "string"
+        },
+        "reusedChunks": {
+          "description": "Chunks whose existing vector this build keeps (0 for a full rebuild). Absent from older hosts.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [

@@ -1089,7 +1089,7 @@ impl goat2_memory::semantic::BekkoInferenceBackend for FakeSemanticBackend {
     }
 }
 
-fn build_mock_bekko_fixture() -> (
+pub(super) fn build_mock_bekko_fixture() -> (
     super::super::model_manager::BekkoModelManifest,
     HashMap<String, Vec<u8>>,
 ) {
@@ -1458,7 +1458,7 @@ async fn memory_service_open_attaches_default_onnx_backend_when_available() {
 }
 
 #[tokio::test]
-async fn idle_unload_followed_by_session_start_auto_reprewarms_to_ready_warm() {
+async fn after_an_idle_unload_turn_recall_rewarms_the_model_and_a_session_start_does_not() {
     use goat2_contracts::MemorySemanticState;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1494,16 +1494,21 @@ async fn idle_unload_followed_by_session_start_auto_reprewarms_to_ready_warm() {
     assert_eq!(unloaded.state, MemorySemanticState::ReadyUnloaded);
     assert!(!svc.model_manager().is_vector_ready());
 
-    // Starting a new session must automatically re-prewarm in the background back to ReadyWarm!
+    // An engine session may never read memory, so its start leaves the model unloaded. The rewarm marks
+    // itself in flight before it spawns, so this check needs no wait.
     let mut sem_rx = svc.model_manager().watch_status();
     svc.on_session_started();
     assert_eq!(svc.model_manager().active_sessions(), 1);
+    assert!(!svc.prewarm_in_flight.load(Ordering::SeqCst));
+
+    // A turn that can recall memory rewarms it in the background.
+    svc.trigger_turn_prewarm();
     let rewarmed = tokio::time::timeout(
         Duration::from_secs(5),
         sem_rx.wait_for(|st| st.state == MemorySemanticState::ReadyWarm),
     )
     .await
-    .expect("on_session_started must re-prewarm unloaded Bekko model to ReadyWarm")
+    .expect("turn recall must rewarm the unloaded model")
     .expect("status channel open")
     .clone();
     assert_eq!(rewarmed.state, MemorySemanticState::ReadyWarm);

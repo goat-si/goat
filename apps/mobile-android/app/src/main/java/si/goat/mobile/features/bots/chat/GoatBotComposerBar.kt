@@ -352,8 +352,9 @@ private fun GoatBotComposerBarContent(
             )
         }
         triggers.targetBot?.let { chosenBot ->
-            GoatBotTargetChip(
+            GoatBotTargetBar(
                 target = chosenBot,
+                bot = triggers.targetFace,
                 onClear = triggers.onClearTargetBot,
             )
         }
@@ -363,7 +364,7 @@ private fun GoatBotComposerBarContent(
         val onPasteImages = ingestPastedUris.takeIf { slice.canAttach && !dictationActive }
         val hasExtras = slice.attachments.isNotEmpty() || triggers.targetBot != null
         BotTypedApprovalHint(typedApproval.word(slice.composerText, hasExtras))
-        slice.followUpMode?.let { GoatBotFollowUpModeRow(it, viewModel::selectFollowUpMode) }
+        slice.followUpMode?.takeIf { triggers.targetBot == null }?.let { GoatBotFollowUpModeRow(it, viewModel::selectFollowUpMode) }
         if (slice.editsQueued) GoatBotQueuedEditRow(viewModel::cancelQueuedEdit)
 
         GoatComposerCapsule(

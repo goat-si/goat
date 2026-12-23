@@ -115,14 +115,16 @@ class ThreadViewModel(
         sideChatMetaFlow,
     ) { liveData, providersVer, suggestionVer, _ -> Triple(liveData, providersVer, suggestionVer) }
 
+    private val coldSendFlow = coreClient.workspace.map { shell -> allowsColdSend(shell.threads.firstOrNull { it.id == threadId }) }.distinctUntilChanged()
+
     /** Asked for once: asking again tells the client that this thread is the one on screen. */
     private val threadFlow = coreClient.observeThread(threadId)
     val uiState: StateFlow<ThreadUiState> = combine(
-        combine(threadFlow, invalidation, connectionStateFlow) { s, inv, conn -> Triple(s, inv, conn) },
+        combine(threadFlow, invalidation, connectionStateFlow) { s, inv, conn -> Triple(s, inv, conn) }.combine(coldSendFlow, ::Pair),
         store.observe(threadId),
         chrome,
         catalogSignalsFlow,
-    ) { threadTuple, draft, chromeState, signalTuple ->
+    ) { (threadTuple, isColdSendAllowed), draft, chromeState, signalTuple ->
         val (liveSnapshot, invalidationEvent, connectionState) = threadTuple
         val liveTriggerData = signalTuple.first
         combineEvalCountForTests += 1
@@ -215,6 +217,7 @@ class ThreadViewModel(
             liveReconnectStartedAtMs = liveReconnectStartedAtMs,
             enterBehavior = chromeState.preferences.returnKey,
             isSyncing = chromeState.isSyncing,
+            canSendCold = isColdSendAllowed && effectiveSnapshot == null && !cacheInvalidated,
         )
     }.stateIn(
         scope = scope,
@@ -531,8 +534,10 @@ class ThreadViewModel(
         val resolvedDispatch = dispatchMode ?: currentState.sendPresentation.action
         val contextRecords = triggerCoordinator.collectContextRecordsForText(reservation.draftText)
         chrome.update { it.copy(feedbackMessage = null) }
-        val handOver = ThreadDraftHandOver(store, threadId, reservation)
         val secrets = ComposerSecretMessage.forThread(triggerCoordinator.resolveEnvironmentAndRawThreadId())
+        // The person can write the next message from here on, so it must not name the keys of this one again.
+        val onTaken = { triggerCoordinator.clearTrackedContextRecords(); secrets.accepted(reservation.draftText) }
+        val handOver = ThreadDraftHandOver(store, threadId, reservation, onReleased = onTaken)
         val job = scope.launch {
             var shouldClearDraft = false
             try {
@@ -547,10 +552,13 @@ class ThreadViewModel(
                     )
                 }
                 shouldClearDraft = result == CoreActionResult.Accepted || result is CoreActionResult.QueuedOffline
-                if (shouldClearDraft) { triggerCoordinator.clearTrackedContextRecords(); secrets.accepted(reservation.draftText) }
-                showSendResult(result, actionResultFeedback(result))
+                if (shouldClearDraft && !handOver.isReleased) onTaken()
+                // A bubble that says "Sending" explains a slow upload already.
+                val isUploading = handOver.isReleased && result is CoreActionResult.QueuedOffline && !uiState.value.isOffline
+                if (!isUploading) showSendResult(result, actionResultFeedback(result))
             } catch (cancelled: CancellationException) {
                 shouldClearDraft = handOver.isAccepted
+                if (shouldClearDraft && !handOver.isReleased) onTaken()
                 throw cancelled
             } catch (error: Throwable) {
                 showFeedback(say(ThreadNotice.SEND_FAILED))

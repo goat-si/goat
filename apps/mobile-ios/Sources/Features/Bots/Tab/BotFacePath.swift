@@ -88,12 +88,3 @@ enum BotFacePath {
         return path
     }
 }
-
-struct BotFaceShape: Shape {
-    var svg: String
-
-    func path(in rect: CGRect) -> Path {
-        let scale = min(rect.width, rect.height) / 40
-        return BotFacePath.shape(from: svg).applying(CGAffineTransform(scaleX: scale, y: scale))
-    }
-}

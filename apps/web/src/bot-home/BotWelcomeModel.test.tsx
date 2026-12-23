@@ -76,7 +76,7 @@ describe("fresh main bot with no chosen model", () => {
 
 describe("explicit composer selection", () => {
   it.each([
-    ["Codex · Personal", "GPT-6.1 Sol", "codex", "gpt-6.1-sol"],
+    ["Codex", "GPT-6.1 Sol", "codex", "gpt-6.1-sol"],
     ["OpenCode", "GPT-5 (OpenAI)", "opencode", "openai/gpt-5"],
   ])("saves %s and holds the draft while the host applies it", async (provider, model, instanceId, slug) => {
     const restore = installTimelineDomShims();

@@ -215,18 +215,14 @@ internal object ThreadOperationalCopy {
 
     fun pause(ko: Boolean = ComposerCopy.isKorean()) = if (ko) "일시 정지" else "Pause"
     fun resume(ko: Boolean = ComposerCopy.isKorean()) = ComposerCopy.resumeLabel(ko)
-    fun clear(ko: Boolean = ComposerCopy.isKorean()) = if (ko) "지우기" else "Clear"
     fun stop(ko: Boolean = ComposerCopy.isKorean()) = if (ko) "중지" else "Stop"
     fun stopping(ko: Boolean = ComposerCopy.isKorean()) = if (ko) "중지하는 중…" else "Stopping…"
     fun retry(ko: Boolean = ComposerCopy.isKorean()) = if (ko) "다시 시도" else "Retry"
     fun changeModel(ko: Boolean = ComposerCopy.isKorean()) = if (ko) "모델 변경" else "Change model"
     fun resumeRun(ko: Boolean = ComposerCopy.isKorean()) = if (ko) "실행 재개" else "Resume run"
-    fun goalAction(action: String, ko: Boolean = ComposerCopy.isKorean()) = if (ko) "목표 $action" else "$action goal"
     fun persistence(ko: Boolean = ComposerCopy.isKorean()) = if (ko) "지속 모드" else "Persistence mode"
     fun persistenceAction(action: String, ko: Boolean = ComposerCopy.isKorean()) =
         if (ko) "지속 모드 $action" else "$action Persistence mode"
-    fun stopBackground(ko: Boolean = ComposerCopy.isKorean()) = if (ko) "백그라운드 작업 중지" else "Stop background work"
-    fun openBackground(ko: Boolean = ComposerCopy.isKorean()) = if (ko) "백그라운드 작업 열기" else "Open background work"
     fun noConfirmation(ko: Boolean = ComposerCopy.isKorean()) =
         if (ko) "아직 확인되지 않았습니다. 다시 시도하기 전에 스레드를 확인하세요."
         else "No confirmation yet. Check the thread before retrying."
@@ -293,46 +289,6 @@ internal object ThreadOperationalCopy {
     }
 
     private fun refused(ko: Boolean) = if (ko) "공급자가 요청을 거부했습니다" else "The provider refused the request"
-
-    fun goalTitle(goal: ThreadGoal, working: Boolean, ko: Boolean = ComposerCopy.isKorean()): String = when (goal.status) {
-        "active" -> if (working) (if (ko) "목표 진행 중" else "Pursuing goal") else (if (ko) "목표 설정됨" else "Goal set")
-        "paused" -> if (ko) "목표 일시 정지됨" else "Goal paused"
-        "blocked" -> if (ko) "목표가 막혔습니다" else "Goal blocked"
-        "usage_limited" -> if (ko) "목표가 사용 한도에 도달했습니다" else "Goal hit a usage limit"
-        "budget_limited" -> if (ko) "목표가 토큰 예산에 도달했습니다" else "Goal reached its token budget"
-        "complete" -> if (ko) "목표 완료" else "Goal complete"
-        else -> if (ko) "목표" else "Goal"
-    }
-
-    fun goalUsage(goal: ThreadGoal, ko: Boolean = ComposerCopy.isKorean()): String? = listOfNotNull(
-        goal.tokensUsed?.takeIf { it > 0L }?.let { used ->
-            val amount = listOfNotNull(used, goal.tokenBudget).joinToString(" / ", transform = ::formatCompactStatusTokens)
-            if (ko) "토큰 $amount" else "$amount tokens"
-        },
-        goal.timeUsedSeconds?.takeIf { it >= 60L }?.let { seconds ->
-            val hours = seconds / 3_600L
-            val minutes = seconds % 3_600L / 60L
-            if (hours > 0L) "${hours}h ${minutes}m" else "${minutes}m"
-        },
-        goal.checks?.takeIf { it > 0L }?.let { if (ko) "확인 ${it}회" else if (it == 1L) "1 check" else "$it checks" },
-    ).joinToString(" · ").ifEmpty { null }
-
-    fun backgroundTitle(tasks: List<ThreadBackgroundTask>, ko: Boolean = ComposerCopy.isKorean()): String {
-        val agents = tasks.count { it.isSubagent }
-        val processes = tasks.size - agents
-        // A running child holds the thread's completion. A process may run on by itself.
-        val waiting = agents > 0
-        val only = tasks.singleOrNull()?.label
-        if (only != null) {
-            return (if (waiting) (if (ko) "대기 중" else "Waiting") else (if (ko) "실행 중" else "Running")) + " · $only"
-        }
-        val groups = listOfNotNull(
-            agents.takeIf { it > 0 }?.let { if (ko) "하위 에이전트 ${it}개" else if (it == 1) "1 subagent" else "$it subagents" },
-            processes.takeIf { it > 0 }?.let { if (ko) "명령 ${it}개" else if (it == 1) "1 command" else "$it commands" },
-        )
-        return if (ko) groups.joinToString(", ") + if (waiting) " 대기 중" else " 실행 중"
-        else (if (waiting) "Waiting on " else "Running ") + groups.joinToString(" and ")
-    }
 
     fun persistenceState(status: ThreadPersistenceStatus, ko: Boolean = ComposerCopy.isKorean()): String = when (status) {
         ThreadPersistenceStatus.PAUSING -> if (ko) "일시 정지하는 중…" else "Pausing…"

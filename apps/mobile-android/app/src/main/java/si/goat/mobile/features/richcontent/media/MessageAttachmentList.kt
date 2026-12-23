@@ -114,6 +114,7 @@ fun MessageAttachmentList(
     if (attachments.isEmpty()) return
 
     val scope = LocalRichContentScope.current
+    val mediaContext = LocalContext.current
     val imageAttachments = remember(attachments) {
         attachments.filter { !isUnknownAttachment(it) && isImageAttachment(it.name, it.mimeType) }
     }
@@ -122,7 +123,8 @@ fun MessageAttachmentList(
     }
 
     val attachmentIdsKey = remember(attachments) { attachments.map { it.attachmentId } }
-    val decodedTiles = remember(attachmentIdsKey) { mutableStateMapOf<String, DecodedMedia>() }
+    val tileHandOver = remember { LocalTileHandOver() }
+    val decodedTiles = remember(attachmentIdsKey) { tileHandOver.next(imageAttachments, mutableStateMapOf()) }
     var galleryStartIndex by remember { mutableStateOf<Int?>(null) }
     var activePdfAttachment by remember { mutableStateOf<MessageAttachmentRef?>(null) }
 
@@ -174,7 +176,7 @@ fun MessageAttachmentList(
                     mimeType = item.mimeType.ifBlank { "image/png" },
                     fallbackName = item.name,
                     cacheKey = "$hostTag:${attachmentMediaCacheKey(scope.environmentId, scope.threadId, item.attachmentId)}",
-                    directDiskFetch = directHost?.let { host ->
+                    directDiskFetch = directHost?.takeIf { item.localUri == null }?.let { host ->
                         { sink ->
                             host.fetchThreadAttachmentToFile(
                                 scope.environmentId,
@@ -184,13 +186,7 @@ fun MessageAttachmentList(
                             )
                         }
                     },
-                    load = {
-                        scope.host.loadThreadAttachment(
-                            scope.environmentId,
-                            scope.threadId,
-                            item.attachmentId,
-                        )
-                    },
+                    load = { scope.loadAttachment(mediaContext, item) },
                 )
             }
         }
@@ -209,13 +205,7 @@ fun MessageAttachmentList(
     if (pdfAttachment != null && scope != null) {
         PdfPreviewDialog(
             title = pdfAttachment.name,
-            loadBytes = {
-                scope.host.loadThreadAttachment(
-                    scope.environmentId,
-                    scope.threadId,
-                    pdfAttachment.attachmentId,
-                )
-            },
+            loadBytes = { scope.loadAttachment(mediaContext, pdfAttachment) },
             onDismiss = { activePdfAttachment = null },
             resolvePreviewArgs = ::buildPdfPreviewArgs,
         )
@@ -247,7 +237,8 @@ private fun MessageAttachmentFileRow(
     var opening by remember(attachment.attachmentId) { mutableStateOf(false) }
     var alertMessage by remember { mutableStateOf<String?>(null) }
 
-    val canNavigateThreadAttachment = scope != null &&
+    // The page of an attachment asks the computer, which does not have a waiting file yet.
+    val canNavigateThreadAttachment = scope != null && attachment.localUri == null &&
         !scope.threadId.isNullOrBlank() &&
         navigator.canOpen(GoatRouteName.ThreadAttachment)
     val canOpen = scope != null && (isPdf || canNavigateThreadAttachment)
@@ -256,7 +247,7 @@ private fun MessageAttachmentFileRow(
     val handlePress: () -> Unit = {
         if (isPdf) {
             onOpenPdf()
-        } else if (scope != null && !scope.threadId.isNullOrBlank() && navigator.canOpen(GoatRouteName.ThreadAttachment)) {
+        } else if (scope != null && canNavigateThreadAttachment && !scope.threadId.isNullOrBlank() && navigator.canOpen(GoatRouteName.ThreadAttachment)) {
             navigator.navigate(
                 GoatRoute.ThreadAttachment(
                     ref = GoatThreadRef(scope.environmentId, scope.threadId),
@@ -276,11 +267,7 @@ private fun MessageAttachmentFileRow(
             coroutineScope.launch {
                 try {
                     val result = withContext(Dispatchers.IO) {
-                        activeScope.host.loadThreadAttachment(
-                            activeScope.environmentId,
-                            activeScope.threadId,
-                            attachment.attachmentId,
-                        )
+                        activeScope.loadAttachment(context, attachment)
                     }
                     when (result) {
                         is HostCallResult.Failure -> {

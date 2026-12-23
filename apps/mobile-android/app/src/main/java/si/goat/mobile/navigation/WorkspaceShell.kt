@@ -68,7 +68,9 @@ import si.goat.mobile.features.voice.GlobalVoiceInputControl
 import si.goat.mobile.features.adaptive.AdaptiveWorkspaceRoot
 import si.goat.mobile.designsystem.components.GoatFloatingDockLayout
 import si.goat.mobile.features.bots.tab.BotsScreen
+import si.goat.mobile.features.bots.tab.BotsInlineSearchRow
 import si.goat.mobile.features.bots.tab.BotsTabHeaderTrailing
+import si.goat.mobile.features.bots.tab.botsSearchToggle
 import si.goat.mobile.features.inbox.FailClosedInboxBiometricAuthorizer
 import si.goat.mobile.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.features.inbox.InboxHistoryHeader
@@ -429,6 +431,8 @@ private fun WorkspaceScopedTabHeader(
                     onCancelSearch = threadsVm::cancelSearch,
                 )
             }
+        } else if (tab == WorkspaceTab.BOTS && tabs.bots.searchOpen) {
+            { BotsInlineSearchRow(tabs.bots) }
         } else {
             null
         },
@@ -483,7 +487,7 @@ private fun BotsScopedHeaderTrailing(
         coreClient.workspace.map { it.hosts.isNotEmpty() }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = coreClient.workspace.value.hosts.isNotEmpty())
     if (hasHosts || tabs.bots.canPair()) {
-        BotsTabHeaderTrailing {
+        BotsTabHeaderTrailing(tabs.bots.searchOpen, botsSearchToggle(coreClient, tabs.bots)) {
             val roster = (coreClient as? GoatBotRosterClient)?.botRoster?.value ?: BotRosterSnapshot()
             tabs.bots.openNewBot(coreClient.workspace.value, roster)
         }

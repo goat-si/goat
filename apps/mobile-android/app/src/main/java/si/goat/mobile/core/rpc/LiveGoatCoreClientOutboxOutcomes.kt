@@ -24,6 +24,9 @@ internal data class OutboxFailure(val error: String, val isRefusal: Boolean)
 internal object OutboxOutcomes {
     /** The core reads this ending as "nobody knows" (outbox_delivery/uncertain.rs) and holds the message for Check, Resend or Discard. */
     const val NO_ANSWER = "no answer before delivery ack"
+
+    /** How every text of the core ends that says so. */
+    const val UNANSWERED = "before delivery ack"
     private const val TOMBSTONE = "tombstone floor"
     private val UNKNOWN = setOf(RPC_OUTCOME_UNKNOWN, "unknown_outcome")
 

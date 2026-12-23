@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b27_bots">Bots</string>
+    <string name="b27_bot_target_sending_to">Geht an %1$s</string>
+    <string name="b27_bot_target_clear">Nicht mehr an %1$s senden</string>
+    <string name="b27_bot_target_command_refused">Öffne den Chat von %1$s, um diesen Befehl zu nutzen</string>
+    <string name="b27_cross_thread_sent_to">An %1$s gesendet</string>
+    <string name="b27_cross_thread_needs_you">Braucht dich</string>
+    <string name="b27_cross_thread_updates">%1$d Updates</string>
+    <string name="b27_cross_thread_attachments">Anhänge: %1$d</string>
+</resources>

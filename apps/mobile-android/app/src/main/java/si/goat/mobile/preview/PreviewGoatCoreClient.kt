@@ -222,6 +222,9 @@ class PreviewGoatCoreClient private constructor(
                     ?: GoatBotFullFixtures.BOT_NAME
                 previewRoutineService(GoatBotFullFixtures.snapshot(System.currentTimeMillis()).copy(
                     botName = botName, isMember = botId != null, environmentId = rosterEnvironmentId ?: "env-studio",
+                    avatar = (listOf(_botRoster.value) + previewRosters.values).firstNotNullOfOrNull { roster ->
+                        roster.entries.firstOrNull { it.id == botId }?.avatar
+                    }.orEmpty(),
                 ), settingsSuite, botId)
             }
         }
@@ -308,6 +311,7 @@ class PreviewGoatCoreClient private constructor(
     override suspend fun readSoftDeleteReceipts(environmentId: String) = threadsListStore.readSoftDeleteReceipts(environmentId)
 
     override suspend fun loadThreadsTerminals() = previewThreadsTerminals(devSurfaceStore, _workspace.value)
+    override suspend fun closeTerminal(environmentId: String, threadId: String, terminalId: String) = devSurfaceStore.closeListedTerminal(terminalId)
 
     private val usageStore = PreviewUsageStore(isOfflineProvider = { _workspace.value.isOffline })
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =

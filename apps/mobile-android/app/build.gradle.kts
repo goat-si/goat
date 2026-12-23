@@ -277,8 +277,27 @@ val wave22RequiredUniFfiExports = listOf(
 )
 // #7061 added this export together with a field of FfiRemoteCommandGateFlags that the adapters pass on.
 val remoteBranchingRequiredUniFfiExports = listOf("func_wire_method_supports_remote_machine_with_gates")
+// The 3D bot face (#7149, bot_face_ffi).
+val botFaceRequiredUniFfiExports = listOf(
+    "constructor_botfaceengine_new",
+    "method_botfaceengine_advance",
+    "method_botfaceengine_drag_by",
+    "method_botfaceengine_drag_end",
+    "method_botfaceengine_drag_start",
+    "method_botfaceengine_frame",
+    "method_botfaceengine_look_at",
+    "method_botfaceengine_play",
+    "method_botfaceengine_set_size",
+    "method_botfaceengine_set_state",
+    "method_botfaceengine_step",
+    "method_botfaceengine_tap",
+    "func_bot_face_advance_state",
+    "func_bot_face_reading_until",
+    "func_bot_face_rest",
+    "func_bot_face_size_rule",
+)
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
-    remoteBranchingRequiredUniFfiExports
+    remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 fun missingWave20UniFfiExports(file: File?): List<String> {
     if (file == null || !file.isFile) return requiredUniFfiExports
@@ -806,6 +825,7 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.Beta24PushNotesPairingRemoteBranchTest",
     "si.goat.mobile.Beta25IntegrationWiringTest",
     "si.goat.mobile.Beta25LiveVoiceWebRTCTest",
+    "si.goat.mobile.features.bots.face.BotFaceComposeTest",
     "si.goat.mobile.features.devtools.diff.Beta18DiffLiveSubsWidgetVisTest",
     "si.goat.mobile.features.liveview.Beta18DevicePreviewTest",
     "si.goat.mobile.features.voiceinput.Beta18LiveVoiceV2Test",
@@ -815,6 +835,7 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.Wave12GFinalReviewUiTest",
     "si.goat.mobile.Wave12GQrApprovalLauncherUiTest",
     "si.goat.mobile.Wave12GRoundTwoCardTest",
+    "si.goat.mobile.features.pairing.FirstConnectionFaceTest",
     "si.goat.mobile.features.richcontent.genui.card.GenUiCardInteractionsRobolectricTest",
     "si.goat.mobile.features.richcontent.genui.card.GenUiCardSurfaceRobolectricTest",
     "si.goat.mobile.features.usage.UsageAccountScreenTest",

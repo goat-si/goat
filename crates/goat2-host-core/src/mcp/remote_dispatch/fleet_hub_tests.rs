@@ -1,4 +1,8 @@
 //! Local daemon identity is the only source of mesh and account scope.
+use futures_util::SinkExt;
+use goat2_contracts::HostFrame;
+use tokio_tungstenite::tungstenite::Message;
+
 use super::*;
 
 fn mesh() -> Value {

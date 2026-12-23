@@ -46,6 +46,16 @@ data class TurnThreadCardTarget(
     val providerId: String? = null,
     val modelLabel: String? = null,
     val placed: Boolean = false,
+    /** The bot whose own chat a send reached, as the computer recorded it. */
+    val targetBotId: String? = null,
+    val targetBotName: String? = null,
+    val targetIsBot: Boolean = false,
+    /** What the turn last sent there, on one line and without secrets. */
+    val messagePreview: String? = null,
+    /** The thread's title when the computer recorded a send to it. */
+    val recordedTitle: String? = null,
+    /** The title another entry of the same feed gives the thread ([ThreadFeedTitleIndex]). */
+    val feedTitle: String? = null,
 )
 
 data class TurnThreadCardPresentation(
@@ -57,6 +67,11 @@ data class TurnThreadCardPresentation(
     val hostLabel: String?,
     val openTargetId: String?,
     val isDeleted: Boolean = false,
+    /** Nothing this phone holds names the thread, so [title] is only a word for what it is. */
+    val isTitleKnown: Boolean = true,
+    /** Set when the thread is a bot's own chat. */
+    val bot: CrossThreadBot? = null,
+    val messagePreview: String? = null,
 )
 
 private enum class GoatThreadToolKind {
@@ -147,6 +162,8 @@ fun parseTurnThreadCardTargets(
             records.size > 1 -> rec.optNonNullTrimmed("title")
             else -> argsTitle ?: rec.optNonNullTrimmed("title")
         }
+        val isSend = toolKind == GoatThreadToolKind.SEND
+        val bot = if (isSend) SentBot.read(rec, resultObj) else SentBot.NONE
         targets.add(
             TurnThreadCardTarget(
                 threadId = tid,
@@ -156,10 +173,53 @@ fun parseTurnThreadCardTargets(
                 host = host,
                 nodeId = nodeId,
                 placed = !outputOmitted || nodeId != null,
+                targetBotId = bot.id,
+                targetBotName = bot.name,
+                targetIsBot = bot.isBot,
+                messagePreview = if (isSend) sentPreview(rec, resultObj, resolvedArgs) else null,
+                recordedTitle = if (isSend) rec.optNonNullTrimmed("title") else null,
             ),
         )
     }
     return targets
+}
+
+/**
+ * The bot a send reached, as the stored row (threadKind, botId, botName) or the result itself (targetKind, targetBotId,
+ * targetBotName) names it. Same rules as SentBot in crates/goat2-client-core/src/composer_subagent/turn_thread_cards.rs.
+ */
+private class SentBot(val id: String?, val name: String?, val isBot: Boolean) {
+    companion object {
+        val NONE = SentBot(null, null, false)
+
+        fun read(record: JSONObject, result: JSONObject): SentBot {
+            fun field(row: String, own: String) =
+                record.optNonNullTrimmed(row) ?: record.optNonNullTrimmed(own) ?: result.optNonNullTrimmed(own)
+            val kind = field("threadKind", "targetKind")
+            // A kind that says otherwise wins over a bot id: a bot's workers carry its id too.
+            if (kind != null && kind != "bot") return NONE
+            val id = field("botId", "targetBotId")
+            return SentBot(id, field("botName", "targetBotName"), isBot = kind != null || id != null)
+        }
+    }
+}
+
+private const val MESSAGE_PREVIEW_MAX_CHARS = 160
+
+/** The computer's preview has every registered secret removed, so it wins. An older computer sends none. */
+private fun sentPreview(record: JSONObject, result: JSONObject, args: JSONObject?): String? {
+    val text = record.optNonNullTrimmed("messagePreview") ?: result.optNonNullTrimmed("messagePreview")
+        ?: args?.optNonNullTrimmed("text") ?: args?.optNonNullTrimmed("message") ?: return null
+    return singleLineText(text, MESSAGE_PREVIEW_MAX_CHARS)
+}
+
+/** single_line_text of crates/goat2-contracts/src/message_preview.rs. */
+internal fun singleLineText(text: String, maxChars: Int): String? {
+    val line = text.map { if (it.isWhitespace() || it.isISOControl()) ' ' else it }.joinToString("")
+        .split(' ').filter { it.isNotEmpty() }.joinToString(" ")
+    if (line.isEmpty()) return null
+    if (line.codePointCount(0, line.length) <= maxChars) return line
+    return line.substring(0, line.offsetByCodePoints(0, maxChars - 1)).trimEnd(' ', '\u200d') + "…"
 }
 
 /**
@@ -231,6 +291,13 @@ private fun mergeTurnTarget(
         providerId = existing.providerId ?: next.providerId,
         modelLabel = existing.modelLabel ?: next.modelLabel,
         placed = placedBy != null,
+        targetBotId = existing.targetBotId ?: next.targetBotId,
+        targetBotName = existing.targetBotName ?: next.targetBotName,
+        targetIsBot = existing.targetIsBot || next.targetIsBot,
+        // Entries come in timeline order, so the later message is the one the card shows.
+        messagePreview = next.messagePreview ?: existing.messagePreview,
+        recordedTitle = next.recordedTitle ?: existing.recordedTitle,
+        feedTitle = next.feedTitle ?: existing.feedTitle,
     )
 }
 
@@ -244,6 +311,8 @@ fun resolveTurnThreadCardPresentation(
     workspace: WorkspaceSnapshot?,
     metadata: Map<String, ThreadListItemMetadata>,
     currentEnvironmentId: String?,
+    /** The computer the shown thread runs on, when the paired one only relays it. */
+    currentMachine: String? = null,
 ): TurnThreadCardPresentation {
     val curEnv = currentEnvironmentId?.trim().orEmpty()
     val hosts = workspace?.hosts.orEmpty()
@@ -286,9 +355,13 @@ fun resolveTurnThreadCardPresentation(
         else -> target.childKind
     }
 
-    val liveTitle = matchedSummary?.title?.trim()?.takeIf { it.isNotEmpty() }
+    val knownTitle = matchedSummary?.title?.trim()?.takeIf { it.isNotEmpty() }
         ?: target.title?.trim()?.takeIf { it.isNotEmpty() }
-        ?: if (refinedKind == ThreadChildKind.SUBAGENT) "Subagent" else "Subthread"
+        ?: target.feedTitle?.trim()?.takeIf { it.isNotEmpty() }
+        ?: target.recordedTitle?.trim()?.takeIf { it.isNotEmpty() }
+    val liveTitle = knownTitle ?: if (refinedKind == ThreadChildKind.SUBAGENT) "Subagent" else "Subthread"
+    val bot = CrossThreadBots.ofThread(target.threadId, target.nodeId ?: explicitHost ?: currentMachine, workspace, metadata, currentEnvironmentId)
+        ?: if (target.targetIsBot) CrossThreadBots.recorded(target.targetBotId, target.targetBotName) else null
 
     val hostLabel = if (isLocalMatchedHost) {
         null
@@ -321,6 +394,9 @@ fun resolveTurnThreadCardPresentation(
         hostLabel = hostLabel,
         openTargetId = openTargetId,
         isDeleted = false,
+        isTitleKnown = knownTitle != null,
+        bot = bot,
+        messagePreview = crossThreadPreview(target.messagePreview).takeIf { it.isNotEmpty() },
     )
 }
 

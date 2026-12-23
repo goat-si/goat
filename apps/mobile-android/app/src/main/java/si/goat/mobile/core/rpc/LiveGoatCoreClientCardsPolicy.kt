@@ -112,6 +112,7 @@ internal object LiveGoatCoreClientCardsPolicy {
             updatedRelativeLabel = LiveGoatCoreClientProjections.formatRelativeTime(nextUpdated, nowMs),
             activeRunStartedAtMs = if (nextRunning) existing.activeRunStartedAtMs ?: eventTsMs else null,
             workingDurationLabel = if (nextRunning) existing.workingDurationLabel else null,
+            face = if (runningOverride == true) existing.face?.started() else existing.face,
         )
     }
 

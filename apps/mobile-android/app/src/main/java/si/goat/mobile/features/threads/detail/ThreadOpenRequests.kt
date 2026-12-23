@@ -80,7 +80,7 @@ internal suspend fun ThreadFeedController.findMessageRow(messageId: String): Int
     repeat(MAX_JUMP_PAGES) {
         val state = uiState.value
         val rows = state.rows
-        val index = rows.asReversed().indexOfFirst { it is ThreadFeedRow.Message && it.message.item.id == messageId }
+        val index = feedListIndexOf(rows) { it is ThreadFeedRow.Message && it.message.item.id == messageId }
         if (index >= 0) return index
         val fold = rows.filterIsInstance<ThreadFeedRow.RunFold>().firstOrNull { !it.expanded && messageId in it.fold.hiddenEntryIds }
         if (fold != null) {

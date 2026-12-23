@@ -14,13 +14,16 @@ internal fun InboxQueueItem.showsHandoff(action: InboxHandoffAction): Boolean {
 }
 
 internal fun InboxQueueItem.allowsHandoff(action: InboxHandoffAction): Boolean {
-    if (!showsHandoff(action) || !canOperate || paused || responding) return false
+    if (!showsHandoff(action) || !canOperate || paused || responding || !isRequestLive()) return false
     return when (handoffKind) {
         InboxHandoffKind.SSH_KEY, InboxHandoffKind.TRUST_HOST, InboxHandoffKind.UPDATE,
         InboxHandoffKind.PROVIDER, InboxHandoffKind.COMPUTER_APPS -> handoffCanTarget
         else -> true
     }
 }
+
+/** A summary of a request answers nothing, whatever its kind: the computer would not know which request is meant. */
+internal fun InboxQueueItem.isRequestLive(): Boolean = InboxFleetFanInDedup.effectiveResponseCapability(this) == InboxResponseCapability.LIVE
 
 /**
  * A person may dismiss any question this phone can answer, without answering it (web `inbox/feed.ts:360-376`). The
@@ -40,7 +43,7 @@ private fun validInboxReference(answer: InboxSecretReply): Boolean {
 }
 
 internal fun InboxQueueItem.acceptsSecret(answer: InboxSecretReply): Boolean =
-    kind == InboxQueueKind.SECRET && canOperate && !paused && !responding && secretCanAnswer &&
+    kind == InboxQueueKind.SECRET && canOperate && !paused && !responding && secretCanAnswer && isRequestLive() &&
         inboxSecretValid(secretKind, answer) &&
         (answer.kind != "reference" || secretProviders.any { it.id == answer.fields["provider"] })
 

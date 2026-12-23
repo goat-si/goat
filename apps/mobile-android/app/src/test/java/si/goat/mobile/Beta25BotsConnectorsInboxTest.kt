@@ -1,5 +1,9 @@
 package si.goat.mobile
 
+import androidx.compose.foundation.layout.Column
+import si.goat.mobile.features.bots.tab.BotsInlineSearchRow
+import si.goat.mobile.features.bots.tab.BotsTabHeaderTrailing
+import si.goat.mobile.features.bots.tab.botsSearchToggle
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
@@ -845,6 +849,8 @@ class Beta25BotsConnectorsInboxTest {
         ui.clickEnabled("Block", index = 1)
         val blocked = live.posts("/api/connectors/tool-tiers").single()
         assertEquals(listOf("linear", "create_issue", "blocked"), listOf("connectorId", "toolName", "tier").map(blocked::getString))
+        // The page takes the next change once the connectors are read again, and that measures files on a real thread.
+        ui.await("the first change") { ui.isEnabled("Use current rules") }
         ui.click("Use current rules")
         assertTrue("The saved choice of the other tool is removed", live.posts("/api/connectors/tool-tiers").last().isNull("tier"))
     }
@@ -858,12 +864,14 @@ class Beta25BotsConnectorsInboxTest {
         ui.click("Ask every time")
         assertEquals("needs_approval", live.posts("/api/connectors/default-write-tier").single().getString("tier"))
         ui.click("Accounts")
+        ui.await("the first change") { ui.isEnabled("Set default") }
         ui.click("Set default")
         val action = live.posts("/api/connectors/update").last().getJSONObject("accountAction")
         assertEquals("set_default" to "home", action.getString("action") to action.getString("accountId"))
         ui.click("Custom instructions")
         assertFalse("Nothing to save yet", ui.isEnabled("Save instructions"))
         ui.type("Custom instructions", "Use the OPS team")
+        ui.await("the second change") { ui.isEnabled("Save instructions") }
         ui.click("Save instructions")
         assertEquals("Use the OPS team", live.posts("/api/connectors/update").last().getString("customInstructions"))
     }
@@ -1208,10 +1216,14 @@ class Beta25BotsConnectorsInboxTest {
         val live = attachLive()
         val ui = renderBots(live)
         ui.await("the roster") { ui.has("Scout") && ui.has("Archivist") }
+        ui.click("Search bots")
+        assertTrue("The button closes the search now", ui.has("Cancel search"))
         ui.type("Search bots", "sco")
         ui.await("only Scout") { ui.has("Scout") && !ui.has("Archivist") }
         ui.type("Search bots", "nobody")
         ui.await("the empty result") { ui.has("No bots match") }
+        ui.click("Cancel search")
+        ui.await("the whole roster again") { ui.has("Scout") && ui.has("Archivist") && !ui.has("Cancel search") }
     }
 
     // ---- GP-08: a command card with text in the composer ----
@@ -1353,7 +1365,14 @@ class Beta25BotsConnectorsInboxTest {
         }
         live.emit("""{"type":"cards_caught_up","subId":"sub-cards"}""")
         val state = BotsTabState(live.client, InMemoryFleetKeyValueStore(), backgroundScope, {}, { _, _ -> }, { true })
-        return render { BotsScreen(live.client, state, onOpenPairing = null, onManageMachines = null) }
+        // The shell puts the button and the field into the header of the tab.
+        return render {
+            Column {
+                BotsTabHeaderTrailing(state.searchOpen, botsSearchToggle(live.client, state)) {}
+                if (state.searchOpen) BotsInlineSearchRow(state)
+                BotsScreen(live.client, state, onOpenPairing = null, onManageMachines = null)
+            }
+        }
     }
 
     private suspend fun opened(chat: GoatBotFullService): GoatBotFullSnapshot = (chat.loadSnapshot() as M4CResult.Success).value

@@ -3,6 +3,7 @@ package si.goat.mobile.core.rpc
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.ThreadOutdatedRows
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
@@ -30,6 +31,36 @@ internal fun ThreadDetailSnapshot.forLiveItem(runId: String? = null): ThreadDeta
         runId != null && run.runId != runId -> this
         else -> null
     }
+}
+
+/**
+ * The computer dropped its log and sends it again. The rows stay readable meanwhile, and nothing counts as running or as open:
+ * [writtenByRow] are the words of the answers that were being written.
+ */
+internal fun ThreadDetailSnapshot.awaitingNewLog(writtenByRow: Map<String, String>, nowMs: Long): ThreadDetailSnapshot {
+    val rows = items.mapNotNull { row ->
+        when {
+            !row.isUnlogged || !row.isAtWork() -> row
+            row.kind == ThreadMessageKind.ASSISTANT && row.toolCall == null ->
+                writtenByRow[row.id].orEmpty().ifBlank { row.body }.ifBlank { null }?.let { row.copy(body = it, isStreaming = false) }
+            else -> null // A command that only ran live is not in the log.
+        }
+    }
+    return copy(
+        items = rows,
+        runBoundaries = runBoundaries.map { if (it.finishedAtEpochMs == null) it.copy(finishedAtEpochMs = nowMs, isEndGuessed = true) else it },
+        hasLoadedHistory = false, hasMoreHistory = false, oldestSeq = null, loadError = null, isStreaming = false,
+        outdated = ThreadOutdatedRows(rows.mapTo(HashSet()) { it.id }, runBoundaries.mapTo(HashSet()) { it.runId }).takeIf { rows.isNotEmpty() },
+    )
+}
+
+/** The new log arrives, so what [ThreadDetailSnapshot.outdated] names goes. */
+internal fun ThreadDetailSnapshot.forNewLog(): ThreadDetailSnapshot {
+    val old = outdated ?: return this
+    return copy(
+        items = items.filterNot { it.id in old.itemIds }, runBoundaries = runBoundaries.filterNot { it.runId in old.runIds },
+        pendingResends = emptyList(), pendingApprovals = emptyList(), pendingUserInputs = emptyList(), outdated = null,
+    )
 }
 
 /** Shows the answer in row [rowId] while it is written. Its words are in the thread's text flow; [held] are those of the others. */

@@ -31,6 +31,7 @@ import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskModelSelection
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRuntimeMode
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskReadOnlyTrigger
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskSchedule
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskUpsertRequest
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskWorkspaceStrategy
@@ -298,7 +299,7 @@ class LiveBlindSpotSettingsConnectorsTest {
     }
 
     @Test
-    fun p0_22_upsertScheduledTaskOmitsProjectIdBoundThreadIdAndWebhookScheduleOnUpdateAndFiltersAppEvent() = runTest {
+    fun p0_22_upsertScheduledTaskOmitsProjectIdBoundThreadIdAndWebhookScheduleOnUpdateAndListsAppEventReadOnly() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()
         val envId = "env-uuid-1111-2222-3333-444444444444"
@@ -347,11 +348,12 @@ class LiveBlindSpotSettingsConnectorsTest {
         seedHostSettingsAndBots(bridge, envId, socketId)
         val service = client.settingsSuite
 
-        // app_event routines MUST be filtered out of both snapshot and editor catalog (never faked as 09:00 Mon-Fri)
+        // An app event routine is listed read-only, and never faked as 09:00 Mon-Fri.
         val snap = (service.loadSnapshot() as M4CResult.Success).value
-        assertEquals(listOf("st-interval"), snap.scheduledTasks.map { it.id })
+        assertEquals(listOf("st-interval", "st-app-event"), snap.scheduledTasks.map { it.id })
         val catalog = (service.loadScheduledTaskEditorData() as M4CResult.Success).value
-        assertEquals(listOf("st-interval"), catalog.tasks.map { it.id })
+        assertEquals(listOf("st-interval", "st-app-event"), catalog.tasks.map { it.id })
+        assertEquals(listOf(null, ScheduledTaskReadOnlyTrigger.AppEvent("github")), catalog.tasks.map { it.readOnlyTrigger })
         assertTrue(catalog.tasks.first().schedule is ScheduledTaskSchedule.Interval)
 
         // Updating a webhook routine via upsertScheduledTask MUST omit projectId, boundThreadId, and webhook schedule

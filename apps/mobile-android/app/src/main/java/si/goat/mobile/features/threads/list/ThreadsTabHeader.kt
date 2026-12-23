@@ -204,6 +204,8 @@ fun ThreadsInlineSearchRow(
     onCancelSearch: () -> Unit,
     modifier: Modifier = Modifier,
     isKeyboardVisible: (() -> Boolean)? = null,
+    placeholder: String = stringResource(R.string.threads_search),
+    clearLabel: String = stringResource(R.string.threads_clear_search),
 ) {
     val density = LocalDensity.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
@@ -241,8 +243,8 @@ fun ThreadsInlineSearchRow(
     ) {
         GoatWorkspaceSearchField(
             query = field.text,
-            placeholder = stringResource(R.string.threads_search),
-            clearContentDescription = stringResource(R.string.threads_clear_search),
+            placeholder = placeholder,
+            clearContentDescription = clearLabel,
             onQueryChange = { field.typed(it); onQueryChange(it) },
             onClear = { field.cleared(); onClear() },
             autoFocus = true,

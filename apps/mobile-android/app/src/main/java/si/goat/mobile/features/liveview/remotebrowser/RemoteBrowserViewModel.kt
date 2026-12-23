@@ -34,6 +34,9 @@ class RemoteBrowserViewModel(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) : ViewModel() {
     private val liveViewStore: RustLiveViewStoreAdapter = RustLiveViewStoreAdapter.create()
+
+    /** The thread's browser card shows one tab and goes with it. The full view moves on to the next one. */
+    internal val followsTabs: Boolean get() = !viewOnly
     private val _uiState = MutableStateFlow(
         RemoteBrowserUiState(control = initialControl, selectedTabId = initialControl.tabId),
     )
@@ -156,7 +159,9 @@ class RemoteBrowserViewModel(
 
     fun onTabs(tabs: List<RemoteBrowserTab>, ownersReady: Boolean) {
         val snap = _uiState.value
-        val selection = selectRemoteBrowserTabs(tabs, ownersReady, requestedTabId)
+        // The tab a person asked for comes first, also when it is listed late. Else the one on screen stays.
+        val wanted = requestedTabId?.takeIf { id -> !ownersReady || tabs.any { it.tabId == id } } ?: snap.selectedTabId
+        val selection = selectRemoteBrowserTabs(tabs, ownersReady, wanted)
         val changed = selection.selectedTabId != snap.selectedTabId
         var adoptedControl: RemoteBrowserControlState? = null
         if (changed) {
@@ -225,8 +230,21 @@ class RemoteBrowserViewModel(
                         ?: it.errorMessage,
                 )
             }
-            if (failure == null) onTabClosed(tabId)
+            if (failure == null) {
+                onTabClosed(tabId)
+                if (_uiState.value.tabs.isEmpty()) _uiState.update { it.copy(leaveRequested = true) }
+            }
         }
+    }
+
+    fun consumeLeave() = _uiState.update { it.copy(leaveRequested = false) }
+
+    fun setAgentStepRunning(running: Boolean) = _uiState.update { it.copy(agentStepRunning = running) }
+
+    /** Resuming on the computer ends the stop this phone asked for, too. */
+    fun setEmergencyStopped(stopped: Boolean?) = _uiState.update {
+        val resumed = it.emergencyStopped == true && stopped == false
+        it.copy(emergencyStopped = stopped, desktopStopped = it.desktopStopped && !resumed, browserStopped = it.browserStopped && !resumed)
     }
 
     private fun onTabClosed(tabId: String) {
@@ -529,7 +547,7 @@ class RemoteBrowserViewModel(
 
     fun emergencyStop() {
         val snap = _uiState.value
-        if (!snap.showStop || snap.stopInFlight) return
+        if (!snap.canStop || snap.stopInFlight) return
         val control = snap.control
         val surface = control.surface
         val reason = if (surface == RemoteBrowserSurface.DESKTOP) "Emergency stop requested from mobile live view" else "Browser control stop requested from mobile live view"
@@ -704,6 +722,8 @@ class RemoteBrowserViewModel(
     }
 
     private fun userMessage(error: Throwable, @StringRes fallback: Int): Wave11FText {
+        if (error is LiveViewProblemException) return error.text
+        if (error is RemoteBrowserSessionClosedException) return Wave11FText.Res(R.string.b26_live_unreachable)
         val message = error.message?.trim().orEmpty()
         return if (message.isNotEmpty()) Wave11FText.Raw(message) else Wave11FText.Res(fallback)
     }

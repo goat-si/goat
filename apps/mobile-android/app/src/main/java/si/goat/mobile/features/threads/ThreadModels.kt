@@ -254,6 +254,9 @@ data class OutboxMessageItem(
     val delivery: ThreadFeedItem? = null,
     /** The id this phone sent the message with; the computer logs it with the message it accepted. */
     val clientRequestId: String? = null,
+    /** The other bot a bot-chat message was written to; it is not a message to the chat it waits in. */
+    val routedBotId: String? = null,
+    val routedBotName: String? = null,
 )
 
 data class ThreadRunBoundary(
@@ -262,6 +265,20 @@ data class ThreadRunBoundary(
     val finishedAtEpochMs: Long? = null,
     /** The log has not said when it ended. The phone only heard that nothing runs any more, or that another turn began. */
     val isEndGuessed: Boolean = false,
+)
+
+/**
+ * What a `user.notified` line reports on, as newer computers write it beside the text (`UserNotified.work`). An older
+ * computer sends only the text.
+ */
+data class ThreadNotifiedWork(
+    /** `child` for a worker of the bot, `schedule` for a scheduled task. */
+    val kind: String,
+    val title: String,
+    val state: String,
+    val threadId: String? = null,
+    val runId: String? = null,
+    val taskId: String? = null,
 )
 
 data class ThreadFeedItem(
@@ -291,11 +308,17 @@ data class ThreadFeedItem(
     val isInternalDelivery: Boolean = false,
     val deliverySenderLabel: String? = null,
     val deliverySenderThreadId: String? = null,
+    /** The sender the computer itself logged. [deliverySenderThreadId] can come from the message's words, which prove nothing. */
+    val recordedSenderThreadId: String? = null,
     val threadCardTargets: List<TurnThreadCardTarget> = emptyList(),
     /** How a user message reached the agent; a steer splits its turn's work and shows the Steer badge. */
     val intent: ThreadFeedInputIntent = ThreadFeedInputIntent.NORMAL,
     /** The agent was stopped in the middle of this item. */
     val wasInterrupted: Boolean = false,
+    /** Who wrote a `user.notified` line: `session`, `fallback`, `fixed`, `watchdog` or `proactive`. Null for every other item. */
+    val source: String? = null,
+    /** The finished work this notification is about, when the computer names it. */
+    val work: ThreadNotifiedWork? = null,
 ) {
     /** Stable composite key for 120Hz LazyColumn reuse without ID collisions across item kinds. */
     val compositeKey: String get() = "${kind.wireName}:$id"
@@ -333,4 +356,9 @@ data class ThreadDetailSnapshot(
     val hasLoadedHistory: Boolean = true,
     /** Non-null when `read_page` failed while uncached (distinct from offline). */
     val loadError: String? = null,
+    /** What the thread showed when its computer began the log anew. It stays until the new log says something. */
+    val outdated: ThreadOutdatedRows? = null,
 )
+
+/** The rows and turns of a log that is gone. */
+data class ThreadOutdatedRows(val itemIds: Set<String>, val runIds: Set<String>)

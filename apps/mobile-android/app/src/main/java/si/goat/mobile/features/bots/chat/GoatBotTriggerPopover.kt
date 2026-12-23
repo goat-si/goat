@@ -1,7 +1,9 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.R
 import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
-import androidx.compose.foundation.BorderStroke
+import si.goat.mobile.features.threads.detail.CrossThreadBot
+import si.goat.mobile.features.threads.detail.CrossThreadBotFace
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,8 +29,6 @@ import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -61,62 +62,6 @@ import si.goat.mobile.designsystem.components.goatDropShadow
 import si.goat.mobile.designsystem.theme.GoatComposerStyle
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
-
-/** Dismissible `"To <bot>"` chip rendered above `GoatBotComposerBar` (RN `GoatBotAnsweringChip.tsx`). */
-@Composable
-internal fun GoatBotTargetChip(
-    target: GoatBotComposerTarget,
-    onClear: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GoatTheme.colors
-    Surface(
-        modifier = modifier,
-        shape = CircleShape,
-        color = colors.groupedCard,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-    ) {
-        Row(
-            modifier = Modifier
-                .heightIn(min = 34.dp)
-                .padding(start = 10.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.SmartToy,
-                contentDescription = null,
-                tint = colors.foregroundMuted,
-                modifier = Modifier.size(15.dp),
-            )
-            Text(
-                text = "To ${target.name}",
-                style = MaterialTheme.typography.labelLarge,
-                color = colors.foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.semantics { contentDescription = "Sending to ${target.name}" },
-            )
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button, onClick = onClear)
-                    .semantics { contentDescription = "Stop sending to ${target.name}" },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Close,
-                    contentDescription = null,
-                    tint = colors.foregroundMuted,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-        }
-    }
-}
 
 /** Sectioned floating `$` / `@` / `/` popover above `GoatBotComposerBar` (`W5-P1-1`). */
 @Composable
@@ -199,12 +144,16 @@ internal fun GoatBotTriggerPopover(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(
-                            imageVector = botSuggestionIcon(row.kind),
-                            contentDescription = null,
-                            tint = colors.foregroundMuted,
-                            modifier = Modifier.size(16.dp),
-                        )
+                        if (row.face != null) {
+                            CrossThreadBotFace(row.face, 18.dp)
+                        } else {
+                            Icon(
+                                imageVector = botSuggestionIcon(row.kind),
+                                contentDescription = null,
+                                tint = colors.foregroundMuted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                         Text(
                             text = row.title,
                             color = colors.foreground,
@@ -245,6 +194,7 @@ private fun botSuggestionIcon(kind: GoatBotSuggestionKind): ImageVector = when (
 internal class GoatBotComposerTriggerController(
     val sections: List<GoatBotSuggestionSection>,
     val targetBot: GoatBotComposerTarget?,
+    val targetFace: CrossThreadBot?,
     val triggerRevision: Long,
     val isSendingWithContext: Boolean,
     val onTextEdited: (String) -> Unit,
@@ -265,7 +215,9 @@ internal fun rememberGoatBotComposerTriggerController(
     var lastObservedText by remember(slice.conversationKey) { mutableStateOf(slice.composerText) }
     var triggerRevision by remember(slice.conversationKey) { mutableLongStateOf(0L) }
     var dismissedTriggerKey by remember(slice.conversationKey) { mutableStateOf<String?>(null) }
-    var targetBot by remember(slice.conversationKey) { mutableStateOf<GoatBotComposerTarget?>(null) }
+    // Kept beside the text by the view model: a target of its own would be lost while the text stays.
+    val targetBot = slice.target
+    val resources = LocalContext.current.resources
     var stagedThreads by remember(slice.conversationKey) { mutableStateOf<List<NewTaskContextWireRecord.Thread>>(emptyList()) }
     var triggerSources by remember(slice.environmentId, slice.botId) { mutableStateOf(GoatBotTriggerSources(currentBotId = slice.botId)) }
     var lastSendGen by remember(slice.conversationKey) { mutableIntStateOf(slice.sendGeneration) }
@@ -274,7 +226,6 @@ internal fun rememberGoatBotComposerTriggerController(
     LaunchedEffect(slice.sendGeneration) {
         if (slice.sendGeneration != lastSendGen) {
             lastSendGen = slice.sendGeneration
-            targetBot = null
             stagedThreads = emptyList()
         }
     }
@@ -307,18 +258,23 @@ internal fun rememberGoatBotComposerTriggerController(
             triggerSources = loadBotTriggerSourcesFromClient(coreClient, slice.environmentId, slice.botId)
         }
     }
-    val sections = remember(activeTrigger, triggerSources, slice.availableModels.isNotEmpty(), slice.canResetSession) {
+    // Clearing would reset this chat's bot while the text is written to another one.
+    val canClear = slice.canResetSession && targetBot == null && !slice.editsQueued
+    val sections = remember(activeTrigger, triggerSources, slice.availableModels.isNotEmpty(), canClear, slice.addressesBots) {
         GoatBotTriggerEngine.buildSections(
             trigger = activeTrigger,
-            sources = triggerSources,
+            sources = if (slice.addressesBots) triggerSources else triggerSources.copy(bots = emptyList()),
             canOpenModel = slice.availableModels.isNotEmpty(),
-            canClear = slice.canResetSession,
+            canClear = canClear,
         )
     }
 
     return GoatBotComposerTriggerController(
         sections = if (activeTrigger != null) sections else emptyList(),
         targetBot = targetBot,
+        targetFace = remember(targetBot, triggerSources, coreClient) {
+            targetBot?.let { target -> resolveSyncBotAddressRoster(coreClient, triggerSources, slice.environmentId).first.firstOrNull { it.botId == target.botId }?.face }
+        },
         triggerRevision = triggerRevision,
         isSendingWithContext = false,
         onTextEdited = { updated ->
@@ -331,6 +287,7 @@ internal fun rememberGoatBotComposerTriggerController(
             val trigger = activeTrigger ?: return@select
             when (row.action) {
                 GoatBotSuggestionAction.CLEAR -> {
+                    if (!canClear) return@select
                     val (nextText, nextCursor) = GoatBotTriggerEngine.applySuggestion(slice.composerText, trigger, row)
                     cursor = nextCursor
                     lastObservedText = nextText
@@ -348,7 +305,7 @@ internal fun rememberGoatBotComposerTriggerController(
                 }
                 null -> {
                     if (row.botTarget != null) {
-                        targetBot = if (row.botTarget.botId == slice.botId) null else row.botTarget
+                        viewModel.setComposerTarget(row.botTarget.takeIf { it.botId != slice.botId })
                     }
                     row.threadRecord?.let { rec ->
                         stagedThreads = (stagedThreads.filterNot { it.threadId == rec.threadId } + rec).takeLast(16)
@@ -363,11 +320,11 @@ internal fun rememberGoatBotComposerTriggerController(
             }
         },
         onDismissPopover = { dismissedTriggerKey = triggerKey },
-        onClearTargetBot = { targetBot = null },
+        onClearTargetBot = { viewModel.setComposerTarget(null) },
         onDispatchSend = send@{
             if (slice.isSending || !slice.canSubmit) return@send
-            val (syncBots, syncMachines) = resolveSyncBotAddressRoster(coreClient, triggerSources)
-            val typed = if (targetBot == null) {
+            val (syncBots, syncMachines) = resolveSyncBotAddressRoster(coreClient, triggerSources, slice.environmentId)
+            val typed = if (targetBot == null && slice.addressesBots) {
                 GoatBotTriggerEngine.readTypedBotAddress(
                     text = slice.composerText,
                     bots = syncBots,
@@ -383,6 +340,10 @@ internal fun rememberGoatBotComposerTriggerController(
             }
             val effectiveTarget = targetBot ?: (typed as? GoatBotTypedAddress.Bot)?.target
             val outgoingText = if (typed is GoatBotTypedAddress.Bot) typed.text else slice.composerText
+            if (effectiveTarget != null && GoatBotTriggerEngine.isSessionCommand(outgoingText)) {
+                viewModel.reportAttachmentError(resources.getString(R.string.b27_bot_target_command_refused, effectiveTarget.name))
+                return@send
+            }
             if (effectiveTarget != null && outgoingText.trim().isEmpty() && slice.attachments.isEmpty()) {
                 viewModel.reportAttachmentError("Write a message to send to ${effectiveTarget.name}.")
                 return@send
@@ -397,19 +358,16 @@ internal fun rememberGoatBotComposerTriggerController(
                     viewModel.reportAttachmentError("Addressing ${effectiveTarget.name} requires a connected host.")
                     return@send
                 }
-                GoatBotSendContextBridge.stage(
-                    environmentId = slice.environmentId,
-                    threadId = slice.activeThreadId,
-                    contextRecords = contextRecords,
-                    overrideText = if (typed is GoatBotTypedAddress.Bot) ComposerContextWireCodec.expandCapabilityMentionsForSend(outgoingText) else null,
+                viewModel.send(
+                    GoatBotSendContext(
+                        threadId = slice.activeThreadId,
+                        contextRecords = contextRecords,
+                        text = if (typed is GoatBotTypedAddress.Bot) ComposerContextWireCodec.expandCapabilityMentionsForSend(outgoingText) else null,
+                    ),
                 )
             } else {
-                GoatBotSendContextBridge.clear(
-                    environmentId = slice.environmentId,
-                    threadId = slice.activeThreadId,
-                )
+                viewModel.send()
             }
-            viewModel.send()
         },
     )
 }
