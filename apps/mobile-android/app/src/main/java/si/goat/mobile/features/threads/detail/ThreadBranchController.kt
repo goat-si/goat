@@ -293,7 +293,7 @@ internal class ThreadBranchController(
             if (coreClient.loadOlderThreadHistory(threadKey) != CoreActionResult.Accepted) return
             // Another load of the same page answers at once, so wait until a page arrived.
             withTimeoutOrNull(PAGE_TIMEOUT_MS) {
-                coreClient.observeThread(threadKey).first { it == null || !it.hasMoreHistory || it.items.size != before.items.size }
+                coreClient.observeThread(threadKey).first { it == null || !it.hasMoreHistory || it.items.size != before.items.size || it.oldestSeq != before.oldestSeq }
             } ?: return
         }
     }

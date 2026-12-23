@@ -197,6 +197,12 @@ internal class LiveGoatCoreClientThreadFrames(
     fun replayGapState(environmentId: String, rawThreadId: String): RustThreadBackfillState? =
         runCatching { session()?.replayGapState(environmentId, rawThreadId) }.getOrNull()
 
+    /** Goes on filling a gap that was given up, for example without a connection. */
+    fun continueReplayGap(scoped: HostScopedThreadId) {
+        val gap = replayGapState(scoped.environmentId, scoped.threadId)?.replayGap ?: return
+        onReplayGap?.invoke(scoped.compositeId, ThreadReplayGap(gap.fromSeq, gap.toSeq))
+    }
+
     fun beginHistoryBackfill(
         environmentId: String,
         rawThreadId: String,
@@ -296,6 +302,8 @@ internal class LiveGoatCoreClientThreadFrames(
                 pendingApprovals = emptyList(),
                 pendingUserInputs = emptyList(),
                 hasLoadedHistory = false,
+                hasMoreHistory = false,
+                oldestSeq = null,
                 loadError = null,
                 isStreaming = false,
             )
@@ -332,7 +340,8 @@ internal class LiveGoatCoreClientThreadFrames(
             threadCursorByScopedId[scopedId] = cursorJson
             onThreadCursorUpdatedProvider()?.invoke(environmentId, scopedId, cursorJson)
         }
-        ThreadReplayGap.of(root)?.let { gap -> onReplayGap?.invoke(scopedId, gap) }
+        // An older gap can still be open, when the parts of it did not arrive.
+        (ThreadReplayGap.of(root) ?: backfillState?.replayGap?.let { ThreadReplayGap(it.fromSeq, it.toSeq) })?.let { gap -> onReplayGap?.invoke(scopedId, gap) }
         root.optJSONObject("inheritedHistory")?.let { InheritedHistoryStore.receiveFirst(scopedId, it) { source, id -> recordAttachmentThread(machineNodeId, source, id) } }
         val fold = root.optJSONObject("fold")
         val caughtUpSeq = root.optJSONObject("cursor")?.optLong("seq", -1L)?.takeIf { it >= 0L }

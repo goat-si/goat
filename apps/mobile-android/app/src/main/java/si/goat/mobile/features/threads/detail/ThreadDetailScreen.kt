@@ -422,12 +422,7 @@ private fun ThreadFeedPane(
     val showJumpToBottom by remember(listState, jumpThresholdPx) {
         derivedStateOf { ThreadFeedEndFollow.shouldShowJumpToBottom(listState, jumpThresholdPx) }
     }
-    val oldestVisible by remember(listState) {
-        derivedStateOf { listState.layoutInfo.totalItemsCount > 0 && !listState.canScrollForward }
-    }
-    LaunchedEffect(feedController, oldestVisible, feed.hasMoreHistory, feed.rows.firstOrNull()?.key) {
-        if (oldestVisible && feed.hasMoreHistory && feed.olderHistory != ThreadOlderHistory.FAILED) feedController.loadOlderHistory()
-    }
+    ThreadOlderHistoryEffect(listState, feed, feedController)
     val latestUserKey = feed.rows.lastOrNull {
         it is ThreadFeedRow.PendingMessage ||
             (it is ThreadFeedRow.Message && it.message.item.kind == si.goat.mobile.features.threads.ThreadMessageKind.USER)

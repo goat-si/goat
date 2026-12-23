@@ -33,7 +33,10 @@ internal class LiveRemoteThreadRecovery(private val rt: LiveGoatCoreClientRuntim
                     PAYLOAD_TOO_LARGE -> if (INHERITED in frame.optString("message") && rt.withoutInherited.add(scopedId)) resume(scopedId)
                     OWNER_STREAM_LAGGED -> Unit
                     REMOTE_OUTDATED -> forget(scopedId) // Only an update of that computer helps.
-                    else -> retryLater(scopedId)
+                    else -> {
+                        rt.frames.coverage.replayFailed(scopedId)
+                        retryLater(scopedId)
+                    }
                 }
             }
             "thread_caught_up" -> if (hasWaiting()) {

@@ -127,7 +127,7 @@ internal class LiveThreadOpenLoader(
         }
     }
 
-    private fun socketId(scoped: HostScopedThreadId): String? {
+    fun socketId(scoped: HostScopedThreadId): String? {
         val transport = sync.resolveTransportAndMachine(scoped.environmentId.ifBlank { null }).first ?: return null
         return runtime?.attachedSockets?.get(transport)?.socketId
     }
@@ -140,6 +140,11 @@ internal class LiveThreadOpenLoader(
     /** Reads the newest page. With [again], a read that already runs is followed by one more. */
     suspend fun reload(scoped: HostScopedThreadId) {
         load(scoped, again = true)
+    }
+
+    /** Reads the newest page, or waits for the read that already runs. */
+    suspend fun confirm(scoped: HostScopedThreadId) {
+        load(scoped, again = false)
     }
 
     private suspend fun load(scoped: HostScopedThreadId, again: Boolean): Outcome {
@@ -156,7 +161,10 @@ internal class LiveThreadOpenLoader(
             var outcome: Outcome? = null
             try {
                 val socket = socketId(scoped)
+                val log = sync.older.generation(key)
                 outcome = read(scoped)
+                // The log started anew under the question, so the answer was about the old one.
+                if (sync.older.generation(key) != log) outcome = read(scoped)
                 // The connection was replaced under the question. The new one was not asked yet.
                 if (!outcome.isFresh && socket != null && socketId(scoped).let { it != null && it != socket }) outcome = read(scoped)
             } finally {
@@ -175,6 +183,7 @@ internal class LiveThreadOpenLoader(
         if (transport != null && machine != null) sync.onEnsureRemoteProviders?.invoke(transport, machine)
         val cachedMs = if (sync.showSavedPage(scoped, transport)) clockMs() - startedAt else null
         ThreadOpenStore.loading(key)
+        val log = sync.older.generation(key)
         val knownBefore = coverage.newest(key) // With the saved page, so that its rows do not count as live ones.
         val params = JSONObject().put("threadId", scoped.threadId).put("before", MAX_SAFE_WIRE_INTEGER).put("limit", FIRST_PAGE_LINES)
         machine?.let { params.put("machine", it) }
@@ -183,7 +192,7 @@ internal class LiveThreadOpenLoader(
         val outcome = when (result) {
             is CoreValueResult.Success -> {
                 bytes = result.value.toByteArray(Charsets.UTF_8).size
-                accept(scoped, transport, result.value, knownBefore)
+                accept(scoped, transport, result.value, knownBefore, log)
             }
             is CoreValueResult.Failure -> {
                 fail(scoped, result)
@@ -206,7 +215,7 @@ internal class LiveThreadOpenLoader(
         return withContext(patience) { rt.performCanonicalRpc(transport, LiveGoatCoreClient.METHOD_READ_PAGE, params, null, PAGE_TIMEOUT_MS) }
     }
 
-    private fun accept(scoped: HostScopedThreadId, transport: String?, raw: String, knownBefore: Long): Outcome {
+    private fun accept(scoped: HostScopedThreadId, transport: String?, raw: String, knownBefore: Long, log: Int): Outcome {
         val key = scoped.compositeId
         sync.readPageFullParseCount.incrementAndGet()
         val page = try {
@@ -217,8 +226,12 @@ internal class LiveThreadOpenLoader(
             fail(scoped, CoreValueResult.Failure("read_page answer: ${error::class.simpleName}"))
             return Outcome(isFresh = false)
         }
-        val keptOlder = sync.applyLoadedThreadPage(scoped, transport, page, raw, fromBaselineCache = false, knownBefore = knownBefore).keptOlder
+        val keptOlder = synchronized(sync.pageLock) {
+            if (sync.older.generation(key) != log) return Outcome(isFresh = false)
+            sync.applyLoadedThreadPage(scoped, transport, page, raw, fromBaselineCache = false, knownBefore = knownBefore).keptOlder
+        }
         pages.saveNewest(scoped.environmentId, scoped.threadId, page.maxSeq.takeIf { it > 0L } ?: sync.latestSeq(key), raw, clockMs())
+        sync.older.savedFreshPage(key)
         ThreadOpenStore.confirmed(key, clockMs())
         return Outcome(isFresh = true, olderBefore = page.oldestSeq?.takeIf { page.hasMore && it > 1L && !keptOlder })
     }
@@ -234,7 +247,7 @@ internal class LiveThreadOpenLoader(
     }
 
     private suspend fun fillOlder(scoped: HostScopedThreadId, before: Long) {
-        sync.loadOlderPage(scoped, limit = FILL_LINES, onlyBefore = before) { raw -> pages.saveOlder(scoped.environmentId, scoped.threadId, raw) }
+        sync.older.load(scoped, FILL_LINES, onlyBefore = before) { raw -> pages.saveOlder(scoped.environmentId, scoped.threadId, raw) }
     }
 
     /**
@@ -256,9 +269,11 @@ internal class LiveThreadOpenLoader(
                 return
             }
             if (parts == MAX_HOLE_PARTS) {
-                coverage.whileOpen(key, hole) {
-                    sync.dropRowsBefore(scoped, hole.after, before)
-                    coverage.close(key, hole)
+                synchronized(sync.pageLock) {
+                    coverage.whileOpen(key, hole) {
+                        sync.dropRowsBefore(scoped, hole.after, before)
+                        coverage.close(key, hole)
+                    }
                 }
                 return
             }
@@ -279,7 +294,7 @@ internal class LiveThreadOpenLoader(
             }
             failures = 0
             parts += 1
-            if (!coverage.whileOpen(key, hole) { sync.mergeMissingPage(scoped, page) }) return
+            if (!synchronized(sync.pageLock) { coverage.whileOpen(key, hole) { sync.mergeMissingPage(scoped, page) } }) return
             sync.joinSavedRows(key, page.items.mapTo(HashSet()) { it.id })
             val oldest = page.oldestSeq
             before = if (page.hasMore && oldest != null && oldest < before) oldest else 0L

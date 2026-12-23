@@ -320,6 +320,8 @@ data class ThreadDetailSnapshot(
     val pendingResends: List<si.goat.mobile.features.threads.detail.ThreadPendingResendRequest> = emptyList(),
     val canOperateThread: Boolean = true,
     val hasMoreHistory: Boolean = false,
+    /** The first line of the log that is loaded. A page without a message moves only this. Null when it is not known. */
+    val oldestSeq: Long? = null,
     /**
      * RN ThreadRouteScreen `localWorkspaceAvailable`: a remote thread, or a cloud thread whose state shows the local
      * workspace. Git controls need it (ThreadHeader.tsx:171-177). The live client fills it; demo threads are local.

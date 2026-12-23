@@ -44,6 +44,7 @@ import si.goat.mobile.core.rpc.Beta18NoReplySuppression
 import si.goat.mobile.core.rpc.FeedRowFactsStore
 import si.goat.mobile.core.rpc.GoatToolNames
 import si.goat.mobile.core.rpc.TurnItemRichMetadataStore
+import si.goat.mobile.core.rpc.isTooLargeLineId
 import si.goat.mobile.features.liveview.overlay.Wave11FBoardBinding
 import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
@@ -324,6 +325,10 @@ private fun ThreadFeedRowView(
         }
         is ThreadFeedRow.Message -> {
             val item = row.message.item
+            if (isTooLargeLineId(item.id)) {
+                ThreadTooLargeLineRow()
+                return
+            }
             if (isSessionClearedEntryId(item.id)) {
                 SessionClearedDividerRow(entryId = item.id)
                 return

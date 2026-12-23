@@ -152,11 +152,11 @@ internal class LiveGoatCoreClientRuntime(
         latestSeqByThread = latestSeqByThread, defaultThreadSnapshot = ::defaultThreadSnapshot, isConnected = ::isConnected,
         onPhoneHelloConnected = ::handlePhoneHelloConnected,
         onFleetUpdated = { rebuildHostList(); remoteThreads.onFleetUpdated() },
-        onThreadReset = { oldestLoadedSeqByThread.remove(it) }, pairedHostsProvider = allHostsProvider,
+        onThreadReset = { outboxSync.startOver(it) }, pairedHostsProvider = allHostsProvider,
         clockMs = clockMs, coalesceScope = scope, coalesceYieldOnly = isTestDispatcher(ioDispatcher),
     )
 
-    internal val outboxSync = LiveGoatCoreClientOutboxSync(
+    internal val outboxSync: LiveGoatCoreClientOutboxSync = LiveGoatCoreClientOutboxSync(
         bridge = bridge, workspaceFlow = workspaceFlow, threadFlows = threadFlows, streamingDeltaFlows = streamingDeltaFlows,
         latestSeqByThread = latestSeqByThread, oldestLoadedSeqByThread = oldestLoadedSeqByThread, frames = frames,
         isConnected = ::isConnected,

@@ -26,7 +26,11 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.DirectFleetBoardUsageUniFfi
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.RustHistoryBackfillCommand
+import si.goat.mobile.core.ffi.RustReplayGap
+import si.goat.mobile.core.ffi.RustThreadBackfillState
 import si.goat.mobile.core.ffi.RustThreadBaselineStore
+import si.goat.mobile.core.ffi.RustThreadSessionBinding
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
@@ -48,7 +52,7 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /**
  * Android Beta .25 lane A10: scrolling up reaches the first message of a thread, or shows Retry. The names C1 to C9 are those of the
- * causes in the devlog 2026-12-23-android-b25-a10-scroll-up-pagination.md. The first version of every test ran against the code before.
+ * causes in the devlog 2026-12-23-android-b25-a10-scroll-up-pagination.md, which also says how each test was seen to fail.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -129,9 +133,12 @@ class Beta25ScrollUpPaginationTest : Beta22ThreadSteerSyncHarness() {
         runCurrent()
         assertTrue("Lines 1 to 399 exist", client.now().hasMoreHistory)
         older(client)
+        assertEquals("Only a page says which lines are there", 2, bridge.newestReads().size)
+        bridge.answer(bridge.newestReads().last(), page(376..405))
+        runCurrent()
         val read = bridge.reads().last()
-        assertEquals(400L, read.before())
-        bridge.answer(read, page(300..399))
+        assertEquals(376L, read.before())
+        bridge.answer(read, page(300..375))
         runCurrent()
         assertEquals((405 downTo 300).map { "Line $it" }, client.texts())
     }
@@ -145,10 +152,10 @@ class Beta25ScrollUpPaginationTest : Beta22ThreadSteerSyncHarness() {
         bridge.answer(bridge.reads().last(), """{"threadId":"$raw","hasMore":true,"lines":[]}""")
         runCurrent()
         val next = bridge.reads().last()
-        assertEquals("The lines before those", 801L, next.before())
-        bridge.answer(next, page(701..800))
+        assertEquals("Only the line right before is known to be unreadable", 900L, next.before())
+        bridge.answer(next, page(800..899))
         runCurrent()
-        assertEquals("Line 701", client.texts().last())
+        assertEquals("Line 800", client.texts().last())
         assertTrue(client.now().hasMoreHistory)
     }
 
@@ -172,13 +179,13 @@ class Beta25ScrollUpPaginationTest : Beta22ThreadSteerSyncHarness() {
         loaded(bridge)
         older(client)
         val limits = mutableListOf<Int>()
-        repeat(3) {
+        repeat(2) {
             limits += bridge.reads().last().limit()
             assertEquals(901L, bridge.reads().last().before())
             bridge.refuse(bridge.reads().last(), "payload_too_large")
             runCurrent()
         }
-        assertEquals(listOf(100, 10, 1), limits)
+        assertEquals(listOf(100, 1), limits)
         val next = bridge.reads().last()
         assertEquals("One line no phone can get does not end the history", 900L, next.before())
         bridge.answer(next, page(800..899))
@@ -211,7 +218,7 @@ class Beta25ScrollUpPaginationTest : Beta22ThreadSteerSyncHarness() {
         bridge.emitChange(NativeClientChange(
             revision = ++revision, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = HUB, socketId = "sock-second", attachmentEpoch = 9, connected = true,
         ))
-        runCurrent()
+        advanceTimeBy(2_000)
         val again = bridge.reads().drop(before).filter { it.before() == 901L }
         assertEquals("Asked again over the new connection", 1, again.size)
         bridge.answer(again.single(), page(801..900))
@@ -221,15 +228,20 @@ class Beta25ScrollUpPaginationTest : Beta22ThreadSteerSyncHarness() {
 
     @Test
     fun c5_aFailedLoadStartsAgainWhenTheConnectionIsBack() = runTest(UnconfinedTestDispatcher()) {
-        val client = HostClient(thread = snapshot(more = true), older = { CoreActionResult.Unavailable("no connection") })
+        val flow = MutableStateFlow<ThreadDetailSnapshot?>(snapshot(more = true))
+        val base = PreviewGoatCoreClient()
+        val client = object : GoatCoreClient by base {
+            override fun observeThread(threadId: String) = flow
+            override suspend fun loadOlderThreadHistory(threadId: String) = CoreActionResult.Unavailable("no connection")
+        }
         val controller = ThreadFeedController(key, client, backgroundScope)
         controller.loadOlderHistory()
         runCurrent()
         assertEquals(ThreadOlderHistory.FAILED, controller.uiState.value.olderHistory)
-        client.disconnectHost(env)
+        flow.update { it!!.copy(isOffline = true) }
         runCurrent()
         assertEquals("Retry stays while there is no connection", ThreadOlderHistory.FAILED, controller.uiState.value.olderHistory)
-        client.reconnectNewTaskEnvironment(env)
+        flow.update { it!!.copy(isOffline = false) }
         runCurrent()
         assertEquals("The list may ask again", ThreadOlderHistory.IDLE, controller.uiState.value.olderHistory)
     }
@@ -290,6 +302,44 @@ class Beta25ScrollUpPaginationTest : Beta22ThreadSteerSyncHarness() {
         assertEquals("Reading goes on where it was", 901L, bridge.reads().last().before())
     }
 
+    @Test
+    fun c7_whatAFailedReplayLeftOutIsReadAsPages() = open { bridge, client ->
+        loaded(bridge)
+        client.runtime.clearActiveThreadPresence(HUB, raw)
+        client.runtime.setActiveThreadPresence(HUB, raw)
+        bridge.answer(bridge.newestReads().last(), page(1_071..1_100))
+        runCurrent()
+        val reads = bridge.reads().size
+        val subscription = client.runtime.threadSubIdsByScopedId.getValue(thread).second
+        bridge.frame("""{"type":"error","subId":"$subscription","code":"store_error","message":"disk"}""")
+        runCurrent()
+        val missing = bridge.reads().drop(reads).first { it.before() < 1_000_000 }
+        assertEquals("Nobody else brings lines 1001 to 1070", 1_071L, missing.before())
+        bridge.answer(missing, page(871..1_070))
+        runCurrent()
+        assertEquals((1_100 downTo 871).map { "Line $it" }, client.texts())
+    }
+
+    @Test
+    fun c7_aGapThatWasGivenUpIsAskedForAgain() = open { bridge, client ->
+        loaded(bridge)
+        // The Rust session owns the gap: lines 100 to 400 never came, because there was no connection for a while.
+        val session = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(RustThreadSessionBinding::class.java)) { _, method, args ->
+            when (method.name) {
+                "replayGapState", "applyThreadCaughtUpJson" -> RustThreadBackfillState(HUB, raw, "e", 1_000L, RustReplayGap(100L, 400L, 301L, "e", 1_000L), null, null, true)
+                "beginHistoryBackfill" -> RustHistoryBackfillCommand(
+                    args[2] as String, raw, null, 100L, 401L, args[4] as Int, null, "{\"type\":\"history_backfill\",\"reqId\":\"" + args[2] + "\"}",
+                )
+                "openThreadSession", "closeThreadSession", "failHistoryBackfill", "clearReplayGap" -> true
+                else -> null
+            }
+        } as RustThreadSessionBinding
+        client.runtime.frames.setThreadSessionForTests(session)
+        assertEquals(0, bridge.sentRawTextFrames.count { "history_backfill" in it.second })
+        older(client)
+        assertEquals(1, bridge.sentRawTextFrames.count { "history_backfill" in it.second })
+    }
+
     // ---- C8: an older page for a window that is gone ----
 
     @Test
@@ -321,7 +371,45 @@ class Beta25ScrollUpPaginationTest : Beta22ThreadSteerSyncHarness() {
         runCurrent()
         assertTrue("The new window starts at line 400", client.now().hasMoreHistory)
         older(client)
-        assertEquals(400L, bridge.reads().last().before())
+        bridge.answer(bridge.newestReads().last(), page(376..405))
+        runCurrent()
+        assertEquals(376L, bridge.reads().last().before())
+    }
+
+    @Test
+    fun c9_aPageOfTheOldLogThatArrivesAfterTheResetIsDropped() = open { bridge, client ->
+        loaded(bridge)
+        older(client)
+        val oldOlder = bridge.reads().last()
+        bridge.emitChange(NativeClientChange(revision = ++revision, kind = NativeChangeKind.RESYNC_REQUESTED, environmentId = HUB, threadId = raw))
+        runCurrent()
+        val oldNewest = bridge.newestReads().last()
+        bridge.frame("""{"type":"thread_reset","threadId":"$raw","reason":"epoch_changed"}""")
+        bridge.frame(batch(5..8))
+        bridge.answer(oldOlder, page(801..900))
+        bridge.answer(oldNewest, page(971..1_000))
+        runCurrent()
+        assertEquals("Only the new log", (8 downTo 5).map { "Line $it" }, client.texts())
+        assertTrue("The phone's copy of the old log stays away", !client.runtime.outboxSync.showSavedPage(HostScopedThreadId.parse(thread), HUB))
+    }
+
+    @Test
+    fun c9_aReplayWithAJumpBeginsAfterTheJump() = open { bridge, client ->
+        advanceTimeBy(31_000)
+        // A branched thread sends the line that created it, and then only the newest ones.
+        bridge.frame(batch(1..1))
+        bridge.frame(batch(400..405))
+        bridge.frame(caughtUp(405))
+        runCurrent()
+        assertTrue("Lines 2 to 399 exist", client.now().hasMoreHistory)
+        older(client)
+        bridge.answer(bridge.newestReads().last(), page(376..405))
+        runCurrent()
+        assertEquals(376L, bridge.reads().last().before())
+        bridge.answer(bridge.reads().last(), page(300..375))
+        runCurrent()
+        assertEquals((405 downTo 300).map { "Line $it" }, client.texts())
+        assertTrue(client.now().hasMoreHistory)
     }
 
     // ---- Through the app's own copy of the thread ----
