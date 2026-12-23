@@ -112,25 +112,30 @@ final class Build26ShellA11yIpadTests: XCTestCase {
 
     // MARK: - D3-NEW-03 Date operators
 
-    func testOwnedFilesHaveNoDateLessOrEqualOrGreaterOrEqual() throws {
-        let result = try DateComparisonScan.violations(under: Self.root, paths: [
-            "Extensions", "Sources/App", "Sources/Navigation", "Sources/Features/Adaptive", "Sources/Features/Usage",
-            "Sources/Features/Settings/Pages/SettingsAppearancePage.swift",
-            "Sources/Features/Settings/Pages/SettingsAppearancePageModel.swift",
-            "Sources/Features/Settings/Pages/SettingsAppearancePage+Accessibility.swift",
-            "Sources/Core/Storage/SettingsPreferenceDocument.swift",
-            "Sources/Core/Transport/LiveGoatCoreClientPairing.swift",
-        ])
-        XCTAssertGreaterThan(result.scannedFiles, 60)
-        XCTAssertEqual(result.violations.map(\.description), [])
+    func testNoSourceFileHasDateLessOrEqualOrGreaterOrEqual() throws {
+        let result = try DateComparisonScan.violations(under: Self.root, paths: ["Extensions", "Sources"])
+        XCTAssertGreaterThan(result.scannedFiles, 1_000)
+        // Numbers with a date's name: milliseconds, uptime seconds and counters.
+        let numbers = [
+            "if let row, row.updatedAt >= envelope.updatedAt {",
+            "guard let last = lastTouchEnd, now >= last, now - last <= Self.window else { return false }",
+            "if let deadline = approvalDeadline, now() >= deadline.at {",
+            "deadline.requestID == pending.requestId, now() >= deadline.at else { return }",
+            "if requestedAt >= lastAppliedOutboxRequest {",
+            "guard isValidSessionID(d.sessionId), validID(d.epoch) != nil, d.expiresAt > 0, d.expiresAt <= maxSafeWireInteger,",
+            "if let opensAt, now >= opensAt { isOpen = true }",
+        ]
+        XCTAssertEqual(result.violations.filter { !numbers.contains($0.text) }.map(\.description), [])
+        XCTAssertEqual(Set(result.violations.map(\.text)), Set(numbers), "take a line out of the list when it is gone")
     }
 
     func testTheDateScanFindsDatesAndLeavesNumbersAlone() {
         let dates = ["now >= expiresAt", "if now >= snapshot.expiresAt, let activity {", "until <= now", "x.map { $0.updatedAt >= cutoff }",
-                     "guard Date() <= limit else { return }", "a.snoozedUntil! <= b"]
+                     "guard Date() <= limit else { return }", "a.snoozedUntil! <= b", "if now() >= deadline.at {"]
         for line in dates { XCTAssertEqual(DateComparisonScan.violations(in: line).count, 1, line) }
         let fine = ["count >= 2", "!(now < expiresAt)", "// now >= expiresAt", "let s = \"now >= expiresAt\"", "expiresAtMs >= nowMs", "width <= maxWidth",
-                    "elapsed(since: lastPushedAt) >= minInterval"]
+                    "elapsed(since: lastPushedAt) >= minInterval", "now.timeIntervalSince(entry.startedAt) >= cutoff", "updatedAt >= 0",
+                    "nowMs <= entry.expiresAt"]
         for line in fine { XCTAssertEqual(DateComparisonScan.violations(in: line), [], line) }
     }
 

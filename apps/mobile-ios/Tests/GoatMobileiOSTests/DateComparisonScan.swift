@@ -5,7 +5,8 @@ import Foundation
 /// `a <= b` is written `!(b < a)` and `a >= b` is written `!(a < b)`.
 ///
 /// It reads names, not types: an operand counts as a date when its last name is `now`, `date` or `deadline`, or ends in
-/// `At`, `Date`, `Deadline` or `Until`. A symbol check of the built objects is the full proof.
+/// `At`, `Date`, `Deadline` or `Until`. A number on either side (a literal or a name ending in `Ms`) rules a date out. A symbol check of
+/// the built objects is the full proof: `nm -u` must not list `$s10Foundation4DateV2leoi` or `$s10Foundation4DateV2geoi`.
 enum DateComparisonScan {
     struct Violation: Equatable, CustomStringConvertible {
         let file: String
@@ -52,14 +53,29 @@ enum DateComparisonScan {
             // "elapsed(since: updatedAt) >= 5" compares the call's result, and the date is only its argument.
             let left = tokens[index - 1]
             let endsCall = left.filter { $0 == ")" }.count > left.filter { $0 == "(" }.count
-            return (!endsCall && isDate(left)) || isDate(tokens[index + 1])
+            let right = tokens[index + 1]
+            if isNumber(left) || isNumber(right) { return false }
+            return (!endsCall && isDate(left)) || isDate(right)
         }
     }
 
+    /// The last name of an operand. A call counts by its own name, since its arguments say nothing about the result.
+    private static func name(of path: String) -> String? {
+        let callee = path.prefix { $0 != "(" }
+        return callee.split(whereSeparator: { ".?!".contains($0) }).last.map(String.init)
+    }
+
+    private static func isNumber(_ token: String) -> Bool {
+        let path = token.trimmingCharacters(in: CharacterSet(charactersIn: "!?(){}[],:;-"))
+        return path.first?.isNumber == true || name(of: path)?.hasSuffix("Ms") == true
+    }
+
     private static func isDate(_ token: String) -> Bool {
+        // An interval between two dates is a number.
+        if token.contains(".timeIntervalSince") { return false }
         if token.contains("Date()") || token.contains(".distantPast") || token.contains(".distantFuture") { return true }
         let path = token.trimmingCharacters(in: CharacterSet(charactersIn: "!?(){}[],:;"))
-        guard let name = path.split(whereSeparator: { ".?!(".contains($0) }).last.map(String.init) else { return false }
+        guard let name = name(of: path) else { return false }
         return ["now", "date", "deadline"].contains(name) || ["At", "Date", "Deadline", "Until"].contains { name.hasSuffix($0) }
     }
 }
