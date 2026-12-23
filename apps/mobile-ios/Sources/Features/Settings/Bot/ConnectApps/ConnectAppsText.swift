@@ -327,7 +327,7 @@ enum ConnectAppsText: String, CaseIterable, Sendable {
         case .allowTitle: "Allow %@?"
         case .allowBody: "You're signed in. Bots can use %@ once you allow what it can do."
         case .allowButton: "Allow"
-        case .actionNotYet: "Not yet"
+        case .actionNotYet: "Not available yet"
         case .stateNeedsApproval: "%@ has to approve GOAT before anyone can connect it here."
         case .stateNotReleased: "This app isn't released in GOAT yet."
         case .consentPrivacy: "Privacy policy (Limited Use)"

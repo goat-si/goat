@@ -117222,55 +117222,55 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Noch nicht"
+            "value" : "Noch nicht verfügbar"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Not yet"
+            "value" : "Not available yet"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aún no"
+            "value" : "Aún no disponible"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pas encore"
+            "value" : "Pas encore disponible"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "準備中"
+            "value" : "まだ利用できません"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "준비 중"
+            "value" : "아직 지원하지 않음"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ainda não"
+            "value" : "Ainda não disponível"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Пока нет"
+            "value" : "Пока недоступно"
           }
         },
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "尚未开放"
+            "value" : "暂不支持"
           }
         }
       }

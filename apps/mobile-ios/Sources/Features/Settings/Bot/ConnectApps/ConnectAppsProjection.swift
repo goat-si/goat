@@ -76,6 +76,7 @@ struct ConnectApp: Identifiable, Equatable, Sendable {
         return account.givenName
     }
 
+    /// Nobody can connect it now. An app that is connected already is not one of these.
     var isUnavailable: Bool { note == .needsProviderApproval || note == .notReleased }
 }
 
@@ -162,7 +163,8 @@ struct ConnectAppsProjection: Equatable, Sendable {
         var host = hostRule(connector, mode: mode, hasApproval: approval)
         if host.state == .connected, input.appsToConfirm.contains(connector.id) {
             host = (.needsReconsent, .confirmAI, .aiChanged)
-        } else if host.action == .connect || host.action == .setUpClient, let reason = unavailable(entry) {
+        } else if host.state != .connected, let reason = unavailable(entry) {
+            // What already works keeps working. Everything else would end at a sign-in nobody can finish.
             host = (.notConnected, .details, reason)
         }
         var state = host.state
@@ -247,13 +249,14 @@ struct ConnectAppsProjection: Equatable, Sendable {
     ) -> ConnectApp {
         let connected = input.builtIns.first { $0.platform == platform }?.connected ?? false
         let state: ConnectAppsState = connected ? .connected : .notConnected
-        let opens = platform == "github" ? input.opensSourceControl : input.opensChannels
+        let reason = connected ? nil : unavailable(entry)
+        let opens = reason == nil && (platform == "github" ? input.opensSourceControl : input.opensChannels)
         let open: ConnectAppsAction = platform == "github" ? .openSourceControl : .openChannels
         return ConnectApp(
             id: "channel:" + platform, name: name, brandID: platform, summary: entry?.summary ?? "", connector: nil,
             topic: topic(entry?.topic, brandID: platform), isFeatured: isFeatured(entry, in: input.catalog),
             isMacOnly: false, isChannel: true, signInMode: .unavailable, hostState: state, state: state,
-            action: opens ? open : .details, note: opens ? nil : .finishOnComputer
+            action: opens ? open : .details, note: reason ?? (opens ? nil : .finishOnComputer)
         )
     }
 

@@ -489,17 +489,32 @@ final class ConnectAppsConsentTests: XCTestCase {
     func testAnAppNobodyCanConnectHasNoConnectButton() throws {
         for (reason, note) in [("needs_provider_approval", ConnectAppsNote.needsProviderApproval), ("not_released", .notReleased), ("later", .notReleased)] {
             let catalog = SettingsConnectorCatalog(entries: [F.entry("figma", "Figma", unavailable: reason)], recommendedIDs: ["figma"], phoneCanInstall: true)
-            for connectors in [[], [F.connector("figma", state: "needs_auth", health: "needs_auth")]] {
+            let installed = [
+                F.connector("figma", state: "needs_auth", health: "needs_auth"), F.connector("figma", accounts: [F.account(needsSignIn: true)]),
+                F.connector("figma", health: "unreachable"), F.connector("figma", enabled: false),
+            ]
+            for connectors in [[]] + installed.map({ [$0] }) {
                 let projection = ConnectAppsProjection.make(ConnectAppsInput(connectors: connectors, catalog: catalog))
                 let app = try XCTUnwrap(projection.apps.first)
                 XCTAssertEqual(app.action, .details)
                 XCTAssertEqual(app.note, note)
-                XCTAssertEqual(ConnectAppsWords.button(app).string(Locale(identifier: "ko")), "준비 중")
+                XCTAssertEqual(ConnectAppsWords.button(app).string(Locale(identifier: "ko")), "아직 지원하지 않음")
                 XCTAssertFalse(projection.sections.contains { $0.kind == .recommended })
             }
         }
         let connected = ConnectAppsProjection.make(ConnectAppsInput(connectors: [F.connector("figma")], catalog: SettingsConnectorCatalog(entries: [F.entry("figma", "Figma", unavailable: "not_released")])))
         XCTAssertEqual(connected.apps.first?.state, .connected, "what already works keeps working")
+    }
+
+    func testAnAppNobodyCanConnectNeverStartsASignIn() async {
+        var sent: [SettingsConnectorAction] = []
+        let snapshot = F.snapshot([F.connector("figma", accounts: [F.account()]), F.connector("notion", state: "needs_auth", health: "needs_auth")])
+        let model = SettingsBotConnectorsModel(load: { snapshot }, canOpen: { _ in true }, onOpen: { _ in }, perform: { sent.append($0); return nil })
+        await model.refresh()
+        XCTAssertFalse(model.canSignIn("figma"))
+        XCTAssertTrue(model.canSignIn("notion"))
+        await model.signIn(to: "figma")
+        XCTAssertTrue(sent.isEmpty)
     }
 
     func testGoogleTurnsOneTapWithAClient() throws {

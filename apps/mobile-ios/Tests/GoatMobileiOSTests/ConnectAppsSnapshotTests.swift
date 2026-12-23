@@ -53,7 +53,7 @@ final class ConnectAppsSnapshotTests: XCTestCase {
             F.connector("gmail", name: "Gmail", accounts: [F.account(email: "minji.kim.long.address@studio-example.invalid")]),
             F.connector("notion", name: "Notion", accounts: [F.account(needsSignIn: true)]),
             F.connector("linear", name: "Linear", health: "unreachable", detail: "The app did not answer."),
-            fresh("google-calendar", "Google Calendar"), fresh("figma", "Figma"),
+            fresh("google-calendar", "Google Calendar"), fresh("supabase", "Supabase"),
         ], channels: ["slack"])
     }
 
@@ -71,10 +71,10 @@ final class ConnectAppsSnapshotTests: XCTestCase {
         let catalog = await model(F.snapshot([fresh("google-calendar", "Google Calendar"), fresh("notion", "Notion")]))
         let states = await model(mixed)
         let cancelled = await model(mixed)
-        cancelled.signIn.activity["figma"] = .cancelled
-        cancelled.signIn.notice = .init(kind: .cancelled, connectorID: "figma", name: "Figma")
+        cancelled.signIn.activity["supabase"] = .cancelled
+        cancelled.signIn.notice = .init(kind: .cancelled, connectorID: "supabase", name: "Supabase")
         let connecting = await model(mixed)
-        connecting.signIn.activity["figma"] = .connecting
+        connecting.signIn.activity["supabase"] = .connecting
         let empty = await model(.detailed(connectors: [], bots: [], grants: [], approvals: [], builtIns: [], catalog: .empty))
         let offline = await model(mixed, connected: false)
         let unpaired = SettingsBotConnectorsModel(load: { .noComputer }, canOpen: { _ in true }, onOpen: { _ in })

@@ -140,12 +140,12 @@ struct ConnectAppsPageView: View {
         case .openSourceControl: primary(.openSourceControl) { leaveAnd { openSettings(.settingsEnvironmentSourceControl) } }
         case .addOnComputer: ConnectAppsBodyText(text: ConnectAppsText.addStepOpen.format(language, computer))
         case .reviewApproval, .details:
-            if app.note == .approvalExpired || app.note == .finishOnComputer { primary(.refreshList) { Task { await model.refresh(preservingSnapshotOnFailure: true) } } }
+            if app.isUnavailable { EmptyView() } else if app.note == .approvalExpired || app.note == .finishOnComputer { primary(.refreshList) { Task { await model.refresh(preservingSnapshotOnFailure: true) } } }
         }
         if let connector {
             HStack(spacing: 8) {
                 if app.hostState == .connected || app.action == .confirmAI, app.signInMode != .unavailable {
-                    if model.canStartOAuth { quiet(.actionSignInAgain) { leaveAnd { Task { await model.signIn(to: connector.id) } } } }
+                    if model.canSignIn(connector.id) { quiet(.actionSignInAgain) { leaveAnd { Task { await model.signIn(to: connector.id) } } } }
                     quiet(.signOut) { asksToSignOut = true }
                 }
                 if connector.enabled, app.state != .pendingApproval, connector.onboardingState != "failed" {

@@ -124,6 +124,14 @@ extension SettingsBotConnectorsModel {
         }
     }
 
+    /// False for an app the computer says nobody can connect yet.
+    func canSignIn(_ connectorID: String) -> Bool {
+        guard canStartOAuth else { return false }
+        guard case let .detailed(_, _, _, _, _, catalog) = snapshot, let connector = connectors.first(where: { $0.id == connectorID }) else { return true }
+        let entry = catalog.entries.first { $0.id == connector.catalogPresetID } ?? catalog.entries.first { $0.id == connectorID }
+        return entry?.unavailableReason == nil
+    }
+
     /// The tools of an app that wait for the person's yes.
     func toolsToAllow(_ connectorID: String) -> [String] {
         guard case let .detailed(_, _, _, _, _, catalog) = snapshot else { return [] }

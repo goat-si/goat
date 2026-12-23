@@ -27,15 +27,16 @@ enum ConnectAppsFixtures {
         )
     }
 
-    /// The 17 entries of the current host (crates/goat2-host-connectors/src/catalog.rs), which sends no topic or pick.
+    /// The 17 entries of the host catalog (crates/goat2-host-connectors/src/catalog.rs) with the agreed reasons, and
+    /// without topics or picks.
     static let entries: [SettingsConnectorCatalogEntry] = [
         entry("github", "GitHub", auth: "first_party_channel", oauth: false, channel: "github"),
-        entry("notion", "Notion"), entry("linear", "Linear"), entry("figma", "Figma"), entry("sentry", "Sentry"),
+        entry("notion", "Notion"), entry("linear", "Linear"), entry("figma", "Figma", unavailable: "needs_provider_approval"), entry("sentry", "Sentry"),
         entry("supabase", "Supabase"), entry("cloudflare", "Cloudflare"),
         entry("gmail", "Gmail", auth: "oauth_byo_client_id"), entry("google-calendar", "Google Calendar", auth: "oauth_byo_client_id"),
         entry("google-drive", "Google Drive", auth: "oauth_byo_client_id"), entry("google-docs", "Google Docs", auth: "oauth_byo_client_id"),
         entry("google-sheets", "Google Sheets", auth: "oauth_byo_client_id"), entry("google-slides", "Google Slides", auth: "oauth_byo_client_id"),
-        entry("apple-apps", "Apple Apps (macOS)", auth: "local_stdio", oauth: false, mac: true),
+        entry("apple-apps", "Apple Apps (macOS)", auth: "local_stdio", oauth: false, mac: true, unavailable: "not_released"),
         entry("slack", "Slack", auth: "first_party_channel", oauth: false, channel: "slack"),
         entry("discord", "Discord", auth: "first_party_channel", oauth: false, channel: "discord"),
         entry("telegram", "Telegram", auth: "first_party_channel", oauth: false, channel: "telegram"),
