@@ -67,7 +67,7 @@ extension ThreadDetailViewModel {
             } else {
                 // Nobody to ask: append what arrived and reconcile from read_page.
                 streamingTail.appendChunk(text)
-                requestLiveRefresh(debounceMs: 100)
+                requestLiveRefresh(debounceMs: 100, urgent: false)
             }
         } else {
             streamingTail.appendChunk(text)
@@ -107,6 +107,8 @@ extension ThreadDetailViewModel {
         let activeID = streamingTail.messageID
         let tailText = streamingTail.text
         if !tailText.isEmpty {
+            // The only parse of the finished reply. It fills the document cache the settled row reads, and it stays on the
+            // main actor because that row is drawn in the next frame and would otherwise parse the text a second time.
             _ = streamingTail.finish()
         }
 
@@ -227,11 +229,6 @@ extension ThreadDetailViewModel {
                 return msg.replacing(isStreaming: false)
             }
             return msg
-        }
-        // Prime shared block cache with canonical parse once at turn completion (zero stale-block poisoning).
-        if !text.isEmpty {
-            let canonicalBlocks = MarkdownBlockParser.parse(text)
-            MarkdownBlockParser.primeCache(source: text, blocks: canonicalBlocks)
         }
         let stillStreaming = clearAllStreamingFlags
             ? false

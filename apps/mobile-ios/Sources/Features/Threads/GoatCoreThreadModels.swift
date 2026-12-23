@@ -336,6 +336,8 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
     public internal(set) var clientRequestID: String?
     /// The feed row a message sent from this screen got at first. It keeps that row when the host's copy takes its place.
     var sentRowID: String?
+    /// The thread the host recorded as this input's sender. The message text never supplies it.
+    public var senderThreadID: String?
 
     public init(
         id: String,
@@ -412,6 +414,13 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
         )
         copy.clientRequestID = clientRequestID
         copy.sentRowID = sentRowID
+        copy.senderThreadID = senderThreadID
+        return copy
+    }
+
+    func sent(byThread threadID: String?) -> ThreadMessageItem {
+        var copy = self
+        copy.senderThreadID = threadID
         return copy
     }
 }

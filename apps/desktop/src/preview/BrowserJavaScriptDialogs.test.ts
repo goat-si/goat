@@ -438,3 +438,29 @@ describe("waiting for a page's dialogs to close", () => {
     assert.equal(lines.length, 64);
   });
 });
+
+describe("a dialog that outlives the agent's hold on a person's tab", () => {
+  it("is shown to the person once, with the queued ones after it, wherever their focus is", () => {
+    const shown: string[] = [];
+    const answers: Array<(reply: { accept: boolean }) => boolean> = [];
+    const dialogs = createBrowserJavaScriptDialogs({
+      onPersonDialog: (presentation) => { shown.push(presentation.dialog.message); answers.push(presentation.answer); },
+    });
+    const { guest, emit } = makeFakeGuest(31);
+    // The agent drives the tab, or the window is in the background: nobody is asked.
+    dialogs.install(guest, { tabId: "tab", isAgentOrBackground: () => true });
+    const settled: boolean[] = [];
+    for (const messageText of ["first", "second"]) {
+      emit("-run-dialog", { dialogType: "confirm", messageText, defaultPromptText: "" }, (accepted: boolean) => settled.push(accepted));
+    }
+    assert.deepEqual(shown, []);
+    dialogs.giveToPerson(31);
+    dialogs.giveToPerson(31);
+    assert.deepEqual(shown, ["first"]);
+    assert.equal(answers[0]?.({ accept: true }), true);
+    assert.deepEqual(shown, ["first", "second"]);
+    assert.equal(answers[1]?.({ accept: false }), true);
+    assert.deepEqual(settled, [true, false]);
+    dialogs.giveToPerson(31);
+  });
+});

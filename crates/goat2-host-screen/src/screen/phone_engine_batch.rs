@@ -18,7 +18,7 @@
 
 use goat2_contracts::remote_phone::{
     REMOTE_PHONE_BATCH_MAX_STEPS, REMOTE_PHONE_BATCH_SLEEP_MAX_MS, RemotePhoneBatchStep,
-    RemotePhoneMethod, is_valid_final_observe,
+    RemotePhoneMethod, SKIP_UNCHANGED_KEYS, is_valid_final_observe,
 };
 use goat2_phone::ScreenAssertion;
 use serde_json::{Map, Value, json};
@@ -164,11 +164,17 @@ fn parse_final_observe(args: &Value) -> Result<Option<Value>, PhoneError> {
             "phone.batch finalObserve must be true or an object of phone.observe options.",
         ));
     }
-    let options = match raw {
+    let mut options = match raw {
         Value::Bool(false) => return Ok(None),
         Value::Bool(true) => json!({}),
         options => options.clone(),
     };
+    // As for the steps: the batch hands back its last picture, so always take that one.
+    if let Some(map) = options.as_object_mut() {
+        for key in SKIP_UNCHANGED_KEYS {
+            map.remove(key);
+        }
+    }
     super::handlers::observe_options(&options)?;
     Ok(Some(options))
 }
@@ -238,7 +244,7 @@ fn parse_batch_steps(args: &Value) -> Result<ParsedBatch, PhoneError> {
                 "phone.batch step method is not allowed (secrets, auth, control, and nested batches are forbidden).",
             ));
         };
-        let step_args_map: Map<String, Value> = match step_obj.get("args") {
+        let mut step_args_map: Map<String, Value> = match step_obj.get("args") {
             None | Some(Value::Null) => Map::new(),
             Some(Value::Object(map)) => map.clone(),
             Some(_) => {
@@ -253,6 +259,10 @@ fn parse_batch_steps(args: &Value) -> Result<ParsedBatch, PhoneError> {
             return Err(invalid_arg(
                 "phone.batch step contains an unrecognized or forbidden argument key.",
             ));
+        }
+        // A batch hands back one picture, its last: always send that one.
+        for key in SKIP_UNCHANGED_KEYS {
+            step_args_map.remove(key);
         }
         let step_args = Value::Object(step_args_map);
         let RemotePhoneBatchStep::Method(remote_method) = step_kind else {

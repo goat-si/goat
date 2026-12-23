@@ -17,7 +17,7 @@ public struct SettingsNotificationsPage: View {
             Task { await model.perform(id) }
         }
         .settingsDeviceChrome(title: SettingsRouteName.settingsNotifications.localizedTitle(locale: effectiveLocale))
-        .settingsDeviceAlert(model.alert, dismiss: { model.dismissAlert() }, accept: { Task { await model.acceptAlert() } })
+        .settingsDeviceAlert(model.alert, dismiss: { model.dismissAlert() }, accept: { shown in Task { await model.acceptAlert(shown) } })
         .task { await model.load() }
         // RN refreshes notification permission on AppState "active" when returning from iOS System Settings.
         .onChange(of: scenePhase) { _, phase in

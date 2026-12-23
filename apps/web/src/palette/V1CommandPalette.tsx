@@ -6,7 +6,7 @@ import { overlayModeForCommand } from "../components/CommandPalette.logic";
 import { resolveShortcutCommand } from "../keybindings";
 import { subscribePanelMenuAction } from "../lib/panelMenuActions";
 import { V1Boundary } from "../V1Boundary.tsx";
-import { LinkPullRequestDialogHost } from "../components/pullRequest/LinkPullRequestDialog.tsx";
+import { LinkPullRequestDialogHost } from "../forge/deferredLinkPullRequestDialog.tsx";
 import { isConfirmDialogActive } from "../confirmDialog.ts";
 import { getResolvedKeybindings } from "../keybindingsStore.ts";
 import { readDomShortcutContext } from "../ui-state/shortcuts.ts";

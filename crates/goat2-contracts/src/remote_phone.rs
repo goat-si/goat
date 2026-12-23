@@ -61,6 +61,10 @@ pub const REMOTE_PHONE_BATCH_MAX_STEPS: usize = 16;
 /// Longest one `sleep` step of a batch.
 pub const REMOTE_PHONE_BATCH_SLEEP_MAX_MS: u64 = 5_000;
 
+/// The observe keys that ask for no picture while the screen looks the same: the wish, and the one
+/// picture the asking cell has. An owner from before them refuses the call as an unknown argument.
+pub const SKIP_UNCHANGED_KEYS: [&str; 2] = ["skipUnchanged", "unchangedFromImageRef"];
+
 /// The `screen.phone()` methods that may run on another machine's phone. Closed: no fill-secret
 /// (INV-4) and no wait-auth (its person prompt and resume token stay on the phone's own machine).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -186,6 +190,8 @@ impl RemotePhoneMethod {
                 "maxElements",
                 "annotate",
                 "ifChangedSince",
+                "skipUnchanged",
+                "unchangedFromImageRef",
             ],
             Self::ListApps => &["query", "filter"],
             Self::Assert => &[

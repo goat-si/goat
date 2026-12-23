@@ -24,7 +24,8 @@ vi.mock("../timeline/assetUrl.ts", () => ({
   },
 }));
 
-const { clearAssetUrlCache, useAssetUrls } = await import("./assetUrls.ts");
+const { clearAssetUrlCache, getAssetUrlCacheSize, useAssetUrls } = await import("./assetUrls.ts");
+const { noteIdleReclaimCandidate } = await import("../lib/idleMemoryReclaim.ts");
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -102,6 +103,24 @@ describe("useAssetUrls keeps a mounted asset shown", () => {
 
     expect(latest).toEqual(["https://assets.test/shown/1"]);
     expect(mints.count.get("shown")).toBe(1);
+  });
+
+  it("gives back only what nothing on screen holds, and lets a mint in flight land", async () => {
+    mount(<ShownRow />);
+    const others = mount(<OtherRows resources={MANY} />);
+    await settle();
+    act(() => others.unmount());
+    noteIdleReclaimCandidate("thread-switch");
+    expect(getAssetUrlCacheSize()).toBeGreaterThan(1);
+    mount(<OtherRows resources={NEWER} />);
+    noteIdleReclaimCandidate("window-hidden");
+    expect(getAssetUrlCacheSize()).toBe(1);
+    await settle();
+    expect(getAssetUrlCacheSize()).toBe(2);
+    noteIdleReclaimCandidate("memory-watchdog");
+    expect(getAssetUrlCacheSize()).toBe(2);
+    expect(latest).toEqual(["https://assets.test/shown/1"]);
+    expect([mints.count.get("shown"), mints.count.get("newer")]).toEqual([1, 1]);
   });
 
   it("mints each asset once when more assets than the cache holds stay mounted", async () => {

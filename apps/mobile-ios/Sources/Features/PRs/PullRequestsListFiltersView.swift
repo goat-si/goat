@@ -82,6 +82,7 @@ public struct PullRequestsListFiltersView: View {
             }
             .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         }
+        .workspaceChipStripShadows()
     }
 
     // MARK: - Filters Menu

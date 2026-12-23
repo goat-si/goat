@@ -14,6 +14,7 @@ fn retire_refused_capture(inner: &mut Inner, key: &(ThreadId, String)) {
         bound.snapshot_id = None;
         inner.snapshot_deltas.purge_window(key.0.as_str(), pid, wid);
         inner.ephemeral_frames.purge_window(&key.0, wid);
+        inner.forget_window_screenshots(&key.0, pid, wid);
     }
 }
 
@@ -52,6 +53,7 @@ impl CuaAppEngine {
         reason: &'static str,
     ) {
         forget_reads(bound, observations);
+        bound.forget_last_screenshot();
         let window_refused = evaluate_capture_privacy(
             mask_policy,
             bound.pid,
@@ -82,6 +84,10 @@ impl CuaAppEngine {
         });
         if !screen_capture_enabled && (capture || requested_ocr) {
             return Err(Self::screen_capture_disabled_error());
+        }
+        if let Some(map) = args.as_object() {
+            crate::cua::desktop::observe::delta::delta_only(capture, map)
+                .map_err(|e| app_error(&e.error))?;
         }
         let (app, target_pid, target_window_id) = {
             let bound = Self::bound_window(inner, ctx)?;
@@ -115,7 +121,7 @@ impl CuaAppEngine {
         if capture && args_map.get("cached_zoom") == Some(&Value::Bool(true)) {
             return self.cached_zoom(inner, ctx, args_map, generation).await;
         }
-        let shot_options = shot_ingest::window_shot_options(capture, args_map).map_err(|e| *e)?;
+        let shot = shot_ingest::window_shot(capture, args_map).map_err(|e| *e)?;
         let known_windows: Option<Vec<WindowEntry>> = inner
             .cell_trackers
             .get(&(ctx.thread.clone(), ctx.cell_id.clone()))
@@ -211,6 +217,7 @@ impl CuaAppEngine {
             );
             snapshot_deltas.purge_window(ctx.thread.as_str(), overlay_pid, overlay_window_id);
             ephemeral_frames.purge_window(&ctx.thread, overlay_window_id);
+            inner.forget_window_screenshots(&ctx.thread, overlay_pid, overlay_window_id);
             return Err(error);
         }
         // Spans the driver call of a screenshot and of a tree read alike: secure input that turns
@@ -226,6 +233,8 @@ impl CuaAppEngine {
             // The pinned Linux driver rejects an explicit screenshot format.
             jpeg: !cfg!(target_os = "linux"),
             model_fit: false,
+            notifications_ok: self.refuse_window_yield(Some(overlay_window_id)).is_ok(),
+            person_inputs: self.window_yield.person_inputs(),
         };
         let empty = Map::new();
         let mut normalized_args: Option<Map<String, Value>> = None;
@@ -601,6 +610,7 @@ impl CuaAppEngine {
                                 .snapshot_deltas
                                 .purge_window(ctx.thread.as_str(), b_pid, b_wid);
                             inner.ephemeral_frames.purge_window(&ctx.thread, b_wid);
+                            inner.forget_window_screenshots(&ctx.thread, b_pid, b_wid);
                         } else {
                             self.suppress_overlay_for_privacy(reason);
                         }
@@ -952,19 +962,24 @@ impl CuaAppEngine {
                         }
                     }
                 }
+                let ephemeral =
+                    crate::cua::desktop::ephemeral_screenshot::requests_ephemeral_screenshot(
+                        args_map,
+                    );
                 let bound = inner.bound.get_mut(&key);
-                let image = shot_ingest::deliver(bound, &mut value, image, &shot_options, ctx)
+                let image = shot_ingest::deliver(bound, &mut value, image, &shot, ephemeral, ctx)
                     .map_err(|e| *e)?;
+                if !ephemeral {
+                    inner.keep_newest_screenshot(&key);
+                    self.watch_screenshot_age(inner);
+                }
                 if image.is_none()
                     && let Some(map) = value.as_object_mut()
                 {
                     map.remove("imageRef");
                 }
                 self.apply_display_layout_guard(args_map, shot_basis, &mut value)?;
-                if crate::cua::desktop::ephemeral_screenshot::requests_ephemeral_screenshot(
-                    args_map,
-                ) && let Some(ref img) = image
-                {
+                if ephemeral && let Some(ref img) = image {
                     Self::store_ephemeral_frame_locked(
                         inner,
                         &ctx.thread,

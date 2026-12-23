@@ -62,7 +62,7 @@ import {
   type CommandPaletteSubmenuItem,
   ITEM_ICON_CLASS,
 } from "../../components/CommandPalette.logic";
-import { openLinkPullRequestDialog } from "../../components/pullRequest/LinkPullRequestDialog";
+import { openLinkPullRequestDialog } from "../../forge/deferredLinkPullRequestDialog.tsx";
 import { openGuestShareDialog } from "../../components/chat/guestShareDialogState";
 import { toastManager } from "../../components/ui/toast";
 import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons";

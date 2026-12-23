@@ -134,6 +134,15 @@ impl CellState<'_> {
                     args.remove("targetRef");
                     args.remove("debug");
                 }
+                let shot_source = binding.as_ref().map(shot_dedupe::phone_source);
+                {
+                    let held = images.lock().unwrap();
+                    bindings.lock().unwrap().settle_skip_unchanged(
+                        shot_source.as_deref(),
+                        &mut args,
+                        &held,
+                    );
+                }
                 if method == PhoneMethod::PhoneBatch
                     && let Some(steps) = args.get("steps").and_then(Value::as_array)
                 {
@@ -350,7 +359,7 @@ impl CellState<'_> {
                                 table.learn_phone(accepted.as_ref(), &reply.value);
                                 // An unchanged screen carries no elements: what the cursor knows stands.
                                 if method == PhoneMethod::PhoneObserve
-                                    && reply.value.get("unchanged") != Some(&Value::Bool(true))
+                                    && !screen::phone_port::is_unchanged(&reply.value)
                                     && let Some(dev_id) = phone_device_id.as_deref()
                                 {
                                     match table.phone_cursor_cache.ingest_observe(
@@ -462,7 +471,12 @@ impl CellState<'_> {
                                     (app_limits.image_bytes as usize).saturating_sub(total);
                                 json!({"error":{"code":"image_too_large","message":"The phone screenshot exceeded the cell's image limit.","nextStep":screen::phone_port::PHONE_IMAGE_BUDGET_NEXT_STEP,"limit":{"imageBytes":app_limits.image_bytes,"imageBytesRemaining":remaining},"effectStarted":landed_flag,"nothingSent":!landed_flag,"safety":{"possibleCommit":landed_flag}}})
                             } else {
+                                let image_ref = image.image_ref.clone();
                                 held.push(image);
+                                bindings
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .note_last_shot(shot_source, &image_ref, &held);
                                 if let Some((ref dev_label, ref bundle_id)) = noted_phone_target {
                                     actions.lock().unwrap().note_phone_target(
                                         dev_label.as_deref(),

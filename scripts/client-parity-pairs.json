@@ -400,6 +400,51 @@
       "reason": "KNOWN_SUFFIXES is a private part of the TypeScript tool list."
     },
     {
+      "tsPath": "packages/goat2-client/runtime/shared/turnThreadTargets.ts",
+      "rustPath": "crates/goat2-client-core/src/composer_subagent/turn_thread_cards.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/cross-thread.json",
+      "goldenSections": [
+        "turnThreadTargets"
+      ],
+      "intentionalDiffs": [
+        "TypeScript also gives a send's message id and its text as the call has it. The web shows that text when a card is opened, and makes the preview an older host did not send from it when it draws the card.",
+        "Rust also gives the call kind, whether the thread is a subagent, its model and its provider, which only the native apps show.",
+        "Rust also resolves which known machine a card means; the web does it in apps/web/src/state/turnThreadCardPlace.ts."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/runtime/shared/turnThreadTargets.ts",
+      "rustPath": "crates/goat2-client-core/src/composer_subagent/feed_thread_titles.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/cross-thread.json",
+      "goldenSections": [
+        "feedThreadTitles",
+        "turnThreadTargets"
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/shared/botAddress.ts",
+      "rustPath": "crates/goat2-client-core/src/composer_subagent/bot_address.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/cross-thread.json",
+      "goldenSections": [
+        "botMentionAliases",
+        "koreanAddress"
+      ],
+      "intentionalDiffs": [
+        "Rust also reads the bot a message is typed to (typedBotAddress in native-rules.json) and builds bot records; on the web a recipient is always picked."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/shared/secretText.ts",
+      "rustPath": "crates/goat2-client-core/src/diagnostics/redactor.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/cross-thread.json",
+      "goldenSections": [
+        "redactedText"
+      ],
+      "intentionalDiffs": [
+        "TypeScript takes the whole line of a credential header inside a sentence, all text after a secret key's bracket, and every link inside a link that has a query, fragment or user; Rust finds where they end."
+      ]
+    },
+    {
       "tsPath": "packages/goat2-client/runtime/shared/model.ts",
       "rustPath": "crates/goat2-client-core/src/thread_control/model_switch.rs",
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/runtime-rules.json",

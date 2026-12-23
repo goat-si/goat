@@ -49,6 +49,15 @@ const PHONE_RESULT_WRAPPER_BYTES: usize = r#"{"result":{"v":}}"#.len();
 /// Next step on a phone `image_too_large` refusal; the cell adds `limit.imageBytesRemaining`.
 pub(crate) const PHONE_IMAGE_BUDGET_NEXT_STEP: &str = "Take the next screenshot in a new cell, which starts with a fresh image budget, or raise the cell's imageBytes limit; limit.imageBytesRemaining shows what this cell has left.";
 
+/// An observation that kept the caller's snapshot instead of returning a new one.
+///
+/// An observation that only leaves out an unchanged picture (`skipUnchanged`) says `unchanged` too,
+/// but carries its own elements and snapshot, and counts as an observation.
+pub(crate) fn is_unchanged(value: &Value) -> bool {
+    value.get("unchanged") == Some(&Value::Bool(true))
+        && !value.get("elements").is_some_and(Value::is_array)
+}
+
 /// Every `screen.phone()` wire method sent by `goat2-screen-cell`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -556,6 +565,9 @@ pub trait PhoneEngine: Send + Sync {
         args: Value,
     ) -> Result<PhoneReply, PhoneError>;
 
+    /// A run of this host ended: forget what was kept to compare its screenshots with.
+    fn finish_run(&self, _run_id: &str) {}
+
     async fn emergency_stop_all(&self) -> Value;
 
     /// Attaches the host's live [`PhoneAccessPolicy`]. Default no-op for stub/test engines.
@@ -600,6 +612,24 @@ pub trait PhoneEngine: Send + Sync {
     /// keep no sensitive-app or `FLAG_SECURE` guards of their own.
     fn phone_guard_sink(&self) -> Option<PhoneGuardSink> {
         None
+    }
+
+    /// Where the host registers phones that connect to it themselves (the Android companion app).
+    /// None for engines that hold no drivers.
+    fn companion_registrar(
+        &self,
+    ) -> Option<std::sync::Arc<dyn goat2_phone::CompanionDriverRegistrar>> {
+        None
+    }
+
+    /// The control epoch `thread_id` holds on a companion phone, when this engine would let that
+    /// thread act on it right now; otherwise a refusal code.
+    async fn admit_companion_control(
+        &self,
+        _device_id: &str,
+        _thread_id: &str,
+    ) -> Result<u64, &'static str> {
+        Err("phone_engine_unavailable")
     }
 
     /// Propagates a host-side control-disabled / read-only toggle (revoking control).

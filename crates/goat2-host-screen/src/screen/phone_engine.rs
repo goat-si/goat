@@ -60,6 +60,7 @@ mod waits;
 pub use self::recovery::LastPhoneAction;
 use self::refusals::*;
 use self::support::*;
+use super::is_unchanged;
 
 /// Production Tier-1 [`PhoneEngine`] backed by [`Goat2PhoneAdapter`].
 pub struct Goat2PhoneEngine {

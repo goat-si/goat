@@ -16,6 +16,7 @@ pub mod app_catalog;
 mod assertion;
 mod batch;
 pub mod chunked_typing;
+mod companion;
 mod cover;
 mod engine;
 #[cfg(all(test, unix))]
@@ -73,6 +74,7 @@ pub use adapter::{
 };
 pub use adb_addr::{resolve_adb_server_addr, resolve_adb_server_addr_from};
 pub use assertion::{AssertVerdict, ScreenAssertion};
+pub use companion::{COMPANION_ID_PREFIX, CompanionDriverRegistrar, is_companion_id};
 pub use cover::CoverRecheck;
 pub use engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 pub use guards::{

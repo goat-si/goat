@@ -2654,3 +2654,120 @@ for line in sys.stdin:
     assert!(wait_gone(child).await);
     lease.close().await;
 }
+
+/// A request that acts on an app: the caller learns whether the helper can have acted, from the lines a
+/// real child process writes.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_checked_request_says_whether_the_helper_can_have_acted() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("fake-checked-service");
+    let log = dir.path().join("methods.log");
+    let bundle_id = "si.goat.goat2.dev.computer-use";
+    super::super::test_script::write_fake_executable(
+        &exe,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys, time
+def say(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+say({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}, "features": ["sessions", "overlayAck"]}})
+for line in sys.stdin:
+    req = json.loads(line)
+    rid, method = req["id"], req["method"]
+    with open({log:?}, "a") as f:
+        f.write(method + "\n")
+    if method == "openSession":
+        params = req["params"]
+        say({{"id": rid, "result": {{"sessionId": params["sessionId"], "socketPath": "/tmp/unused", "servicePid": os.getpid(), "launch": "launch-secret-token-1234567890"}}}})
+    elif method == "refuse":
+        say({{"id": rid, "error": {{"code": "app_not_approved", "message": "Target app is not approved."}}}})
+    elif method == "slow":
+        time.sleep(1.5)
+        say({{"id": rid, "result": {{}}}})
+    elif method == "silent":
+        pass
+    else:
+        say({{"id": rid, "result": {{"method": method}}}})
+"#
+        ),
+    );
+    let app = HelperApp {
+        app: dir.path().join("FakeHelper.app"),
+        executable: exe,
+        bundle_id: bundle_id.to_owned(),
+        source: HelperSource::Bundled,
+    };
+    let manager = HelperServiceManager::new();
+    let manifest = dir.path().join("manifest.yaml");
+    std::fs::write(&manifest, "version: 1\n").unwrap();
+    let ask = async |method: &str, timeout_ms: u64, wait_ms: u64, allowed: bool| {
+        manager
+            .call_active_service_rpc_checked(
+                bundle_id,
+                method,
+                json!({}),
+                Duration::from_millis(timeout_ms),
+                Duration::from_millis(wait_ms),
+                &move || allowed,
+            )
+            .await
+    };
+    let not_sent = |result: Result<Value, ServiceCallError>| {
+        assert!(
+            matches!(result, Err(ServiceCallError::NotSent(_))),
+            "{result:?}"
+        );
+    };
+    not_sent(ask("press", 5_000, 5_000, true).await);
+    let lease = manager
+        .open_agent_session(&app, &manifest, &[])
+        .await
+        .expect("open session");
+
+    assert_eq!(
+        ask("press", 5_000, 5_000, true).await.unwrap()["method"],
+        "press"
+    );
+    assert_eq!(
+        ask("refuse", 5_000, 5_000, true).await,
+        Err(ServiceCallError::Refused {
+            code: "app_not_approved".into(),
+            message: "Target app is not approved.".into(),
+        })
+    );
+    // The text form names the code too, which callers match on.
+    let text = manager
+        .call_active_service_rpc(bundle_id, "refuse", json!({}), Duration::from_secs(5))
+        .await
+        .unwrap_err();
+    assert!(text.contains("app_not_approved"), "{text}");
+    not_sent(ask("withdrawn", 5_000, 5_000, false).await);
+    let (slow, waited) = tokio::join!(ask("slow", 10_000, 5_000, true), async {
+        // The slow request must hold the connection first.
+        for _ in 0..1_000 {
+            if std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .contains("slow")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        ask("behind", 5_000, 100, true).await
+    });
+    slow.expect("slow answer");
+    not_sent(waited);
+    // Last: a request without an answer ends the connection.
+    assert!(matches!(
+        ask("silent", 200, 5_000, true).await,
+        Err(ServiceCallError::NoAnswer(_))
+    ));
+    not_sent(ask("press", 5_000, 5_000, true).await);
+    let methods = std::fs::read_to_string(&log).unwrap();
+    for never in ["withdrawn", "behind"] {
+        assert!(!methods.contains(never), "{methods}");
+    }
+    lease.close().await;
+}

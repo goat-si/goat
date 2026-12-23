@@ -350,3 +350,12 @@ fn final_observe_takes_only_observe_options() {
         );
     }
 }
+
+#[test]
+fn an_observe_may_ask_for_no_picture_of_an_unchanged_screen() {
+    let observe = RemotePhoneMethod::Observe.arg_keys();
+    for key in SKIP_UNCHANGED_KEYS {
+        assert!(observe.contains(&key), "{key}");
+        assert!(!RemotePhoneMethod::Tap.arg_keys().contains(&key), "{key}");
+    }
+}

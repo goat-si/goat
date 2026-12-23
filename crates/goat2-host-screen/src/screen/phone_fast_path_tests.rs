@@ -13,7 +13,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use crate::screen::collab::HumanInputKind;
 use crate::screen::phone_port::{
     AllowAllPhonePolicy, AppLimits, DenyAllPhonePolicy, Effect, Goat2PhoneEngine, PhoneBinding,
-    PhoneCallCtx, PhoneEngine, PhoneError, PhoneMethod, PhoneReply,
+    PhoneCallCtx, PhoneEngine, PhoneError, PhoneMethod, PhoneReply, is_unchanged,
 };
 
 const DEVICE: &str = "dev-1";
@@ -978,4 +978,19 @@ async fn a_slow_closing_observation_is_given_up_before_the_cell_ends() {
     assert_eq!(run.value["completedSteps"], json!(1));
     assert_eq!(run.value["finalObserve"]["code"], "deadline_exceeded");
     assert!(run.value.get("finalObservation").is_none());
+}
+
+/// `skipUnchanged` leaves out only the picture: its reply is an observation in every other way, and
+/// must not be taken for the reply that keeps an earlier snapshot.
+#[tokio::test]
+async fn an_observation_without_its_unchanged_picture_still_counts() {
+    let phone = Phone::new(comparing);
+    let shot = json!({ "screenshot": true, "skipUnchanged": true });
+    phone.observe(shot.clone()).await;
+    let seen = phone.observe(shot).await;
+    assert_eq!(seen["unchanged"], json!(true), "{seen}");
+    assert!(seen["unchangedFromImageRef"].is_string(), "{seen}");
+    assert!(!is_unchanged(&seen), "it brings its own elements: {seen}");
+    let kept = phone.observe(json!({ "ifChangedSince": "snap_1" })).await;
+    assert!(is_unchanged(&kept), "{kept}");
 }

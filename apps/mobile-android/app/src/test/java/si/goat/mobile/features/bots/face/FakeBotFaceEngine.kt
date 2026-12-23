@@ -20,7 +20,7 @@ internal fun faceFrame(shift: Float = 0f, lift: Float = 0f): BotFaceFrame {
 }
 
 /** An engine that writes down what it is told. It moves until [restMs] says how long it rests after the next step. */
-internal class FakeBotFaceEngine(val rig: String, val seed: String, var face: BotFaceState) : BotFaceEngine {
+internal class FakeBotFaceEngine(val rig: String, val seed: String, var sizeDp: Float, var face: BotFaceState) : BotFaceEngine {
     val calls = ArrayList<String>()
     val steps = ArrayList<Double>()
     var restMs = 0.0
@@ -32,7 +32,7 @@ internal class FakeBotFaceEngine(val rig: String, val seed: String, var face: Bo
     }
 
     override fun setState(state: BotFaceState) { call("state $state"); face = state; restMs = 0.0 }
-    override fun setSize(sizeDp: Float) = call("size $sizeDp")
+    override fun setSize(sizeDp: Float) { call("size $sizeDp"); this.sizeDp = sizeDp }
     override fun play(move: BotFaceMove) { call("play $move"); restMs = 0.0 }
     override fun lookAt(x: Float, y: Float, holdMs: Long) { call("look $x $y"); restMs = 0.0 }
     override fun tap() { call("tap"); restMs = 0.0 }
@@ -52,10 +52,13 @@ internal class FakeBotFaceEngine(val rig: String, val seed: String, var face: Bo
 /** Opens [FakeBotFaceEngine]s and keeps them. */
 internal class FakeBotFaceEngines {
     val opened = ArrayList<FakeBotFaceEngine>()
-    val live get() = opened.filterNot { it.isClosed }
+    val unclosed get() = opened.filterNot { it.isClosed }
 
-    fun open(rig: String, seed: String, @Suppress("UNUSED_PARAMETER") sizeDp: Float, state: BotFaceState): BotFaceEngine =
-        FakeBotFaceEngine(rig, seed, state).also(opened::add)
+    /** A stopped face leaves its engine without a size. */
+    val moving get() = unclosed.filter { it.sizeDp > 0 }
+
+    fun open(rig: String, seed: String, sizeDp: Float, state: BotFaceState): BotFaceEngine =
+        FakeBotFaceEngine(rig, seed, sizeDp, state).also(opened::add)
 
     /** The size table of packages/bot-face/rig/face-rig.json. */
     fun rule(sizeDp: Float) = when {

@@ -100,6 +100,14 @@ impl Goat2PhoneEngine {
         ctx: &PhoneCallCtx,
         requested: &str,
     ) -> Result<(String, Vec<DeviceDescriptor>), PhoneError> {
+        // A companion phone connects to this host itself: it is here or it is not, and neither the
+        // sidecar nor adb is asked or waited for.
+        if goat2_phone::is_companion_id(requested) {
+            return match self.adapter.companion_device(requested).await {
+                Some(companion) => Ok((companion.device_id.clone(), vec![companion])),
+                None => Err(self.unplugged_device_refusal(ctx, &[requested], true).await),
+            };
+        }
         let alias = self.access_policy().resolve_device_alias(requested).await;
         let mut names = vec![requested];
         names.extend(alias.as_deref().filter(|a| *a != requested));
@@ -147,7 +155,9 @@ impl Goat2PhoneEngine {
 
     /// Has the host list a phone again that is back at the sidecar, so its bind is not read-only.
     pub(super) async fn relist_bound_phone(&self, ctx: &PhoneCallCtx, device: &DeviceDescriptor) {
-        if device.platform != Platform::PhysicalAndroid {
+        if device.platform != Platform::PhysicalAndroid
+            || goat2_phone::is_companion_id(&device.device_id)
+        {
             return;
         }
         let policy = self.access_policy();

@@ -3,7 +3,7 @@ import Foundation
 /// The browser tabs one thread has open, from the list the host sends on a subscription and the changes after it.
 ///
 /// The host sends every tab and then an end marker (goat2-host-ws thread_feed.rs send_owners), both when the thread is
-/// subscribed and again after it dropped changes. A tab that such a list does not name is gone, even if its close was lost.
+/// subscribed and again after it dropped changes. A tab that a complete list does not name is gone, even if its close was lost.
 struct LiveBrowserTabList {
     private struct Entry {
         let owner: RemoteBrowserTabOwner
@@ -38,8 +38,11 @@ struct LiveBrowserTabList {
     /// The host starts over, so names from before say nothing about what is open now.
     mutating func restartRefresh(subID: String) { named[subID] = [] }
 
-    mutating func finishRefresh(subID: String) {
+    /// `isComplete` is the host's `tabsComplete`. Without it the list can leave open tabs out (goat2-host-screen tab_list.rs),
+    /// so it removes nothing.
+    mutating func finishRefresh(subID: String, isComplete: Bool) {
         let listed = named.removeValue(forKey: subID) ?? []
+        guard isComplete else { return }
         entries = entries.filter { listed.contains($0.key) }
         closedHere.formIntersection(listed)
     }

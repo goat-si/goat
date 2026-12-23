@@ -216,11 +216,6 @@ pub(super) fn taint_clear_reason(
     }
 }
 
-/// An observation that kept the caller's snapshot instead of returning a new one.
-pub(super) fn is_unchanged(value: &Value) -> bool {
-    value.get("unchanged") == Some(&Value::Bool(true))
-}
-
 pub(super) fn policy_code(code: &str) -> &str {
     match code {
         "hard_denied_app"

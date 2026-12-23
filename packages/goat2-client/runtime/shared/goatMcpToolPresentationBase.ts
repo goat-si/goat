@@ -1,8 +1,8 @@
 // Parity-Pair: crates/goat2-client-core/src/thread_control/tool_failure.rs
 // Parity-Pair: crates/goat2-client-core/src/composer_subagent/turn_thread_cards.rs
 // The registered GOAT MCP tools (GOAT 1's table) and their presentation. Clients import
-// goatMcpToolPresentation.ts, which adds Universal Code Mode on top. toolOutput.ts here and @goat2/shared's
-// turnThreadTargets.ts and orchestrationV2PendingBackgroundWork.ts read this table alone.
+// goatMcpToolPresentation.ts, which adds Universal Code Mode on top. toolOutput.ts, turnThreadTargets.ts and
+// orchestrationV2PendingBackgroundWork.ts here read this table alone.
 import { pullRequestToolDefinitions } from "./goatMcpPullRequestToolPresentation.ts";
 import { lifecycleToolDefinitions } from "./goatMcpLifecycleToolPresentation.ts";
 import { goatCallTarget } from "@goat2/contracts/agentSurface/callArguments";

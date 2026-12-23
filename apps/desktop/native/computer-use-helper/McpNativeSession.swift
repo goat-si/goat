@@ -9,6 +9,8 @@ struct SettleRuntime {
   let watch: (Int32, UInt32, @escaping () -> Bool) -> SettleWatch
   let readStructuredText: (Int32) -> [String: Any]
   let listMenubarShortcuts: (Int32) -> [String: Any]
+  /// A new persistent observer for a process, or nil where there is none.
+  let revisions: (Int32) -> AXRevisionSource?
 
   init(
     now: @escaping () -> Int64,
@@ -20,7 +22,8 @@ struct SettleRuntime {
     },
     listMenubarShortcuts: @escaping (Int32) -> [String: Any] = { _ in
       nativeToolFailure("unsupported", "Menubar shortcuts listing is not wired in this runtime.")
-    }
+    },
+    revisions: @escaping (Int32) -> AXRevisionSource? = { _ in nil }
   ) {
     self.now = now
     self.schedule = schedule
@@ -28,6 +31,7 @@ struct SettleRuntime {
     self.watch = watch
     self.readStructuredText = readStructuredText
     self.listMenubarShortcuts = listMenubarShortcuts
+    self.revisions = revisions
   }
 
   static let live = SettleRuntime(
@@ -66,7 +70,8 @@ struct SettleRuntime {
       case .failure(let err):
         return nativeToolFailure(err.rawValue, "Menubar shortcuts read refused (\(err.rawValue)).")
       }
-    })
+    },
+    revisions: makeAXRevisionSource)
 }
 
 private struct McpIdentity {
@@ -156,6 +161,20 @@ private struct NativePending {
   let catalog: Bool
   let toolCall: Bool
   let recovery: Bool
+  let input: Bool
+  let read: Bool
+  let target: DeltaWindow?
+  let candidate: DeltaCandidate?
+}
+
+/// A read waiting, for a few milliseconds, for the observer thread to say what it saw.
+private struct HeldRead {
+  let serial: UInt64
+  let id: McpIdentity
+  let frame: Data
+  let request: DeltaRequest
+  let source: AXRevisionSource
+  var cancel: (() -> Void)?
 }
 
 /// One native tool shares the existing child and authority; it never opens another driver.
@@ -168,6 +187,7 @@ final class McpNativeSession {
   private let driver: any McpWriting
   private let provider: any McpWriting
   private let manifest: NativeManifest?
+  private let readManifest: (() -> NativeManifest?)?
   private let flags: McpModeFlags
   private let runtime: SettleRuntime
   private let fail: (Int32, String) -> Void
@@ -182,11 +202,21 @@ final class McpNativeSession {
   // A queued result that carries sampled tokens; losing it before delivery needs recovery.
   private var undelivered: [String: (request: SettleRequest, invalidated: Set<String>)] = [:]
   private let namespace = "goat-native-settle:"
+  private static let metadataTools: Set<String> = [
+    "health_report", "check_permissions", "get_guide", "list_apps", "list_windows"]
+  private var delta = DeltaReads()
+  private var held: HeldRead?
+  private var cancelIdle: (() -> Void)?
+  /// A held read on its way to the driver. No later frame may overtake it.
+  private let forwarding = DispatchGroup()
+  private let fastWrites = DispatchGroup()
 
   init(driver: any McpWriting, provider: any McpWriting, manifest: NativeManifest?,
+       readManifest: (() -> NativeManifest?)? = nil,
        flags: McpModeFlags = .default, runtime: SettleRuntime = .live,
        fail: @escaping (Int32, String) -> Void) {
     self.driver = driver; self.provider = provider; self.manifest = manifest
+    self.readManifest = readManifest
     self.flags = flags; self.runtime = runtime; self.fail = fail
   }
 
@@ -240,6 +270,7 @@ final class McpNativeSession {
   }
 
   func fromProvider(_ frame: Data) throws {
+    try settleHeld()
     try perform {
       guard generation.isActive else { return [] }
       guard let object = McpObject(frame) else {
@@ -275,7 +306,10 @@ final class McpNativeSession {
         if id.text?.hasPrefix(namespace) == true { return [] }
         return [{ try self.driver.write(frame, live: { self.generation.isActive }) }]
       }
-      guard let raw = object.raw("id") else { return [{ try self.driver.write(frame, live: { self.generation.isActive }) }] }
+      guard let raw = object.raw("id") else {
+        if method == "tools/call" { delta.noteInput() }
+        return [{ try self.driver.write(frame, live: { self.generation.isActive }) }]
+      }
       let id = McpIdentity(raw)
       guard pending.count < 128, raw.count <= mcpFrameLimit - pendingBytes,
         !pending.values.contains(where: { $0.original.key == id.key }), active?.id.key != id.key,
@@ -342,6 +376,7 @@ final class McpNativeSession {
         }
         let op = SettleOperation(id: id, request: request, app: app, now: runtime.now())
         active = op
+        delta.noteRead(nil)
         return try effects(op, op.state.begin())
       }
       var outgoing = frame
@@ -354,8 +389,7 @@ final class McpNativeSession {
           return try refusal(id, code: "busy", message: "A notification observation is still in flight; this call did not run.")
         }
         if let target = recovery {
-          let metadata = ["health_report", "check_permissions", "get_guide", "list_apps", "list_windows"]
-          if !metadata.contains(tool ?? "") {
+          if !Self.metadataTools.contains(tool ?? "") {
             guard !pending.values.contains(where: { $0.recovery }) else {
               return try refusal(id, code: "busy", message: "The required full recovery observation is still outstanding.")
             }
@@ -385,16 +419,206 @@ final class McpNativeSession {
         McpCompactPolicy.applyToGetWindowStateArgs(&args)
         outgoing = params.replacing("arguments", with: try mcpJSON(args))
       }
-      var forwardedID = id
-      if id.text?.hasPrefix(namespace) == true {
-        forwardedID = McpIdentity(try mcpJSON(next("forward:")))
-        guard let changed = McpObject(outgoing) else { throw McpFrameError.invalidObject }
-        outgoing = changed.replacing("id", with: forwardedID.raw)
+      let read = tool == "get_window_state"
+      let input = method == "tools/call" && !read && !Self.metadataTools.contains(tool ?? "")
+      if input { delta.noteInput() }
+      var target: DeltaWindow?
+      if read, let sent = McpObject(outgoing)?.object("params"), let raw = sent.raw("arguments"),
+        var args = try? JSONSerialization.jsonObject(with: raw) as? [String: Any]
+      {
+        target = deltaTarget(args)
+        if args[axRevisionParameter] != nil {
+          let request = takeDeltaRequest(&args)
+          outgoing = sent.replacing("arguments", with: try mcpJSON(args))
+          if !recovering, recovery == nil, let request, let actions = hold(id, outgoing, request) {
+            return actions
+          }
+        }
       }
-      pending[forwardedID.key] = NativePending(original: id, forwarded: forwardedID.raw,
-        catalog: method == "tools/list", toolCall: tool != nil, recovery: recovering)
-      pendingBytes += id.raw.count
-      return [{ try self.driver.write(outgoing, live: { self.generation.isActive }) }]
+      if read { delta.noteRead(target) }
+      return [try relay(id, outgoing, catalog: method == "tools/list", toolCall: tool != nil,
+        recovery: recovering, input: input, read: read, target: target)]
+    }
+  }
+
+  private func relay(_ id: McpIdentity, _ frame: Data, catalog: Bool = false, toolCall: Bool = true,
+                     recovery: Bool = false, input: Bool = false, read: Bool = false,
+                     target: DeltaWindow? = nil, candidate: DeltaCandidate? = nil) throws -> Action {
+    var outgoing = frame
+    var forwardedID = id
+    if id.text?.hasPrefix(namespace) == true {
+      forwardedID = McpIdentity(try mcpJSON(next("forward:")))
+      guard let changed = McpObject(outgoing) else { throw McpFrameError.invalidObject }
+      outgoing = changed.replacing("id", with: forwardedID.raw)
+    }
+    pending[forwardedID.key] = NativePending(original: id, forwarded: forwardedID.raw,
+      catalog: catalog, toolCall: toolCall, recovery: recovery, input: input, read: read,
+      target: target, candidate: candidate)
+    pendingBytes += id.raw.count
+    return { [self, outgoing] in try driver.write(outgoing, live: { self.generation.isActive }) }
+  }
+
+  // MARK: Reads answered from notifications
+
+  private func permitted(_ pid: Int32) -> Data? {
+    guard let app = runtime.bundleID(pid),
+      (readManifest.map { $0() } ?? manifest)?.permits(bundleID: app) == true
+    else { return nil }
+    return Data(app.utf8)
+  }
+
+  /// Holds a read while its observer is asked. Nil when the app may not be observed at all.
+  private func hold(_ id: McpIdentity, _ frame: Data, _ request: DeltaRequest) -> [Action]? {
+    let pid = request.target.pid, window = request.target.window, now = runtime.now()
+    guard request.whole, let app = permitted(pid) else { return nil }
+    var actions: [Action] = []
+    let observer: DeltaReads.Observer
+    if let known = delta.observers[pid], known.app == app {
+      observer = known
+    } else {
+      guard let source = runtime.revisions(pid) else { return nil }
+      observer = DeltaReads.Observer(pid: pid, app: app, source: source, now: now)
+      actions += delta.insert(observer).map(retire)
+      actions.append { [weak self, id = source.id] in
+        source.start { self?.observerEnded(pid, id) }
+      }
+    }
+    observer.usedAt = now
+    if !observer.admitted.contains(window), observer.checks[window] == nil,
+      observer.refusedAt[window].map({ now - $0 >= DeltaReads.admissionRetryMs }) ?? true {
+      // The settle observer's own window and privacy checks, run once for this window.
+      // The walk asks this at every step, so it uses the identity just checked against the manifest.
+      let check = runtime.watch(pid, window) { [weak self] in
+        guard let self, self.generation.isActive else { return false }
+        return self.runtime.bundleID(pid).map { Data($0.utf8) } == app
+      }
+      observer.checks[window] = check
+      actions.append { [weak self, id = observer.source.id] in
+        check.start { event in self?.admission(event, pid: pid, window: window, source: id) }
+      }
+    }
+    if cancelIdle == nil { actions.append { [self] in scheduleIdle(at: now + DeltaReads.idleMs) } }
+    serial += 1
+    let token = serial
+    held = HeldRead(serial: token, id: id, frame: frame, request: request, source: observer.source)
+    actions.append { [self, source = observer.source] in
+      let cancel = runtime.schedule(now + DeltaReads.probeLimitMs) { [weak self] in self?.resolveHeld(token, nil) }
+      lock.lock()
+      let waiting = held?.serial == token
+      if waiting { held?.cancel = cancel }
+      lock.unlock()
+      if !waiting { cancel() }
+      source.probe(window: window) { [weak self] probe in self?.resolveHeld(token, probe) }
+    }
+    return actions
+  }
+
+  private func resolveHeld(_ token: UInt64, _ probe: AXRevisionProbe?) {
+    asynchronous {
+      guard let read = held, read.serial == token else { return [] }
+      held = nil
+      var actions: [Action] = read.cancel.map { cancel in [{ cancel() }] } ?? []
+      guard generation.isActive else { return actions }
+      let now = runtime.now()
+      if let probe, recovery == nil, active == nil, samples.isEmpty,
+        !pending.values.contains(where: { $0.input || $0.read }),
+        let snapshot = read.request.since,
+        let age = delta.unchangedAge(read.request, probe: probe, now: now),
+        permitted(read.request.target.pid) == delta.observers[read.request.target.pid]?.app {
+        delta.touch(read.request.target, now: now)
+        let frame = try response(read.id, result: unchangedResult(read.request, snapshot: snapshot, ageMs: age))
+        fastWrites.enter()
+        actions.append { [self] in
+          defer { fastWrites.leave() }
+          try provider.write(frame, live: { self.driverOutput.isActive })
+        }
+        return actions
+      }
+      let forward = try forwardHeld(read, probe)
+      forwarding.enter()
+      actions.append { [self] in
+        defer { forwarding.leave() }
+        try forward()
+      }
+      return actions
+    }
+  }
+
+  /// Sends a held read on before anything the provider sent after it.
+  private func settleHeld() throws {
+    try perform {
+      guard let read = held else { return [] }
+      held = nil
+      let cancel = read.cancel
+      let forward = try forwardHeld(read, nil)
+      return [{ cancel?() }, forward]
+    }
+    forwarding.wait()
+  }
+
+  private func forwardHeld(_ read: HeldRead, _ probe: AXRevisionProbe?) throws -> Action {
+    guard recovery == nil else {
+      return try answer(read.id, result: nativeToolFailure("fresh_observation_required",
+        "A cancelled or expired sample may have changed tokens. Read that exact PID/window and session fully before acting."))
+    }
+    let quiet = !pending.values.contains { $0.input || $0.read }
+    var candidate: DeltaCandidate?
+    if quiet, let probe {
+      delta.noteCandidateRead()
+      candidate = DeltaCandidate(request: read.request, source: read.source.id, probe: probe,
+        sentAt: runtime.now(), inputs: delta.inputs, reads: delta.reads)
+    } else { delta.noteRead(read.request.target) }
+    return try relay(read.id, read.frame, read: true, target: read.request.target, candidate: candidate)
+  }
+
+  private func admission(_ event: SettleWatchEvent, pid: Int32, window: UInt32, source: String) {
+    asynchronous {
+      guard let observer = delta.observers[pid], observer.source.id == source,
+        let check = observer.checks[window]
+      else { return [] }
+      switch event {
+      case .ready: observer.admitted.insert(window); observer.refusedAt[window] = nil
+      case .unsupported, .destroyed: observer.refusedAt[window] = runtime.now()
+      case .received, .changed, .resized, .ignored: return []
+      }
+      observer.checks[window] = nil
+      return [{ check.cancel() }]
+    }
+  }
+
+  private func observerEnded(_ pid: Int32, _ source: String) {
+    asynchronous {
+      guard delta.observers[pid]?.source.id == source, let observer = delta.remove(pid) else { return [] }
+      return [retire(observer)]
+    }
+  }
+
+  private func retire(_ observer: DeltaReads.Observer) -> Action {
+    let checks = Array(observer.checks.values)
+    observer.checks.removeAll()
+    return {
+      for check in checks { check.cancel() }
+      observer.source.stop()
+    }
+  }
+
+  private func scheduleIdle(at: Int64) {
+    let cancel = runtime.schedule(at) { [weak self] in self?.sweepIdle() }
+    lock.lock()
+    let live = generation.isActive && cancelIdle == nil
+    if live { cancelIdle = cancel }
+    lock.unlock()
+    if !live { cancel() }
+  }
+
+  private func sweepIdle() {
+    asynchronous {
+      cancelIdle = nil
+      var actions = delta.removeIdle(now: runtime.now()).map(retire)
+      if generation.isActive, let next = delta.observers.values.map(\.usedAt).min() {
+        actions.append { [self] in scheduleIdle(at: next + DeltaReads.idleMs) }
+      }
+      return actions
     }
   }
 
@@ -418,6 +642,16 @@ final class McpNativeSession {
       guard let call = pending.removeValue(forKey: id.key) else { return [{ try self.provider.write(frame, live: { self.driverOutput.isActive }) }] }
       pendingBytes -= call.original.raw.count
       var outgoing = object.replacing("id", with: call.original.raw)
+      if call.input { delta.noteInput() }
+      if call.read {
+        let reply = deltaReply(object.object("result"), target: call.target)
+        if let revision = delta.receive(reply, target: call.target, candidate: call.candidate),
+          let structured = McpObject(outgoing)?.object("result")?.object("structuredContent"),
+          structured.count("ax_revision") == 0 {
+          outgoing = structured.inserting("ax_revision", value: try mcpJSON(revision))
+        }
+      }
+      if call.catalog { outgoing = advertiseAXRevision(outgoing) }
       if call.catalog, let tools = object.object("result")?.span("tools"), frame[tools.lowerBound] == 0x5b {
         if flags.readOnly,
           let resultData = McpObject(outgoing)?.raw("result"),
@@ -585,6 +819,7 @@ final class McpNativeSession {
       case .finish(let completion):
         invalidated.formUnion(completion.invalidated)
         active = nil
+        delta.noteRead(nil)
         if op.checkingSample, let id = op.sampleID {
           samples.removeValue(forKey: id); op.sampleID = nil; op.checkingSample = false
           if !op.didRead && samples.isEmpty { recovery = nil }
@@ -670,6 +905,14 @@ final class McpNativeSession {
     endInput()
   }
 
+  /// The provider sent its last frame. A held read still reaches the driver, and an answer already
+  /// being written is finished, before native work ends.
+  func finishInput() {
+    do { try settleHeld() } catch { fail(74, "The native MCP operation failed.") }
+    _ = fastWrites.wait(timeout: .now() + 1)
+    endInput()
+  }
+
   /// Normal input EOF still drains ordinary driver replies, while cancelling native work.
   func endInput() {
     generation.invalidate()
@@ -678,7 +921,14 @@ final class McpNativeSession {
     op?.observation.invalidate(); op?.delivery.invalidate()
     for gate in deliveries.values { gate.invalidate() }
     active = nil
+    let dropped = held?.cancel
+    held = nil
+    let retired = delta.removeAll().map(retire)
+    let idle = cancelIdle
+    cancelIdle = nil
     lock.unlock()
+    dropped?(); idle?()
+    for action in retired { try? action() }
     op?.watch?.cancel(); op?.quiet?(); op?.deadline?()
     driver.closeNative(); provider.closeNative()
   }
