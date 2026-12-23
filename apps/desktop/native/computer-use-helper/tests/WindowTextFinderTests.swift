@@ -58,7 +58,11 @@ final class GatedReader: WindowTextReading, @unchecked Sendable {
   var reads = 0
   var warmUps = 0
   var failWarmUp = false
-  func languages(_ level: WindowTextPlan.Level) -> [String] { level == .fast ? fastNames : accurateNames }
+  var noLanguages = false
+  func languages(_ level: WindowTextPlan.Level) -> [String] {
+    if lock.withLock({ noLanguages }) { return [] }
+    return level == .fast ? fastNames : accurateNames
+  }
   func read(_ image: CGImage, plan: WindowTextPlan, cancel: WindowTextCancel) throws -> [RecognizedLine] {
     if image.width == 96 {
       let fail = lock.withLock { () -> Bool in warmUps += 1; return failWarmUp }
@@ -238,6 +242,15 @@ struct WindowTextFinderTests {
     broken.warmGate.signal()
     broken.readGate.signal()
     check("the next call warms up again", (try? failing.find(query("Save")) { _ in taken })?["total"] as? Int == 1)
+
+    let mute = GatedReader()
+    mute.noLanguages = true
+    let silent = WindowTextFinder(reader: mute)
+    check("no languages at all is an error, not loading", code { _ = try silent.find(query("Save")) { _ in taken } } == "recognitionFailed")
+    mute.lock.withLock { mute.noLanguages = false }
+    mute.warmGate.signal()
+    mute.readGate.signal()
+    check("the next call asks for them again", (try? silent.find(query("Save")) { _ in taken })?["total"] as? Int == 1)
   }
 
   static func pictures() {

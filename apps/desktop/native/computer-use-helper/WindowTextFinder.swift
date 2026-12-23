@@ -403,7 +403,7 @@ final class WindowTextFinder {
     let started = DispatchTime.now()
     let deadline = started + .milliseconds(query.budgetMs)
     let warmBy = min(deadline, started + .milliseconds(Self.warmingWaitMs))
-    guard let known = knownLanguages(by: warmBy) else {
+    guard let known = try knownLanguages(by: warmBy) else {
       let level = query.accuracy.flatMap(WindowTextPlan.Level.init) ?? .fast
       return Self.answer(
         WindowTextPlan(level: level, languages: []), started,
@@ -502,8 +502,8 @@ final class WindowTextFinder {
   }
 
   /// The languages each level reads, asked for once. Vision is only ever called off this thread, so a
-  /// call that hangs in it costs this request its time and no more.
-  private func knownLanguages(by limit: DispatchTime) -> [WindowTextPlan.Level: [String]]? {
+  /// call that hangs in it costs this request its time and no more. Nil while it is still asking.
+  private func knownLanguages(by limit: DispatchTime) throws -> [WindowTextPlan.Level: [String]]? {
     state.lock()
     defer { state.unlock() }
     if known == nil && !asksKnown {
@@ -514,14 +514,17 @@ final class WindowTextFinder {
         ]
         guard let self else { return }
         self.state.lock()
-        // Nothing for a level is a failed question: the next call asks again.
-        if answer.values.allSatisfy({ !$0.isEmpty }) { self.known = answer }
+        if answer.values.contains(where: { !$0.isEmpty }) { self.known = answer }
         self.asksKnown = false
         self.state.broadcast()
         self.state.unlock()
       }
     }
     while known == nil && asksKnown && wait(until: limit) {}
+    if known == nil && !asksKnown {
+      // Answered with nothing. The next call asks again.
+      throw WindowTextError(code: "recognitionFailed", message: "Text recognition has no languages.")
+    }
     return known
   }
 
