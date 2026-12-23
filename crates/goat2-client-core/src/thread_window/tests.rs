@@ -469,6 +469,36 @@ fn a_replay_that_touches_the_page_joins_it() {
 }
 
 #[test]
+fn a_replay_over_a_saved_page_has_to_prove_its_log() {
+    for epoch in [None, Some("e1")] {
+        let mut thread = ThreadCoverage::default();
+        thread.page(epoch, Some(range(1, 100)), PageSource::Saved);
+        thread.subscribed(false);
+        let received = thread.received(range(60, 120));
+        assert!(received.joins_as_page && !received.joins_page);
+        assert!(!thread.received(range(121, 121)).joins_as_page);
+        // From the first page of the host on, its log is known.
+        thread.page(epoch, Some(range(90, 121)), PageSource::FirstFromHost);
+        thread.subscribed(false);
+        let received = thread.received(range(110, 130));
+        assert!(received.joins_page && !received.joins_as_page);
+    }
+}
+
+#[test]
+fn the_first_page_of_the_host_closes_only_the_gap_it_reaches() {
+    let mut thread = ThreadCoverage::default();
+    thread.page(None, Some(range(1, 100)), PageSource::Saved);
+    thread.subscribed(false);
+    assert_eq!(thread.received(range(351, 400)).gap, Some(range(101, 350)));
+    thread.caught_up("e1", 400, None);
+    thread.page(None, Some(range(371, 400)), PageSource::FirstFromHost);
+    assert_eq!(thread.gap(), Some(range(101, 350)));
+    thread.dropped_older_lines();
+    assert_eq!(thread.gap(), None);
+}
+
+#[test]
 fn a_second_replay_keeps_the_first_gap_open() {
     let mut thread = ThreadCoverage::default();
     thread.page(None, Some(range(1, 10)), PageSource::Saved);

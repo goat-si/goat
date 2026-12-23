@@ -210,6 +210,7 @@ pub fn thread_page_join_newest(
 
 /// Puts older lines in front of the page this phone holds. `requested_before` is the `before` of the request they answer.
 /// While the page does not name its log, request `before = min_seq + 1`: the line both have shows a rewritten log.
+/// When such a reply brings only that line (`LateReply`), request `before = min_seq`.
 #[uniffi::export]
 pub fn thread_page_join_older(
     held_json: String,
@@ -442,7 +443,7 @@ impl ConversationCache {
 
     /// Puts older lines in front of `held_json`, the page on the screen, and returns it. The saved copy takes them too when
     /// they touch it, and keeps its age. `requested_before` is the `before` of the request they answer, see
-    /// [thread_page_join_older].
+    /// [thread_page_join_older], which also gives the page to show when saving fails.
     #[allow(clippy::too_many_arguments)]
     pub fn save_older_thread_page(
         &self,
@@ -500,8 +501,11 @@ impl From<FfiThreadPageSource> for PageSource {
 pub struct FfiReceivedLines {
     /// The newest line before this batch. Starts and ends of turns up to here only complete what is known about them.
     pub known_before_seq: u64,
-    /// The first lines of a replay follow what was there.
+    /// The first lines of a replay follow what was there. Append them.
     pub joins_page: bool,
+    /// The first lines of a replay, while only a saved page shows. Pass them to [thread_page_join_newest] as a page and show
+    /// its result, because the host may have rewritten the log. Append the lines after them.
+    pub joins_as_page: bool,
     /// Lines the replay left out. Request them, newest first.
     pub gap: Option<FfiSeqRange>,
 }
@@ -572,6 +576,7 @@ impl ThreadCoverageTracker {
         Some(FfiReceivedLines {
             known_before_seq: received.known_before,
             joins_page: received.joins_page,
+            joins_as_page: received.joins_as_page,
             gap: received.gap.map(Into::into),
         })
     }

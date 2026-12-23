@@ -228,19 +228,24 @@ fn is_place_in_app(rest: &str) -> bool {
         return false;
     }
     // The apps decode a path before or after they split it, so an encoded `/` counts as one here.
-    let page = percent_decode(&percent_decode(&page.join("/"))).to_ascii_lowercase();
-    let steps: Vec<&str> = page
-        .split('/')
+    let decoded: Vec<String> = page
+        .iter()
+        .map(|part| percent_decode(&percent_decode(part)).to_ascii_lowercase())
+        .collect();
+    let steps: Vec<&str> = decoded
+        .iter()
+        .flat_map(|part| part.split('/'))
         .map(str::trim)
         .filter(|step| !step.is_empty())
         .collect();
-    let is_blocked_setting = BLOCKED_SETTINGS.iter().any(|blocked| {
-        let blocked: Vec<&str> = blocked.split('/').collect();
-        steps.starts_with(&blocked)
-    });
+    let is_blocked_setting = head.eq_ignore_ascii_case("settings")
+        && BLOCKED_SETTINGS.iter().any(|blocked| {
+            let blocked: Vec<&str> = blocked.split('/').collect();
+            steps.starts_with(&blocked)
+        });
     // `git-confirm` brings the action to confirm with it, such as a push.
-    !steps.contains(&"git-confirm")
-        && !(head.eq_ignore_ascii_case("settings") && is_blocked_setting)
+    let is_prepared_action = steps.contains(&"git-confirm");
+    !is_blocked_setting && !is_prepared_action
 }
 
 /// A part of a path that stays one part when it is decoded, also twice, and never leads to its parent.
@@ -252,7 +257,10 @@ fn is_plain_segment(part: &str) -> bool {
 fn is_link_segment(part: &str) -> bool {
     let once = percent_decode(part);
     let twice = percent_decode(&once);
+    // An escape that does not decode leaves the text as it was.
+    let is_malformed = part.contains('%') && once == part;
     !part.is_empty()
+        && !is_malformed
         && !part.contains(char::is_whitespace)
         && [part, &once, &twice].iter().all(|text| {
             !text.contains('\\')
@@ -824,6 +832,9 @@ mod tests {
             "settings/environment-new/x",
             "threads/env-1/thr-1/git-confirm?confirmAction=push",
             "threads/env-1/thr-1/Git%2DConfirm%2F?confirmAction=push",
+            "threads/env-1/x%ZZ/git%2Dconfirm?confirmAction=push",
+            "threads/env-1/x%25/git%252Dconfirm?confirmAction=push",
+            "threads/env-1/x%ZZ",
             "settings/auth",
             "settings/waitlist",
             "approve/req-1",

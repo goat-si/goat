@@ -289,6 +289,31 @@ fn a_full_saved_copy_of_a_fork_gets_no_hole() {
 }
 
 #[test]
+fn a_replay_of_a_rewritten_log_leaves_no_saved_line_on_the_screen() {
+    let phone = Phone::new();
+    phone.save(page("old", None, 1..=100), NOW);
+    let saved = phone.load().expect("saved");
+    let tracker = ThreadCoverageTracker::new();
+    let source = FfiThreadPageSource::Saved;
+    tracker.page_shown("t".into(), saved.meta, source);
+    assert_eq!(tracker.resume_point("t".into()), None);
+    tracker.subscribed("t".into(), false);
+    let lines = FfiSeqRange {
+        from_seq: 60,
+        to_seq: 120,
+    };
+    let received = tracker.lines_received("t".into(), lines).expect("lines");
+    assert!(received.joins_as_page && !received.joins_page);
+    let shown = thread_page_join_newest(Some(saved.page_json), page("new", None, 60..=120));
+    let shown = shown.expect("page");
+    assert_eq!(shown.reason, Some(FfiThreadPageReason::Unproven));
+    let newest = phone.save_with(Some(&shown.page_json), page("new", None, 70..=130), NOW + 1);
+    assert_eq!(logs_in(&newest.page_json), ["new"]);
+    assert_eq!(newest.meta.min_seq, Some(60));
+    assert_eq!(logs_in(&phone.row()), ["new"]);
+}
+
+#[test]
 fn a_folded_turn_opens_inside_the_page() {
     let mut held: Value = serde_json::from_str(&page("a", Some("e1"), 1..=9)).expect("json");
     held["lines"].as_array_mut().expect("lines").drain(3..6);
