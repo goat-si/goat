@@ -104,6 +104,27 @@ type OfferedMember struct {
 	SignPub  string `json:"signPub"`
 	NoisePub string `json:"noisePub"`
 	Name     string `json:"name"`
+	// DeviceKind is "host" or "phone"; a service that does not say lists machines only.
+	DeviceKind string `json:"deviceKind,omitempty"`
+}
+
+// IsHost reports whether the entry is a machine that can admit another one (a phone cannot).
+func (m OfferedMember) IsHost() bool { return m.DeviceKind == "" || m.DeviceKind == "host" }
+
+// Capabilities is what the login service says it can do for this sign-in. Anything it does not understand is absent.
+type Capabilities struct {
+	// FleetReset: the person may make another fleet the account's (POST /v1/account/fleet/reset).
+	FleetReset bool `json:"fleetReset,omitempty"`
+}
+
+// UnmarshalJSON never fails: a capability of an unknown shape must not end a sign-in.
+func (c *Capabilities) UnmarshalJSON(b []byte) error {
+	*c = Capabilities{}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(b, &m) == nil {
+		c.FleetReset = string(bytes.TrimSpace(m["fleetReset"])) == "true"
+	}
+	return nil
 }
 
 // OfferedMesh is the mesh the registry holds for the account.
@@ -119,6 +140,8 @@ type Token struct {
 	LoginKey    Key          `json:"loginKey"`
 	Mesh        *OfferedMesh `json:"mesh"`
 	Entitlement string       `json:"entitlement,omitempty"`
+	// Capabilities is zero when the service names none.
+	Capabilities Capabilities `json:"capabilities,omitzero"`
 }
 
 // Status errors of device/token, sign-in, linking, registry, and account deletion.

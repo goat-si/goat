@@ -222,6 +222,8 @@ type Options struct {
 	AccountJoinRetry       time.Duration
 	AccountJoinPatience    time.Duration
 	AccountJoinInitialWait time.Duration
+	// AccountCheckPending is how often a waiting machine asks what became of its request (tests).
+	AccountCheckPending time.Duration
 	// AllowLoopbackTempWebOrigin allows loopback HTTP origins for TempWebGrantV1 in tests / dev mode.
 	AllowLoopbackTempWebOrigin bool
 }

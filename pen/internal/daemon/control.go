@@ -391,10 +391,14 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		}
 		return map[string]any{"results": res}, nil
 	case "join":
-		if err := d.join(ctx, req.Token, req.Name); err != nil {
+		needsSignIn, err := d.join(ctx, req.Token, req.Name)
+		if err != nil {
 			return nil, err
 		}
-		return d.ls(), nil
+		return struct {
+			LsReply
+			RequiresPostJoinSignIn bool `json:"requiresPostJoinSignIn,omitempty"`
+		}{d.ls(), needsSignIn}, nil
 	case "name":
 		if err := d.rename(ctx, req.Name); err != nil {
 			return nil, err
@@ -488,6 +492,24 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 			return nil, err
 		}
 		return map[string]any{"denied": sanitizePendingViews([]Pending{p})[0]}, nil
+	case "account.denied":
+		if err := rejectRemoteSelfLockout(req); err != nil {
+			return nil, err
+		}
+		return map[string]any{"denied": d.pending.deniedViews(d.now())}, nil
+	case "account.undeny":
+		if err := rejectRemoteSelfLockout(req); err != nil {
+			return nil, err
+		}
+		subject := req.Subject
+		if subject == "" {
+			subject = req.ID
+		}
+		cleared, err := d.pending.undeny(subject, d.now())
+		if err != nil {
+			return nil, err
+		}
+		return map[string]bool{"cleared": cleared}, nil
 	case "account.join.cancel":
 		return d.CancelAccountJoin(), nil
 	case "account.join.qr.refresh":
