@@ -236,6 +236,7 @@ impl CodeModeMockHost {
             listen_sessions: Arc::new(ListenSessionTracker::default()),
             event_bus: crate::mcp::events::global_mcp_event_bus().clone(),
             exec_approval_gate: Arc::new(crate::mcp::exec_approval_gate::McpExecApprovalGate::new()),
+            memory_threads: MemoryThreads::default(),
             producer_entry: None,
         }
     }
@@ -3116,4 +3117,54 @@ async fn code_run_refuses_mcp_events_long_poll_wait_forbidden_and_allows_immedia
             .contains("Blocking waits are forbidden"),
         "immediate poll (waitMs=0) must not hit wait_forbidden: {imm_json}"
     );
+}
+
+/// Runs one cell and answers whether an over-cap answer of the thread's next cell may go to a file.
+async fn cell_may_save(host: &Arc<CodeModeMockHost>, svc: &Service, args: Value) -> (Value, bool) {
+    let grant = host.grant("claude").unwrap();
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::default();
+    let result = svc.call(&breaker, grant.clone(), "code.run", args).await;
+    let SurfaceResult::Ok { value, .. } = result else {
+        panic!("cell: {result:?}")
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    (value, svc.saving_thread(&grant, "code.run").is_some())
+}
+
+#[tokio::test]
+async fn memory_text_in_a_cell_never_goes_to_a_file() {
+    let host = CodeModeMockHost::new();
+    let search = r#"return await goat.call("memory.search", {query: "q"});"#;
+
+    let svc = host.service();
+    let plain = json!({"code": r#"return await goat.call("thread.list", {});"#});
+    assert!(cell_may_save(&host, &svc, plain.clone()).await.1);
+    let (value, may_save) = cell_may_save(&host, &svc, json!({"code": search})).await;
+    assert!(!may_save, "a fresh cell read memory");
+    // A later cell can return a global of the earlier one.
+    assert!(!cell_may_save(&host, &svc, plain.clone()).await.1);
+    let other = host.grant("antigravity").unwrap();
+    assert!(svc.saving_thread(&other, "code.run").is_some());
+
+    // After a host restart nothing is known, and the resumed cell replays the read from its journal.
+    let svc = host.service();
+    let resumed = json!({"code": search, "lineageId": value["lineageId"]});
+    assert!(!cell_may_save(&host, &svc, resumed).await.1);
+    assert_eq!(host.memory_search_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_stored_value_loaded_after_a_restart_counts_as_memory() {
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let store = r#"await goat.store("m", "memory text"); return 1;"#;
+    cell_may_save(&host, &svc, json!({"code": store})).await;
+
+    let svc = host.service();
+    let load = r#"globalThis.kept = await goat.load("m"); return 1;"#;
+    assert!(!cell_may_save(&host, &svc, json!({"code": load})).await.1);
+    let (value, may_save) =
+        cell_may_save(&host, &svc, json!({"code": "return globalThis.kept;"})).await;
+    assert_eq!(value["value"], "memory text");
+    assert!(!may_save);
 }

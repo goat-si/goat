@@ -7,6 +7,7 @@ impl AcpEngineFactory {
         Self {
             flavor,
             resolver: None,
+            tool_output_sink: None,
             timeouts: AcpTimeouts::default(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             mcp_bridge: McpBridgeCommand::locate(),
@@ -132,6 +133,15 @@ impl AcpEngineFactory {
 
     pub fn with_attachment_resolver(mut self, resolver: AttachmentResolver) -> Self {
         self.resolver = Some(resolver);
+        self
+    }
+
+    /// Where a session keeps the whole output of a command whose answer to the agent was cut.
+    pub fn with_tool_output_sink(
+        mut self,
+        sink: goat2_engine_api::output_cap::ToolOutputSink,
+    ) -> Self {
+        self.tool_output_sink = Some(sink);
         self
     }
 

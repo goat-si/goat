@@ -64,6 +64,7 @@ mod http;
 mod listen_sessions;
 mod listing;
 mod outside_client;
+mod saved_output;
 mod server_handler;
 mod tasks_protocol;
 pub(crate) use circuit_guard::circuit_key_for_call;
@@ -107,6 +108,7 @@ use outbound::{
     STRUCTURED_CONTENT_DUPLICATE_MAX_BYTES, tool_result, tool_result_with_cap,
 };
 use outbound::{mcp_result_max_bytes, tool_result_with_policy, uses_write_receipt_cap};
+use saved_output::MemoryThreads;
 
 pub use goat2_host_mcp_catalog::SCREEN_TARGET_API;
 use goat2_host_mcp_catalog::{entry, registry, version};
@@ -258,6 +260,8 @@ pub struct Service {
     pub(super) event_bus: Arc<events::McpEventBus>,
     /// Exec approval, ceiling, reviewer sanitization, and concurrency gate.
     pub(super) exec_approval_gate: Arc<exec_approval_gate::McpExecApprovalGate>,
+    /// Threads whose code cells may hold memory text.
+    memory_threads: MemoryThreads,
     #[cfg(test)]
     producer_entry: Option<&'static Value>,
 }
@@ -361,6 +365,7 @@ impl Service {
             exec_approval_gate: Arc::new(exec_approval_gate::McpExecApprovalGate::new()),
             host,
             reservations: Arc::new(Mutex::new(HashMap::new())),
+            memory_threads: MemoryThreads::default(),
             #[cfg(test)]
             producer_entry: None,
         }

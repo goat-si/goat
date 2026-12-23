@@ -373,6 +373,7 @@ impl ServerHandler for CircuitGuardedService {
                 }));
         let max_bytes = mcp_result_max_bytes(grant.driver_kind.as_deref());
         let outside_client = grant.client.clone();
+        let caller_grant = grant.clone();
         let cell_taint = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (mut result, is_write) = code_run::CELL_OUTPUT_TAINT
             .scope(
@@ -481,7 +482,20 @@ impl ServerHandler for CircuitGuardedService {
             )
             .await?;
         redact_surface_result_client_tokens(&mut result);
+        // After the call: a cell that read memory marked its thread by now.
+        let saving = framing_target.as_ref().and_then(|(path, _)| {
+            let thread = self.inner.saving_thread(&caller_grant, path)?;
+            Some((thread, path.clone()))
+        });
         if is_turn_diff {
+            if outbound::exceeds_cap(&result, max_bytes, false)
+                && let Some((thread, path)) = saving.clone()
+                && let SurfaceResult::Ok { value, .. } = &mut result
+                && let Some(diff) = value.get("diff").filter(|diff| diff.is_string()).cloned()
+                && let Some(saved) = self.inner.save_output(thread, &path, diff, None).await
+            {
+                value["outputPath"] = json!(saved.path);
+            }
             outbound::clip_turn_diff(&mut result, max_bytes);
         }
         if is_host_status {
@@ -501,14 +515,29 @@ impl ServerHandler for CircuitGuardedService {
                 goat2_host_ports::untrusted::neutralize_json_value(meta);
             }
         }
-        let mut output = tool_result_with_policy(result, max_bytes, is_write)?;
-        if frame && let Some((target, args)) = framing_target {
-            output.structured_content = None;
+        let call_id = framing_target.as_ref().map(|(target, args)| {
             let mut hash = Sha256::new();
             hash.update(target.as_bytes());
             hash.update([0]);
             hash.update(args.to_string().as_bytes());
-            let call_id = format!("{:x}", hash.finalize());
+            format!("{:x}", hash.finalize())
+        });
+        let saved = match saving {
+            Some((thread, path)) if outbound::exceeds_cap(&result, max_bytes, is_write) => {
+                let whole = serde_json::to_value(&result)
+                    .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+                let framing = call_id
+                    .clone()
+                    .filter(|_| frame)
+                    .map(|call_id| saved_output::Frame { call_id, tier });
+                self.inner.save_output(thread, &path, whole, framing).await
+            }
+            _ => None,
+        };
+        let mut output =
+            outbound::tool_result_with_saved(result, max_bytes, is_write, saved.as_ref())?;
+        if frame && let (Some((target, _)), Some(call_id)) = (framing_target, call_id) {
+            output.structured_content = None;
             for content in &mut output.content {
                 if let rmcp::model::ContentBlock::Text(text) = content {
                     text.text = goat2_host_ports::untrusted::frame_untrusted_tool_output(

@@ -575,6 +575,15 @@ impl McpHost for McpSurface {
         Some(self.options().data_dir.clone())
     }
 
+    fn write_tool_output(
+        &self,
+        thread: &ThreadId,
+        name: &str,
+        text: &str,
+    ) -> Option<std::path::PathBuf> {
+        Host::write_tool_output(self, thread, name, text)
+    }
+
     fn redact_untrusted_value(&self, value: &mut serde_json::Value) {
         crate::control::redact_host_value(self, value);
     }

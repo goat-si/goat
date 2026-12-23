@@ -198,6 +198,7 @@ const MAX_READABLE_ATTACHMENTS: usize = 1024;
 pub struct AcpEngineFactory {
     flavor: Arc<dyn AcpFlavor>,
     resolver: Option<AttachmentResolver>,
+    tool_output_sink: Option<goat2_engine_api::output_cap::ToolOutputSink>,
     timeouts: AcpTimeouts,
     client_version: String,
     /// GOAT's stdio MCP bridge for agents that do not take HTTP MCP (see [crate::mcp]).

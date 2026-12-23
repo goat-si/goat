@@ -17,9 +17,11 @@ pub mod conpty;
 pub mod fs_gate;
 pub mod headless_auth;
 pub mod home;
+pub mod image_tokens;
 pub mod install_lock;
 pub mod loopback_callback;
 pub mod node_inspector;
+pub mod output_cap;
 pub mod owned_groups;
 #[cfg(windows)]
 pub mod owner_acl;

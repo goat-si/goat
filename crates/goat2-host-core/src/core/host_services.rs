@@ -236,6 +236,8 @@ impl Host {
         if self.inner.acp_registry.set(registry.clone()).is_err() {
             return;
         }
+        // Before the providers see the registry: it caches the factories it builds.
+        registry.set_tool_output_sink(self.tool_output_sink());
         self.inner
             .providers
             .set_registry(Arc::new(registry.clone()));

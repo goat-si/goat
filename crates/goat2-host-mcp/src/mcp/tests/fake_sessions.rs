@@ -2,6 +2,20 @@ impl_fake_host! {
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         self.dir.clone()
     }
+    fn write_tool_output(
+        &self,
+        thread: &ThreadId,
+        name: &str,
+        text: &str,
+    ) -> Option<std::path::PathBuf> {
+        let folder = self.dir.as_ref()?.join("threads").join(thread.as_str());
+        goat2_engine_api::output_cap::write_spill(&folder, name, text.as_bytes()).ok()
+    }
+    fn redact_untrusted_value(&self, value: &mut Value) {
+        if let Some(text) = value.pointer_mut("/value/live") {
+            *text = json!("[redacted]");
+        }
+    }
     fn keys(&self) -> Option<keys::KeysHandle> {
         self.keys.lock().unwrap().clone()
     }

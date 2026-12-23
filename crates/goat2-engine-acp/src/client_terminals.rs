@@ -13,17 +13,22 @@
 //! GOAT 2 spawns through [crate::process] like the agent itself: posix_spawn only, the program
 //! resolved first, its own process group at lower priority, ETXTBSY retried, no Node inspector, and
 //! the whole group ended. Differences from v1: stdin is closed at once (v1 left an unused pipe
-//! open), and Windows shell source is refused (v1 ran it in Git Bash).
+//! open), Windows shell source is refused (v1 ran it in Git Bash), and an agent that names no output
+//! limit gets a long output's start and end with the path of a file for the rest (v1 sent up to 4 MiB
+//! into the agent's context).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use goat2_contracts::ThreadId;
+use goat2_engine_api::output_cap::{ToolOutputSink, cut_middle};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{OnceCell, mpsc, watch};
 
 use crate::process::{ChildProcess, Launch};
+use crate::tool_redaction::ToolRedaction;
 
 pub const MAX_LIVE_TERMINALS: usize = 16;
 pub const MAX_UNRELEASED_TERMINALS: usize = 64;
@@ -31,6 +36,10 @@ const MAX_RETAINED_TERMINALS: usize = 32;
 const MAX_RETAINED_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_OUTPUT_BYTE_LIMIT: usize = 4 * 1024 * 1024;
 const MAX_OUTPUT_BYTE_LIMIT: usize = 8 * 1024 * 1024;
+/// What `terminal/output` answers of a longer output's start and end when the agent named no limit. The
+/// timeline keeps the retained output ([ClientTerminals::snapshot]).
+const ANSWER_HEAD_BYTES: usize = 16 * 1024;
+const ANSWER_TAIL_BYTES: usize = 24 * 1024;
 const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// v1 `forceKillAfter` (:194): TERM, then KILL this much later.
 const FORCE_KILL_AFTER: Duration = Duration::from_secs(5);
@@ -70,6 +79,11 @@ struct OutputBuffer {
     bytes: usize,
     truncated: bool,
     limit: usize,
+    /// The first bytes of the output that left `chunks`, at most `head_limit`.
+    head: Vec<u8>,
+    head_limit: usize,
+    /// Every byte that left `chunks`.
+    trimmed: usize,
 }
 
 impl OutputBuffer {
@@ -79,7 +93,16 @@ impl OutputBuffer {
             bytes: 0,
             truncated: false,
             limit,
+            head: Vec::new(),
+            head_limit: 0,
+            trimmed: 0,
         }
+    }
+
+    /// Keeps the output's first bytes past the limit too.
+    fn keeping_head(mut self, head_limit: usize) -> Self {
+        self.head_limit = head_limit;
+        self
     }
 
     fn append(&mut self, chunk: Vec<u8>) {
@@ -102,6 +125,10 @@ impl OutputBuffer {
             let Some(head) = self.chunks.front_mut() else {
                 break;
             };
+            let gone = &head[..head.len().min(remaining)];
+            let room = self.head_limit - self.head.len();
+            self.head.extend_from_slice(&gone[..gone.len().min(room)]);
+            self.trimmed += gone.len();
             if head.len() <= remaining {
                 remaining -= head.len();
                 self.bytes -= head.len();
@@ -130,6 +157,21 @@ impl OutputBuffer {
             0
         };
         String::from_utf8_lossy(&all[start..]).into_owned()
+    }
+
+    /// Everything still held, the kept start included, and how many bytes between it and the rest are
+    /// gone.
+    fn held(&self) -> (Vec<u8>, usize) {
+        let gone = self.trimmed - self.head.len();
+        let mut all = Vec::with_capacity(self.head.len() + self.bytes + 64);
+        all.extend_from_slice(&self.head);
+        if gone > 0 {
+            all.extend_from_slice(format!("\n[... {gone} bytes not kept ...]\n").as_bytes());
+        }
+        for chunk in &self.chunks {
+            all.extend_from_slice(chunk);
+        }
+        (all, gone)
     }
 }
 
@@ -199,6 +241,21 @@ struct Terminal {
     exit: watch::Receiver<Option<Value>>,
     control: mpsc::UnboundedSender<Control>,
     released: bool,
+    /// The agent named its own `outputByteLimit`: its answer is the end of the output, as ACP says.
+    agent_limit: bool,
+    /// The file with the whole output, written once the command exited. None inside: not kept.
+    saved: Arc<OnceCell<Option<String>>>,
+}
+
+/// Where a session keeps whole outputs its agent got cut.
+#[derive(Clone)]
+struct OutputFiles {
+    thread: ThreadId,
+    sink: ToolOutputSink,
+    /// The session's own secrets; the sink removes the host's.
+    redaction: Arc<ToolRedaction>,
+    /// Terminal numbers start again with each session, file names must not.
+    session: String,
 }
 
 #[derive(Default)]
@@ -403,6 +460,7 @@ pub struct ClientTerminals {
     /// The session agent's memory-limited scope (PERF-P1-07); each terminal command gets its own
     /// scope bound to it.
     agent_scope: Arc<std::sync::OnceLock<goat2_engine_api::agent_memory_limit::AgentScope>>,
+    files: Option<OutputFiles>,
 }
 
 impl ClientTerminals {
@@ -417,7 +475,26 @@ impl ClientTerminals {
             default_cwd,
             environment: Arc::new(environment),
             agent_scope: Arc::default(),
+            files: None,
         }
+    }
+
+    /// Keep the whole output of a finished command in a file of the thread when the agent's answer is
+    /// cut.
+    pub fn with_output_files(
+        mut self,
+        thread: ThreadId,
+        sink: ToolOutputSink,
+        redaction: Arc<ToolRedaction>,
+    ) -> Self {
+        let session = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
+        self.files = Some(OutputFiles {
+            thread,
+            sink,
+            redaction,
+            session,
+        });
+        self
     }
 
     /// Terminal commands started from now on each get a memory-limited scope of their own that stops
@@ -501,9 +578,8 @@ impl ClientTerminals {
             .filter_map(|v| Some((text(v, "name")?.to_owned(), text(v, "value")?.to_owned())))
             .collect();
         let cwd = text(request, "cwd").unwrap_or(&self.default_cwd).to_owned();
-        let limit = request
-            .get("outputByteLimit")
-            .and_then(Value::as_u64)
+        let agent_limit = request.get("outputByteLimit").and_then(Value::as_u64);
+        let limit = agent_limit
             .map_or(DEFAULT_OUTPUT_BYTE_LIMIT, |n| {
                 usize::try_from(n).unwrap_or(usize::MAX)
             })
@@ -547,7 +623,12 @@ impl ClientTerminals {
                 id: id.clone(),
                 session_id,
                 command_line,
-                buffer: OutputBuffer::new(limit),
+                buffer: match agent_limit {
+                    Some(_) => OutputBuffer::new(limit),
+                    None => OutputBuffer::new(limit).keeping_head(ANSWER_HEAD_BYTES),
+                },
+                agent_limit: agent_limit.is_some(),
+                saved: Arc::default(),
                 exit_status: None,
                 exit: exit_rx,
                 control: control_tx,
@@ -588,19 +669,40 @@ impl ClientTerminals {
         Ok((session, id))
     }
 
-    /// `terminal/output` (v1 :399-406).
-    pub fn output(&self, request: &Value) -> Result<Value, TerminalError> {
+    /// `terminal/output` (v1 :399-406). Without a limit of the agent's own, a long output is answered
+    /// as its start and end around a marker, and the whole of a finished command goes to a file the
+    /// marker names. The terminal is read before this returns, so a release sent right behind the
+    /// request cannot win; the future does the slow part.
+    pub fn output(
+        &self,
+        request: &Value,
+    ) -> Result<impl Future<Output = Value> + Send + 'static, TerminalError> {
         let (session, id) = Self::ids(request)?;
         let mut inner = locked(&self.inner);
         let terminal = inner.require(session, id, "terminal/output")?;
-        let mut out = json!({
-            "output": terminal.buffer.read(),
-            "truncated": terminal.buffer.truncated,
-        });
-        if let Some(status) = &terminal.exit_status {
-            out["exitStatus"] = status.clone();
-        }
-        Ok(out)
+        let truncated = terminal.buffer.truncated;
+        let exit_status = terminal.exit_status.clone();
+        let saved = Arc::clone(&terminal.saved);
+        let whole = (!terminal.agent_limit).then(|| terminal.buffer.held());
+        let plain = whole.is_none().then(|| terminal.buffer.read());
+        let number = id.rsplit('-').next().unwrap_or_default().to_owned();
+        drop(inner);
+        let files = self.files.clone();
+        Ok(async move {
+            let (output, cut) = match (plain, whole) {
+                (None, Some((held, gone))) => {
+                    let text = String::from_utf8_lossy(&held).into_owned();
+                    let ended = exit_status.is_some();
+                    answer(text, gone, ended, files, &saved, &number).await
+                }
+                (plain, _) => (plain.unwrap_or_default(), false),
+            };
+            let mut out = json!({"output": output, "truncated": truncated || cut});
+            if let Some(status) = exit_status {
+                out["exitStatus"] = status;
+            }
+            out
+        })
     }
 
     /// `terminal/wait_for_exit` (v1 :408-411).
@@ -692,6 +794,56 @@ impl ClientTerminals {
         }
         locked(&self.inner).prune_released();
     }
+}
+
+/// An output as the agent gets it, and whether it was cut.
+async fn answer(
+    text: String,
+    gone: usize,
+    ended: bool,
+    files: Option<OutputFiles>,
+    saved: &OnceCell<Option<String>>,
+    number: &str,
+) -> (String, bool) {
+    if cut_middle(&text, ANSWER_HEAD_BYTES, ANSWER_TAIL_BYTES).is_none() {
+        return (text, gone > 0);
+    }
+    let text = Arc::new(text);
+    let path = match (&files, ended) {
+        (Some(files), true) => {
+            let write = || save(files.clone(), Arc::clone(&text), number);
+            saved.get_or_init(write).await.clone()
+        }
+        _ => None,
+    };
+    let note = match (&path, ended) {
+        (Some(path), _) if gone > 0 => {
+            format!("Secrets removed, {gone} bytes of the middle were not kept: {path}")
+        }
+        (Some(path), _) => format!("Full output, secrets removed: {path}"),
+        (None, false) if files.is_some() => {
+            "The command still runs; ask again after it exits for a file with the full output."
+                .to_owned()
+        }
+        (None, _) => "The omitted part was not saved.".to_owned(),
+    };
+    match cut_middle(&text, ANSWER_HEAD_BYTES, ANSWER_TAIL_BYTES) {
+        Some(cut) => (cut.render(&note), true),
+        None => (text.as_str().to_owned(), gone > 0),
+    }
+}
+
+async fn save(files: OutputFiles, text: Arc<String>, number: &str) -> Option<String> {
+    let name = format!("command-{}-{number}.log", files.session);
+    // Redaction and the write take a while for megabytes of output.
+    tokio::task::spawn_blocking(move || {
+        let text = files.redaction.scrub_text(&text);
+        (files.sink)(&files.thread, &name, text)
+    })
+    .await
+    .ok()
+    .flatten()
+    .map(|path| path.display().to_string())
 }
 
 /// v1 `resolveEmbeddedTerminalContent` (:488-512): a tool call's `terminal` content becomes the
@@ -851,8 +1003,9 @@ mod tests {
         let id = json!({"sessionId": "s", "terminalId": created["terminalId"]});
         let mut pids = Vec::new();
         eventually(|| {
-            let output = terminals.output(&id).expect("output");
-            let line = output["output"].as_str().and_then(|t| t.split_once('\n'));
+            let terminal = id["terminalId"].as_str().unwrap_or_default();
+            let output = terminals.snapshot("s", terminal).unwrap_or_default();
+            let line = output.split_once('\n');
             pids = line
                 .map(|(pids, _)| pids.split(' ').filter_map(|p| p.parse().ok()).collect())
                 .unwrap_or_default();
@@ -931,6 +1084,8 @@ mod tests {
                     exit,
                     control,
                     released: number == 1,
+                    agent_limit: false,
+                    saved: Arc::default(),
                 },
             );
         }
@@ -982,3 +1137,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "client_terminals_output_tests.rs"]
+mod output_tests;

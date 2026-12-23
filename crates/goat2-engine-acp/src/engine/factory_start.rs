@@ -235,7 +235,7 @@ impl AcpEngineFactory {
                 .then(|| flavor.client_terminals())
                 .flatten()
                 .map(|options| {
-                    crate::client_terminals::ClientTerminals::new(
+                    let terminals = crate::client_terminals::ClientTerminals::new(
                         options,
                         spec.engine.cwd.clone(),
                         crate::client_terminals::TerminalEnvironment {
@@ -243,7 +243,15 @@ impl AcpEngineFactory {
                             removed: agent_env.removed.clone(),
                             removed_prefixes: agent_env.removed_prefixes.clone(),
                         },
-                    )
+                    );
+                    match self.tool_output_sink.clone() {
+                        Some(sink) => terminals.with_output_files(
+                            spec.thread_id.clone(),
+                            sink,
+                            Arc::clone(&tool_redaction),
+                        ),
+                        None => terminals,
+                    }
                 });
         let skill_read_roots = collect_skill_read_roots(&spec.skills);
         let shared = Arc::new(Shared {

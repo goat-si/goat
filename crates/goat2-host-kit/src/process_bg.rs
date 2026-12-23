@@ -6,6 +6,7 @@
 
 use std::collections::VecDeque;
 
+use goat2_engine_api::output_cap::cut_middle;
 use serde::{Deserialize, Serialize};
 
 pub use crate::win_handle_list::{
@@ -48,8 +49,9 @@ pub const MAX_LOG_FILE_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_LINE_BUFFER_BYTES: usize = 64 * 1024;
 /// Maximum bytes forwarded per matched monitor event line (4 KiB).
 pub const MAX_MONITOR_LINE_BYTES: usize = 4 * 1024;
-/// Default tail bytes returned by `process.read`.
-pub const DEFAULT_READ_TAIL_BYTES: usize = 16 * 1024;
+/// Output bytes `process.run`, `process.stop` and `process.read` without `tailBytes` answer, start and end
+/// together.
+pub const DEFAULT_READ_OUTPUT_BYTES: usize = 16 * 1024;
 /// Maximum tail bytes returned by a single `process.read` call.
 pub const MAX_READ_TAIL_BYTES: usize = 64 * 1024;
 
@@ -59,8 +61,10 @@ pub const MONITOR_COALESCE_MS: u64 = 1_000;
 pub const MAX_MONITOR_WAKES_PER_PROCESS: usize = 50;
 /// Maximum lines packed into a single coalesced monitor wake.
 pub const MAX_MONITOR_LINES_PER_WAKE: usize = 25;
-/// Maximum characters of redacted output embedded directly in a wake message.
+/// Maximum characters of matched lines embedded directly in a monitor wake.
 pub const MAX_WAKE_EXCERPT_CHARS: usize = 4_000;
+/// Maximum bytes of a finished command's output embedded directly in its wake, start and end together.
+pub const MAX_WAKE_OUTPUT_BYTES: usize = 4_000;
 /// Maximum characters allowed for a human-readable process label.
 pub const MAX_LABEL_CHARS: usize = 160;
 
@@ -141,7 +145,7 @@ pub fn clamp_timeout_ms(mode: ProcessMode, timeout_ms: Option<u64>) -> u64 {
 /// Clamp `tailBytes` for `process.read`.
 pub fn clamp_read_tail_bytes(tail_bytes: Option<usize>) -> usize {
     tail_bytes
-        .unwrap_or(DEFAULT_READ_TAIL_BYTES)
+        .unwrap_or(DEFAULT_READ_OUTPUT_BYTES)
         .clamp(1, MAX_READ_TAIL_BYTES)
 }
 
@@ -270,6 +274,29 @@ impl HeadTailBuffer {
     }
 }
 
+/// `output` (a [HeadTailBuffer::render]ed snapshot, redacted) within `max_bytes`: a third for the start,
+/// the rest for the end, where a command says how it failed. Answers the text and the bytes this cut
+/// left out, with those `dropped` before it added to the marker's count.
+pub fn fit_output(output: &str, max_bytes: usize, dropped: u64) -> (String, u64) {
+    let head = max_bytes / 3;
+    match cut_middle(output, head, max_bytes - head) {
+        Some(cut) => {
+            let omitted = (cut.omitted_bytes as u64).saturating_add(dropped);
+            let gap = if cut.head.is_empty() || cut.head.ends_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
+            let text = format!(
+                "{}{gap}[... {omitted} bytes omitted ...]\n{}",
+                cut.head, cut.tail
+            );
+            (text, omitted)
+        }
+        None => (output.to_owned(), dropped),
+    }
+}
+
 fn skip_leading_utf8_continuation(bytes: &[u8]) -> usize {
     let mut i = 0;
     while i < bytes.len() && (bytes[i] & 0b1100_0000) == 0b1000_0000 {
@@ -313,9 +340,9 @@ pub struct CompletionWake<'a> {
     pub status: BgProcessStatus,
     pub exit_code: Option<i32>,
     pub duration_ms: u64,
-    /// The output excerpt, already redacted.
+    /// The kept output, already redacted; the wake shows its start and end.
     pub redacted_output: &'a str,
-    /// Output bytes left out of the excerpt (`process.read` returns them).
+    /// Output bytes left out of `redacted_output` before.
     pub omitted_bytes: u64,
     pub log_path: Option<&'a str>,
 }
@@ -336,7 +363,8 @@ pub fn format_completion_wake(wake: &CompletionWake<'_>) -> String {
         Some(code) => code.to_string(),
         None => "none".to_owned(),
     };
-    let excerpt = truncate_chars(redacted_output.trim(), MAX_WAKE_EXCERPT_CHARS);
+    let (excerpt, omitted_bytes) =
+        fit_output(redacted_output.trim(), MAX_WAKE_OUTPUT_BYTES, omitted_bytes);
     let mut msg = format!(
         "[Background process {status}] {label}\nprocessId: {process_id} | exitCode: {exit_str} | durationMs: {duration_ms}",
         status = status.as_str(),
@@ -482,5 +510,37 @@ mod tests {
         );
         assert!(ev.contains("[Background monitor event #3] Watch CI"));
         assert!(ev.contains("monitor wake limit reached"));
+    }
+
+    #[test]
+    fn a_failed_command_wakes_with_its_start_its_last_lines_and_every_omitted_byte() {
+        let output = format!("cargo test\n{}error: 오류 🚨\n", "ok ...\n".repeat(5_000));
+        let wake = format_completion_wake(&CompletionWake {
+            process_id: "proc_1",
+            label: "tests",
+            status: BgProcessStatus::Failed,
+            exit_code: Some(101),
+            duration_ms: 1,
+            redacted_output: &output,
+            omitted_bytes: 1_000,
+            log_path: Some("/tmp/proc_1.log"),
+        });
+        assert!(wake.contains("exitCode: 101") && wake.contains("logPath: /tmp/proc_1.log"));
+        assert!(wake.contains("Output:\ncargo test\n"));
+        assert!(wake.ends_with("error: 오류 🚨"));
+        assert!(wake.len() < MAX_WAKE_OUTPUT_BYTES + 400);
+        let (shown, omitted) = fit_output(output.trim(), MAX_WAKE_OUTPUT_BYTES, 1_000);
+        let marker = format!("[... {omitted} bytes omitted ...]\n");
+        assert_eq!(
+            shown.len() - marker.len() + omitted as usize,
+            output.trim().len() + 1_000
+        );
+        assert!(wake.contains(&format!("outputOmittedBytes: {omitted} (call process.read")));
+    }
+
+    #[test]
+    fn output_that_fits_is_answered_as_it_is() {
+        assert_eq!(fit_output("done\n", 100, 0), ("done\n".to_owned(), 0));
+        assert_eq!(fit_output("done\n", 100, 7), ("done\n".to_owned(), 7));
     }
 }
