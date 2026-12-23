@@ -450,8 +450,10 @@ final class McpNativeSession {
         let ids = structured["invalidated_snapshot_ids"] as? [String] ?? []
         structured["invalidated_snapshot_ids"] = Array(invalidated.union(ids)).sorted()
         result["structuredContent"] = structured
-        let complete = result["isError"] as? Bool != true && structured["snapshot_id"] is String
-          && structured["degraded"] as? Bool != true && structured["degraded_reason"] == nil
+        // A degraded read counts, as it does for a sample: some windows never give a better one, and
+        // it still tells the provider which tokens are gone.
+        let degraded = structured["degraded"] as? Bool == true || structured["degraded_reason"] != nil
+        let complete = result["isError"] as? Bool != true && (degraded || structured["snapshot_id"] is String)
         if complete || structured["code"] as? String == "window_id_not_found" {
           recovery = nil; invalidated.removeAll()
         }
@@ -523,6 +525,7 @@ final class McpNativeSession {
             case .ready(let coverage): self.event(.ready(coverage: coverage), operation: op)
             case .received: self.event(.received, operation: op)
             case .changed: self.event(.changed, operation: op)
+            case .resized: self.event(.resized, operation: op)
             case .ignored: self.event(.ignored, operation: op)
             case .destroyed: self.event(.destroyed, operation: op)
             case .unsupported(let reason): self.event(.unsupported(reason), operation: op)
@@ -554,6 +557,13 @@ final class McpNativeSession {
         if let cancel = op.quiet { actions.append(cancel); op.quiet = nil }
       case .cancelDeadline:
         if let cancel = op.deadline { actions.append(cancel); op.deadline = nil }
+      case .probePageLoad:
+        actions.append { [self, op] in
+          guard let watch = op.watch else { self.event(.pageLoad(loading: false), operation: op); return }
+          watch.pageLoading { [weak self, weak op] loading in
+            if let self, let op { self.event(.pageLoad(loading: loading), operation: op) }
+          }
+        }
       case .sample(let final, let timeout):
         let id = next("sample:")
         op.sampleID = id; samples[id] = op; op.checkingSample = true

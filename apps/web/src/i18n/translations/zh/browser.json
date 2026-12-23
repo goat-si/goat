@@ -4,6 +4,7 @@
   "browser.annotationOther": "{count} 条批注",
   "browser.annotationsToSend": "待发送的预览批注",
   "browser.ask": "提问",
+  "browser.bridge.uninstallConfirm": "要卸载桥接吗？GOAT 需要它的注册才能使用你的浏览器标签页。这会移除它在 {browsers} 中的注册。其他 GOAT 安装的注册会保留。",
   "browser.captureFailed": "无法截取屏幕",
   "browser.clipboardUnavailable": "剪贴板 API 不可用。",
   "browser.copied": "已复制！",

@@ -108,6 +108,10 @@ struct MockBackend {
     revoke_on_open: AtomicBool,
     revoke_on_target: AtomicBool,
     open_calls: AtomicUsize,
+    /// What waiting for a missing phone ends with: the phone listed again, or a refusal.
+    reconnect: Mutex<Option<Result<DeviceSummary, DeviceError>>>,
+    awaited: Mutex<Vec<String>>,
+    support_off_on_await: AtomicBool,
     target_calls: AtomicUsize,
     close_calls: Mutex<Vec<DeviceCloseInput>>,
     state: Mutex<DeviceServiceState>,
@@ -128,6 +132,9 @@ impl MockBackend {
             revoke_on_open: AtomicBool::new(false),
             revoke_on_target: AtomicBool::new(false),
             open_calls: AtomicUsize::new(0),
+            reconnect: Mutex::new(None),
+            awaited: Mutex::new(Vec::new()),
+            support_off_on_await: AtomicBool::new(false),
             target_calls: AtomicUsize::new(0),
             close_calls: Mutex::new(Vec::new()),
             state: Mutex::new(sample_state(devices, sessions)),
@@ -179,6 +186,25 @@ impl DeviceBackend for MockBackend {
             self.phone_use_off.store(true, Ordering::SeqCst);
         }
         Ok(session)
+    }
+
+    async fn await_android_phone(
+        &self,
+        _host_id: &str,
+        device_id: &str,
+    ) -> Result<bool, DeviceError> {
+        self.awaited.lock().unwrap().push(device_id.to_owned());
+        if self.support_off_on_await.load(Ordering::SeqCst) {
+            self.state.lock().unwrap().host_status = DeviceHostStatus::Disabled;
+        }
+        match self.reconnect.lock().unwrap().take() {
+            Some(Ok(device)) => {
+                self.state.lock().unwrap().devices.push(device);
+                Ok(true)
+            }
+            Some(Err(err)) => Err(err),
+            None => Ok(false),
+        }
     }
 
     async fn close(&self, input: DeviceCloseInput) -> Result<(), DeviceError> {
@@ -705,4 +731,90 @@ fn caller_project_outcomes_fail_closed() {
             "{outcome:?}: {message}"
         );
     }
+}
+
+/// The listing before the open can fall into the moment a phone re-enumerates on USB.
+#[tokio::test]
+async fn device_open_waits_for_a_phone_the_listing_just_missed() {
+    let caller = test_caller("thr-usb");
+    let open = json!({ "deviceId": "R3CT00FAKE", "platform": "android" });
+    let phone = || {
+        let mut phone = sample_device("R3CT00FAKE", "local", DevicePlatform::Android, true);
+        phone.physical = true;
+        phone
+    };
+
+    let back = MockBackend::new(true, vec![], vec![]);
+    *back.reconnect.lock().unwrap() = Some(Ok(phone()));
+    let res = handle_with_backend(&back, &caller, "device.open", open.clone()).await;
+    assert!(res.is_ok(), "{res:?}");
+    assert_eq!(back.open_calls.load(Ordering::SeqCst), 1);
+
+    // A person's pause still refuses the phone that came back.
+    let paused = MockBackend::new(true, vec![], vec![]);
+    let mut paused_phone = phone();
+    paused_phone.paused = Some(true);
+    *paused.reconnect.lock().unwrap() = Some(Ok(paused_phone));
+    let err = handle_with_backend(&paused, &caller, "device.open", open.clone())
+        .await
+        .error()
+        .expect("paused")
+        .clone();
+    assert_eq!(err.reason, "device_paused");
+
+    let gone = MockBackend::new(true, vec![], vec![]);
+    let err = handle_with_backend(&gone, &caller, "device.open", open.clone())
+        .await
+        .error()
+        .expect("still gone")
+        .clone();
+    assert_eq!(err.reason, "device_not_found");
+
+    let locked_out = MockBackend::new(true, vec![], vec![]);
+    *locked_out.reconnect.lock().unwrap() =
+        Some(Err(DeviceError::android_unauthorized("R3CT00FAKE")));
+    let err = handle_with_backend(&locked_out, &caller, "device.open", open)
+        .await
+        .error()
+        .expect("unauthorized")
+        .clone();
+    assert_eq!(err.reason, "device_unauthorized");
+    assert!(
+        err.message.contains("Allow USB debugging"),
+        "{}",
+        err.message
+    );
+    for backend in [&gone, &locked_out, &paused] {
+        assert_eq!(backend.open_calls.load(Ordering::SeqCst), 0);
+    }
+
+    // Device support turned off meanwhile is said as such.
+    let off = MockBackend::new(true, vec![], vec![]);
+    off.support_off_on_await.store(true, Ordering::SeqCst);
+    let args = json!({ "deviceId": "R3CT00FAKE" });
+    let err = handle_with_backend(&off, &caller, "device.open", args)
+        .await
+        .error()
+        .expect("support off")
+        .clone();
+    assert_eq!(err.reason, "device_support_disabled");
+
+    // Nothing to wait for: a listed device, no id, or an iPhone.
+    let listed = MockBackend::new(true, vec![phone()], vec![]);
+    let args = json!({ "deviceId": "R3CT00FAKE" });
+    assert!(
+        handle_with_backend(&listed, &caller, "device.open", args)
+            .await
+            .is_ok()
+    );
+    let empty = MockBackend::new(true, vec![], vec![]);
+    for args in [json!({}), json!({ "deviceId": "x", "platform": "ios" })] {
+        assert!(
+            !handle_with_backend(&empty, &caller, "device.open", args)
+                .await
+                .is_ok()
+        );
+    }
+    assert!(listed.awaited.lock().unwrap().is_empty());
+    assert!(empty.awaited.lock().unwrap().is_empty());
 }

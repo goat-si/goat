@@ -232,6 +232,81 @@ describe("DiscordSettingsPage", () => {
     );
   });
 
+  it("asks before it disconnects, one question at a time, and drops the question once the connection is off", async () => {
+    setWebLocaleForTest("en");
+    const port = makePort();
+    const view = (connection: ChannelConnectionConfig) => createElement(DiscordSettingsPage, {
+      port, connections: [connection], onUpsertConnection: vi.fn(), onRemoveConnection: vi.fn(),
+    });
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    cleanup = () => { act(() => root.unmount()); host.remove(); };
+    const show = (connection: ChannelConnectionConfig) => act(async () => root.render(view(connection)));
+    const click = (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)?.click());
+    const bar = () => host.querySelector('[data-channel-disconnect-confirm="discord-srv-1"]');
+    await show(discordConn());
+
+    await click('[data-channel-action="disconnect"]');
+    expect(bar()?.getAttribute("role")).toBe("alert");
+    expect(bar()?.textContent).toContain("Disconnect GOAT Labs Server?");
+    await click('button[aria-label="Remove"]');
+    expect(bar()).toBeNull();
+    expect(host.querySelector("[data-channel-remove-confirm]")).not.toBeNull();
+    await click('[data-channel-action="disconnect"]');
+    expect(host.querySelector("[data-channel-remove-confirm]")).toBeNull();
+    await click("[data-channel-disconnect-confirm] button");
+    expect(bar()).toBeNull();
+    expect(document.activeElement?.getAttribute("data-channel-action"), "Cancel returns the focus").toBe("disconnect");
+    expect(port.disconnect).not.toHaveBeenCalled();
+
+    // Turned off on another device while the question is open: it does not come back with the connection.
+    await click('[data-channel-action="disconnect"]');
+    await show(discordConn({ enabled: false, status: "disabled" }));
+    expect(bar()).toBeNull();
+    await show(discordConn());
+    expect(bar()).toBeNull();
+
+    vi.mocked(port.disconnect).mockRejectedValueOnce(new Error("host busy"));
+    await click('[data-channel-action="disconnect"]');
+    await click("[data-channel-disconnect-confirm] [data-danger-button]");
+    expect(host.querySelector("[data-channel-action-feedback]")?.textContent).toContain("host busy");
+    expect(bar(), "a failed try can be repeated").not.toBeNull();
+    await click("[data-channel-disconnect-confirm] [data-danger-button]");
+    expect(port.disconnect).toHaveBeenCalledTimes(2);
+    expect(port.disconnect).toHaveBeenLastCalledWith("discord", "discord-srv-1");
+    expect(bar()).toBeNull();
+  });
+
+  it("asks before it unlinks a person; cancel and closing routing drop the question", async () => {
+    setWebLocaleForTest("en");
+    const port = makePort();
+    const host = await mount(createElement(DiscordSettingsPage, {
+      port, connections: [discordConn()], onUpsertConnection: vi.fn(), onRemoveConnection: vi.fn(),
+    }));
+    const click = (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)?.click());
+    const bar = () => host.querySelector('[data-channel-unlink-confirm="998877"]');
+    await click('[data-channel-action="routing"]');
+    await click('[data-linked-channel-user="998877"] button');
+    expect(bar()?.textContent).toContain("Unlink jun.dev?");
+    await click("[data-channel-unlink-confirm] button");
+    expect(bar()).toBeNull();
+    expect(document.activeElement).toBe(host.querySelector('[data-linked-channel-user="998877"] button'));
+
+    await click('[data-linked-channel-user="998877"] button');
+    await click('[data-channel-action="routing"]');
+    await click('[data-channel-action="routing"]');
+    expect(host.querySelector('[data-linked-channel-user="998877"]')).not.toBeNull();
+    expect(bar()).toBeNull();
+    expect(port.unlinkUser).not.toHaveBeenCalled();
+
+    await click('[data-linked-channel-user="998877"] button');
+    await click("[data-channel-unlink-confirm] [data-danger-button]");
+    expect(port.unlinkUser).toHaveBeenCalledExactlyOnceWith("discord", "discord-srv-1", "998877");
+    expect(document.activeElement?.hasAttribute("data-channel-generate-link-code")).toBe(true);
+    expect(host.querySelector('[data-linked-channel-user="998877"]')).toBeNull();
+  });
+
   it("asks hosted web and other remote browsers for the manual handoff page, lets Desktop use the host loopback, keeps loopback origins (#5552)", async () => {
     expect(resolveWebOAuthCallbackOrigin("null")).toBeUndefined();
     expect(resolveWebOAuthCallbackOrigin("app://-")).toBeUndefined();
