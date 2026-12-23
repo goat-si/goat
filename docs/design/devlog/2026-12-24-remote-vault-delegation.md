@@ -91,11 +91,13 @@ Names used here: the **owner** has the Vault item, the **asker** runs the task t
     `unknown_outcome`, and the audit row keeps the original reason.
   - The value is held under the answer lock, holds are counted, and two more ways a run can end wipe it.
   - The owner sends only to a full peer, and only when its Pen identity file matches the running Pen session.
-- B: built as planned. The calls between machines are in `goat2-host-mesh/src/remote_vault/peer.rs`, so goat2-host-core
-  stays under its line limit.
+- B: built as planned. The logic is in `goat2-host-mesh/src/remote_vault` (`host.rs`, `peer.rs`, `send.rs`), and goat2-host-core
+  only implements the `VaultHost` trait (rows 7 and 8 of the table), so it stays under its line limit. The web banner and
+  its strings load only when a request names a site, to keep them out of the first frame.
 - C, on macOS:
-  - Two hosts (`goat2-host --test remote_thread_view -- remote_vault sealed_answers`): 13 pass with two test threads. Under
-    heavy load and full parallelism the shared setup of these tests timed out.
+  - Two hosts (`goat2-host --test remote_thread_view -- remote_vault sealed_answers`): 13 pass. On the loaded Mac
+    (load 40 to 150) the 10 second limit in their shared setup often ran out before the tested code started. With that limit
+    raised to 90 seconds locally, not committed, all 13 passed twice in a row on the merged code.
   - `goat2-host-secrets` 296, `goat2-host-peer` 92, `goat2-host-mesh` (remote_vault, secret_intake) 36, generated contracts 7,
     `mcp_control_extended` 13. Clippy with warnings denied is clean for the changed crates and their tests.
   - `@goat2/client` 3730, web secrets and dock 68, the secret cards in a browser, iOS RemoteVaultTests 6, Android secrets 109.
