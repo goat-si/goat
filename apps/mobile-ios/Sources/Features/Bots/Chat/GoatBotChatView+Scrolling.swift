@@ -48,12 +48,18 @@ extension GoatBotChatView {
         row.kind == .user && row.id.hasPrefix("local-") && (row.delivery == .sending || row.delivery == .waitingForConnection)
     }
 
+    /// The row that holds what Find asked for, folded as the list on screen is.
+    private var findRevealRowID: String? {
+        GoatBotFindRevealCoordinator.resolveRowID(
+            requestedID: findRevealTargetID, rows: viewModel.rows, calendar: viewModel.clock.calendar,
+            unreadFirstRowID: viewModel.unreadDividerRowID
+        )
+    }
+
     /// Empty space fills the viewport (`ChatFeedEnd`), or a jump to the newest row stopped early: bring that row back.
     func recoverIfStranded(proxy: ScrollViewProxy) {
         guard scrollTracker.isStranded || scrollTracker.isShortOfEnd, !viewModel.feedItems.isEmpty else { return }
-        if !scrollTracker.anchor.isFollowingBottom,
-           let match = GoatBotFindRevealCoordinator.resolveRowID(requestedID: findRevealTargetID, rows: viewModel.rows)
-        {
+        if !scrollTracker.anchor.isFollowingBottom, let match = findRevealRowID {
             proxy.scrollTo(viewModel.listItemID(for: match), anchor: .center)
             return
         }
@@ -76,11 +82,8 @@ extension GoatBotChatView {
     /// Uses a brief programmatic-jump settle gate so early geometry callbacks near the bottom
     /// cannot flip `isFollowingBottom` back to `true` mid-jump (`P2-3`).
     func revealFindTarget(proxy: ScrollViewProxy) {
-        guard let targetID = GoatBotFindRevealCoordinator.resolveRowID(
-            requestedID: findRevealTargetID,
-            rows: viewModel.rows
-        ) else { return }
-        viewModel.openWorkResult(rowID: targetID)
+        guard let targetID = findRevealRowID else { return }
+        viewModel.openFoldedRow(rowID: targetID)
         scrollTracker.cancelPendingScroll()
         scrollTracker.cancelDisclosureSettle()
         let jumpGen = scrollTracker.anchor.beginProgrammaticJump()

@@ -7,7 +7,6 @@ struct GoatBotPeerUpdateRowView: View {
     let row: GoatBotChatRow
     let update: GoatBotPeerUpdate
     let viewModel: GoatBotFullViewModel
-    @State private var isExpanded = false
 
     private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
@@ -25,8 +24,8 @@ struct GoatBotPeerUpdateRowView: View {
             preview: CrossThreadText.preview(last?.text ?? row.text),
             note: update.messages.count > 1
                 ? CrossThreadCopy.updates(update.messages.count, copyLocale) : last.map { viewModel.clock.time($0.createdAt) },
-            isExpanded: isExpanded,
-            onToggle: { withAnimation(.snappy(duration: 0.18)) { isExpanded.toggle() } },
+            isExpanded: viewModel.isPeerUpdateOpen(update),
+            onToggle: { withAnimation(.snappy(duration: 0.18)) { viewModel.togglePeerUpdate(update) } },
             onOpen: listed.map { bot in { viewModel.open(bot: bot) } },
             loadAvatar: viewModel.loadAvatar
         ) {

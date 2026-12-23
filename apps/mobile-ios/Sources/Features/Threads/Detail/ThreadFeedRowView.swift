@@ -622,7 +622,7 @@ public struct ThreadFeedRowView: View {
             let cards = TurnThreadCardsExtractor.withoutRepeats(held, in: context, reported: reported).map { card in
                 card.title?.isEmpty == false
                     ? card : card.titled(
-                        TurnThreadCardsExtractor.listedTitle(of: card.threadID, in: liveThreads) ?? viewModel.feedThreadTitles.title(of: card.threadID)
+                        TurnThreadCardsExtractor.listedTitle(of: card.threadID, in: liveThreads) ?? viewModel.feedThreadTitles.title(for: card)
                     )
             }
             if !cards.isEmpty {

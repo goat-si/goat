@@ -286,7 +286,8 @@ public func goatBotChatListItems(
     unreadFirstRowID: String? = nil,
     unreadCount: Int = 0
 ) -> [GoatBotChatListItem] {
-    let base = goatBotFeedItems(goatBotFoldingPeerRows(rows, calendar: calendar), calendar: calendar)
+    let folded = goatBotFoldingPeerRows(rows, calendar: calendar, unreadFirstRowID: unreadCount > 0 ? unreadFirstRowID : nil)
+    let base = goatBotFeedItems(folded, calendar: calendar)
     var out: [GoatBotChatListItem] = []
     out.reserveCapacity(base.count + (unreadFirstRowID != nil && unreadCount > 0 ? 1 : 0))
     for item in base {
