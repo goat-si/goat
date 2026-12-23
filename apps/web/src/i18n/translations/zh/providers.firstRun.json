@@ -1,0 +1,8 @@
+{
+  "providers.firstRun.addAll": "全部添加（{count} 个）",
+  "providers.firstRun.browse": "浏览全部提供方",
+  "providers.firstRun.introFound": "提供方是 GOAT 为你运行的编程智能体，例如 Codex 或 Claude。我们在这台{machineMid}上找到了以下几个。",
+  "providers.firstRun.introNone": "提供方是 GOAT 为你运行的编程智能体，例如 Codex 或 Claude。我们在这台{machineMid}上暂时没有找到。",
+  "providers.firstRun.introUnchecked": "提供方是 GOAT 为你运行的编程智能体，例如 Codex 或 Claude。添加时，GOAT 会检查它是否已安装。",
+  "providers.firstRun.title": "还没有提供方"
+}

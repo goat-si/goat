@@ -1,0 +1,7 @@
+{
+  "providers.repair.cantStart": "{name}을(를) 시작할 수 없어요.",
+  "providers.repair.cantStartReason": "{name}을(를) 시작할 수 없어요: {reason}",
+  "providers.repair.reinstallManual": "이 {machineNoun}에 {name}을(를) 다시 설치한 뒤 다시 확인해 주세요.",
+  "providers.repair.reinstallNote": "다시 설치해도 설정과 계정은 그대로예요. 1분 정도 걸려요.",
+  "providers.repair.showFailure": "실패 내용 보기"
+}

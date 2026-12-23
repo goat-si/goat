@@ -224,7 +224,7 @@ public struct NativeHotShellSnapshot: Codable, Sendable, Equatable {
         let activeMachine = activeMachineID.flatMap { id in
             projectedMachines.first(where: { $0.id == id })
         } ?? projectedMachines.first
-        let projectedBots = bots.map { $0.toBotRosterItem() }
+        let projectedBots = bots.map { $0.toBotRosterItem() }.withReach(of: projectedMachines)
         return WorkspaceSnapshot(
             accountInitials: "G2",
             activeMachine: activeMachine,

@@ -109,6 +109,9 @@ export interface HostProviderPort extends Omit<ProviderPortShape, "call"> {
 
 export type PortProviderState = ProviderFeedState | (Omit<ProviderFeedState, "status"> & { readonly status: "disposed" });
 
+/** A command the host answered with a refusal: nothing was done. Every other failure leaves the outcome open. */
+export class ProviderRefusedError extends Error {}
+
 const closedMessage = () => webT("providers.port.closed");
 
 type CommandAnswer = Awaited<ReturnType<HostClient["providerCommand"]>>;
@@ -274,7 +277,10 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
       if (!body) throw new Error(webT("providers.port.notServed", { method }));
       const before = frames;
       const r = await send(body);
-      if (!r.ok) throw new Error(r.error?.message ?? webT("providers.port.refused"));
+      if (!r.ok) {
+        const message = r.error?.message ?? webT("providers.port.refused");
+        throw outcomeUnknown(r) ? new Error(message) : new ProviderRefusedError(message);
+      }
       if (method === "server.refreshProviders") {
         if (frames === before || !latest) throw new Error(webT("providers.port.noRefreshList"));
         return { providers: latest };

@@ -1,24 +1,40 @@
 import SwiftUI
 
-/// A drawn face, GOAT's mark or a preset. It moves only when it was asked to, is on screen in the open tab with the app
-/// active and Reduce Motion off, and holds the screen's one motion. Otherwise it is the still drawing.
+/// A drawn face, GOAT's or a member shape. It moves only when it was asked to, is on screen in the open tab with the app
+/// active and Reduce Motion off, and holds the screen's one motion. Otherwise it is the still picture of its state.
 struct BotDrawnFace: View {
     enum Drawing: Equatable {
-        case goat(ink: Color)
+        /// Nil draws GOAT in its own light and dark colours.
+        case goat(colorHex: String? = nil)
         case preset(BotFacePreset, colorHex: String)
+
+        var rig: BotFaceRig {
+            switch self {
+            case .goat: .goat
+            case .preset(let preset, _): .member(preset.id)
+            }
+        }
     }
 
+    @Environment(\.goatPalette) private var palette
     @Environment(\.workspaceTabActive) private var tabActive
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let drawing: Drawing
     let size: CGFloat
-    let eyeColor: Color
     var seed = ""
     var request: BotFaceMotionRequest?
+    /// How the screen tells this face about typing and sending.
+    var cues: BotFaceCues?
+    /// True where a tap on the face does nothing else. A large face then answers taps and drags.
+    var isTouchable = false
     var arbiter = BotFaceMotionArbiter.shared
     @State private var id = UUID()
     @State private var isScrolledAway = false
+    @State private var track: BotFaceTrack?
+    /// A failed face shakes its head once, however often it gets the screen.
+    @State private var hasShaken = false
+    @State private var ownCues = BotFaceCues()
 
     /// What this face may claim now.
     static func claim(
@@ -27,50 +43,116 @@ struct BotDrawnFace: View {
         tabActive && sceneActive && !reduceMotion && !isScrolledAway ? request : nil
     }
 
+    #if DEBUG
+    /// How often SwiftUI asked for any face, for the test that a moving face costs it nothing.
+    static var evaluations = 0
+    #endif
+
     var body: some View {
-        let claim = Self.claim(
-            request, tabActive: tabActive, sceneActive: scenePhase == .active, reduceMotion: reduceMotion, isScrolledAway: isScrolledAway
-        )
-        if request == nil {
-            still
+        #if DEBUG
+        let _ = Self.evaluations += 1
+        #endif
+        if let request {
+            living(request)
         } else {
-            Group {
-                #if canImport(UIKit)
-                if let claim, arbiter.owner == id {
-                    BotFaceMotionLayerView(drawing: drawing, size: size, eyeColor: eyeColor, motion: .motion(for: claim.state, seed: seed))
-                        .frame(width: size, height: size)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                } else {
-                    still
-                }
-                #else
-                // No motion on a Mac, but the same way with touches.
-                still.allowsHitTesting(claim == nil || arbiter.owner != id)
-                #endif
-            }
-            // The moving layer lets touches through, so the face says here where it is. The button around it needs that.
-            .contentShape(Rectangle())
-            .onScrollVisibilityChange(threshold: 0.2) { isScrolledAway = !$0 }
-            .onAppear { arbiter.claim(claim, for: id) }
-            .onChange(of: claim) { _, next in arbiter.claim(next, for: id) }
-            .onDisappear { arbiter.claim(nil, for: id) }
+            BotFaceStillView(drawing: drawing, state: .idle, size: size)
         }
     }
 
-    @ViewBuilder
-    private var still: some View {
-        switch drawing {
-        case .goat(let ink): GoatBotGlyphView(size: size, inkColor: ink, eyeColor: eyeColor)
-        case .preset(let preset, let colorHex): BotPresetFace(preset: preset, colorHex: colorHex, size: size, eyeColor: eyeColor)
+    private func living(_ request: BotFaceMotionRequest) -> some View {
+        let shown = (track ?? .next(after: nil, for: request)).shown
+        let claim = Self.claim(
+            size > BotFacePaint.flatSize ? request.claim(showing: shown, hasShaken: hasShaken) : nil,
+            tabActive: tabActive, sceneActive: scenePhase == .active, reduceMotion: reduceMotion, isScrolledAway: isScrolledAway
+        )
+        let owns = arbiter.owner == id
+        let moves = claim != nil && owns
+        return Group {
+            #if canImport(UIKit) && canImport(GoatClientCore)
+            if moves {
+                BotFaceMotionView(
+                    id: id,
+                    face: .init(
+                        rig: drawing.rig, seed: seed, size: size, state: shown,
+                        paint: .paint(drawing, size: size, isDark: RNWorkspaceSurfaces.isDark(palette))
+                    ),
+                    cues: cues ?? ownCues,
+                    hasShaken: hasShaken,
+                    onShaken: { hasShaken = true }
+                )
+                // An engine draws one shape.
+                .id("\(drawing.rig.name) \(seed)")
+                .frame(width: size, height: size)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            } else {
+                BotFaceStillView(drawing: drawing, state: shown, size: size, isBowed: shown == .failed && hasShaken && !reduceMotion)
+            }
+            #else
+            // No motion on a Mac, but the same way with touches.
+            BotFaceStillView(drawing: drawing, state: shown, size: size).allowsHitTesting(!moves)
+            #endif
         }
+        // The moving layers let touches through, so the face says here where it is. The button around it needs that.
+        .contentShape(Rectangle())
+        #if canImport(UIKit)
+        .overlay {
+            if isTouchable, claim != nil, size >= BotFacePaint.heroSize {
+                BotFaceTouchArea(id: id, cues: cues ?? ownCues, arbiter: arbiter)
+            }
+        }
+        #endif
+        .onScrollVisibilityChange(threshold: 0.2) { isScrolledAway = !$0 }
+        .onAppear {
+            follow(request)
+            arbiter.claim(claim, for: id)
+        }
+        .onChange(of: request) { _, next in follow(next) }
+        .onChange(of: shown) { _, next in if next != .failed { hasShaken = false } }
+        .onChange(of: claim) { _, next in
+            arbiter.claim(next, for: id)
+            if next == nil { (cues ?? ownCues).stopExpecting() }
+        }
+        .onChange(of: owns) { _, owns in if !owns { (cues ?? ownCues).stopExpecting() } }
+        .onDisappear {
+            arbiter.claim(nil, for: id)
+            (cues ?? ownCues).stopExpecting()
+        }
+        // The hold, the end of `finished` and falling asleep need no news. Nobody waits for them where nobody looks.
+        // The request is part of the alarm, because the task keeps the one it started with.
+        .task(id: Alarm(request: request, at: track?.wakeAt, isSeen: tabActive && scenePhase == .active && !isScrolledAway)) {
+            guard tabActive, scenePhase == .active, !isScrolledAway else { return }
+            // Once more when the clock was set back meanwhile and the time has not come. Any other answer starts a new task.
+            while let wakeAt = track?.wakeAt {
+                try? await Task.sleep(for: .seconds(max(0, wakeAt.timeIntervalSinceNow) + 0.05))
+                if Task.isCancelled { return }
+                follow(request)
+            }
+        }
+    }
+
+    private struct Alarm: Equatable { let request: BotFaceMotionRequest; let at: Date?; let isSeen: Bool }
+
+    private func follow(_ request: BotFaceMotionRequest) {
+        let next = BotFaceTrack.next(after: track, for: request)
+        if next != track { track = next }
     }
 }
 
+/// What the face of an open chat needs besides the chat itself.
+@MainActor
+final class GoatBotChatFace {
+    /// When the last turn seen here ended.
+    var turnEndedAt: Date?
+    let cues = BotFaceCues()
+}
+
 extension GoatBotFullViewModel {
-    /// What the face at the top of the chat says. Nil, a still face, while the computer is away.
-    var faceMotion: BotFaceMotionRequest? {
-        guard isBotOnline else { return nil }
+    /// What the face at the top of the chat says. Nil, a still face, while the computer is away and not being reached.
+    var faceMotion: BotFaceMotionRequest? { faceMotion(in: .header) }
+
+    func faceMotion(in place: BotFaceMotionRequest.Place) -> BotFaceMotionRequest? {
+        guard isBotOnline else { return parity.live.isHomeConnecting ? .init(state: .connecting, place: place) : nil }
         let state: BotFaceMotionState = if !approvals.isEmpty || !questions.isEmpty || !personRequests.isEmpty {
             .waiting
         } else if turnRunning {
@@ -78,111 +160,43 @@ extension GoatBotFullViewModel {
         } else {
             activeWork.isEmpty ? .idle : .working
         }
-        return BotFaceMotionRequest(state: state, place: .header)
+        return BotFaceMotionRequest(state: state, place: place, facts: turnRunning ? nil : BotFaceFacts(conversation: faceConversation))
+    }
+
+    /// The bot's own face in its empty chat.
+    func heroFace(of bot: GoatBotFullBot) -> BotFaceAvatarView {
+        BotFaceAvatarView(face: bot.face, botID: bot.id, isMain: bot.isMain, machineID: bot.machineID, size: 56, loadAvatar: loadAvatar)
+            .moving(faceMotion(in: .hero))
+            .touchable(face.cues)
+    }
+
+    /// The end of the last turn and the last messages. Not read while a turn runs: its rows change with every word.
+    private var faceConversation: BotFaceFacts.Conversation {
+        func milliseconds(_ date: Date?) -> Int64? { date.map { Int64($0.timeIntervalSince1970 * 1000) } }
+        var conversation = BotFaceFacts.Conversation()
+        let lastOfBot = rows.last { $0.kind != .user && $0.kind != .sessionCleared }
+        conversation.status = lastOfBot == nil ? "idle" : lastOfBot?.isFailure == true ? "failed" : "completed"
+        conversation.completedAt = lastOfBot == nil ? nil : milliseconds([face.turnEndedAt, lastOfBot?.createdAt].compactMap { $0 }.max())
+        conversation.userMessageAt = milliseconds(rows.last { $0.kind == .user }?.createdAt)
+        conversation.messageAt = milliseconds(rows.last?.createdAt)
+        return conversation
     }
 }
 
 extension BotFaceMotionRequest {
     init?(_ bot: BotRosterItem, status: BotStatusLine) {
-        guard bot.activityState != .offline else { return nil }
-        self.init(state: status.needsYou ? .waiting : status.working ? .working : .idle, place: .list, since: status.working ? bot.workingStartedAt : nil)
-    }
-}
-
-extension BotDrawnFace.Drawing {
-    var isGoat: Bool { if case .goat = self { true } else { false } }
-
-    /// The same outline and eye boxes as `GoatBotGlyphView` and `BotPresetFace`.
-    func outline(size: CGFloat) -> CGPath {
-        let box = CGRect(x: 0, y: 0, width: size, height: size)
-        return switch self {
-        case .goat: GoatGlyphShape().path(in: box).cgPath
-        case .preset(let preset, _): BotFaceShape(svg: preset.body).path(in: box).cgPath
+        let facts = bot.faceFacts
+        if facts?.isAway == true { return nil }
+        if bot.activityState == .offline {
+            guard facts?.isConnecting == true else { return nil }
+            self.init(state: .connecting, place: .list)
+            return
         }
-    }
-
-    func eyes(size: CGFloat) -> (left: CGRect, right: CGRect) {
-        switch self {
-        case .goat:
-            let width = max(1.5, size * 0.1), height = max(3, size * 0.2), gap = size * 0.14
-            let top = size / 2 + size * 0.08 - height / 2
-            return (
-                CGRect(x: size / 2 - gap / 2 - width, y: top, width: width, height: height),
-                CGRect(x: size / 2 + gap / 2, y: top, width: width, height: height)
-            )
-        case .preset(let preset, _):
-            let scale = size / 40
-            func eye(_ x: Double, _ y: Double) -> CGRect { CGRect(x: x * scale, y: y * scale, width: 3.2 * scale, height: 6.6 * scale) }
-            return (eye(preset.leftEyeX, preset.leftEyeY), eye(preset.rightEyeX, preset.rightEyeY))
-        }
-    }
-
-    func ink(in environment: EnvironmentValues) -> CGColor {
-        switch self {
-        case .goat(let ink): return ink.resolve(in: environment).cgColor
-        case .preset(_, let colorHex):
-            let rgb = BotFacePresets.rgb(hex: colorHex)
-            return CGColor(srgbRed: rgb.red, green: rgb.green, blue: rgb.blue, alpha: 1)
-        }
-    }
-}
-
-#if canImport(UIKit)
-import UIKit
-
-private struct BotFaceMotionLayerView: UIViewRepresentable {
-    let drawing: BotDrawnFace.Drawing
-    let size: CGFloat
-    let eyeColor: Color
-    let motion: BotFaceMotion
-
-    func makeUIView(context: Context) -> BotFaceMotionUIView {
-        let view = BotFaceMotionUIView()
-        view.isUserInteractionEnabled = false
-        return view
-    }
-
-    func updateUIView(_ view: BotFaceMotionUIView, context: Context) {
-        view.show(
-            .init(drawing: drawing, size: size, ink: drawing.ink(in: context.environment), eyes: eyeColor.resolve(in: context.environment).cgColor, motion: motion),
-            scale: context.environment.displayScale
+        // A failed run asks for the person too, but the face says that it failed.
+        let needsYou = status.needsYou && (facts?.conversation?.hasFailed != true || bot.ownedAskCount > 0)
+        self.init(
+            state: needsYou ? .waiting : status.working ? .working : .idle, place: .list,
+            since: status.working ? bot.workingStartedAt : nil, facts: facts
         )
     }
 }
-
-final class BotFaceMotionUIView: UIView {
-    struct Face: Equatable {
-        let drawing: BotDrawnFace.Drawing
-        let size: CGFloat
-        let ink: CGColor
-        let eyes: CGColor
-        let motion: BotFaceMotion
-    }
-
-    private var shown: Face?
-
-    /// Starts over only when the face changed, so a redraw of the screen does not restart the loop.
-    func show(_ face: Face, scale: CGFloat) {
-        guard face != shown else { return }
-        shown = face
-        layer.sublayers?.forEach { $0.removeFromSuperlayer() }
-        let head = CAShapeLayer()
-        head.frame = CGRect(x: 0, y: 0, width: face.size, height: face.size)
-        head.path = face.drawing.outline(size: face.size)
-        head.fillColor = face.ink
-        head.contentsScale = scale
-        let boxes = face.drawing.eyes(size: face.size)
-        for (box, side) in [(boxes.left, -1.0), (boxes.right, 1.0)] {
-            let eye = CAShapeLayer()
-            eye.frame = box
-            eye.path = CGPath(roundedRect: eye.bounds, cornerWidth: box.width / 2, cornerHeight: box.width / 2, transform: nil)
-            eye.fillColor = face.eyes
-            eye.contentsScale = scale
-            eye.add(face.motion.eyeAnimation(side: side, isSpherical: face.drawing.isGoat, size: face.size), forKey: "motion")
-            head.addSublayer(eye)
-        }
-        head.add(face.motion.bodyAnimation(size: face.size), forKey: "motion")
-        layer.addSublayer(head)
-    }
-}
-#endif
