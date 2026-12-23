@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.threads.agents.SubagentStatus
+import si.goat.mobile.features.threads.agents.SubagentEntry
+import si.goat.mobile.features.threads.ThreadFeedSubagentStatus
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -110,6 +113,24 @@ internal data class SubagentTranscript(val prompt: String, val steps: List<Subag
 /** A subagent's work can open when its provider ran it and it has no thread of its own. */
 internal fun ThreadFeedSubagent.hasOwnTranscript(): Boolean = childThreadId.isNullOrBlank() && FeedRowFactsStore.subagent(id) != null
 
+/** This Agents sheet entry as the transcript reads it, or null when it has a thread of its own or nothing recorded. */
+internal fun SubagentEntry.asTranscriptAgent(): ThreadFeedSubagent? {
+    if (!isProviderNative || !childThreadId.isNullOrBlank()) return null
+    val state = when (status) {
+        SubagentStatus.PENDING -> ThreadFeedSubagentStatus.PENDING
+        SubagentStatus.RUNNING -> ThreadFeedSubagentStatus.RUNNING
+        SubagentStatus.WAITING -> ThreadFeedSubagentStatus.WAITING
+        SubagentStatus.COMPLETED -> ThreadFeedSubagentStatus.COMPLETED
+        SubagentStatus.FAILED -> ThreadFeedSubagentStatus.FAILED
+        SubagentStatus.IDLE -> ThreadFeedSubagentStatus.IDLE
+        SubagentStatus.CANCELLED, SubagentStatus.INTERRUPTED -> ThreadFeedSubagentStatus.STOPPED
+    }
+    return ThreadFeedSubagent(
+        id = id, title = label, status = state, statusLabel = "", providerId = providerName, modelLabel = modelLabel, detail = detail,
+        startedAt = startedAtMs, completedAt = completedAtMs, isProviderNative = true,
+    ).takeIf { it.hasOwnTranscript() }
+}
+
 private sealed interface TranscriptLoad {
     data object Loading : TranscriptLoad
     data class Ready(val transcript: SubagentTranscript) : TranscriptLoad
@@ -198,7 +219,7 @@ private fun TranscriptHeading(title: Int) = Text(
 @Composable
 private fun Prose(text: String, muted: Boolean = false) {
     val clipboard = LocalClipboardManager.current
-    MarkdownMessageBody(markdown = text, onCopyCode = { clipboard.setText(AnnotatedString(it)) }, inCardContainer = true, mutedProse = muted)
+    MarkdownMessageBody(markdown = text, onCopyCode = { clipboard.setText(AnnotatedString(it)) }, onOpenThreadLink = rememberThreadLinkOpener(), inCardContainer = true, mutedProse = muted)
 }
 
 /** One tool step. A long output opens with a tap, as in the feed. */

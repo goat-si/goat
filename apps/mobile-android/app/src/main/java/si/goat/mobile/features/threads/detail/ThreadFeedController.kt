@@ -81,6 +81,7 @@ class ThreadFeedController(
     val feedState = ThreadFeedState()
     internal val childApprovals = ThreadChildApprovalsController(threadId, coreClient, scope)
     internal val extras = ThreadFeedExtrasController(threadId, coreClient, scope, dispatch = { method, params -> dispatchLiveRpcAction(method, params) }, onError = ::report)
+    internal val workLocally = ThreadWorkLocally(threadId, coreClient, scope, onProblem = ::report)
     private val requests = ThreadPendingRequestsState()
     private val local = MutableStateFlow(FeedLocalState())
     private val olderHistoryInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -143,7 +144,9 @@ class ThreadFeedController(
         threadOpenSignals(threadId, threadFlow, coreClient.workspace),
         inboxQueueFlow,
         local,
-        combine(ThreadPreferencesStore.of(coreClient).preferences, ThreadLogFactsStore.version, extras.changes) { saved, _, _ -> saved.toolCalls },
+        combine(
+            ThreadPreferencesStore.of(coreClient).preferences, ThreadLogFactsStore.version, extras.changes, ThreadWorktreePreparations.observe(threadId),
+        ) { saved, _, _, _ -> saved.toolCalls },
     ) { snapshot, signals, inboxSnap, state, toolCalls ->
         project(snapshot, signals, inboxSnap, state, toolCalls)
     }.stateIn(scope, SharingStarted.Eagerly, ThreadFeedUiState())
@@ -258,7 +261,9 @@ class ThreadFeedController(
                 followUpSent = followUpSent,
             )
             heldWorktreeSetup = visible
-            visible
+            // A setup under way now says more than one that failed before it.
+            ThreadWorktreePreparations.of(threadId)?.takeUnless { turnStarted || visible?.phase == WorktreeSetupPhase.RUNNING }
+                ?.let { ThreadWorktreePreparations.snapshot(rawTid, it) } ?: visible
         }
         val pendingResends = snapshot.pendingResends.filterNot { it.requestId in state.closedRequestIds }
         val heldTurnId = ThreadRequestWireParser.extractHeldTurnId(branchSnapshot.items, scopedThreadId = threadId)
@@ -600,18 +605,7 @@ class ThreadFeedController(
         }
     }
 
-    /** Sequentially cancels worktree setup and only switches to local workspace when cancellation succeeds. */
-    fun cancelWorktreeSetupAndWorkLocally(controlCoordinator: ThreadControlCoordinator) {
-        val scoped = HostScopedThreadId.parse(threadId)
-        scope.launch {
-            val res = cancelWorktreeSetupRpc(coreClient, scoped.environmentId.ifBlank { null }, scoped.threadId)
-            if (res == CoreActionResult.Accepted) {
-                controlCoordinator.changeThreadWorkspace(ThreadWorkspaceStrategy.Root())
-            } else {
-                report(res)
-            }
-        }
-    }
+    internal fun canWorkLocally(): Boolean = workLocally.waiting(threadFlow.value) != null
 
     private suspend fun dispatchLiveRpcAction(
         method: String,

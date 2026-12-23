@@ -85,12 +85,7 @@ class Beta18SlashSteerForceStopPasteTest {
         assertEquals(ComposerSendIntercept.Usage, resolveComposerSendIntercept("/usage", attachmentCount = 0))
         assertEquals(ComposerSendIntercept.Usage, resolveComposerSendIntercept("/usage-limits", attachmentCount = 0))
         assertNull(resolveComposerSendIntercept("/usage", attachmentCount = 1))
-        assertEquals(ComposerSendIntercept.Feedback(null), resolveComposerSendIntercept("/feedback", attachmentCount = 0))
-        assertEquals(
-            ComposerSendIntercept.Feedback("slow diff rendering"),
-            resolveComposerSendIntercept("  /feedback   slow diff rendering ", attachmentCount = 0),
-        )
-        assertNull(resolveComposerSendIntercept("/feedback note", attachmentCount = 1))
+        assertNull("A GOAT 2 computer has no upload for it", resolveComposerSendIntercept("/feedback slow diff", attachmentCount = 0))
         assertNull(resolveComposerSendIntercept("please check /status", attachmentCount = 0))
     }
 
@@ -240,18 +235,7 @@ class Beta18SlashSteerForceStopPasteTest {
         vm.sendMessage(onOpenUsage = { usageOpened = true })
         assertTrue(usageOpened)
 
-        // 6. /feedback dispatches provider.uploadFeedback on Codex thread
-        val rpcCountBeforeFeedback = rpcCalls.size
-        vm.updateDraftText("/feedback great mobile speed")
-        vm.sendMessage()
-        val feedbackCalls = rpcCalls.drop(rpcCountBeforeFeedback)
-        assertEquals(1, feedbackCalls.size)
-        assertEquals("provider.uploadFeedback", feedbackCalls.first().second)
-        assertEquals("thr-1", feedbackCalls.first().third.getString("threadId"))
-        assertEquals("great mobile speed", feedbackCalls.first().third.getString("reason"))
-        assertEquals("Feedback sent to OpenAI (fb_123).", vm.uiState.value.feedbackMessage)
-
-        // None of the 6 slash commands ever leaked to sendMessageWithOptions!
+        // None of the 5 slash commands ever leaked to sendMessageWithOptions!
         assertEquals(0, sendCount.get())
     }
 
@@ -650,77 +634,30 @@ class Beta18SlashSteerForceStopPasteTest {
     }
 
     @Test
-    fun nonCodexAndOfflineFeedbackPreserveDraftAndMatchRnGating() = runTest(UnconfinedTestDispatcher()) {
+    fun typedFeedbackReachesTheAgentOfEveryProvider() = runTest(UnconfinedTestDispatcher()) {
         val base = PreviewGoatCoreClient()
-        val sentTexts = mutableListOf<String>()
-        var feedbackCallbackCount = 0
-        val claudeSnapshot = MutableStateFlow<ThreadDetailSnapshot?>(
-            ThreadDetailSnapshot(
-                threadId = "env-1::thr-claude",
-                title = "Claude Thread",
-                environmentName = "Studio",
-                modelLabel = "claude-sonnet-4",
-                isStreaming = false,
-                items = emptyList(),
-                composerSelection = ComposerSelection(
-                    modelId = "claude-sonnet-4",
-                    modelLabel = "Claude Sonnet 4",
-                    providerInstanceId = "claude",
+        for ((model, provider) in listOf("claude-sonnet-4" to "claude", "gpt-5.4" to "codex")) {
+            val sentTexts = mutableListOf<String>()
+            val snapshot = MutableStateFlow<ThreadDetailSnapshot?>(
+                ThreadDetailSnapshot(
+                    threadId = "env-1::thr-$provider", title = "Thread", environmentName = "Studio", modelLabel = model, isStreaming = false,
+                    items = emptyList(), composerSelection = ComposerSelection(modelId = model, modelLabel = model, providerInstanceId = provider),
                 ),
-            ),
-        )
-        val claudeClient = object : GoatCoreClient by base {
-            override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> = claudeSnapshot
-            override suspend fun sendMessageWithOptions(
-                threadId: String,
-                text: String,
-                selection: ComposerSelection,
-                attachments: List<ComposerAttachment>,
-            ): CoreActionResult {
-                sentTexts.add(text)
-                return CoreActionResult.Accepted
+            )
+            val client = object : GoatCoreClient by base {
+                override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> = snapshot
+                override suspend fun sendMessageWithOptions(
+                    threadId: String, text: String, selection: ComposerSelection, attachments: List<ComposerAttachment>,
+                ): CoreActionResult {
+                    sentTexts.add(text)
+                    return CoreActionResult.Accepted
+                }
             }
+            val vm = ThreadViewModel("env-1::thr-$provider", client, backgroundScope)
+            vm.updateDraftText("/feedback slow diff")
+            vm.sendMessage()
+            assertEquals(provider, listOf("/feedback slow diff"), sentTexts)
         }
-        val claudeVm = ThreadViewModel("env-1::thr-claude", claudeClient, backgroundScope)
-        claudeVm.updateDraftText("/feedback claude native")
-        claudeVm.sendMessage(onSubmitFeedback = { feedbackCallbackCount += 1 })
-        assertEquals(0, feedbackCallbackCount)
-        assertEquals(listOf("/feedback claude native"), sentTexts)
-
-        // Offline Codex thread preserves draft and does not call callback or send to LLM
-        val offlineCodexSnapshot = MutableStateFlow<ThreadDetailSnapshot?>(
-            ThreadDetailSnapshot(
-                threadId = "env-1::thr-codex-off",
-                title = "Codex Offline",
-                environmentName = "Studio",
-                modelLabel = "gpt-5.4",
-                isStreaming = false,
-                isOffline = true,
-                items = emptyList(),
-                composerSelection = ComposerSelection(), // tests modelLabel fallback in isCodexSelection
-            ),
-        )
-        val offlineSent = AtomicInteger(0)
-        val offlineClient = object : GoatCoreClient by base {
-            override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> = offlineCodexSnapshot
-            override suspend fun sendMessageWithOptions(
-                threadId: String,
-                text: String,
-                selection: ComposerSelection,
-                attachments: List<ComposerAttachment>,
-            ): CoreActionResult {
-                offlineSent.incrementAndGet()
-                return CoreActionResult.Accepted
-            }
-        }
-        val offlineVm = ThreadViewModel("env-1::thr-codex-off", offlineClient, backgroundScope)
-        assertTrue(isCodexSelection(offlineVm.uiState.value))
-        offlineVm.updateDraftText("/feedback offline note")
-        offlineVm.sendMessage(onSubmitFeedback = { feedbackCallbackCount += 1 })
-        assertEquals(0, feedbackCallbackCount)
-        assertEquals(0, offlineSent.get())
-        assertEquals("/feedback offline note", offlineVm.uiState.value.draftText)
-        assertEquals("Connect to a host before submitting feedback.", offlineVm.uiState.value.feedbackMessage)
     }
 
     @Test

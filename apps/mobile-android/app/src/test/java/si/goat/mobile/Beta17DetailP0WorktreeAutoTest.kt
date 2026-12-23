@@ -1041,13 +1041,14 @@ class Beta17DetailP0WorktreeAutoTest {
             assertFalse(draftController.isSending("req-wt"))
             assertFalse(store.get("req-wt").submitting)
 
-            // 3. Sequential cancelWorktreeSetupAndWorkLocally: does NOT switch workspace if cancel fails.
+            // 3. Work locally never uses change_thread_workspace, which the computer refuses without a ready worktree. What it
+            // does instead is covered in Beta25ThreadDetailTest.
             val failingCancelClient = RecordingRpcClient().apply {
                 rpcHandler = { CoreValueResult.Failure("host refused cancel") }
             }
             val feedController = ThreadFeedController("env-1::thr-wt-3", failingCancelClient, backgroundScope)
-            val coordinator = ThreadControlCoordinator("env-1::thr-wt-3", "env-1", failingCancelClient, backgroundScope) {}
-            feedController.cancelWorktreeSetupAndWorkLocally(coordinator)
+            val folder = java.nio.file.Files.createTempDirectory("work-locally").toFile()
+            feedController.workLocally.start(folder, texts = si.goat.mobile.features.threads.detail.ThreadWorkLocallyTexts({ it }, "failed", "started")) {}
             assertFalse(failingCancelClient.rpcCalls.any { it.method == "change_thread_workspace" })
         }
 

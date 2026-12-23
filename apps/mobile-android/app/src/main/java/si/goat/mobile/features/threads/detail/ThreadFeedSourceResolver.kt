@@ -159,6 +159,7 @@ object ThreadFeedSourceResolver {
                     lifecycle = lifecycle, action = action, label = call.summary.ifBlank { call.toolName },
                     callText = effectiveCallText, detail = detail, exitCode = call.exitCode,
                     lineCounts = lineCounts,
+                    commandActions = if (kind == ThreadFeedItemKind.COMMAND_EXECUTION) ThreadItemFactsStore.of(item.id)?.commandActions.orEmpty() else emptyList(),
                     indicatesFailure = call.status == ToolCallStatus.FAILED,
                     isUsageLimit = call.isUsageLimit,
                     inlineAppItemId = item.id.takeIf { item.hasInlineApp },

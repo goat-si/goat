@@ -1,5 +1,6 @@
 package si.goat.mobile.features.richcontent.livehtml
 
+import si.goat.mobile.features.richcontent.LocalRichContentScope
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -275,6 +276,10 @@ internal fun LiveVisualWebViewSurface(
     val latestOnError by rememberUpdatedState(onError)
     val latestOnFollowUp by rememberUpdatedState(onFollowUp)
     val latestTheme by rememberUpdatedState(theme)
+    val latestScope by rememberUpdatedState(LocalRichContentScope.current)
+    fun openVisualLink(url: String) {
+        if (isAllowedExternalHttpUrl(url) && latestScope?.onOpenWebLink?.invoke(url) != true) openExternalHttpLink(context, url)
+    }
 
     var generation by remember { mutableIntStateOf(0) }
     val bridgeSecret = remember { generateBridgeSecret() }
@@ -463,7 +468,7 @@ internal fun LiveVisualWebViewSurface(
 
                             is LiveVisualBridgeMessage.OpenLink -> {
                                 if (isRecentNativeTouch(webView.lastTouchEndAtMs)) {
-                                    openExternalHttpLink(viewContext, message.href)
+                                    openVisualLink(message.href)
                                 }
                             }
 
@@ -500,7 +505,7 @@ internal fun LiveVisualWebViewSurface(
                                 extraUrl != null &&
                                 isAllowedExternalHttpUrl(extraUrl)
                             ) {
-                                openExternalHttpLink(viewContext, extraUrl)
+                                openVisualLink(extraUrl)
                             }
                             return false
                         }
@@ -522,7 +527,7 @@ internal fun LiveVisualWebViewSurface(
                             ) {
                                 Wave2NavigationDecision.Allow -> false
                                 is Wave2NavigationDecision.OpenExternal -> {
-                                    openExternalHttpLink(viewContext, decision.url)
+                                    openVisualLink(decision.url)
                                     true
                                 }
                                 Wave2NavigationDecision.Block -> true
