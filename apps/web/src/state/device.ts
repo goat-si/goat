@@ -22,7 +22,6 @@ import type {
 import type { DeviceSettings } from "@goat2/contracts-rs";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
-import * as Schedule from "effect/Schedule";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { useSyncExternalStore } from "react";
 
@@ -33,6 +32,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { formatEnvironmentQueryError } from "./query";
 import { readDeviceRequestError } from "./deviceRequestError.ts";
 import { isRecord } from "~/lib/records.ts";
+import { retryUntilAnswered } from "./retryUntilAnswered.ts";
 
 export interface HostHttpConfig {
   readonly httpBase: string;
@@ -859,16 +859,13 @@ async function resolveHostDeviceHubAccess(
   return { httpBase, wsBase, query: { wsTicket: ticket }, credentials: false };
 }
 
-/** A device view has no other way to a ticket, so a failed request goes on at 1, 2, 4 s and so on, at most 30 s apart. */
-const HUB_ACCESS_RETRY = Schedule.min([Schedule.exponential("1 second"), Schedule.spaced("30 seconds")]);
-
 export const deviceHubAccessAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make(() => {
     if (!getActiveHostHttpConfig()) return Effect.never;
     return Effect.tryPromise({
-      try: (signal) => resolveHostDeviceHubAccess(environmentId, signal),
+      try: (signal) => retryUntilAnswered(() => resolveHostDeviceHubAccess(environmentId, signal), signal),
       catch: toCommandError,
-    }).pipe(Effect.retry(HUB_ACCESS_RETRY));
+    });
   }).pipe(Atom.setIdleTTL(60_000), Atom.withLabel(`device-hub-access:${environmentId}`)),
 );
 
