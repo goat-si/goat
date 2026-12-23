@@ -2,6 +2,7 @@ import type { ThreadCard } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
 import type { StoragePort } from "./ports.ts";
 import {
+  SNAPSHOT_CACHE_LAZY_MS,
   addCardWatcher,
   buildSnapshotCachePayload,
   createSnapshotCacheStore,
@@ -107,6 +108,71 @@ describe("createSnapshotCacheStore", () => {
     const store = createSnapshotCacheStore<number, number, number>({ key: "k", debounceMs: 0, storage: () => mem.port, timers: ports });
     store.save(7);
     expect(store.load()).toBe(7);
+  });
+
+  it("builds a lazy save once per window however often it is asked for", () => {
+    const { ports, advance } = fakePorts();
+    const mem = memoryStorage();
+    let builds = 0;
+    const store = createSnapshotCacheStore<number, number, number>({ key: "k", debounceMs: 10, storage: () => mem.port, timers: ports });
+    for (let n = 0; n < 600; n++) {
+      store.saveLazily(() => { builds++; return n; });
+      advance(100);
+    }
+    expect(builds).toBe(2);
+    expect(mem.writes).toHaveLength(2);
+    expect(store.load()).toBe(599);
+  });
+
+  it("keeps the stored copy when a lazy save has nothing whole to write, and holds no timer after it", () => {
+    const { ports, advance, timers } = fakePorts();
+    const mem = memoryStorage();
+    mem.data.set("k", "1");
+    const store = createSnapshotCacheStore<number, number, number>({ key: "k", debounceMs: 10, storage: () => mem.port, timers: ports });
+    store.saveLazily(() => null);
+    advance(SNAPSHOT_CACHE_LAZY_MS);
+    expect(store.load()).toBe(1);
+    expect(timers.size).toBe(0);
+    store.saveLazily(() => 2);
+    advance(SNAPSHOT_CACHE_LAZY_MS);
+    expect(store.load()).toBe(2);
+    // A direct save still waiting is written when the newer lazy one has nothing.
+    store.save(3);
+    store.saveLazily(() => null);
+    store.flush();
+    expect(store.load()).toBe(3);
+  });
+
+  it("keeps the stored copy when a lazy build throws, and takes the next lazy save", () => {
+    const { ports, advance, timers } = fakePorts();
+    const mem = memoryStorage();
+    mem.data.set("k", "1");
+    const store = createSnapshotCacheStore<number, number, number>({ key: "k", debounceMs: 10, storage: () => mem.port, timers: ports });
+    store.saveLazily(() => { throw new Error("build"); });
+    advance(SNAPSHOT_CACHE_LAZY_MS);
+    expect(store.load()).toBe(1);
+    expect(timers.size).toBe(0);
+    store.saveLazily(() => 2);
+    advance(SNAPSHOT_CACHE_LAZY_MS);
+    expect(store.load()).toBe(2);
+  });
+
+  it("writes a waiting lazy save on flush, drops it on clear and replaces it with a direct save", () => {
+    const { ports, advance } = fakePorts();
+    const mem = memoryStorage();
+    const store = createSnapshotCacheStore<number, number, number>({ key: "k", debounceMs: 10, storage: () => mem.port, timers: ports });
+    store.saveLazily(() => 1);
+    store.flush();
+    expect(store.load()).toBe(1);
+    store.saveLazily(() => 2);
+    store.clear();
+    advance(SNAPSHOT_CACHE_LAZY_MS * 2);
+    expect(store.load()).toBeNull();
+    store.saveLazily(() => 3);
+    store.save(4);
+    advance(SNAPSHOT_CACHE_LAZY_MS * 2);
+    expect(store.load()).toBe(4);
+    expect(mem.writes).toHaveLength(2);
   });
 
   it("drops a pending write and the stored snapshot on clear", () => {

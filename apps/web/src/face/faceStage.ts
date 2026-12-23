@@ -6,6 +6,7 @@ import type { GoatBotFaceState } from "@goat2/client/bot-face-head";
 import { createFaceMotionArbiter, FACE_MOTION_RANK, faceMotionEligible, faceMotionStatePriority } from "@goat2/client/bot-face-motion";
 import type { FaceMove, FaceRigId } from "@goat2/bot-face/engine/still";
 import { getReducedMotion, subscribeReducedMotion } from "../hooks/useAppearancePrefs.ts";
+import { readMotionRest, subscribeMotionRest } from "../motion/motionRest.ts";
 import type { LiveFace } from "./liveFace.ts";
 import { HERO_MIN_PX } from "./StillFace.tsx";
 
@@ -64,6 +65,9 @@ let lastLabel = 0;
 const OS_REDUCED = "(prefers-reduced-motion: reduce)";
 const osReduced = () => typeof matchMedia === "function" && matchMedia(OS_REDUCED).matches;
 const still = () => getReducedMotion() || osReduced();
+const pageVisible = () => document.visibilityState === "visible";
+/** Faces with nothing to report move as ambient motion, so they stop while the page rests. */
+const AMBIENT_FACES: ReadonlySet<GoatBotFaceState> = new Set(["idle", "sleeping"]);
 const syncAll = () => {
   for (const seat of seats) seat.sync();
 };
@@ -103,6 +107,7 @@ function watch(): IntersectionObserver | null {
   document.addEventListener("visibilitychange", syncAll);
   if (typeof matchMedia === "function") matchMedia(OS_REDUCED).addEventListener?.("change", syncAll);
   subscribeReducedMotion(syncAll);
+  subscribeMotionRest(syncAll);
   arbiter.subscribe(settle);
   return observer;
 }
@@ -158,8 +163,10 @@ export class FaceSeat {
       } else watch()?.observe(this.element);
     }
     if (subject !== null && before !== null && this.face !== null) {
-      if (subject.rig === before.rig && subject.seed === before.seed) this.face.update(subject);
-      else this.stop(false);
+      if (subject.rig !== before.rig || subject.seed !== before.seed) this.stop(false);
+      // A canvas that stands still cannot play the change, so the still picture of the new state shows.
+      else if (subject.state !== before.state && pageVisible() && !this.awake) this.stop(true);
+      else this.face.update(subject);
     }
     if (subject?.rig !== before?.rig) this.brokenAt = -Infinity;
     this.sync();
@@ -176,9 +183,15 @@ export class FaceSeat {
     return performance.now() - Math.max(this.brokenAt, failedAt) > RETRY_MS && this.subject !== null && this.element !== null && this.onScreen && !still();
   }
 
+  /** The page is in use as far as this face is concerned (motionRest.ts). A face that is not awake keeps its picture. */
+  get awake(): boolean {
+    const rest = readMotionRest();
+    return pageVisible() && rest !== "away" && !(rest === "resting" && this.subject !== null && AMBIENT_FACES.has(this.subject.state));
+  }
+
   /** The canvas draws this face now. */
   get moving(): boolean {
-    return this.face !== null;
+    return this.face !== null && this.awake;
   }
 
   private get holds(): boolean {
@@ -202,8 +215,6 @@ export class FaceSeat {
       if (this.unwire !== null) {
         this.unwire();
         this.unwire = null;
-        // A face that shrinks under the person's hand hears of no release.
-        if (this.face !== null) this.face.held = false;
         this.endTouch();
       }
     } else if (live !== null && this.unwire === null && this.element !== null) this.unwire = live.wireTouch(this, this.element);
@@ -229,13 +240,13 @@ export class FaceSeat {
 
   startIfIn(): void {
     if (!this.in || this.subject === null) return;
-    const visible = document.visibilityState === "visible";
+    const { awake } = this;
     if (this.face === null) {
-      if (visible) this.start(this.subject);
+      if (awake) this.start(this.subject);
       return;
     }
-    this.face.pause(!visible);
-    if (visible) {
+    this.face.pause(!awake);
+    if (awake) {
       this.beginShake();
       return;
     }
@@ -291,7 +302,12 @@ export class FaceSeat {
     this.owesShake = false;
   }
 
+  /** Also lets go of a held head, which may hear of no release: it shrank, or the page rests. */
   private endTouch(): void {
+    if (this.face?.held === true) {
+      this.face.held = false;
+      this.face.input("dragEnd");
+    }
     clearTimeout(this.touchTimer);
     this.touchTimer = 0;
     arbiter.releaseTouch(this.label);
@@ -311,7 +327,8 @@ export class FaceSeat {
   /** The person deals with this face: it has the slot until 3 s after the last input. */
   touch(run: FaceRequest): void {
     const { subject } = this;
-    if (subject === null || !this.seen) return;
+    // A pointer that moves does not wake a page that rests, so it does not wake its faces. A press or a key does.
+    if (subject === null || !this.seen || !this.awake) return;
     this.touchedUntil = performance.now() + TOUCH_HOLD_MS;
     if (!subject.preview) arbiter.touch(this.label);
     this.sync();

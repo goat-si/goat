@@ -37,7 +37,7 @@ export function wireTouch(seat: FaceSeat, element: HTMLElement): () => void {
     const distance = Math.hypot(x, y);
     // A dialog may lie over the face. Then the pointer is on that, wherever it is.
     const inside = Math.abs(x) <= 0.5 && Math.abs(y) <= 0.5 && event.target instanceof Node && (element.contains(event.target) || event.target.contains(element));
-    hover(inside);
+    hover(inside && seat.awake);
     if (inside) seat.touch((face) => face.input("lookAt", x, -y, LOOK_MS));
     // A pointer that only passes by does not take the slot from a bot that works.
     else if (distance < NEAR && seat.moving) seat.request((face) => face.input("lookAt", x, -y, LOOK_MS));

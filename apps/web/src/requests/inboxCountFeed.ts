@@ -60,12 +60,24 @@ export function inboxCountReaderFor(client: object): InboxCountReader {
   return reader;
 }
 
-const allCards = (cards: Readonly<Record<string, ThreadCard>>) => Object.values(cards);
+const totals = new WeakMap<object, { readonly feed: InboxFeed | null; readonly total: number }>();
+
+/**
+ * needsYouCount over every card, once per card map and inbox: the bell asks on every host change, streamed text included,
+ * and the client publishes a new map whenever a card changes.
+ */
+export function needsYouTotal(cards: Readonly<Record<string, ThreadCard>>, feed: InboxFeed | null): number {
+  const known = totals.get(cards);
+  if (known?.feed === feed) return known.total;
+  const total = needsYouCount(Object.values(cards), feed);
+  totals.set(cards, { feed, total });
+  return total;
+}
 
 /** The rail bell's total. `enabled` false reads 0 without a pass over the cards (a parent passes the count down). */
 export function useNeedsYouCount(enabled = true): number {
   const client = useClient();
   const reader = enabled ? inboxCountReaderFor(client) : NO_READER;
   const feed = useSyncExternalStore(reader.subscribe, reader.get, reader.get);
-  return useHostSelector((s) => (enabled ? needsYouCount(allCards(s.state.cards), feed) : 0), Object.is);
+  return useHostSelector((s) => (enabled ? needsYouTotal(s.state.cards, feed) : 0), Object.is);
 }

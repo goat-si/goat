@@ -17,15 +17,17 @@ type Locator = { readonly locateThread: (threadId: string) => Promise<{ ok: true
 
 /** One lookup per client and thread id while its view shows (a lookup outlives renders, so no effect runs it). */
 const lookups = new WeakMap<object, Map<string, Promise<Answer>>>();
-/** Where each shown view opens a thread found on another machine: the latest handler it rendered with. */
+/** Where each view whose lookup is still out opens a thread found on another machine: the latest handler it rendered with.
+ * An answered lookup needs none, and a kept handler would hold everything its render closed over. */
 const redirects = new Map<string, (key: string) => void>();
+const answered = new WeakSet<Promise<Answer>>();
 
 function locate(client: Locator, threadId: string): Promise<Answer> {
   let byId = lookups.get(client);
   if (!byId) { byId = new Map(); lookups.set(client, byId); }
   const known = byId.get(threadId);
   if (known) return known;
-  const asked = client.locateThread(threadId).then(async (result): Promise<Answer> => {
+  const asked: Promise<Answer> = client.locateThread(threadId).then(async (result): Promise<Answer> => {
     if (!result.ok) return "failed";
     const location = result.value;
     if (location.outcome === "remote" && location.machine) {
@@ -38,7 +40,10 @@ function locate(client: Locator, threadId: string): Promise<Answer> {
     }
     const partial = (location.unreachable?.length ?? 0) > 0 || (location.unreachableOmitted ?? 0) > 0;
     return location.outcome === "not_found" && !partial ? "missing" : "failed";
-  }, (): Answer => "failed");
+  }, (): Answer => "failed").finally(() => {
+    answered.add(asked);
+    redirects.delete(threadId);
+  });
   byId.set(threadId, asked);
   return asked;
 }
@@ -70,7 +75,8 @@ export function ThreadNotFound({ threadId, onRedirect, onNewThread }: { threadId
   const client = useClient() as unknown as Locator;
   // Asked once the host answers: a lookup sent while disconnected would only fail.
   const connected = useHostSelector((s) => s.connection === "open", Object.is);
-  redirects.set(threadId, onRedirect);
+  const known = lookups.get(client)?.get(threadId);
+  if (known === undefined || !answered.has(known)) redirects.set(threadId, onRedirect);
   // Leaving through Start a new thread forgets the answer, so the same link opened later asks again.
   const startNew = () => { lookups.get(client)?.delete(threadId); redirects.delete(threadId); onNewThread(); };
   if (!connected) return <Searching />;

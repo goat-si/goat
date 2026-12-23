@@ -7,6 +7,7 @@ import "../app.css";
 import "../index.css";
 import { demoWorld } from "../host/demoWorld.ts";
 import { setReducedMotion } from "../hooks/useAppearancePrefs.ts";
+import { createMotionController } from "../motion/motionClock.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
 import { BotFaceDrawing, V1BotFaceForCards } from "./BotFaceV1.tsx";
 import { signalFace } from "./faceStage.ts";
@@ -27,8 +28,20 @@ afterEach(() => {
   root.unmount();
   host.remove();
   setReducedMotion(false);
+  document.documentElement.removeAttribute("data-motion-rest");
   vi.restoreAllMocks();
 });
+/** The page rests or wakes, as the document's motion clock says it (motion/motionClock.ts). */
+async function pageRests(on: boolean): Promise<void> {
+  document.documentElement.toggleAttribute("data-motion-rest", false);
+  if (on) document.documentElement.setAttribute("data-motion-rest", "true");
+  await frames(2);
+}
+async function windowFocus(focus: { readonly mockReturnValue: (on: boolean) => unknown }, on: boolean): Promise<void> {
+  focus.mockReturnValue(on);
+  window.dispatchEvent(new Event(on ? "focus" : "blur"));
+  await frames(2);
+}
 
 const draw = (...faces: readonly Drawing[]) =>
   flushSync(() => root.render(<>{faces.map((face, i) => <span key={face.seed ?? i} data-bot={face.seed}><BotFaceDrawing {...face} /></span>)}</>));
@@ -310,6 +323,118 @@ it("pauses in a hidden tab, and stops off screen and with reduced motion", async
   host.style.top = "-2000px";
   await moves();
   expect(sent.types()).toEqual(["stop"]);
+});
+
+it.each(["idle", "sleeping"] as const)("stands still with its last picture while the page rests, and goes on after it: %s", async (state) => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  draw({ ...HERO, state });
+  await moves("hero");
+  const canvas = host.querySelector("canvas");
+  const sent = toWorker();
+  await pageRests(true);
+  expect(sent.types()).toEqual(["pause true"]);
+  expect(moving()).toEqual(["hero"]);
+  expect(host.querySelector("canvas")).toBe(canvas);
+  await pageRests(false);
+  expect(sent.types()).toEqual(["pause true", "pause false"]);
+  expect(host.querySelector("canvas")).toBe(canvas);
+});
+
+it("keeps a working face moving on a resting page until another window has the focus", async () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  draw({ ...ROW, state: "working" });
+  await moves("row");
+  const sent = toWorker();
+  await pageRests(true);
+  expect(sent.types()).toEqual([]);
+  await windowFocus(focus, false);
+  expect(sent.types()).toEqual(["pause true"]);
+  await windowFocus(focus, true);
+  expect(sent.types()).toEqual(["pause true", "pause false"]);
+  // Without the rest, the focus alone stops nothing.
+  await pageRests(false);
+  await windowFocus(focus, false);
+  expect(sent.types()).toEqual(["pause true", "pause false"]);
+});
+
+it("starts no engine on a resting page before it wakes", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  // The engine is loaded, so only the rest holds the next face back.
+  draw({ ...HERO, seed: "first" });
+  await moves("first");
+  await pageRests(true);
+  const sent = toWorker();
+  draw(HERO);
+  await frames(5);
+  expect(sent.types()).toEqual(["stop"]);
+  await pageRests(false);
+  await moves("hero");
+});
+
+it("shows the new state when it changes on a page that rests", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  draw({ ...ROW, state: "working" });
+  await moves("row");
+  await pageRests(true);
+  draw({ ...ROW, state: "waiting" });
+  expect(moving()).toEqual([]);
+  const still = host.querySelector<HTMLElement>("[data-face]")!;
+  expect(still.dataset.face).toBe("waiting");
+  expect(getComputedStyle(still).visibility).toBe("visible");
+  await pageRests(false);
+  await moves("row");
+});
+
+it("does not give the slot to a resting hero face under the pointer", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  draw(HERO, { ...ROW, state: "working" });
+  await moves("row");
+  await vi.waitFor(() => expect(faceOf("hero").dataset.faceTouch).toBe(""), { timeout: 5000 });
+  await pageRests(true);
+  pointer(faceOf("hero"), "pointermove", middle(faceOf("hero")));
+  await frames(3);
+  expect(moving()).toEqual(["row"]);
+  await pageRests(false);
+  pointer(faceOf("hero"), "pointermove", middle(faceOf("hero")));
+  await moves("hero");
+});
+
+it("wakes for a press on a resting face, and the press counts", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  draw(HERO);
+  await moves("hero");
+  const hero = faceOf("hero");
+  await vi.waitFor(() => expect(hero.dataset.faceTouch).toBe(""), { timeout: 5000 });
+  const sent = vi.spyOn(Worker.prototype, "postMessage");
+  const said = () => sent.mock.calls.map(([message]: readonly unknown[]) => {
+    const { type, paused, input } = message as { type: string; paused?: boolean; input?: readonly unknown[] };
+    return String(input?.[0] ?? (paused === undefined ? type : type + " " + String(paused)));
+  });
+  const clock = createMotionController({ doc: document, win: window, idleFreezeMs: 200 });
+  try {
+    await vi.waitFor(() => expect(said()).toEqual(["pause true"]), { timeout: 5000 });
+    pointer(hero, "pointerdown", middle(hero), { buttons: 1 });
+    pointer(hero, "pointerup", middle(hero));
+    await frames(2);
+    expect(said().slice(0, 3)).toEqual(["pause true", "tap", "pause false"]);
+  } finally {
+    clock.dispose();
+  }
+});
+
+it("lets go of a held head when the page begins to rest", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  draw(HERO);
+  await moves("hero");
+  const hero = faceOf("hero");
+  await vi.waitFor(() => expect(hero.dataset.faceTouch).toBe(""), { timeout: 5000 });
+  vi.spyOn(hero, "setPointerCapture").mockImplementation(() => {});
+  const at = middle(hero);
+  pointer(hero, "pointerdown", at, { buttons: 1 });
+  pointer(document, "pointermove", { x: at.x + 30, y: at.y }, { buttons: 1 });
+  const sent = vi.spyOn(Worker.prototype, "postMessage");
+  await pageRests(true);
+  expect(sent.mock.calls.map(([message]: readonly unknown[]) => (message as { input?: readonly unknown[] }).input?.[0])).toContain("dragEnd");
 });
 
 it("hides the still face only once the canvas has its first picture", async () => {

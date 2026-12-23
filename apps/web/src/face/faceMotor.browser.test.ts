@@ -96,6 +96,19 @@ it("asks for no frame while it is paused, not even for an input, and goes on aft
   expect(await askedIn(20)).toBe(0);
 });
 
+it("keeps its picture and waits for no timer while it is paused at rest", async () => {
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  const cleared = vi.spyOn(globalThis, "clearTimeout");
+  await start({ ...HERO, state: "failed" });
+  await rests(timers);
+  const pending = timers.mock.results[timers.mock.calls.findIndex(([, ms]) => Number(ms) > 60_000)]!.value;
+  const drawn = vi.spyOn(OffscreenCanvasRenderingContext2D.prototype, "clearRect");
+  motor.pause(true);
+  expect(cleared).toHaveBeenCalledWith(pending);
+  expect(await askedIn(10)).toBe(0);
+  expect(drawn).not.toHaveBeenCalled();
+});
+
 it("does not draw a frame that looks like the last one", async () => {
   await start({ ...HERO, state: "connecting" });
   const drawn = vi.spyOn(OffscreenCanvasRenderingContext2D.prototype, "clearRect");

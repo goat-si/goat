@@ -15,6 +15,7 @@ import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import type { ThreadView } from "../host/store.ts";
+import { selectInboxCards } from "./inboxCards.ts";
 import { useWebT } from "../i18n/index.ts";
 import { answerCommandKey, clearUncertainAnswers, forgetClosedAnswers, settleAnswer } from "./uncertainAnswers.ts";
 
@@ -33,7 +34,6 @@ type Derived = ReturnType<typeof deriveThreadCached>;
 type InboxThread = { readonly open: Derived["openRequests"]; readonly items: Derived["requestItems"]; readonly caughtUp: boolean };
 // One entry per thread view, so an unchanged thread keeps its object (the seam caches v1's request lists by it).
 const entries = new WeakMap<ThreadView, InboxThread>();
-const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
 const EMPTY_VIEWS: Readonly<Record<string, ThreadView | undefined>> = {};
 
 function shallowRecordEqual<T>(a: Readonly<Record<string, T>>, b: Readonly<Record<string, T>>): boolean {
@@ -45,22 +45,6 @@ function shallowRecordEqual<T>(a: Readonly<Record<string, T>>, b: Readonly<Recor
     if (!Object.prototype.hasOwnProperty.call(b, k) || !Object.is(a[k], b[k])) return false;
   }
   return true;
-}
-
-/** Extracts the waiting cards (local and remote, keyed by threadKey) and their launcher parent chain, so unrelated card
- * churn never invalidates InboxBridge. */
-function selectInboxCards(allCards: Readonly<Record<string, ThreadCard>>): Readonly<Record<string, ThreadCard>> {
-  let out: Record<string, ThreadCard> | null = null;
-  for (const card of Object.values(allCards)) {
-    if (!waitsOnPerson(card)) continue;
-    for (let at: ThreadCard | undefined = card; at; at = at.parent ? allCards[threadKey(at.parent.threadId, at.machine)] : undefined) {
-      if (out === null) out = {};
-      const key = threadKey(at.id, at.machine);
-      if (out[key] !== undefined) break;
-      out[key] = at;
-    }
-  }
-  return out ?? EMPTY_CARDS;
 }
 
 const oldestFirst = (a: ThreadCard, b: ThreadCard) =>

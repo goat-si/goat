@@ -253,6 +253,7 @@ fn parent_status_covers_idle_interrupted_and_pending_human_requests() {
     card.needs_you = Some(NeedsYou {
         kind: RequestKind::Approval,
         summary: "Approve this command".into(),
+        request_id: None,
     });
     assert_eq!(
         run_status(&card, &fold, None),

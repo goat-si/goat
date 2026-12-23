@@ -362,6 +362,7 @@ pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
         card.needs_you = Some(NeedsYou {
             kind: request.kind.clone(),
             summary: clamp_chars(&request.summary, NEEDS_YOU_SUMMARY_MAX_CHARS),
+            request_id: NeedsYou::shared_request_id(&request.request_id),
         });
         return;
     }
@@ -385,7 +386,8 @@ pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
 
 /// The request counts on the card, derived from the fold: `openAsks` (open requests except the
 /// store's own `resend` holds and usage limits, the bot's needs-you strip only, docs/structure/71
-/// section 1) and `openResends` (open `resend` holds, absent when 0). Returns true when a count
+/// section 1) and `openResends` (open `resend` holds, absent when 0), and the other card fields the
+/// fold decides (`needsYou.requestId` among them). Returns true when one
 /// changed, e.g. for a card cached by a build older than a count (step 3h-2 `openResends`).
 pub fn refresh_counts(card: &mut ThreadCard, fold: &Fold) -> bool {
     let before = (
@@ -396,8 +398,17 @@ pub fn refresh_counts(card: &mut ThreadCard, fold: &Fold) -> bool {
         card.active_run_started_at.clone(),
         card.handoff_pending.clone(),
         card.effective_cwd.clone(),
+        needs_you_request_id(card),
     );
     card.effective_cwd = card.resolved_cwd_option();
+    // The card names the request its `needsYou` summarises (the newest open one, as in
+    // [refresh_status]), so a request already waiting when the host updates gets its id at load.
+    if let Some(needs_you) = card.needs_you.as_mut() {
+        needs_you.request_id = fold
+            .open_requests
+            .last()
+            .and_then(|r| NeedsYou::shared_request_id(&r.request_id));
+    }
     // C5-9: the card names the active run (absent when none), from the fold like the counts, so a
     // card cached by an older build is corrected wherever it is loaded.
     card.active_run_id = fold.active_run_id.clone();
@@ -446,5 +457,10 @@ pub fn refresh_counts(card: &mut ThreadCard, fold: &Fold) -> bool {
             card.active_run_started_at.clone(),
             card.handoff_pending.clone(),
             card.effective_cwd.clone(),
+            needs_you_request_id(card),
         )
+}
+
+fn needs_you_request_id(card: &ThreadCard) -> Option<RequestId> {
+    card.needs_you.as_ref().and_then(|n| n.request_id.clone())
 }

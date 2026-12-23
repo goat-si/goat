@@ -9,10 +9,20 @@ use crate::limits::{
     CARD_EXCERPT_MAX_CHARS, CARD_TITLE_MAX_CHARS, LATEST_RUN_REASON_MAX_CHARS,
     NEEDS_YOU_SUMMARY_MAX_CHARS,
 };
-use crate::log::Fold;
 use crate::model::{ModelSelection, ProviderInteractionMode, RuntimeMode};
 
+mod file;
+mod request;
+mod run_wait;
+mod title;
+
 pub use crate::goal::{ProviderGoal, ProviderGoalStatus};
+pub use file::{CardFile, LimitViolation};
+pub use request::*;
+pub use run_wait::*;
+pub use title::*;
+
+use file::check_chars;
 
 /// Compact in-memory summary of a host-managed background process currently running for a thread.
 /// Never persisted to disk; overlaid on `ThreadCard` by the owning host while active.
@@ -24,94 +34,6 @@ pub struct BackgroundProcessSummary {
     /// `"completion"` or `"monitor"`.
     pub mode: String,
     pub started_at: String,
-}
-
-crate::open_enum! {
-    pub enum TitleRegenerationOutcome {
-        Renamed => "renamed",
-        Unchanged => "unchanged",
-        Failed => "failed",
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct TitleRegeneration {
-    pub request_id: crate::RequestId,
-    #[serde(
-        deserialize_with = "regeneration_timestamp",
-        serialize_with = "serialize_regeneration_timestamp"
-    )]
-    #[schemars(regex(pattern = crate::serde_util::RFC3339_PATTERN))]
-    pub started_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct LastTitleRegeneration {
-    pub request_id: crate::RequestId,
-    pub outcome: TitleRegenerationOutcome,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "regeneration_message",
-        serialize_with = "serialize_regeneration_message"
-    )]
-    #[ts(optional)]
-    #[schemars(with = "String", length(max = 200))]
-    pub message: Option<String>,
-    #[serde(
-        deserialize_with = "regeneration_timestamp",
-        serialize_with = "serialize_regeneration_timestamp"
-    )]
-    #[schemars(regex(pattern = crate::serde_util::RFC3339_PATTERN))]
-    pub completed_at: String,
-}
-
-fn regeneration_timestamp<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    let value = String::deserialize(d)?;
-    if crate::serde_util::is_rfc3339(&value) {
-        Ok(value)
-    } else {
-        Err(serde::de::Error::custom("invalid timestamp"))
-    }
-}
-
-fn serialize_regeneration_timestamp<S: serde::Serializer>(
-    value: &str,
-    s: S,
-) -> Result<S::Ok, S::Error> {
-    if !crate::serde_util::is_rfc3339(value) {
-        return Err(serde::ser::Error::custom("invalid timestamp"));
-    }
-    s.serialize_str(value)
-}
-
-fn regeneration_message<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Option<String>, D::Error> {
-    let value = String::deserialize(d)?;
-    if value.chars().count() > crate::limits::NEEDS_YOU_SUMMARY_MAX_CHARS {
-        return Err(serde::de::Error::custom(
-            "title regeneration message too long",
-        ));
-    }
-    Ok(Some(value))
-}
-
-fn serialize_regeneration_message<S: serde::Serializer>(
-    value: &Option<String>,
-    s: S,
-) -> Result<S::Ok, S::Error> {
-    if value
-        .as_ref()
-        .is_some_and(|v| v.chars().count() > crate::limits::NEEDS_YOU_SUMMARY_MAX_CHARS)
-    {
-        return Err(serde::ser::Error::custom(
-            "title regeneration message too long",
-        ));
-    }
-    value.serialize(s)
 }
 
 crate::open_enum! {
@@ -242,66 +164,6 @@ crate::open_enum! {
     NeedsYou => "needs_you",
     Failed => "failed",
     }
-}
-
-crate::open_enum! {
-    /// What kind of human step a request needs.
-    pub enum RequestKind {
-    Approval => "approval",
-    Question => "question",
-    Signin => "signin",
-    /// A run settled as `unknown` waits for a person to choose resend or drop.
-    Resend => "resend",
-    /// A choice among options (v1 `goat_decision_request`). Silence never approves.
-    Decision => "decision",
-    /// A secret or one-time code the person types (Paper I3, v1 `SecretRequestCard`); the request
-    /// carries [crate::RequestSecret]. Listed and counted in the inbox (owner O-3).
-    Secret => "secret",
-    /// An agent asks a person to finish a step on its browser tab or desktop (lane P3-V stage 0,
-    /// v1 `PreviewHandoffs.ts`); the request carries [crate::RequestHandoff]. Counted, listed and
-    /// docked like `signin` (owner decision 2026-11-29: a separate kind, since it reads differently).
-    Handoff => "handoff",
-    /// The engine hit a usage limit (v1 `ChannelTaskNeedsYouKind` `usage_limit`,
-    /// channelWorkerObservation.ts:44-75). Shown only on the bot's needs-you strip: no attention
-    /// event, no notification, not in `openAsks` (docs/structure/71 section 1). Lane E opens it as a
-    /// thread-level request (`runId` null) from `EngineEvent::UsageLimited` and closes it
-    /// `withdrawn` when the limit clears.
-    UsageLimit => "usage_limit",
-    }
-}
-
-/// The open human request summarised on the card.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct NeedsYou {
-    pub kind: RequestKind,
-    /// At most [NEEDS_YOU_SUMMARY_MAX_CHARS] characters.
-    pub summary: String,
-}
-
-/// When a request has no `expiresAt`, a typed chat approval may answer it for this long after it
-/// opened (`openedAt`).
-pub const CHAT_APPROVAL_WINDOW_MS: i64 = 10 * 60 * 1000;
-
-/// The approval card a person saw when they typed a short approval ("yes", "승인") or denial
-/// ("no", "거절") into the composer (`send_chat_approval`). The host compares every field with
-/// its own open request inside the thread's actor and refuses on any difference, so a card that
-/// changed, was replaced or expired between render and send is never answered from chat.
-///
-/// - `approvalContentHash`: `"sha256:"` + lowercase hex SHA-256 of the UTF-8 JSON array
-///   `[requestId, kind, summary, context ?? "", itemId ?? "", expiresAt ?? ""]` (compact JSON,
-///   as `JSON.stringify` writes it).
-/// - `cardRevision`: the request's `openedAt` in Unix milliseconds (floor).
-/// - `expiresAtMs`: `expiresAt` in Unix milliseconds, or `openedAt` plus
-///   [CHAT_APPROVAL_WINDOW_MS] when the request has none.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatApprovalTargetBinding {
-    pub request_id: crate::ids::RequestId,
-    #[schemars(length(min = 1, max = 128))]
-    pub approval_content_hash: String,
-    pub card_revision: u64,
-    pub expires_at_ms: i64,
 }
 
 /// Derived by the store from local child cards (goat2 9f5e8d8), policy derived from v1: all five
@@ -471,113 +333,6 @@ crate::open_enum! {
         ToolsChanged => "tools_changed",
         KnownUnknown => "unknown",
     }
-}
-
-crate::open_enum! {
-    /// Reason the thread actor stopped writing.
-    pub enum FenceReason {
-        LogWriteFailed => "log_write_failed",
-    }
-}
-
-/// In-memory thread write fence.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ThreadFence {
-    pub at: crate::IsoDateTime,
-    pub reason: FenceReason,
-}
-
-crate::open_enum! {
-    /// [ProviderWait::state].
-    pub enum ProviderWaitState {
-        /// The engine said it is retrying the provider (Codex `error` with `willRetry`, Claude
-        /// `api_retry`); `failure` and `retry` say why and which attempt.
-        Retrying => "retrying",
-        /// No event from the engine for a while, with no tool, approval or background task
-        /// pending: the model may never answer. Stop still works; nothing else happens.
-        Silent => "silent",
-        /// The host's wait ran out (per-cause budget, or silence after a connection retry): the
-        /// run was stopped and failed with `failure`. Offer Retry and Change model.
-        Exhausted => "exhausted",
-    }
-}
-
-/// [ThreadCard::provider_wait]: the active run waits on its model (P0 2026-12-03 "A turn waits
-/// forever when the model never answers"; GOAT 1 `ProviderRetryStallWatch.ts`,
-/// `CodexAdapterV2.ts:4121` @ 916b5ccc1b2).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ProviderWait {
-    pub state: ProviderWaitState,
-    /// The run that waits (or, for `exhausted`, the run that failed).
-    pub run_id: RunId,
-    /// The cause: the provider's failure the engine is retrying, or the failure the run ended
-    /// with. Absent for `silent`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub failure: Option<crate::ProviderFailure>,
-    /// The engine's attempt (and its limit when it has one). Absent for `silent`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub retry: Option<crate::ProviderRetry>,
-    /// When this wait began (the first retry signal, or the last engine event before silence).
-    pub since: crate::IsoDateTime,
-    /// When the engine's next attempt is due, when it said so.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub next_retry_at: Option<crate::IsoDateTime>,
-    /// When the host gives up on this wait unless the model answers (absent for `exhausted`,
-    /// and for `silent`, which only informs).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub gives_up_at: Option<crate::IsoDateTime>,
-}
-
-crate::open_enum! {
-    /// [RunStartHold::reason]: why a queued run start waits for an active native turn to clear
-    /// (GOAT 1 `RunStartHoldReactor.ts`).
-    pub enum RunStartHoldReason {
-        UnownedTurn => "unowned_turn",
-        RestartSurvivor => "restart_survivor",
-    }
-}
-
-/// [ThreadCard::start_hold]: a queued start waits behind an active native turn in the engine
-/// (GOAT 1 `RunStartHold.ts`, `RunStartHoldReactor.ts`). In memory only: cleared when the held
-/// turn begins or finishes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RunStartHold {
-    pub run_id: RunId,
-    pub reason: RunStartHoldReason,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::serde_util::present_nonnull"
-    )]
-    #[ts(optional)]
-    #[schemars(with = "String")]
-    pub native_turn_id: Option<String>,
-}
-
-/// [ThreadCard::run_stop]: an interrupt/stop was requested for an active run and is waiting for
-/// the engine turn to settle (GOAT 1 `Orchestrator.ts` `run_interrupt_request`). In memory only:
-/// cleared when the run finishes or the session exits.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RunStopState {
-    pub run_id: RunId,
-    pub requested_at: crate::IsoDateTime,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::serde_util::present_nonnull"
-    )]
-    #[ts(optional)]
-    #[schemars(with = "crate::IsoDateTime")]
-    pub unresponsive_at: Option<crate::IsoDateTime>,
-    pub background: bool,
 }
 
 /// [ThreadCard::handoff_pending]: the pending move's handoff id.
@@ -1141,83 +896,6 @@ pub struct ThreadCard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cache_keep_warm: Option<crate::CacheKeepWarmStatus>,
-}
-
-/// `threads/<threadId>/card.json`: `{"v":1,"card":ThreadCard,"fold":Fold}`, replaced atomically. `v` is
-/// [crate::limits::CARD_FILE_PENDING_HANDOFF_VERSION] (2) while the fold holds a pending handoff
-/// ([CardFile::version_for]; C5-24). A card with a goal uses
-/// [crate::limits::CARD_FILE_GOAL_VERSION]; the card index row stores the same document.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct CardFile {
-    pub v: u32,
-    pub card: ThreadCard,
-    pub fold: Fold,
-}
-
-impl CardFile {
-    /// A card file at [CardFile::version_for_card] its card and fold.
-    pub fn new(card: ThreadCard, fold: Fold) -> Self {
-        Self {
-            v: Self::version_for_card(&card, &fold),
-            card,
-            fold,
-        }
-    }
-
-    /// `v` for a card file holding this fold: [crate::limits::CARD_FILE_BRANCH_VERSION] while
-    /// branch state is present, else [crate::limits::CARD_FILE_PENDING_HANDOFF_VERSION] while a
-    /// handoff is pending, else [crate::limits::CARD_FILE_FORMAT_VERSION].
-    pub fn version_for(fold: &Fold) -> u32 {
-        if fold.branch_state.is_some() {
-            crate::limits::CARD_FILE_BRANCH_VERSION
-        } else if fold.pending_handoff.is_some() {
-            crate::limits::CARD_FILE_PENDING_HANDOFF_VERSION
-        } else {
-            crate::limits::CARD_FILE_FORMAT_VERSION
-        }
-    }
-
-    /// Version a cached card and its fold: branch state (v4) wins over goal (v3), pending handoff
-    /// (v2), and baseline (v1).
-    pub fn version_for_card(card: &ThreadCard, fold: &Fold) -> u32 {
-        if fold.branch_state.is_some() {
-            crate::limits::CARD_FILE_BRANCH_VERSION
-        } else if card.goal.is_some() {
-            crate::limits::CARD_FILE_GOAL_VERSION
-        } else {
-            Self::version_for(fold)
-        }
-    }
-}
-
-/// A text field above its bound.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LimitViolation {
-    pub field: &'static str,
-    pub max: usize,
-    pub actual: usize,
-}
-
-impl std::fmt::Display for LimitViolation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} has {} characters, limit {}",
-            self.field, self.actual, self.max
-        )
-    }
-}
-
-impl std::error::Error for LimitViolation {}
-
-fn check_chars(field: &'static str, value: &str, max: usize) -> Result<(), LimitViolation> {
-    let actual = value.chars().count();
-    if actual > max {
-        Err(LimitViolation { field, max, actual })
-    } else {
-        Ok(())
-    }
 }
 
 impl ThreadCard {

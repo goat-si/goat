@@ -26,6 +26,7 @@ budgets than the baseline.
 | The Ready step asks for its spin after the hop | The engine skips its own spin when a full turn happened in the last 15 s |
 | The old 2D choreography, the z mark, the paired eye art and their helpers are removed from `packages/goat2-client` | The web face was their last user after goat2 retired the React Native app (#7118) |
 | The worker redraws when the browser gives a lost canvas back, and the still face shows in between | A resting face asks for no frame, so it stayed invisible after a restart of Chrome's GPU process. Swapping in the still face at every rest would jump: a failed, working or waiting face rests in another pose |
+| A face stops with the page's rest (#7150) by pausing the worker, and a state change during that shows the still picture | Pausing keeps the picture without a jump. A paused canvas cannot play the change, and it would go on showing the old state |
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
@@ -59,6 +60,7 @@ The commits named here are from before the rebase. They are one commit on goat2 
 NOT RUN: the packaged desktop app with its host. Safari and Firefox.
 
 ## Open Gaps
+- A face that stops with the page in the middle of a move keeps that pose until the page wakes, also a closed eye or a turned head.
 - The nod on send is not visible in the bot chat. Its only hero face belongs to the empty state, which leaves when the
   message appears.
 - The worker chunk is 0.1 KB below its limit, so the next addition to the engine's data needs room.
