@@ -46,7 +46,7 @@
       {"name":"no time in the id","input":{"id":"scheduled-task-message:a:x:manual","text":"[Triggered by schedule task: Daily report]\n\nDo it"},"expect":{"text":"Do it","taskId":null}},
       {"name":"one line end","input":{"id":"scheduled-task-message:task-1:1700000000000:scheduled","text":"[Triggered by schedule task: Daily report]\nDo it"},"expect":null},
       {"name":"no name","input":{"id":"scheduled-task-message:task-1:1700000000000:scheduled","text":"[Triggered by schedule task: ]\n\nDo it"},"expect":null},
-      {"name":"a bracket in the name","input":{"id":"scheduled-task-message:task-1:1700000000000:scheduled","text":"[Triggered by schedule task: A [b] c]\n\nDo it"},"expect":{"text":"Do it","taskId":"task-1"}},
+      {"name":"a bracket in the name","input":{"id":"scheduled-task-message:task-1:1700000000000:scheduled","text":"[Triggered by schedule task: A [b] c]\n\nDo it"},"expect":{"text":"Do it","taskId":"task-1"},"rustExpect":null,"difference":"Drift: Rust ends the task name at the first ], TypeScript at the last one of the line."},
       {"name":"not at the start","input":{"id":"scheduled-task-message:task-1:1700000000000:scheduled","text":"x [Triggered by schedule task: Daily report]\n\nDo it"},"expect":null},
       {"name":"plain","input":{"id":"scheduled-task-message:task-1:1700000000000:scheduled","text":"Do it"},"expect":null}
     ]

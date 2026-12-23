@@ -4,9 +4,8 @@
 use goat2_client_core::internal_delivery::{
     parse_legacy_automation_message_id, strip_legacy_automation_prefix,
 };
-use goat2_client_core::thread_control::{
-    ModelSelection, model_selections_match, output_text_indicates_failure,
-};
+use goat2_client_core::thread_control::{model_selections_match, output_text_indicates_failure};
+use goat2_contracts::model::ModelSelection;
 use serde_json::{Value, json};
 
 #[path = "support/golden.rs"]

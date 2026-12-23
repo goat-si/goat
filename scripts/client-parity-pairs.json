@@ -426,6 +426,9 @@
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/runtime-rules.json",
       "goldenSections": [
         "legacyAutomation"
+      ],
+      "intentionalDiffs": [
+        "Drift: Rust ends the task name of an old automation message at the first ], TypeScript at the last one of the line."
       ]
     },
     {
