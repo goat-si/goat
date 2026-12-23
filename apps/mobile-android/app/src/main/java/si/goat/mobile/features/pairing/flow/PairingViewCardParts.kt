@@ -6,8 +6,8 @@ import si.goat.mobile.R
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.view.Window
-import android.view.WindowManager
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -55,9 +55,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import si.goat.mobile.features.pairing.pairing.NotificationStatus
 import si.goat.mobile.features.pairing.pairing.PenIdentityState
+import si.goat.mobile.features.secrets.LocalSecretWindowGuard
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
-import java.util.WeakHashMap
 
 /** Stands in for the verification code until Android confirms `FLAG_SECURE` is active (#5667). */
 internal const val MASKED_PAIRING_CODE = "••• •••"
@@ -97,59 +97,34 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-private object WindowCaptureGuard {
-    private val refCounts = WeakHashMap<Window, Int>()
-    private val hadPriorFlag = WeakHashMap<Window, Boolean>()
+/** How long the window stays protected after the code left the page. The last frame with the code is on the display a little longer. */
+internal const val CODE_GONE_HOLD_MS = 500L
 
-    fun acquire(window: Window) {
-        val count = refCounts[window] ?: 0
-        if (count == 0) {
-            val alreadySecure =
-                (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
-            hadPriorFlag[window] = alreadySecure
-            if (!alreadySecure) {
-                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
-        }
-        refCounts[window] = count + 1
-    }
-
-    fun release(window: Window) {
-        val count = refCounts[window] ?: return
-        if (count <= 1) {
-            refCounts.remove(window)
-            val hadPrior = hadPriorFlag.remove(window) ?: false
-            if (!hadPrior) {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
-        } else {
-            refCounts[window] = count - 1
-        }
-    }
-}
+private val mainThread = Handler(Looper.getMainLooper())
 
 /**
  * Holds `FLAG_SECURE` while [active] so the 6-digit SAS code never appears in Android Recents or
- * screenshots (#5667). Returns `true` only once the window flag is confirmed (or in preview mode).
+ * screenshots (#5667), and [CODE_GONE_HOLD_MS] longer. Returns `true` only once the window flag is confirmed (or in preview mode).
  */
 @Composable
 internal fun rememberCaptureProtected(active: Boolean): Boolean {
     if (LocalInspectionMode.current) return true
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val guard = LocalSecretWindowGuard.current
     var attempt by remember { mutableIntStateOf(0) }
     val window = remember(context, attempt) { context.findActivity()?.window }
     var secured by remember { mutableStateOf(false) }
 
-    DisposableEffect(active, window, attempt) {
+    DisposableEffect(active, window, attempt, guard) {
         if (!active) {
             secured = false
             onDispose { }
         } else if (window != null) {
-            WindowCaptureGuard.acquire(window)
+            val protection = guard.acquire(window)
             secured = true
             onDispose {
-                WindowCaptureGuard.release(window)
+                mainThread.postDelayed(protection::close, CODE_GONE_HOLD_MS)
                 secured = false
             }
         } else {

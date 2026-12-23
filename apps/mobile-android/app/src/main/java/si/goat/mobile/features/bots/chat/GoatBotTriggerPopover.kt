@@ -339,6 +339,10 @@ internal fun rememberGoatBotComposerTriggerController(
                 viewModel.reportAttachmentError("No active bot or machine matches ${typed.handle}.")
                 return@send
             }
+            if (typed is GoatBotTypedAddress.Ambiguous) {
+                viewModel.reportAttachmentError(resources.getString(R.string.b28_bot_address_ambiguous, typed.handle))
+                return@send
+            }
             val effectiveTarget = targetBot ?: (typed as? GoatBotTypedAddress.Bot)?.target
             val outgoingText = if (typed is GoatBotTypedAddress.Bot) typed.text else slice.composerText
             if (effectiveTarget != null && GoatBotTriggerEngine.isSessionCommand(outgoingText)) {

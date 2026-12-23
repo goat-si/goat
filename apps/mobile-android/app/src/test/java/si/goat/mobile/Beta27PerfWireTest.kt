@@ -30,7 +30,6 @@ import si.goat.mobile.core.rpc.withLiveReasoning
 import si.goat.mobile.features.bots.botRosterExcerpt
 import si.goat.mobile.features.bots.chat.GoatBotCleanView
 import si.goat.mobile.features.bots.chat.GoatBotEntry
-import si.goat.mobile.features.bots.chat.KoreanAddressParticles
 import si.goat.mobile.features.liveview.overlay.LiveBrowserTabs
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ToolCallStatus
@@ -309,14 +308,6 @@ class Beta27PerfWireTest {
             assertEquals(listOf("<USER_REQUEST>\nkept: one", "<USER_REQUEST>\nkept: two"), shown)
         }
         assertEquals(listOf("one" to false, "two" to true), asked)
-    }
-
-    // ---- "@name" in Korean ----
-
-    @Test
-    fun theShortKoreanEndingsNameABotAsTheLongOnesDo() {
-        for (handle in listOf("GOAT에게", "GOAT에겐", "GOAT한텐", "GOAT한테는")) assertEquals(handle, "GOAT", KoreanAddressParticles.strip(handle))
-        for (handle in listOf("GOAT에게서", "에겐", "한텐")) assertNull(handle, KoreanAddressParticles.strip(handle))
     }
 
     private companion object {

@@ -1,7 +1,6 @@
 package si.goat.mobile.features.pairing.flow
 
 import android.Manifest
-import android.os.Build
 import androidx.activity.compose.BackHandler
 import si.goat.mobile.navigation.GoatBeforeRemove
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -121,7 +120,8 @@ fun PairingRouteScreen(
         vm.onCameraPermissionResult(granted, canAskAgain = granted || PairingPlatform.cameraCanAskAgain(context))
     }
     val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) vm.onNotificationStatus(NotificationStatus.ENABLED) else PairingPlatform.openAppSettings(context)
+        // A refusal is an answer. The settings open only when the person taps the button again and Android no longer asks.
+        vm.onNotificationStatus(if (granted) NotificationStatus.ENABLED else PairingPlatform.notificationStatus(context))
     }
 
     LaunchedEffect(vm) {
@@ -244,7 +244,7 @@ fun PairingRouteScreen(
                     onResume = if (state.penResumeAvailable) vm::onPenResume else null,
                     onOpenSettings = { PairingPlatform.openAppSettings(context) },
                     onEnableNotifications = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && state.notificationStatus == NotificationStatus.UNDETERMINED) {
+                        if (state.notificationStatus == NotificationStatus.UNDETERMINED && PairingPlatform.canAskForNotifications(context)) {
                             // This is the question, so the automatic one does not follow it.
                             prepareAlertPermission(context, automatic = false)
                             notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)

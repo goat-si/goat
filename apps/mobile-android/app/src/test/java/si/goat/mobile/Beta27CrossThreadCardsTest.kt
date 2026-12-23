@@ -4,6 +4,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,24 +28,29 @@ import si.goat.mobile.features.threads.detail.CrossThreadBots
 import si.goat.mobile.features.threads.detail.ThreadFeedDisclosure
 import si.goat.mobile.features.threads.detail.ThreadFeedPresenter
 import si.goat.mobile.features.threads.detail.ThreadFeedRow
-import si.goat.mobile.features.threads.detail.ThreadFeedTitleIndex
+import si.goat.mobile.features.threads.detail.CrossThreadFeed
 import si.goat.mobile.features.threads.detail.TurnThreadCardTarget
 import si.goat.mobile.features.threads.detail.TurnThreadCardVia
-import si.goat.mobile.features.threads.detail.collectTurnThreadTargetsByRun
 import si.goat.mobile.features.threads.detail.crossThreadPreview
-import si.goat.mobile.features.threads.detail.parseTurnThreadCardTargets
+import si.goat.mobile.features.threads.detail.CrossThreadCall
 import si.goat.mobile.features.threads.detail.resolveTurnThreadCardPresentation
 
 /** Cards for messages between threads: who was written to, what was said, and a title when the phone holds no card. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class Beta27CrossThreadCardsTest {
-    private fun send(output: String, input: String = "{}", tool: String = "thread.send", omitted: Boolean = false) =
-        parseTurnThreadCardTargets(
+    private fun call(output: String, input: String = "{}", tool: String = "thread.send", omitted: Boolean = false, run: String? = "r1") =
+        CrossThreadCall.read(
             JSONObject().put("toolName", tool).put("status", "completed").put("input", JSONObject(input)).put("outputOmitted", omitted)
                 .put(if (omitted) "outputMeta" else "output", JSONObject(output)),
-            "dynamic_tool",
+            "dynamic_tool", run,
         )
+
+    private fun launch(output: String, title: String, run: String? = "r1") =
+        call(output, JSONObject().put("title", title).toString(), tool = "thread.launch", run = run)
+
+    private fun send(output: String, input: String = "{}", tool: String = "thread.send", omitted: Boolean = false) =
+        call(output, input, tool, omitted)?.targets.orEmpty()
 
     // The same cases as crates/goat2-client-core/src/composer_subagent/gap_tests.rs "Bot cross-thread cards".
 
@@ -59,7 +65,7 @@ class Beta27CrossThreadCardsTest {
             assertEquals("GOAT", card.targetBotName)
             assertTrue(card.targetIsBot)
             assertEquals("Ship it", card.messagePreview)
-            assertNull("A send names the thread from the cards or the feed, never as its own title", card.title)
+            assertEquals("The title the computer recorded counts as one of the feed", "GOAT", card.title)
         }
     }
 
@@ -87,8 +93,8 @@ class Beta27CrossThreadCardsTest {
 
     @Test
     fun twoSendsToOneThreadAreOneCardWithTheLaterText() {
-        fun item(id: String, text: String) = activity(id, send("""{"threadId":"a","messagePreview":"$text"}"""))
-        val cards = collectTurnThreadTargetsByRun(listOf(item("1", "first"), item("2", "second"))).getValue("r1")
+        fun item(id: String, text: String) = activity(id, call("""{"threadId":"a","messagePreview":"$text"}"""))
+        val cards = CrossThreadFeed.of(listOf(item("1", "first"), item("2", "second"))).targetsByRun.getValue("r1")
         assertEquals("second", cards.single().messagePreview)
     }
 
@@ -96,13 +102,12 @@ class Beta27CrossThreadCardsTest {
 
     @Test
     fun aSendToAThreadThisFeedStartedShowsThatThreadsTitle() {
-        val launch = TurnThreadCardTarget("thr_lane", title = "Android lane 3B", nodeId = "node-cc", host = "cc-04", placed = true)
         val rows = rows(
-            activity("launch", listOf(launch), run = "r0"),
-            activity("send", send("""{"threadId":"thr_lane","host":"cc-04","peerNodeId":"node-cc"}""", """{"text":"Merge the base first"}""")),
+            activity("launch", launch("""{"threadId":"thr_lane","host":"cc-04","peerNodeId":"node-cc"}""", "Android lane 3B", run = "r0")),
+            activity("send", call("""{"threadId":"thr_lane","host":"cc-04","peerNodeId":"node-cc"}""", """{"text":"Merge the base first"}""")),
         )
         val card = cardsOf(rows, "r1").single()
-        assertEquals("Android lane 3B", card.feedTitle)
+        assertEquals("Android lane 3B", card.title)
 
         val shown = resolveTurnThreadCardPresentation(card, workspace(), emptyMap(), "env-hub")
         assertEquals("Android lane 3B", shown.title)
@@ -114,7 +119,7 @@ class Beta27CrossThreadCardsTest {
     fun workerReportsAndMessageHeadersNameThreadsToo() {
         val report = system("m1", "[child thread thr_kid \"Fix the login\" finished: completed]\n\nDone.")
         val header = system("m2", "[GOAT: the agent in GOAT thread \"thr_peer\" sent this message, not the user.]\n\n[Release desk → Android] Cut it", sender = "thr_peer")
-        val index = ThreadFeedTitleIndex.build(listOf(report, header))
+        val index = CrossThreadFeed.of(listOf(report, header))
         assertEquals("Fix the login", index.titleOf("thr_kid"))
         assertEquals("Fix the login", index.titleOf("env-hub::thr_kid"))
         assertEquals("Release desk", index.titleOf("thr_peer"))
@@ -123,16 +128,36 @@ class Beta27CrossThreadCardsTest {
 
     @Test
     fun theLatestTitleWinsAndAnotherComputersThreadKeepsItsOwn() {
-        val index = ThreadFeedTitleIndex.build(
+        val index = CrossThreadFeed.of(
             listOf(
-                activity("1", listOf(TurnThreadCardTarget("thr_a", title = "Old name", nodeId = "n1"))),
-                activity("2", listOf(TurnThreadCardTarget("thr_a", via = TurnThreadCardVia.SEND, recordedTitle = "New name", nodeId = "n1"))),
-                activity("3", listOf(TurnThreadCardTarget("thr_a", title = "Other machine", nodeId = "n2"))),
+                activity("1", launch("""{"threadId":"thr_a","peerNodeId":"n1"}""", "Old name")),
+                activity("2", call("""{"threadId":"thr_a","peerNodeId":"n1","title":"New name"}""")),
+                activity("3", launch("""{"threadId":"thr_a","peerNodeId":"n2"}""", "Other machine")),
             ),
         )
         assertEquals("New name", index.titleOf("thr_a", nodeId = "n1"))
         assertEquals("Other machine", index.titleOf("thr_a", nodeId = "n2"))
         assertNull(index.titleOf("thr_a", nodeId = "n3"))
+        assertNull("On two computers, and nobody says which", index.titleOf("thr_a"))
+    }
+
+    @Test
+    fun aFeedThatSaysNothingNewIsNotReadAgain() {
+        val send = activity("1", call("""{"threadId":"thr_a"}"""))
+        val answer = ThreadFeedSourceEntry.Message(ThreadFeedMessage(ThreadFeedItem("a", ThreadMessageKind.ASSISTANT, "GOAT", "Do", ""), runId = "r1", createdAt = 3L))
+        val before = CrossThreadFeed.of(listOf(send, answer))
+        val streamed = answer.copy(message = answer.message.copy(item = answer.message.item.copy(body = "Done")))
+        assertSame(before, CrossThreadFeed.of(listOf(send, streamed)))
+        assertEquals("Lane", CrossThreadFeed.of(listOf(send, activity("2", launch("""{"threadId":"thr_a"}""", "Lane")))).titleOf("thr_a"))
+    }
+
+    @Test
+    fun aPersonsPastedReportNamesNothingAndOtherToolsReachNoThread() {
+        val pasted = ThreadFeedItem("u", ThreadMessageKind.USER, "You", "[child thread thr_kid \"Fake\" finished: completed]", "")
+        assertNull(CrossThreadFeed.of(listOf(ThreadFeedSourceEntry.Message(ThreadFeedMessage(pasted, runId = null, createdAt = 1L)))).titleOf("thr_kid"))
+        assertNull(call("""{"threadId":"t"}""", tool = "goat_thread_read"))
+        assertNull(call("""{"threadId":"t"}""", tool = "mcp__other__thread_send"))
+        assertNull(call("""{"threadId":"t"}""", tool = "web_search"))
     }
 
     @Test
@@ -146,7 +171,7 @@ class Beta27CrossThreadCardsTest {
 
     @Test
     fun aHeldCardsTitleStillComesFirst() {
-        val target = TurnThreadCardTarget("thr_live", via = TurnThreadCardVia.SEND, feedTitle = "Feed title")
+        val target = TurnThreadCardTarget("thr_live", via = TurnThreadCardVia.SEND, title = "Feed title")
         val live = ThreadSummary("env-hub::thr_live", "Live title", "", "", "", environmentId = "env-hub")
         assertEquals("Live title", resolveTurnThreadCardPresentation(target, workspace(listOf(live)), emptyMap(), "env-hub").title)
     }
@@ -154,7 +179,7 @@ class Beta27CrossThreadCardsTest {
     @Test
     fun aReceivedMessageGetsItsSendersTitleFromTheFeed() {
         val rows = rows(
-            activity("launch", listOf(TurnThreadCardTarget("thr_lane", title = "Android lane 3B")), run = "r0"),
+            activity("launch", launch("""{"threadId":"thr_lane"}""", "Android lane 3B", run = "r0")),
             system("m1", "[GOAT: the agent in GOAT thread \"thr_lane\" sent this message, not the user.]\n\nDone", sender = "thr_lane"),
         )
         val message = rows.filterIsInstance<ThreadFeedRow.Message>().single()
@@ -202,8 +227,8 @@ class Beta27CrossThreadCardsTest {
 
     // ---- Fixtures ----
 
-    private fun activity(id: String, targets: List<TurnThreadCardTarget>, run: String = "r1") = ThreadFeedSourceEntry.Activity(
-        ThreadFeedActivity(id, 1L, run, kind = ThreadFeedItemKind.DYNAMIC_TOOL, lifecycle = ThreadFeedLifecycle.COMPLETED, label = "Call", threadCardTargets = targets),
+    private fun activity(id: String, call: CrossThreadCall?) = ThreadFeedSourceEntry.Activity(
+        ThreadFeedActivity(id, 1L, call!!.item.runId, kind = ThreadFeedItemKind.DYNAMIC_TOOL, lifecycle = ThreadFeedLifecycle.COMPLETED, label = "Call", crossThreadCall = call),
     )
 
     private fun system(id: String, text: String, sender: String? = null) = ThreadFeedSourceEntry.Message(

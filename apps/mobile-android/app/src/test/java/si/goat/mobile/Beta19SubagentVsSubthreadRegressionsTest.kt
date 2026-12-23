@@ -38,7 +38,7 @@ import si.goat.mobile.features.threads.detail.ThreadFeedRow
 import si.goat.mobile.features.threads.detail.ThreadFeedSourceResolver
 import si.goat.mobile.features.threads.detail.TurnThreadCardTarget
 import si.goat.mobile.features.threads.detail.TurnThreadCardVia
-import si.goat.mobile.features.threads.detail.parseTurnThreadCardTargets
+import si.goat.mobile.features.threads.detail.CrossThreadCall
 import si.goat.mobile.features.threads.detail.resolveTurnThreadCardPresentation
 import si.goat.mobile.navigation.GoatThreadRef
 
@@ -71,19 +71,19 @@ class Beta19SubagentVsSubthreadRegressionsTest {
             .put(
                 "outputMeta",
                 JSONObject()
-                    .put("taskId", "thr_omitted_agent")
+                    .put("taskId", "task_on_linux")
+                    .put("threadId", "thr_omitted_agent")
                     .put("host", "Linux Box")
                     .put("peerNodeId", "peer-linux"),
             )
 
-        val targets = parseTurnThreadCardTargets(omittedTask, "dynamic_tool")
+        val targets = CrossThreadCall.read(omittedTask, "dynamic_tool", "r1")?.targets.orEmpty()
         assertEquals(1, targets.size)
         assertEquals("thr_omitted_agent", targets[0].threadId)
         assertEquals(ThreadChildKind.SUBAGENT, targets[0].childKind)
         assertEquals("Persisted Remote Audit", targets[0].title)
         assertEquals("Linux Box", targets[0].host)
         assertEquals("peer-linux", targets[0].nodeId)
-        assertTrue(targets[0].placed)
 
         val omittedMany = JSONObject()
             .put("id", "dt-omitted-many")
@@ -100,7 +100,7 @@ class Beta19SubagentVsSubthreadRegressionsTest {
                         .put(JSONObject().put("threadId", "thr_m2").put("title", "Lane 2")),
                 ),
             )
-        val manyTargets = parseTurnThreadCardTargets(omittedMany, "dynamic_tool")
+        val manyTargets = CrossThreadCall.read(omittedMany, "dynamic_tool", "r1")?.targets.orEmpty()
         assertEquals(listOf("thr_m1", "thr_m2"), manyTargets.map { it.threadId })
         assertTrue(manyTargets.all { it.childKind == ThreadChildKind.SUBTHREAD })
     }
@@ -341,7 +341,7 @@ class Beta19SubagentVsSubthreadRegressionsTest {
             .put("targetThreadId", "thr_pref")
             .put("targetMachine", JSONObject().put("nodeId", "machine-node-1").put("name", "Studio"))
             .put("targetPeerNodeId", "peer-node-fallback")
-        assertEquals("machine-node-1", parseTurnThreadCardTargets(tcObj, "thread_created").single().nodeId)
+        assertEquals("machine-node-1", CrossThreadCall.read(tcObj, "thread_created", "r1")?.targets.orEmpty().single().nodeId)
 
         // 2. Runless items do not clump across turns
         val runlessTc = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
@@ -379,7 +379,7 @@ class Beta19SubagentVsSubthreadRegressionsTest {
                 .put("status", "completed")
                 .put("toolName", toolName)
                 .put("output", JSONObject().put("threadId", "thr_$toolName"))
-            val parsed = parseTurnThreadCardTargets(obj, "dynamic_tool")
+            val parsed = CrossThreadCall.read(obj, "dynamic_tool", "r1")?.targets.orEmpty()
             assertEquals("Alias $toolName must parse", 1, parsed.size)
             assertEquals("Alias $toolName kind mismatch", expectedKind, parsed[0].childKind)
         }
@@ -390,7 +390,7 @@ class Beta19SubagentVsSubthreadRegressionsTest {
             .put("toolName", "goat.call")
             .put("input", JSONObject().put("name", "task.create").put("arguments", JSONObject().put("title", "Wrapped")))
             .put("output", JSONObject().put("threadId", "thr_wrap_na"))
-        assertEquals(ThreadChildKind.SUBAGENT, parseTurnThreadCardTargets(wrappedNameArgs, "dynamic_tool").single().childKind)
+        assertEquals(ThreadChildKind.SUBAGENT, CrossThreadCall.read(wrappedNameArgs, "dynamic_tool", "r1")?.targets.orEmpty().single().childKind)
 
         // 5. Launched subthread with empty launchedByKind at depth 0 still classifies as SUBTHREAD
         val legacyLaunched = ThreadSummary("thr_legacy_launch", "Legacy Launch", "goat", "Hub Mac", "1m")

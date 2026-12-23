@@ -296,8 +296,21 @@ val botFaceRequiredUniFfiExports = listOf(
     "func_bot_face_rest",
     "func_bot_face_size_rule",
 )
+// Messages between threads and typed bot addresses (#7173, cross_thread_ffi).
+val crossThreadRequiredUniFfiExports = listOf(
+    "constructor_feedthreadtitleindexhandle_new",
+    "method_feedthreadtitleindexhandle_title_of",
+    "func_collect_cross_thread_targets",
+    "func_read_typed_bot_address",
+    "func_find_addressed_bot",
+    "func_korean_address",
+    "func_format_bot_handle",
+    "func_bot_mention_aliases",
+    "func_bot_chat_context_record",
+    "func_bot_recipient_context_record",
+)
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
-    remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports
+    remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 fun missingWave20UniFfiExports(file: File?): List<String> {
     if (file == null || !file.isFile) return requiredUniFfiExports
