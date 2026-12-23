@@ -31,27 +31,27 @@ internal class RemoteVaultText(private val ko: Boolean, targetMachine: String?) 
     private val machine = targetMachine ?: t("대상 컴퓨터", "the target computer")
 
     fun saved(host: String) =
-        t("이 항목은 $host에 저장돼 있어요. 지금 작업은 $machine에서 하고 있어요.", "Saved on $host. This task is running on $machine.")
-    fun runThere(host: String) = t("$host에서 실행", "Run on $host")
-    fun sendOnce(host: String) = t("$host에서 1회 전달", "Send once from $host")
+        t("이 항목은 ${host}에 저장돼 있어요. 지금 작업은 ${machine}에서 하고 있어요.", "Saved on $host. This task is running on $machine.")
+    fun runThere(host: String) = t("${host}에서 실행", "Run on $host")
+    fun sendOnce(host: String) = t("${host}에서 1회 전달", "Send once from $host")
     val enterHere = t("직접 입력", "Enter it here")
 
     fun done(action: RemoteVaultAction, host: String) = when (action) {
-        RemoteVaultAction.RUN_THERE -> t("이 단계를 $host에서 실행하라고 에이전트에게 알렸어요.", "The agent was told to run this step on $host.")
-        RemoteVaultAction.SEND_ONCE -> t("$host에서 한 번 보냈어요. $machine에는 저장하지 않아요.", "Sent once from $host. $machine does not save it.")
+        RemoteVaultAction.RUN_THERE -> t("이 단계를 ${host}에서 실행하라고 에이전트에게 알렸어요.", "The agent was told to run this step on $host.")
+        RemoteVaultAction.SEND_ONCE -> t("${host}에서 한 번 보냈어요. ${machine}에는 저장하지 않아요.", "Sent once from $host. $machine does not save it.")
     }
 
     fun failed(failure: RemoteVaultFailure, host: String) = when (failure) {
         RemoteVaultFailure.APPROVE_THERE -> t(
-            "$host의 GOAT 창이나 $host에 연결된 휴대폰에서 이 요청을 열고 전달해 주세요.",
+            "${host}의 GOAT 창이나 ${host}에 연결된 휴대폰에서 이 요청을 열고 전달해 주세요.",
             "Open this request in the GOAT window on $host, or on a phone paired with $host, and send it from there.",
         )
         RemoteVaultFailure.ITEM_CHANGED -> t(
-            "$host에 이 항목이 없거나 여기서 쓸 수 없어요. 아무것도 보내지 않았어요.",
+            "${host}에 이 항목이 없거나 여기서 쓸 수 없어요. 아무것도 보내지 않았어요.",
             "$host no longer has this item, or it cannot be used here. Nothing was sent.",
         )
         RemoteVaultFailure.REQUEST_CLOSED -> t("요청이 바뀌었거나 이미 끝났어요.", "This request changed or is already closed.")
-        RemoteVaultFailure.OUTDATED -> t("$host와 $machine의 GOAT를 업데이트하면 쓸 수 있어요.", "Update GOAT on $host and $machine to use this.")
+        RemoteVaultFailure.OUTDATED -> t("${host}와 ${machine}의 GOAT를 업데이트하면 쓸 수 있어요.", "Update GOAT on $host and $machine to use this.")
         RemoteVaultFailure.UNKNOWN -> t(
             "이미 보냈을 수도 있어요. 다시 누르기 전에 작업을 확인해 주세요.",
             "It may have been sent. Check the task before you try again.",

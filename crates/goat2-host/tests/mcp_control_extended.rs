@@ -34,7 +34,7 @@ use goat2_host::store::LaneAStore;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
-const EXTENDED_PATHS: [&str; 13] = [
+const EXTENDED_PATHS: [&str; 14] = [
     "environment.settings_schema",
     "bot.list",
     "bot.read",
@@ -575,7 +575,10 @@ async fn describe_discovers_all_twelve_extended_control_paths() {
         ),
         ("mcp_server", vec!["mcp_server.list", "mcp_server.status"]),
         ("skill", vec!["skill.list", "skill.set_enabled"]),
-        ("secret", vec!["secret.list", "secret.fetch", "secret.locate_peer_vault"]),
+        (
+            "secret",
+            vec!["secret.list", "secret.fetch", "secret.locate_peer_vault"],
+        ),
         ("channel", vec!["channel.list", "channel.status"]),
         ("environment", vec!["environment.settings_schema"]),
     ] {

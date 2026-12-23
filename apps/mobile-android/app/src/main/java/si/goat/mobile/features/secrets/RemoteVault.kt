@@ -44,10 +44,10 @@ internal fun mayUseRemoteVault(kind: InboxSecretKind, oneTimeCode: Boolean, deli
 /** An item is one value without a user name, so it would fill only half of a login. */
 internal fun maySendRemoteVaultItem(kind: InboxSecretKind): Boolean = kind == InboxSecretKind.SECRET
 
-internal enum class RemoteVaultAction { RUN_THERE, SEND_ONCE }
+enum class RemoteVaultAction { RUN_THERE, SEND_ONCE }
 
 /** Why it did not happen. Only [UNKNOWN] leaves open whether the item was sent. */
-internal enum class RemoteVaultFailure {
+enum class RemoteVaultFailure {
     APPROVE_THERE, ITEM_CHANGED, REQUEST_CLOSED, OUTDATED, UNKNOWN, FAILED;
 
     companion object {
@@ -63,7 +63,7 @@ internal enum class RemoteVaultFailure {
 }
 
 /** The connected computer passes a call on to the thread's one or, when the item is in its own Vault, sends the item itself. */
-internal interface RemoteVaultCalls {
+interface RemoteVaultCalls {
     /** Empty when no machine has one, and when the host is too old to ask. */
     suspend fun locate(path: SecretAnswerPath, requestId: String, origin: String): List<RemoteVaultItem>
 

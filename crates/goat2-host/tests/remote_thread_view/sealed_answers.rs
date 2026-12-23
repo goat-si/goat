@@ -443,12 +443,13 @@ async fn only_a_listed_phone_with_a_key_gets_an_offer() {
 }
 
 /// Every frame about secrets, with the reason an agent run gets. A new frame fails here until it is added.
-const SECRET_FRAMES: [(&str, &str); 7] = [
+const SECRET_FRAMES: [(&str, &str); 8] = [
     ("answer_secret_envelope", "not_available"),
     ("answer_secret_request", "not_allowed"),
     ("create_secret", "not_allowed"),
     ("list_secrets", "not_allowed"),
     ("open_secret_intake", "not_available"),
+    ("remote_vault", "not_available"),
     ("revoke_secret", "not_allowed"),
     ("rotate_secret", "not_allowed"),
 ];
@@ -462,7 +463,8 @@ async fn an_agent_run_can_use_no_command_about_secrets() {
         for machine in [None, Some(remote())] {
             let mut frame = json!({"type": kind, "reqId": "r", "clientRequestId": "c", "threadId": asked.thread,
                 "requestId": asked.request, "answer": {"type": "save", "secret": SECRET_CANARY}, "envelope": envelope,
-                "id": "sec_1", "name": "TOKEN", "scope": "global", "value": SECRET_CANARY});
+                "id": "sec_1", "name": "TOKEN", "scope": "global", "value": SECRET_CANARY,
+                "action": {"type": "run_there", "vaultHost": {"nodeId": "a", "name": "A"}, "itemId": "sec_1"}});
             if let Some(machine) = machine {
                 frame["machine"] = machine;
             }

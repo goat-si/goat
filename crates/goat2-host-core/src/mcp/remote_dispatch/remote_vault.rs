@@ -1,19 +1,16 @@
 //! Vault items across machines, over /mesh/rpc: asking the linked machines, answering them, and sending an item once.
 //! The rules are in goat2_host_mesh::remote_vault.
 
-use goat2_contracts::{ClientFrame, CommandError, CommandValue, RemoteVaultItem, RemoteVaultReply};
+use goat2_contracts::{CommandError, RemoteVaultItem, RemoteVaultReply};
 use goat2_host_mesh::remote_vault::{
-    WithoutPerson, accept, describe,
-    send::{Link, Order, VaultPlace, send_once},
+    WithoutPerson, describe,
+    peer::{self, command_error_of},
+    send::{Order, VaultPlace},
 };
 use goat2_host_mesh::secret_intake::command::refusal;
-use goat2_host_peer::peer::{MESH_CAP_REMOTE_VAULT, MESH_CAP_UI_SECRET_ENVELOPES};
-use goat2_host_peer::rpc::{EnvelopeDevice, VaultAskerProtection, VaultPeerCall};
+use goat2_host_peer::rpc::{VaultAskerProtection, VaultPeerCall};
 
 use super::*;
-
-/// A machine that is asleep must not hold up the others for long.
-const LOCATE_WAIT: Duration = Duration::from_secs(4);
 
 /// Whether the Vault fence holds for every agent of this machine. No session is fenced yet, so nothing may be sent
 /// without a person.
@@ -21,42 +18,10 @@ fn vault_fence_enforced() -> bool {
     false
 }
 
-fn command_error_of(result: SurfaceResult) -> CommandError {
-    match result {
-        SurfaceResult::Error { error } => CommandError {
-            code: error.code,
-            reason: error.reason,
-            message: error.message,
-            retryable: error.retryable,
-            details: None,
-        },
-        _ => crate::api::command_error(crate::api::Reason::Internal, "Invalid peer answer"),
-    }
-}
-
-/// One Vault call to the machine with this device id, on a connection that proved it is that machine.
-async fn vault_call(
-    host: &Host,
-    device_id: &str,
-    call: VaultPeerCall,
-) -> Result<Value, CommandError> {
-    let client = open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), device_id)
+async fn connect(host: &Host, machine: &str) -> Result<PeerRpcClient, CommandError> {
+    open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), machine)
         .await
-        .map_err(command_error_of)?;
-    if client.peer_device_id != device_id || !client.supports(MESH_CAP_REMOTE_VAULT) {
-        return Err(refusal(
-            ErrorCode::FailedPrecondition,
-            "remote_outdated",
-            &format!("Update GOAT 2 on {}", client.peer_name),
-        ));
-    }
-    let (response, _, _) = send_peer_rpc(client, PeerRpcBody::VaultPeer { call })
-        .await
-        .map_err(command_error_of)?;
-    match response.into_surface() {
-        SurfaceResult::Ok { value, .. } => Ok(value),
-        other => Err(command_error_of(other)),
-    }
+        .map_err(command_error_of)
 }
 
 /// The items one machine has for a site.
@@ -66,21 +31,7 @@ pub(crate) async fn locate_on(
     name: &str,
     canonical_origin: &str,
 ) -> Result<Vec<RemoteVaultItem>, CommandError> {
-    let call = VaultPeerCall::Locate {
-        canonical_origin: canonical_origin.to_owned(),
-    };
-    let value = tokio::time::timeout(LOCATE_WAIT, vault_call(host, device_id, call))
-        .await
-        .map_err(|_| {
-            refusal(
-                ErrorCode::Unavailable,
-                "peer_unreachable",
-                &format!("{name} did not answer in time"),
-            )
-        })??;
-    let items: Vec<RemoteVaultItem> = serde_json::from_value(value)
-        .map_err(|_| refusal(ErrorCode::Internal, "remote_error", "Invalid Vault answer"))?;
-    Ok(accept(items, canonical_origin, device_id, name))
+    peer::locate(connect(host, device_id), device_id, name, canonical_origin).await
 }
 
 /// Asks every linked machine at once. Nothing is kept, so an item that was removed is not named again.
@@ -92,19 +43,12 @@ pub async fn locate_remote_vault_items(host: &Host, canonical_origin: &str) -> R
         .map(|links| links.bound_members())
         .unwrap_or_default();
     let asked = machines.iter().map(|(_, device, name)| async move {
-        (name, locate_on(host, device, name, canonical_origin).await)
+        (
+            name.clone(),
+            locate_on(host, device, name, canonical_origin).await,
+        )
     });
-    let mut reply = RemoteVaultReply {
-        items: Vec::new(),
-        not_reached: Vec::new(),
-    };
-    for (name, answer) in futures_util::future::join_all(asked).await {
-        match answer {
-            Ok(items) => reply.items.extend(items),
-            Err(_) => reply.not_reached.push(name.clone()),
-        }
-    }
-    reply
+    peer::collect(asked).await
 }
 
 /// Asks the machine that has the item to send it, without a person there.
@@ -125,18 +69,20 @@ pub(crate) async fn ask_to_send(
         canonical_origin: order.canonical_origin,
         protection,
     };
-    vault_call(host, vault_host, call).await.map(|_| ())
+    peer::vault_call(connect(host, vault_host).await?, vault_host, call)
+        .await
+        .map(|_| ())
 }
 
 /// Answers another machine's Vault call.
 pub(super) async fn serve(
     host: &Host,
-    peer: &Peer,
+    from: &Peer,
     access: Option<&Arc<PeerAccess>>,
     call: VaultPeerCall,
 ) -> SurfaceResult {
     // Checked here too, for callers without the stream gate.
-    if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads))
+    if !access.is_some_and(|a| a.peer_may(&from.node_id, PeerCapability::ControlThreads))
         || !call.is_well_formed()
     {
         return SurfaceResult::err(
@@ -163,7 +109,7 @@ pub(super) async fn serve(
                 item_id,
                 canonical_origin,
             };
-            send_without_person(host, &peer.node_id, order, protection)
+            send_without_person(host, &from.node_id, order, protection)
                 .await
                 .map(|()| json!({}))
         }
@@ -231,89 +177,21 @@ pub(crate) async fn send_vault_item(
                 "This machine has no Pen identity",
             )
         })?;
-    let client = open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), asker)
-        .await
-        .map_err(command_error_of)?;
-    if asker != client.peer_device_id && asker != client.peer_node_id {
-        return Err(refusal(
-            ErrorCode::FailedPrecondition,
-            "identity_changed",
-            "The other machine's identity changed, so nothing was sent",
-        ));
-    }
-    if !client.supports(MESH_CAP_UI_SECRET_ENVELOPES) || !client.supports(MESH_CAP_REMOTE_VAULT) {
-        return Err(refusal(
-            ErrorCode::FailedPrecondition,
-            "remote_outdated",
-            &format!("Update GOAT 2 on {}", client.peer_name),
-        ));
-    }
-    let node = client.peer_node_id.clone();
-    // The asker takes a value for a phone's answer unless this identity is the one of the running Pen session.
-    let trusted = host
-        .inner
-        .secrets
-        .memory()
-        .peer_access()
-        .is_some_and(|access| {
-            access.self_id() == me.node_id()
-                && access.peer_may(&node, goat2_host_peer::peer::PeerCapability::ControlThreads)
-        });
-    if !trusted {
-        return Err(refusal(
-            ErrorCode::PermissionDenied,
-            "not_allowed",
-            "This machine may not send Vault items to that machine, so nothing was sent",
-        ));
-    }
+    let client = connect(host, asker).await?;
     let clock = host.clone();
     let vault = VaultPlace {
         secrets_dir: host.inner.opts.data_dir.join("secrets"),
         clock: Arc::new(move || clock.secret_now_ms()),
     };
-    let sent = send_once(&mut PeerLink(client), &me, &order, vault).await;
-    goat2_host_peer::audit::record_vault_transfer(
+    let access = host.inner.secrets.memory().peer_access();
+    peer::check_asker(&client, asker, &me, access.as_deref())?;
+    peer::send_and_record(
+        client,
+        &me,
+        &order,
+        vault,
         &host.inner.opts.data_dir,
-        &node,
-        order.thread_id.as_str(),
         approved_by,
-        sent.as_ref().err().map(|failed| failed.cause.as_str()),
-    );
-    sent.map(|_| ()).map_err(|failed| failed.error)
-}
-
-struct PeerLink(PeerRpcClient);
-
-#[async_trait]
-impl Link for PeerLink {
-    fn pen_node_id(&self) -> &str {
-        &self.0.peer_node_id
-    }
-
-    async fn call(
-        &mut self,
-        frame: ClientFrame,
-        device: Box<EnvelopeDevice>,
-    ) -> Result<CommandValue, CommandError> {
-        let body = PeerRpcBody::UiThreadControl {
-            frame,
-            from_phone: false,
-            device: Some(device),
-        };
-        let deadline = self.0.deadline;
-        let response = rpc_round_trip(&mut self.0, body, deadline)
-            .await
-            .map_err(command_error_of)?;
-        match response.into_surface() {
-            SurfaceResult::Ok { value, .. } => {
-                serde_json::from_value::<crate::api::CommandReply>(value).unwrap_or_else(|_| {
-                    Err(crate::api::command_error(
-                        crate::api::Reason::UnknownOutcome,
-                        "The other machine gave an invalid answer",
-                    ))
-                })
-            }
-            other => Err(command_error_of(other)),
-        }
-    }
+    )
+    .await
 }

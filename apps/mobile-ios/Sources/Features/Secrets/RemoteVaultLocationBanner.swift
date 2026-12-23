@@ -37,7 +37,16 @@ struct RemoteVaultLocationPanel: View {
     @State private var isBusy = false
     @State private var isHidden = false
     @State private var isDone = false
-    @State var notice: String?
+    @State private var notice: String?
+
+    init(items: [RemoteVaultItem], machine: String, maySend: Bool, notice: String? = nil,
+         perform: @escaping (RemoteVaultAction) async -> RemoteVaultFailure?) {
+        self.items = items
+        self.machine = machine
+        self.maySend = maySend
+        self.perform = perform
+        _notice = State(initialValue: notice)
+    }
 
     var body: some View {
         if !isHidden, !items.isEmpty {

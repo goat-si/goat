@@ -1,6 +1,6 @@
 // Says that an item for this request is saved on another machine, and offers to run the step there or to send the item once.
 // It shows names and places only. The value never comes to this page.
-import { useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import type { MachineRef, RemoteVaultAction } from "@goat2/contracts-rs";
 import { threadKeyParts } from "@goat2/client";
 import {
@@ -61,17 +61,28 @@ async function run(client: HostClient, target: Target, action: RemoteVaultAction
   });
 }
 
-export function RemoteVaultLocationBanner({
-  client,
-  threadId: threadKey,
-  requestId,
-  machine,
-  machineName,
-  kind,
-  delivery,
-  siteOrigin,
-  disabled,
-}: {
+const NO_ITEMS: ReadonlyArray<RemoteVaultItem> = [];
+
+/** Asks the other machines while the banner is on screen, once per showing. */
+function lookUpItems(client: HostClient, target: Target, siteOrigin: string) {
+  let items = NO_ITEMS;
+  return {
+    getSnapshot: () => items,
+    subscribe: (changed: () => void) => {
+      const gone = new AbortController();
+      void (async () => {
+        if (!(await hostTakesRemoteVault(client, gone.signal)) || gone.signal.aborted) return;
+        const reply = await run(client, target, { type: "locate" }).catch(() => null);
+        if (!reply?.ok || gone.signal.aborted) return;
+        items = readRemoteVaultItems(reply.value, siteOrigin);
+        changed();
+      })();
+      return () => gone.abort();
+    },
+  };
+}
+
+interface BannerProps {
   readonly client: HostClient | null;
   readonly threadId: string;
   readonly requestId: string;
@@ -82,39 +93,44 @@ export function RemoteVaultLocationBanner({
   readonly delivery: string | undefined;
   readonly siteOrigin: string | null;
   readonly disabled: boolean;
-}) {
+}
+
+export function RemoteVaultLocationBanner(props: BannerProps) {
+  const { client, siteOrigin, requestId, machine } = props;
+  if (!client || siteOrigin === null || !mayUseRemoteVault(props)) return null;
+  const threadId = threadKeyParts(props.threadId)?.threadId ?? props.threadId;
+  // Another request or site starts over with its own question.
+  const key = [machine?.nodeId ?? "", threadId, requestId, siteOrigin].join(" ");
+  return <Banner key={key} {...props} client={client} siteOrigin={siteOrigin} threadId={threadId} />;
+}
+
+function Banner({
+  client,
+  threadId,
+  requestId,
+  machine,
+  machineName,
+  kind,
+  delivery,
+  siteOrigin,
+  disabled,
+}: BannerProps & { readonly client: HostClient; readonly siteOrigin: string }) {
   const t = useWebT();
-  const [items, setItems] = useState<ReadonlyArray<RemoteVaultItem>>([]);
+  const [lookup] = useState(() => lookUpItems(client, { threadId, requestId, machine }, siteOrigin));
+  const found = useSyncExternalStore(lookup.subscribe, lookup.getSnapshot);
   const [hidden, setHidden] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const threadId = threadKeyParts(threadKey)?.threadId ?? threadKey;
-  const nodeId = machine?.nodeId;
-  const usable = mayUseRemoteVault({ kind, delivery, siteOrigin });
-
-  // ratchet-allow react-effect-hooks -- Asks the other machines once when the card opens. The answer comes from outside React.
-  useEffect(() => {
-    if (!client || !usable || siteOrigin === null) return;
-    const gone = new AbortController();
-    void (async () => {
-      if (!(await hostTakesRemoteVault(client, gone.signal)) || gone.signal.aborted) return;
-      const reply = await run(client, { threadId, requestId, machine }, { type: "locate" }).catch(() => null);
-      if (reply?.ok && !gone.signal.aborted) setItems(readRemoteVaultItems(reply.value, siteOrigin));
-    })();
-    return () => gone.abort();
-    // The machine is one object per render, and only its id decides where the question goes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, usable, siteOrigin, threadId, requestId, nodeId]);
+  const items = notice?.failed === false ? NO_ITEMS : found;
 
   const act = async (item: RemoteVaultItem, action: RemoteVaultAction, done: WebTranslationKey) => {
-    if (!client || busy) return;
+    if (busy) return;
     setBusy(true);
     setNotice(null);
     const reply = await run(client, { threadId, requestId, machine }, action).catch(() => null);
     setBusy(false);
     const failure = reply?.ok ? null : remoteVaultFailure(reply?.error?.reason ?? "unknown_outcome");
     setNotice({ host: item.host.name, key: failure ? FAILURE_KEYS[failure] : done, failed: failure !== null });
-    if (!failure) setItems([]);
   };
 
   if (hidden || (items.length === 0 && notice === null)) return null;
