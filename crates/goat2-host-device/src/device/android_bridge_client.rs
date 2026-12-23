@@ -32,6 +32,8 @@ pub const MAX_OUTBOUND_FRAME_BYTES: usize = 256 * 1024;
 const MAX_IN_FLIGHT: usize = 32;
 /// How long one frame may take to leave this host.
 const WRITE_DEADLINE: Duration = Duration::from_secs(10);
+/// How long the reader may still read after a frame could not be sent.
+const LAST_WORDS: Duration = Duration::from_secs(1);
 
 pub type FrameSink = Pin<Box<dyn Sink<String, Error = ()> + Send>>;
 /// Frames from the phone. An `Err` (broken, too large) ends the connection.
@@ -103,7 +105,10 @@ impl FenceMark {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FenceState {
-    level: FenceLevel,
+    paused: bool,
+    /// Kept when the connection closes: what the phone said last still counts.
+    revoked: bool,
+    closed: bool,
     /// Counts pauses, so a resume that was asked for before a newer pause does not undo it.
     pauses: u64,
     /// The control epoch input may carry (see `PhoneDriver::fence_control`).
@@ -111,9 +116,18 @@ struct FenceState {
 }
 
 impl FenceState {
+    fn level(&self) -> FenceLevel {
+        match self {
+            Self { closed: true, .. } => FenceLevel::Closed,
+            Self { revoked: true, .. } => FenceLevel::Revoked,
+            Self { paused: true, .. } => FenceLevel::Paused,
+            _ => FenceLevel::Open,
+        }
+    }
+
     fn mark(&self) -> FenceMark {
         FenceMark {
-            level: self.level,
+            level: self.level(),
             pauses: self.pauses,
         }
     }
@@ -125,7 +139,9 @@ impl Fence {
     fn new() -> Self {
         Self(
             watch::channel(FenceState {
-                level: FenceLevel::Open,
+                paused: false,
+                revoked: false,
+                closed: false,
                 pauses: 0,
                 live_epoch: None,
             })
@@ -139,19 +155,22 @@ impl Fence {
 
     /// Raises the level; never lowers it.
     fn raise(&self, level: FenceLevel) {
-        self.0.send_modify(|s| {
-            if level == FenceLevel::Paused {
+        self.0.send_modify(|s| match level {
+            FenceLevel::Open => {}
+            FenceLevel::Paused => {
+                s.paused = true;
                 s.pauses += 1;
             }
-            s.level = s.level.max(level);
+            FenceLevel::Revoked => s.revoked = true,
+            FenceLevel::Closed => s.closed = true,
         });
     }
 
     fn lower_pause(&self, seen_pauses: u64) -> bool {
         self.0.send_if_modified(|s| {
-            let lower = s.level == FenceLevel::Paused && s.pauses == seen_pauses;
+            let lower = s.level() == FenceLevel::Paused && s.pauses == seen_pauses;
             if lower {
-                s.level = FenceLevel::Open;
+                s.paused = false;
             }
             lower
         })
@@ -159,7 +178,7 @@ impl Fence {
 
     fn check(&self, control: bool, epoch: Option<u64>) -> Result<(), BridgeError> {
         let state = self.get();
-        match state.level {
+        match state.level() {
             FenceLevel::Closed => return Err(BridgeError::refused("disconnected").retryable()),
             FenceLevel::Revoked => return Err(BridgeError::refused("revoked")),
             FenceLevel::Paused if control => return Err(BridgeError::refused("paused")),
@@ -251,7 +270,17 @@ impl AndroidBridgeClient {
     }
 
     pub fn level(&self) -> FenceLevel {
-        self.fence.get().level
+        self.fence.get().level()
+    }
+
+    /// Whether the phone revoked this host, also after the connection closed.
+    pub fn is_revoked(&self) -> bool {
+        self.fence.get().revoked
+    }
+
+    /// Whether a pause was not lifted, also after the connection closed.
+    pub fn is_paused(&self) -> bool {
+        self.fence.get().paused
     }
 
     #[cfg(test)]
@@ -370,9 +399,13 @@ impl AndroidBridgeClient {
             }
         };
         // A read changes nothing on the phone, however it ends.
-        answer.map_err(|err| BridgeError {
-            maybe_sent: err.maybe_sent && control,
-            ..err
+        answer.map_err(|err| {
+            let maybe_sent = err.maybe_sent && control;
+            BridgeError {
+                maybe_sent,
+                retryable: err.retryable && !maybe_sent,
+                ..err
+            }
         })
     }
 
@@ -407,7 +440,7 @@ impl AndroidBridgeClient {
         if state.paused {
             return Err(BridgeError::refused("paused"));
         }
-        if before.level == FenceLevel::Open || self.fence.lower_pause(before.pauses) {
+        if before.level() == FenceLevel::Open || self.fence.lower_pause(before.pauses) {
             return Ok(());
         }
         Err(BridgeError::refused("paused"))
@@ -470,22 +503,19 @@ async fn read_loop(
                 let answer = if response.ok {
                     Ok(response.result.unwrap_or(Value::Null))
                 } else {
-                    let (code, retryable) = response
-                        .error
-                        .as_ref()
-                        .map_or(("phone_refused", false), |e| {
-                            (safe_code(&e.code), e.retryable)
-                        });
+                    let error = response.error.as_ref();
+                    let (code, may_have_acted) = safe_code(error.map_or("", |e| &e.code));
+                    let retryable = error.is_some_and(|e| e.retryable);
                     match code {
                         "revoked" => fence.raise(FenceLevel::Revoked),
-                        "paused" if fence.get().level == FenceLevel::Open => {
+                        "paused" if fence.get().level() == FenceLevel::Open => {
                             fence.raise(FenceLevel::Paused);
                         }
                         _ => {}
                     }
                     Err(BridgeError {
                         code: code.to_owned(),
-                        maybe_sent: may_have_acted(code),
+                        maybe_sent: may_have_acted,
                         retryable,
                     })
                 };
@@ -497,14 +527,6 @@ async fn read_loop(
     }
     fence.raise(FenceLevel::Closed);
     fail_pending(&pending, "disconnected");
-}
-
-/// The phone's refusals that can follow a partly performed action.
-fn may_have_acted(code: &str) -> bool {
-    matches!(
-        code,
-        "gesture_failed" | "input_failed" | "reply_failed" | "internal" | "phone_refused"
-    )
 }
 
 async fn write_loop(
@@ -536,6 +558,9 @@ async fn write_loop(
             tokio::time::timeout(WRITE_DEADLINE, sink.send(out.frame)).await,
             Ok(Ok(()))
         ) {
+            // The phone may have said why it hung up: let the reader get to the end first.
+            let mut ended = fence.0.subscribe();
+            let _ = tokio::time::timeout(LAST_WORDS, ended.wait_for(|s| s.closed)).await;
             break;
         }
     }

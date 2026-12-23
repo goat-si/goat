@@ -65,7 +65,7 @@ pub use adapter::{
     select_preferred_device_id,
 };
 pub use adb_addr::{resolve_adb_server_addr, resolve_adb_server_addr_from};
-pub use companion::CompanionDriverRegistrar;
+pub use companion::{COMPANION_ID_PREFIX, CompanionDriverRegistrar, is_companion_id};
 pub use cover::CoverRecheck;
 pub use engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 pub use guards::{

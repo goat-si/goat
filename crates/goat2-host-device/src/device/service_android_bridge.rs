@@ -208,22 +208,31 @@ impl DeviceService {
             }
         }
         session.close();
+        // Whatever ended the connection, what the phone said before it still holds.
+        if session.is_revoked() {
+            self.forget_android_bridge(&id).await;
+        } else if session.is_paused() {
+            self.record_phone_pause(&id).await;
+        }
         self.disconnect_android_bridge(&id, &session).await;
+    }
+
+    async fn record_phone_pause(&self, id: &str) {
+        if let Err(err) = self.pause_device(None, id).await {
+            tracing::warn!(device = %id, reason = %err.reason, "companion phone pause was not recorded");
+        }
     }
 
     /// Greets the phone and publishes it. False when it is not usable.
     async fn connect_android_bridge(&self, id: &str, session: &Arc<AndroidBridgeSession>) -> bool {
         let health = match session.health().await {
-            Ok(health) => health,
+            Ok(health) if !health.revoked => health,
+            Ok(_) => return false,
             Err(err) => {
                 tracing::info!(device = %id, code = %err.code, "companion phone refused");
                 return false;
             }
         };
-        if health.revoked {
-            self.forget_android_bridge(id).await;
-            return false;
-        }
         let bridges = &self.android_bridges;
         let _change = bridges.change.lock().await;
         // Support may have been turned off, or the pairing removed, while the phone answered.
@@ -261,8 +270,8 @@ impl DeviceService {
         true
     }
 
-    /// Follows what the phone says about itself. The session's own fence is already up when this
-    /// runs; here the rest of the host learns about it.
+    /// Follows the phone's pauses until it revokes this host or the connection ends. The session's
+    /// own fence is already up when this runs; here the rest of the host learns about it.
     async fn follow_android_bridge(&self, id: &str, session: &AndroidBridgeSession) {
         let mut seen = FenceMark::START;
         loop {
@@ -271,16 +280,8 @@ impl DeviceService {
                 FenceLevel::Open => {}
                 // Already resumed again: nothing to record.
                 FenceLevel::Paused if session.level() != FenceLevel::Paused => {}
-                FenceLevel::Paused => {
-                    if let Err(err) = self.pause_device(None, id).await {
-                        tracing::warn!(device = %id, reason = %err.reason, "companion phone pause was not recorded");
-                    }
-                }
-                FenceLevel::Revoked => {
-                    self.forget_android_bridge(id).await;
-                    return;
-                }
-                FenceLevel::Closed => return,
+                FenceLevel::Paused => self.record_phone_pause(id).await,
+                FenceLevel::Revoked | FenceLevel::Closed => return,
             }
         }
     }
@@ -311,6 +312,10 @@ impl DeviceService {
     /// Ends the pairing: the phone cannot connect again until a person pairs it again.
     async fn forget_android_bridge(&self, id: &str) {
         let _change = self.android_bridges.change.lock().await;
+        // Another connection with the same pairing ends with it.
+        if let Some(session) = self.android_bridges.session(id) {
+            session.close();
+        }
         self.android_bridges.replies().remove(id);
         if let Err(err) = self.android_bridges.pairings.remove(id) {
             tracing::warn!(device = %id, reason = %err.reason, "a revoked companion phone is still on disk");
@@ -463,6 +468,27 @@ impl DeviceService {
                 bridge_error(&err)
             }
         })
+    }
+
+    /// Asks every connected companion phone that is paused to resume. Returns the ids of those that
+    /// stay paused: a pause pressed on the phone is lifted there.
+    pub(super) async fn resume_android_bridges(&self) -> Vec<String> {
+        let paused: Vec<String> = self
+            .android_bridges
+            .sessions()
+            .iter()
+            .filter(|(_, session)| session.level() == FenceLevel::Paused)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let resumes = paused.into_iter().map(|id| async move {
+            let resumed = self.resume_android_bridge(&id).await;
+            resumed.is_err().then_some(id)
+        });
+        futures_util::future::join_all(resumes)
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     /// The device session of a companion phone, or `None` for any other device.

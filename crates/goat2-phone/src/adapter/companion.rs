@@ -24,11 +24,6 @@ impl CompanionDriverRegistrar for Goat2PhoneAdapter {
 }
 
 impl Goat2PhoneAdapter {
-    /// Whether `device_id` is a companion phone, connected or away.
-    pub async fn is_companion(&self, device_id: &str) -> bool {
-        self.engine.is_companion(device_id).await
-    }
-
     /// The connected companion phone `device_id`, found without asking (or starting) the sidecar.
     pub async fn companion_device(&self, device_id: &str) -> Option<DeviceDescriptor> {
         self.engine
@@ -74,3 +69,7 @@ impl Goat2PhoneAdapter {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "companion_tests.rs"]
+mod tests;

@@ -291,6 +291,10 @@ impl DeviceService {
     /// Resume all paused devices (physical iOS, physical Android, simulators, emulators),
     /// clear attached phone-engine stops, and publish updated state.
     pub async fn resume_all_devices(&self) {
+        #[cfg(feature = "native-rust-ios")]
+        let still_paused = self.resume_android_bridges().await;
+        #[cfg(not(feature = "native-rust-ios"))]
+        let still_paused: Vec<String> = Vec::new();
         let (phys, ios_udids) = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let phys = guard.physical_ios.clone();
@@ -309,7 +313,9 @@ impl DeviceService {
                     ios_udids.push(d.id.clone());
                 }
             }
-            guard.paused_devices.clear();
+            guard
+                .paused_devices
+                .retain(|(_, id)| still_paused.contains(id));
             guard.physical_ios_wait_auth.clear();
             for d in &mut guard.physical_ios_devices {
                 d.paused = Some(false);
@@ -332,6 +338,9 @@ impl DeviceService {
         }
         if let Some(bridge) = self.phone_bridge() {
             bridge.resume_all().await;
+            for id in &still_paused {
+                bridge.pause_device(id).await;
+            }
         }
         self.publish(false, |cur, _| cur.clone());
     }

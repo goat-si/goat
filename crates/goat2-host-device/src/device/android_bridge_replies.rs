@@ -7,27 +7,23 @@ use std::time::{Duration, Instant};
 
 use super::android_bridge_client::BridgeError;
 
-/// Replies remembered per phone.
-const MAX_REPLIES: usize = 256;
+/// Replies remembered per phone. When the record is full of younger ones, new replies are refused:
+/// forgetting one could post it twice.
+const MAX_REPLIES: usize = 4_096;
+/// How long a reply is remembered at least.
+const REMEMBERED: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a reply without an answer may be sent again: safely inside the phone's own minute.
 const RESEND_WINDOW: Duration = Duration::from_secs(45);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Outcome {
-    /// Nothing reached the phone's app.
-    NotSent,
-    /// Sent at this time; whether it was posted is not known.
-    Unknown(Instant),
-    Posted,
-}
 
 struct Reply {
     operation_id: String,
     content: [u8; 32],
-    outcome: Outcome,
+    first_sent: Instant,
+    /// The phone confirmed it. Otherwise it may or may not have been posted.
+    posted: bool,
 }
 
-/// The replies of one phone. It outlives a connection, and is gone when this host restarts.
+/// The replies one phone was sent. It outlives a connection, and is gone when this host restarts.
 #[derive(Clone, Default)]
 pub struct ReplyLedger(Arc<StdMutex<VecDeque<Reply>>>);
 
@@ -38,6 +34,10 @@ pub enum ReplyStep {
 }
 
 impl ReplyLedger {
+    fn replies(&self) -> std::sync::MutexGuard<'_, VecDeque<Reply>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     /// What to do with this reply. An operationId stands for one content only.
     pub fn check(
         &self,
@@ -45,68 +45,78 @@ impl ReplyLedger {
         content: [u8; 32],
         now: Instant,
     ) -> Result<ReplyStep, BridgeError> {
-        let mut replies = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let replies = self.replies();
         let Some(known) = replies.iter().find(|r| r.operation_id == operation_id) else {
+            return Ok(ReplyStep::Send);
+        };
+        if known.content != content {
+            Err(BridgeError::refused("operation_id_conflict"))
+        } else if known.posted {
+            Ok(ReplyStep::AlreadyPosted)
+        } else if now.duration_since(known.first_sent) >= RESEND_WINDOW {
+            Err(BridgeError::refused("reply_outcome_unknown"))
+        } else {
+            Ok(ReplyStep::Send)
+        }
+    }
+
+    /// Records the reply right before it is sent, so a caller that goes away leaves it behind as one
+    /// that may have been posted.
+    pub fn sending(
+        &self,
+        operation_id: &str,
+        content: [u8; 32],
+        now: Instant,
+    ) -> Result<ReplyAttempt<'_>, BridgeError> {
+        let mut replies = self.replies();
+        let known = replies.iter().any(|r| r.operation_id == operation_id);
+        if !known {
             if replies.len() >= MAX_REPLIES {
+                let old = |r: &Reply| now.duration_since(r.first_sent) >= REMEMBERED;
+                if !replies.front().is_some_and(old) {
+                    return Err(BridgeError::refused("too_many_replies"));
+                }
                 replies.pop_front();
             }
             replies.push_back(Reply {
                 operation_id: operation_id.to_owned(),
                 content,
-                outcome: Outcome::NotSent,
+                first_sent: now,
+                posted: false,
             });
-            return Ok(ReplyStep::Send);
-        };
-        if known.content != content {
-            return Err(BridgeError::refused("operation_id_conflict"));
         }
-        match known.outcome {
-            Outcome::Posted => Ok(ReplyStep::AlreadyPosted),
-            Outcome::Unknown(sent) if now.duration_since(sent) >= RESEND_WINDOW => {
-                Err(BridgeError::refused("reply_outcome_unknown"))
-            }
-            Outcome::Unknown(_) | Outcome::NotSent => Ok(ReplyStep::Send),
-        }
-    }
-
-    /// Called right before sending, so a caller that goes away leaves an unknown outcome behind.
-    pub fn sending(&self, operation_id: &str, now: Instant) -> ReplyAttempt<'_> {
-        let before = self.set(operation_id, |outcome| match outcome {
-            Outcome::NotSent => Outcome::Unknown(now),
-            known => known,
-        });
-        ReplyAttempt {
+        Ok(ReplyAttempt {
             ledger: self,
             operation_id: operation_id.to_owned(),
-            before,
-        }
-    }
-
-    fn set(&self, operation_id: &str, change: impl FnOnce(Outcome) -> Outcome) -> Outcome {
-        let mut replies = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(reply) = replies.iter_mut().find(|r| r.operation_id == operation_id) else {
-            return Outcome::NotSent;
-        };
-        let before = reply.outcome;
-        reply.outcome = change(before);
-        before
+            first: !known,
+        })
     }
 }
 
 pub struct ReplyAttempt<'a> {
     ledger: &'a ReplyLedger,
     operation_id: String,
-    before: Outcome,
+    first: bool,
 }
 
 impl ReplyAttempt<'_> {
     pub fn finish<T>(self, sent: &Result<T, BridgeError>) {
+        let mut replies = self.ledger.replies();
         match sent {
-            Ok(_) => self.ledger.set(&self.operation_id, |_| Outcome::Posted),
-            // Not sent this time; an earlier attempt may still have been.
-            Err(err) if !err.maybe_sent => self.ledger.set(&self.operation_id, |_| self.before),
-            Err(_) => return,
-        };
+            Ok(_) => {
+                let reply = replies
+                    .iter_mut()
+                    .find(|r| r.operation_id == self.operation_id);
+                if let Some(reply) = reply {
+                    reply.posted = true;
+                }
+            }
+            // Nothing went out, now or before.
+            Err(err) if !err.maybe_sent && self.first => {
+                replies.retain(|r| r.operation_id != self.operation_id);
+            }
+            Err(_) => {}
+        }
     }
 }
 
@@ -131,26 +141,55 @@ mod tests {
 
         assert_eq!(check(start), Ok(ReplyStep::Send));
         let refused: Result<(), _> = Err(BridgeError::refused("paused"));
-        ledger.sending("op", start).finish(&refused);
+        ledger
+            .sending("op", [1; 32], start)
+            .unwrap()
+            .finish(&refused);
         assert_eq!(check(later(500)), Ok(ReplyStep::Send), "it never went out");
 
-        ledger.sending("op", start).finish(&lost());
+        ledger
+            .sending("op", [1; 32], start)
+            .unwrap()
+            .finish(&lost());
         assert_eq!(check(later(44)), Ok(ReplyStep::Send));
         // A second attempt that is refused says nothing about the first one.
-        ledger.sending("op", later(44)).finish(&refused);
+        ledger
+            .sending("op", [1; 32], later(44))
+            .unwrap()
+            .finish(&refused);
         let late = check(later(45)).unwrap_err();
         assert_eq!(late.code, "reply_outcome_unknown");
 
         // A caller that goes away while it waits.
         assert_eq!(ledger.check("gone", [2; 32], start), Ok(ReplyStep::Send));
-        drop(ledger.sending("gone", start));
+        drop(ledger.sending("gone", [2; 32], start).unwrap());
         assert!(ledger.check("gone", [2; 32], later(45)).is_err());
 
-        ledger.sending("op", later(46)).finish(&Ok(()));
+        ledger
+            .sending("op", [1; 32], later(46))
+            .unwrap()
+            .finish(&Ok(()));
         assert_eq!(check(later(9_000)), Ok(ReplyStep::AlreadyPosted));
         assert_eq!(
             ledger.check("op", [9; 32], start).unwrap_err().code,
             "operation_id_conflict"
         );
+    }
+
+    #[test]
+    fn a_full_record_forgets_only_what_is_a_day_old() {
+        let ledger = ReplyLedger::default();
+        let start = Instant::now();
+        for n in 0..MAX_REPLIES {
+            let attempt = ledger.sending(&format!("op-{n}"), [1; 32], start).unwrap();
+            attempt.finish(&Ok(()));
+        }
+        let full = ledger.sending("new", [1; 32], start).err().unwrap();
+        assert_eq!(full.code, "too_many_replies");
+        assert_eq!(
+            ledger.check("op-0", [1; 32], start),
+            Ok(ReplyStep::AlreadyPosted)
+        );
+        assert!(ledger.sending("new", [1; 32], start + REMEMBERED).is_ok());
     }
 }

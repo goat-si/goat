@@ -3,12 +3,6 @@
 use super::*;
 
 impl CommandEngine {
-    /// Whether `device_id` is a companion phone, connected or away.
-    pub(crate) async fn is_companion(&self, device_id: &str) -> bool {
-        let state = self.state.lock().await;
-        state.sessions.get(device_id).is_some_and(|s| s.companion)
-    }
-
     /// Whether any in-process driver other than a companion phone is registered.
     pub(crate) async fn has_in_process_device(&self) -> bool {
         let state = self.state.lock().await;
@@ -27,7 +21,8 @@ impl CommandEngine {
     }
 
     /// Registers a companion phone's driver. A phone seen before keeps its taint, wait-auth handoff,
-    /// pause and stop; only the link and the last observation are new. While an emergency stop is
+    /// pause and stop. Its control lease ends, also when this link replaces one that is still open:
+    /// whoever held it has to look and claim again. While an emergency stop is
     /// active the phone starts stopped, so resuming another device never makes it usable.
     pub(crate) async fn register_companion(
         &self,
@@ -45,6 +40,7 @@ impl CommandEngine {
                 session.last_observation = None;
                 session.companion = true;
                 session.online = true;
+                let _ = state.locks.release(&id, None, None);
             }
             None => {
                 state.sessions.insert(

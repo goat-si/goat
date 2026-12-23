@@ -490,12 +490,8 @@ impl Goat2PhoneAdapter {
     }
 
     async fn use_sidecar_for(&self, device_id: &str) -> bool {
-        match self.engine.is_companion(device_id).await {
-            true => false,
-            false => {
-                self.sidecar.is_attached_socket() || !self.engine.has_local_device(device_id).await
-            }
-        }
+        !crate::is_companion_id(device_id)
+            && (self.sidecar.is_attached_socket() || !self.engine.has_local_device(device_id).await)
     }
 
     /// Per-device evidence only. Missing metadata does not rule out video.

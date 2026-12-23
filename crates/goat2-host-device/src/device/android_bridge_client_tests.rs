@@ -2,8 +2,8 @@ use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
 use super::super::android_bridge_protocol::{
-    BridgeResponse, BridgeText, NotificationReplyResult, NotificationsResult, ObserveResult,
-    ScreenshotResult,
+    BridgeBounds, BridgeResponse, BridgeText, NotificationReplyResult, NotificationsResult,
+    ObserveResult, ScreenshotResult,
 };
 use super::*;
 
@@ -81,7 +81,7 @@ fn every_shared_vector_reads_and_writes_the_same() {
         let response: BridgeResponse = serde_json::from_value(frame.clone()).unwrap();
         assert!(!response.ok);
         let error = response.error.unwrap();
-        assert_eq!(safe_code(&error.code), error.code);
+        assert_eq!(safe_code(&error.code).0, error.code);
     }
     for frame in v["events"].as_array().unwrap() {
         let event: BridgeEvent = serde_json::from_value(frame.clone()).unwrap();
@@ -247,4 +247,35 @@ async fn calls_are_bounded_and_an_abandoned_one_frees_its_place() {
     };
     let large = client.call_raw(large, Some(7), SOON).await.unwrap_err();
     assert_eq!(large.code, "request_too_large");
+}
+
+#[test]
+fn a_line_touches_what_it_passes_through() {
+    let field: BridgeBounds =
+        serde_json::from_value(json!({ "x": 100, "y": 100, "width": 50, "height": 20 })).unwrap();
+    for (from, to, touches) in [
+        ((120.0, 0.0), (120.0, 500.0), true),
+        ((0.0, 0.0), (300.0, 220.0), true),
+        ((100.0, 100.0), (100.0, 100.0), true),
+        ((0.0, 110.0), (99.0, 110.0), false),
+        ((0.0, 121.0), (300.0, 121.0), false),
+        ((0.0, 130.0), (130.0, 0.0), false),
+        ((99.0, 99.0), (99.0, 99.0), false),
+    ] {
+        assert_eq!(field.crossed_by(from, to), touches, "{from:?} to {to:?}");
+        assert_eq!(field.crossed_by(to, from), touches, "{to:?} to {from:?}");
+    }
+}
+
+#[test]
+fn a_pause_is_read_whatever_else_the_event_says() {
+    for frame in [
+        r#"{"event":"paused","tsMs":"soon"}"#,
+        r#"{"event":"paused","tsMs":-1,"payload":7}"#,
+    ] {
+        let Some(BridgeInbound::Event(event)) = BridgeInbound::parse(frame.as_bytes()) else {
+            panic!("ignored: {frame}");
+        };
+        assert_eq!(event.event, BridgeEventKind::Paused);
+    }
 }

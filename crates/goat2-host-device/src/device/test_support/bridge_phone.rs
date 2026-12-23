@@ -317,6 +317,11 @@ impl FakeBridgePhone {
         let _ = self.out.send(Message::text(frame.to_owned()));
     }
 
+    /// Closes the connection right after everything already said.
+    pub fn close(&self) {
+        let _ = self.out.send(Message::Close(None));
+    }
+
     /// Drops the connection without a goodbye.
     pub fn cut(&self) {
         self.task.abort();

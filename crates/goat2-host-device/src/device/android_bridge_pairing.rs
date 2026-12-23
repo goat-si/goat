@@ -30,15 +30,9 @@ const MAX_PAIRINGS: usize = 16;
 /// Nonces remembered per pairing, across restarts.
 const MAX_NONCES: usize = 4_096;
 
-/// Prefix of a companion phone's device id. The rest is the pairing's id, chosen by this host.
-const DEVICE_ID_PREFIX: &str = "bridge-";
-
-/// Whether `device_id` is a companion phone's. adb serials and simulator ids never look like it.
-pub(crate) fn is_android_bridge_id(device_id: &str) -> bool {
-    device_id
-        .strip_prefix(DEVICE_ID_PREFIX)
-        .is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
-}
+/// The rest of a companion phone's device id is the pairing's id, chosen by this host.
+use goat2_phone::COMPANION_ID_PREFIX as DEVICE_ID_PREFIX;
+pub(crate) use goat2_phone::is_companion_id as is_android_bridge_id;
 
 /// How a phone reached this host. A pairing keeps the first way it was used.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

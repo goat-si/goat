@@ -50,3 +50,7 @@ async fn upgrade_bridge(
     };
     goat2_host_device::accept_android_bridge(&app.devices, &headers, ws, &peer, cancelled)
 }
+
+#[cfg(test)]
+#[path = "phone_android_bridge_tests.rs"]
+mod tests;

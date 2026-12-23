@@ -13,6 +13,8 @@ use serde_json::Value;
 /// The protocol name and version both sides speak.
 pub const ANDROID_BRIDGE_PROTOCOL: &str = "goat2-android-bridge/v1";
 
+/// Longest side of a phone's screen that is believed.
+const MAX_SCREEN_PX: u32 = 16_384;
 /// Most screen nodes read from one observation.
 pub const MAX_NODES: usize = 5_000;
 /// Most notifications read from one listing.
@@ -161,7 +163,7 @@ pub struct BridgeWireError {
 impl fmt::Debug for BridgeWireError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BridgeWireError")
-            .field("code", &safe_code(&self.code))
+            .field("code", &safe_code(&self.code).0)
             .field("retryable", &self.retryable)
             .finish_non_exhaustive()
     }
@@ -214,22 +216,58 @@ impl BridgeInbound {
     /// `None` when the frame is neither: not JSON, or without the fields of its kind.
     pub fn parse(frame: &[u8]) -> Option<Self> {
         let value: Value = serde_json::from_slice(frame).ok()?;
-        if value.get("event").is_some() {
-            serde_json::from_value(value).ok().map(Self::Event)
+        if let Some(kind) = value.get("event") {
+            // Only the kind has to be right: a pause counts whatever else the frame says.
+            Some(Self::Event(BridgeEvent {
+                event: serde_json::from_value(kind.clone()).ok()?,
+                ts_ms: value.get("tsMs").and_then(Value::as_u64).unwrap_or(0),
+                payload: value.get("payload").cloned().unwrap_or_default(),
+            }))
         } else {
             serde_json::from_value(value).ok().map(Self::Response)
         }
     }
 }
 
-/// A refusal code from the phone, or `phone_refused` when it is not a plain snake_case token.
-pub fn safe_code(code: &str) -> &str {
-    let plain = !code.is_empty()
-        && code.len() <= 64
-        && code
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-    if plain { code } else { "phone_refused" }
+/// The phone's refusals after which nothing happened there.
+const REFUSED_CODES: &[&str] = &[
+    "invalid_request",
+    "invalid_params",
+    "unknown_op",
+    "paused",
+    "revoked",
+    "busy",
+    "accessibility_unavailable",
+    "notification_access_unavailable",
+    "stale_snapshot",
+    "element_not_found",
+    "password_field_protected",
+    "sensitive_app_blocked",
+    "secure_screen",
+    "device_locked",
+    "app_not_found",
+    "conversation_changed",
+    "notification_not_found",
+    "reply_unavailable",
+];
+/// The phone's refusals that can follow a partly performed action.
+const FAILED_CODES: &[&str] = &[
+    "gesture_failed",
+    "input_failed",
+    "screenshot_failed",
+    "reply_failed",
+    "internal",
+];
+
+/// The phone's refusal code, and whether the phone may have acted all the same. A code outside the
+/// protocol says nothing about what happened and could repeat typed text, so it is not passed on.
+pub fn safe_code(code: &str) -> (&'static str, bool) {
+    let known = |codes: &[&'static str]| codes.iter().find(|c| **c == code).copied();
+    if let Some(code) = known(REFUSED_CODES) {
+        (code, false)
+    } else {
+        (known(FAILED_CODES).unwrap_or("phone_refused"), true)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -267,13 +305,29 @@ impl BridgeBounds {
             .all(|v| v.is_finite())
     }
 
-    pub fn contains(&self, x: f64, y: f64) -> bool {
-        self.width > 0.0
-            && self.height > 0.0
-            && x >= self.x
-            && x <= self.x + self.width
-            && y >= self.y
-            && y <= self.y + self.height
+    /// Whether the straight line between two points touches this element.
+    pub fn crossed_by(&self, from: (f64, f64), to: (f64, f64)) -> bool {
+        if self.width <= 0.0 || self.height <= 0.0 {
+            return false;
+        }
+        // The part of the line (0 to 1) that is inside, one axis after the other.
+        let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
+        for (start, end, low, size) in [
+            (from.0, to.0, self.x, self.width),
+            (from.1, to.1, self.y, self.height),
+        ] {
+            let (delta, high) = (end - start, low + size);
+            if delta == 0.0 {
+                if start < low || start > high {
+                    return false;
+                }
+                continue;
+            }
+            let (a, b) = ((low - start) / delta, (high - start) / delta);
+            enter = enter.max(a.min(b));
+            leave = leave.min(a.max(b));
+        }
+        enter <= leave
     }
 }
 
@@ -339,7 +393,7 @@ fn clip_opt(text: &mut Option<String>) {
 
 impl ObserveResult {
     /// Checks the reply and removes what must not go further: the text of password fields, and every
-    /// node of a secure screen. `None` when the reply cannot be used safely.
+    /// node of a secure screen or an unnamed app. `None` when the reply cannot be used safely.
     pub fn sanitized(mut self) -> Option<Self> {
         let valid_ref = |r: &str| {
             r.strip_prefix("@e").is_some_and(|d| {
@@ -349,6 +403,8 @@ impl ObserveResult {
         if self.snapshot_id.is_empty()
             || self.snapshot_id.len() > 128
             || self.nodes.len() > MAX_NODES
+            || self.width > MAX_SCREEN_PX
+            || self.height > MAX_SCREEN_PX
             || !self
                 .nodes
                 .iter()
@@ -365,7 +421,7 @@ impl ObserveResult {
             .take()
             .map(|p| p.trim().to_owned())
             .filter(|p| !p.is_empty() && p.len() <= 255);
-        if self.secure_screen {
+        if self.secure_screen || self.package_name.is_none() {
             self.nodes.clear();
         }
         for node in &mut self.nodes {

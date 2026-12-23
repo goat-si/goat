@@ -156,6 +156,14 @@ impl AndroidBridgeSession {
         self.client.level()
     }
 
+    pub fn is_revoked(&self) -> bool {
+        self.client.is_revoked()
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.client.is_paused()
+    }
+
     pub async fn level_changed(&self, last: FenceMark) -> FenceMark {
         self.client.level_changed(last).await
     }
@@ -341,20 +349,9 @@ impl AndroidBridgeSession {
         if !on_screen(from) || !on_screen(to) {
             return Err(BridgeError::refused("invalid_params"));
         }
-        let steps = ((to.0 - from.0).abs().max((to.1 - from.1).abs()) / 4.0).ceil();
-        let steps = steps.max(1.0);
-        let mut i = 0.0;
-        while i <= steps {
-            let at = |a: f64, b: f64| a + (b - a) * i / steps;
-            let (x, y) = (at(from.0, to.0), at(from.1, to.1));
-            if now
-                .nodes
-                .iter()
-                .any(|n| n.password_field && n.bounds.contains(x, y))
-            {
-                return Err(BridgeError::refused("secure_element_blocked"));
-            }
-            i += 1.0;
+        let blocked = |n: &BridgeNode| n.password_field && n.bounds.crossed_by(from, to);
+        if now.nodes.iter().any(blocked) {
+            return Err(BridgeError::refused("secure_element_blocked"));
         }
         Ok(())
     }
@@ -599,7 +596,9 @@ impl AndroidBridgeSession {
             }
         }
         let key = reply.key.clone();
-        let attempt = self.replies.sending(&reply.operation_id, Instant::now());
+        let attempt = self
+            .replies
+            .sending(&reply.operation_id, content, Instant::now())?;
         let sent: Result<NotificationReplyResult, BridgeError> = self
             .client
             .call(

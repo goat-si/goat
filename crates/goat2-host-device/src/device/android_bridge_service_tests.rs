@@ -847,7 +847,9 @@ async fn a_newer_connection_replaces_the_old_one_and_support_off_ends_both() {
     let looked = host.look(&paired.id).await;
     assert_eq!(looked.verdict, CommandVerdict::Confirmed);
     assert_eq!(newer.sent("observe").len(), 1);
-    refused(&host.act(&paired.id, epoch + 1_000, tap("@e1")).await);
+    // The lease of the old connection does not reach the new one.
+    refused(&host.act(&paired.id, epoch, tap("@e1")).await);
+    assert!(newer.sent("tap").is_empty());
 
     enable(&host, false).await;
     newer.ended().await;
@@ -917,4 +919,141 @@ async fn a_replayed_or_foreign_dial_gets_a_plain_401() {
     let uri = code["uri"].as_str().unwrap();
     assert!(uri.starts_with("goat2-bridge://pair?v=1&endpoint=ws%3A%2F%2F127.0.0.1"));
     assert!(uri.contains("%2Fandroid-bridge%2Fv1&token="));
+}
+
+#[tokio::test]
+async fn a_revoke_or_pause_right_before_hanging_up_is_kept() {
+    for _ in 0..12 {
+        let host = host_with(Vec::new()).await;
+        let (paired, _) = host.driven().await;
+        paired.phone.event("paused", json!({}));
+        paired.phone.close();
+        host.offline(&paired.id).await;
+        // This phone forgot its own pause.
+        let phone = FakeBridgePhone::connect(&paired.uri, "install-a")
+            .await
+            .unwrap();
+        host.online(&paired.id).await;
+        assert_eq!(host.row(&paired.id).await.unwrap().paused, Some(true));
+        assert!(host.engine.claim_control(&paired.id, OWNER).await.is_err());
+
+        phone.event("revoked", json!({}));
+        phone.close();
+        host.offline(&paired.id).await;
+        assert_eq!(host.svc.android_bridges.pairings.control(&paired.id), None);
+        let again = FakeBridgePhone::connect(&paired.uri, "install-a").await;
+        assert_eq!(again.err(), Some(401));
+    }
+}
+
+#[tokio::test]
+async fn a_revoke_before_the_first_answer_ends_the_pairing() {
+    let host = host_with(Vec::new()).await;
+    let invite = host.svc.pair_android_bridge(None).unwrap();
+    let mut phone =
+        FakeBridgePhone::connect_with(&invite.uri, "install-a", &fresh_nonce(), |script| {
+            script.hold.insert("health");
+        })
+        .await
+        .unwrap();
+    phone.asked("health", 1).await;
+    phone.event("revoked", json!({}));
+    phone.ended().await;
+    let pairings = &host.svc.android_bridges.pairings;
+    let forgotten = async {
+        while pairings.control(&invite.device_id).is_some() {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), forgotten)
+        .await
+        .expect("the pairing outlived the revoke");
+}
+
+#[tokio::test]
+async fn a_code_the_host_does_not_know_is_an_unknown_outcome_and_never_shown() {
+    let host = host_with(Vec::new()).await;
+    let (paired, epoch) = host.driven().await;
+    let id = &paired.id;
+    paired
+        .phone
+        .script()
+        .refuse
+        .extend([("tap", "gesture_timeout"), ("type", "swordfish")]);
+    let tapped = host.act(id, epoch, tap("@e1")).await;
+    assert_eq!(tapped.effect, ActionEffect::Unknown, "{tapped:?}");
+    assert!(!format!("{tapped:?}").contains("gesture_timeout"));
+
+    let host = host_with(Vec::new()).await;
+    let (paired, epoch) = host.driven().await;
+    let id = &paired.id;
+    paired
+        .phone
+        .script()
+        .refuse
+        .extend([("type", "swordfish"), ("notification_reply", "swordfish")]);
+    let typed = host.act(id, epoch, fill("@e2", "swordfish")).await;
+    assert_eq!(typed.effect, ActionEffect::Unknown);
+    assert!(!format!("{typed:?}").contains("swordfish"), "{typed:?}");
+
+    let host = host_with(Vec::new()).await;
+    let (paired, _) = host.driven().await;
+    let id = &paired.id;
+    paired
+        .phone
+        .script()
+        .refuse
+        .insert("notification_reply", "swordfish");
+    host.svc
+        .android_bridge_notifications(THREAD, None, id)
+        .await
+        .unwrap();
+    let replied = host.reply(id, "h1", "swordfish", "op-1").await;
+    assert_eq!(replied, Err("phone_refused".into()));
+}
+
+#[tokio::test]
+async fn resume_all_reaches_the_phone_and_leaves_its_own_pause() {
+    let host = host_with(Vec::new()).await;
+    let (paired, _) = host.driven().await;
+    let id = &paired.id;
+    host.svc.emergency_stop_physical_sessions().await;
+    host.engine.emergency_stop_all().await;
+    paired.phone.cut();
+    host.offline(id).await;
+    let phone = FakeBridgePhone::connect(&paired.uri, "install-a")
+        .await
+        .unwrap();
+    host.online(id).await;
+    host.svc.resume_all_devices().await;
+    assert_ne!(host.row(id).await.unwrap().paused, Some(true));
+    let epoch = host.claim(id).await;
+    host.look(id).await;
+    let tapped = host.act(id, epoch, tap("@e1")).await;
+    assert_eq!(tapped.effect, ActionEffect::Done, "{tapped:?}");
+
+    phone.script().paused_on_phone = true;
+    phone.event("paused", json!({}));
+    host.until("the pause is shown", |s| {
+        s.devices.iter().any(|d| d.paused == Some(true))
+    })
+    .await;
+    host.svc.resume_all_devices().await;
+    assert_eq!(host.row(id).await.unwrap().paused, Some(true));
+    assert!(host.engine.claim_control(id, OWNER).await.is_err());
+}
+
+#[tokio::test]
+async fn an_unknown_app_or_an_impossible_screen_shows_nothing() {
+    let host = host_with(Vec::new()).await;
+    let (paired, epoch) = host.driven().await;
+    let id = &paired.id;
+    paired.phone.script().screen["packageName"] = Value::Null;
+    let looked = host.look(id).await;
+    assert!(!format!("{looked:?}").contains("Send"), "{looked:?}");
+    paired.phone.script().screen["packageName"] = json!("com.example.chat");
+    host.look(id).await;
+    paired.phone.script().screen["width"] = json!(4_000_000_000_u32);
+    refused(&host.act(id, epoch, tap("@e1")).await);
+    assert!(paired.phone.sent("tap").is_empty());
 }

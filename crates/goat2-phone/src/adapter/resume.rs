@@ -261,7 +261,7 @@ impl Goat2PhoneAdapter {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|id, _| !id.eq_ignore_ascii_case(device_id));
-        if self.has_active_sidecar().await {
+        if !crate::is_companion_id(device_id) && self.has_active_sidecar().await {
             // Re-check after awaiting in case an operator pause or emergency stop landed
             // concurrently during teardown.
             if protected_pause() {
@@ -281,7 +281,7 @@ impl Goat2PhoneAdapter {
         {
             self.engine.resume_if_present(device_id).await?;
         }
-        if !self.engine.is_companion(device_id).await && self.has_active_sidecar().await {
+        if !crate::is_companion_id(device_id) && self.has_active_sidecar().await {
             match self.sidecar.resume(device_id).await {
                 Ok(_) | Err(PhoneError::DeviceNotFound(_)) => {}
                 Err(err) => return Err(err),

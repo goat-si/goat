@@ -161,7 +161,7 @@ impl Goat2PhoneEngine {
         let secret_ref = crate::secrets::SecretRef::new(raw_handle.clone());
         // The user name of a login goes into an ordinary field, and the companion bridge types vault
         // values into password fields only.
-        if self.adapter.is_companion(&binding.device_id).await {
+        if goat2_phone::is_companion_id(&binding.device_id) {
             return Err(refusal("secret_fill_unsupported"));
         }
         if !secret_ref.is_well_formed() {

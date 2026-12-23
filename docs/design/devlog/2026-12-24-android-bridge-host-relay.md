@@ -122,6 +122,26 @@ An independent audit of this plan found eight P1 gaps. All eight are taken into 
 - `erase_and_shutdown_reject_bulk_simctl_selectors_and_undiscovered_uuids` used the real device host with a fixed id it
   took for unknown. On a build Mac where a simulator has that id, the test erased it. It now uses the fake host.
 
+### 7. Changes from the security review of the build
+
+The first review of the full diff found three P1 and six P2 problems. Each P1 was reproduced by a test that failed
+before its fix.
+
+1. A connection that replaced an open one kept the old control lease. Registering a phone now ends the lease.
+2. A `revoked` or `paused` sent right before the phone hung up could be lost. Both now survive the close and are
+   applied however the connection ends.
+3. An error code outside the protocol read as "not sent" and was shown. Only the codes of the protocol are passed on,
+   and any other is `phone_refused` with an unknown outcome.
+4. The reply record forgot old entries after 256 replies. It now holds 4,096 for at least a day and refuses new replies
+   when it is full of younger ones.
+5. Resume all now asks each paused companion phone, and keeps the pause of one that refuses.
+6. A companion id is recognised by its form, so it never reaches adb or the sidecar, also before the phone connected.
+7. Screens larger than 16,384 px are refused, and the password-field check of a swipe no longer walks along the path.
+8. An observation that names no app returns no content. A `paused` or `revoked` event counts whatever else it says.
+
+Follow-up: no agent tool or route calls the notification list and reply yet. They are `DeviceService` methods, as this
+lane was asked to deliver them.
+
 ## Threats and answers
 
 | Threat | Answer |
