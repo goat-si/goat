@@ -25,12 +25,12 @@ const REFUSED: &str = "This thread cannot receive personal context.";
 
 fn mention() -> Vec<ComposerContextRecord> {
     vec![
-        ComposerContextRecord::Thread {
-            mention_id: "thread_1".into(),
-            thread_id: "thr_2c33188d9bc5409fb3b3773178b7e838".into(),
-            title: Some("JOAT2GOAT".into()),
-            machine: None,
-        },
+        ComposerContextRecord::thread(
+            "thread_1",
+            "thr_2c33188d9bc5409fb3b3773178b7e838",
+            Some("JOAT2GOAT"),
+            None,
+        ),
         ComposerContextRecord::Tab {
             mention_id: "tab_1".into(),
             tab_id: "tab-owner".into(),

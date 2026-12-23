@@ -30,6 +30,8 @@ fn clean_view(text: &str, streaming: bool) -> BotChatCleanViewDecision {
         creation_source: None,
         scheduled_task_id: None,
         has_guest: false,
+        sender_bot_id: None,
+        sender_bot_name: None,
     })
 }
 

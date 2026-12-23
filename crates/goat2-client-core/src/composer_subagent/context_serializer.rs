@@ -161,6 +161,12 @@ pub struct ComposerContextRecordInput {
     pub machine_node_id: Option<String>,
     /// Remote origin machine display name (`machine.name` for remote `Thread`).
     pub machine_name: Option<String>,
+    /// The bot whose own chat this `Thread` is, when it was picked as a bot. Display identity only.
+    #[serde(default)]
+    pub bot_id: Option<String>,
+    /// That bot's name when it was picked.
+    #[serde(default)]
+    pub bot_name: Option<String>,
     /// When true, keep this record even if no inline `goat-context://` chip references its
     /// `mention_id` in `text` (e.g. pill-only `"To <bot>"` chip or detached attachment pill).
     pub always_attach: bool,
@@ -448,6 +454,8 @@ fn to_wire_context_record(
                 thread_id,
                 title: sanitize_context_label(input.label.as_deref()),
                 machine,
+                bot_id: sanitize_context_field(input.bot_id.as_deref()),
+                bot_name: sanitize_context_label(input.bot_name.as_deref()),
             }))
         }
         ComposerContextRecordKind::Bot => {
@@ -479,6 +487,8 @@ fn derived_input(
         browser_instance_id: None,
         machine_node_id: None,
         machine_name: None,
+        bot_id: None,
+        bot_name: None,
         always_attach: false,
     }
 }
@@ -598,6 +608,7 @@ fn format_inline_fallback_xml_entry(record: &WireContextRecord) -> String {
             thread_id,
             title,
             machine,
+            ..
         } => {
             let mut lines = vec![
                 format!("title: {}", title.as_deref().unwrap_or(thread_id)),
