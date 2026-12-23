@@ -322,6 +322,36 @@ class Beta26InboxAnswersTest {
     }
 
     @Test
+    fun a3_aHandoffTakenOverDoesNotCountForTheNextOne() = runTest {
+        fun handoff(id: String, phone: String, seq: Long) = line(seq, "request.opened") {
+            put("requestId", id).put("kind", "handoff").put("summary", "Unlock ${phone}")
+                .put("handoff", JSONObject().put("target", JSONObject().put("kind", "device")).put("title", "Unlock ${phone}").put("location", phone))
+        }
+        val pc = opened("handoff", "Unlock Phone 1", handoff("hand-a", "Phone 1", 5))
+        val vm = viewModel(pc)
+        vm.handoff(pc.item(), InboxHandoffAction.OPENED)
+        pc.pump()
+        assertTrue(pc.item().handoffOpened)
+        assertEquals("The request says where, the answer does not", "Phone 1", pc.item().handoffHuman?.location)
+        pc.client.closeInboxRequest(pc.item().id)
+        pc.lines("thr-r", handoff("hand-b", "Phone 2", 6), machine = REMOTE)
+        pc.inbox(summary("handoff", "Unlock Phone 2"))
+        pc.pages["thr-r"] = page("thr-r", handoff("hand-a", "Phone 1", 5), handoff("hand-b", "Phone 2", 6))
+        pc.open()
+        val next = pc.item()
+        assertEquals(listOf("hand-b", "Unlock Phone 2", "Phone 2"), listOf(next.requestId, next.title, next.handoffLocation))
+        assertFalse("Nobody has looked at it yet", next.handoffOpened || next.handoffHuman != null || vm.actions.value.openedHandoff(next) != null)
+        vm.handoff(next, InboxHandoffAction.COMPLETED)
+        pc.pump()
+        assertTrue("Nothing is reported as done", pc.sent("resolve_request").isEmpty())
+        vm.handoff(next, InboxHandoffAction.OPENED)
+        pc.pump()
+        vm.handoff(pc.item(), InboxHandoffAction.COMPLETED)
+        pc.pump()
+        assertEquals("hand-b", pc.sent("resolve_request").single().getString("requestId"))
+    }
+
+    @Test
     fun a3_aRequestThatComesBackIsNotGivenUp() = runTest {
         val pc = opened("approval", "Run a command", approval("req-1", "Run a command", "ls", seq = 5))
         pc.lines("thr-r", line(6, "request.resolved") { put("requestId", "req-1").put("outcome", "accept") }, machine = REMOTE)

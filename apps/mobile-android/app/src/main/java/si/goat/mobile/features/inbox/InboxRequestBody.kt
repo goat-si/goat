@@ -137,7 +137,7 @@ fun InboxRequestBody(
                     item = item,
                     enabled = enabled && item.isRequestLive(),
                     busy = busy,
-                    openedHuman = item.handoffHuman ?: state.openedHandoffs[item.id],
+                    openedHuman = item.handoffHuman ?: state.openedHandoff(item),
                     actions = actions,
                 )
             }
