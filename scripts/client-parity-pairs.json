@@ -550,9 +550,6 @@
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
       "goldenSections": [
         "terminalFrame"
-      ],
-      "intentionalDiffs": [
-        "TypeScript also decodes the terminal_seq/1 sequence flag, a capability the phone does not offer; Rust refuses it as reserved."
       ]
     },
     {

@@ -117,8 +117,8 @@ function terminalFrame(hex: string): Json {
   const bytes = Uint8Array.from(hex.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
   const decoded = decodeTerminalBinaryFrame(bytes);
   if (!decoded.ok) return { error: decoded.reason };
-  const { subId, terminalId, cursor, bytes: data, gap, reset } = decoded.frame;
-  return { subId, terminalId, epoch: cursor.epoch, position: cursor.position, gap: gap === true, reset: reset === true, data: [...data] };
+  const { subId, terminalId, cursor, bytes: data, gap, reset, seq } = decoded.frame;
+  return { subId, terminalId, epoch: cursor.epoch, position: cursor.position, gap: gap === true, reset: reset === true, ...(seq === undefined ? {} : { seq }), data: [...data] };
 }
 
 function childWake(text: string): Json {
