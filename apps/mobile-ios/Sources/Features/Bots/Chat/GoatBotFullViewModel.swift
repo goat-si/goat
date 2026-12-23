@@ -272,11 +272,11 @@ public final class GoatBotFullViewModel {
     /// share or change names (useMobileBotRoster.ts:534,555-577).
     public var requestedMachineID: String?
 
-    /// P6G3-05: the route named a bot the loaded list does not have (RN "This bot isn't available.").
+    /// P6G3-05: the route named a bot, or a machine, the loaded list does not have (RN "This bot isn't available.").
     public var botUnavailable: Bool {
-        guard let requestedBotID, bot == nil, loadPhase == .loaded, !awaitingSync else { return false }
+        guard requestedBotID != nil || requestedMachineID != nil, bot == nil, loadPhase == .loaded, !awaitingSync else { return false }
         // The named machine decides: the same id on another machine is a different bot.
-        return !bots.contains { isRequested($0, id: requestedBotID) }
+        return selectTargetBot(from: bots) == nil
     }
 
     /// P6G3-03, P8A1-08: the header, chat tabs and composer belong to an open bot. While the roster loads, when it lists

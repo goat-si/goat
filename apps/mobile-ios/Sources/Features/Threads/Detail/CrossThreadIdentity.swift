@@ -238,16 +238,20 @@ extension TurnThreadCardsExtractor {
         _ cards: [ThreadFeedTurnThreadCard], in context: TurnThreadCardsContext, reported: Set<String>
     ) -> [ThreadFeedTurnThreadCard] {
         func raw(_ card: ThreadFeedTurnThreadCard) -> String { ComposerRemoteThreadIDParser.parse(card.threadID).rawThreadID }
-        var kept: [ThreadFeedTurnThreadCard] = []
-        for var card in cards {
-            var place = kept.count
+        // One group for one thread, its cards in the order of the turn so that the later message is the one shown.
+        var groups: [(card: ThreadFeedTurnThreadCard, members: [Int])] = []
+        for (offset, next) in cards.enumerated() {
+            var group = (card: next, members: [offset])
             // A merged card can know the id and the name of its machine, and so match one more.
-            while let index = kept.firstIndex(where: { raw($0) == raw(card) && $0.machine(in: context).isSame(as: card.machine(in: context)) }) {
-                card = merged(kept.remove(at: index), card)
-                place = min(place, index)
+            while let index = groups.firstIndex(where: {
+                raw($0.card) == raw(group.card) && $0.card.machine(in: context).isSame(as: group.card.machine(in: context))
+            }) {
+                let members = (groups.remove(at: index).members + group.members).sorted()
+                group = (members.dropFirst().reduce(cards[members[0]]) { merged($0, cards[$1]) }, members)
             }
-            kept.insert(card, at: min(place, kept.count))
+            groups.insert(group, at: groups.firstIndex { $0.members[0] > group.members[0] } ?? groups.count)
         }
+        let kept = groups.map(\.card)
         let told = reported.union(kept.filter { !$0.saysNothing }.map(raw))
         return kept.filter { !$0.saysNothing || !told.contains(raw($0)) }
     }
