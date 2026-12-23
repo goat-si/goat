@@ -148,7 +148,6 @@ function Waiting({ pairing, busy, onAnswer }: { readonly pairing: PhonePairing; 
   );
 }
 
-/** The live section; `unavailable` is what shows while the host serves no phones (`host_status.phones` absent). */
 /** Cancels on the host the QR still on screen, and abandons a wait for Pen's listener (Cancel and leaving the page). */
 function cancelShownInvite(client: HostClient, offerWait: RefObject<AbortController | null>, openInviteRef: RefObject<string | null>): void {
   offerWait.current?.abort();
@@ -158,6 +157,7 @@ function cancelShownInvite(client: HostClient, offerWait: RefObject<AbortControl
   if (inviteId !== null) void client.command({ type: "cancel_phone_invite", inviteId });
 }
 
+/** The live section; `unavailable` is what shows while the host serves no phones (`host_status.phones` absent). */
 export function DevicesSection({ unavailable }: { readonly unavailable: ReactNode }) {
   const client = useClient();
   const locale = useWebLocale();

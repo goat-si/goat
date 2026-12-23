@@ -66,3 +66,17 @@ it("keeps pending while log lines arrive and the parent renders with new handler
   expect(chat.update({ running: true }).pending).not.toBe(first.pending);
   chat.unmount();
 });
+
+it("keeps pending on every render while a live steer is held out of the queue banner", ({ task, skip }) => {
+  if (task.file.projectName !== "unit-compiled") skip("React Compiler is off in this project");
+  const chat = mount({ running: true });
+  chat.update({});
+  const steer = { inputId: "i1", clientRequestId: "c1", hasClientRequestId: true, text: "steer", at: "2026-12-23T00:00:00Z", source: { kind: "user" }, phase: "accepted" };
+  const thread = { queued: [steer], steering: [steer], starting: [], acceptedClientRequestIds: new Set<string>() } as unknown as Input["thread"];
+  const held = chat.update({ thread });
+  expect(held.queued).toEqual([]);
+  expect(held.pending.map((p) => p.id)).toContain("c1");
+  // A keystroke renders the chat again with nothing new for the timeline.
+  expect(chat.update({ onRetry: vi.fn() }).pending).toBe(held.pending);
+  chat.unmount();
+});

@@ -880,9 +880,6 @@ importers:
       '@goat2/contracts-rs':
         specifier: workspace:*
         version: link:../../packages/contracts-rs
-      '@goat2/desktop':
-        specifier: workspace:*
-        version: link:../desktop
       '@goat2/features':
         specifier: workspace:*
         version: link:../../packages/goat2-features
@@ -1070,6 +1067,9 @@ importers:
         specifier: 5.1.0
         version: 5.1.0(@types/react@19.3.3)(react@19.3.0)(use-sync-external-store@1.7.0(react@19.3.0))
     devDependencies:
+      '@goat2/desktop':
+        specifier: workspace:*
+        version: link:../desktop
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.66.0

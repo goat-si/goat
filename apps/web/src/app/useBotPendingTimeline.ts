@@ -42,6 +42,8 @@ export function useBotPendingTimeline({ chatKey, hasThread, thread, view, botOut
     steering: hasThread && !fenced ? thread.steering : NO_STEERING,
     caughtUp: view?.caughtUp === true,
   });
+  // Before outbox: a held steer gives queued a new array on every render, which must not reach pending's cache block.
+  const queuedDrafts = queued.filter(isBotChatDraft);
   const outbox = botOutbox.filter((e) => !thread.acceptedClientRequestIds.has(e.clientRequestId));
   const pending = buildPendingTimelineMessages({
     starting: thread.starting.filter(isBotChatDraft),
@@ -54,5 +56,6 @@ export function useBotPendingTimeline({ chatKey, hasThread, thread, view, botOut
     onCopyToComposer: (o) => copyOutboxToComposer(o.text),
     onDiscard: (id) => client.discard(id),
   });
-  return { queued: queued.filter(isBotChatDraft), outbox, hasActiveOutbox: hasActiveOutboxEntries(connection, outbox), pending, deliveredResultAt };
+  const hasActiveOutbox = hasActiveOutboxEntries(connection, outbox);
+  return { queued: queuedDrafts, outbox, hasActiveOutbox, pending, deliveredResultAt };
 }
