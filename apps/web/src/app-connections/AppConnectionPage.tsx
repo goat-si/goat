@@ -72,10 +72,8 @@ function PageBody(props: PageProps) {
     case "needs_login":
       return (
         <>
-          <Block title={t("appConnections.needsLogin.title")} body={t("appConnections.needsLogin.body", { name: entry.name })}>
-            {entry.isGoogle ? null : <Button disabled={!live || busy} data-app-primary="" onClick={() => void connectApp(entry)}>{t("appConnections.action.signInAgain")}</Button>}
-          </Block>
-          {entry.isGoogle ? <GoogleSignInAgain {...props} /> : null}
+          <Block title={t("appConnections.needsLogin.title")} body={t("appConnections.needsLogin.body", { name: entry.name })} />
+          <SignInAgain {...props} asksAtOnce />
           <Disconnect entry={entry} live={live} busy={busy} />
         </>
       );
@@ -127,6 +125,7 @@ function Block({ title = null, body, note = null, children }: { readonly title?:
 
 function Connecting({ entry, oauth, live, busy }: PageProps) {
   const t = useWebT();
+  const { ai } = useGoogleAi(entry.id);
   const link = oauth.authorization?.server === entry.id ? oauth.authorization : null;
   return (
     <section className="ac-block" role="status">
@@ -136,7 +135,7 @@ function Connecting({ entry, oauth, live, busy }: PageProps) {
         {/* The page's address lives in the window that asked for it. After a reload, or from another window, a new sign-in
             replaces the waiting one. */}
         <Button variant={link !== null && !link.opened ? "default" : "outline"} disabled={link === null && (!live || busy)} data-app-open-again=""
-          onClick={() => { if (link !== null) openLink(link.url); else void connectApp(entry); }}>
+          onClick={() => { if (link !== null) openLink(link.url); else void connectApp(entry, { ai }); }}>
           {t("appConnections.connecting.openAgain")}
         </Button>
         <Button variant="ghost-muted" className="ac-text-action" data-app-cancel="" onClick={() => cancelConnect(entry.id)}>{t("appConnections.action.cancel")}</Button>
@@ -170,7 +169,8 @@ function AccessList({ tools }: { readonly tools: readonly ConnectorToolSummary[]
   );
 }
 
-function Review({ entry, live, busy, reviewTools }: PageProps) {
+function Review(props: PageProps) {
+  const { entry, live, reviewTools } = props;
   const t = useWebT();
   const [saving, setSaving] = useState(false);
   return (
@@ -189,23 +189,21 @@ function Review({ entry, live, busy, reviewTools }: PageProps) {
         <>
           {/* The host read the list before it restarted. Nobody allows what they cannot see, so it is read again. */}
           <p className="ac-block-body">{t("appConnections.review.unknown", { name: entry.name })}</p>
-          <div className="ac-block-actions">
-            <Button disabled={!live || busy} data-app-primary="" onClick={() => void connectApp(entry)}>{t("appConnections.action.signInAgain")}</Button>
-          </div>
+          <SignInAgain {...props} />
         </>
       )}
     </section>
   );
 }
 
-function Connected({ entry, live, busy, tools, onOpenAdvanced, onSwitchAi }: PageProps) {
+function Connected(props: PageProps) {
+  const { entry, live, busy, tools, onOpenAdvanced, onSwitchAi } = props;
   const t = useWebT();
   const locale = useWebLocale();
   const accounts = entry.record?.accounts ?? [];
   const signedInAt = entry.connection?.updatedAtMs ?? null;
-  // With the question above still open, signing in again would skip it.
-  const { askAgain } = useGoogleAi();
-  const waits = entry.isGoogle && askAgain;
+  // The question above is about the same thing: it is answered first.
+  const { askAgain } = useGoogleAi(entry.id);
   return (
     <>
       {entry.isGoogle ? <GoogleAskAgain entry={entry} live={live} onSwitchAi={onSwitchAi} /> : null}
@@ -222,9 +220,7 @@ function Connected({ entry, live, busy, tools, onOpenAdvanced, onSwitchAi }: Pag
             </div>
           ))}
         </dl>
-        <div className="ac-block-actions">
-          <Button variant="outline" disabled={!live || busy || waits} data-app-relogin="" onClick={() => void connectApp(entry)}>{t("appConnections.action.signInAgain")}</Button>
-        </div>
+        {entry.isGoogle && askAgain ? null : <SignInAgain {...props} quiet />}
       </section>
       {tools !== null && tools.length > 0 ? (
         <section className="ac-block">
@@ -243,7 +239,7 @@ function Connected({ entry, live, busy, tools, onOpenAdvanced, onSwitchAi }: Pag
 function Disconnect({ entry, live, busy }: Pick<PageProps, "entry" | "live" | "busy">) {
   const t = useWebT();
   const [asking, setAsking] = useState(false);
-  const { ai } = useGoogleAi();
+  const { ai } = useGoogleAi(entry.id);
   if (!asking) {
     return (
       <div className="ac-block">
@@ -266,56 +262,61 @@ function Disconnect({ entry, live, busy }: Pick<PageProps, "entry" | "live" | "b
 /** A saved client can be a mistyped one: the same form replaces it. */
 function ChangeClient({ entry, onChange }: { readonly entry: AppEntry; readonly onChange: () => void }) {
   const t = useWebT();
-  const { ai } = useGoogleAi();
+  const { ai } = useGoogleAi(entry.id);
   // With an AI that may not get the data there is no sign-in the client could be wrong for.
   if (!entry.ownClient || ai.blocked !== null) return null;
-  return (
-    <div className="ac-block-actions">
-      <Button variant="ghost-muted" className="ac-text-action" data-app-change-client="" onClick={onChange}>{t("appConnections.setup.change")}</Button>
-    </div>
-  );
+  return <Button variant="ghost-muted" className="ac-text-action" data-app-change-client="" onClick={onChange}>{t("appConnections.setup.change")}</Button>;
 }
 
 function GoogleConnect(props: PageProps) {
   const { entry, live, busy, onSwitchAi } = props;
   const t = useWebT();
-  const { ai } = useGoogleAi();
+  const { ai } = useGoogleAi(entry.id);
   const [changing, setChanging] = useState(false);
   if (changing) return <GoogleSetup {...props} onBack={() => setChanging(false)} />;
   return (
     <section className="ac-block">
       {entry.state === "cancelled" ? <p className="ac-block-body">{t("appConnections.state.cancelled")}</p> : null}
       <GoogleConsent entry={entry} ai={ai} onSwitchAi={onSwitchAi} disabled={!live || busy} agreeLabel="appConnections.google.connect" onAgree={() => void connectApp(entry, { agreedTo: ai })} onCancel={() => showApp(null)} />
-      <ChangeClient entry={entry} onChange={() => setChanging(true)} />
+      <div className="ac-block-actions"><ChangeClient entry={entry} onChange={() => setChanging(true)} /></div>
     </section>
   );
 }
 
-/** A Google app whose sign-in ran out: the question comes first only when the answer would be about another AI. */
-function GoogleSignInAgain(props: PageProps) {
-  const { entry, live, busy, onSwitchAi } = props;
+/**
+ * Signing in to an app the person already has. A Google app asks about its content first when that is not settled for the
+ * AI that answers now: at once where signing in is all there is to do, else after the click.
+ */
+function SignInAgain(props: PageProps & { readonly asksAtOnce?: boolean; readonly quiet?: boolean }) {
+  const { entry, live, busy, onSwitchAi, asksAtOnce = false, quiet = false } = props;
   const t = useWebT();
-  const { ai, askFirst } = useGoogleAi();
+  const { ai, askFirst } = useGoogleAi(entry.id);
+  const [asking, setAsking] = useState(asksAtOnce);
   const [changing, setChanging] = useState(false);
   if (changing) return <GoogleSetup {...props} onBack={() => setChanging(false)} />;
+  const asks = entry.isGoogle && askFirst;
+  if (asks && asking) {
+    return (
+      <section className="ac-block">
+        <GoogleConsent entry={entry} ai={ai} onSwitchAi={onSwitchAi} disabled={!live || busy} agreeLabel="appConnections.google.connect" onAgree={() => void connectApp(entry, { agreedTo: ai })} onCancel={asksAtOnce ? () => showApp(null) : () => setAsking(false)} />
+        <div className="ac-block-actions"><ChangeClient entry={entry} onChange={() => setChanging(true)} /></div>
+      </section>
+    );
+  }
   return (
-    <section className="ac-block">
-      {askFirst ? (
-        <GoogleConsent entry={entry} ai={ai} onSwitchAi={onSwitchAi} disabled={!live || busy} agreeLabel="appConnections.google.connect" onAgree={() => void connectApp(entry, { agreedTo: ai })} onCancel={() => showApp(null)} />
-      ) : (
-        <div className="ac-block-actions">
-          <Button disabled={!live || busy} data-app-primary="" onClick={() => void connectApp(entry)}>{t("appConnections.action.signInAgain")}</Button>
-        </div>
-      )}
-      <ChangeClient entry={entry} onChange={() => setChanging(true)} />
-    </section>
+    <div className="ac-block-actions">
+      <Button variant={quiet ? "outline" : "default"} disabled={!live || busy} {...(quiet ? { "data-app-relogin": "" } : { "data-app-primary": "" })} onClick={() => { if (asks) setAsking(true); else void connectApp(entry, { ai }); }}>
+        {t("appConnections.action.signInAgain")}
+      </Button>
+      {quiet ? null : <ChangeClient entry={entry} onChange={() => setChanging(true)} />}
+    </div>
   );
 }
 
 /** A connected Google app after the person switched to another AI, account or plan. */
 function GoogleAskAgain({ entry, live, onSwitchAi }: Pick<PageProps, "entry" | "live" | "onSwitchAi">) {
   const t = useWebT();
-  const { ai, askAgain } = useGoogleAi();
+  const { ai, askAgain } = useGoogleAi(entry.id);
   if (!askAgain) return null;
   return (
     <section className="ac-block" data-app-ask-again="">
@@ -334,7 +335,7 @@ function GoogleSetup({ entry, entries, live, busy, onSwitchAi, onBack }: PagePro
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
   const [checked, setChecked] = useState(false);
-  const { ai } = useGoogleAi();
+  const { ai } = useGoogleAi(entry.id);
   const formProps = useImeSafeFormProps();
   const idWrong = checked && !isGoogleClientId(clientId);
   const secretMissing = checked && clientSecret.trim() === "";

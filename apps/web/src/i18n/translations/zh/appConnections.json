@@ -67,7 +67,7 @@
   "appConnections.errorTitle": "无法加载应用",
   "appConnections.google.agree": "我已关闭训练设置，并同意发送。",
   "appConnections.google.blockedAntigravity": "尚未确认 Antigravity 个人账号能否停止将收到的内容用于改进产品，因此 GOAT 不会向其发送 Google 数据。请选择其他 AI。",
-  "appConnections.google.blockedKey": "{name} 可能在使用免费的 Gemini API 密钥，因此 GOAT 不会向其发送 Google 数据。请选择其他 AI。",
+  "appConnections.google.blockedKey": "{name} 自行保存 AI 密钥，GOAT 无法确认其类型，因此不会向其发送 Google 数据。请选择其他 AI。",
   "appConnections.google.blockedPolicy": "尚未确认 {name} 是否会用收到的内容训练 AI，以及如何关闭，因此 GOAT 不会向其发送 Google 数据。请选择其他 AI。",
   "appConnections.google.blockedShort": "不会向你当前使用的 AI 发送 Google 数据。",
   "appConnections.google.blockedUnknown": "无法确认哪个 AI 或套餐会收到你的 Google 数据，因此 GOAT 不会发送。请选择其他 AI。",

@@ -76,7 +76,8 @@ export function connectorState(
   connection: McpOAuthConnection | null,
   flow: AppFlow | null,
 ): { readonly state: AppState; readonly problem: AppProblem | null } {
-  const started = flow?.kind === "starting" || (connection?.state === "pending" && flow?.kind !== "cancelled" && flow?.kind !== "dismissed");
+  // What the person did here last counts more than a sign-in the host still waits for.
+  const started = flow?.kind === "starting" || (connection?.state === "pending" && flow === null);
   if (started) return { state: "connecting", problem: null };
   const reported = flow?.kind === "failed" ? flow.code : connection?.error ?? null;
   // The host remembers a declined sign-in. That was the person's own choice, not a state of the app.

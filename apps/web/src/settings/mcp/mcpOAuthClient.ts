@@ -59,8 +59,9 @@ export interface McpOAuthStore {
   /**
    * Starts a sign-in. `prepare` runs after the browser tab is reserved (a plain browser opens one only during the click)
    * and before the login request: App Connections installs the app there. A failure it returns ends the sign-in.
+   * `wanted` is asked once more before the page opens: the person may have cancelled while the host prepared it.
    */
-  signIn(server: string, clientId?: string, prepare?: () => Promise<McpOAuthFailure | null>): Promise<boolean>;
+  signIn(server: string, clientId?: string, prepare?: () => Promise<McpOAuthFailure | null>, wanted?: () => boolean): Promise<boolean>;
   signOut(server: string): Promise<boolean>;
 }
 
@@ -236,7 +237,7 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
     }
   }
 
-  async function signIn(server: string, clientId?: string, prepare?: () => Promise<McpOAuthFailure | null>): Promise<boolean> {
+  async function signIn(server: string, clientId?: string, prepare?: () => Promise<McpOAuthFailure | null>, wanted: () => boolean = () => true): Promise<boolean> {
     const config = deps.config();
     if (!config || snapshot.busy) return false;
     // Before any await: a plain browser opens its tab only during the click.
@@ -268,6 +269,11 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
       if (!url) {
         browser.cancel();
         set({ busy: null, failure: { server, code: "unsafe_endpoint" } });
+        return false;
+      }
+      if (!wanted()) {
+        browser.cancel();
+        set({ busy: null });
         return false;
       }
       handedOver = true;

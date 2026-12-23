@@ -67,7 +67,7 @@
   "appConnections.errorTitle": "Não foi possível carregar seus apps",
   "appConnections.google.agree": "Desativei a opção de treinamento e concordo com o envio.",
   "appConnections.google.blockedAntigravity": "Ainda não foi confirmado se uma conta pessoal do Antigravity pode impedir que o conteúdo recebido seja usado para melhorar produtos, por isso o GOAT não envia dados do Google a ela. Escolha outra IA.",
-  "appConnections.google.blockedKey": "{name} pode estar usando uma chave gratuita da API do Gemini, por isso o GOAT não envia dados do Google. Escolha outra IA.",
+  "appConnections.google.blockedKey": "{name} guarda as próprias chaves de IA e o GOAT não consegue verificar de que tipo são, por isso não envia dados do Google. Escolha outra IA.",
   "appConnections.google.blockedPolicy": "Ainda não foi confirmado se {name} treina IA com o que recebe nem como desativar isso, por isso o GOAT não envia dados do Google. Escolha outra IA.",
   "appConnections.google.blockedShort": "Os dados do Google não são enviados à IA que você usa agora.",
   "appConnections.google.blockedUnknown": "O GOAT não consegue saber qual IA ou plano receberia seus dados do Google, por isso não os envia. Escolha outra IA.",

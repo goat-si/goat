@@ -57,6 +57,14 @@ export function moreBotChats(rows: readonly BotRowData[], bots: Readonly<Record<
   });
 }
 
+/** The same chats with the same words, so the list draws again only when one of them changed. */
+export const sameChats = (a: readonly BotChatInfo[], b: readonly BotChatInfo[]): boolean =>
+  a.length === b.length && a.every((chat, i) => (Object.keys(chat) as (keyof BotChatInfo)[]).every((key) => chat[key] === b[i]?.[key]));
+
+/** The cards of the threads that hold shared conversations, out of all the cards there are. */
+export const roomCards = (rooms: readonly BotRoom[], cards: Cards): Cards => Object.fromEntries(rooms.map((room) => [room.ownerThreadId, cards[room.ownerThreadId]]));
+export const sameCards = (a: Cards, b: Cards): boolean => Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([id, card]) => b[id] === card);
+
 /** A bot has something new when any of its open chats does. */
 export function unreadBotIds(rows: readonly BotRowData[], chats: readonly BotChatInfo[]): Set<string> {
   return new Set([...rows.filter((row) => row.card?.unread === true).map((row) => row.botId), ...chats.filter((chat) => chat.unread).map((chat) => chat.botId)]);

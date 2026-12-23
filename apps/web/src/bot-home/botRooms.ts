@@ -1,12 +1,15 @@
 // Conversations several bots share (board_action list_bot_rooms), one read per client shared by whoever shows them: when
 // the first one mounts, when the host link opens, and again while shown, since the host pushes no list of them. A host
-// without the action refuses it: there are then none to show.
+// without the action refuses it: what was read before stays, else there are none to show.
 import { useSyncExternalStore } from "react";
 import type { BotRoom } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useClient } from "../host/HostProvider.tsx";
 
-export const BOT_ROOMS_REFRESH_MS = 30_000;
+/** The host reads every board to answer, and new shared conversations are rare. Previews come from the cards at once. */
+const BOT_ROOMS_REFRESH_MS = 120_000;
+/** After a refusal: an older host has no such list, a busy one may answer later. */
+const BOT_ROOMS_RETRY_MS = 600_000;
 const NONE: readonly BotRoom[] = [];
 
 interface RoomStore {
@@ -27,20 +30,20 @@ export function botRoomStore(client: HostClient): RoomStore {
   const existing = stores.get(client);
   if (existing) return existing;
   let rooms = NONE;
-  let unsupported = false;
+  let quietUntil = 0;
   let wasOpen = false;
   let stop: (() => void) | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
   const listeners = new Set<() => void>();
   const read = () => {
-    if (unsupported) return;
+    if (Date.now() < quietUntil) return;
     client.boardAction({ action: "list_bot_rooms" }).then((result) => {
       const answer = result.ok ? result.value?.boardAction : undefined;
       if (answer?.action === "list_bot_rooms") {
         if (sameRooms(rooms, answer.result.rooms)) return;
         rooms = answer.result.rooms;
         for (const listener of listeners) listener();
-      } else if (!result.ok && client.getSnapshot().connection === "open") unsupported = true;
+      } else if (!result.ok && client.getSnapshot().connection === "open") quietUntil = Date.now() + BOT_ROOMS_RETRY_MS;
     }, () => undefined);
   };
   const store: RoomStore = {
@@ -53,7 +56,7 @@ export function botRoomStore(client: HostClient): RoomStore {
         stop = client.subscribe(() => {
           const open = client.getSnapshot().connection === "open";
           // A reconnect can reach a newer host.
-          if (open && !wasOpen) { unsupported = false; read(); }
+          if (open && !wasOpen) { quietUntil = 0; read(); }
           wasOpen = open;
         });
         timer = setInterval(() => { if (wasOpen && document.visibilityState === "visible") read(); }, BOT_ROOMS_REFRESH_MS);

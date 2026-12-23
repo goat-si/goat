@@ -67,7 +67,7 @@
   "appConnections.errorTitle": "アプリを読み込めませんでした",
   "appConnections.google.agree": "学習の設定をオフにし、送信に同意します。",
   "appConnections.google.blockedAntigravity": "Antigravity の個人アカウントで、受け取った内容を製品改善に使わせない設定ができるかまだ確認できていないため、Google データを送信しません。別の AI を選んでください。",
-  "appConnections.google.blockedKey": "{name} が無料の Gemini API キーを使っている可能性があるため、Google データを送信しません。別の AI を選んでください。",
+  "appConnections.google.blockedKey": "{name} に保存されている AI キーの種類を確認できないため、Google データを送信しません。別の AI を選んでください。",
   "appConnections.google.blockedPolicy": "{name} が受け取った内容を AI の学習に使うか、オフにできるかがまだ確認できていないため、Google データを送信しません。別の AI を選んでください。",
   "appConnections.google.blockedShort": "今使っている AI には Google データを送信しません。",
   "appConnections.google.blockedUnknown": "どの AI とプランに送られるか確認できないため、Google データを送信しません。別の AI を選んでください。",

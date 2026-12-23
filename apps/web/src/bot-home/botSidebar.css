@@ -64,7 +64,7 @@
 
 .bh-shelf { align-items: center; display: flex; flex-direction: column; gap: 4px; padding: 8px 0 12px; }
 .bh-shelf-grid { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; width: 100%; }
-.bh-more { color: var(--fg-secondary); font-size: 12px; line-height: 16px; min-height: 28px; padding: 0 10px; }
+.bh-more { color: var(--fg-secondary); font-size: 12px; gap: 6px; line-height: 16px; min-height: 28px; padding: 0 10px; }
 .bh-drop { background: var(--surface-row-hover); border-radius: 12px; color: var(--fg-secondary); font-size: 12px; line-height: 40px; margin: 0; text-align: center; width: 100%; }
 .bh-list-title { color: var(--fg-secondary); font-size: 12px; font-weight: 500; line-height: 16px; margin: 0; padding: 4px 10px 6px; }
 

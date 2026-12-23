@@ -16,7 +16,7 @@ import * as P from "../paper/parts.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { SearchChromeIcon } from "./BotChromeChips.tsx";
-import { homeItems, moreBotChats, pinnedBotIds, roomItems, searchHome, SHELF_MAX, shelfRows, unreadBotIds, type HomeItem } from "./botHomeModel.ts";
+import { homeItems, moreBotChats, pinnedBotIds, roomCards, roomItems, sameCards, sameChats, searchHome, SHELF_MAX, shelfRows, unreadBotIds, type HomeItem } from "./botHomeModel.ts";
 import { HomeRow, ShelfTile, PinGlyph } from "./BotHomeRows.tsx";
 import { pinBot, unpinBot, useMovePinsToHost } from "./botPins.ts";
 import { useBotRooms } from "./botRooms.ts";
@@ -77,9 +77,9 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
   const { now } = useHostContext();
   const listTitleId = useId();
   const searchInput = useRef<HTMLInputElement>(null);
-  const cards = useHostSelector((s) => s.state.cards, Object.is);
-  const bots = useHostSelector((s) => s.state.bots, Object.is);
   const rooms = useBotRooms(rows.length > 1);
+  const chats = useHostSelector((s) => moreBotChats(rows, s.state.bots, s.state.cards), sameChats);
+  const cards = useHostSelector((s) => roomCards(rooms, s.state.cards), sameCards);
   useMovePinsToHost(ui, setUi, rows);
   /** Proactive briefings belong to this computer's main bot. */
   const hasProactive = (r: BotRowData) => proactiveUnread && r.role === "main" && !r.card?.machine;
@@ -89,12 +89,15 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
   const [dragging, setDragging] = useState<string | null>(null);
   const [justPinned, setJustPinned] = useState<string | null>(null);
 
-  const chats = moreBotChats(rows, bots, cards);
   const unread = unreadBotIds(rows, chats);
   const shared = roomItems(rooms, rows, cards);
   const searching = query.trim() !== "";
   const shelf = searching ? [] : shelfRows(rows);
   const shownShelf = shelfOpen ? shelf : shelf.slice(0, SHELF_MAX);
+  // What happens to a bot behind Show more is said on the button.
+  const behind = shelf.slice(shownShelf.length);
+  const behindNeeds = behind.some((r) => r.state === "needs-you");
+  const behindUnread = behind.some((r) => unread.has(r.botId));
   const items = searching ? searchHome(query, rows, chats, shared) : homeItems(rows, shared);
   const pinned = pinnedBotIds(rows);
 
@@ -202,6 +205,7 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
               {shelf.length > SHELF_MAX ? (
                 <button type="button" className="bh-more" data-pinned-toggle="" aria-expanded={shelfOpen} onClick={() => setShelfOpen((v) => !v)}>
                   {shelfOpen ? copy.pinnedShowLess : fillCopy(copy.pinnedShowMore, { count: shelf.length - SHELF_MAX })}
+                  {behindNeeds || behindUnread ? <span className={behindNeeds ? "bh-dot" : "bh-unread"} role="img" aria-label={behindNeeds ? copy.statusNeedsYou : copy.unread} data-behind={behindNeeds ? "needs-you" : "unread"} /> : null}
                 </button>
               ) : null}
               {dragging !== null && !pinned.includes(dragging) ? <p className="bh-drop" data-pin-slot="" {...dropOnShelf()}>{copy.pinDropHere}</p> : null}

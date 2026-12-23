@@ -79,6 +79,7 @@
   "settings.skillsMcp.oauth.error.tooMany": "Too many sign-ins are waiting for the browser. Finish one or wait a few minutes, then try again.",
   "settings.skillsMcp.oauth.error.unsafe": "This server's sign-in points to an address GOAT will not call.",
   "settings.skillsMcp.oauth.error.unsupported": "This server does not offer sign-in.",
+  "settings.skillsMcp.oauth.googleElsewhere": "Connect Google apps in App connections on that computer.",
   "settings.skillsMcp.oauth.needsSignIn": "The sign-in expired and could not be renewed. Sign in again.",
   "settings.skillsMcp.oauth.openPage": "Open sign-in page",
   "settings.skillsMcp.oauth.pending": "Finish signing in in your browser.",

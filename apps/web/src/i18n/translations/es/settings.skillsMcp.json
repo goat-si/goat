@@ -79,6 +79,7 @@
   "settings.skillsMcp.oauth.error.tooMany": "Hay demasiados inicios de sesión esperando al navegador. Termina uno o espera unos minutos y vuelve a intentarlo.",
   "settings.skillsMcp.oauth.error.unsafe": "El inicio de sesión de este servidor apunta a una dirección a la que GOAT no llamará.",
   "settings.skillsMcp.oauth.error.unsupported": "Este servidor no ofrece inicio de sesión.",
+  "settings.skillsMcp.oauth.googleElsewhere": "Conecta las apps de Google en Conexiones de apps en ese ordenador.",
   "settings.skillsMcp.oauth.needsSignIn": "La sesión caducó y no se pudo renovar. Vuelve a iniciar sesión.",
   "settings.skillsMcp.oauth.openPage": "Abrir página de inicio de sesión",
   "settings.skillsMcp.oauth.pending": "Termina de iniciar sesión en el navegador.",

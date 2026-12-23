@@ -67,7 +67,7 @@
   "appConnections.errorTitle": "앱을 불러오지 못했어요",
   "appConnections.google.agree": "학습 설정을 껐으며, 전송에 동의합니다.",
   "appConnections.google.blockedAntigravity": "Antigravity 개인 계정이 받은 내용을 제품 개선에 쓰지 않게 할 수 있는지 아직 확인되지 않아 Google 데이터를 보내지 않습니다. 다른 AI를 선택해 주세요.",
-  "appConnections.google.blockedKey": "{name}에서 무료 Gemini API 키를 쓰고 있을 수 있어 Google 데이터를 보내지 않습니다. 다른 AI를 선택해 주세요.",
+  "appConnections.google.blockedKey": "{name}에 저장된 AI 키가 어떤 종류인지 확인할 수 없어 Google 데이터를 보내지 않습니다. 다른 AI를 선택해 주세요.",
   "appConnections.google.blockedPolicy": "{name}의 AI 학습 정책과 학습을 끄는 방법이 아직 확인되지 않아 Google 데이터를 보내지 않습니다. 다른 AI를 선택해 주세요.",
   "appConnections.google.blockedShort": "지금 쓰는 AI로는 Google 데이터를 보내지 않아요.",
   "appConnections.google.blockedUnknown": "어떤 AI와 요금제로 전송되는지 확인할 수 없어 Google 데이터를 보내지 않습니다. 다른 AI를 선택해 주세요.",

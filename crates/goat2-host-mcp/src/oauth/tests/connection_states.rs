@@ -100,6 +100,55 @@ async fn the_connector_account_is_named_after_who_signed_in() {
     assert_eq!(svc.registry.get("fake").unwrap().accounts[0].label, "Acme");
     let conn = e.broker.status().connections[0].clone();
     assert_eq!(conn.account_label.as_deref(), Some("Acme"));
+
+    // Another account in the same slot is named for what it is.
+    *e.fake.workspace.lock().unwrap() = Some("Other".into());
+    signed_in(&e).await;
+    assert_eq!(svc.registry.get("fake").unwrap().accounts[0].label, "Other");
+}
+
+#[tokio::test]
+async fn a_slot_the_person_named_keeps_its_name() {
+    let e = env().await;
+    let svc = connector(&e);
+    svc.mark_oauth_account_authenticated("fake", Some("work"), Some("Work"), Some("a@acme.dev"))
+        .unwrap();
+    svc.mark_oauth_account_authenticated("fake", Some("work"), None, Some("b@acme.dev"))
+        .unwrap();
+    svc.mark_oauth_account_authenticated("fake", Some("extra"), None, Some("a@acme.dev"))
+        .unwrap();
+    svc.mark_oauth_account_authenticated("fake", Some("extra"), None, Some("b@acme.dev"))
+        .unwrap();
+    let labels: Vec<String> = svc
+        .registry
+        .get("fake")
+        .unwrap()
+        .accounts
+        .into_iter()
+        .map(|a| a.label)
+        .collect();
+    assert_eq!(labels, ["Work", "b@acme.dev"]);
+}
+
+#[tokio::test]
+async fn an_expired_app_can_be_disconnected_and_a_silent_one_is_not_sent_to_sign_in_again() {
+    let e = env().await;
+    let svc = connector(&e);
+    signed_in(&e).await;
+    allow(&svc);
+    svc.mark_oauth_session_expired("fake", None).unwrap();
+    svc.mark_oauth_signed_out("fake", None).unwrap();
+    let rec = svc.registry.get("fake").unwrap();
+    assert_eq!(rec.onboarding_state, ConnectorOnboardingState::NeedsAuth);
+
+    signed_in(&e).await;
+    svc.mark_oauth_session_expired("fake", None).unwrap();
+    svc.mark_oauth_account_authenticated("fake", None, None, None)
+        .unwrap();
+    svc.mark_verification_degraded("fake", "no answer").unwrap();
+    let rec = svc.registry.get("fake").unwrap();
+    assert_eq!(rec.onboarding_state, ConnectorOnboardingState::NeedsAuth);
+    assert_eq!(rec.health, ConnectorHealthStatus::Degraded);
 }
 
 #[tokio::test]
@@ -162,4 +211,14 @@ async fn a_pinned_app_asks_for_its_own_scopes_and_never_for_everything_advertise
             "https://www.googleapis.com/auth/calendar.events",
         ]
     );
+
+    // Nor does a caller that names scopes itself. It can only ask for less.
+    let events = "https://www.googleapis.com/auth/calendar.events";
+    let mut narrow = login("fake");
+    narrow.scopes = Some(vec![
+        events.into(),
+        "https://www.googleapis.com/auth/calendar".into(),
+    ]);
+    let started = e.broker.begin_login(narrow, REDIRECT).await.unwrap();
+    assert_eq!(scopes_asked(&started.authorization_url), [events]);
 }

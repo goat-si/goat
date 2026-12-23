@@ -67,7 +67,7 @@
   "appConnections.errorTitle": "Apps konnten nicht geladen werden",
   "appConnections.google.agree": "Ich habe die Trainingseinstellung ausgeschaltet und stimme der Übertragung zu.",
   "appConnections.google.blockedAntigravity": "Es ist noch nicht bestätigt, ob sich bei einem persönlichen Antigravity-Konto die Nutzung empfangener Inhalte zur Produktverbesserung abschalten lässt. Deshalb sendet GOAT keine Google-Daten dorthin. Wähle eine andere KI.",
-  "appConnections.google.blockedKey": "{name} nutzt möglicherweise einen kostenlosen Gemini-API-Schlüssel. Deshalb sendet GOAT keine Google-Daten dorthin. Wähle eine andere KI.",
+  "appConnections.google.blockedKey": "{name} verwaltet eigene KI-Schlüssel, deren Art GOAT nicht prüfen kann. Deshalb sendet GOAT keine Google-Daten dorthin. Wähle eine andere KI.",
   "appConnections.google.blockedPolicy": "Es ist noch nicht bestätigt, ob {name} empfangene Inhalte zum KI-Training nutzt und wie sich das abschalten lässt. Deshalb sendet GOAT keine Google-Daten dorthin. Wähle eine andere KI.",
   "appConnections.google.blockedShort": "An deine aktuelle KI werden keine Google-Daten gesendet.",
   "appConnections.google.blockedUnknown": "GOAT kann nicht erkennen, welche KI oder welcher Tarif deine Google-Daten erhalten würde, und sendet sie deshalb nicht. Wähle eine andere KI.",

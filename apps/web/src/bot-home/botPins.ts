@@ -46,8 +46,10 @@ export async function movePinsToHost(client: HostClient, rows: readonly BotRowDa
   let last = pinnedBotIds(rows).flatMap((id) => rows.find((row) => row.botId === id)?.card?.pinOrderKey ?? []).at(-1) ?? null;
   for (const botId of pinned) {
     const row = rows.find((candidate) => candidate.botId === botId);
-    // A bot that is gone, the main bot (always first) and one already pinned need nothing.
-    if (!row || row.role === "main" || row.card?.pinnedAt) continue;
+    // A bot this home does not list now (another computer's, perhaps) keeps its pin here until it does.
+    if (!row) { kept.push(botId); continue; }
+    // The main bot always leads, and one already pinned needs nothing.
+    if (row.role === "main" || row.card?.pinnedAt) continue;
     if (!row.threadId || !row.card) { kept.push(botId); continue; }
     const orderKey = pinOrderKeyBetween(last, null);
     const result = await client.command({ type: "pin_thread", threadId: row.threadId, ...(orderKey ? { orderKey } : {}), ...machineOf(row) });
@@ -62,13 +64,12 @@ const moving = new WeakSet<HostClient>();
 export function useMovePinsToHost(ui: Pick<UiState, "pinned">, setUi: (patch: Partial<UiState>) => void, rows: readonly BotRowData[]): void {
   const client = useClient();
   const ready = useHostSelector((s) => s.connection === "open" && s.state.cardsCaughtUp && !s.demo, Object.is);
-  const waiting = ui.pinned.length > 0 && rows.length > 0;
+  const { pinned } = ui;
   // ratchet-allow react-effect-hooks -- Moves pins from this window's storage to the host once its bots have arrived.
   useEffect(() => {
-    if (!ready || !waiting || moving.has(client)) return;
+    // One try per window start: a refusal is not asked again on every card change.
+    if (!ready || pinned.length === 0 || rows.length === 0 || moving.has(client)) return;
     moving.add(client);
-    void movePinsToHost(client, rows, ui.pinned).then((kept) => setUi({ pinned: kept }), () => undefined);
-    // One try per connection and window start: a refusal is not asked again on every card change.
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, ready, waiting]);
+    void movePinsToHost(client, rows, pinned).then((kept) => setUi({ pinned: kept }), () => undefined);
+  }, [client, ready, pinned, rows, setUi]);
 }

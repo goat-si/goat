@@ -14,12 +14,13 @@ import { openLink } from "./openLink.ts";
 /** GOAT's privacy policy, with what Google's Limited Use rules ask an app to say. */
 export const PRIVACY_POLICY_URL = "https://trygoat.ai/privacy-policy";
 
-/** The AI the main bot answers with now, and whether the person agreed to that one. */
-export function useGoogleAi(): { readonly ai: AiTransfer; readonly askAgain: boolean; readonly askFirst: boolean } {
+/** The AI the main bot answers with now, and whether the person agreed to that one for this app. */
+export function useGoogleAi(appId: string): { readonly ai: AiTransfer; readonly askAgain: boolean; readonly askFirst: boolean } {
   const main = useHostSelector((s) => Object.values(s.state.bots).find((bot) => bot.role === "main") ?? null, Object.is);
   const host = hostAiTransfer(useConnectorsSnapshot(null, true).data, main?.botId ?? null, main?.defaultModelSelection?.instanceId ?? null);
   const ai = aiTransfer(host, main?.defaultModelSelection, useProviderEntries());
-  const agreed = useSyncExternalStore(subscribeAgreement, agreedFingerprint, agreedFingerprint);
+  const readAgreed = () => agreedFingerprint(appId);
+  const agreed = useSyncExternalStore(subscribeAgreement, readAgreed, readAgreed);
   return { ai, askAgain: needsNewAgreement(ai, agreed), askFirst: asksBeforeSignIn(ai, agreed) };
 }
 

@@ -79,6 +79,7 @@
   "settings.skillsMcp.oauth.error.tooMany": "Слишком много входов ждут браузера. Завершите один или подождите несколько минут, затем попробуйте ещё раз.",
   "settings.skillsMcp.oauth.error.unsafe": "Вход этого сервера ведёт на адрес, к которому GOAT не обращается.",
   "settings.skillsMcp.oauth.error.unsupported": "Этот сервер не поддерживает вход.",
+  "settings.skillsMcp.oauth.googleElsewhere": "Подключайте приложения Google в разделе «Подключения приложений» на том компьютере.",
   "settings.skillsMcp.oauth.needsSignIn": "Срок входа истёк, и обновить его не удалось. Войдите снова.",
   "settings.skillsMcp.oauth.openPage": "Открыть страницу входа",
   "settings.skillsMcp.oauth.pending": "Завершите вход в браузере.",

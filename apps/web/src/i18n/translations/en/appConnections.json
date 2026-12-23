@@ -67,7 +67,7 @@
   "appConnections.errorTitle": "Couldn’t load your apps",
   "appConnections.google.agree": "I turned off the training setting and agree to the transfer.",
   "appConnections.google.blockedAntigravity": "GOAT hasn’t confirmed that a personal Antigravity account can stop its use of what it receives for improving products, so GOAT doesn’t send it Google data. Choose another AI.",
-  "appConnections.google.blockedKey": "{name} may be using a free Gemini API key and GOAT can’t rule that out, so it doesn’t send it Google data. Choose another AI.",
+  "appConnections.google.blockedKey": "{name} keeps its own AI keys and GOAT can’t check what kind they are, so it doesn’t send it Google data. Choose another AI.",
   "appConnections.google.blockedPolicy": "GOAT hasn’t confirmed whether {name} trains AI on what it receives or how to turn that off, so GOAT doesn’t send it Google data. Choose another AI.",
   "appConnections.google.blockedShort": "Google data isn’t sent to the AI you use now.",
   "appConnections.google.blockedUnknown": "GOAT can’t tell which AI or plan would receive your Google data, so it doesn’t send it. Choose another AI.",

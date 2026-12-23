@@ -13,6 +13,7 @@ import { ConnectorBrandChip } from "../settings/connectors/ConnectorBrandChip.ts
 import { refreshConnectors } from "../settings/connectors/connectorsStore.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { AppConnectionPage } from "./AppConnectionPage.tsx";
+import type { AiTransfer } from "./aiTransfer.ts";
 import { useGoogleAi } from "./GoogleConsent.tsx";
 import { appDescription, setupCue, STATE_LINE } from "./appConnectionsCopy.ts";
 import {
@@ -93,7 +94,7 @@ function AppConnectionsContent({ onOpenChannel, onOpenAdvanced, onSwitchAi }: Ap
     return (
       <>
         <header className="ac-header">
-          <button type="button" className="ac-back" data-app-back="" onClick={() => showApp(null)}>
+          <button type="button" className="ac-back" autoFocus data-app-back="" onClick={() => showApp(null)}>
             <BackIcon />
             <span>{t("appConnections.back")}</span>
           </button>
@@ -211,12 +212,13 @@ type RowProps = Pick<AppConnectionsDialogProps, "onOpenChannel" | "onOpenAdvance
 
 function AppRow({ entry, live, busy, onOpenChannel, onOpenAdvanced }: { readonly entry: AppEntry; readonly live: boolean; readonly busy: boolean } & RowProps) {
   const t = useWebT();
-  const { ai, askAgain, askFirst } = useGoogleAi();
+  const { ai, askAgain, askFirst } = useGoogleAi(entry.id);
+  const { leftId } = useAppConnectionsState();
   const confirm = entry.isGoogle && entry.state === "connected" && askAgain;
   const line = confirm ? (ai.blocked === null ? "appConnections.google.changedShort" : "appConnections.google.blockedShort") : STATE_LINE[entry.state];
   return (
     <li className="ac-row" data-app-row={entry.presetId} data-app-state={entry.state} {...(confirm ? { "data-app-confirm": "" } : {})}>
-      <button type="button" className="ac-row-main" onClick={() => showApp(entry.id)}>
+      <button type="button" className="ac-row-main" autoFocus={leftId === entry.id} onClick={() => showApp(entry.id)}>
         <ConnectorBrandChip connectorId={entry.id} presetId={entry.presetId} size="lg" />
         <span className="ac-row-text">
           <span className="ac-row-name">{entry.name}</span>
@@ -230,13 +232,13 @@ function AppRow({ entry, live, busy, onOpenChannel, onOpenAdvanced }: { readonly
         <Button className="ac-action" data-app-action={entry.presetId} aria-label={t("appConnections.actionFor", { action: t("appConnections.google.check"), name: entry.name })} onClick={() => showApp(entry.id)}>
           {t("appConnections.google.check")}
         </Button>
-      ) : <RowAction entry={entry} live={live} busy={busy} askFirst={askFirst} onOpenChannel={onOpenChannel} onOpenAdvanced={onOpenAdvanced} />}
+      ) : <RowAction entry={entry} live={live} busy={busy} ai={ai} askFirst={askFirst} onOpenChannel={onOpenChannel} onOpenAdvanced={onOpenAdvanced} />}
     </li>
   );
 }
 
 /** The one thing to do next. Its accessible name always says which app. */
-function RowAction({ entry, live, busy, askFirst, onOpenChannel, onOpenAdvanced }: { readonly entry: AppEntry; readonly live: boolean; readonly busy: boolean; readonly askFirst: boolean } & RowProps) {
+function RowAction({ entry, live, busy, ai, askFirst, onOpenChannel, onOpenAdvanced }: { readonly entry: AppEntry; readonly live: boolean; readonly busy: boolean; readonly ai: AiTransfer; readonly askFirst: boolean } & RowProps) {
   const t = useWebT();
   const button = (key: WebTranslationKey, onClick: () => void, options: { readonly strong?: boolean; readonly quiet?: boolean; readonly waits?: boolean } = {}) => (
     <Button className="ac-action" variant={options.strong ? "default" : options.quiet ? "ghost-muted" : "outline"} disabled={!live || (options.waits === true && busy)}
@@ -261,7 +263,7 @@ function RowAction({ entry, live, busy, askFirst, onOpenChannel, onOpenAdvanced 
     case "review":
       return button("appConnections.action.review", open, { strong: true });
     case "needs_login":
-      return button("appConnections.action.signInAgain", entry.isGoogle && askFirst ? open : () => void connectApp(entry), { strong: true, waits: true });
+      return button("appConnections.action.signInAgain", entry.isGoogle && askFirst ? open : () => void connectApp(entry, { ai }), { strong: true, waits: true });
     case "off":
       return button("appConnections.action.turnOn", () => void turnOnApp(entry));
     case "approval":

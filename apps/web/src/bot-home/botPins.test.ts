@@ -39,10 +39,10 @@ describe("bot pins on the host", () => {
     expect(await pinBot(h.client, [row("main", {}, { role: "main" })], "main")).toBe(false);
     expect(h.sent()).toEqual([]);
   });
-  it("moves this window's old pins once, in order, and keeps only those the host refused", async () => {
+  it("moves this window's old pins once, in order, and keeps those the host refused or does not list", async () => {
     const rows = [row("main", {}, { role: "main" }), row("done", pinned("g")), row("x"), row("y"), row("late", {}, { card: null })];
     const h = host((sent) => sent.threadId !== "t-y");
-    expect(await movePinsToHost(h.client, rows, ["main", "x", "gone", "done", "y", "late"])).toEqual(["y", "late"]);
+    expect(await movePinsToHost(h.client, rows, ["main", "x", "gone", "done", "y", "late"])).toEqual(["gone", "y", "late"]);
     expect(h.sent().map((sent) => sent.threadId)).toEqual(["t-x", "t-y"]);
     expect((h.sent()[0] as unknown as { orderKey: string }).orderKey > "g").toBe(true);
   });

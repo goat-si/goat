@@ -11,6 +11,19 @@ use serde_json::{Value, json};
 
 use super::*;
 
+/// The record as an agent sees it: an account named by its address reads as its slot id. The person's
+/// address is for their own screens, and an agent picks an account by id.
+fn without_addresses(
+    mut rec: goat2_contracts::ConnectorManifestRecord,
+) -> goat2_contracts::ConnectorManifestRecord {
+    for account in &mut rec.accounts {
+        if account.label.contains('@') {
+            account.label.clone_from(&account.id);
+        }
+    }
+    rec
+}
+
 impl McpSurface {
     /// Dispatches one of the 10 local-control-plane-only `connector.*` tools.
     pub(super) async fn mcp_connector_tool(
@@ -50,7 +63,7 @@ impl McpSurface {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 let mut payload = json!({
-                    "connectors": svc.registry.list(),
+                    "connectors": svc.registry.list().into_iter().map(without_addresses).collect::<Vec<_>>(),
                     "standingGrants": svc.standing_grants.list_grants(),
                 });
                 if include_catalog {
@@ -75,7 +88,7 @@ impl McpSurface {
                 };
                 let tool_count = svc.cached_tool_meta(&id).len();
                 SurfaceResult::ok(json!({
-                    "connector": rec,
+                    "connector": without_addresses(rec),
                     "toolCount": tool_count,
                     "health": svc.health.status(&id),
                 }))
@@ -156,7 +169,7 @@ impl McpSurface {
                     .and_then(Value::as_str)
                     .map(str::to_owned);
                 match svc.registry.set_custom_instructions(&id, instructions) {
-                    Ok(rec) => SurfaceResult::ok(json!({ "connector": rec })),
+                    Ok(rec) => SurfaceResult::ok(json!({ "connector": without_addresses(rec) })),
                     Err(e) => err(ErrorCode::InvalidRequest, "invalid_params", e.to_string()),
                 }
             }
@@ -222,7 +235,7 @@ impl McpSurface {
                         _ => unreachable!(),
                     });
                 match res {
-                    Ok(rec) => SurfaceResult::ok(json!({ "connector": rec })),
+                    Ok(rec) => SurfaceResult::ok(json!({ "connector": without_addresses(rec) })),
                     Err(e) => err(ErrorCode::NotFound, "connector_not_found", e.to_string()),
                 }
             }
@@ -503,6 +516,24 @@ mod tests {
             kind: ThreadKind::User,
         };
         (dir, host, caller)
+    }
+
+    #[test]
+    fn an_agent_never_reads_the_address_that_signed_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = ConnectorService::open(dir.path()).unwrap();
+        svc.install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
+            .unwrap();
+        for (slot, name) in [("default", None), ("work", Some("Work"))] {
+            svc.mark_oauth_account_authenticated("gmail", Some(slot), name, Some("mina@acme.dev"))
+                .unwrap();
+        }
+        let labels = |rec: goat2_contracts::ConnectorManifestRecord| -> Vec<String> {
+            rec.accounts.into_iter().map(|a| a.label).collect()
+        };
+        let rec = svc.registry.get("gmail").unwrap();
+        assert_eq!(labels(rec.clone()), ["mina@acme.dev", "Work"]);
+        assert_eq!(labels(without_addresses(rec)), ["default", "Work"]);
     }
 
     #[tokio::test]

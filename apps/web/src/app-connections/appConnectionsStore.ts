@@ -12,17 +12,19 @@ import {
   type ConnectorsScopeSnapshot,
 } from "../settings/connectors/connectorsStore.ts";
 import { isGoogleAiFailure, sharedMcpOAuthStore, useMcpOAuth, type McpOAuthSnapshot, type McpOAuthStore } from "../settings/mcp/mcpOAuthClient.ts";
-import { recordAgreement, type AiTransfer } from "./aiTransfer.ts";
+import { agreedFingerprint, asksBeforeSignIn, recordAgreement, type AiTransfer } from "./aiTransfer.ts";
 import type { AppEntry, AppFlow, AppProblem } from "./appConnectionsModel.ts";
 
 export interface AppConnectionsState {
   readonly open: boolean;
   /** The app whose page is shown; null shows the list. */
   readonly appId: string | null;
+  /** The app whose page was just left, so its row takes the keyboard focus back. */
+  readonly leftId: string | null;
   readonly flows: Readonly<Record<string, AppFlow>>;
 }
 
-let state: AppConnectionsState = { open: false, appId: null, flows: {} };
+let state: AppConnectionsState = { open: false, appId: null, leftId: null, flows: {} };
 const listeners = new Set<() => void>();
 
 function set(next: Partial<AppConnectionsState>): void {
@@ -65,12 +67,12 @@ export const useAppConnectionsState = (): AppConnectionsState => useSyncExternal
  */
 export function openAppConnections(appId: string | null = null): void {
   settleCancelled();
-  set({ open: true, appId, flows: Object.fromEntries(Object.entries(state.flows).filter(([, flow]) => flow.kind !== "failed")) });
+  set({ open: true, appId, leftId: null, flows: Object.fromEntries(Object.entries(state.flows).filter(([, flow]) => flow.kind !== "failed")) });
   void refreshConnectors(null);
 }
 
-export const closeAppConnections = (): void => set({ open: false, appId: null });
-export const showApp = (appId: string | null): void => set({ appId });
+export const closeAppConnections = (): void => set({ open: false, appId: null, leftId: null });
+export const showApp = (appId: string | null): void => set({ appId, leftId: appId === null ? state.appId : null });
 
 /** A sign-in that started, ended or expired changes what the connector list says: read it again. */
 function subscribeSignIns(oauth: McpOAuthStore): (listener: () => void) => () => void {
@@ -89,7 +91,7 @@ function subscribeSignIns(oauth: McpOAuthStore): (listener: () => void) => () =>
           if (seen.connections[id]?.state !== "pending" || after.state === "pending") continue;
           if (after.error === "access_denied" && flow === undefined) noteCancelled(id);
           // The sign-in this window stopped waiting for is over, so the next one is watched again.
-          else if (flow === "dismissed" || flow === "cancelled") setFlow(id, null);
+          else if (flow === "dismissed" || flow === "cancelled" || flow === "failed") setFlow(id, null);
         }
         seen = next;
       }
@@ -98,13 +100,17 @@ function subscribeSignIns(oauth: McpOAuthStore): (listener: () => void) => () =>
   };
 }
 
-let linked: { readonly oauth: McpOAuthStore; readonly subscribe: (listener: () => void) => () => void } | null = null;
+const links = new WeakMap<McpOAuthStore, (listener: () => void) => () => void>();
+function signInLink(oauth: McpOAuthStore): (listener: () => void) => () => void {
+  const link = links.get(oauth) ?? subscribeSignIns(oauth);
+  links.set(oauth, link);
+  return link;
+}
 
 /** This computer's connectors and sign-ins, kept in step while something shows them. */
 export function useAppConnectionsData(live: boolean): { readonly connectors: ConnectorsScopeSnapshot; readonly oauth: McpOAuthSnapshot } {
   const oauth = sharedMcpOAuthStore();
-  if (linked?.oauth !== oauth) linked = { oauth, subscribe: subscribeSignIns(oauth) };
-  useSyncExternalStore(linked.subscribe, () => 0, () => 0);
+  useSyncExternalStore(signInLink(oauth), () => 0, () => 0);
   return { connectors: useConnectorsSnapshot(null, live), oauth: useMcpOAuth(oauth) };
 }
 
@@ -128,7 +134,7 @@ async function rememberAgreement(entry: AppEntry, ai: AiTransfer): Promise<AppPr
       return isGoogleAiFailure(saved.code) ? saved.code : saved.code === "network_error" || saved.code === "host_offline" ? "network" : "google_ai_transfer_unavailable";
     }
   }
-  recordAgreement(ai);
+  recordAgreement(entry.id, ai.fingerprint);
   return null;
 }
 
@@ -161,23 +167,39 @@ async function prepareApp(entry: AppEntry, client: OwnClient | null, agreedTo: A
 
 /**
  * Connects an app in one click: saves the person's client when given, adds the app to this computer when it is new, then
- * opens the app's own sign-in page. `agreedTo` is the AI the person agreed to for Google content. Must run inside the click, since a plain browser opens a page only then.
+ * opens the app's own sign-in page. Must run inside the click, since a plain browser opens a page only then.
+ *
+ * A Google app opens nothing until the question about its content is settled: `agreedTo` is the AI the person just agreed
+ * to, `ai` the one that answers now, which they may have agreed to before. Without either, their page asks.
  */
-export async function connectApp(entry: AppEntry, { client = null, agreedTo = null }: { readonly client?: OwnClient | null; readonly agreedTo?: AiTransfer | null } = {}): Promise<boolean> {
+export async function connectApp(entry: AppEntry, { client = null, agreedTo = null, ai = agreedTo }: { readonly client?: OwnClient | null; readonly agreedTo?: AiTransfer | null; readonly ai?: AiTransfer | null } = {}): Promise<boolean> {
+  if (entry.isGoogle && (ai === null || ai.blocked !== null || (agreedTo === null && asksBeforeSignIn(ai, agreedFingerprint(entry.id))))) {
+    set({ appId: entry.id });
+    setFlow(entry.id, { kind: "failed", code: ai !== null && ai.blocked !== null ? "google_ai_transfer_blocked" : "google_ai_transfer_consent_required" });
+    return false;
+  }
   const oauth = sharedMcpOAuthStore();
   if (oauth.getSnapshot().busy !== null) {
     setFlow(entry.id, { kind: "failed", code: "busy" });
     return false;
   }
-  setFlow(entry.id, { kind: "starting" });
+  const starting: AppFlow = { kind: "starting" };
+  setFlow(entry.id, starting);
+  // Cancelled meanwhile: nothing may open any more.
+  const wanted = () => state.flows[entry.id] === starting;
   let problem: AppProblem | null = null;
   const started = await oauth.signIn(entry.id, undefined, async () => {
     problem = await prepareApp(entry, client, agreedTo);
     // The sign-in store only knows its own reasons. This window shows the exact one from `problem`.
+    if (problem === null && !wanted()) return "access_denied";
     return problem === null ? null : problem === "store_locked" || problem === "store" || problem === "network" || isGoogleAiFailure(problem) ? problem : "invalid_request";
-  });
+  }, wanted);
+  if (!wanted()) return false;
+  const refused = started ? null : problem ?? oauth.getSnapshot().failure?.code ?? "network";
+  // The host has no agreement for this app: what this device remembers no longer counts, so the page asks again.
+  if (refused === "google_ai_transfer_consent_required" || refused === "google_ai_transfer_fingerprint_stale") recordAgreement(entry.id, null);
   if (!started && isGoogleAiFailure(oauth.getSnapshot().failure?.code)) void refreshConnectors(null);
-  setFlow(entry.id, started ? null : { kind: "failed", code: problem ?? oauth.getSnapshot().failure?.code ?? "network" });
+  setFlow(entry.id, refused === null ? null : { kind: "failed", code: refused });
   return started;
 }
 
@@ -203,6 +225,7 @@ export async function turnOnApp(entry: AppEntry): Promise<boolean> {
 export async function disconnectApp(entry: AppEntry, ai: AiTransfer | null = null): Promise<boolean> {
   const done = await sharedMcpOAuthStore().signOut(entry.id);
   // The next connection asks again. The sign-out already happened, so a host that cannot record this changes nothing.
+  if (done && entry.isGoogle) recordAgreement(entry.id, null);
   if (done && entry.isGoogle && ai?.hostDecides === true && ai.fingerprint !== null) await saveGoogleAiConsent(entry.id, ai.fingerprint, false);
   if (done) {
     setFlow(entry.id, null);

@@ -392,7 +392,16 @@ impl McpOAuthBroker {
             goat2_contracts::oauth_storage_key(&req.server, req.account_id.as_deref());
         let previous = self.store.load(&storage_key).ok().flatten();
         let scopes = match (req.scopes.clone(), self.pinned_scopes(&req.server)) {
-            (Some(explicit), _) => explicit,
+            // A caller can ask a pinned app for less, never for more.
+            (Some(explicit), Some(pinned)) => {
+                let allowed = Self::with_identity_scopes(&d.issuer, pinned);
+                let asked: Vec<String> = explicit
+                    .into_iter()
+                    .filter(|scope| allowed.contains(scope))
+                    .collect();
+                if asked.is_empty() { allowed } else { asked }
+            }
+            (Some(explicit), None) => explicit,
             // A pinned app asks for its fixed scopes only. What the server advertises, granted before
             // or demands in the middle of a tool call never widens them.
             (None, Some(pinned)) => Self::with_identity_scopes(&d.issuer, pinned),
@@ -659,7 +668,8 @@ impl McpOAuthBroker {
         .map_err(|_| McpOAuthErrorCode::TokenExchange)?;
         let tokens = parse_token_response(&resp).ok_or(McpOAuthErrorCode::TokenExchange)?;
         // The person's own label for the slot wins over what the server calls the account.
-        let account_label = p.account_label.clone().or(tokens.identity);
+        let identity = tokens.identity;
+        let account_label = p.account_label.clone().or_else(|| identity.clone());
         let record = McpOAuthRecord {
             server: p.server.clone(),
             account_id: p.account_id.clone(),
@@ -740,7 +750,8 @@ impl McpOAuthBroker {
             svc.mark_oauth_account_authenticated(
                 &p.server,
                 p.account_id.as_deref(),
-                account_label.as_deref(),
+                p.account_label.as_deref(),
+                identity.as_deref(),
             )
             .map_err(|_| McpOAuthErrorCode::Store)?;
             if let Err(err) = self

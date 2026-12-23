@@ -79,6 +79,7 @@
   "settings.skillsMcp.oauth.error.tooMany": "Trop de connexions attendent le navigateur. Terminez-en une ou patientez quelques minutes, puis réessayez.",
   "settings.skillsMcp.oauth.error.unsafe": "La connexion de ce serveur pointe vers une adresse que GOAT n'appellera pas.",
   "settings.skillsMcp.oauth.error.unsupported": "Ce serveur ne propose pas de connexion.",
+  "settings.skillsMcp.oauth.googleElsewhere": "Connectez les apps Google dans Connexions d’apps sur cet ordinateur.",
   "settings.skillsMcp.oauth.needsSignIn": "La connexion a expiré et n'a pas pu être renouvelée. Reconnectez-vous.",
   "settings.skillsMcp.oauth.openPage": "Ouvrir la page de connexion",
   "settings.skillsMcp.oauth.pending": "Terminez la connexion dans votre navigateur.",

@@ -13,9 +13,17 @@ describe("what the host says", () => {
     const snapshot = { googleAiTransfer: state("local_only"), googleAiTransferPerProvider: { "codex-1": state("commercial_or_api_confirm") }, googleAiTransferPerBot: { b1: state("personal_plan_confirm") } };
     expect(hostAiTransfer(snapshot, "b1", "codex-1")?.policy).toBe("personal_plan_confirm");
     expect(hostAiTransfer(snapshot, "b2", "codex-1")?.policy).toBe("commercial_or_api_confirm");
-    expect(hostAiTransfer(snapshot, "b2", "other")?.policy).toBe("local_only");
-    expect(hostAiTransfer(snapshot, "constructor", "toString")?.policy).toBe("local_only");
+    expect(hostAiTransfer({ googleAiTransfer: state("local_only") }, "b2", "codex-1")?.policy).toBe("local_only");
     expect(hostAiTransfer({}, "b1")).toBeNull();
+  });
+  it("never takes a lighter answer from the computer for a bot with another AI or an unreadable answer of its own", () => {
+    const local = { googleAiTransfer: state("local_only") };
+    expect(hostAiTransfer(local, "b2", "other")?.policy).toBe("personal_plan_confirm");
+    expect(hostAiTransfer(local, "constructor", "toString")?.policy).toBe("personal_plan_confirm");
+    expect(hostAiTransfer({ ...local, googleAiTransferPerBot: { b1: { policy: 7 } } }, "b1", "codex-1")?.policy).toBe("personal_plan_confirm");
+    expect(hostAiTransfer({ googleAiTransfer: state("free_gemini_blocked") }, "b2", "other")?.policy).toBe("free_gemini_blocked");
+    // Something is there and cannot be read: the host decides, so nothing is sent on this window's word.
+    expect(aiTransfer(hostAiTransfer({ googleAiTransfer: 7 }, "b1"), null, [])).toMatchObject({ rule: "personal", hostDecides: true, fingerprint: null });
   });
   it("asks the fuller question for an unknown policy and for a lighter one without its provider or plan", () => {
     expect(read(state("something_new")).rule).toBe("personal");

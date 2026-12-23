@@ -34,8 +34,9 @@ import { BotSidebar } from "../bot-home/BotSidebar.tsx";
 import { botThreadKey } from "../host/cardSelectors.ts";
 import { poolMainRows, usePoolMain, usePoolSelection } from "../bot-home/poolMainBot.ts";
 import { BotHomeOwner } from "../bot-home/BotHomeOwner.tsx";
+import { showSharedBoard } from "../bot-home/openBotRoom.ts";
 import { AppConnectionsButton } from "../app-connections/AppConnectionsButton.tsx";
-import { useAppConnectionsState } from "../app-connections/appConnectionsStore.ts";
+import { AppConnectionsHost } from "../app-connections/AppConnectionsHost.tsx";
 import type { InspectorTab } from "../feature-sdk/slots.ts";
 import { FeatureSlot } from "../feature-slots/FeatureSlot.tsx";
 import { DeferredMount } from "../bot-home/deferredMount.tsx";
@@ -87,7 +88,6 @@ import { openHelpDocs, openReportProblem, useHelpDialogsState } from "../help/he
 import { usePerceivedPerfPrewarmList } from "../hooks/usePerceivedPerfPrewarm.ts";
 import { useTaskRowMenu } from "./useTaskRowMenu.ts";
 import {
-  AppConnectionsDialog,
   ArtifactsMode,
   FleetMode,
   InboxMode,
@@ -201,10 +201,6 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const railMoreRef = useRef<HTMLDivElement>(null);
   const [newBot, setNewBot] = useState(scene === "2PU-1" || hasChunkReloadGuard("new-bot"));
   const [splitDialog, setSplitDialog] = useState(false);
-  // The dialog's code loads on first use and stays mounted, so it can close with its own transition.
-  const appConnections = useAppConnectionsState();
-  const [appConnectionsUsed, setAppConnectionsUsed] = useState(false);
-  if (appConnections.open && !appConnectionsUsed) setAppConnectionsUsed(true);
   const splitOriginMessage = useRef<string | null>(null);
   const [botDiffThreadId, setBotDiffThreadId] = useState<string | null>(null);
   // The row the bot chat shares with its right panel: the thread panel (a document, an artifact) sizes itself against
@@ -569,10 +565,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
           owner={<BotHomeOwner onOpenComputers={() => leaveBotFor({ mode: "settings", settingsPath: BOT_HOME_MACHINES_SETTINGS_PATH, settingsSearch: {} })} />}
           appConnections={<AppConnectionsButton place="header" />}
           appConnectionsDock={<AppConnectionsButton place="dock" />}
-          onOpenRoom={(threadId) => {
-            void import("../board/boardPanel.ts").then(({ openThreadBoard }) => openThreadBoard(threadId), () => undefined);
-            setUi({ mode: "threads", threadId });
-          }}
+          onOpenRoom={(threadId) => { showSharedBoard(threadId); setUi({ mode: "threads", threadId }); }}
           onPrewarm={(target) => prewarmBotSidebarTarget(client, target)}
           onSelectBot={() => {
             if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
@@ -977,15 +970,13 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         {!scene && !isHostedLive && !workspaceBlocked ? <DevImportOfferBanner /> : null}
         {!scene && !isHostedLive && !workspaceBlocked && !initialAccountPending ? <><FirstRunIdentityGate onHome={openGoatHome} /><CodeJoinGate /></> : null}
         {commandPalette}
-        {appConnections.open || appConnectionsUsed ? (
-          <LazyRouteBoundary route="app-connections"><Suspense fallback={null}><AppConnectionsDialog
-            onOpenChannel={(platform) => leaveBotFor(platform === "github"
-              ? { mode: "settings", settingsPath: SETTINGS_PROJECTS_GIT_PATH, settingsSearch: {} }
-              : { mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: { channel: platform } })}
-            onOpenAdvanced={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_SKILLS_MCP_PATH, settingsSearch: {} })}
-            onSwitchAi={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: main?.botId ?? "main", ...(main?.card?.machine ? { scopeMachine: main.card.machine.nodeId } : {}) } })}
-          /><LazyRouteLoaded route="app-connections" /></Suspense></LazyRouteBoundary>
-        ) : null}
+        <AppConnectionsHost
+          onOpenChannel={(platform) => leaveBotFor(platform === "github"
+            ? { mode: "settings", settingsPath: SETTINGS_PROJECTS_GIT_PATH, settingsSearch: {} }
+            : { mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: { channel: platform } })}
+          onOpenAdvanced={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_SKILLS_MCP_PATH, settingsSearch: {} })}
+          onSwitchAi={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: main?.botId ?? "main", ...(main?.card?.machine ? { scopeMachine: main.card.machine.nodeId } : {}) } })}
+        />
         <HelpDocsDialog open={helpDialogs.helpOpen} topic={helpDialogs.helpTopic} onOpenSettings={(path, hash) => { setSettingsHash(hash ?? ""); setUi((s) => ({ mode: "settings", settingsPath: path, settingsSearch: withPreservedScope(s.settingsSearch) })); }} />
         <ReportProblemDialog open={helpDialogs.reportOpen} activeThreadId={activeReportThreadId} build={reportBuildStamp} />
         <KeyboardShortcutsDialog open={shortcutsHelpOpen} onOpenSettings={() => { setSettingsHash(""); setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_KEYBINDINGS_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })); }} />

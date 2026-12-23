@@ -67,7 +67,7 @@
   "appConnections.errorTitle": "Не удалось загрузить приложения",
   "appConnections.google.agree": "Я отключил настройку обучения и согласен на передачу.",
   "appConnections.google.blockedAntigravity": "Пока не подтверждено, что в личном аккаунте Antigravity можно запретить использовать полученные данные для улучшения продуктов, поэтому GOAT не отправляет туда данные Google. Выберите другой ИИ.",
-  "appConnections.google.blockedKey": "{name} может использовать бесплатный ключ Gemini API, поэтому GOAT не отправляет туда данные Google. Выберите другой ИИ.",
+  "appConnections.google.blockedKey": "{name} хранит собственные ключи ИИ, и GOAT не может проверить их тип, поэтому не отправляет туда данные Google. Выберите другой ИИ.",
   "appConnections.google.blockedPolicy": "Пока не подтверждено, обучает ли {name} ИИ на полученных данных и как это отключить, поэтому GOAT не отправляет туда данные Google. Выберите другой ИИ.",
   "appConnections.google.blockedShort": "Данные Google не отправляются вашему текущему ИИ.",
   "appConnections.google.blockedUnknown": "GOAT не может определить, какой ИИ или тариф получит ваши данные Google, поэтому не отправляет их. Выберите другой ИИ.",

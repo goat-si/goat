@@ -148,6 +148,18 @@ describe("the shelf", () => {
     }
   });
 
+  it("says on Show more that a hidden bot needs the person", () => {
+    const rows = syntheticRows(5).map((row) => (row.botId === "b4" ? { ...row, state: "needs-you" as const } : row));
+    const view = renderSidebar(rows, DEFAULT_UI);
+    try {
+      expect(q(view.container, "[data-pinned-toggle] [data-behind]")?.getAttribute("aria-label")).toBe("Needs you");
+      act(() => q(view.container, "[data-pinned-toggle]")!.click());
+      expect(q(view.container, "[data-behind]")).toBeNull();
+    } finally {
+      view.close();
+    }
+  });
+
   it("needs no Show more for three, and no shelf for a home with one bot", () => {
     const three = renderSidebar(syntheticRows(3), DEFAULT_UI);
     expect(q(three.container, "[data-pinned-toggle]")).toBeNull();

@@ -95,9 +95,13 @@ async fn list_all(
         };
         tools.extend(page.iter().cloned());
         match val.pointer("/result/nextCursor").and_then(Value::as_str) {
-            Some(next) if !next.is_empty() && cursor.as_deref() != Some(next) => {
-                cursor = Some(next.to_owned());
+            Some(next) if cursor.as_deref() == Some(next) => {
+                // The same page again: what was read is not known to be the whole list.
+                return Err(Failure::Other(
+                    "Upstream tools/list repeats a page cursor.".to_owned(),
+                ));
             }
+            Some(next) if !next.is_empty() => cursor = Some(next.to_owned()),
             _ => {
                 return Ok(json!({"jsonrpc": "2.0", "id": LIST_ID, "result": {"tools": tools}}));
             }

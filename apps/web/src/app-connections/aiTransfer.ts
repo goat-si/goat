@@ -78,11 +78,24 @@ function parseState(raw: unknown): HostAiTransfer | null {
 const at = (map: unknown, key: string | null | undefined): unknown =>
   key && map !== null && typeof map === "object" && Object.hasOwn(map, key) ? (map as Record<string, unknown>)[key] : undefined;
 
-/** What the snapshot says for this bot, else for the provider it uses, else for this computer. */
+const LIGHTER: ReadonlySet<AiTransferRule> = new Set(["commercial", "local"]);
+const UNREADABLE: HostAiTransfer = { policy: "unknown", providerId: null, providerInstanceId: null, planTier: null, fingerprint: null, reason: null, canAttestPaidGeminiKey: false };
+
+/**
+ * What the snapshot says for this bot, else for the provider it uses, else for this computer. The computer's answer is about
+ * its own default AI: for a bot that uses another one, or whose own answer cannot be read, it never makes the question lighter.
+ */
 export function hostAiTransfer(snapshot: unknown, botId: string | null, instanceId: string | null = null): HostAiTransfer | null {
   if (snapshot === null || typeof snapshot !== "object") return null;
   const { googleAiTransfer, googleAiTransferPerBot, googleAiTransferPerProvider } = snapshot as Record<string, unknown>;
-  return parseState(at(googleAiTransferPerBot, botId)) ?? parseState(at(googleAiTransferPerProvider, instanceId)) ?? parseState(googleAiTransfer);
+  const own = at(googleAiTransferPerBot, botId) ?? at(googleAiTransferPerProvider, instanceId);
+  const read = parseState(own);
+  if (read !== null) return read;
+  const shared = parseState(googleAiTransfer);
+  const unreadable = own !== undefined || (googleAiTransfer !== undefined && googleAiTransfer !== null && shared === null);
+  if (shared === null) return unreadable ? UNREADABLE : null;
+  const another = instanceId !== null && shared.providerInstanceId !== null && shared.providerInstanceId !== instanceId;
+  return (unreadable || another) && LIGHTER.has(hostRule(shared)) ? { ...shared, policy: "personal_plan_confirm" } : shared;
 }
 
 /** A lighter rule counts only when the host also says which AI and plan it is about. */
@@ -127,22 +140,29 @@ export function aiTransfer(host: HostAiTransfer | null, selection: ModelSelectio
   };
 }
 
-const STORAGE_KEY = "goat2.googleAiAgreement.v1";
+const STORAGE_KEY = "goat2.googleAiAgreement.v2";
 const listeners = new Set<() => void>();
 
-/** The AI the person last agreed to for Google content, on this device. */
-export function agreedFingerprint(): string | null {
+/** Which AI the person agreed to for each Google app, on this device: agreeing for the calendar says nothing about mail. */
+function readAgreements(): Record<string, string> {
   try {
-    return localStorage.getItem(STORAGE_KEY);
+    const raw: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}");
+    return raw !== null && typeof raw === "object" ? Object.fromEntries(Object.entries(raw).filter((entry): entry is [string, string] => typeof entry[1] === "string")) : {};
   } catch {
-    return null;
+    return {};
   }
 }
 
-export function recordAgreement(ai: AiTransfer): void {
-  if (ai.fingerprint === null) return;
+export function agreedFingerprint(appId: string): string | null {
+  const agreements = readAgreements();
+  return Object.hasOwn(agreements, appId) ? agreements[appId] ?? null : null;
+}
+
+/** Null forgets it: the app was disconnected, or the host says it has no agreement. */
+export function recordAgreement(appId: string, fingerprint: string | null): void {
+  const { [appId]: _previous, ...rest } = readAgreements();
   try {
-    localStorage.setItem(STORAGE_KEY, ai.fingerprint);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(fingerprint === null ? rest : { ...rest, [appId]: fingerprint }));
   } catch {
     // Private storage refused: the person is asked again next time.
   }
