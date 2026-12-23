@@ -134,13 +134,18 @@ private enum BotFaceParking {
     private static var parked: (id: UUID, engine: BotFaceEngine, face: BotFaceMotionUIView.Face, since: CFTimeInterval)?
 
     static func park(_ engine: BotFaceEngine, of id: UUID, showing face: BotFaceMotionUIView.Face) {
+        // A finger that is still down now lifts where nobody tells the engine.
+        engine.dragEnd()
         parked = (id, engine, face, CACurrentMediaTime())
     }
 
     static func engine(of id: UUID, for face: BotFaceMotionUIView.Face) -> BotFaceEngine? {
         guard let last = parked, last.id == id, last.face.rig == face.rig, last.face.seed == face.seed else { return nil }
         parked = nil
-        last.engine.advance(dtMs: (CACurrentMediaTime() - last.since) * 1000)
+        // The still picture was there meanwhile. A move that was cut short ends unseen, so the face does not come back in
+        // the middle of a spin. The engine takes at most 50 ms of movement at a time, and no move is longer than this.
+        for _ in 0..<400 where last.engine.nextWakeMs() == 0 { last.engine.advance(dtMs: 50) }
+        last.engine.advance(dtMs: min((CACurrentMediaTime() - last.since) * 1000, last.engine.nextWakeMs()))
         last.engine.setSize(sizePx: face.size)
         last.engine.setState(state: face.state.shared)
         return last.engine

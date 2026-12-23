@@ -99,6 +99,37 @@ final class BotFaceOnScreenTests: XCTestCase {
         await waitUntilPolled("the one in view moves") { self.moving.map(\.bounds.width) == [82] }
     }
 
+    func testAFaceThatStopsInADragIsTheStillPictureAndComesBackAtRest() async throws {
+        let screen = Screen(), cues = BotFaceCues(), arbiter = BotFaceMotionArbiter()
+        func stage() -> some View {
+            Stage(screen: screen, face: BotDrawnFace(
+                drawing: .goat(), size: 140, seed: "goat", request: .init(state: .idle, place: .hero), cues: cues, arbiter: arbiter
+            ))
+        }
+        screen.phase = .background
+        show(stage())
+        await pass(0.3)
+        let still = picture()
+        screen.phase = .active
+        await waitUntilPolled("it moves") { self.moving.count == 1 }
+        cues.send(.dragStart)
+        cues.send(.drag(by: CGSize(width: 90, height: 0), milliseconds: 16))
+        await pass(0.2)
+        XCTAssertNotEqual(picture(), still, "It is turned")
+        screen.phase = .background
+        await waitUntilPolled("it stops") { self.moving.isEmpty }
+        await pass(0.1)
+        XCTAssertEqual(picture(), still, "Nobody sees it frozen in the turn")
+        screen.phase = .active
+        await waitUntilPolled("it moves again") { self.moving.count == 1 }
+        await pass(0.1)
+        XCTAssertEqual(moving.first?.isWaiting, true, "The finger is gone and the turn is over")
+    }
+
+    private func picture() -> Data? {
+        UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }.pngData()
+    }
+
     func testOfManyFacesOneMoves() async {
         let arbiter = BotFaceMotionArbiter()
         show(VStack { ForEach(0..<12) { _ in self.face(.init(state: .idle, place: .list), size: 40, arbiter: arbiter) } })
