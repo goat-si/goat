@@ -95,7 +95,7 @@ extension RemoteBrowserViewModel {
             errorMessage = nil
             if let opened = state?.tabId, opened != tab {
                 // The shown tab was gone: the host opened the address in a new tab, so follow it.
-                selectTab(opened)
+                follow(openedTab: opened)
             } else if let state {
                 control = state
             }

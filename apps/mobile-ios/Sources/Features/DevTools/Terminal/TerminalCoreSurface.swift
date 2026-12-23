@@ -134,6 +134,12 @@ extension GoatTerminalCoreView {
     let output = streamedOutput ?? TerminalOutputBuffer()
     output.write(bytes, reset: reset)
     streamedOutput = output
+    // Replayed history never reaches the clipboard: `answersQueries` opens only after the host has replayed it.
+    if let text = programClipboard.output(
+      bytes, isLive: answersQueries && !reset, isWatched: visibility.state.visible && !readOnly
+    ) {
+      copyToClipboard(text)
+    }
     if reset {
       refreshSurface()
     } else if surface == nil {

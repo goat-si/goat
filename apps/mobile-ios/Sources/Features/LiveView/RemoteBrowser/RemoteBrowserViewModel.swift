@@ -65,6 +65,11 @@ public final class RemoteBrowserViewModel {
     public internal(set) var interactionEpoch = 0
 
     var tabsLoaded = false
+    var newTabRequested = false
+    /// The address this screen was opened for. It is opened once, after the first load.
+    @ObservationIgnored var initialPage: String?
+    /// A tab this phone opened that the host's tab list does not name yet (RemoteBrowserViewModel+Tabs.swift).
+    @ObservationIgnored var openedTabId: String?
     var streamUnavailableReason: RemoteBrowserUnavailableReason?
     var inputLatchedOff = false
     var pendingReleases: [String: String] = [:]
@@ -98,6 +103,7 @@ public final class RemoteBrowserViewModel {
         threadId: String,
         surface: RemoteBrowserSurface = .browser,
         initialTabId: String? = nil,
+        initialPage: String? = nil,
         remoteMachineName: String? = nil,
         sleep: @escaping @Sendable (UInt64) async -> Void = { milliseconds in
             try? await Task.sleep(nanoseconds: milliseconds * 1_000_000)
@@ -108,6 +114,7 @@ public final class RemoteBrowserViewModel {
         self.threadId = threadId
         self.surface = surface
         self.activeTabId = initialTabId
+        self.initialPage = initialPage
         self.remoteMachineName = remoteMachineName
         self.sleep = sleep
     }
@@ -258,6 +265,7 @@ public final class RemoteBrowserViewModel {
         }
         sessionEpoch += 1
         await loadForSession(epoch: sessionEpoch)
+        await openInitialPage()
     }
 
     private func loadForSession(epoch: Int) async {
@@ -335,6 +343,7 @@ public final class RemoteBrowserViewModel {
 
     func changeActiveTab(to tabId: String?) {
         activeTabId = tabId
+        newTabRequested = false
         // RN remounts the address field per tab (BrowserPreviewRouteScreen.tsx key), so its draft starts empty.
         addressDraft = ""
         addressError = nil
@@ -404,7 +413,7 @@ public final class RemoteBrowserViewModel {
     }
 
     private func applyTabs(_ next: [RemoteBrowserTab]) {
-        tabs = RemoteBrowserTabs.sorted(next)
+        tabs = RemoteBrowserTabs.sorted(includingOpenedTab(next))
         let resolved = RemoteBrowserTabs.resolveActive(tabs, selected: activeTabId)
         if resolved != activeTabId { changeActiveTab(to: resolved) }
     }
@@ -442,6 +451,7 @@ public final class RemoteBrowserViewModel {
             frame = nil
             frameImage = nil
             streamUnavailableReason = RemoteBrowserUnavailableReason(wireReason: reason)
+            if streamUnavailableReason == .tabClosed, activeTabId == openedTabId { openedTabId = nil }
             if let sid = rustSessionID {
                 liveViewStore.setPrivacyCurtain(sessionID: sid, engagedReason: .unknown)
             }

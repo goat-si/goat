@@ -85,6 +85,11 @@ extension ThreadMcpAppHost {
                 respond(id, ["mode": current])
                 return
             }
+            // Only the person's tap may take over the screen (RN McpAppWebView.tsx:570-577).
+            guard mode != .fullscreen || options.isUserActive() else {
+                respond(id, ["mode": current])
+                return
+            }
             let requestDisplayMode = options.requestDisplayMode
             answer(id) { ["mode": try await requestDisplayMode(mode).rawValue] }
         case "ui/update-model-context":

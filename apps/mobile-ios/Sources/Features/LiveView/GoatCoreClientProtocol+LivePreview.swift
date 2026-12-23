@@ -92,8 +92,8 @@ protocol EnvironmentScopingDevicePreviewClient: DevicePreviewClientProtocol {
 /// Live `RemoteBrowserServiceProtocol` adapter delegating every frame, tab, control, input,
 /// navigation, and emergency-stop call through `GoatCoreLivePreviewCalling` (cutover-gated).
 public final class LiveRemoteBrowserService: EnvironmentScopingRemoteBrowserService, @unchecked Sendable {
-    private let client: any GoatCoreLivePreviewCalling
-    private let environmentID: String?
+    let client: any GoatCoreLivePreviewCalling
+    let environmentID: String?
 
     public init(client: any GoatCoreLivePreviewCalling, environmentID: String? = nil) {
         self.client = client

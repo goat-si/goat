@@ -390,11 +390,11 @@ public enum TerminalLauncherLogic: Sendable {
     public static func machineBlockMessage(resolution: ResolvedExecutionMachine) -> String? {
         switch resolution {
         case .pending:
-            return "Finding your default machine…"
+            return TerminalL10n.string(.findingDefault)
         case .unavailable(_, let nodeId, let name, .offline):
-            return "\(name ?? nodeId) is offline."
+            return TerminalL10n.format(.machineOffline, name ?? nodeId)
         case .unavailable(_, let nodeId, let name, .removed):
-            return "\(name ?? nodeId) is no longer in your fleet."
+            return TerminalL10n.format(.machineRemoved, name ?? nodeId)
         case .local, .remote:
             return nil
         }

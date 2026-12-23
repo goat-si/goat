@@ -10,6 +10,7 @@ public struct RemoteBrowserRecordedInput: Equatable, Sendable {
 public struct RemoteBrowserRecordedNavigation: Equatable, Sendable {
     public let tabId: String?
     public let url: String
+    public var openedNewTab = false
 }
 
 /// Deterministic in-memory host for previews, snapshots and tests: three tabs (two agent, one person),
@@ -321,18 +322,30 @@ public actor PreviewRemoteBrowserService: RemoteBrowserServiceProtocol {
         if pausesNavigation {
             await withCheckedContinuation { pausedNavigationContinuations.append($0); signalTestEvent() }
         }
-        if navigationOpensNewTab {
-            nextTabNumber += 1
-            let newTab = RemoteBrowserTab(id: "tab-agent-\(nextTabNumber)", owner: .agent)
-            tabs.append(newTab)
-            controllerByTab[newTab.id] = .agent
-            openedTabId = newTab.id
-            for continuation in tabSubscribers.values { continuation.yield(tabs) }
-            return controlState(tabId: newTab.id)
-        }
+        if navigationOpensNewTab { return addTab(controller: .agent) }
         guard let tab = resolve(tabId) else { return nil }
         controllerByTab[tab] = .you
         return controlState(tabId: tab)
+    }
+
+    public func openTab(threadId: String, url: String) async throws -> RemoteBrowserControlState? {
+        try requireOnline()
+        navigationLog.append(RemoteBrowserRecordedNavigation(tabId: nil, url: url, openedNewTab: true))
+        if pausesNavigation {
+            await withCheckedContinuation { pausedNavigationContinuations.append($0); signalTestEvent() }
+        }
+        // The host opens the tab without giving anyone its lease (live_control/navigate.rs).
+        return addTab(controller: .none)
+    }
+
+    private func addTab(controller: RemoteBrowserController) -> RemoteBrowserControlState {
+        nextTabNumber += 1
+        let newTab = RemoteBrowserTab(id: "tab-agent-\(nextTabNumber)", owner: .agent)
+        tabs.append(newTab)
+        controllerByTab[newTab.id] = controller
+        openedTabId = newTab.id
+        for continuation in tabSubscribers.values { continuation.yield(tabs) }
+        return controlState(tabId: newTab.id)
     }
 
     public func stopBrowserControl(surface: RemoteBrowserSurface, reason: String) async throws {

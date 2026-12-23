@@ -14,6 +14,7 @@ func terminalRuntimeConfig(userdata: UnsafeMutableRawPointer) -> ghostty_runtime
     action_cb: { _, target, action in recordHoveredTerminalLink(target: target, action: action) },
     read_clipboard_cb: { _, _, _, _, _, _ in GHOSTTY_CLIPBOARD_READ_UNSUPPORTED },
     confirm_read_clipboard_cb: { _, _, _, _ in },
+    // A program's copy (OSC 52) is taken from its output instead, with the web limits (TerminalOSC52.swift).
     write_clipboard_cb: { _, _, _, _, _ in },
     close_surface_cb: { _, _ in }
   )

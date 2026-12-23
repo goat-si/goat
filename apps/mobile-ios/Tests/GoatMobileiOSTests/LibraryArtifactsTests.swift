@@ -89,7 +89,7 @@ final class ArtifactsModelTests: XCTestCase {
     func testKindHelpersMatchRN() {
         XCTAssertEqual(ArtifactsModel.kindFilters.map(\.label), ["All", "HTML", "Markdown", "SVG", "Mermaid", "Chart", "Code"])
         XCTAssertEqual(ArtifactsModel.viewerMode(for: "svg"), .sandboxedHTML)
-        XCTAssertEqual(ArtifactsModel.viewerMode(for: "mermaid"), .source)
+        XCTAssertEqual(ArtifactsModel.viewerMode(for: "mermaid"), .mermaid)
         XCTAssertEqual(ArtifactsModel.kindLabel("chart_json"), "Chart")
         XCTAssertEqual(ArtifactsModel.kindLabel("notebook"), "notebook")
         XCTAssertEqual(ArtifactsModel.sourceLabel(kind: "code", title: "retry.swift"), "swift")

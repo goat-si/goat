@@ -226,7 +226,7 @@ public final class NewTerminalSheetViewModel {
     public var isSearchVisible: Bool { machineList.searchVisible }
     public var recentMachines: [MachineRowPresentation] { machineList.recent.map(rowPresentation) }
     public var otherMachines: [MachineRowPresentation] { machineList.others.map(rowPresentation) }
-    public var othersSectionTitle: String { recentMachines.isEmpty ? "Machine" : "All machines" }
+    public var othersSectionTitle: String { recentMachines.isEmpty ? TerminalL10n.string(.machine) : TerminalL10n.string(.allMachines) }
     public var selectedMachineLabel: String? { selectedMachine?.label }
     public var isSelectedMachineOnline: Bool { selectedMachine?.isOnline == true }
 
@@ -236,7 +236,7 @@ public final class NewTerminalSheetViewModel {
     }
 
     public var noSearchMatchesMessage: String {
-        "No machines match \u{201C}\(query.trimmingCharacters(in: .whitespacesAndNewlines))\u{201D}."
+        TerminalL10n.format(.noMachineMatch, query.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     // MARK: - Folder Selection
@@ -284,32 +284,32 @@ public final class NewTerminalSheetViewModel {
 
     public var blockedReason: String? {
         if machineEntries.isEmpty {
-            return "Pair a machine to open terminals on it."
+            return TerminalL10n.string(.pairMachine)
         }
         if let notice = noticeMessage {
             return notice
         }
         guard let machine = selectedMachine else {
             if let picked = pickedMachine {
-                return "\(picked.label) is no longer in your fleet."
+                return TerminalL10n.format(.machineRemoved, picked.label)
             }
-            return "No machine is online."
+            return TerminalL10n.string(.noMachineOnline)
         }
         if !machine.isAwake {
-            return "\(machine.label) is offline."
+            return TerminalL10n.format(.machineOffline, machine.label)
         }
         if !machine.canOperateTerminal {
-            return "No terminal access"
+            return TerminalL10n.string(.noAccess)
         }
         if machine.needsChat {
-            return "No folders on \(machine.label) yet. Start a thread there first."
+            return TerminalL10n.format(.noFolders, machine.label)
         }
         if (customFolderResult != nil && customFolderResult?.isOk != true)
             || (isHomeRelative && cdCommand == nil) {
-            return "Type a full folder path, starting with / or ~."
+            return TerminalL10n.string(.typeFullPath)
         }
         if resolvedCwd == nil && hostThread != nil {
-            return "This chat has no folder yet. Pick a recent folder or type a full path."
+            return TerminalL10n.string(.chatNoFolder)
         }
         return nil
     }
@@ -323,7 +323,7 @@ public final class NewTerminalSheetViewModel {
     }
 
     public var newThreadActionTitle: String? {
-        selectedMachine.map { "New thread on \($0.label)" }
+        selectedMachine.map { TerminalL10n.format(.newThreadOn, $0.label) }
     }
 
     public var footerMessage: String? {
@@ -339,7 +339,7 @@ public final class NewTerminalSheetViewModel {
     }
 
     public var openButtonTitle: String {
-        isCreating ? "Opening terminal…" : "Open terminal"
+        isCreating ? TerminalL10n.string(.opening) : TerminalL10n.string(.open)
     }
 
     // MARK: - Launch Actions
@@ -434,7 +434,7 @@ public final class NewTerminalSheetViewModel {
         let modelOptions = snapshot.modelOptionsByEnvironmentId[transportEnvironmentId] ?? []
         guard let modelSelection = TerminalLauncherLogic.resolveNewTaskModelSelection(modelOptions: modelOptions) else {
             isCreating = false
-            creationError = "No models available"
+            creationError = TerminalL10n.string(.noModels)
             return nil
         }
         let request = CreateTerminalBackingThreadRequest(
@@ -456,13 +456,13 @@ public final class NewTerminalSheetViewModel {
             isCreating = false
             guard !isDismissed else { return nil }
             let message = error.localizedDescription
-            creationError = message.isEmpty ? "An error occurred." : message
+            creationError = message.isEmpty ? TerminalL10n.string(.error) : message
             return nil
         }
         isCreating = false
         guard !isDismissed else { return nil }
         guard !createdId.isEmpty else {
-            creationError = "An error occurred."
+            creationError = TerminalL10n.string(.error)
             return nil
         }
         return createdId
@@ -564,16 +564,16 @@ public final class NewTerminalSheetViewModel {
         let statusText: String
         if let entry {
             if !entry.isAwake {
-                statusText = "Offline"
+                statusText = TerminalL10n.string(.offline)
             } else if !entry.canOperateTerminal {
-                statusText = "No terminal access"
+                statusText = TerminalL10n.string(.noAccess)
             } else if entry.needsChat {
-                statusText = "Start a chat on this machine first"
+                statusText = TerminalL10n.string(.startChatFirst)
             } else {
-                statusText = "Online"
+                statusText = TerminalL10n.string(.online)
             }
         } else {
-            statusText = "Offline"
+            statusText = TerminalL10n.string(.offline)
         }
         return MachineRowPresentation(
             id: row.id,
