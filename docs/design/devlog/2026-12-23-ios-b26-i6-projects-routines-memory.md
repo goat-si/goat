@@ -56,7 +56,23 @@ Baseline `2f3c2e15df`. Read in the source:
 
 ## Verification Proofs
 
-Filled in after the review.
+Observed on 2026-12-23 on the source of commit 145dcbdfe3:
+
+- Tests first: 29 tests for the seven goals, 86 failures against empty scaffolds. After each review the new and changed tests failed on the
+  reviewed code before the fix (11 failures in 34 tests, then 4 in 35).
+- swift build --build-tests in apps/mobile-ios: passed, 0 warnings.
+- swift test: 5,379 XCTest tests, 86 skipped, 0 failures, and 871 Swift Testing tests, 0 failures.
+- Runs on the busy build Mac (load up to 105) failed one or two existing timing tests, different ones each time:
+  Build24ConversationBranchingTests (also on the baseline), Build20FfiWire1CoreSupervisorTests, LiveTF5iOSPerfOptTests,
+  M3IntiOSRealHubTests and Build25PairingNotesRemoteBranchTests. Those five suites pass on their own (76 tests), and the last
+  full run had no failure.
+- GOAT2Native, Debug, for the simulator: passed, 0 warnings.
+- The changed screens were rendered headless on the iOS Simulator from test data in Light and Dark, and looked at.
+- scripts/check-native-mobile-ratchets.ts --ios: 0 / 0. scripts/check-discipline.ts: 0 findings.
+- Localization: 130 new keys in 9 locales. No existing key changed.
+- Independent review (Claude Sonnet 5.6, high): round 1 on 7326eabdaa failed with one P1, round 2 on cd7e2f4e23 passed. One P2 and
+  four P3 of round 2 were handled in 145dcbdfe3, which has tests and no third review. A typed path that starts with ~ or goes through a
+  symlink can still be refused by the host as listed twice. Nothing is lost then.
 
 NOT RUN: the app paired to a live host. Every host call was tested against a fake bridge.
 NOT RUN: scanning a real QR code on a device.
