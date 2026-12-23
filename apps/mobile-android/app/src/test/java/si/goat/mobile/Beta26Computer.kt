@@ -51,7 +51,7 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 internal class Beta26Computer private constructor(val bridge: FakeNativeClientBridge, private val scope: TestScope) {
     lateinit var client: LiveGoatCoreClient
         private set
-    private lateinit var socketId: String
+    private val sockets = HashMap<String, String>()
     val pages = HashMap<String, String>()
     val http = HashMap<String, (JSONObject?) -> Pair<Int, String>>()
     val posts = ArrayList<Pair<String, JSONObject>>()
@@ -65,9 +65,29 @@ internal class Beta26Computer private constructor(val bridge: FakeNativeClientBr
     fun refuse(method: String) { refused += method }
     fun accept(method: String) { refused -= method }
 
-    fun emit(frame: JSONObject) {
-        bridge.emitInboundFrame(ENV, socketId, frame.toString())
+    fun emit(frame: JSONObject, env: String = ENV) {
+        bridge.emitInboundFrame(env, sockets.getValue(env), frame.toString())
         scope.runCurrent()
+    }
+
+    private fun connect(env: String) {
+        val socketId = bridge.openedManagedSockets.last { it.first == env }.second.socketId
+        sockets[env] = socketId
+        bridge.emitChange(
+            NativeClientChange(
+                revision = 1L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = env, socketId = socketId, attachmentEpoch = 1L, connected = true,
+            ),
+        )
+    }
+
+    /** The second computer is paired too, and says hello itself. */
+    fun connectMacmini(scopes: List<String>) {
+        connect(MINI)
+        emit(
+            JSONObject().put("type", "phone_hello").put("environmentId", MINI).put("label", "macmini").put("phoneId", "phone-1")
+                .put("hello", JSONObject().put("hostVersion", "2.5.0").put("capabilities", JSONArray())).put("scopes", JSONArray(scopes)),
+            MINI,
+        )
     }
 
     fun sent(method: String): List<JSONObject> = bridge.sentRpcs.filter { it.method == method }.map { JSONObject(it.paramsJson) }
@@ -119,7 +139,8 @@ internal class Beta26Computer private constructor(val bridge: FakeNativeClientBr
         ),
     )
 
-    fun inbox(vararg items: JSONObject) = emit(JSONObject().put("type", "inbox").put("subId", "sub-inbox").put("items", JSONArray(items.toList())))
+    fun inbox(vararg items: JSONObject, env: String = ENV) =
+        emit(JSONObject().put("type", "inbox").put("subId", "sub-inbox").put("items", JSONArray(items.toList())), env)
 
     fun lines(threadId: String, vararg lines: JSONObject, machine: String? = null) = emit(
         JSONObject().put("type", "thread_event_batch").put("threadId", threadId).put("lines", JSONArray(lines.toList()))
@@ -138,6 +159,7 @@ internal class Beta26Computer private constructor(val bridge: FakeNativeClientBr
     companion object {
         const val ENV = "env-b26"
         const val REMOTE = "node-macmini"
+        const val MINI = "env-macmini"
         const val CHAT = "thr-main"
         const val AT = "2026-12-23T08:00:00Z"
         const val NOW_MS = 1_798_012_800_000L
@@ -156,7 +178,12 @@ internal class Beta26Computer private constructor(val bridge: FakeNativeClientBr
             .put("options", JSONArray()).put("status", "open").put("createdAt", AT).put("updatedAt", AT).put("truncated", true)
             .put("machine", JSONObject().put("nodeId", REMOTE).put("name", "macmini"))
 
-        fun start(scope: TestScope, scopes: List<String> = listOf("orchestration:read", "orchestration:operate"), hello: JSONObject.() -> Unit = {}): Beta26Computer {
+        fun start(
+            scope: TestScope, scopes: List<String> = listOf("orchestration:read", "orchestration:operate"), pairsMacmini: Boolean = false, hello: JSONObject.() -> Unit = {},
+        ): Beta26Computer {
+            fun paired(env: String, label: String, node: String) = JSONObject().put("environmentId", env).put("label", label).put("nodeId", node)
+                .put("remoteNoisePubB64", "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=").put("deviceId", "phone-1")
+                .put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray())
             val pc = Beta26Computer(FakeNativeClientBridge(), scope)
             val store = object : SecureSecretStore {
                 private val data = HashMap<String, String>()
@@ -167,11 +194,7 @@ internal class Beta26Computer private constructor(val bridge: FakeNativeClientBr
             }
             store.putString(
                 LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
-                JSONArray().put(
-                    JSONObject().put("environmentId", ENV).put("label", "Mac Studio").put("nodeId", "node-$ENV")
-                        .put("remoteNoisePubB64", "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=").put("deviceId", "phone-1")
-                        .put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray()),
-                ).toString(),
+                JSONArray().put(paired(ENV, "Mac Studio", "node-$ENV")).apply { if (pairsMacmini) put(paired(MINI, "macmini", REMOTE)) }.toString(),
             )
             pc.client = LiveGoatCoreClient(
                 PenChannel.DEV, pc.bridge, store, UnconfinedTestDispatcher(scope.testScheduler), clockMs = { NOW_MS + scope.testScheduler.currentTime },
@@ -185,12 +208,7 @@ internal class Beta26Computer private constructor(val bridge: FakeNativeClientBr
                 },
             )
             scope.runCurrent()
-            pc.socketId = pc.bridge.openedManagedSockets.last().second.socketId
-            pc.bridge.emitChange(
-                NativeClientChange(
-                    revision = 1L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = ENV, socketId = pc.socketId, attachmentEpoch = 1L, connected = true,
-                ),
-            )
+            pc.connect(ENV)
             pc.hello(scopes, hello)
             pc.relaysMacmini()
             pc.showBot()

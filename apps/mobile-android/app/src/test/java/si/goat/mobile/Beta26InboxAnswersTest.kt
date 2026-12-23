@@ -102,6 +102,26 @@ class Beta26InboxAnswersTest {
         assertEquals("The permission was taken away", listOf(false, false), pc.items().map { it.canOperate })
     }
 
+    @Test
+    fun a1_theComputerThatTakesTheAnswerDecides() = runTest {
+        val pc = Beta26Computer.start(this, pairsMacmini = true)
+        pc.inbox(summary("resend", "Send failed"))
+        assertEquals("Over the hub", listOf(true), pc.items().map { it.canOperate })
+        pc.connectMacmini(scopes = listOf("orchestration:read"))
+        assertEquals("Straight to the computer, which allows only reading", listOf(false), pc.items().map { it.canOperate })
+    }
+
+    @Test
+    fun a2_aComputerThatIsPairedTooShowsItsRequestOnce() = runTest {
+        val pc = Beta26Computer.start(this, pairsMacmini = true)
+        pc.inbox(summary("approval", "Run a command"), summary("question", "Which region?"))
+        pc.connectMacmini(scopes = listOf("orchestration:read", "orchestration:operate"))
+        assertEquals(2, pc.items().size)
+        pc.inbox(own("approval", "req-1", "thr-r"), env = Beta26Computer.MINI)
+        assertEquals("Its own card stays, and so does the question it has not sent", setOf("req-1", null), pc.items().map { it.requestId }.toSet())
+        assertEquals(2, pc.items().size)
+    }
+
     // ---- A2: the thread is read without looking at it ----
 
     @Test
