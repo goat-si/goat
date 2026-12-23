@@ -162,6 +162,7 @@ fn a_keyring_that_does_not_answer_is_given_up_on_and_not_asked_again() {
     // The first call ends now; wait for its thread to say so.
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while STUCK.load(Ordering::SeqCst) > 0 && std::time::Instant::now() < deadline {
+        // discipline-allow: test-fixed-sleep polls a flag its own thread sets, for at most 10 s
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(bounded(Duration::from_secs(60), &STUCK, || Ok(3)), Ok(3));

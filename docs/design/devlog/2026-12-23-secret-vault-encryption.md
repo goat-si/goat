@@ -56,15 +56,15 @@ Observed on macOS, on the code of the commit that adds this entry:
 - cargo test -p goat2-host-secrets -> 269 passed, 1 ignored (the scratch keychain test below)
 - cargo test -p goat2-contracts -p goat2-host-media-gen -p goat2-host-speech -p goat2-host-diagnostics -> all passed
 - cargo test -p goat2-host-mcp --lib -> 354 passed, 7 failed. All 7 are in mcp/stdio_pool_tests.rs, which this branch does not
-  change. Their fake server uses a sed pattern (\|) that macOS sed does not support, so it never sees a request id. The crate's
-  integration tests did not run after that.
+  change. Their fake server uses a sed pattern (\|) that macOS sed does not support, so it never sees a request id. The crate has no
+  integration tests.
 - cargo clippy --all-targets -- -D warnings on goat2-contracts, goat2-host-secrets, goat2-host-mcp, goat2-host-media-gen,
   goat2-host-speech, goat2-host-testkit, goat2-host-diagnostics and goat2-host-screen -> clean
 - pnpm check:ratchets, node scripts/check-secret-access.ts (44 rows), scripts/check-layers.py --manifests -> passed
 - The login keychain code, against a throwaway keychain, on an earlier commit (before keys had their own ids) -> passed
 
 NOT RUN: Linux and Windows builds and tests, Linux Secret Service, Windows Credential Manager, the macOS data protection
-keychain in a signed app, a real downgrade and upgrade with two released builds, goat2-host-mcp integration tests.
+keychain in a signed app, a real downgrade and upgrade with two released builds.
 
 ## Open Gaps
 
