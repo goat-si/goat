@@ -59,7 +59,7 @@
     <string name="settings_suite_route_source_control">源代码管理</string>
     <string name="settings_suite_route_agent_behavior">智能体行为</string>
     <string name="settings_suite_route_maintenance">维护</string>
-    <string name="settings_suite_route_about">关于 GOAT 2</string>
+    <string name="settings_suite_route_about">关于 GOAT2</string>
     <string name="settings_suite_route_client_storage">此设备上的存储</string>
     <string name="settings_suite_route_open_source_licenses">开源许可</string>
     <string name="settings_suite_route_legal">法律信息</string>

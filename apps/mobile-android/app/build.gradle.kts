@@ -448,7 +448,7 @@ android {
             dimension = "channel"
             isDefault = true
             applicationId = "si.goat.goat2.native"
-            manifestPlaceholders["appName"] = "GOAT 2 Native"
+            manifestPlaceholders["appName"] = "GOAT2"
             manifestPlaceholders["appScheme"] = "goat2-native"
             manifestPlaceholders["rnAppScheme"] = "goat2-preview"
             // The same schemes for code: link parsing and the pairing helper text read them.
@@ -492,7 +492,7 @@ android {
         create("production") {
             dimension = "channel"
             applicationId = "si.goat.goat2.mobile"
-            manifestPlaceholders["appName"] = "GOAT 2"
+            manifestPlaceholders["appName"] = "GOAT2"
             manifestPlaceholders["appScheme"] = "goat2"
             manifestPlaceholders["rnAppScheme"] = "goat2"
             // The same schemes for code: link parsing and the pairing helper text read them.
@@ -914,39 +914,52 @@ tasks.matching { it.name == "assembleProductionRelease" || it.name == "bundlePro
     }
 
 // The debug-only demo launch (src/debug/java/si/goat/mobile/DemoLaunch.kt) must leave no trace in
-// release: neither the launch extra nor the preview fixtures it boots on may reach the minified APK.
+// release: neither the launch extra nor the preview fixtures it boots on may reach a minified APK or bundle.
 val demoOnlyReleaseStrings = listOf(
     "si.goat.mobile.DEMO",
     "@android-builder",
     "Android Compose build & verification bot",
 )
 
-tasks.register("verifyPreviewReleaseExcludesDemoLaunch") {
-    group = "verification"
-    description = "Fails when the preview release APK carries the debug demo launch or its fixtures."
-    dependsOn("assemblePreviewRelease")
-    val apkDir = layout.buildDirectory.dir("outputs/apk/preview/release")
-    doLast {
-        val apks = apkDir.get().asFile.listFiles { file -> file.extension == "apk" }.orEmpty()
-        require(apks.isNotEmpty()) { "No preview release APK in ${apkDir.get().asFile}" }
-        apks.forEach { apk ->
-            ZipFile(apk).use { zip ->
-                val dexEntries = zip.entries().asSequence()
-                    .filter { Regex("classes\\d*\\.dex").matches(it.name) }
-                    .toList()
-                require(dexEntries.isNotEmpty()) { "${apk.name} has no classes.dex" }
-                dexEntries.forEach { entry ->
-                    val dexText = String(zip.getInputStream(entry).readBytes(), Charsets.ISO_8859_1)
-                    demoOnlyReleaseStrings.forEach { needle ->
-                        require(!dexText.contains(needle)) {
-                            "${apk.name}/${entry.name} contains the demo-only string '$needle'"
-                        }
+/** Fails when the code in an .apk (classes.dex) or .aab (base/dex/classes.dex) under [dir] names the demo launch. */
+fun requireNoDemoLaunch(dir: File, extension: String) {
+    val archives = dir.listFiles { file -> file.extension == extension }.orEmpty()
+    require(archives.isNotEmpty()) { "No .$extension in $dir" }
+    archives.forEach { archive ->
+        ZipFile(archive).use { zip ->
+            val dexEntries = zip.entries().asSequence()
+                .filter { Regex("(.+/dex/)?classes\\d*\\.dex").matches(it.name) }
+                .toList()
+            require(dexEntries.isNotEmpty()) { "${archive.name} has no classes.dex" }
+            dexEntries.forEach { entry ->
+                val dexText = String(zip.getInputStream(entry).readBytes(), Charsets.ISO_8859_1)
+                demoOnlyReleaseStrings.forEach { needle ->
+                    require(!dexText.contains(needle)) {
+                        "${archive.name}/${entry.name} contains the demo-only string '$needle'"
                     }
                 }
             }
         }
     }
 }
+
+tasks.register("verifyPreviewReleaseExcludesDemoLaunch") {
+    group = "verification"
+    description = "Fails when the preview release APK carries the debug demo launch or its fixtures."
+    dependsOn("assemblePreviewRelease")
+    val apkDir = layout.buildDirectory.dir("outputs/apk/preview/release")
+    doLast { requireNoDemoLaunch(apkDir.get().asFile, "apk") }
+}
+
+tasks.register("verifyProductionReleaseExcludesDemoLaunch") {
+    group = "verification"
+    description = "Fails when the Google Play bundle carries the debug demo launch or its fixtures."
+    dependsOn("bundleProductionRelease")
+    val bundleDir = layout.buildDirectory.dir("outputs/bundle/productionRelease")
+    doLast { requireNoDemoLaunch(bundleDir.get().asFile, "aab") }
+}
+// Nobody has to remember it: building the bundle runs the check, and a bundle that fails it fails the build.
+tasks.matching { it.name == "bundleProductionRelease" }.configureEach { finalizedBy("verifyProductionReleaseExcludesDemoLaunch") }
 
 // Hosted CI only (GitHub Actions sets CI=true). The hosted Native Android job builds the three flavors from scratch
 // in one run, and all Kotlin compile tasks share one Kotlin daemon: with three large compilations at once that

@@ -59,7 +59,7 @@
     <string name="settings_suite_route_source_control">ソース管理</string>
     <string name="settings_suite_route_agent_behavior">エージェントの動作</string>
     <string name="settings_suite_route_maintenance">メンテナンス</string>
-    <string name="settings_suite_route_about">GOAT 2 について</string>
+    <string name="settings_suite_route_about">GOAT2 について</string>
     <string name="settings_suite_route_client_storage">このデバイスのストレージ</string>
     <string name="settings_suite_route_open_source_licenses">オープンソースライセンス</string>
     <string name="settings_suite_route_legal">法的情報</string>

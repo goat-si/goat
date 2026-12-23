@@ -706,11 +706,7 @@ private fun EnvironmentStatusCopy(
     detail: EnvironmentDetailData,
 ): String? = when {
     detail.outdated -> "Update GOAT on this machine."
-    !state.isConnected -> if (detail.connectUnavailable) {
-        "GOAT Connect \u00b7 Coming soon. Connect with Tailscale for now."
-    } else {
-        "Connect this environment to manage it."
-    }
+    !state.isConnected -> "Connect this environment to manage it."
     !state.isAllowed -> if (detail.sessionFailed || !detail.sessionAuthenticated) {
         sessionPermissionsUnavailableMessage(
             connected = state.isConnected,

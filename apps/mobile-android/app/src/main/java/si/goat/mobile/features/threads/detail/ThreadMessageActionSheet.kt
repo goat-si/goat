@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.FormatQuote
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Share
@@ -68,6 +69,7 @@ import si.goat.mobile.core.rpc.RPC_OUTCOME_UNKNOWN
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.threads.ReportAiOutputDialog
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadFeedItem
 
@@ -98,6 +100,7 @@ enum class ThreadMessageActionKind(
     FORK_FROM_HERE("Fork from here"),
     FORK_NEW_WORKTREE("Fork in a new worktree"),
     PRE_COMPACT_FORK("Compact & fork"),
+    REPORT("Report AI output"),
 }
 
 internal data class ThreadMessageActionTarget(
@@ -186,6 +189,7 @@ object ThreadMessageActionsResolver {
             if (!item.isStreaming && canOperate && canSwitchBranch) {
                 add(ThreadMessageActionKind.SWITCH_BRANCH)
             }
+            if (hasText) add(ThreadMessageActionKind.REPORT)
         }
     }
 
@@ -367,6 +371,7 @@ internal fun ThreadMessageActionSheetHost(
 ) {
     val context = LocalContext.current
     var selectText by remember { mutableStateOf<String?>(null) }
+    var isReporting by remember { mutableStateOf(false) }
     // Choosing an action closes the menu and drops its target, so the versions are kept from the moment of the choice.
     var switchOptions by remember { mutableStateOf<List<ThreadSiblingBranchOption>>(emptyList()) }
     val branches = LocalThreadBranchControls.current
@@ -442,6 +447,7 @@ internal fun ThreadMessageActionSheetHost(
                         (target.runId ?: target.item.runId)?.takeIf(String::isNotBlank)?.let { actions.onForkNewWorktree?.invoke(it) }
                     ThreadMessageActionKind.PRE_COMPACT_FORK ->
                         actions.onPreCompactFork?.invoke()
+                    ThreadMessageActionKind.REPORT -> isReporting = true
                 }
             },
             onDismiss = onDismiss,
@@ -451,6 +457,8 @@ internal fun ThreadMessageActionSheetHost(
     selectText?.let { raw ->
         ThreadSelectTextSheet(text = raw, onDismiss = { selectText = null })
     }
+
+    if (isReporting) ReportAiOutputDialog(onDismiss = { isReporting = false })
 
     // A turn that starts closes the list for good, so it does not come back by itself when the turn ends.
     LaunchedEffect(branchState.canUseControls) { if (!branchState.canUseControls) switchOptions = emptyList() }
@@ -520,6 +528,7 @@ internal fun ThreadMessageActionSheet(
                             ThreadMessageActionKind.SWITCH_BRANCH -> stringResource(R.string.b23_branch_switch)
                             ThreadMessageActionKind.READ_ALOUD -> stringResource(R.string.b24m_read_aloud)
                             ThreadMessageActionKind.STOP_READING -> stringResource(R.string.b24m_read_aloud_stop)
+                            ThreadMessageActionKind.REPORT -> stringResource(R.string.b28_report_action)
                             else -> action.label
                         },
                         style = MaterialTheme.typography.bodyLarge,
@@ -665,4 +674,5 @@ private fun threadActionIcon(action: ThreadMessageActionKind): ImageVector = whe
     ThreadMessageActionKind.SWITCH_BRANCH -> Icons.Outlined.AccountTree
     ThreadMessageActionKind.FORK_FROM_HERE, ThreadMessageActionKind.FORK_NEW_WORKTREE -> Icons.AutoMirrored.Outlined.CallSplit
     ThreadMessageActionKind.PRE_COMPACT_FORK -> Icons.Outlined.Compress
+    ThreadMessageActionKind.REPORT -> Icons.Outlined.Flag
 }

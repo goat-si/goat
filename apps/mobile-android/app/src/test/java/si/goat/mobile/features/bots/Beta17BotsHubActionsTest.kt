@@ -413,13 +413,14 @@ class Beta17BotsHubActionsTest {
 
     @Test
     fun b18Bot03_messageActionsResolverMatchesBotAndUserDeliveryStates() {
-        // Settled bot reply -> Copy, Select text, Share, Quote reply
+        // Settled bot reply -> Copy, Select text, Share, Quote reply, Report
         assertEquals(
             listOf(
                 GoatBotMessageActionKind.COPY,
                 GoatBotMessageActionKind.SELECT_TEXT,
                 GoatBotMessageActionKind.SHARE,
                 GoatBotMessageActionKind.QUOTE_REPLY,
+                GoatBotMessageActionKind.REPORT,
             ),
             GoatBotMessageActionsResolver.actionsForBotMessage(
                 text = "Ship it today.",
@@ -433,6 +434,7 @@ class Beta17BotsHubActionsTest {
                 GoatBotMessageActionKind.COPY,
                 GoatBotMessageActionKind.SELECT_TEXT,
                 GoatBotMessageActionKind.SHARE,
+                GoatBotMessageActionKind.REPORT,
             ),
             GoatBotMessageActionsResolver.actionsForBotMessage(
                 text = "Half a reply",

@@ -64,7 +64,7 @@
     <string name="settings_suite_route_source_control">Source control</string>
     <string name="settings_suite_route_agent_behavior">Agent behavior</string>
     <string name="settings_suite_route_maintenance">Maintenance</string>
-    <string name="settings_suite_route_about">About GOAT 2</string>
+    <string name="settings_suite_route_about">About GOAT2</string>
     <string name="settings_suite_route_client_storage">Storage on this device</string>
     <string name="settings_suite_route_open_source_licenses">Open source licenses</string>
     <string name="settings_suite_route_legal">Legal</string>
