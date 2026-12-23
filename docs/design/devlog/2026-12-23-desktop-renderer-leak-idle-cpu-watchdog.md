@@ -89,8 +89,8 @@ Independent review of the plan, round 1: GO-WITH-FIXES, 5 blockers, all folded i
 ## Fix 1: watchdog and reclaim (causes 4 and 5)
 - The watchdog now uses reclaimUnderPressure, which keeps the 300 s backoff and the 96 MiB heap threshold. Only the explicit
   memory.reclaimNow request is still forced.
-- While the same pressure lasts, triggers follow 30, 60, 120, 240 and then 300 s. A new critical reason or a quarter more
-  memory acts at once. Pressure has to be gone for 300 s before the series starts over.
+- While the same pressure lasts, triggers follow 30, 60, 120, 240 and then 300 s. Pressure worse than anything
+  the series saw acts at once: a new reason, a quarter more memory in use, or a fifth less memory left on the machine. Pressure has to be gone for 300 s before the series starts over.
 - Critical pressure runs a window's full reclaim within that window's cooldown. Typing holds it back for at most 60 s, and a
   request that has to wait stays pending. A warning clears the web cache only when at least 4 MiB can be given back.
 - Failing first, with the new entry still pointing at the forced path: "GC gap 30 s" in the 300 s test and forced GCs on a
@@ -147,7 +147,8 @@ The sidebar passes named in the plan audit only stood out under the discarded lo
   a window whose active element is a browser tab counts as in use and keeps its old behaviour. NOT RUN: that case in a real
   focused Electron window (no window could take the focus on the build machine).
 - An agent's tab is throttled once nobody has used it for 90 s, counted from its opening, the agent's last step or read, or a paired
-  person's last input. Any of those, or a new page process, puts it back to full speed. Agent input, an open dialog and a
+  person's last input. Any of those, a page load, or a live view of the tab on another device puts it back
+  to full speed. Agent input, an open dialog and a
   running capture put it off. Before, only an idle thread of this machine let the tab hibernate.
 
 A page that draws on every frame, in the repository's Electron on macOS:
@@ -201,3 +202,14 @@ reading. Everything but the last point is fixed, with a test that fails without 
 - P3: a thread catching up during a card reset stored a partial cache, falling available memory did not count as worse pressure, and
   a throwing payload build stopped later lazy saves.
 - Open (P3): a reader who leaves while an older page is still loading keeps the loaded lines until the thread is opened and closed again.
+- Round 2 at 8e4eb7e9e5: PASS, 0 P0, 0 P1. Its reproductions of the P1 and P2s now show the fixed behaviour. Only this devlog changed after it.
+- Open (P3): every page load counts as use, so a parked page that reloads itself more often than every 90 s is never throttled.
+
+## Checks on the reviewed code
+- Client 3,378 tests, web unit 10,098 tests, typecheck of web, desktop and client, ratchets, frontend layers, lint, entry bundle, parity
+  and discipline: pass. The web unit suite ran at 4dcae347fc; no web source changed after it.
+- Web browser suite, 1,335 tests, two full runs on a busy machine (load average up to 49): 2 and then 6 failures, no test in both. All
+  eight files pass three times out of three on their own.
+- Desktop suite: 2,274 pass, 2 fail, 8 skipped. One failure expects Linux file names and fails on macOS without this change. The other
+  has a 3 s limit in a real browser and passes three times out of three on its own.
+- NOT RUN: Rust tests (no Rust change), the packaged app, Windows and Linux.
