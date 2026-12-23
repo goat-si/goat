@@ -2373,6 +2373,9 @@ impl ThreadReadView {
 mod paging_tests;
 
 #[cfg(test)]
+#[path = "mcp_ops/event_routines_tests.rs"]
+mod event_routines_tests;
+#[cfg(test)]
 mod proactive_channels_tests;
 
 #[cfg(test)]

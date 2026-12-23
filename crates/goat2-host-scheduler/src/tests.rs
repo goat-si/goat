@@ -240,6 +240,7 @@ fn sqlite_persistence_survives_drop_and_reopen_without_leaking_secret() {
             creator_model_selection: None,
             creator_runtime_mode: None,
             creator_cwd: None,
+            expires_at_ms: None,
         };
         let view2 = svc.create_task(req2).unwrap();
         let json2 = serde_json::to_value(&view2).unwrap();
@@ -533,6 +534,7 @@ fn webhook_deliveries_ordered_newest_first_and_cascade_deleted() {
             creator_model_selection: None,
             creator_runtime_mode: None,
             creator_cwd: None,
+            expires_at_ms: None,
         })
         .unwrap();
 
