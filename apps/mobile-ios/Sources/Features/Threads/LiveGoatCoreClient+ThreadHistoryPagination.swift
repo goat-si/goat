@@ -257,6 +257,8 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         if let pageJSON, !pageJSON.isEmpty {
             let parsed = historyPages.mergeLatestPageParsed(scopedThreadID: scoped, pageJSON: pageJSON)
             if parsed.lines.isEmpty && parsed.inheritedSegments.isEmpty && parsed.inheritedNextCursor == nil {
+                // Lines this machine cannot decode are still a conversation. The caller reads past them.
+                if parsed.isUndecodable { return parsed }
                 if pageJSON.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") {
                     historyPages.clearThread(scoped)
                     if validScope, let envID { try? removePersistedThreadBaseline(environmentID: envID, threadID: rawThreadID) }
@@ -323,9 +325,14 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
     }
 
     private static func savablePageJSON(_ page: ThreadParsedPage, threadID: String) -> String? {
-        let lines = Array(page.lines.suffix(ThreadHistoryPageMerger.defaultPageLimit))
+        // Lines of another place, such as an opened turn far above, would come back as one page with a hole in it.
+        let connected = page.lines.filter { line in
+            guard let oldest = page.oldestSeq, let seq = LiveGoatCoreClientProjections.uint64Value(line["seq"]) else { return true }
+            return seq >= oldest
+        }
+        let lines = Array(connected.suffix(ThreadHistoryPageMerger.defaultPageLimit))
         // Inherited messages sit above the thread's first line, so they go when that line does.
-        let isWhole = lines.count == page.lines.count
+        let isWhole = lines.count == connected.count
         return ThreadHistoryPageMerger.encodeMergedPageJSON(
             lines: lines, hasMore: isWhole ? page.hasMore : true, threadID: threadID, foldedTurns: page.foldedTurns,
             inheritedSegments: isWhole ? page.inheritedSegments : [], inheritedNextCursor: isWhole ? page.inheritedNextCursor : nil,
@@ -365,32 +372,20 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         threadID: String, machineID: String?, beforeSeq: UInt64,
         limit: Int = ThreadHistoryPageMerger.defaultPageLimit
     ) async throws -> ThreadHistoryPageResult {
-        let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
-        guard let socketID = lock.withLock({ socketIDByEnv[target.transportEnvironmentID] }) else {
-            throw GoatCoreError.environmentOffline(environmentID: target.transportEnvironmentID)
-        }
-        let inherited = historyPages.inheritedPaginationState(scopedThreadID: target.cacheScopedID, beforeSeq: beforeSeq)
-        let params = buildReadPageParamsJSON(
-            target: target, before: beforeSeq, limit: max(1, min(limit, 500)),
-            includeInherited: inherited.includeInherited, inheritedCursor: inherited.cursor
+        try await loadOlderLines(threadID: threadID, machineID: machineID, beforeSeq: beforeSeq, limit: limit, isReader: true)
+    }
+
+    /// A page can fill a gap that the thread's replay left open.
+    func noteReplayGap(_ target: ReadPageTarget, before: UInt64, pageJSON: String?) {
+        guard (try? backfillCoordinator.replayGapState(environmentID: target.logicalEnvironmentID, threadID: target.wireThreadID)?.replayGap) != nil,
+              let root = LiveGoatCoreClientProjections.parseJSONObject(pageJSON) else { return }
+        let page = (root["page"] as? [String: Any]) ?? root
+        let lines = (page["lines"] as? [[String: Any]]) ?? (page["items"] as? [[String: Any]]) ?? []
+        let hasMore = (page["hasMore"] as? Bool) ?? (page["has_more"] as? Bool) ?? (root["hasMore"] as? Bool) ?? (root["has_more"] as? Bool) ?? false
+        _ = try? backfillCoordinator.reconcilePageReadWithReplayGap(
+            environmentID: target.logicalEnvironmentID, threadID: target.wireThreadID, requestedBeforeSeq: before,
+            lineSeqs: lines.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }, hasMore: hasMore, isInternal: false
         )
-        let olderPageJSON = try await readPagePatiently(environmentID: target.transportEnvironmentID, socketID: socketID, paramsJSON: params)
-        let merged = historyPages.prependOlderPageParsed(
-            scopedThreadID: target.cacheScopedID, requestedBeforeSeq: beforeSeq,
-            olderPageJSON: olderPageJSON, includedInherited: inherited.includeInherited
-        )
-        if (try? backfillCoordinator.replayGapState(environmentID: target.logicalEnvironmentID, threadID: target.wireThreadID)?.replayGap) != nil,
-           let rawRoot = LiveGoatCoreClientProjections.parseJSONObject(olderPageJSON) {
-            let pageObj = (rawRoot["page"] as? [String: Any]) ?? rawRoot
-            let rawLines = (pageObj["lines"] as? [[String: Any]]) ?? (pageObj["items"] as? [[String: Any]]) ?? []
-            let fetchedSeqs = rawLines.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }
-            let fetchedHasMore = (pageObj["hasMore"] as? Bool) ?? (pageObj["has_more"] as? Bool) ?? (rawRoot["hasMore"] as? Bool) ?? (rawRoot["has_more"] as? Bool) ?? false
-            _ = try? backfillCoordinator.reconcilePageReadWithReplayGap(
-                environmentID: target.logicalEnvironmentID, threadID: target.wireThreadID,
-                requestedBeforeSeq: beforeSeq, lineSeqs: fetchedSeqs, hasMore: fetchedHasMore, isInternal: false
-            )
-        }
-        return try await buildHistoryPageResult(target: target, threadID: threadID, machineID: machineID, page: merged.page, loadedLineCount: merged.loadedLineCount)
     }
 
     public func loadDeferredTurnWork(threadID: String, machineID: String?, runID: String) async throws -> ThreadHistoryPageResult? {
@@ -407,7 +402,7 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         return try await buildHistoryPageResult(target: target, threadID: threadID, machineID: machineID, page: merged.page, loadedLineCount: merged.loadedLineCount)
     }
 
-    private func buildHistoryPageResult(
+    func buildHistoryPageResult(
         target: ReadPageTarget, threadID: String, machineID: String?,
         page: ThreadParsedPage, loadedLineCount: Int
     ) async throws -> ThreadHistoryPageResult {

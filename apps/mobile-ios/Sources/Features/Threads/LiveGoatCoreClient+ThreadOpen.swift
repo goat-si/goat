@@ -166,7 +166,7 @@ extension LiveGoatCoreClient: ThreadOpenClient {
         let scoped = target.cacheScopedID
         guard limit > 0, let page = historyPages.cachedParsedPage(scopedThreadID: scoped), page.hasMore else { return nil }
         let oldest = page.oldestSeq ?? 1
-        let older = try await loadOlderThreadHistory(threadID: threadID, machineID: machineID, beforeSeq: oldest, limit: limit)
+        let older = try await loadOlderLines(threadID: threadID, machineID: machineID, beforeSeq: oldest, limit: limit, isReader: false)
         guard let merged = historyPages.cachedParsedPage(scopedThreadID: scoped) else { return nil }
         // Another request may have brought the same lines meanwhile.
         guard older.loadedLineCount > 0 || merged.lines.count > page.lines.count else { return nil }
@@ -219,8 +219,17 @@ extension LiveGoatCoreClient: ThreadOpenClient {
         }
         subscribe(target)
         if let providers { await waitForProviders(providers, target: target) }
-        let page = mergeLatestPageParsedWithHistoryCache(scoped: target.cacheScopedID, pageJSON: pageJSON, requestedLimit: limit)
+        var page = mergeLatestPageParsedWithHistoryCache(scoped: target.cacheScopedID, pageJSON: pageJSON, requestedLimit: limit)
         threadOpens.noteReplyBytes(pageJSON?.utf8.count ?? 0, scoped: target.cacheScopedID)
+        if page.isUndecodable {
+            let newest = UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger)
+            let readable = try await readPastUndecodableLines(target, before: newest, limit: limit)
+            page = mergeLatestPageParsedWithHistoryCache(scoped: target.cacheScopedID, pageJSON: readable, requestedLimit: limit)
+        }
+        if historyPages.hasGap(scopedThreadID: target.cacheScopedID) {
+            await closeGap(target, socketID: socketID)
+            page = historyPages.cachedParsedPage(scopedThreadID: target.cacheScopedID) ?? page
+        }
         return try await openPage(target, threadID: threadID, machineID: machineID, page: page, isFromHost: true)
     }
 

@@ -50,6 +50,7 @@ public final class ThreadDetailViewModel {
     public internal(set) var isStagingAttachments: Bool = false
     public internal(set) var isLoadingOlderHistory: Bool = false
     public internal(set) var olderHistoryError: String?
+    @ObservationIgnored var olderPages = ThreadOlderPagesState()
     public internal(set) var inFlightOutboxIDs: Set<String> = []
     public internal(set) var inFlightDecisionIDs: Set<String> = []
     /// Approval requests the host reported as no longer open (settled on another device or closed by the agent).
@@ -338,44 +339,6 @@ public final class ThreadDetailViewModel {
             ) else {
                 return false
             }
-            guard explicitGen == explicitLoadGeneration else { return false }
-            silentRefreshGeneration &+= 1
-            applyLoadedDetail(page.detail, requestedAt: requested)
-            return page.loadedLineCount > 0
-        } catch {
-            guard explicitGen == explicitLoadGeneration else { return false }
-            if Self.isCancellation(error) { return false }
-            olderHistoryError = olderHistoryMessage(error)
-            return false
-        }
-    }
-
-    /// Loads the next older page of log lines (`read_page` with `before: oldestHistorySeq`) and prepends
-    /// them into `loadState` without resetting `feedState.disclosure`. Returns `true` when older lines loaded.
-    @discardableResult
-    public func loadOlderHistory(limit: Int = ThreadHistoryPageMerger.defaultPageLimit) async -> Bool {
-        // The lines behind the first page may already be on their way.
-        if let filling = opening.filling, await filling.value { return true }
-        guard !isLoadingOlderHistory else { return false }
-        guard case .loaded(let current) = loadState,
-              current.hasMoreHistory,
-              let paginator = ThreadHistoryPaginationClientResolver.resolve(client) else {
-            return false
-        }
-        // At line 1 of a fork the conversation goes on in the thread it came from.
-        let beforeSeq = current.oldestHistorySeq ?? 1
-        isLoadingOlderHistory = true
-        olderHistoryError = nil
-        let explicitGen = explicitLoadGeneration
-        let requested = beginSnapshotRequest()
-        defer { isLoadingOlderHistory = false }
-        do {
-            let page = try await paginator.loadOlderThreadHistory(
-                threadID: threadID,
-                machineID: machineID ?? current.summary.machineID,
-                beforeSeq: beforeSeq,
-                limit: limit
-            )
             guard explicitGen == explicitLoadGeneration else { return false }
             silentRefreshGeneration &+= 1
             applyLoadedDetail(page.detail, requestedAt: requested)

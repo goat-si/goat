@@ -194,6 +194,7 @@ extension ThreadDetailViewModel {
         let wasOffline = opening.link == .offline
         let status = opener.threadSocketStatus(threadID: threadID, machineID: machineID)
         opening.noteSocket(status)
+        clearOlderHistoryErrorOnNewSocket()
         // A connection that came back brings the messages up to date, also when nothing else announces the thread.
         if wasOffline, case .up = status, isDetailLoaded { requestLiveRefresh(debounceMs: 150) }
     }

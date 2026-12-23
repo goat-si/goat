@@ -289,6 +289,8 @@ public final class ThreadBranchState {
     var isRestorePlanStale = false
     /// The user message whose fork is being made.
     var forkingMessageID: String?
+    /// Pages the search for the active branch has read since the branch went missing.
+    @ObservationIgnored var searchedPages = 0
     @ObservationIgnored var lastVisible: (input: ThreadDetailSnapshot, projection: ThreadBranchProjection, output: ThreadDetailSnapshot)?
 
     public init() {}
@@ -364,9 +366,17 @@ extension ThreadDetailViewModel {
         if state.hostRestoresFiles != support.phoneFileRestore { state.hostRestoresFiles = support.phoneFileRestore }
     }
 
-    /// Pages back until the active branch's own turns are loaded. Stops when the host or the phone's page cache has no more.
+    /// Pages the search below reads on its own. Nobody asked for them, so a rewind to a turn far back does not read the whole
+    /// thread; the feed keeps its "Load earlier" control for the rest.
+    static let maxBranchSearchPages = 10
+
+    /// Pages back until the active branch's own turns are loaded. Stops at the page limit and when the host has no more. The
+    /// screen calls this again for each page, so the count outlives one call.
     func loadActiveBranch() async {
-        while branchState.projection.isActiveBranchMissing, hasMoreHistory, !Task.isCancelled {
+        if !branchState.projection.isActiveBranchMissing { branchState.searchedPages = 0 }
+        while branchState.projection.isActiveBranchMissing, hasMoreHistory, !Task.isCancelled,
+              branchState.searchedPages < Self.maxBranchSearchPages {
+            branchState.searchedPages += 1
             guard await loadOlderHistory() else { return }
             await refreshBranchProjection()
         }

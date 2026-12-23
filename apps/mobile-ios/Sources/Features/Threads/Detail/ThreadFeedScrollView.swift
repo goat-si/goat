@@ -158,18 +158,7 @@ public struct ThreadFeedScrollView: View {
                 syncFeedEnd()
                 // Scroll-up pagination: when the reader scrolls near the top edge, automatically fetch earlier pages
                 // while holding the currently topmost row anchored in place (`IMG_3499`), gated by single-flight + cooldown.
-                if !staticRendering,
-                   !scrollTracker.endFollow.isSettling,
-                   !scrollTracker.endFollow.isFollowing,
-                   new.nearTop,
-                   !new.contentFits,
-                   viewModel.hasMoreHistory,
-                   !viewModel.isLoadingOlderHistory,
-                   scrollTracker.canStartOlderHistoryLoad(now: Date()),
-                   viewModel.olderHistoryError == nil
-                {
-                    loadOlderHistoryPreservingAnchor(proxy: proxy, anchorRowID: rows.first?.id)
-                }
+                loadOlderHistoryIfAtTop(proxy: proxy)
                 recoverIfStranded(proxy: proxy)
                 guard new.roundedContentHeight != old.roundedContentHeight || new.roundedViewportHeight != old.roundedViewportHeight else { return }
                 // Rows arrived or grew (streaming, live-html resize, photo send, keyboard move):
@@ -193,9 +182,15 @@ public struct ThreadFeedScrollView: View {
                     scrollTracker.endFollow.userScrollBegan()
                     scrollTracker.cancelLandingTasks()
                     scrollTracker.cancelPendingBottomFollow()
+                    // A feed that fits cannot scroll, so its offset never says that the reader wants to go up.
+                    if scrollTracker.lastState?.contentFits == true { loadOlderHistoryIfAtTop(proxy: proxy, isDrag: true) }
                 } else if phase == .idle {
                     recoverIfStranded(proxy: proxy)
                 }
+            }
+            // The failed page is tried again once the connection is back.
+            .onChange(of: viewModel.olderHistoryError) { _, error in
+                if error == nil { loadOlderHistoryIfAtTop(proxy: proxy) }
             }
             .onAppear {
                 scrollTracker.isOnScreen = true
@@ -305,9 +300,7 @@ public struct ThreadFeedScrollView: View {
     /// Loads older log lines and keeps the reader's current top anchor row pinned so prepended rows
     /// appear smoothly above without jumping to the top or bottom of the feed or looping re-entrantly.
     private func loadOlderHistoryPreservingAnchor(proxy: ScrollViewProxy, anchorRowID: String?) {
-        guard scrollTracker.beginOlderHistoryLoad(), viewModel.hasMoreHistory, !viewModel.isLoadingOlderHistory else {
-            return
-        }
+        guard viewModel.hasMoreHistory, scrollTracker.beginOlderHistoryLoad(isLoading: viewModel.isLoadingOlderHistory) else { return }
         disclosureSettling = true
         scrollTracker.settleTask?.cancel()
         scrollTracker.cancelPendingBottomFollow()
@@ -315,7 +308,10 @@ public struct ThreadFeedScrollView: View {
         syncFeedEnd()
         Task { @MainActor in
             defer { scrollTracker.finishOlderHistoryLoad(now: Date()) }
-            let loaded = await viewModel.loadOlderHistory()
+            let loaded = await viewModel.loadOlderHistory(untilRowsAppear: {
+                anchorRowID.map { first in currentRows.firstIndex { $0.id == first } } ?? currentRows.count
+            })
+            if loaded { recheckTop(proxy: proxy) }
             if loaded, let anchorRowID {
                 // Allow SwiftUI's LazyVStack a frame to commit the prepended rows before pinning the anchor
                 // without spring animation (avoids fighting active deceleration on 120Hz scroll-up).
@@ -332,10 +328,28 @@ public struct ThreadFeedScrollView: View {
         }
     }
 
+    /// Loads the next page while the reader is at the top. A drag asks for it too on a feed too short to scroll.
+    private func loadOlderHistoryIfAtTop(proxy: ScrollViewProxy, isDrag: Bool = false) {
+        guard !staticRendering, viewModel.hasMoreHistory, viewModel.olderHistoryError == nil,
+              scrollTracker.wantsOlderHistory(isDrag: isDrag, isLoading: viewModel.isLoadingOlderHistory, now: Date()) else { return }
+        loadOlderHistoryPreservingAnchor(proxy: proxy, anchorRowID: currentRows.first?.id)
+    }
+
+    /// The feed reports only changes of its position. After a page that left the reader at the top nothing changes, and what
+    /// changed during the pause between two loads was ignored, so the top is looked at once more.
+    private func recheckTop(proxy: ScrollViewProxy) {
+        scrollTracker.olderHistoryRecheck?.cancel()
+        scrollTracker.olderHistoryRecheck = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(ThreadFeedScrollTracker.olderHistoryCooldownSeconds + 0.1))
+            guard !Task.isCancelled, scrollTracker.isOnScreen else { return }
+            loadOlderHistoryIfAtTop(proxy: proxy)
+        }
+    }
+
     /// Loads omitted intermediate lines for a deferred folded turn (`foldedTurns` `fromSeq..=toSeq`),
     /// falling back to older-history pagination only when no targeted digest range exists.
     private func loadDeferredWorkPreservingAnchor(runID: String, proxy: ScrollViewProxy, anchorRowID: String?) {
-        guard scrollTracker.beginOlderHistoryLoad(), !viewModel.isLoadingOlderHistory else { return }
+        guard scrollTracker.beginOlderHistoryLoad(isLoading: viewModel.isLoadingOlderHistory) else { return }
         disclosureSettling = true
         scrollTracker.settleTask?.cancel()
         scrollTracker.cancelPendingBottomFollow()
@@ -440,7 +454,10 @@ public struct ThreadFeedScrollView: View {
     }
 
     private var currentRows: [ThreadFeedRow] {
-        viewModel.feedDetail.map { feedState.rows(for: feedState.resolved(for: $0, steerOrder: viewModel.turnControl.steerOrder)) } ?? []
+        // The rows on screen, so without those of a branch that is not shown.
+        viewModel.feedDetail.map(viewModel.branchVisibleDetail).map {
+            feedState.rows(for: feedState.resolved(for: $0, steerOrder: viewModel.turnControl.steerOrder))
+        } ?? []
     }
 
     private func scrollToEnd(proxy: ScrollViewProxy, viaRowFromEnd fromEnd: Int? = nil) {
@@ -571,6 +588,7 @@ final class ThreadFeedScrollTracker {
     var landingDeadlineTask: Task<Void, Never>?
     var settleTask: Task<Void, Never>?
     var bottomFollowTask: Task<Void, Never>?
+    var olderHistoryRecheck: Task<Void, Never>?
     /// Rows changed while a follow was already under way; that follow scrolls once more.
     var grewWhileFollowing = false
     /// Where the feed's last row really is.
@@ -623,6 +641,8 @@ final class ThreadFeedScrollTracker {
         settleTask = nil
         bottomFollowTask?.cancel()
         bottomFollowTask = nil
+        olderHistoryRecheck?.cancel()
+        olderHistoryRecheck = nil
     }
 
     /// Applies a scroll geometry update off SwiftUI `@State` and returns `true` only when
@@ -651,9 +671,17 @@ final class ThreadFeedScrollTracker {
         return true
     }
 
+    /// The reader is at the top and wants to go on: scrolled there, or drags a feed that fits.
+    func wantsOlderHistory(isDrag: Bool, isLoading: Bool, now: Date) -> Bool {
+        guard let lastState, !isLoading, !endFollow.isSettling, canStartOlderHistoryLoad(now: now) else { return false }
+        return lastState.contentFits ? isDrag : lastState.nearTop && !endFollow.isFollowing
+    }
+
+    /// Takes the only slot for a load. `isLoading` is a load started elsewhere (find, a branch, a search hit): it refuses before
+    /// the slot is taken, because nobody would give the slot back.
     @discardableResult
-    func beginOlderHistoryLoad() -> Bool {
-        guard !olderHistoryRequestInFlight else { return false }
+    func beginOlderHistoryLoad(isLoading: Bool = false) -> Bool {
+        guard !olderHistoryRequestInFlight, !isLoading else { return false }
         olderHistoryRequestInFlight = true
         return true
     }

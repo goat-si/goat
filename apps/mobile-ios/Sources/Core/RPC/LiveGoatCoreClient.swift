@@ -172,6 +172,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             connectionStatusByEnv[rec.environmentID] = .offline
             frames.catalog.recordLocalNodeID(rec.environmentID, forTransport: rec.environmentID)
         }
+        historyPages.threadOnScreen = { [weak self] in self?.focusedThreadTarget()?.cacheScopedID }
         activeMachineID = hydrated.activeMachineID.flatMap { pairedMachines[$0] != nil ? $0 : nil } ?? machineOrder.first
         if let homeID = activeMachineID { _ = socketGovernor.setHomeEnvironmentID(homeID); bridge.syncSupervisorHomeHost(homeID) }
         socketGovernor.setTimerEvictionHandler { [weak self] evicted in self?.applyGovernorEvictions([evicted]) }
