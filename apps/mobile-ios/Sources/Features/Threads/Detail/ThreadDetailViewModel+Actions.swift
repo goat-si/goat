@@ -266,6 +266,7 @@ extension ThreadDetailViewModel {
             return true
         } catch _ where hostHasMessage(requestID) {
             // The host's own copy is in the feed, so the message went out. Sending or queueing it again would run it twice.
+            secretsDispatched(secretIDs)
             confirmSentMessage(optimistic, with: optimistic)
             return true
         } catch GoatCoreError.environmentOffline {
