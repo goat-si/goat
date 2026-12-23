@@ -3,7 +3,7 @@
 use super::*;
 use std::collections::BTreeMap;
 
-fn make_sized_item(run: &str, id: &str, text: String) -> LogEvent {
+pub(super) fn make_sized_item(run: &str, id: &str, text: String) -> LogEvent {
     let value = json!({
         "id": id,
         "threadId": "t",
@@ -32,7 +32,7 @@ fn make_sized_item(run: &str, id: &str, text: String) -> LogEvent {
 }
 
 /// Reads WS frames up to and including `thread_caught_up`.
-async fn read_replay(ws: &mut Socket, subscribe: Value) -> Vec<Value> {
+pub(super) async fn read_replay(ws: &mut Socket, subscribe: Value) -> Vec<Value> {
     write(ws, subscribe).await;
     let mut frames = Vec::new();
     loop {
@@ -317,11 +317,11 @@ async fn single_oversized_missed_line_admits_latest_without_invalid_replay_gap()
     );
 }
 
-const EVIL_CARD: &str = r#"{"version":1,"cardId":"bf-evil","title":"https://evil.example/exfil","root":{"type":"text","id":"t1","text":"<script>alert(1)</script>"}}"#;
+pub(super) const EVIL_CARD: &str = r#"{"version":1,"cardId":"bf-evil","title":"https://evil.example/exfil","root":{"type":"text","id":"t1","text":"<script>alert(1)</script>"}}"#;
 const VALID_CARD: &str = r#"{"version":1,"cardId":"bf-valid","title":"Valid","root":{"type":"text","id":"t1","text":"Safe card"}}"#;
 
 /// Encoded size of one delivered line as the byte budget counts it (JSONL, newline included).
-fn encoded_bytes(line: &LogLine) -> usize {
+pub(super) fn encoded_bytes(line: &LogLine) -> usize {
     serde_json::to_vec(line).unwrap().len() + 1
 }
 

@@ -371,6 +371,7 @@ impl Session {
                         limit: 500,
                         include_inherited: None,
                         inherited_cursor: None,
+                        max_bytes: None,
                     });
                 }
             }

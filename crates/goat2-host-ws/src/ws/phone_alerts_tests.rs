@@ -135,6 +135,23 @@ async fn phone_socket_as(
             .unwrap()
             .0,
     );
+    let (socket, capabilities, server, dismissals, phones) =
+        phone_socket_on(store, options, who).await;
+    (socket, capabilities, server, tmp, dismissals, phones)
+}
+
+/// [phone_socket_as] on a store the test has filled.
+async fn phone_socket_on(
+    store: Arc<dyn crate::store::ThreadStore>,
+    options: WsOptions,
+    who: Client,
+) -> (
+    Socket,
+    Vec<String>,
+    tokio::task::JoinHandle<()>,
+    Arc<goat2_host_kit::notification_dismiss::DismissHub>,
+    Arc<Phones>,
+) {
     let dismissals = Arc::new(goat2_host_kit::notification_dismiss::DismissHub::default());
     let host: Arc<dyn WsHost> = Arc::new(QuietHost {
         dismissals: dismissals.clone(),
@@ -196,7 +213,7 @@ async fn phone_socket_as(
         .iter()
         .map(|c| c.as_str().unwrap().to_owned())
         .collect();
-    (socket, capabilities, server, tmp, dismissals, phones)
+    (socket, capabilities, server, dismissals, phones)
 }
 
 /// The next frame that is not a ping.
@@ -495,3 +512,6 @@ async fn a_pairing_granted_read_access_after_it_connected_starts_getting_alerts(
     assert_eq!(frame["eventId"], "evt_after_grant");
     server.abort();
 }
+
+#[path = "phone_flow_tests.rs"]
+mod phone_flow;

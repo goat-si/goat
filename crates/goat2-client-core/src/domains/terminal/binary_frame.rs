@@ -6,13 +6,16 @@
 //! `crates/goat2-host-ports/src/terminal/ws/binary.rs` and `packages/goat2-client/src/terminalBinaryFrame.ts`):
 //! - `0..2`   magic `T1` (`[0x54, 0x31]`)
 //! - `2`      version/kind (`0x01` = raw PTY output, host-to-client only)
-//! - `3`      flags (`bit 0` = `gap`, `bit 1` = `reset`, bits `2..7` reserved = 0)
+//! - `3`      flags (`bit 0` = `gap`, `bit 1` = `reset`, `bit 2` = `seq`, bits `3..7` reserved = 0)
 //! - `4..12`  `epoch: u64` big-endian
 //! - `12..20` `position: u64` big-endian
 //! - `20..22` `sub_id_len: u16` big-endian (must be > 0)
 //! - `22..24` `terminal_id_len: u16` big-endian (must be > 0)
 //! - `24..28` `data_len: u32` big-endian
-//! - `28..`   `sub_id` (strict UTF-8), `terminal_id` (strict UTF-8), `data` (raw PTY bytes)
+//! - `28..`   with `seq`: `seq: u64` big-endian; then `sub_id` (strict UTF-8), `terminal_id` (strict UTF-8),
+//!   `data` (raw PTY bytes)
+//!
+//! A host sends `seq` only on a connection it granted `terminal_seq/1` (`#7062`).
 
 use crate::routing::WireMachineRef;
 use serde::{Deserialize, Serialize};
@@ -29,6 +32,10 @@ pub const TERMINAL_BINARY_VERSION_OUTPUT: u8 = 0x01;
 pub const TERMINAL_BINARY_FLAG_GAP: u8 = 0x01;
 /// Header flag: client must reset its terminal emulator before applying `data` (`reset: true`).
 pub const TERMINAL_BINARY_FLAG_RESET: u8 = 0x02;
+/// Header flag: the attach's newest output event number follows the fixed header (`terminal_seq/1`).
+const TERMINAL_BINARY_FLAG_SEQ: u8 = 0x04;
+/// Byte length of that number.
+const TERMINAL_BINARY_SEQ_LEN: usize = 8;
 /// Fixed big-endian header byte length before variable-length IDs and raw PTY payload.
 pub const TERMINAL_BINARY_HEADER_LEN: usize = 28;
 /// Maximum wire frame bytes matching `goat2_contracts::limits::HOST_FRAME_MAX_BYTES` (`8 MiB`).
@@ -55,7 +62,7 @@ pub enum TerminalBinaryCodecError {
     LengthMismatch,
     #[error("invalid UTF-8 in T1 sub_id or terminal_id")]
     InvalidUtf8Id,
-    #[error("cursor epoch or position exceeds safe integer bound")]
+    #[error("cursor epoch, position or seq exceeds safe integer bound")]
     UnsafeCursor,
     #[error("invalid terminal JSON frame: {0}")]
     InvalidJson(String),
@@ -87,6 +94,9 @@ pub struct DecodedTerminalOutput {
     pub terminal_id: String,
     pub epoch: u64,
     pub position: u64,
+    /// The newest output event of the attach this frame reaches; only with `terminal_seq/1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
     pub gap: bool,
     pub reset: bool,
     pub data: Vec<u8>,
@@ -159,9 +169,22 @@ pub fn decode_terminal_output(
         return Err(TerminalBinaryCodecError::UnsupportedVersion);
     }
     let flags = bytes[3];
-    if flags & !(TERMINAL_BINARY_FLAG_GAP | TERMINAL_BINARY_FLAG_RESET) != 0 {
+    if flags & !(TERMINAL_BINARY_FLAG_GAP | TERMINAL_BINARY_FLAG_RESET | TERMINAL_BINARY_FLAG_SEQ)
+        != 0
+    {
         return Err(TerminalBinaryCodecError::ReservedFlags);
     }
+    let (seq, sub_start) = if flags & TERMINAL_BINARY_FLAG_SEQ == 0 {
+        (None, TERMINAL_BINARY_HEADER_LEN)
+    } else {
+        let end = TERMINAL_BINARY_HEADER_LEN + TERMINAL_BINARY_SEQ_LEN;
+        let seq = bytes
+            .get(TERMINAL_BINARY_HEADER_LEN..end)
+            .and_then(|seq| seq.try_into().ok())
+            .map(u64::from_be_bytes)
+            .ok_or(TerminalBinaryCodecError::Truncated)?;
+        (Some(seq), end)
+    };
     let epoch = u64::from_be_bytes(
         bytes[4..12]
             .try_into()
@@ -172,7 +195,8 @@ pub fn decode_terminal_output(
             .try_into()
             .map_err(|_| TerminalBinaryCodecError::Truncated)?,
     );
-    if epoch > MAX_SAFE_U64 || position > MAX_SAFE_U64 {
+    if epoch > MAX_SAFE_U64 || position > MAX_SAFE_U64 || seq.is_some_and(|seq| seq > MAX_SAFE_U64)
+    {
         return Err(TerminalBinaryCodecError::UnsafeCursor);
     }
     let sub_len = u16::from_be_bytes([bytes[20], bytes[21]]) as usize;
@@ -181,7 +205,7 @@ pub fn decode_terminal_output(
     if sub_len == 0 || term_len == 0 {
         return Err(TerminalBinaryCodecError::EmptyId);
     }
-    let expected = TERMINAL_BINARY_HEADER_LEN
+    let expected = sub_start
         .checked_add(sub_len)
         .and_then(|n| n.checked_add(term_len))
         .and_then(|n| n.checked_add(data_len))
@@ -189,7 +213,6 @@ pub fn decode_terminal_output(
     if expected != bytes.len() {
         return Err(TerminalBinaryCodecError::LengthMismatch);
     }
-    let sub_start = TERMINAL_BINARY_HEADER_LEN;
     let term_start = sub_start + sub_len;
     let data_start = term_start + term_len;
     let sub_id = std::str::from_utf8(&bytes[sub_start..term_start])
@@ -203,6 +226,7 @@ pub fn decode_terminal_output(
         terminal_id,
         epoch,
         position,
+        seq,
         gap: flags & TERMINAL_BINARY_FLAG_GAP != 0,
         reset: flags & TERMINAL_BINARY_FLAG_RESET != 0,
         data: bytes[data_start..].to_vec(),
@@ -265,6 +289,10 @@ pub fn decode_legacy_terminal_output_json(
         .ok_or_else(|| TerminalBinaryCodecError::InvalidJson("missing `data` string".into()))?
         .as_bytes()
         .to_vec();
+    let seq = obj
+        .get("seq")
+        .and_then(Value::as_u64)
+        .filter(|seq| *seq <= MAX_SAFE_U64);
     let gap = obj.get("gap").and_then(Value::as_bool).unwrap_or(false);
     let reset = obj.get("reset").and_then(Value::as_bool).unwrap_or(false);
     Ok(DecodedTerminalOutput {
@@ -272,6 +300,7 @@ pub fn decode_legacy_terminal_output_json(
         terminal_id,
         epoch,
         position,
+        seq,
         gap,
         reset,
         data,

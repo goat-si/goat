@@ -43109,6 +43109,10 @@
     {
       "description": "Answer to [ClientFrame::ReadPage], oldest line first.",
       "properties": {
+        "epoch": {
+          "$ref": "#/$defs/Epoch",
+          "description": "The log epoch these lines were read from, so a client can tell a saved page of a rewritten\nthread from this one. Absent from older hosts, and when the thread was rewritten during the read."
+        },
         "hasMore": {
           "type": "boolean"
         },
@@ -43204,6 +43208,10 @@
     {
       "description": "Answer to [ClientFrame::HistoryBackfill], oldest line first within `[fromSeq, beforeSeq)`.",
       "properties": {
+        "epoch": {
+          "$ref": "#/$defs/Epoch",
+          "description": "The log epoch these lines were read from, as on [HostFrame::Page]. Absent from older hosts, and when\nthe thread was rewritten during the read."
+        },
         "hasMore": {
           "type": "boolean"
         },
