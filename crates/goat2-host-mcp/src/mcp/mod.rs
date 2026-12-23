@@ -106,7 +106,7 @@ use outbound::{
     ANTIGRAVITY_MCP_RESULT_MAX_BYTES, DEFAULT_MCP_RESULT_MAX_BYTES,
     STRUCTURED_CONTENT_DUPLICATE_MAX_BYTES, tool_result, tool_result_with_cap,
 };
-use outbound::{mcp_result_max_bytes, tool_result_with_policy, uses_write_receipt_cap};
+use outbound::{mcp_result_max_bytes, uses_write_receipt_cap};
 
 pub use goat2_host_mcp_catalog::SCREEN_TARGET_API;
 use goat2_host_mcp_catalog::{entry, registry, version};
@@ -146,6 +146,8 @@ const UNTRUSTED_OUTPUT_PATHS: &[&str] = &[
     "mcp.events",
     // Dynamic workflow script stdout/stderr originate from executed workspace scripts.
     "workflow.run",
+    // The headers and the body are whatever the called site answered.
+    "secret.fetch",
 ];
 
 pub(crate) fn is_untrusted_output_path(path: &str) -> bool {

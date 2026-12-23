@@ -105,10 +105,6 @@ private val HOST_BOOTSTRAP_SCRIPT_IDS = setOf(
     "goat-viz-bootstrap",
 )
 
-private val HTML_DOCUMENT_START_REGEX = Regex(
-    """^[\s\uFEFF]*(?:<!--[\s\S]*?-->[\s\uFEFF]*)*<(?:!doctype\s+html\b|html\b|head\b|body\b)""",
-    RegexOption.IGNORE_CASE,
-)
 private val DOCTYPE_TAG_REGEX = Regex("""<!doctype\s+html\b[^>]*>""", RegexOption.IGNORE_CASE)
 private val HTML_OPEN_TAG_REGEX = Regex("""<html\b[^>]*>""", RegexOption.IGNORE_CASE)
 private val HTML_CLOSE_TAG_REGEX = Regex("""</html\s*>""", RegexOption.IGNORE_CASE)
@@ -152,7 +148,7 @@ private fun isHostBootstrapScript(attrs: String, body: String): Boolean {
  */
 fun extractHtmlRenderVisualFragment(rawHtml: String): String {
     if (rawHtml.isBlank()) return ""
-    if (!HTML_DOCUMENT_START_REGEX.containsMatchIn(rawHtml)) return rawHtml
+    if (!isHtmlPage(rawHtml)) return rawHtml
 
     val headOpen = HEAD_OPEN_REGEX.find(rawHtml)
     val headClose = headOpen?.let { HEAD_CLOSE_REGEX.find(rawHtml, it.range.last + 1) }

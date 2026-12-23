@@ -16,7 +16,8 @@ public enum ThreadQueuedMessages {
     public static func rows(for entries: [OutboxMessageEntry]) -> [ThreadQueuedMessageRow] {
         entries.map { entry in
             let names = entry.attachments.map(\.fileName)
-            let text = names.isEmpty ? entry.text : entry.text + "\n\nAttachments: " + names.joined(separator: ", ")
+            // The names go behind the text, so an instruction block at its end comes out first.
+            let text = names.isEmpty ? entry.text : ThreadUserMessageText.draft(entry.text) + "\n\nAttachments: " + names.joined(separator: ", ")
             return ThreadQueuedMessageRow(id: entry.id, entry: entry, bubbleText: text)
         }
     }

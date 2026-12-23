@@ -10,6 +10,8 @@ final class GoatBotComposerTriggerState {
     var addressedGeneration: Int = -1
     var unknownHandle: String?
     var unknownHandleDraftText: String = ""
+    /// What the person chose for the last send. The key warning goes on with it.
+    var lastFollowUp: ComposerFollowUpBehavior?
 }
 
 @MainActor
@@ -62,7 +64,8 @@ extension GoatBotFullViewModel {
 
     var composerTrigger: ComposerTrigger? {
         guard bot != nil, chatCanSend else { return nil }
-        guard let trigger = goatBotExtractTrigger(text: composerText, cursorUTF16: composerText.utf16.count),
+        let typed = composerTriggerText
+        guard let trigger = goatBotExtractTrigger(text: typed, cursorUTF16: typed.utf16.count),
               trigger.kind != .pullRequest
         else { return nil }
         return dismissedTriggerKey == Self.key(trigger) ? nil : trigger
@@ -114,14 +117,14 @@ extension GoatBotFullViewModel {
         guard let trigger = composerTrigger else { return }
         if item.kind == .bot, let pickedBotID = item.botID {
             let result = goatBotReplaceTriggerToken(
-                text: composerText,
+                text: shownComposerText,
                 start: trigger.rangeStart,
                 end: trigger.rangeEnd,
                 insertion: "",
                 appendSpace: false,
                 swallowTrailingSpace: true
             )
-            composerText = result.text
+            shownComposerText = result.text
             dismissedTriggerKey = nil
             let state = triggerState
             state.unknownHandle = nil
@@ -135,17 +138,18 @@ extension GoatBotFullViewModel {
             return
         }
         let result = goatBotReplaceTriggerToken(
-            text: composerText,
+            text: shownComposerText,
             start: trigger.rangeStart,
             end: trigger.rangeEnd,
             insertion: item.insert ?? "",
             appendSpace: item.insert != nil,
             swallowTrailingSpace: item.insert == nil ? true : nil
         )
-        composerText = result.text
+        shownComposerText = result.text
+        let typed = composerTriggerText
         // RN GoatBotComposer.tsx:219-237: the inserted @handle can still read as a trigger (a machine name, or a thread
         // title of up to three words); when it would still list rows it is dismissed, so the menu closes.
-        if let residual = goatBotExtractTrigger(text: result.text, cursorUTF16: result.text.utf16.count),
+        if let residual = goatBotExtractTrigger(text: typed, cursorUTF16: typed.utf16.count),
            residual.kind != .pullRequest,
            !goatBotSuggestions(
                trigger: residual,
@@ -154,7 +158,7 @@ extension GoatBotFullViewModel {
                canOpenModel: canOfferModelSlashCommand
            ).isEmpty {
             dismissedTriggerKey = Self.key(residual)
-            dismissedTriggerMinLength = result.text.utf16.count
+            dismissedTriggerMinLength = typed.utf16.count
         } else {
             dismissedTriggerKey = nil
         }
@@ -169,10 +173,17 @@ extension GoatBotFullViewModel {
     /// and hand-typed leading `@handle` validation (refusing unknown handles instead of misrouting).
     public func sendWithComposerTriggers() { sendWithComposerTriggers(followUp: nil) }
 
+    func sendAfterKeyWarning() { sendWithComposerTriggers(followUp: triggerState.lastFollowUp) }
+
     func sendWithComposerTriggers(followUp: ComposerFollowUpBehavior?) {
+        if queuedEdit != nil {
+            Task { await submitQueuedEdit() }
+            return
+        }
         let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         let recipient = addressedBotTarget
         let state = triggerState
+        state.lastFollowUp = followUp
         if recipient == nil, interceptsClear(trimmed) {
             composerText = ""
             state.unknownHandle = nil
@@ -218,7 +229,8 @@ extension GoatBotFullViewModel {
 
     /// The host writes a message to another bot into that bot's chat only, so its row leaves this one once it is sent.
     private func sendAddressed(_ text: String, to target: GoatBotComposerTarget) {
-        guard !text.isEmpty || !attachments.isEmpty, enqueueMessage(text, attachments: attachments, to: target) else { return }
+        guard ComposerSecretState.shared.allowsText(composerText.trimmingCharacters(in: .whitespacesAndNewlines), in: secretScope) else { return }
+        guard attachmentsBeingFitted == 0, !text.isEmpty || !attachments.isEmpty, enqueueMessage(text, attachments: attachments, to: target) else { return }
         composerText = ""
         attachments = []
         clearAddressedBotTarget()
@@ -249,7 +261,7 @@ extension GoatBotFullViewModel {
     public func dismissSuggestions() {
         guard let trigger = composerTrigger else { return }
         dismissedTriggerKey = Self.key(trigger)
-        dismissedTriggerMinLength = composerText.utf16.count
+        dismissedTriggerMinLength = composerTriggerText.utf16.count
     }
 
     /// RN syncDismissedTrigger (GoatBotComposer.tsx:184-192): a dismissal lasts while the same trigger is being typed
@@ -260,8 +272,9 @@ extension GoatBotFullViewModel {
             state.unknownHandle = nil
         }
         guard let dismissed = dismissedTriggerKey else { return }
-        let next = goatBotExtractTrigger(text: composerText, cursorUTF16: composerText.utf16.count)
-        if next.map(Self.key) != dismissed || composerText.utf16.count < dismissedTriggerMinLength {
+        let typed = composerTriggerText
+        let next = goatBotExtractTrigger(text: typed, cursorUTF16: typed.utf16.count)
+        if next.map(Self.key) != dismissed || typed.utf16.count < dismissedTriggerMinLength {
             dismissedTriggerKey = nil
         }
     }

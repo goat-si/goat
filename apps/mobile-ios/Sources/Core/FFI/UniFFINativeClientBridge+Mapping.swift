@@ -70,9 +70,11 @@ extension UniFFINativeClientBridge {
     }
 }
 
-// MARK: - Live Tool Output (`text_append` with `streamKind` `command_output` / `file_change_output`)
+// MARK: - Live Tool Output and Reasoning (`text_append` with `streamKind` `command_output`, `file_change_output`,
+// `reasoning_text`, `reasoning_summary_text`)
 
-/// One output chunk of a tool that is still running. Assistant text keeps its own path (`threadDeltaAvailable`).
+/// One output chunk of a tool that is still running, or one piece of what the agent thinks. Assistant text keeps its own path
+/// (`threadDeltaAvailable`).
 struct LiveToolOutputDelta: Equatable, Sendable {
     /// The machine that runs the thread: the relayed machine's node id, else the paired environment.
     let environmentID: String
@@ -81,6 +83,7 @@ struct LiveToolOutputDelta: Equatable, Sendable {
     let offsetUTF16: UInt64
     let text: String
     let replace: Bool
+    var isReasoning = false
 }
 
 extension UniFFINativeClientBridge {
@@ -88,6 +91,12 @@ extension UniFFINativeClientBridge {
     static func isToolOutputStreamKind(_ raw: String?) -> Bool {
         let kind = nonEmptyTrimmed(raw)?.lowercased()
         return kind == "command_output" || kind == "file_change_output"
+    }
+
+    /// Never part of `isAssistantTextStreamKind`: thoughts would show as the reply.
+    static func isReasoningStreamKind(_ raw: String?) -> Bool {
+        let kind = nonEmptyTrimmed(raw)?.lowercased()
+        return kind == "reasoning_text" || kind == "reasoning_summary_text"
     }
 
     static func toolOutputDelta(
@@ -100,13 +109,31 @@ extension UniFFINativeClientBridge {
             offsetUTF16: offsetUTF16, text: text, replace: replace
         )
     }
+
+    /// A chunk that belongs to a running item and not to the reply: tool output, or what the agent thinks.
+    static func runningItemDelta(
+        environmentID: String, machineNodeID: String?, threadID: String, itemID: String,
+        offsetUTF16: UInt64, text: String, streamKind: String?, replace: Bool
+    ) -> LiveToolOutputDelta? {
+        guard isReasoningStreamKind(streamKind), !threadID.isEmpty, !itemID.isEmpty else {
+            return toolOutputDelta(
+                environmentID: environmentID, machineNodeID: machineNodeID, threadID: threadID, itemID: itemID,
+                offsetUTF16: offsetUTF16, text: text, streamKind: streamKind, replace: replace
+            )
+        }
+        return LiveToolOutputDelta(
+            environmentID: nonEmptyTrimmed(machineNodeID) ?? environmentID, threadID: threadID, itemID: itemID,
+            offsetUTF16: offsetUTF16, text: text, replace: replace, isReasoning: true
+        )
+    }
 }
 
-/// The last `maxUTF16` units of one running item's output. Offsets count from the start of the full output, as the host
+/// The last `limit` units of one running item's text. Offsets count from the start of the full text, as the host
 /// sends them (RN `appendStream`, `packages/goat2-client/src/threadSync.ts`).
 struct LiveToolOutputBuffer: Equatable, Sendable {
     static let maxUTF16 = 16_384
 
+    var limit = Self.maxUTF16
     private(set) var text = ""
     /// Offset of `text` in the full output; above 0 when the start was dropped or never received.
     private(set) var baseOffset: UInt64 = 0
@@ -135,9 +162,9 @@ struct LiveToolOutputBuffer: Equatable, Sendable {
     }
 
     private mutating func trim() {
-        guard length > Self.maxUTF16 else { return }
+        guard length > limit else { return }
         let end = endOffset
-        text = Self.dropping(length - Self.maxUTF16, from: text)
+        text = Self.dropping(length - limit, from: text)
         length = text.utf16.count
         baseOffset = end - UInt64(length)
     }
@@ -162,11 +189,15 @@ struct LiveToolOutputTable: Sendable {
         let itemID: String
     }
 
+    /// UTF-16 units kept of each item.
+    var limit = LiveToolOutputBuffer.maxUTF16
     private(set) var buffers: [Key: LiveToolOutputBuffer] = [:]
     private var order: [Key] = []
 
+    init(limit: Int = LiveToolOutputBuffer.maxUTF16) { self.limit = limit }
+
     mutating func apply(_ delta: LiveToolOutputDelta, key: Key) -> String? {
-        var buffer = buffers[key] ?? LiveToolOutputBuffer()
+        var buffer = buffers[key] ?? LiveToolOutputBuffer(limit: limit)
         guard buffer.apply(offset: delta.offsetUTF16, text: delta.text, replace: delta.replace) else { return nil }
         buffers[key] = buffer
         order.removeAll { $0 == key }
@@ -197,8 +228,8 @@ struct LiveToolOutputTable: Sendable {
     }
 }
 
-/// Hands tool output from the FFI drain to the runtime stores that keep it, and to the rows that draw it. The drain has no
-/// reference to a client, so stores register themselves; each one files a chunk under its own machine mapping.
+/// Hands tool output and reasoning from the FFI drain to the runtime stores that keep it, and to the rows that draw it. The drain
+/// has no reference to a client, so stores register themselves; each one files a chunk under its own machine mapping.
 final class LiveToolOutputRouter: @unchecked Sendable {
     static let shared = LiveToolOutputRouter()
 
@@ -222,24 +253,38 @@ final class LiveToolOutputRouter: @unchecked Sendable {
     }
 
     func receive(_ delta: LiveToolOutputDelta) {
-        lock.withLock {
+        let started = lock.withLock { () -> [LiveThreadRuntimeStore] in
+            var started: [LiveThreadRuntimeStore] = []
             for store in stores.compactMap(\.store) {
-                guard let applied = store.recordToolOutput(delta) else { continue }
+                let applied: (threadKey: String, text: String)?
+                if delta.isReasoning {
+                    let recorded = store.recordReasoning(delta)
+                    if recorded?.isNew == true { started.append(store) }
+                    applied = recorded.map { ($0.threadKey, $0.text) }
+                } else {
+                    applied = store.recordToolOutput(delta)
+                }
+                guard let applied else { continue }
                 for subscriber in subscribers.values where subscriber.itemID == delta.itemID
                     && store.canonicalThreadKey(environmentID: subscriber.environmentID, rawThreadID: subscriber.threadID) == applied.threadKey {
                     subscriber.continuation.yield(applied.text)
                 }
             }
+            return started
         }
+        // Outside the lock: the redraw reads this router.
+        for store in started { store.onReasoningStarted?(delta.environmentID, delta.threadID) }
     }
 
-    /// The kept output of one running item, now and after every chunk. A slow reader gets the newest text only.
+    /// The kept text of one running item, now and after every chunk. A slow reader gets the newest text only.
     func updates(environmentID: String, threadID: String, itemID: String) -> AsyncStream<String> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let token = UUID()
             continuation.onTermination = { [weak self] _ in
-                guard let self else { return }
-                self.lock.withLock { _ = self.subscribers.removeValue(forKey: token) }
+                StreamEnd.handle { [weak self] in
+                    guard let self else { return }
+                    self.lock.withLock { _ = self.subscribers.removeValue(forKey: token) }
+                }
             }
             lock.withLock {
                 subscribers[token] = Subscriber(environmentID: environmentID, threadID: threadID, itemID: itemID, continuation: continuation)
@@ -274,7 +319,7 @@ extension UniFFINativeClientBridge {
             case .workspaceInvalidated(_, let revision):
                 mapped.append(.workspaceSnapshotChanged(revision: revision))
             case .visibleThreadDelta(let envID, let threadID, let itemID, let offsetUtf16, let text, let isFinal, let revision, let streamKind, let replace, let machineNodeID):
-                if let delta = toolOutputDelta(
+                if let delta = runningItemDelta(
                     environmentID: envID, machineNodeID: machineNodeID, threadID: threadID, itemID: itemID,
                     offsetUTF16: offsetUtf16, text: text, streamKind: streamKind, replace: replace
                 ) {

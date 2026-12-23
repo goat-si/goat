@@ -392,6 +392,8 @@ fn parse_and_preflight_batch(
         }
 
         let step_args_val = Value::Object(step_args_map.clone());
+        // Every screenshot point is checked before the first step runs; each is converted when sent.
+        map_call_points(&step_args_val, tabs, &minted, &tab_ref)?;
         let req = preflight_step_request(method, &step_args_val, ctx, &tab_ref, tabs)?;
 
         // Check every navigate target URL upfront; check initial-page Tier A / auth_wall only

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Beta .25 lane X1: which voice service a call uses, and the Agent Activity widget in the widget picker. -->
+    <string name="b25_voice_automatic">Automatic</string>
+    <string name="b25_voice_computer_speech">Speech recognition on the computer</string>
+    <string name="b25_voice_needs_webview">This computer’s live voice uses ChatGPT sign-in or an OpenAI key. Those calls need WebRTC, and this phone’s Android System WebView doesn’t offer it. Update Android System WebView, or set up Gemini, Grok or local speech on the computer.</string>
+    <string name="b25_widget_agent_activity_description">What your agents are working on, and which ones need you.</string>
+</resources>

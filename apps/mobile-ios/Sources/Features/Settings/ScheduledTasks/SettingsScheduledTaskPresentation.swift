@@ -116,7 +116,14 @@ enum ScheduledTaskPresentation {
         return formatter.string(from: referenceDate ?? Date())
     }
 
+    /// "GitHub · pull request" (web settings.routines.schedule.appEvent).
+    static func appEvent(_ event: GoatScheduledTaskAppEvent) -> String {
+        let provider = event.provider == "github" ? "GitHub" : event.provider.prefix(1).uppercased() + event.provider.dropFirst()
+        return [provider, event.eventType.replacingOccurrences(of: "_", with: " ")].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
     static func schedule(task: GoatScheduledTask, timeZone: String?) -> String {
+        if let event = task.appEvent { return appEvent(event) }
         switch task.schedule {
         case .webhook: return "On webhook"
         case let .interval(milliseconds): return interval(milliseconds: milliseconds)

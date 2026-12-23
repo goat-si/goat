@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.threads.ComposerAttachHostCalls
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.threads.ComposerFileAttachmentCapability
 import si.goat.mobile.features.liveview.overlay.Wave11FDictationControl
 import si.goat.mobile.features.liveview.overlay.wave11fDictationActive
 import androidx.compose.foundation.layout.Box
@@ -19,6 +22,13 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.secrets.ComposerPasteRoute
+import si.goat.mobile.features.secrets.LocalComposerSecretPaste
+import si.goat.mobile.features.secrets.SecretVaultStrings
+import si.goat.mobile.features.secrets.ThreadComposerSecretsSlot
+import si.goat.mobile.features.secrets.rememberSecretProviders
+import si.goat.mobile.features.secrets.rememberThreadComposerSecrets
+import si.goat.mobile.features.threads.agents.ComposerTriggerMenuLogic
 import si.goat.mobile.features.threads.attach.ComposerAttachmentMenuButton
 import si.goat.mobile.features.threads.composer.ThreadDraftAttachmentStrip
 import si.goat.mobile.features.threads.composer.rememberComposerSendChoice
@@ -101,13 +111,16 @@ internal fun ThreadComposerSection(
             !feedSlice.hasOpenRequest && feedSlice.heldTurnId == null && feedSlice.canOperateThread && state.items.isNotEmpty(),
     )
 
+    val secrets = rememberThreadComposerSecrets(ref.environmentId, ref.threadId)
     val popover = state.popoverState
     if (popover != null && popover.isVisible) {
         ThreadComposerPopover(
             state = popover,
             onSelect = { row ->
+                val addsSecret = row.id == ComposerTriggerMenuLogic.SECRET_COMMAND_ID
+                if (addsSecret) secrets.open()
                 viewModel.selectPopoverRow(
-                    row = row,
+                    row = if (addsSecret) row.copy(insertText = "") else row,
                     onOpenBoard = { wave11f.openBoard() },
                     onOpenThread = onOpenThread,
                 )
@@ -139,9 +152,12 @@ internal fun ThreadComposerSection(
             model != null
         }
     }
-    val send: () -> Unit = remember(viewModel, feedController, wave11f, onOpenThread, declineAttachmentNotice, compactFirst, refusesModel) {
+    val opensSecretSheet: () -> Boolean = remember(viewModel, secrets) {
+        { secrets.opensFor(viewModel.uiState.value.draftText) { viewModel.updateDraftText("") } }
+    }
+    val send: () -> Unit = remember(viewModel, feedController, wave11f, onOpenThread, declineAttachmentNotice, compactFirst, refusesModel, opensSecretSheet) {
         {
-            if (!declineApprovalWithDraft(viewModel, feedController, declineAttachmentNotice) && !refusesModel()) {
+            if (!opensSecretSheet() && !declineApprovalWithDraft(viewModel, feedController, declineAttachmentNotice) && !refusesModel()) {
                 val compacts = compactFirst.compactThenSend(viewModel) {
                     viewModel.sendMessage(ComposerDispatchMode.QUEUE, onOpenBoard = wave11f::openBoard, onOpenThread = onOpenThread)
                 }
@@ -149,9 +165,9 @@ internal fun ThreadComposerSection(
             }
         }
     }
-    val sendAlternate: () -> Unit = remember(viewModel, feedController, wave11f, onOpenThread, declineAttachmentNotice, refusesModel) {
+    val sendAlternate: () -> Unit = remember(viewModel, feedController, wave11f, onOpenThread, declineAttachmentNotice, refusesModel, opensSecretSheet) {
         {
-            if (!declineApprovalWithDraft(viewModel, feedController, declineAttachmentNotice) && !refusesModel()) {
+            if (!opensSecretSheet() && !declineApprovalWithDraft(viewModel, feedController, declineAttachmentNotice) && !refusesModel()) {
                 viewModel.sendAlternateMessage(onOpenBoard = wave11f::openBoard, onOpenThread = onOpenThread)
             }
         }
@@ -167,6 +183,17 @@ internal fun ThreadComposerSection(
     val pasteScope = rememberCoroutineScope()
     val pasteController = remember(context, coreClient, viewModel) {
         ThreadComposerPasteController(context, coreClient, viewModel, pasteScope)
+    }
+    ThreadComposerDropEffect(isReady = state.hasSnapshot && !state.isSending, scope = pasteScope, paste = pasteController) {
+        val answer = (coreClient as? ComposerAttachHostCalls)?.getComposerFileAttachmentCapability(environmentId)
+        (answer as? CoreValueResult.Success<ComposerFileAttachmentCapability>)?.value?.takeIf { it.supported }?.maxUploadBytes
+    }
+    val takeKeysOut: (String) -> ComposerPasteRoute = remember(pasteController, secrets) {
+        { text ->
+            pasteController.pasteText(secrets.threadKey, text).also {
+                if (it is ComposerPasteRoute.FilledRequest) viewModel.showFeedback(SecretVaultStrings.of().filledRequest)
+            }
+        }
     }
 
     ThreadWorkspaceBannerSlot(
@@ -209,16 +236,23 @@ internal fun ThreadComposerSection(
     )
 
     ThreadCompactBeforeSendNotice(compactFirst)
+    ThreadModelSwitchHoldNotice(viewModel.modelSwitchHold)
 
+    ThreadComposerSecretsSlot(secrets, state.draftText, state.isSending, rememberSecretProviders(coreClient, ref.environmentId), viewModel::updateDraftText, viewModel::showFeedback)
+
+    val hasSecrets = secrets.areWaiting()
+    val composerState = remember(state, hasSecrets) { if (hasSecrets) state.copy(hasSecrets = true) else state }
     // The capsule's send button reads the choice from here: a long press offers Steer or Queue while a run is active.
     CompositionLocalProvider(
         LocalThreadOpenNotice provides ThreadOpenNotice(feedSlice.link, feedSlice.hasMessages, onRetry = viewModel::retryLoad),
         LocalComposerLongPaste provides attachLongPaste,
+        LocalComposerSecretPaste provides takeKeysOut,
         LocalGoatComposerSendChoice provides rememberComposerSendChoice(state.sendPresentation, onSend = send, onAlternateSend = sendAlternate),
     ) {
         ThreadComposerBar(
-            state = state, onDraftChange = viewModel::updateDraftText, onSend = send, onAlternateSend = sendAlternate,
+            state = composerState, onDraftChange = viewModel::updateDraftText, onSend = send, onAlternateSend = sendAlternate,
             onPasteImageUris = pasteController::paste,
+            onSelectionChange = viewModel::updateComposerCursor,
             onStop = viewModel::stopRun, onOpenModelPicker = viewModel::openModelPicker, onRemoveAttachment = viewModel::removeAttachment,
             attachButton = {
                 ComposerAttachmentMenuButton(
@@ -228,6 +262,7 @@ internal fun ThreadComposerSection(
                     existingAttachmentCount = state.attachments.size,
                     disabled = !state.hasSnapshot || state.isSending,
                     isDraft = false,
+                    onAddSecret = secrets::open,
                     onAttachmentsAdded = { picked ->
                         viewModel.addAttachments(picked).also {
                             if (draftStore != null) DurableAttachmentCopies.keepPicked(context, threadKey, picked, draftStore)

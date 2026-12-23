@@ -97,6 +97,9 @@ public enum ThreadWorkLogText {
         }
         return text
     }
+
+    /// The one line a live group shows of what the agent thinks.
+    static func liveThought(_ markdown: String) -> String { compact(liveThoughtLine(markdown)) }
 }
 
 /// RN `summarizeToolGroup` and `toolGroupSummaryKind` (`packages/client-runtime/src/work-log/presentation.ts:634-960`).

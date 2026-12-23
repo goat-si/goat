@@ -13,6 +13,12 @@ export interface TurnThreadTarget {
   readonly host: string | null;
   /** ...and its node id when the result names the peer (a launch or send over Pen 2). */
   readonly nodeId: string | null;
+  /** What the turn last sent the thread, when the log holds it. */
+  readonly sentText?: string;
+  /** The host's preview of that same message. */
+  readonly messagePreview?: string;
+  /** The bot the host's result says the thread belongs to. */
+  readonly bot?: { readonly botId: string; readonly name: string };
   /**
    * Set while nothing the timeline holds says which machine the thread runs on: the call that started or messaged it,
    * whose kept output does (get_turn_item; the log keeps only its thread ids, goatThreadCalls.ts placed). A
@@ -34,6 +40,10 @@ export function turnThreadTargetsEqual(
         target.via === right[index]?.via &&
         target.host === right[index]?.host &&
         target.nodeId === right[index]?.nodeId &&
+        target.sentText === right[index]?.sentText &&
+        target.messagePreview === right[index]?.messagePreview &&
+        target.bot?.botId === right[index]?.bot?.botId &&
+        target.bot?.name === right[index]?.bot?.name &&
         target.result?.sourceItemId === right[index]?.result?.sourceItemId,
     )
   );
@@ -60,6 +70,10 @@ function sameThread(existing: DraftTarget, next: DraftTarget): boolean {
 
 function mergeThread(existing: DraftTarget, next: DraftTarget): DraftTarget {
   const placedBy = existing.placed ? existing : next.placed ? next : null;
+  // Text and preview belong to one message: the later send that carries either brings both.
+  const said = next.target.sentText !== undefined || next.target.messagePreview !== undefined ? next.target : existing.target;
+  const { sentText, messagePreview } = said;
+  const bot = next.target.bot ?? existing.target.bot;
   const result = placedBy === null ? (existing.target.result ?? next.target.result) : undefined;
   return {
     placed: placedBy !== null,
@@ -70,6 +84,9 @@ function mergeThread(existing: DraftTarget, next: DraftTarget): DraftTarget {
       via: existing.target.via === "launch" || next.target.via === "launch" ? "launch" : "send",
       host: (placedBy ?? existing).target.host,
       nodeId: (placedBy ?? existing).target.nodeId,
+      ...(sentText !== undefined ? { sentText } : {}),
+      ...(messagePreview !== undefined ? { messagePreview } : {}),
+      ...(bot !== undefined ? { bot } : {}),
       ...(result !== undefined ? { result } : {}),
     },
   };
@@ -115,6 +132,9 @@ function collectTurnThreadTargets(
           via: call.kind === "send" ? "send" : "launch",
           host: call.host,
           nodeId: call.nodeId,
+          ...(call.sentText !== null ? { sentText: call.sentText } : {}),
+          ...(call.messagePreview !== null ? { messagePreview: call.messagePreview } : {}),
+          ...(call.bot !== null ? { bot: call.bot } : {}),
           ...(result !== undefined ? { result } : {}),
         },
       });

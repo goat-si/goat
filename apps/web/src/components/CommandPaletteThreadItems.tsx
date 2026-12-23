@@ -1,5 +1,5 @@
 import { usePaletteHiddenParentKeys } from "./sidebar/usePaletteVisibility";
-import { paletteListedThreads } from "@goat2/client-runtime/state/launch-fold";
+import { paletteListedThreads } from "@goat2/client/runtime/state/launchFold";
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { findForMessageMatch, openThreadFindOnQuery } from "./chat/threadFindStore";
 import {
@@ -7,7 +7,7 @@ import {
   nextShownOrder,
   type EnvironmentThreadSearchMatch,
   type ShownOrder,
-} from "@goat2/client-runtime/state/thread-search";
+} from "~/threads/threadSearch.ts";
 import {
   foldSearchQuery,
   PALETTE_MESSAGE_LIMIT,

@@ -1,6 +1,7 @@
 // Thread operations shared by Web and Mobile: thread-scoped request frames, VCS reads and their answers, attachment
 // upload URLs, agent history pages and scroll-back, the watched/closed thread bookkeeping, and the agent cursor and
 // browser tab owner registries. Platforms keep the socket, state store and timers and hand them in as ports.
+import { foldBrowserOwnerFrame } from "./frameRouter.ts";
 import type {
   AgentCursorSnapshot,
   AttachmentUploadRequest,
@@ -353,6 +354,7 @@ export function clearAllAgentCursors<E>(reg: AgentCursorRegistry<E>): void {
 // ---- Browser tab owners ----
 
 export type BrowserOwnerFrame = FrameOf<HostFrame, "browser_tab_owner">;
+export type BrowserOwnersCaughtUpFrame = FrameOf<HostFrame, "browser_tab_owners_caught_up">;
 export type BrowserOwnerEvent =
   | FrameOf<HostFrame, "browser_tab_owner" | "browser_tab_owners_caught_up">
   | { type: "browser_tab_owners_reset"; threadId: string | null };
@@ -360,8 +362,28 @@ export type BrowserOwnerEvent =
 export interface BrowserOwnerRegistry {
   readonly watchers: Set<(event: BrowserOwnerEvent) => void>;
   readonly owners: Map<string, Map<string, BrowserOwnerFrame>>;
-  /** Threads whose owner replay finished, with the host's owner epoch. */
-  readonly ready: Map<string, string | undefined>;
+  /** Threads whose owner replay finished, with the marker that ended it: what the host said about the list (its owner
+   * epoch, whether it is complete) reaches a late listener too. */
+  readonly ready: Map<string, BrowserOwnersCaughtUpFrame>;
+  /** Threads whose current list held a record this client could not read: that list is never called complete. */
+  readonly unreadable: Set<string>;
+}
+
+/** Takes an owner frame of a thread's current subscription (viewSubId) and tells each listener what it changed. */
+export function receiveBrowserOwnerFrame(reg: BrowserOwnerRegistry, frame: BrowserOwnerFrame | BrowserOwnersCaughtUpFrame, viewSubId: string | null | undefined): void {
+  const step = foldBrowserOwnerFrame(reg.owners, reg.ready, frame, viewSubId);
+  if (step === "clear") {
+    clearBrowserOwners(reg, frame.threadId);
+    reg.unreadable.add(frame.threadId);
+  }
+  if (step !== "notify") return;
+  let event = frame;
+  if (frame.type === "browser_tab_owners_caught_up" && reg.unreadable.has(frame.threadId)) {
+    const { tabsComplete: _incomplete, ...marker } = frame as BrowserOwnersCaughtUpFrame & { readonly tabsComplete?: unknown };
+    reg.ready.set(frame.threadId, marker);
+    event = marker;
+  }
+  for (const listener of [...reg.watchers]) listener(event);
 }
 
 /** Fences a new listener, then replays every owner and the caught-up marker of each thread whose replay finished. */
@@ -376,18 +398,16 @@ export function subscribeBrowserOwners(
   listener({ type: "browser_tab_owners_reset", threadId: null });
   for (const [threadId, owners] of reg.owners) {
     for (const owner of owners.values()) listener(owner);
-    if (reg.ready.has(threadId)) {
-      const subId = subIdOf(threadId);
-      const ownerEpoch = reg.ready.get(threadId);
-      if (subId) listener({ type: "browser_tab_owners_caught_up", subId, threadId, ...(ownerEpoch ? { ownerEpoch } : {}) });
-    }
+    const marker = reg.ready.get(threadId);
+    const subId = marker ? subIdOf(threadId) : null;
+    if (marker && subId) listener({ ...marker, subId });
   }
   return () => { reg.watchers.delete(listener); };
 }
 
 /** Drops one thread's owners (null: every thread's) and tells each listener to reset. */
 export function clearBrowserOwners(reg: BrowserOwnerRegistry, threadId: string | null): void {
-  if (threadId === null) { reg.owners.clear(); reg.ready.clear(); }
-  else { reg.owners.delete(threadId); reg.ready.delete(threadId); }
+  if (threadId === null) { reg.owners.clear(); reg.ready.clear(); reg.unreadable.clear(); }
+  else { reg.owners.delete(threadId); reg.ready.delete(threadId); reg.unreadable.delete(threadId); }
   for (const listener of [...reg.watchers]) listener({ type: "browser_tab_owners_reset", threadId });
 }

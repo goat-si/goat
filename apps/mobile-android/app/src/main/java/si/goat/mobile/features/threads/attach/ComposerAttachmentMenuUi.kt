@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
@@ -48,6 +49,7 @@ import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.theme.GoatType
+import si.goat.mobile.features.secrets.rememberSecretVaultText
 
 /** Circular `+` composer trigger matching RN `ComposerAttachmentButton.tsx:60-76`. */
 @Composable
@@ -83,6 +85,7 @@ fun ComposerAttachmentDropdownMenu(
     onDismissRequest: () -> Unit,
     onSelectAction: (ComposerAttachmentMenuActionId) -> Unit,
     modifier: Modifier = Modifier,
+    onAddSecret: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     DropdownMenu(
@@ -102,6 +105,7 @@ fun ComposerAttachmentDropdownMenu(
         ComposerAttachmentMenuRows(
             items = items,
             onSelectAction = onSelectAction,
+            onAddSecret = onAddSecret,
         )
     }
 }
@@ -112,6 +116,7 @@ fun ComposerAttachmentMenuCard(
     items: List<ComposerAttachmentMenuItem>,
     onSelectAction: (ComposerAttachmentMenuActionId) -> Unit,
     modifier: Modifier = Modifier,
+    onAddSecret: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     Surface(
@@ -124,6 +129,7 @@ fun ComposerAttachmentMenuCard(
         ComposerAttachmentMenuRows(
             items = items,
             onSelectAction = onSelectAction,
+            onAddSecret = onAddSecret,
         )
     }
 }
@@ -132,10 +138,13 @@ fun ComposerAttachmentMenuCard(
 private fun ComposerAttachmentMenuRows(
     items: List<ComposerAttachmentMenuItem>,
     onSelectAction: (ComposerAttachmentMenuActionId) -> Unit,
+    onAddSecret: (() -> Unit)?,
 ) {
     val colors = GoatTheme.colors
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        val secretRowIndex = items.indexOfFirst { it.id == ComposerAttachmentMenuActionId.PERSISTENCE }.let { if (it < 0) items.size else it }
         items.forEachIndexed { index, item ->
+            if (index == secretRowIndex && onAddSecret != null) AddSecretMenuRow(onAddSecret)
             if (index > 0 && item.id == ComposerAttachmentMenuActionId.PERSISTENCE) {
                 HorizontalDivider(
                     color = colors.divider,
@@ -203,6 +212,30 @@ private fun ComposerAttachmentMenuRows(
                     )
                 }
             }
+        }
+        if (secretRowIndex == items.size && onAddSecret != null) AddSecretMenuRow(onAddSecret)
+    }
+}
+
+/** The secret row after the attachments. It is no [ComposerAttachmentMenuActionId], because it attaches nothing. */
+@Composable
+private fun AddSecretMenuRow(onClick: () -> Unit) {
+    val colors = GoatTheme.colors
+    val text = rememberSecretVaultText()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = GoatTokens.MinTouchTarget)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) { contentDescription = text.addSecret + ", " + text.addSecretSubtitle }
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(Icons.Outlined.Key, contentDescription = null, tint = colors.foreground, modifier = Modifier.size(22.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(text.addSecret, style = GoatType.Input, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(text.addSecretSubtitle, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         }
     }
 }

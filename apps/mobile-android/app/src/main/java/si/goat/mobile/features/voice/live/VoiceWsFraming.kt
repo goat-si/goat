@@ -58,6 +58,9 @@ internal class RustLiveVoiceV2WsConnection(
 ) : LiveVoiceWebSocketConnection {
     private class QueuedFrame(val frame: LiveVoiceWsFrame, val audioEpoch: Long = 0L)
 
+    /** The Rust session names open approvals by id only and drops the cards themselves. */
+    override val showsWork: Boolean get() = false
+
     private val closed = AtomicBoolean(false)
     private val handleDisposed = AtomicBoolean(false)
     private val terminalEmitted = AtomicBoolean(false)

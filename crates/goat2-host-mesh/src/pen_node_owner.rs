@@ -26,14 +26,14 @@ pub const WINDOWS_TASK_ARGS: &str = "up --supervise";
 pub const MAX_RECONCILE_ATTEMPTS: u32 = 1;
 
 /// Fixes this host process's Pen implementation from `GOAT_PEN_IMPL` and the Labs setting in `<data_dir>/settings.json`
-/// (a file this build cannot read counts as Go, its defaults). Called once by the host's start before anything reads
+/// (a file this build cannot read counts as Rust, its defaults). Called once by the host's start before anything reads
 /// the selection; one read before it keeps the selection it made, and the setting applies at the next start.
 pub fn init_from_settings(data_dir: &Path) {
     let setting = setting_in(data_dir);
     note_init(setting, goat2_mesh::pen::init_impl_selection(Some(setting)));
 }
 
-/// The Labs choice stored in `<data_dir>/settings.json`: Go when it is absent, and when the file is missing or cannot be
+/// The Labs choice stored in `<data_dir>/settings.json`: Rust when it is absent, and when the file is missing or cannot be
 /// read (its defaults).
 pub fn setting_in(data_dir: &Path) -> PenImplChoice {
     goat2_host_kit::settings::SettingsStore::open(data_dir)
@@ -265,6 +265,18 @@ impl InstalledService {
     pub fn is_rust(&self) -> bool {
         matches!(self, InstalledService::Rust(_))
     }
+
+    /// Whether the definition names a program by its full path and no executable is there.
+    pub fn program_missing(&self) -> bool {
+        let program = match self.kind() {
+            Some(ServiceKind::File(file, home)) => file_program(file, home),
+            Some(ServiceKind::WindowsTask(task)) => task_program(&task.xml),
+            Some(ServiceKind::External) | None => None,
+        };
+        program
+            .map(PathBuf::from)
+            .is_some_and(|p| p.is_absolute() && !crate::pen_links::is_executable_file(&p))
+    }
 }
 
 /// home when the node lives in this channel's default folder under it (~/.goat2/pen, ~/.goat2-dev/pen), the only one
@@ -432,6 +444,12 @@ pub async fn refresh_windows_task_with(
     if let Err(e) = started {
         if repoint {
             let original_xml = normalize_task_xml(&task.xml);
+            // The task ignores /Run while an instance is running, and the one just started restarts its daemon after a
+            // crash: without /End the restored program would never start and the failed one could keep daemon.lock.
+            let _ = commands
+                .run("schtasks", os(&["/End", "/TN", &task.name], None))
+                .await;
+            ready.wait_gone().await;
             let restored = match apply_task_xml(commands, &task.name, &tmp_xml, &original_xml).await
             {
                 Ok(()) => run_windows_task(commands, &task.name).await,
@@ -550,6 +568,30 @@ impl NodeReady for ImplProbeReady<'_> {
                     return false;
                 }
                 tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        })
+    }
+
+    fn wait_gone<'b>(&'b self) -> ProbeFuture<'b, ()> {
+        Box::pin(async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let answer = tokio::time::timeout(
+                    self.timeout.max(Duration::from_millis(5)),
+                    self.probe.identify(),
+                )
+                .await;
+                // a socket that hangs is still held by it
+                let gone = matches!(
+                    (self.expected, answer),
+                    (_, Ok(NodeAnswer::Absent(_)))
+                        | (PenImpl::Rust, Ok(NodeAnswer::Go(_)))
+                        | (PenImpl::Go, Ok(NodeAnswer::Rust(_)))
+                );
+                if gone || tokio::time::Instant::now() >= deadline {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
         })
     }
@@ -713,7 +755,7 @@ pub async fn reconcile_service(
             return ReconcileOutcome::Failed(why.clone());
         }
         return ReconcileOutcome::Failed(format!(
-            "the {label} service was already reconciled to {} in this process",
+            "this host already moved the {label} service to {} once and something pointed it back; it moves it again only after a restart",
             cx.implementation.as_str()
         ));
     }
@@ -766,6 +808,28 @@ pub async fn reconcile_service(
             ReconcileOutcome::Failed(why)
         }
     }
+}
+
+/// Stops the node's service without changing its definition: it starts again at the next login, or when a host points it
+/// somewhere. One the host was only told about is left alone.
+pub(super) async fn stop_service(
+    service: &InstalledService,
+    commands: &dyn ServiceCommands,
+) -> Result<(), String> {
+    let (program, args) = match service.kind() {
+        Some(ServiceKind::File(file, _)) => match file.manager {
+            Manager::Launchd => {
+                let job = format!("gui/{}/{}", uid(), file.name);
+                ("launchctl", os(&["bootout", &job], None))
+            }
+            Manager::Systemd => ("systemctl", os(&["--user", "stop", file.name], None)),
+        },
+        Some(ServiceKind::WindowsTask(task)) => {
+            ("schtasks", os(&["/End", "/TN", &task.name], None))
+        }
+        Some(ServiceKind::External) | None => return Ok(()),
+    };
+    commands.run(program, args).await.map(|_| ())
 }
 
 /// Points a `goat2-pen-rust` service (launchd, systemd, or Windows logon task) back at the bundled `goat2-pen` and

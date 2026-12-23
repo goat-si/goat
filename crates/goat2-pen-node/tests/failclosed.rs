@@ -238,7 +238,11 @@ async fn a_signout_request_fails_the_node_closed() {
             .await
             .starts_with(b"{\"error\":\"this node failed closed")
     );
-    assert_eq!(call(&s.sock(), b"{\"op\":\"bogus\"}\n").await, UNVERIFIED);
+    assert!(
+        call(&s.sock(), b"{\"op\":\"bogus\"}\n")
+            .await
+            .starts_with(b"{\"error\":\"this node failed closed")
+    );
     assert_eq!(
         call(&s.sock(), b"{\"op\":\"impl.yield\"}\n").await,
         b"{\"t\":\"yielding\"}\n"

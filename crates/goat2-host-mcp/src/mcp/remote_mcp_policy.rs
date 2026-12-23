@@ -16,7 +16,7 @@ use super::{
     HISTORY_READ_CONCURRENCY_LIMIT, ListenSessionTracker, Service, circuit_breaker,
     describe_with_proposals, entry, invalid, is_meta_path, keys, listed_tools,
     mcp_result_max_bytes, operations, outbound, redact_surface_result_client_tokens, registry,
-    resolve_call_args, tool_result_with_policy, uses_write_receipt_cap,
+    resolve_call_args, uses_write_receipt_cap,
 };
 
 /// Maximum JSON-RPC request body accepted from `mcp.trygoat.ai` (`#363`: `<= 256 KiB`).
@@ -105,7 +105,7 @@ pub fn is_local_only_control_plane(path: &str, effect: Option<&str>) -> bool {
 ///
 /// Enforced on both `Service::call` and `goat_describe` availability checks:
 /// - Permanent local-only control-plane paths ALWAYS fail with `local_only_control_plane`,
-///   even under `mcp:full` (including `secret.list`).
+///   even under `mcp:full` (including `secret.list` and `secret.fetch`).
 /// - Every non-meta tool MUST also pass the canonical fail-closed outside-client allowlist
 ///   (`check_outside_client_policy`), so unlisted/future catalog tools and non-outside-client
 ///   paths (`device.*`, `schedule.{create,update,delete,run}`, `workspace.write`,
@@ -491,7 +491,9 @@ impl RemoteMcpDispatcher {
             outbound::compact_host_status(&mut result, max_bytes);
         }
 
-        match tool_result_with_policy(result, max_bytes, is_write) {
+        let host = self.service.host.as_ref();
+        let redact = |value: &mut Value| host.redact_untrusted_value(value);
+        match outbound::tool_result_saving(result, max_bytes, is_write, redact, |_| None) {
             Ok(call_result) => (
                 200,
                 json!({

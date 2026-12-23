@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { HostFrame } from "@goat2/contracts-rs";
 import { createHostForgePort } from "./forgePort.ts";
-import { makeHarness } from "./forgePortTestHarness.ts";
+import { makeHarness } from "./testing/forgePortTestHarness.ts";
 
 it("distinguishes an interrupted verified Forge session from a host that refuses support", () => {
   const h = makeHarness();

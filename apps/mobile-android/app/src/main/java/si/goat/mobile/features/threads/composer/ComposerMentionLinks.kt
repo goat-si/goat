@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.composer
 
+import java.net.URLDecoder
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.text.TextRange
@@ -9,7 +10,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import si.goat.mobile.designsystem.theme.GoatTheme
 
 /** A mention stored as a Markdown link, such as `[@Browser](capability:browser)`, and the [label] shown in its place. */
-internal data class ComposerMentionLink(val start: Int, val end: Int, val label: String, val target: String = "")
+internal data class ComposerMentionLink(val start: Int, val end: Int, val label: String, val target: String = "", val copied: String = label)
 
 /**
  * Mentions of capabilities, apps, threads and staged context. The draft keeps the link, which the wire codecs read; the
@@ -19,8 +20,14 @@ internal object ComposerMentionLinks {
     private const val TARGET =
         """(?:(?:goat-context|t3-context)://v1/[^\s)]{1,200}|(?:goat|t3)-thread://v1/[^\s)]{1,400}|capability:(?:browser|computer-use|phone)|(?:app|thread):[^)\s]{1,2048})"""
     private val LINK = Regex("""(?<!!)\[([^\[\]\n]{1,512})\]\(($TARGET)\)""")
+    private val FILE_LINK = Regex("""(?<!!)\[((?:\\.|[^\[\]\n\\]){1,512})\]\((?:<([^<>\n]{1,4096})>|([^()\s<>]{1,4096}))\)""")
     private val TARGET_ONLY = Regex(TARGET)
+    private val THREAD_TARGET = Regex("""^thread:(?:[^:]+:)?([^:]+)$""")
     private val CAPABILITY_TARGET = Regex("""(?:capability:|(?:goat-context|t3-context)://v1/(?:capability|phone-capability)/).+""")
+
+    /** The thread a `thread:id` or `thread:computer:id` mention names. */
+    fun threadIdOf(target: String): String? =
+        THREAD_TARGET.matchEntire(target)?.groupValues?.get(1)?.let { runCatching { URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }.getOrDefault(it) }
 
     fun isMentionTarget(target: String): Boolean = TARGET_ONLY.matches(target)
 
@@ -35,11 +42,21 @@ internal object ComposerMentionLinks {
         if ("](" !in text) return emptyList()
         val links = LINK.findAll(text).map { match ->
             ComposerMentionLink(match.range.first, match.range.last + 1, labelFor(match.groupValues[1], match.groupValues[2]), match.groupValues[2])
-        }.filter { it.label.isNotEmpty() }.toList()
+        }.filter { it.label.isNotEmpty() }.toList().let { mentions -> mentions + fileLinks(text, mentions) }.sortedBy { it.start }
         if (links.isEmpty()) return links
         val code = ComposerInlineTokens.codeRanges(text)
-        return if (code.isEmpty()) links else links.filter { link -> code.none { (from, to) -> link.start < to && link.end > from } }
+        // A link quoted as code is an example. One whose own title holds a code span is still a mention.
+        return if (code.isEmpty()) links else links.filter { link -> code.none { (from, to) -> from <= link.start && link.end <= to } }
     }
+
+    /** Files and folders picked with @: the field shows the name, a copy gives the whole path. */
+    private fun fileLinks(text: String, mentions: List<ComposerMentionLink>): List<ComposerMentionLink> = FILE_LINK.findAll(text).mapNotNull { match ->
+        val start = match.range.first
+        if (mentions.any { start < it.end && match.range.last >= it.start }) return@mapNotNull null
+        val target = match.groupValues[2].ifEmpty { match.groupValues[3] }
+        val path = ComposerInlineTokens.resolveCanonicalFileLinkPath(match.groupValues[1], target) ?: return@mapNotNull null
+        ComposerMentionLink(start, match.range.last + 1, "@" + path.substringAfterLast('/').substringAfterLast('\\'), target, copied = path)
+    }.toList()
 
     /** [text] with mentions as their labels, for copying. A thread link stays: it still opens the thread where it is pasted. */
     fun plain(text: String): String {
@@ -48,7 +65,7 @@ internal object ComposerMentionLinks {
         return buildString {
             var cursor = 0
             for (link in links) {
-                append(text, cursor, link.start).append(link.label)
+                append(text, cursor, link.start).append(link.copied)
                 cursor = link.end
             }
             append(text, cursor, text.length)

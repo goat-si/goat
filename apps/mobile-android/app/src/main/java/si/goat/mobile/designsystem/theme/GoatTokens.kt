@@ -195,6 +195,16 @@ object GoatTokens {
     val LightTertiaryInk = Color(0xFF555E6B)
     val DarkTertiaryInk = Color(0xFF9BA3B3)
 
+    /** Web's blue and orange for added and removed lines (index.css data-diff-color-scheme), each 4.5:1 or more on its own surface. */
+    val LightDiffBlue = Color(0xFF1D4ED8)
+    val LightDiffBlueSurface = Color(0xFFEFF6FF)
+    val LightDiffOrange = Color(0xFFB93B08)
+    val LightDiffOrangeSurface = Color(0xFFFFF4EA)
+    val DarkDiffBlue = Color(0xFF7DB4FF)
+    val DarkDiffBlueSurface = Color(0xFF16243A)
+    val DarkDiffOrange = Color(0xFFFB923C)
+    val DarkDiffOrangeSurface = Color(0xFF33200F)
+
     val LightColors = GoatColorTokens(
         isDark = false,
         screen = LightScreen,

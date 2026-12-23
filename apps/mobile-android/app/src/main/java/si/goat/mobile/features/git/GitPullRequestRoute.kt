@@ -1,6 +1,7 @@
 package si.goat.mobile.features.git
 
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.prs.data.PullRequestAnchorRequests
 import si.goat.mobile.features.prs.data.PullRequestCoreCalls
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
@@ -41,7 +42,18 @@ internal fun parsePullRequestUrl(url: String): Pair<String, Int>? {
 
 /**
  * Opens a resolved pull request. From the Git overview sheet it replaces the sheet, so Back returns to the thread
- * (RN GitOverviewSheet.tsx:118-121, native/useOpenPullRequest.ts:40-41); anywhere else it is pushed.
+ * (RN GitOverviewSheet.tsx:118-121, native/useOpenPullRequest.ts:40-41); anywhere else it is pushed. The place inside the pull request
+ * that [url] names is asked for here, once: the screen itself would ask again whenever Back returns to it. A link into the pull
+ * request that is already open only moves there.
  */
-fun GoatNavigator.openPullRequestRoute(route: GoatRoute.PullRequest): Boolean =
-    if (topRoute is GoatRoute.GitOverview) replace(route) else push(route)
+fun GoatNavigator.openPullRequestRoute(route: GoatRoute.PullRequest, url: String? = route.navigationUrl): Boolean {
+    val open = (topRoute as? GoatRoute.PullRequest)?.takeIf { it.isSamePullRequest(route) }
+    val opened = open != null || if (topRoute is GoatRoute.GitOverview) replace(route) else push(route)
+    if (opened && url != null) PullRequestAnchorRequests.offer(open ?: route, url)
+    return opened
+}
+
+/** A route from a list does not name the host. */
+private fun GoatRoute.PullRequest.isSamePullRequest(other: GoatRoute.PullRequest): Boolean =
+    environmentId == other.environmentId && projectId == other.projectId && number == other.number &&
+        repository.equals(other.repository, ignoreCase = true) && (host == null || other.host == null || host.equals(other.host, ignoreCase = true))

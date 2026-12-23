@@ -11,6 +11,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.RateReview
@@ -290,6 +291,11 @@ fun GitOverviewDestination(
     var optionsMenuOpen by remember { mutableStateOf(false) }
     var linkDialogOpen by remember { mutableStateOf(false) }
     var alertDialog by remember { mutableStateOf<Pair<GitText, GitText>?>(null) }
+    val extraCalls = remember(coreClient) { gitExtraCallsFor(coreClient) }
+    val publisher = remember(route.ref, extraCalls) {
+        extraCalls?.let { GitPublishController(route.ref, it, scope, onPublished = { controller.load(refresh = true) }) }
+    }
+    var publishOpen by remember { mutableStateOf(false) }
 
     val operationLabel = actionSnapshot.operationLabels[route.ref]
     val notification = actionSnapshot.notifications[route.ref]
@@ -344,7 +350,9 @@ fun GitOverviewDestination(
     fun runActionWithPrompt(action: GitStackedAction) {
         if (!canWriteSourceControl) return
         val branchName = status?.refName
-        if (branchName != null && requiresDefaultBranchConfirmation(action, isDefaultRef)) {
+        // A new pull request always has a form to fill in; other actions only ask on the default branch.
+        val hasForm = action == GitStackedAction.CREATE_PR && navigator.canOpen(GoatRouteName.GitConfirm)
+        if (branchName != null && (hasForm || requiresDefaultBranchConfirmation(action, isDefaultRef))) {
             if (navigator.canOpen(GoatRouteName.GitConfirm)) {
                 navigator.push(GoatRoute.GitConfirm(route.ref, confirmAction = action.wireValue))
             }
@@ -458,6 +466,24 @@ fun GitOverviewDestination(
                                     runActionWithPrompt(GitStackedAction.CREATE_PR)
                                 }
                             }
+                        },
+                    )
+                }
+
+                if (publisher != null && canPublishRepository(status)) {
+                    if (hasRows) GitOverviewRowDivider()
+                    hasRows = true
+                    GitOverviewActionRow(
+                        label = stringResource(R.string.b25_git_publish),
+                        description = stringResource(
+                            if (status?.pendingPublish != null) R.string.b25_git_publish_unfinished else R.string.b25_git_publish_hint,
+                        ),
+                        icon = Icons.Rounded.CloudUpload,
+                        enabled = !busy,
+                        showChevron = true,
+                        onClick = {
+                            publisher.load(status)
+                            publishOpen = true
                         },
                     )
                 }
@@ -593,6 +619,18 @@ fun GitOverviewDestination(
                 linkDialogOpen = false
                 linkedPrs.linkPullRequest(reference)
             },
+        )
+    }
+
+    if (publishOpen && publisher != null) {
+        val publishState by publisher.uiState.collectAsStateWithLifecycle()
+        GitPublishDialog(
+            uiState = publishState,
+            onRepository = publisher::updateRepository,
+            onPrivate = publisher::updatePrivate,
+            onPublish = publisher::publish,
+            onOpen = { url -> openExternalUrl(url, terminology.shortLabel, terminology.singular) },
+            onDismiss = { publishOpen = false },
         )
     }
 

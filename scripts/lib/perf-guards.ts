@@ -25,17 +25,14 @@ import {
   type SqliteAnalyzeContext,
 } from "./perf-guards-sqlite.ts";
 import {
-  analyzeRpcProtocolRaceFirst,
   analyzeSortComparatorDateParse,
   analyzeSyncCallbackCardsScan,
   analyzeUniffiStrongListeners,
   isUniffiBridgeFile,
-  RPC_PROTOCOL_FILE_RE,
   SORT_DATE_PARSE_PREFIXES,
   SYNC_CARDS_SCAN_PREFIXES,
 } from "./perf-guards-analyzers.ts";
 export {
-  analyzeRpcProtocolRaceFirst,
   analyzeSortComparatorDateParse,
   analyzeSqliteGuards,
   analyzeSyncCallbackCardsScan,
@@ -49,7 +46,6 @@ export const PERF_GUARD_IDS = [
   "sort-comparator-date-parse",
   "sync-callback-cards-scan",
   "uniffi-strong-self-listener",
-  "rpc-protocol-racefirst-pull",
 ] as const;
 
 export type PerfGuardId = (typeof PERF_GUARD_IDS)[number];
@@ -60,13 +56,11 @@ export const PERF_GUARD_DESCRIPTIONS: Readonly<Record<PerfGuardId, string>> = {
   "sqlite-length-cast-blob":
     "SQLite LENGTH(CAST(... AS BLOB)) queries (use octet_length(...) instead)",
   "sort-comparator-date-parse":
-    "Raw Date.parse(...) inside .sort()/.toSorted() comparators in packages/client-runtime or apps/web",
+    "Raw Date.parse(...) inside .sort()/.toSorted() comparators in packages/goat2-client/runtime or apps/web",
   "sync-callback-cards-scan":
     "Object.values(cards) scans inside high-frequency sync callbacks (subscribe, watchCards, useSyncExternalStore, useHostSelector, Atom.make, *Delta)",
   "uniffi-strong-self-listener":
     "Strong Swift/Kotlin UniFFI listener retain cycles (subscribe/subscribeActivity with direct self/this instead of a weak proxy) in the GoatPenCore and goat-pen-core bridges under native/",
-  "rpc-protocol-racefirst-pull":
-    "Effect.raceFirst per-frame reader.pull wrapper in packages/client-runtime/src/rpc/protocol.ts",
 };
 
 export const PERF_GUARDS_ALLOWLIST_FILE = "scripts/perf-guards-allowlist.json";
@@ -143,8 +137,7 @@ export function analyzePerfGuardsInFile(
     SYNC_CARDS_SCAN_PREFIXES.some((p) => file.startsWith(p)) &&
     text.includes("Object.values") &&
     /cards/iu.test(text);
-  const maybeRaceFirst = RPC_PROTOCOL_FILE_RE.test(file) && text.includes("raceFirst");
-  if (!maybeSqlite && !maybeSortDate && !maybeCardsScan && !maybeRaceFirst) {
+  if (!maybeSqlite && !maybeSortDate && !maybeCardsScan) {
     return [];
   }
 
@@ -153,7 +146,6 @@ export function analyzePerfGuardsInFile(
   if (maybeSqlite) findings.push(...analyzeSqliteGuards(file, text, sf));
   if (maybeSortDate) findings.push(...analyzeSortComparatorDateParse(file, text, sf));
   if (maybeCardsScan) findings.push(...analyzeSyncCallbackCardsScan(file, text, sf));
-  if (maybeRaceFirst) findings.push(...analyzeRpcProtocolRaceFirst(file, text, sf));
   return findings;
 }
 

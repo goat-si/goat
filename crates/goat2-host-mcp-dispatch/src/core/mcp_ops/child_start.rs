@@ -79,9 +79,23 @@ pub(super) fn child_selection(
     let inherited = &parent.engine.model_selection;
     let own = parent.engine.provider_instance_id.to_string();
     let explicit = target.provider_instance_id.is_some();
+    // A child that names no account runs on its parent's. When that one cannot take work, it moves to another
+    // account of the same provider, unless the person turned that off (automaticAccountSwitching).
+    let moved = if explicit {
+        None
+    } else {
+        let model = requested_model.as_deref().unwrap_or(&inherited.model);
+        host.provider_registry()
+            .move_off_closed_account(&own, model)
+            .and_then(|decision| {
+                tracing::info!(parent = %parent.id, why = decision.diagnostic.as_deref().unwrap_or_default(), "a child task left its parent's account");
+                decision.chosen_instance_id
+            })
+    };
     let wanted = target
         .provider_instance_id
         .clone()
+        .or_else(|| moved.clone())
         .unwrap_or_else(|| own.clone());
     if !explicit
         && let Some(model) = &requested_model
@@ -203,7 +217,8 @@ pub(super) fn child_selection(
         });
         model = Some(family.to_owned());
     }
-    let same = wanted == own;
+    // Another account of the same provider keeps the model and its options.
+    let same = wanted == own || moved.is_some();
     let model = match model {
         Some(model) => {
             // v1 refuses a model the instance's list lacks, named or inherited (:888-897).

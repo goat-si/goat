@@ -1,5 +1,5 @@
 /**
- * C-REPL: Safe inspection and symlink synchronization for `~/.local/bin/{goat2,goat2-host,goat2-pen}`.
+ * C-REPL: Safe inspection and symlink synchronization for `~/.local/bin/{goat2,goat2-host,goat2-pen,goat2-pen-rust}`.
  *
  * Never silently clobbers regular-file binaries or an active running service/standalone host.
  * Instead detects stale regular-file binaries and surfaces clear version-mismatch diagnostics.
@@ -22,7 +22,9 @@ import { dirname, join, resolve } from "node:path";
 
 import type { DesktopBuildChannel } from "./app/desktopChannel.ts";
 
-export const CLI_SHIM_NAMES = ["goat2", "goat2-host", "goat2-pen"] as const;
+// goat2-pen-rust: a Pen service goat2-host moved to Rust starts it through this link, which outlives a moved or replaced
+// app; a bundle without it (Dev) links nothing.
+export const CLI_SHIM_NAMES = ["goat2", "goat2-host", "goat2-pen", "goat2-pen-rust"] as const;
 export type CliShimName = (typeof CLI_SHIM_NAMES)[number];
 
 export type CliShimEntryStatus =
@@ -287,7 +289,7 @@ function formatRegularFileMismatchDiagnostic(args: {
 }
 
 /**
- * Inspects `~/.local/bin/{goat2,goat2-host,goat2-pen}` without mutating disk.
+ * Inspects `~/.local/bin/{goat2,goat2-host,goat2-pen,goat2-pen-rust}` without mutating disk.
  * Detects stale regular-file binaries, version mismatches, and running-service-host guards.
  */
 export function inspectCliShims(options: CliShimInspectOptions): CliShimReport {
@@ -450,7 +452,7 @@ export function inspectCliShims(options: CliShimInspectOptions): CliShimReport {
 }
 
 /**
- * Safely synchronizes symlink shims in `~/.local/bin/{goat2,goat2-host,goat2-pen}`.
+ * Safely synchronizes symlink shims in `~/.local/bin/{goat2,goat2-host,goat2-pen,goat2-pen-rust}`.
  *
  * Hard safety invariants:
  * - NEVER overwrites or deletes a regular-file binary in `~/.local/bin` (surfaces diagnostic).
@@ -652,7 +654,7 @@ export interface CliShimStartupOptions {
 export type CliShimStartupOutcome = "skipped" | "inspected" | "synced";
 
 /**
- * Once per app run, after the host is ready: on macOS a packaged app points ~/.local/bin/{goat2,goat2-host,goat2-pen}
+ * Once per app run, after the host is ready: on macOS a packaged app points ~/.local/bin/{goat2,goat2-host,goat2-pen,goat2-pen-rust}
  * at its own bundled binaries (so an upgrade from GOAT 2 (Dev) to GOAT 2 (Nightly) moves the CLI along), under the
  * channel rule of syncCliShims and its regular-file and running-host guards. A copy running from App Translocation is
  * only inspected, since that path vanishes. Linux only reports; Windows and unpackaged runs do nothing.

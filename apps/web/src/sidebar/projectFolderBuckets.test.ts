@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { bucketCollapsed, folderBucketsOf, type FolderMember } from "./projectFolderBuckets.ts";
 
 function member(

@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/shared/codexArtifactTemplates.ts
 //! Codex Markdown directives as ordinary Markdown: `:codex-file-citation{path="..."}` becomes a file link,
 //! `:codex-followup[label]{prompt="..."}` its label, and `::artifact-template{...}` alone on a line a card.
 //!

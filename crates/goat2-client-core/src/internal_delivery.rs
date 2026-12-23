@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/runtime/userMessage.ts
 //! Canonical Rust internal-delivery classifier & Bot Chat D3 clean-view filter (Wave 19-R R-19C).
 //!
 //! Single source of truth matching:
@@ -48,8 +49,8 @@ pub use wakes::{
 // ---------------------------------------------------------------------------
 
 struct AgentSenderMatch<'a> {
-    thread_id: &'a str,
-    machine: Option<&'a str>,
+    thread_id: String,
+    machine: Option<String>,
     rest: &'a str,
 }
 
@@ -57,33 +58,37 @@ fn match_boundary(rest: &str) -> bool {
     rest.is_empty() || rest.starts_with(char::is_whitespace)
 }
 
+/// The JSON string at the start of `text`, as the host's note quotes an id or a machine name, and the
+/// text after it. None when it is blank or does not end on the line.
+fn quoted_literal(text: &str) -> Option<(String, &str)> {
+    let inner = text.strip_prefix('"')?;
+    let mut escaped = false;
+    let end = inner.char_indices().find_map(|(at, c)| {
+        let closes = c == '"' && !escaped;
+        escaped = c == '\\' && !escaped;
+        closes.then_some(at)
+    })?;
+    let (literal, rest) = text.split_at(end + 2);
+    let value: String = serde_json::from_str(literal).ok()?;
+    (!value.trim().is_empty()).then_some((value, rest))
+}
+
 fn match_agent_sender_prefix(text: &str) -> Option<AgentSenderMatch<'_>> {
-    let rest = text.strip_prefix("[GOAT: the agent in GOAT thread \"")?;
-    let end_thr = rest.find('"')?;
-    if end_thr == 0 {
-        return None;
-    }
-    let thread_id = &rest[..end_thr];
-    let after_thr = &rest[end_thr + 1..];
-    if let Some(after_env_pre) = after_thr.strip_prefix(" on linked environment \"") {
-        let end_env = after_env_pre.find('"')?;
-        if end_env == 0 {
-            return None;
+    const CLOSE: &str = " sent this message, not the user.]";
+    let rest = text.strip_prefix("[GOAT: the agent in GOAT thread ")?;
+    let (thread_id, rest) = quoted_literal(rest)?;
+    let (machine, rest) = match rest.strip_prefix(" on linked environment ") {
+        Some(rest) => {
+            let (machine, rest) = quoted_literal(rest)?;
+            (Some(machine), rest)
         }
-        let machine = &after_env_pre[..end_env];
-        let tail =
-            after_env_pre[end_env + 1..].strip_prefix(" sent this message, not the user.]")?;
-        return match_boundary(tail).then_some(AgentSenderMatch {
-            thread_id,
-            machine: Some(machine),
-            rest: tail,
-        });
-    }
-    let tail = after_thr.strip_prefix(" sent this message, not the user.]")?;
-    match_boundary(tail).then_some(AgentSenderMatch {
+        None => (None, rest),
+    };
+    let rest = rest.strip_prefix(CLOSE)?;
+    match_boundary(rest).then_some(AgentSenderMatch {
         thread_id,
-        machine: None,
-        rest: tail,
+        machine,
+        rest,
     })
 }
 
@@ -250,20 +255,22 @@ pub fn strip_internal_envelope(text: &str) -> StrippedInternalEnvelope {
     let mut sender_label: Option<String> = None;
     let mut sender_thread_id: Option<String> = None;
     let mut sender_machine: Option<String> = None;
+    let mut only_sender_note = false;
 
     for _ in 0..6 {
         if let Some(m) = match_agent_sender_prefix(remaining) {
-            if sender_thread_id.is_none() {
-                sender_thread_id = Some(m.thread_id.to_owned());
-            }
-            if sender_machine.is_none() {
-                sender_machine = m.machine.map(str::to_owned);
-            }
+            only_sender_note = true;
             if sender_label.is_none() {
                 sender_label = m
                     .machine
-                    .map(str::to_owned)
-                    .or_else(|| Some(short_thread_id_label(m.thread_id)));
+                    .clone()
+                    .or_else(|| Some(short_thread_id_label(&m.thread_id)));
+            }
+            if sender_thread_id.is_none() {
+                sender_thread_id = Some(m.thread_id);
+            }
+            if sender_machine.is_none() {
+                sender_machine = m.machine;
             }
             remaining = m.rest.trim();
             continue;
@@ -298,6 +305,9 @@ pub fn strip_internal_envelope(text: &str) -> StrippedInternalEnvelope {
         remaining.to_owned()
     } else if let Some(inner) = runtime_note_inner {
         inner
+    } else if only_sender_note {
+        // An attachment with no text: the note says who sent it and is not the message.
+        String::new()
     } else {
         text.trim().to_owned()
     };
@@ -325,6 +335,24 @@ pub fn strip_internal_envelope(text: &str) -> StrippedInternalEnvelope {
 pub fn classify_internal_delivery(
     input: &InternalDeliveryInput,
 ) -> Option<InternalDeliveryClassification> {
+    let mut delivery = classify_delivery(input)?;
+    // The client looked the bot up for the thread the host recorded as the sender. A delivery that
+    // is about another thread (a child's completion) is not from that bot.
+    let known = |value: &Option<String>| {
+        let value = value.as_deref().map(str::trim).filter(|v| !v.is_empty());
+        value.map(str::to_owned)
+    };
+    if delivery.sender_thread_id.is_some()
+        && delivery.sender_thread_id == known(&input.sender_thread_id)
+    {
+        delivery.sender_bot_id = known(&input.sender_bot_id);
+        delivery.sender_bot_name = known(&input.sender_bot_name);
+        delivery.sender_is_bot = delivery.sender_bot_id.is_some();
+    }
+    Some(delivery)
+}
+
+fn classify_delivery(input: &InternalDeliveryInput) -> Option<InternalDeliveryClassification> {
     if input.has_guest {
         return None;
     }
@@ -376,6 +404,9 @@ pub fn classify_internal_delivery(
             remote_reports: None,
             pr_watch: None,
             board_wake: None,
+            sender_bot_id: None,
+            sender_bot_name: None,
+            sender_is_bot: false,
         });
     }
     if let Some(after_legacy) = strip_legacy_automation_prefix(&input.text) {
@@ -406,6 +437,9 @@ pub fn classify_internal_delivery(
                 remote_reports: None,
                 pr_watch: None,
                 board_wake: None,
+                sender_bot_id: None,
+                sender_bot_name: None,
+                sender_is_bot: false,
             });
         }
     }
@@ -433,12 +467,26 @@ pub fn classify_internal_delivery(
             remote_reports: parsed,
             pr_watch: None,
             board_wake: None,
+            sender_bot_id: None,
+            sender_bot_name: None,
+            sender_is_bot: false,
         });
     }
 
     let after_runtime = strip_leading_runtime_notes(trimmed);
     let mut stripped = strip_internal_envelope(trimmed);
     let child_wake = parse_child_completion_wake_header(&after_runtime);
+    if child_wake.is_none()
+        && let Some(recorded) = sender_thread_id
+        && let Some(noted) = &stripped.sender_thread_id
+        && noted != recorded
+    {
+        // The host recorded who sent it. A note in the text that names another thread is the
+        // sender's own words, so nothing it says about the sender counts.
+        stripped.sender_thread_id = Some(recorded.to_owned());
+        stripped.sender_label = Some(short_thread_id_label(recorded));
+        stripped.sender_machine = None;
+    }
     if let Some(wake) = &child_wake {
         // The title wins over the "[sender → target]" reading of the header line.
         stripped.sender_label = Some(wake.label());
@@ -473,6 +521,9 @@ pub fn classify_internal_delivery(
         remote_reports: None,
         pr_watch,
         board_wake,
+        sender_bot_id: None,
+        sender_bot_name: None,
+        sender_is_bot: false,
     };
 
     if internal {
@@ -581,6 +632,9 @@ pub fn classify_internal_delivery(
                 remote_reports: None,
                 pr_watch: None,
                 board_wake: None,
+                sender_bot_id: None,
+                sender_bot_name: None,
+                sender_is_bot: false,
             });
         }
         if created_by == Some("agent") || explicit_cross_thread {
@@ -631,6 +685,9 @@ pub fn classify_internal_delivery(
             remote_reports: None,
             pr_watch: None,
             board_wake: None,
+            sender_bot_id: None,
+            sender_bot_name: None,
+            sender_is_bot: false,
         });
     }
 
@@ -725,6 +782,8 @@ pub fn evaluate_bot_chat_clean_view(input: &BotChatCleanViewInput) -> BotChatCle
                 creation_source: input.creation_source.clone(),
                 scheduled_task_id: input.scheduled_task_id.clone(),
                 has_guest: input.has_guest,
+                sender_bot_id: input.sender_bot_id.clone(),
+                sender_bot_name: input.sender_bot_name.clone(),
             };
             let classified = classify_internal_delivery(&turn_input);
             if let Some(ref c) = classified
@@ -841,6 +900,8 @@ pub fn evaluate_bot_chat_clean_view(input: &BotChatCleanViewInput) -> BotChatCle
                 creation_source: input.creation_source.clone(),
                 scheduled_task_id: input.scheduled_task_id.clone(),
                 has_guest: input.has_guest,
+                sender_bot_id: input.sender_bot_id.clone(),
+                sender_bot_name: input.sender_bot_name.clone(),
             };
             let classified = classify_internal_delivery(&turn_input);
             if input.is_bot_chat

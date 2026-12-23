@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/domains/artifacts/projection.rs
 // Retention pins on durable artifact versions: which pin control a version offers, on every surface that shows them
 // (web ArtifactViewer, phone ArtifactsBrowser). The host keeps a pinned version through retention and refuses a pin
 // past its cap (goat2-contracts artifact.rs ARTIFACT_MAX_PINNED_VERSIONS, error code pinned_version_limit_exceeded).

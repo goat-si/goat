@@ -23,6 +23,7 @@ import {
   GitPullRequestArrowIcon,
   InfoIcon,
   LayersIcon,
+  LockIcon,
   MessagesSquareIcon,
   PackageIcon,
   RotateCcwIcon,
@@ -34,6 +35,7 @@ import {
   UserRoundIcon,
   type IconComponent,
 } from "../components/solar";
+import { StillBotFace } from "../face/BotFaceV1.tsx";
 import { Badge } from "../components/ui/badge";
 import { Spinner } from "../components/ui/spinner";
 import { cn } from "../lib/utils";
@@ -120,7 +122,7 @@ function localizedGroupLabel(category: string, t: ReturnType<typeof useWebT>): s
     "Global & Workspace": "composer.groupGlobalWorkspace", "Built-in": "composer.groupBuiltIn",
     "Other harnesses": "composer.groupOtherHarnesses", "Global skills": "settings.skillsMcp.globalSkillsTitle",
     "Provider skills": "composer.groupProviderSkills", "Built-in skills": "composer.groupBuiltinSkills",
-    "Recent": "composer.groupRecent", "Files & folders": "composer.groupFiles", "Open tabs": "composer.groupTabs",
+    "Bots": "nav.bots", "Recent": "composer.groupRecent", "Files & folders": "composer.groupFiles", "Open tabs": "composer.groupTabs",
     "Models": "providers.models.title", "Threads": "nav.threads", "Apps": "composer.groupApps",
     "Windows": "composer.groupWindows", "Capabilities": "composer.groupCapabilities", "Categories": "composer.groupCategories",
   } as const;
@@ -131,6 +133,8 @@ function localizedGroupLabel(category: string, t: ReturnType<typeof useWebT>): s
 function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
   const iconClass = "size-3.5 shrink-0 text-muted-foreground";
   switch (item.kind) {
+    case "bot":
+      return <StillBotFace face={item.face} main={item.main} size={16} />;
     case "capability":
       return item.capability === "browser" ? (
         <BrowserUseIcon className={iconClass} aria-hidden="true" />
@@ -221,6 +225,9 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
       }
       if (item.command === "clear") {
         return <RotateCcwIcon className={iconClass} aria-hidden="true" />;
+      }
+      if (item.command === "secret") {
+        return <LockIcon className={iconClass} aria-hidden="true" />;
       }
       if (item.command === "status") {
         return <InfoIcon className={iconClass} aria-hidden="true" />;
@@ -677,6 +684,11 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                           catalogSource={item.catalogSource}
                           showSkillSuffix={triggerKind === "skill"}
                         />
+                      ) : null}
+                      {item.kind === "bot" && item.main ? (
+                        <span className="ms-auto shrink-0 text-xs text-muted-foreground" data-bot-role="main">
+                          {t("botSidebar.roleMain")}
+                        </span>
                       ) : null}
                       {item.kind === "app" && item.alwaysAllowed ? (
                         <Badge

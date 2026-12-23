@@ -3,10 +3,6 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./pairingCode": {
-      "types": "./src/pairingCode.ts",
-      "import": "./src/pairingCode.ts"
-    },
     "./assistantReplyText": {
       "types": "./src/assistantReplyText.ts",
       "import": "./src/assistantReplyText.ts"
@@ -138,10 +134,6 @@
     "./toolActivity": {
       "types": "./src/toolActivity.ts",
       "import": "./src/toolActivity.ts"
-    },
-    "./commandOutput": {
-      "types": "./src/commandOutput.ts",
-      "import": "./src/commandOutput.ts"
     },
     "./terminalOutput": {
       "types": "./src/terminalOutput.ts",
@@ -444,10 +436,6 @@
       "types": "./src/orchestrationV2PendingBackgroundWork.ts",
       "import": "./src/orchestrationV2PendingBackgroundWork.ts"
     },
-    "./orchestrationV2ManualContinuation": {
-      "types": "./src/orchestrationV2ManualContinuation.ts",
-      "import": "./src/orchestrationV2ManualContinuation.ts"
-    },
     "./hostClassification": {
       "types": "./src/hostClassification.ts",
       "import": "./src/hostClassification.ts"
@@ -539,10 +527,6 @@
     "./cloneUrl": {
       "types": "./src/cloneUrl.ts",
       "import": "./src/cloneUrl.ts"
-    },
-    "./threadLaunchState": {
-      "types": "./src/threadLaunchState.ts",
-      "import": "./src/threadLaunchState.ts"
     }
   },
   "scripts": {

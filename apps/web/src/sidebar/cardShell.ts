@@ -32,8 +32,8 @@
 import { threadAnswerPreview } from "@goat2/client/goat-bot-preview-text";
 import * as Schema from "effect/Schema";
 import { EnvironmentId, OrchestrationV2ThreadShell, ThreadId, type OrchestrationV2ThreadOpens } from "@goat2/contracts";
-import { presentThreadShell, type EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
-import { effectiveSnoozed, threadWokeAt, type ThreadSnoozeShell } from "@goat2/client-runtime/state/thread-settled";
+import { presentThreadShell, type EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
+import { effectiveSnoozed, threadWokeAt, type ThreadSnoozeShell } from "@goat2/client/runtime/state/threadSettled";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { readLocalThreadOpens } from "../state/threadOpens.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";

@@ -422,22 +422,52 @@ public extension ThreadGitStackedAction {
     }
 }
 
+/// What a person wrote for a new pull request. The computer fills in whatever is empty.
+public struct ThreadGitPullRequestDraft: Sendable, Equatable, Hashable {
+    public var title: String
+    public var body: String
+    public var baseBranch: String
+    public var isDraft: Bool
+
+    public init(title: String = "", body: String = "", baseBranch: String = "", isDraft: Bool = false) {
+        self.title = title
+        self.body = body
+        self.baseBranch = baseBranch
+        self.isDraft = isDraft
+    }
+
+    /// Fields of git_run_action, within its length limits (client_frame_threads_git.rs).
+    var wireFields: [String: Any] {
+        var fields: [String: Any] = [:]
+        let limits = [("prTitle", title, 512), ("prBody", body, 65_536), ("prBaseBranch", baseBranch, 256)]
+        for (key, value, limit) in limits {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { fields[key] = String(trimmed.unicodeScalars.prefix(limit)) }
+        }
+        if isDraft { fields["prDraft"] = true }
+        return fields
+    }
+}
+
 public struct ThreadGitActionRequest: Sendable, Equatable, Hashable {
     public let action: ThreadGitStackedAction
     public let commitMessage: String?
     public let featureBranch: Bool
     public let filePaths: [String]?
+    public let pullRequest: ThreadGitPullRequestDraft?
 
     public init(
         action: ThreadGitStackedAction,
         commitMessage: String? = nil,
         featureBranch: Bool = false,
-        filePaths: [String]? = nil
+        filePaths: [String]? = nil,
+        pullRequest: ThreadGitPullRequestDraft? = nil
     ) {
         self.action = action
         self.commitMessage = commitMessage
         self.featureBranch = featureBranch
         self.filePaths = filePaths
+        self.pullRequest = pullRequest
     }
 }
 

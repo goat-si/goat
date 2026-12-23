@@ -65,6 +65,19 @@ struct ThreadBranchRestorePlan: Sendable, Equatable {
     let overwrites: Int
     /// Why the host will not apply this plan, such as a folder that is not the thread's own worktree.
     let blockedMessage: String?
+    /// Every file by path, and whether the restore adds, changes or deletes it.
+    var files: [File] = []
+    var unifiedDiff = ""
+    var isDiffCut = false
+
+    struct File: Sendable, Equatable, Identifiable {
+        enum Change: Sendable, Equatable { case added, edited, deleted }
+        let path: String
+        let change: Change
+        /// Changed outside GOAT, so this restore loses an edit of the person.
+        var losesOutsideEdit = false
+        var id: String { path }
+    }
 
     var fileCount: Int { added + edited + deleted }
 
@@ -81,12 +94,21 @@ struct ThreadBranchRestorePlan: Sendable, Equatable {
               let hash = plan["planHash"] as? String, !hash.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "The host returned no restore plan.")
         }
-        func count(_ key: String) -> Int { (plan[key] as? [Any])?.count ?? 0 }
+        func paths(_ key: String) -> [String] { ((plan[key] as? [[String: Any]]) ?? []).compactMap { $0["path"] as? String } }
+        let created = paths("created"), modified = paths("modified"), deleted = paths("deleted")
+        let outside = Set((plan["dirtyConflicts"] as? [String]) ?? [])
         self.init(
-            turn: turn, hash: hash, added: count("created"), edited: count("modified"), deleted: count("deleted"),
-            overwrites: count("dirtyConflicts"),
+            turn: turn, hash: hash, added: created.count, edited: modified.count, deleted: deleted.count, overwrites: outside.count,
             blockedMessage: (plan["restoreBlocked"] as? [String: Any]).map { ($0["message"] as? String) ?? "" }
         )
+        let listed = [(created, File.Change.added), (modified, .edited), (deleted, .deleted)].flatMap { paths, change in
+            paths.map { File(path: $0, change: change, losesOutsideEdit: outside.contains($0)) }
+        }
+        // A lost edit is named even when no list of the plan has its file. Those come first.
+        let unlisted = outside.subtracting(listed.map(\.path)).map { File(path: $0, change: .edited, losesOutsideEdit: true) }
+        files = (listed + unlisted).sorted { ($0.losesOutsideEdit ? 0 : 1, $0.path) < ($1.losesOutsideEdit ? 0 : 1, $1.path) }
+        unifiedDiff = (plan["unifiedDiff"] as? String) ?? ""
+        isDiffCut = (plan["unifiedDiffTruncated"] as? Bool) ?? false
     }
 }
 
@@ -142,7 +164,8 @@ extension LiveGoatCoreClient {
     private func checkpointRPC(_ method: String, threadID: String, fields: [String: Any]) async throws -> [String: Any] {
         let request = try branchRequest(method, threadID: threadID, fields: fields)
         let raw = try await performCanonicalRPCWithStructuredError(
-            environmentID: request.environmentID, method: method, paramsJSON: request.paramsJSON
+            environmentID: request.environmentID, method: method, paramsJSON: request.paramsJSON,
+            timeoutMs: ThreadBranchResend.timeoutMs(restoresFiles: false)
         )
         return LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
     }
@@ -200,7 +223,7 @@ extension ThreadDetailViewModel {
     var canSendRewindEdit: Bool {
         let state = branchState
         let hasText = !state.rewindEditedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return hasText && state.pendingRewindRunID != nil && canUseBranchControls
+        return hasText && state.pendingRewindRunID != nil && canUseBranchControls && !isRewindTargetReplaced
             && (!state.fileRestore.isOn || (canRestoreFilesWithRewind && state.fileRestore.usablePlan != nil))
     }
 
@@ -208,7 +231,9 @@ extension ThreadDetailViewModel {
     @discardableResult
     func sendRewindEdit() async -> ThreadBranchSwitchResult? {
         let state = branchState
-        guard canSendRewindEdit, let runID = state.pendingRewindRunID else { return nil }
+        guard canSendRewindEdit, let runID = state.pendingRewindRunID,
+              ComposerSecretState.shared.allowsText(state.rewindEditedText.trimmingCharacters(in: .whitespacesAndNewlines), in: rewindSecretScope)
+        else { return nil }
         let plan = state.fileRestore.usablePlan
         let result = await rewindBranch(targetRunID: runID, newText: state.rewindEditedText, restoring: plan)
         if result == nil, let plan, state.isRestorePlanStale, state.pendingRewindRunID == runID {

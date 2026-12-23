@@ -14,21 +14,23 @@ public struct NewTaskStoredConfiguration: Codable, Sendable, Equatable {
         }
     }
     private var modelID, modelLabel: String
+    /// The account the person picked. Nil in drafts of earlier builds.
+    private var providerInstanceID: String?
     private var effort: ReasoningEffortLevel
     private var runtimeMode: ComposerRuntimeMode
     private var interactionMode: ComposerInteractionMode
     private var options: [Option]
-    private enum CodingKeys: String, CodingKey { case modelID, modelLabel, effort, runtimeMode, interactionMode; case options = "optionSelections" }
+    private enum CodingKeys: String, CodingKey { case modelID, modelLabel, providerInstanceID, effort, runtimeMode, interactionMode; case options = "optionSelections" }
 
     public init(_ c: ComposerConfiguration) {
-        modelID = c.modelID; modelLabel = c.modelLabel; effort = c.effort; runtimeMode = c.runtimeMode; interactionMode = c.interactionMode
+        modelID = c.modelID; modelLabel = c.modelLabel; providerInstanceID = c.providerInstanceID; effort = c.effort; runtimeMode = c.runtimeMode; interactionMode = c.interactionMode
         options = c.optionSelections.map { item in
             let v: Value = switch item.value { case .string(let s): .string(s); case .bool(let b): .bool(b) }
             return Option(id: item.id, value: v)
         }
     }
     public var configuration: ComposerConfiguration {
-        ComposerConfiguration(modelID: modelID, modelLabel: modelLabel, effort: effort, runtimeMode: runtimeMode, interactionMode: interactionMode,
+        ComposerConfiguration(modelID: modelID, modelLabel: modelLabel, providerInstanceID: providerInstanceID, effort: effort, runtimeMode: runtimeMode, interactionMode: interactionMode,
                               optionSelections: options.map { item in
                                   let v: ProviderOptionValue = switch item.value { case .string(let s): .string(s); case .bool(let b): .bool(b) }
                                   return ProviderOptionSelection(id: item.id, value: v)
@@ -41,12 +43,30 @@ public struct NewTaskProjectRef: Codable, Sendable, Equatable, Hashable {
     public init(environmentId: String, projectId: String) { self.environmentId = environmentId; self.projectId = projectId }
 }
 
+/// Where and how a draft was going to start when it was sent.
+struct NewTaskSubmittedSettings: Codable, Sendable, Equatable {
+    var environmentId, projectId: String?
+    var workspace: NewTaskWorkspaceSelection
+    var configuration: NewTaskStoredConfiguration?
+
+    init(_ record: NewTaskDraftRecord) {
+        environmentId = record.environmentId; projectId = record.projectId
+        workspace = record.workspace; configuration = record.configuration
+    }
+}
+
 public struct NewTaskPendingSubmission: Codable, Sendable, Equatable {
     public var threadId, commandId, messageId: String
     public var createdAt: Date
     public var revision: Int
     public var submittedText: String?
     public var submittedAttachmentIDs: [String]?
+    /// The start_thread parameters exactly as they went out, with the IDs of the uploaded files. Nil until they do, and
+    /// after a restart when they held a key.
+    public var startParams: String?
+    /// The computer they went to. The draft may be moved to another one afterwards.
+    var startEnvironmentID: String?
+    var submittedSettings: NewTaskSubmittedSettings?
     public init(threadId: String, commandId: String, messageId: String, createdAt: Date, revision: Int, submittedText: String? = nil, submittedAttachmentIDs: [String]? = nil) {
         self.threadId = threadId; self.commandId = commandId; self.messageId = messageId; self.createdAt = createdAt
         self.revision = revision; self.submittedText = submittedText; self.submittedAttachmentIDs = submittedAttachmentIDs
@@ -55,6 +75,15 @@ public struct NewTaskPendingSubmission: Codable, Sendable, Equatable {
         LiveGoatCoreClient.normalizeNewTaskDraft(
             NewTaskDraftNormalizationRequest(draftID: record.draftId, text: record.text, attachmentIDs: record.attachments.map(\.id), revision: record.revision, pendingSubmission: self)
         ).submissionUnchanged
+    }
+    func hasOtherSettings(than record: NewTaskDraftRecord) -> Bool {
+        guard var before = submittedSettings else { return false }
+        let now = NewTaskSubmittedSettings(record)
+        // The app fills in the current branch by itself once it is loaded, as long as the person chose no workspace.
+        if before.workspace.branch == nil, before.workspace.mode == now.workspace.mode, record.workspaceFollowsProject == true {
+            before.workspace = now.workspace
+        }
+        return before != now
     }
 }
 
@@ -126,6 +155,9 @@ public final class NewTaskDraftStore: @unchecked Sendable {
         self.fileURL = fileURL; self.scheduler = scheduler; self.now = now
         do { if let shape = try Self.readShape(fileURL) { apply(shape) } }
         catch { failedHydration = true; self.error = "New task drafts could not be read: \(error.localizedDescription)" }
+        // An earlier build may have written a key. Saving once takes it out of the file.
+        let texts = drafts.values.flatMap { [$0.text, $0.pendingSubmission?.submittedText ?? ""] }
+        if texts.contains(where: { ComposerSecretScanner.redactedForStorage($0) != $0 }) { schedule() }
     }
 
     private static func readShape(_ url: URL) throws -> FileShape? {
@@ -200,12 +232,33 @@ public final class NewTaskDraftStore: @unchecked Sendable {
         let pending: NewTaskPendingSubmission = try lock.withLock {
             guard var rec = drafts[draftId] else { throw CocoaError(.fileNoSuchFile) }
             let before = rec
-            let p = NewTaskPendingSubmission(threadId: threadId, commandId: commandId, messageId: messageId, createdAt: createdAt, revision: rec.revision, submittedText: rec.text, submittedAttachmentIDs: rec.attachments.map(\.id))
+            var p = NewTaskPendingSubmission(threadId: threadId, commandId: commandId, messageId: messageId, createdAt: createdAt, revision: rec.revision, submittedText: rec.text, submittedAttachmentIDs: rec.attachments.map(\.id))
+            p.submittedSettings = NewTaskSubmittedSettings(rec)
             rec.pendingSubmission = p; drafts[draftId] = rec
             do { try writeLocked() } catch { drafts[draftId] = before; throw error }
             return p
         }
         notify(); return pending
+    }
+
+    /// Keeps what is about to be sent, so that a lost answer can be settled by sending the same request again.
+    func recordStart(_ draftId: String, messageId: String, params: String, environmentID: String) throws {
+        try lock.withLock {
+            guard var rec = drafts[draftId], rec.pendingSubmission?.messageId == messageId else { return }
+            let before = rec
+            rec.pendingSubmission?.startParams = params; rec.pendingSubmission?.startEnvironmentID = environmentID; drafts[draftId] = rec
+            do { try writeLocked() } catch { drafts[draftId] = before; throw error }
+        }
+    }
+
+    /// The task did not start: the draft is an ordinary one again, and its next send gets new IDs.
+    func abandonSubmission(_ draftId: String, messageId: String) {
+        lock.withLock {
+            guard var rec = drafts[draftId], rec.pendingSubmission?.messageId == messageId else { return }
+            rec.pendingSubmission = nil; drafts[draftId] = rec
+            try? writeLocked()
+        }
+        notify()
     }
 
     @discardableResult
@@ -230,7 +283,16 @@ public final class NewTaskDraftStore: @unchecked Sendable {
         scheduled = false
         do {
             guard !failedHydration else { throw CocoaError(.fileReadCorruptFile) }
-            let raw = try drafts.mapValues { try JSONDecoder().decode(DraftJSON.self, from: Self.encoder().encode($0)) }
+            // The file never holds a key. The draft in memory keeps what the person typed.
+            let raw = try drafts.mapValues { draft in
+                var stored = draft
+                stored.text = ComposerSecretScanner.redactedForStorage(draft.text)
+                // Cleaned the same way, so a sent draft still equals its submission after a restart.
+                stored.pendingSubmission?.submittedText = draft.pendingSubmission?.submittedText.map(ComposerSecretScanner.redactedForStorage)
+                // The saved request must stay as it was sent, so with a key in it only the memory keeps it.
+                if stored.pendingSubmission?.submittedText != draft.pendingSubmission?.submittedText { stored.pendingSubmission?.startParams = nil }
+                return try JSONDecoder().decode(DraftJSON.self, from: Self.encoder().encode(stored))
+            }
             let shape = FileShape(version: 1, drafts: raw, sticky: sticky, lastThreadProject: project, quarantine: quarantine.isEmpty ? nil : quarantine)
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Self.encoder().encode(shape).write(to: fileURL, options: .atomic); error = nil

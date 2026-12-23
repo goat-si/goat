@@ -109,6 +109,7 @@ pub(super) fn turn_scoped(event: &EngineEvent) -> Option<&str> {
         | EngineEvent::TokenUsage { .. }
         | EngineEvent::ProviderUsage { .. }
         | EngineEvent::ProviderUsageRouted { .. }
+        | EngineEvent::AccountSignal { .. }
         | EngineEvent::ProviderCatalog { .. }
         | EngineEvent::GoalUpdated { .. }
         | EngineEvent::AuthRequired { .. }
@@ -170,6 +171,7 @@ pub(super) fn retarget_turn(event: &mut EngineEvent, host_turn: &dyn Fn(&str) ->
         EngineEvent::TurnStarted { turn, .. } => fix(&mut turn.id),
         EngineEvent::ProviderUsage { .. }
         | EngineEvent::ProviderUsageRouted { .. }
+        | EngineEvent::AccountSignal { .. }
         | EngineEvent::ProviderCatalog { .. }
         | EngineEvent::GoalUpdated { .. }
         | EngineEvent::SessionRequestOpened { .. }
@@ -305,6 +307,8 @@ pub(super) fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent
         EngineEvent::ProviderUsage { usage } => EngineEvent::ProviderUsage { usage },
         // An origin (no path, query or credentials) and fixed words.
         EngineEvent::ProviderUsageRouted { usage } => EngineEvent::ProviderUsageRouted { usage },
+        // Holds no provider text.
+        EngineEvent::AccountSignal { signal } => EngineEvent::AccountSignal { signal },
         EngineEvent::GoalUpdated { goal } => EngineEvent::GoalUpdated {
             goal: redact_goal(redact, goal),
         },

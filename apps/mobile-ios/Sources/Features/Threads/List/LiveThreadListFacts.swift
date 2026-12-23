@@ -68,6 +68,12 @@ final class LiveThreadListFacts: @unchecked Sendable {
     private var repositoryRootsByEnv: [String: [String: String]] = [:]
     private var programsByEnv: [String: [String: TerminalProgramState]] = [:]
     private var unreadMarks = ThreadManualUnreadMarks.shared
+    private var worktreesFromRemoteByEnv: [String: Bool] = [:]
+    private var mismatchByEnv: [String: HostProtocolMismatch] = [:]
+    /// The questions of each computer that may be closed without an answer. A computer is a key once its inbox arrived.
+    private var dismissibleByEnv: [String: Set<String>] = [:]
+    private var remoteForkEnvs: Set<String> = []
+    private var projectDefaultsByEnv: [String: [String: NewTaskProjectDefault]] = [:]
 
     var manualUnread: ThreadManualUnreadMarks {
         get { lock.withLock { unreadMarks } }
@@ -78,6 +84,11 @@ final class LiveThreadListFacts: @unchecked Sendable {
     func record(frameType: String, root: [String: Any], environmentID: String, terminalNodeID: String?) {
         switch frameType {
         case "projects": recordProjects(root, environmentID: environmentID)
+        case "phone_hello": lock.withLock { mismatchByEnv[environmentID] = HostProtocolMismatch(phoneHello: root) }
+        case "host_status": lock.withLock {
+            if root["remoteSideChatFork"] as? Bool == true { remoteForkEnvs.insert(environmentID) } else { remoteForkEnvs.remove(environmentID) }
+        }
+        case "settings": recordSettings(root, environmentID: environmentID)
         case "terminal_status": recordTerminalStatus(root, environmentID: environmentID, nodeID: terminalNodeID)
         default: break
         }
@@ -87,6 +98,11 @@ final class LiveThreadListFacts: @unchecked Sendable {
         lock.withLock {
             repositoryRootsByEnv.removeValue(forKey: environmentID)
             programsByEnv.removeValue(forKey: environmentID)
+            worktreesFromRemoteByEnv.removeValue(forKey: environmentID)
+            projectDefaultsByEnv.removeValue(forKey: environmentID)
+            mismatchByEnv.removeValue(forKey: environmentID)
+            dismissibleByEnv.removeValue(forKey: environmentID)
+            remoteForkEnvs.remove(environmentID)
         }
     }
 
@@ -101,7 +117,33 @@ final class LiveThreadListFacts: @unchecked Sendable {
             roots["\(environmentID):\(id)"] = path
         }
         lock.withLock { repositoryRootsByEnv[environmentID] = roots }
+        recordProjectDefaults(projects, environmentID: environmentID)
     }
+
+    // MARK: New Task defaults
+
+    /// Also called with the projects of a machine that is reached through another one.
+    func recordProjectDefaults(_ projects: [[String: Any]], environmentID: String) {
+        var defaults: [String: NewTaskProjectDefault] = [:]
+        for project in projects {
+            guard let id = Self.text(project["id"]) else { continue }
+            defaults[id] = NewTaskProjectDefault(wire: project["defaultModelSelection"] as? [String: Any])
+        }
+        lock.withLock { projectDefaultsByEnv[environmentID] = defaults }
+    }
+
+    func projectDefault(environmentID: String, projectID: String) -> NewTaskProjectDefault? {
+        lock.withLock { projectDefaultsByEnv[environmentID]?[projectID] }
+    }
+
+    /// A relayed settings frame names the machine it is about.
+    private func recordSettings(_ root: [String: Any], environmentID: String) {
+        guard let value = (root["settings"] as? [String: Any])?["newWorktreesStartFromOrigin"] as? Bool else { return }
+        let owner = Self.text((root["machine"] as? [String: Any])?["nodeId"]) ?? environmentID
+        lock.withLock { worktreesFromRemoteByEnv[owner] = value }
+    }
+
+    func startsNewWorktreesFromRemote(environmentID: String) -> Bool? { lock.withLock { worktreesFromRemoteByEnv[environmentID] } }
 
     /// Each project's repository root on its machine, by `"<envID>:<projectID>"`.
     func repositoryRoots() -> [String: String] {
@@ -124,6 +166,24 @@ final class LiveThreadListFacts: @unchecked Sendable {
     }
 
     private static func terminalKey(_ id: String, nodeID: String?) -> String { "\(nodeID ?? "")::\(id)" }
+
+    // MARK: Hosts and Inbox
+
+    func protocolMismatch(environmentID: String) -> HostProtocolMismatch? { lock.withLock { mismatchByEnv[environmentID] } }
+
+    /// The computer creates forks of threads on machines behind it.
+    func forksRemoteThreads(environmentID: String) -> Bool { lock.withLock { remoteForkEnvs.contains(environmentID) } }
+
+    /// Web's rule (inbox/feed.ts): every question that can be answered, except a resend hold, for which the host refuses cancel.
+    static func canDismiss(_ item: InboxDecisionItem, wire: [String: Any]) -> Bool {
+        item.canOperate && item.kind == .userInput && (wire["kind"] as? String)?.lowercased() != "resend"
+            && (wire["pending"] as? [String: Any])?["dismissible"] as? Bool != false
+    }
+
+    /// Called with each complete inbox. A reconnect keeps the last one.
+    func recordInbox(dismissible: Set<String>, environmentID: String) { lock.withLock { dismissibleByEnv[environmentID] = dismissible } }
+    func hasInbox(environmentID: String) -> Bool { lock.withLock { dismissibleByEnv[environmentID] != nil } }
+    func isDismissible(inboxItemID: String) -> Bool { lock.withLock { dismissibleByEnv.values.contains { $0.contains(inboxItemID) } } }
 
     // MARK: Search matches
 

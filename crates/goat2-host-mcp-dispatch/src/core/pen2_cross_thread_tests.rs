@@ -435,15 +435,15 @@ async fn pen2_full_access_person_turn_allows_local_and_remote_read_send_wait_dif
         &launched,
         "owner-mention-turn",
         "Check this thread on mbp-hub and reply to it",
-        Some(vec![ComposerContextRecord::Thread {
-            mention_id: "thread_1".into(),
-            thread_id: remote_target.as_str().to_owned(),
-            title: Some("Hub Thread".into()),
-            machine: Some(MachineRef {
+        Some(vec![ComposerContextRecord::thread(
+            "thread_1",
+            remote_target.as_str().to_owned(),
+            Some("Hub Thread"),
+            Some(MachineRef {
                 node_id: HUB_NODE.into(),
                 name: "mbp-hub".into(),
             }),
-        }]),
+        )]),
     )
     .await;
     let caller = active_caller(&win, &launched, run_id, ThreadKind::User);
@@ -499,6 +499,14 @@ async fn pen2_full_access_person_turn_allows_local_and_remote_read_send_wait_dif
         send_remote.is_ok(),
         "remote thread.send failed: {send_remote:?}"
     );
+    if let SurfaceResult::Ok { value, .. } = &send_remote {
+        // The peer's receipt names no title, kind or bot. The preview is this machine's own text.
+        assert_eq!(
+            value["messagePreview"],
+            "Status update from Windows Full Access person turn"
+        );
+        assert_eq!(value.get("targetKind"), None);
+    }
 
     // 4. Local thread.send succeeds (passes BOTH thread_send.rs AND recipient accept.rs!).
     let send_local = win
@@ -585,6 +593,10 @@ async fn pen2_full_access_person_turn_allows_local_and_remote_read_send_wait_dif
     for (path, args) in [
         ("skill.list", json!({ "scope": "global" })),
         ("secret.list", json!({})),
+        (
+            "secret.fetch",
+            json!({"secret":"K", "url":"https://api.example.com/", "headers":{"Authorization":"Bearer {{secret}}"}}),
+        ),
     ] {
         let res = crate::mcp::control_extended::handle_host(&win, &caller, path, args)
             .await

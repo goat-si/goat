@@ -32,6 +32,7 @@ import {
   buildInboxEntries,
   decisionAge,
   extractDecisionView,
+  isOwnerMachineOnlyRequest,
   itemKindLabel,
   liveRequestForItem,
   nextSelectionAfterResolve,
@@ -40,6 +41,7 @@ import {
   type InboxFilter,
 } from "./inboxModel";
 import { inboxSourceAtom } from "./source";
+import { releaseHeldAnswers } from "./uncertainAnswers";
 import { InboxDetailLoadingSkeleton, humanizeInboxReason } from "./InboxStates";
 import "./inbox.css";
 import "../motion/microMotion.css";
@@ -132,13 +134,15 @@ function SelectedItemDetail({
   // The request this card shows, kept while it is open: a newer ask of the same thread never replaces it mid-answer.
   const [shownRequestId, setShownRequestId] = useState<string | null>(null);
   const mountedRef = useRef(true);
-  // ratchet-allow react-effect-hooks -- guards async submission state updates if the user switches away mid-request
+  const itemThreadId = meta.threadId;
+  // ratchet-allow react-effect-hooks -- guards async submission state updates if the user switches away mid-request, and lets a reopened card answer afresh
   useEffect(() => {
     mountedRef.current = true;
+    releaseHeldAnswers(itemThreadId);
     return () => {
       mountedRef.current = false;
     };
-  }, []);
+  }, [itemThreadId]);
 
   const card: ThreadCard | undefined = live.card ?? source.cards[meta.threadId];
   const title = shell?.title || card?.title || item.routing.threadTitle || t("inbox.untitledThread");
@@ -155,6 +159,8 @@ function SelectedItemDetail({
   const requestId = liveOpen?.requestId ?? shownRequestId ?? meta.requestId;
   if (liveOpen !== null && liveOpen.requestId !== shownRequestId) setShownRequestId(liveOpen.requestId);
   const error = failure?.requestId === requestId ? failure.message : null;
+  // The other machine refuses this answer from anywhere but its own app: show what it asks, with no live controls.
+  const ownerOnlyMachine = machineName !== null && isOwnerMachineOnlyRequest(requestId) ? machineName : null;
 
   const effectiveDock =
     live.openDock ??
@@ -179,7 +185,7 @@ function SelectedItemDetail({
           threadId: meta.threadId,
           machine: meta.machine,
           card,
-          requestId: meta.requestId,
+          requestId,
           hostRequestKind: meta.hostItem?.pending?.approval?.kind,
           liveApprovals: effectiveDock?.approvals ?? [],
           summary: item.request.detail ?? meta.hostItem?.title,
@@ -195,14 +201,14 @@ function SelectedItemDetail({
       | { readonly outcome: "decided"; readonly optionId: string },
     requestIdOverride?: string,
   ) => {
-    if (submitting) return;
+    if (submitting || ownerOnlyMachine !== null) return;
     const hostHasAuthRequestId =
       meta.hostItem === undefined ||
       Boolean(meta.hostItem.pending?.requestId?.trim()) ||
       Boolean(meta.hostItem.dock?.requestId?.trim());
     if (
       requestIdOverride === undefined &&
-      decisionView === null &&
+      (decisionView === null || decisionView.truncated) &&
       liveOpen === null &&
       (meta.truncated || !hostHasAuthRequestId)
     ) {
@@ -230,7 +236,9 @@ function SelectedItemDetail({
     onResolved(item.id);
   };
 
-  const disabled = !source.connected;
+  const disabled = !source.connected || ownerOnlyMachine !== null;
+  // A choice belongs to one request: another machine's item keeps its id when its thread asks again.
+  const requestKey = item.id + "\0" + requestId;
   // Preserve #6023 offline isolation: never render cached private request details while disconnected.
   if (!source.connected) {
     return (
@@ -326,9 +334,19 @@ function SelectedItemDetail({
             </div>
           ) : null}
 
+          {ownerOnlyMachine !== null ? (
+            <div
+              role="status"
+              data-inbox-owner-only=""
+              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-well)] px-3.5 py-2.5 text-[max(12px,0.75rem)] text-foreground/85"
+            >
+              {t("inbox.answerOnMachine", { machine: ownerOnlyMachine })}
+            </div>
+          ) : null}
+
           {decisionView ? (
             <DecisionCardBody
-              key={item.id}
+              key={requestKey}
               decision={decisionView}
               threadId={meta.threadId}
               cwd={threadCwd}
@@ -344,7 +362,7 @@ function SelectedItemDetail({
             <CodexHooksInboxPanel
               key={item.id}
               target={codexHooks}
-              requestId={codexHooks.requestId ?? meta.requestId}
+              requestId={codexHooks.requestId ?? requestId}
               createdAt={item.createdAt}
               nowMs={nowMs}
               submitting={submitting}
@@ -354,8 +372,9 @@ function SelectedItemDetail({
             />
           ) : item.kind === "approval" ? (
             <ApprovalCardBody
-              key={item.id}
+              key={requestKey}
               item={item}
+              requestId={requestId}
               threadId={meta.threadId}
               liveDock={effectiveDock}
               createdAt={item.createdAt}
@@ -368,8 +387,7 @@ function SelectedItemDetail({
             />
           ) : item.kind === "user_input" ? (
             <QuestionCardBody
-              // A choice belongs to one request: another machine's item keeps its id when its thread asks again.
-              key={item.id + "\0" + requestId}
+              key={requestKey}
               item={item}
               requestId={requestId}
               threadId={meta.threadId}

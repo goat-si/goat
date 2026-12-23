@@ -1,4 +1,4 @@
-import { migratingStorage } from "@goat2/client-runtime/storage-migration";
+import { migratingStorage } from "@goat2/client/runtime/storageMigration";
 import * as Schema from "effect/Schema";
 import * as Record from "effect/Record";
 import { useSyncExternalStore } from "react";

@@ -17,7 +17,8 @@ public enum LiveVoiceV2Wire {
     public static let maxClientFrameBytes = 32 * 1024, maxServerFrameBytes = 256 * 1024
     public static let maxIdScalars = 256, maxTextScalars = 8_192, maxSdpScalars = 65_536, maxCards = 64
     public static let maxSafeWireInteger: UInt64 = 9_007_199_254_740_991
-    public static let capabilitiesTimeoutMs: UInt64 = 10_000, sessionStartTimeoutMs: UInt64 = 15_000, controlTimeoutMs: UInt64 = 15_000, ttsTimeoutMs: UInt64 = 25_000
+    /// The computer gives a provider 35 s to answer a start (realtime/http.rs), so the phone waits a little longer.
+    public static let capabilitiesTimeoutMs: UInt64 = 10_000, sessionStartTimeoutMs: UInt64 = 40_000, socketOpenTimeoutMs: UInt64 = 15_000, controlTimeoutMs: UInt64 = 15_000, ttsTimeoutMs: UInt64 = 25_000
 
     private static let sharedRustCodec = RustLiveVoiceSessionBridge(environmentID: "codec")
 

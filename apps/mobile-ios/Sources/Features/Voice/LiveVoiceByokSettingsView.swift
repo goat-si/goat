@@ -44,7 +44,7 @@ public struct LiveVoiceByokSettingsView: View {
                         choiceChip(
                             label: option.displayName,
                             selected: viewModel.settings.hearingProvider == option,
-                            disabled: viewModel.isBusy || !viewModel.isHearingProviderReady(option)
+                            disabled: !viewModel.canChangeSettings || !viewModel.isHearingProviderReady(option)
                         ) { Task { await viewModel.selectHearingProvider(option) } }
                     }
                 }
@@ -65,7 +65,7 @@ public struct LiveVoiceByokSettingsView: View {
                         choiceChip(
                             label: option.displayName,
                             selected: viewModel.settings.speakingProvider == option,
-                            disabled: viewModel.isBusy || !viewModel.isSpeakingProviderReady(option)
+                            disabled: !viewModel.canChangeSettings || !viewModel.isSpeakingProviderReady(option)
                         ) { Task { await viewModel.selectSpeakingProvider(option) } }
                     }
                 }

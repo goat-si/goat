@@ -256,7 +256,32 @@ export class FakeProactiveStore {
       createdAtMs: nowMs - 45 * 60_000,
     });
     this.seedDemoBriefing(nextSettings, nowMs, botId, demoThreadId, "schedule");
-    return nextSettings;
+    const at = (minutes: number) => nowMs - minutes * 60_000;
+    this.pushAudit({
+      botId,
+      runKind: "contextual_nudge",
+      triggerKind: "event",
+      outcome: "surfaced",
+      tokenCostEst: 0,
+      sources: ["channel_change"],
+      detail: "Started watching Slack #releases (chosen by GOAT)",
+      createdAtMs: at(30),
+    });
+    return {
+      ...nextSettings,
+      mutedChannels: ["slack:C08SUPPORT"],
+      sources: {
+        ...nextSettings.sources,
+        slackEnabled: true,
+        slackChannelIds: ["C08RELEASE", "C08INCIDENT", "C08SUPPORT"],
+        channelsChosen: ["slack"],
+        channels: [
+          { source: "slack", id: "C08RELEASE", connectionId: "studio", name: "releases", addedBy: "bot", addedAtMs: at(30) },
+          { source: "slack", id: "C08INCIDENT", connectionId: "studio", name: "incidents", addedBy: "bot", addedAtMs: at(30) },
+          { source: "slack", id: "C08SUPPORT", connectionId: "studio", name: "customer-support", addedBy: "person", addedAtMs: at(20) },
+        ],
+      },
+    };
   }
 
   handleAction(

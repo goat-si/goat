@@ -25,6 +25,12 @@ export interface GoatThreadCall {
   /** The peer's node id when the call ran on another machine over Pen 2 (the result's peerNodeId). */
   readonly nodeId: string | null;
   readonly title: string | null;
+  /** thread.send: the text it sent, from the call's own input. */
+  readonly sentText: string | null;
+  /** thread.send: the host's own one-line preview, with secrets taken out. It goes before one made from sentText. */
+  readonly messagePreview: string | null;
+  /** The bot whose own chat it reached, when the host names it (never a thread a bot started). */
+  readonly bot: { readonly botId: string; readonly name: string } | null;
   /**
    * Whether the result read here is the whole result, so host and nodeId say where the threads are. The host keeps a
    * tool's output out of the log (thread-store blob.rs prepare_item, outputOmitted) and the timeline gets only its
@@ -101,6 +107,8 @@ export function goatThreadCallOfItem(
   if (threadIds.length === 0) return null;
   const first = records[0] ?? {};
   const nodeId = text(first.peerNodeId);
+  // The live result says targetBotId; the log's compact copy (outputMeta.threads) says botId.
+  const botId = text(first.targetBotId) ?? text(first.botId);
   return {
     kind,
     entryId,
@@ -110,6 +118,9 @@ export function goatThreadCallOfItem(
     host: kind === "send" || nodeId !== null ? text(first.host) : null,
     nodeId,
     title: text(args.title) ?? text(first.title),
+    sentText: kind === "send" ? text(args.text) : null,
+    messagePreview: kind === "send" ? text(first.messagePreview) : null,
+    bot: kind === "send" && botId !== null ? { botId, name: text(first.targetBotName) ?? text(first.botName) ?? botId } : null,
     placed: item.outputOmitted !== true,
   };
 }

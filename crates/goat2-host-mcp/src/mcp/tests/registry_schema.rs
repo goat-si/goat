@@ -567,6 +567,7 @@ fn registry_schema_fields_match_structs() {
             "skill.list" => fields::<control_extended::SkillListArgs>(e),
             "skill.set_enabled" => fields::<control_extended::SkillSetEnabledArgs>(e),
             "secret.list" => fields::<control_extended::SecretListArgs>(e),
+            "secret.fetch" => fields::<control_extended::SecretFetchArgs>(e),
             "channel.list" => fields::<control_extended::ChannelListArgs>(e),
             "channel.status" => fields::<control_extended::ChannelStatusArgs>(e),
             "worktree.status" => fields_host::<part5_ops::WorktreeStatusArgs>(e),

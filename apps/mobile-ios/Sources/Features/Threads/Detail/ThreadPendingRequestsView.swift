@@ -85,16 +85,7 @@ public struct ThreadPendingRequestsView: View {
                     if let secret = secrets[safe: min(secretIndex, secrets.count - 1)] {
                         VStack(spacing: 8) {
                             ThreadPendingPagerBar(label: "Pending secrets", index: $secretIndex, count: secrets.count)
-                            ThreadSecretRequestCardView(
-                                card: secret,
-                                isSubmitting: viewModel.isDecisionBusy(secret.decisionID),
-                                onSubmit: { submission in
-                                    await viewModel.submitSecretRequest(decisionID: secret.decisionID, submission: submission)
-                                },
-                                onDecline: {
-                                    await viewModel.declineSecretRequest(decisionID: secret.decisionID)
-                                }
-                            )
+                            SecretRequestDock(viewModel: viewModel, card: secret).id(secret.decisionID)
                         }
                         .threadFeedTapExcluded()
                     }
@@ -167,7 +158,11 @@ public struct ThreadPendingRequestsView: View {
             // Requests that go away pull the pager back into range.
             .onChange(of: approvals.count) { _, count in approvalIndex = min(approvalIndex, max(0, count - 1)) }
             .onChange(of: questions.count) { _, count in questionIndex = min(questionIndex, max(0, count - 1)) }
-            .onChange(of: secrets.count) { _, count in secretIndex = min(secretIndex, max(0, count - 1)) }
+            // A secret request answered elsewhere must not swap the one on screen, or its open form would close.
+            .onChange(of: secrets.map(\.decisionID)) { old, new in
+                let shown = old[safe: min(secretIndex, old.count - 1)]
+                secretIndex = shown.flatMap(new.firstIndex(of:)) ?? min(secretIndex, max(0, new.count - 1))
+            }
             .onChange(of: handoffs.count) { _, count in handoffIndex = min(handoffIndex, max(0, count - 1)) }
             }
         }
@@ -303,6 +298,7 @@ struct ThreadPendingApprovalCard: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            if let codeCell = approval.codeCell { ThreadCodeCellApprovalView(approval: codeCell) }
             if !approval.canRespond {
                 Text("The provider process for this request is no longer available. Interrupt or restart the run to continue.")
                     .font(.subheadline)

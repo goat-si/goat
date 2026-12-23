@@ -768,6 +768,7 @@ fn retina_2x_drag_cursor_math_uses_window_points_not_double_scaled_pixels() {
         basis,
         pixel_width: 1600.0,
         pixel_height: 1200.0,
+        delivered: None,
         scale: 2.0,
         capture_id: Some("cap-retina".into()),
         point_basis: None,

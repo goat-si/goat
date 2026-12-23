@@ -9,23 +9,23 @@ public enum QueuedMessagePresentation {
         acknowledged: Bool = false,
         formatTime: (Date) -> String = Self.defaultTimeFormatter
     ) -> String {
-        acknowledged ? formatTime(entry.createdAt) : "Pending"
+        acknowledged ? formatTime(entry.createdAt) : ThreadDetailCopy.pending()
     }
 
-    public static func waitReasonText(for reason: OutboxMessageWaitReason?) -> String? {
+    public static func waitReasonText(for reason: OutboxMessageWaitReason?, machine: String? = nil, locale: Locale? = nil) -> String? {
         guard let reason else { return nil }
         switch reason {
         case .offline:
-            return "Waiting for connection"
+            return ThreadDetailCopy.waitingForConnection(locale)
         case .uploadRetryExhausted:
-            return "Attachment upload failed. Retry to send this message."
+            return ThreadDetailCopy.uploadFailed(locale)
         case .planUnavailable(let machine):
-            return "Plan mode isn't available for this engine on \(machine). Switch to Build, then send again."
+            return ThreadDetailCopy.planUnavailable(on: machine, locale)
         case .serverReason(let text):
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
         case .deliveryUncertain:
-            return "Delivery uncertain"
+            return ThreadDetailCopy.unconfirmed(by: machine, locale)
         case .conflict(let message):
             let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
@@ -44,10 +44,22 @@ public enum QueuedMessagePresentation {
     }
 }
 
+private struct ThreadMachineNameKey: EnvironmentKey { static let defaultValue: String? = nil }
+
+extension EnvironmentValues {
+    /// The computer that runs the thread on screen.
+    var threadMachineName: String? {
+        get { self[ThreadMachineNameKey.self] }
+        set { self[ThreadMachineNameKey.self] = newValue }
+    }
+}
+
 /// The wait reason under a queued message and, for a failed upload, Retry (RN PendingMessageWaitReason.tsx:62-139).
 /// The feed's message footer already shows "Pending", so the queued bubble adds only this.
 public struct QueuedMessageWaitReasonView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var environmentLocale
+    @Environment(\.threadMachineName) private var machineName
     public let entry: OutboxMessageEntry
     public let onRetry: (() -> Void)?
 
@@ -58,8 +70,9 @@ public struct QueuedMessageWaitReasonView: View {
 
     public var body: some View {
         let metaColor = ThreadRNFeedStyle.footerSecondaryInk(for: palette).color
+        let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale)
         VStack(alignment: .trailing, spacing: 4) {
-            if let reasonText = QueuedMessagePresentation.waitReasonText(for: entry.waitReason) {
+            if let reasonText = QueuedMessagePresentation.waitReasonText(for: entry.waitReason, machine: machineName, locale: locale) {
                 Text(reasonText)
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(metaColor)
@@ -67,7 +80,7 @@ public struct QueuedMessageWaitReasonView: View {
 
                 if entry.waitReason == .deliveryUncertain { UncertainDeliveryActionsView(onResend: onRetry) }
                 if QueuedMessagePresentation.offersRetry(for: entry.waitReason), let onRetry {
-                    Button("Retry", action: onRetry)
+                    Button(GoatL10n.string(.actionRetry, locale: locale), action: onRetry)
                         .font(GoatTokens.Typography.caption.weight(.medium))
                         .foregroundStyle(palette.foreground.color)
                         .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)

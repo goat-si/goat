@@ -2,20 +2,16 @@ import Foundation
 
 /// EN/KO localization for opening a thread TUI terminal (`terminal_open_tui`, `U-P1-4`).
 public enum TerminalTuiL10n {
-    private static func pick(_ en: String, ko: String, locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
-    }
-
     public static func openTuiTitle(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Open TUI", ko: "TUI 열기", locale: locale)
+        TerminalL10n.string(.openTui, locale: locale)
     }
 
     public static func openTuiSubtitle(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Launch the interactive CLI session for this thread", ko: "이 스레드의 대화형 CLI 세션을 열어요", locale: locale)
+        TerminalL10n.string(.openTuiSubtitle, locale: locale)
     }
 
     public static func openTuiFailed(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Could not open TUI terminal.", ko: "TUI 터미널을 열 수 없었어요.", locale: locale)
+        TerminalL10n.string(.openTuiFailed, locale: locale)
     }
 }
 

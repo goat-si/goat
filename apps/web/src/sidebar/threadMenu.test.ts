@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toastManager } from "../components/ui/toast.tsx";
 import { DEFAULT_CLIENT_SETTINGS, type ContextMenuItem } from "@goat2/contracts";
-import { resolveSnoozePresets } from "@goat2/client-runtime/state/thread-settled";
+import { resolveSnoozePresets } from "@goat2/client/snooze-presets";
 import { parseScopedThreadLinkToken, parseThreadLinkHref } from "~/lib/threadLinks.ts";
 import { formatShortTimestamp } from "../timestampFormat.ts";
 import { __setClientSettingsForTests } from "../hooks/useSettings.ts";

@@ -5,7 +5,7 @@ import type { AgentCursorSnapshot, HostFrame, PreviewFrameEvent, StorageCleanupR
 import type { AgentCursorFrameEvent } from "./clientSharedTypes.ts";
 import { isStaleCardUpdate } from "./cardSync.ts";
 import { presentFenced } from "./deriveThread.ts";
-import type { BrowserOwnerFrame } from "./threadCommands.ts";
+import type { BrowserOwnerFrame, BrowserOwnersCaughtUpFrame } from "./threadCommands.ts";
 import { threadKey } from "./threadIdentity.ts";
 import type { VcsBranchUpdateEvent, VcsStatusUpdateEvent } from "./watchCommands.ts";
 import { TERMINAL_INPUT_OVERFLOW, type FrameOf } from "./wire.ts";
@@ -15,19 +15,19 @@ export type BrowserOwnerFeedFrame = FrameOf<HostFrame, "browser_tab_owner" | "br
 
 /**
  * Folds a browser tab owner frame of a thread's current subscription (viewSubId) into owners (by thread, then tab) and
- * ready (owner epoch by thread): "notify" when listeners hear it, "clear" when a malformed record drops the thread's
+ * ready (the marker that ended each thread's replay): "notify" when listeners hear it, "clear" when a malformed record drops the thread's
  * owners, "drop" when it is ignored (another subscription, another machine, an older sequence).
  */
 export function foldBrowserOwnerFrame(
   owners: Map<string, Map<string, BrowserOwnerFrame>>,
-  ready: Map<string, string | undefined>,
+  ready: Map<string, BrowserOwnersCaughtUpFrame>,
   frame: BrowserOwnerFeedFrame,
   viewSubId: string | null | undefined,
 ): "notify" | "clear" | "drop" {
   if (viewSubId !== frame.subId) return "drop";
   if (frame.type === "browser_tab_owners_caught_up") {
     if (!owners.has(frame.threadId)) owners.set(frame.threadId, new Map());
-    ready.set(frame.threadId, frame.ownerEpoch);
+    ready.set(frame.threadId, frame);
     return "notify";
   }
   if (frame.machine !== undefined) return "drop";

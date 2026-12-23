@@ -75,6 +75,7 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
 
     var foregroundProbeTimeoutSeconds: TimeInterval { lock.withLock { probeTimeoutSeconds } }
     var hasActiveProbes: Bool { lock.withLock { !activeProbesByEnv.isEmpty } }
+    func isProbing(environmentID: String, socketID: String) -> Bool { lock.withLock { activeProbesByEnv[environmentID]?.socketID == socketID } }
     var hasActiveWatchdog: Bool { lock.withLock { watchdogWorkItem != nil } }
 
     func isEffectivelyBackgrounded(presenceVisible: Bool) -> Bool {
@@ -477,6 +478,10 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             self.cancelAllPendingDialsForFreshRace(reason: "network-changed")
             if isExpensive == false { self.recycleRelaySocketsForDirectRace() }
             self.retryOfflineMachinesOnReconnectQueue(reason: "network-changed")
+            // A socket opened over the old network can look connected and be dead. A probe that is already on its way decides sooner.
+            self.probeConnectedSocketsOnReconnectQueue(reason: "network-changed") { envID, socketID in
+                self.roamingState.isProbing(environmentID: envID, socketID: socketID)
+            }
             self.scheduleFailoverDeadlineTimerIfNeeded()
             self.armForegroundReconnectWatchdogIfNeeded()
         }

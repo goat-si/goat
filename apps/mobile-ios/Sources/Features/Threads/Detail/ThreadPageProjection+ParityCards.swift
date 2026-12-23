@@ -58,6 +58,7 @@ extension LiveGoatCoreClientProjections {
         let siteOrigin = (secretObj?["siteOrigin"] as? String)?.parityTrimmedNonEmpty
             ?? (itemObj?["siteOrigin"] as? String)?.parityTrimmedNonEmpty
             ?? (entry["siteOrigin"] as? String)?.parityTrimmedNonEmpty
+            ?? (secretObj?["origin"] as? String)?.parityTrimmedNonEmpty
         let status = ((itemObj?["secretStatus"] as? String)
             ?? (itemObj?["status"] as? String)
             ?? (entry["status"] as? String)
@@ -78,7 +79,8 @@ extension LiveGoatCoreClientProjections {
             delivery: delivery,
             siteOrigin: siteOrigin,
             canRespond: (entry["canRespond"] as? Bool) ?? true,
-            resolutionLabel: resolutionLabel
+            resolutionLabel: resolutionLabel,
+            vault: SecretVaultDetails.parse(secretObj ?? itemObj)
         )
     }
 
@@ -645,11 +647,12 @@ extension LiveGoatCoreClientProjections {
                 label: card.label.count >= (existing?.label.count ?? 0) ? card.label : (existing?.label ?? card.label),
                 reason: card.reason.isEmpty ? (existing?.reason ?? "") : card.reason,
                 placeholder: card.placeholder ?? existing?.placeholder,
-                requestKind: card.requestKind,
+                requestKind: card.requestKind == .value ? existing?.requestKind ?? .value : card.requestKind,
                 delivery: card.delivery ?? existing?.delivery,
                 siteOrigin: card.siteOrigin ?? existing?.siteOrigin,
                 canRespond: card.canRespond,
-                resolutionLabel: card.resolutionLabel ?? existing?.resolutionLabel
+                resolutionLabel: card.resolutionLabel ?? existing?.resolutionLabel,
+                vault: card.vault?.merged(over: existing?.vault) ?? existing?.vault
             )
             messages[idx] = messages[idx].replacing(secretRequest: merged)
             return

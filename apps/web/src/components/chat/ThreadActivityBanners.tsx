@@ -1,24 +1,25 @@
 import { webT } from "~/composer/webI18n";
-import { deriveProviderExtensionStatuses } from "@goat2/client-runtime/state/thread-execution";
-import type { ThreadStructure } from "@goat2/client-runtime/state/models";
+import { deriveProviderExtensionStatuses } from "@goat2/client/runtime/state/threadExecution";
+import type { ThreadStructure } from "@goat2/client/runtime/state/models";
 import type {
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderGoal,
   EnvironmentId,
   ThreadId,
 } from "@goat2/contracts";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import {
   HELD_TURN_STOP_NOTE,
   presentPendingBackgroundWork,
   presentProviderGoal,
   type RunStartHoldPresentation,
   type RunStopPresentation,
-} from "@goat2/client-runtime/state/thread-execution";
+} from "@goat2/client/runtime/state/threadExecution";
 import { childThreadInputsTitle } from "~/lib/threadState.ts";
 import {
   ClockIcon,
   GitBranchIcon,
+  LockIcon,
   MessageCircleIcon,
   ShieldQuestionIcon,
   TargetIcon,
@@ -59,19 +60,24 @@ export function withPiExtensionStatus(
 
 /** Subagents waiting on the user, unless the parent is itself waiting on them. */
 export function childInputBannerItem(input: {
-  readonly childThreadInputs: ReadonlyArray<EnvironmentThreadShell>;
+  readonly childThreadInputs: ReadonlyArray<EnvironmentThreadShell & { readonly needsSecret?: boolean }>;
   readonly parentAwaitingUser: boolean;
   readonly onOpenThread: (threadId: ThreadId, options: { environmentId: EnvironmentId }) => void;
 }): ComposerBannerStackItem | null {
   const { childThreadInputs, onOpenThread } = input;
   const first = childThreadInputs[0];
   if (!first || input.parentAwaitingUser) return null;
+  const allNeedSecrets = childThreadInputs.every((child) => child.needsSecret === true);
   return {
     id: `child-input:${first.id}`,
     variant: "info",
     priority: "activity",
-    icon: first.hasPendingApprovals ? <ShieldQuestionIcon /> : <MessageCircleIcon />,
-    title: childThreadInputsTitle(childThreadInputs),
+    icon: first.needsSecret ? <LockIcon /> : first.hasPendingApprovals ? <ShieldQuestionIcon /> : <MessageCircleIcon />,
+    title: allNeedSecrets
+      ? webT(childThreadInputs.length === 1 ? "childApprovals.secretOne" : "childApprovals.secretOther", {
+          count: childThreadInputs.length,
+        })
+      : childThreadInputsTitle(childThreadInputs),
     description: childThreadInputs.map((child, index) => (
       <Fragment key={child.id}>
         {index > 0 ? " " : null}
@@ -92,7 +98,11 @@ export function childInputBannerItem(input: {
         variant="ghost"
         onClick={() => onOpenThread(first.id, { environmentId: first.environmentId })}
       >
-        {first.hasPendingApprovals ? "Open approval" : "Open question"}
+        {first.needsSecret
+          ? webT("childApprovals.openSecret")
+          : first.hasPendingApprovals
+            ? "Open approval"
+            : "Open question"}
       </Button>
     ),
   };

@@ -47,7 +47,7 @@ import {
   useCheckpointRollbackStore,
   useCheckpointRetry,
 } from "../state/checkpointRollback.ts";
-import { projectGoat2Thread } from "./projectThread.ts";
+import { projectGoat2Thread } from "./testing/projectGoat2Thread.ts";
 import { V1I18n } from "../i18n.tsx";
 import { projectGoat2Lines } from "./projectThread.ts";
 import {

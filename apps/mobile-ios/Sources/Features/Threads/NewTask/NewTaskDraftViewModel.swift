@@ -42,6 +42,8 @@ public struct NewTaskDraftAttachment: Identifiable, Sendable, Equatable, Hashabl
 public enum NewTaskUnavailableModelReason: Sendable, Equatable {
     case disabledForProject
     case antigravityUnavailable
+    /// The account is signed out or its program is not installed; the text says what to do.
+    case providerNotReady(String)
 
     public var alertTitle: String {
         switch self {
@@ -49,6 +51,8 @@ public enum NewTaskUnavailableModelReason: Sendable, Equatable {
             return "Model turned off for this project"
         case .antigravityUnavailable:
             return "Antigravity model unavailable"
+        case .providerNotReady:
+            return GoatL10n.sourceText("This model is not available", ko: "사용할 수 없는 모델입니다")
         }
     }
 
@@ -58,6 +62,8 @@ public enum NewTaskUnavailableModelReason: Sendable, Equatable {
             return "Turn it back on from web or desktop, or choose another model."
         case .antigravityUnavailable:
             return "Set up Antigravity on web or desktop, or choose another model."
+        case .providerNotReady(let note):
+            return GoatL10n.sourceText("\(note). Or choose another model.", ko: "\(note). 또는 다른 모델을 선택하세요.")
         }
     }
 }
@@ -378,18 +384,6 @@ public final class NewTaskDraftViewModel {
         environmentModels?.traits ?? [:]
     }
 
-    public var unavailableModelReason: NewTaskUnavailableModelReason? {
-        guard isEnvironmentConnected else { return nil }
-        if let override = unavailableModelOverride { return override }
-        guard let envModels = environmentModels, let config = configuration else { return nil }
-        guard !envModels.models.contains(where: { $0.id == config.modelID }) else { return nil }
-        if config.modelID.localizedCaseInsensitiveContains("antigravity")
-            || config.modelLabel.localizedCaseInsensitiveContains("antigravity") {
-            return .antigravityUnavailable
-        }
-        return .disabledForProject
-    }
-
     public var draftNotice: String? {
         flow.draftNotices[draftId]
     }
@@ -469,47 +463,5 @@ public final class NewTaskDraftViewModel {
     public func syncFromStore() {
         storeRevision &+= 1
         syncFleetUploads()
-    }
-
-    // MARK: - Model resolution
-
-    private func resolveConfiguration() -> ComposerConfiguration? {
-        if let explicit = record?.configuration?.configuration {
-            return explicit
-        }
-        let envModels = environmentModels
-        let models = envModels?.models ?? []
-        if let defaultModelID = project?.defaultModelID {
-            if let option = models.first(where: { $0.id == defaultModelID && !$0.isUnavailable }) {
-                return configuration(for: option, traits: envModels?.traits[option.id])
-            }
-            if envModels == nil {
-                return ComposerConfiguration(modelID: defaultModelID, modelLabel: defaultModelID)
-            }
-        }
-        if let sticky = flow.store.stickyConfiguration?.configuration {
-            let inherited = withoutPersistence(sticky)
-            if envModels == nil || models.contains(where: { $0.id == inherited.modelID && !$0.isUnavailable }) {
-                return inherited
-            }
-        }
-        if let preferred = models.first(where: { envModels?.traits[$0.id]?.isDefault == true }) ?? models.first {
-            return configuration(for: preferred, traits: envModels?.traits[preferred.id])
-        }
-        return nil
-    }
-
-    private func configuration(for option: ComposerModelOption, traits: ComposerModelTraits?) -> ComposerConfiguration {
-        ComposerConfiguration(
-            modelID: option.id,
-            modelLabel: option.displayName,
-            effort: traits?.defaultEffort ?? ComposerConfiguration().effort
-        )
-    }
-
-    private func withoutPersistence(_ config: ComposerConfiguration) -> ComposerConfiguration {
-        var copy = config
-        copy.optionSelections.removeAll { $0.id == "persistenceMode" }
-        return copy
     }
 }

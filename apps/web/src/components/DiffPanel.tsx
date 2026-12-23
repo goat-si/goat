@@ -17,7 +17,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "~/lib/atomCommands.ts";
-import { safeErrorLogAttributes } from "@goat2/client-runtime/errors";
+import { safeErrorLogAttributes } from "@goat2/client/safe-error-log";
 import {
   CHECKPOINT_DIFF_TRUNCATED_MARKER,
   type ScopedThreadRef,

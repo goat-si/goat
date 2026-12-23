@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/shared/composerTrigger.ts
 //! Composer Markdown links for workspace files.
 
 /// Serializes a workspace file path into a canonical composer Markdown link

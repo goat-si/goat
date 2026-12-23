@@ -9,7 +9,7 @@ import { hasHostAnswerTimeout } from "./fleetHostHealthLinear.ts";
 /**
  * The host's storage budgets, restated from packages/contracts/src/memoryLimits.ts
  * (MEMORY_STORE_BUDGET_BYTES, MEMORY_STORE_TARGET_BYTES, and ORCHESTRATION_HISTORY_BUDGET_BYTES, which
- * hostStatus.ts names HOST_HISTORY_BUDGET_BYTES); a parity test in packages/client-runtime keeps
+ * hostStatus.ts names HOST_HISTORY_BUDGET_BYTES); a parity test in packages/shared keeps
  * them equal.
  */
 export const MEMORY_STORE_BUDGET_BYTES = 104_857_600;

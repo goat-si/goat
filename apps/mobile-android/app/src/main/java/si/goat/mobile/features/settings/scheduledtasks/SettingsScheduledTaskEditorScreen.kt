@@ -295,7 +295,7 @@ internal fun SettingsScheduledTaskEditorContent(
                         // RN SettingsScheduledTasksRouteScreen.tsx:1026-1030 (R14-B11).
                         item {
                             Text(
-                                stringResource(R.string.scheduled_tasks_webhook_schedule_read_only),
+                                stringResource(R.string.b25_task_webhook_read_only),
                                 modifier = Modifier.padding(horizontal = 4.dp),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.foregroundMuted,

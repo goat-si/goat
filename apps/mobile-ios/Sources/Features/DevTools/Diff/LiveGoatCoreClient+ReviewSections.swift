@@ -100,8 +100,9 @@ extension ThreadReviewSectionPayload {
         kind == .turn && id.hasPrefix("turn:") ? Int(id.dropFirst("turn:".count)) : nil
     }
 
-    /// Turn diffs count whitespace changes (RN useReviewSections.ts). The other scopes keep the host's default.
-    var ignoresWhitespace: Bool? { kind == .turn ? false : nil }
+    /// Turn diffs count whitespace changes (RN useReviewSections.ts), and so does a commit, which is shown as it was made.
+    /// The other scopes keep the host's default.
+    var ignoresWhitespace: Bool? { kind == .turn || isCommit ? false : nil }
 
     static func turnPlaceholder(_ ref: ThreadReviewTurnRef, fileCount: Int? = nil) -> ThreadReviewSectionPayload {
         ThreadReviewSectionPayload(

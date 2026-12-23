@@ -1,4 +1,4 @@
-//! P2-E: `service.register` through `Daemon::install(&ServicesLane)`: the verified-only gate, the `registered` answer
+//! P2-E: `service.register` through `Daemon::install(&ServicesLane)`: a client that skips the implementation check, the `registered` answer
 //! with the Rust marker, validation, replacement and its `replaced` notice, the eight-name cap, the holder's ops, a
 //! stalled holder's queue, and the end of a registration on stop.
 #![cfg(unix)]
@@ -14,7 +14,7 @@ use support::*;
 use tokio::io::AsyncWriteExt as _;
 
 #[tokio::test]
-async fn an_unverified_client_cannot_register() {
+async fn a_client_without_the_check_registers_too() {
     let s = scratch(&[]);
     let lane = ServicesLane::default();
     let _d = start(s.options(|_| {}), &[&lane]).await;
@@ -24,13 +24,13 @@ async fn an_unverified_client_cannot_register() {
             .as_bytes(),
     )
     .await;
-    assert_eq!(c.line().await, UNVERIFIED);
-    assert!(c.eof().await);
+    let j: serde_json::Value = serde_json::from_slice(&c.line().await).unwrap();
     assert_eq!(
-        lane.services().registrations(),
-        0,
-        "refused before any effect"
+        (j["t"].as_str(), j["impl"].as_str()),
+        (Some("registered"), Some("rust")),
+        "the marker tells a host on Go to drop it: {j}"
     );
+    assert_eq!(lane.services().registrations(), 1);
 }
 
 #[tokio::test]

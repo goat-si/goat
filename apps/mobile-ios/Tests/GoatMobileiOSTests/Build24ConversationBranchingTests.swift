@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import XCTest
+import os
 @testable import GoatMobileiOSCore
 
 /// Build 24 lane 7: Edit, Fork and < 1 / 2 > on a user message, as the web has them (#6159).
@@ -196,16 +197,22 @@ final class Build24ConversationBranchingTests: XCTestCase {
 
     func testForkLoadsEarlierMessagesWhenThePageStartsAtThePrompt() async throws {
         let host = try await makeHost()
+        // The thread screen also reads the lines behind its first page by itself. On a busy Mac they can arrive first.
+        let servesOlderPage = OSAllocatedUnfairLock(initialState: false)
         host.bridge.rpcResponder = { method, params in
             if method == "fork_thread" { return (true, #"{"forkedThread":{"threadId":"thr_fork"}}"#, nil) }
             guard method == "read_page" else { return (true, "{}", nil) }
             let before = LiveGoatCoreClientProjections.uint64Value(LiveGoatCoreClientProjections.parseJSONObject(params)?["before"])
             let isOlder = before.map { $0 <= 7 } ?? false
+            if isOlder, !servesOlderPage.withLock({ $0 }) { return (false, nil, "Not yet") }
             let lines = isOlder ? Array(Self.twoTurns.prefix(6)) : Array(Self.twoTurns.dropFirst(6))
             return (true, Self.json(["type": "page", "threadId": "thr-1", "lines": lines, "hasMore": !isOlder]), nil)
         }
         let vm = await openThread(host)
+        _ = await vm.opening.filling?.value
+        await vm.refreshBranchProjection()
         XCTAssertEqual(vm.messageForkPoint(forMessageID: "in_2"), .needsHistory)
+        servesOlderPage.withLock { $0 = true }
         let forked = await vm.forkBeforeMessage(id: "in_2", text: "Use SQLite")
         XCTAssertNotNil(forked)
         XCTAssertEqual(host.calls("fork_thread").first?["runId"] as? String, "run_1")
@@ -420,6 +427,22 @@ final class Build24ConversationBranchingTests: XCTestCase {
         }
     }
 
+    func testAnEditWithAKeyIsSentOnlyAfterThePersonAgrees() async throws {
+        let (host, vm, task) = try await openEdit(flags: ["conversationBranching": true]) { _, _ in nil }
+        defer { task.cancel() }
+        let secrets = ComposerSecretState.shared, text = "Use sk-" + ["Ab3De5Gh", "7Jk9Mn2P"].joined()
+        vm.branchState.rewindEditedText = text
+        let refused = await vm.sendRewindEdit()
+        XCTAssertNil(refused)
+        XCTAssertEqual(secrets.warning(in: vm.rewindSecretScope), .found)
+        XCTAssertTrue(host.calls("rewind_branch").isEmpty)
+        XCTAssertEqual(vm.branchState.rewindEditedText, text)
+        secrets.approve(text, in: vm.rewindSecretScope)
+        let sent = await vm.sendRewindEdit()
+        XCTAssertNotNil(sent)
+        XCTAssertEqual(host.calls("rewind_branch").count, 1)
+    }
+
     func testRestoringFilesSendsTheTurnAndTheHashOfThePlanThatWasShown() async throws {
         let (host, vm, task) = try await openEdit(flags: Self.restoring) { _, _ in nil }
         defer { task.cancel() }
@@ -432,7 +455,8 @@ final class Build24ConversationBranchingTests: XCTestCase {
         XCTAssertEqual(asked["checkpointId"] as? String, "turn:1")
         XCTAssertEqual(asked["dryRun"] as? Bool, true)
         let plan = try XCTUnwrap(vm.branchState.fileRestore.usablePlan)
-        XCTAssertEqual(plan, ThreadBranchRestorePlan(turn: 1, hash: Self.hash, added: 1, edited: 2, deleted: 0, overwrites: 1))
+        XCTAssertEqual([plan.turn, plan.added, plan.edited, plan.deleted, plan.overwrites], [1, 1, 2, 0, 1])
+        XCTAssertEqual(plan.hash, Self.hash)
         XCTAssertEqual(ThreadBranchL10n.plan(plan, Self.en),
                        "Files that change: 3 (1 added, 2 edited, 0 deleted). Edits made outside GOAT are overwritten in 1 of them.")
 

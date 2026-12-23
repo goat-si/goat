@@ -1812,6 +1812,8 @@ mod acp_local_and_antigravity_settings_tests {
             windows: vec![],
             status: None,
             status_detail: None,
+            credits: None,
+            reset_credits: None,
         };
         let ep = providers.usage_epoch("mcode-1");
         providers.record_probe_usage(&host, ep.wrapping_add(99), snap("2026-11-30T00:00:01Z"));
@@ -1961,6 +1963,8 @@ mod probe_full_usage_tests {
             }],
             status: None,
             status_detail: None,
+            credits: None,
+            reset_credits: None,
         }
     }
 
@@ -2169,6 +2173,8 @@ mod probe_full_usage_tests {
             windows: Vec::new(),
             status: Some(goat2_contracts::ProviderUsageStatus::Unavailable),
             status_detail: None,
+            credits: None,
+            reset_credits: None,
         }));
         providers.refresh(&host, Some("codex")).await.unwrap();
         let third = wire(&host).expect("the unavailable read of the new login");
@@ -2238,6 +2244,8 @@ mod probe_full_usage_tests {
             windows: Vec::new(),
             status: Some(goat2_contracts::ProviderUsageStatus::Unavailable),
             status_detail: None,
+            credits: None,
+            reset_credits: None,
         }));
         providers.refresh(&host, Some("codex")).await.unwrap();
         let u2b = wire_usage(&host).expect("unavailable probe must keep existing good usage");
@@ -2259,6 +2267,8 @@ mod probe_full_usage_tests {
                 windows: usage_snap("2026-11-30T01:30:00Z", 67.0).windows,
                 status: None,
                 status_detail: None,
+                credits: None,
+                reset_credits: None,
             },
         );
         factory.set_usage(ProbeUsageUpdate::Snapshot(usage_snap(

@@ -105,7 +105,7 @@ final class ThreadsViewModelTests: XCTestCase {
         await vm.perform(.delete, on: target, client: client, destinations: destinations, refresh: {})
         XCTAssertEqual(vm.deleteTarget?.id, "thr-pen-route")
         XCTAssertTrue(vm.deletionMessage(for: target.thread).hasSuffix(
-            "moves to Recently deleted. You can restore it for 7 days from Settings › Memory & Storage › Archived threads on your computer."))
+            "moves to Recently deleted. You can restore it for 7 days from Settings › Archived threads on this phone."))
         await vm.confirmDelete(client: client, refresh: {})
         let threads = try await client.loadWorkspaceSnapshot().threads
         XCTAssertFalse(threads.contains { $0.id == "thr-pen-route" })

@@ -46,7 +46,10 @@ public struct ArtifactViewerView: View {
             } else if model.artifact == nil {
                 gateScroll { gate }
             } else {
-                viewerScroll
+                switch model.previewLayout {
+                case .page: pagePreview
+                case .card: viewerScroll
+                }
                 bottomBar
             }
         }
@@ -57,8 +60,14 @@ public struct ArtifactViewerView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .sheet(item: $model.sheet) { sheet in
-            ArtifactViewerSheet(model: model, sheet: sheet, onDeleted: onDeleted)
-                .environment(\.goatPalette, palette)
+            Group {
+                if sheet == .edit {
+                    ArtifactEditorSheet(model: model)
+                } else {
+                    ArtifactViewerSheet(model: model, sheet: sheet, onDeleted: onDeleted)
+                }
+            }
+            .environment(\.goatPalette, palette)
         }
         .task(id: ConnectionKey(connected: connected, connecting: connecting)) {
             await model.start(connected: connected, connecting: connecting)
@@ -113,6 +122,22 @@ public struct ArtifactViewerView: View {
                 }
             }
         }
+    }
+
+    /// An HTML artifact from edge to edge. Only a copy read without its machine keeps the version line above it.
+    private var pagePreview: some View {
+        VStack(spacing: 0) {
+            if !connected, case .ready(_, .cached) = model.text {
+                metaRow
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            ArtifactContentView(model: model, connected: connected, connecting: connecting)
+                .opensLinksInApp(from: InAppWebLinkContext(environmentID: model.route.machineID))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .accessibilityIdentifier("artifact-viewer-page")
     }
 
     private var viewerScroll: some View {
@@ -232,8 +257,10 @@ public struct ArtifactViewerView: View {
 
     @ViewBuilder
     private var contentCard: some View {
-        let isBareChart = model.mode == .chart && !model.showSource
+        // A chart and a diagram bring a card of their own.
+        let isBareChart = (model.mode == .chart || model.mode == .mermaid) && !model.showSource
         ArtifactContentView(model: model, connected: connected, connecting: connecting)
+            .opensLinksInApp(from: InAppWebLinkContext(environmentID: model.route.machineID))
             .padding(isBareChart ? EdgeInsets(top: 16, leading: 0, bottom: 16, trailing: 0) : EdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16))
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(isBareChart ? Color.clear : palette.card.color)

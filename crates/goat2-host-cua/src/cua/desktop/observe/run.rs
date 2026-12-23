@@ -1,4 +1,17 @@
+use super::super::tree_state::DesktopTreeState;
 use super::*;
+
+/// The host's own diff of a whole tree against the last one the agent was shown, when that is the
+/// observation this read names as its base.
+fn diff_against_shown(
+    shown: Option<&host_diff::ShownTree>,
+    base_id: Option<&str>,
+    tree: &DesktopTreeState,
+) -> Option<host_diff::HostDiff> {
+    let base = shown.filter(|t| t.shown && Some(t.observation_id.as_str()) == base_id)?;
+    let current = host_diff::tree_rows(&tree.shown_text, &tree.shown)?;
+    host_diff::compare(&base.rows, &current, tree.shown_text.len()).ok()
+}
 
 /// v1 runDesktopObserve.
 pub async fn run_observe(
@@ -15,6 +28,11 @@ pub async fn run_observe(
     let depth = depth_arg(capture, args)?;
     // Any read starts the tree baseline over; only a whole read below sets it again.
     bound.full_rows = None;
+    let shown_tree = if capture {
+        None
+    } else {
+        bound.shown_tree.take()
+    };
     if !capture && args.contains_key("after") {
         return observe_page(driver, deps, bound, call, args);
     }
@@ -411,6 +429,16 @@ pub async fn run_observe(
             tree.clone()
         };
         let truncated_state = state.get("truncated") == Some(&Value::Bool(true));
+        // The driver sent the whole tree for a diff request: compare it here.
+        let whole_tree = !interactive
+            && !truncated_state
+            && !raw.cut
+            && state.get("degraded") != Some(&Value::Bool(true))
+            && limit == READ_BOUNDS[0];
+        let host_diff = (fallback_reason.is_some() && !window_switched && whole_tree)
+            .then(|| diff_against_shown(shown_tree.as_ref(), base_observation_id.as_deref(), &tree))
+            .flatten();
+        let is_diffed = is_diff || host_diff.is_some();
         let tree_text = match &depth_cut {
             Some(cut) => {
                 with_child_counts(&tree.shown_text, &cut.counts, raw.cut || truncated_state)
@@ -497,7 +525,17 @@ pub async fn run_observe(
         };
         let snapshot_id = string(state.get("snapshot_id")).map(str::to_owned);
         let snapshot_budget = snapshot_id.as_ref().map_or(0, |id| len(&json!(id)) + 12);
-        let shown_text = if is_diff {
+        let shown_text = if let Some(diff) = &host_diff {
+            let base = base_observation_id.as_deref().unwrap_or("");
+            if diff.text.is_empty() {
+                format!("no change since {base}; numbers as in that observation")
+            } else {
+                format!(
+                    "{}\nother numbers unchanged since {base}; observe({{diff:false}}) lists every current number",
+                    diff.text
+                )
+            }
+        } else if is_diff {
             let base = base_observation_id.as_deref().unwrap_or("");
             if current_status.as_deref() == Some("no_change") {
                 if numbers_changed {
@@ -553,18 +591,18 @@ pub async fn run_observe(
                 draft,
                 mode: if query.is_some() {
                     Mode::Query
-                } else if is_diff {
+                } else if is_diffed {
                     Mode::Diff
                 } else {
                     Mode::Full
                 },
-                base_observation_id: if is_diff {
+                base_observation_id: if is_diffed {
                     base_observation_id.clone()
                 } else {
                     None
                 },
-                prediffed: is_diff && base_observation_id.is_some(),
-                reset_reason: fallback_reason,
+                prediffed: is_diffed && base_observation_id.is_some(),
+                reset_reason: fallback_reason.filter(|_| host_diff.is_none()),
                 scope,
                 page: None,
                 tree_bytes: raw_budget.saturating_sub(snapshot_budget),
@@ -596,12 +634,30 @@ pub async fn run_observe(
             if !bound.diff_baseline {
                 bound.full_observation_id = None;
                 bound.structural_diff = false;
+            } else if host_diff.is_some() {
+                // The agent's numbers are those of the tree it was shown plus these changes.
+                bound.full_observation_id = base_observation_id.clone();
+                bound.structural_diff = true;
             } else if !is_diff {
                 bound.full_observation_id = Some(id.clone());
                 bound.structural_diff = false;
             } else if numbers_changed {
                 bound.structural_diff = true;
             }
+            let whole_read = query.is_none() && depth.is_none() && !interactive && !truncated;
+            bound.shown_tree =
+                (whole_read && !is_diff && state.get("degraded") != Some(&Value::Bool(true)))
+                    .then(|| host_diff::tree_rows(&tree.shown_text, &tree.shown))
+                    .flatten()
+                    .map(|rows| host_diff::ShownTree {
+                        observation_id: id.clone(),
+                        snapshot_id: snapshot_id.clone(),
+                        rows,
+                        text: string(observation.get("indexedText"))
+                            .unwrap_or("")
+                            .to_owned(),
+                        shown: false,
+                    });
             let reason = if state.get("degraded") == Some(&Value::Bool(true)) {
                 Some(DesktopReadReason::Degraded)
             } else if filtered {
@@ -691,6 +747,16 @@ pub async fn run_observe(
             }
             if let Some(snapshot) = snapshot_id {
                 value.insert("snapshot".into(), json!(snapshot));
+            }
+            let base_snapshot = match &host_diff {
+                Some(diff) => {
+                    value.insert("delta".into(), diff.counts());
+                    shown_tree.and_then(|base| base.snapshot_id)
+                }
+                None => since.clone().filter(|_| is_diff),
+            };
+            if let Some(base) = base_snapshot {
+                value.insert("baseSnapshotId".into(), json!(base));
             }
             if !reader.warnings.is_empty() {
                 value.insert("warnings".into(), json!(reader.warnings));
@@ -790,6 +856,7 @@ pub async fn run_observe(
             captured.shot_basis.clone(),
         );
         bound.latest_screenshot = Some(captured.shot_basis);
+        bound.latest_not_clickable = false;
         bound.points_stale = None;
         note_paint_freeze(bound, &state, &picture, &mut metadata);
     }

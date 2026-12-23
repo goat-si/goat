@@ -32,6 +32,8 @@ struct InboxExpandedBody: View {
         card.fixedSize(horizontal: false, vertical: true)
     }
 
+    private var links: InboxMarkdownLinks { InboxMarkdownLinks(routes: routes, threadID: item.threadID, machineID: item.machineID) }
+
     @ViewBuilder
     private var card: some View {
         if presentation != .row {
@@ -105,7 +107,8 @@ struct InboxExpandedBody: View {
                     .goatScaledFont(size: 12)
                     .foregroundStyle(palette.danger.color)
             }
-            if presentation == .row {
+            // A secret's own button opens the thread already.
+            if presentation == .row, item.kind != .secret || routes.answerSecretRequest == nil {
                 // RN secondary text link (InboxTabScreen.tsx:1574-1584); Focus has its own Open thread button.
                 Button(action: onOpenThread) {
                     Text(GoatL10n.string(.threadsOpen, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
@@ -233,9 +236,7 @@ struct InboxExpandedBody: View {
                             .goatScaledFont(size: 12, weight: .medium)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
-                    Text(question.question)
-                        .goatScaledFont(size: 14)
-                        .foregroundStyle(palette.foreground.color)
+                    InboxMarkdownText(markdown: question.question, links: links)
                     if canAnswer {
                         ForEach(Array(question.options.enumerated()), id: \.offset) { _, option in
                             questionOption(question: question, option: option)
@@ -253,16 +254,46 @@ struct InboxExpandedBody: View {
             if canAnswer {
                 InboxSubmitPill(
                     title: waitingTitle(idle: "Submit answers"),
-                    isEnabled: hasAnswer && !questionControlsDisabled
-                ) {
-                    Task {
-                        if await viewModel.submitAnswers(item: item, routes: routes) {
-                            await onRefresh()
+                    isEnabled: hasAnswer && !questionControlsDisabled,
+                    action: submitAnswers
+                )
+                if (client as? any InboxFirstAnswerReading)?.canDismissQuestion(itemID: item.id) == true {
+                    Button {
+                        Task {
+                            if await viewModel.dismissQuestion(item: item, using: client) { await onRefresh() }
                         }
+                    } label: {
+                        Text(GoatL10n.sourceText("Dismiss without answering", ko: "답변하지 않고 닫기", locale: locale))
+                            .goatScaledFont(size: 14, weight: .medium)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .disabled(questionControlsDisabled)
                 }
                 cannotOperateNote("This connection cannot submit answers.")
             }
+        }
+        .modifier(SecretTextWarning(
+            scope: SecretAnswerText.scope(item.id, in: "inbox"),
+            text: {
+                inboxAnswerPayload(for: item, selections: viewModel.questionSelections, customAnswers: viewModel.customAnswers)
+                    .map(SecretAnswerText.joined) ?? ""
+            },
+            onHide: {
+                for question in item.questions {
+                    let key = InboxViewModel.draftKey(itemID: item.id, questionID: question.id)
+                    viewModel.customAnswers[key] = viewModel.customAnswers[key].map(SecretAnswerText.withoutKeys)
+                }
+            },
+            onSend: submitAnswers
+        ))
+    }
+
+    private func submitAnswers() {
+        Task {
+            if await viewModel.submitAnswers(item: item, routes: routes) { await onRefresh() }
         }
     }
 
@@ -274,9 +305,7 @@ struct InboxExpandedBody: View {
                 .goatScaledFont(size: 17, weight: .bold)
                 .foregroundStyle(palette.foreground.color)
             if let context = decision?.context, !context.isEmpty {
-                Text(context)
-                    .goatScaledFont(size: 14)
-                    .foregroundStyle(palette.foregroundMuted.color)
+                InboxMarkdownText(markdown: context, isMuted: true, links: links)
             }
             ForEach(decision?.options ?? []) { option in
                 let isSelected = selected == option.id
@@ -336,21 +365,9 @@ struct InboxExpandedBody: View {
                     .goatScaledFont(size: 14)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
-            // The form appears only when the secret answer call exists (P4S3-07).
+            // The value is typed in the thread only, where its site and connection are checked.
             if routes.answerSecretRequest != nil {
-            secretFields(secret)
-                .disabled(secretDisabled)
-            // RN disables Save securely until the reply is complete (SecretRequestCard.tsx:288-304).
-            InboxSubmitPill(
-                title: waitingTitle(idle: "Save securely", busy: "Saving…"),
-                isEnabled: viewModel.canSaveSecret(item) && !secretDisabled
-            ) {
-                Task {
-                    if await viewModel.submitSecret(item: item, routes: routes, declined: false) {
-                        await onRefresh()
-                    }
-                }
-            }
+            SecretInboxThreadNote(openThread: onOpenThread)
             // RN footer row: shield + privacy note, then the text Decline button (SecretRequestCard.tsx:321-344).
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
@@ -517,45 +534,6 @@ struct InboxExpandedBody: View {
         }
         .buttonStyle(.plain)
         .disabled(questionControlsDisabled)
-    }
-
-    @ViewBuilder
-    private func secretFields(_ secret: InboxSecretRequest?) -> some View {
-        switch secret?.requestKind {
-        case .login:
-            InboxSecretField(placeholder: "Username", isSecure: false, text: secretBinding(\InboxViewModel.secretUsernames))
-            InboxSecretField(placeholder: "Password", isSecure: true, text: secretBinding(\InboxViewModel.secretPasswords))
-            InboxSecretField(
-                placeholder: "Authenticator setup key (optional)",
-                isSecure: true,
-                text: secretBinding(\InboxViewModel.secretAuthenticators)
-            )
-        case .card:
-            // RN CARD_FIELDS (SecretRequestCard.tsx:33-39); CVC is a secure field.
-            ForEach(InboxCardField.allCases) { field in
-                InboxSecretField(placeholder: field.label, isSecure: field == .cvc, text: cardBinding(field))
-            }
-        default:
-            InboxSecretField(
-                placeholder: secret?.placeholder ?? "Paste the secret",
-                isSecure: true,
-                text: secretBinding(\InboxViewModel.secretValues)
-            )
-        }
-    }
-
-    private func cardBinding(_ field: InboxCardField) -> Binding<String> {
-        Binding(
-            get: { viewModel.secretCardFields[item.id]?[field.rawValue] ?? "" },
-            set: { viewModel.secretCardFields[item.id, default: [:]][field.rawValue] = $0 }
-        )
-    }
-
-    private func secretBinding(_ keyPath: ReferenceWritableKeyPath<InboxViewModel, [String: String]>) -> Binding<String> {
-        Binding(
-            get: { viewModel[keyPath: keyPath][item.id] ?? "" },
-            set: { viewModel[keyPath: keyPath][item.id] = $0 }
-        )
     }
 }
 

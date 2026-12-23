@@ -4,10 +4,12 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
 
+use goat2_contracts::MESSAGE_PREVIEW_MAX_CHARS;
 use goat2_contracts::limits::{
-    TOOL_OUTPUT_BLOB_MAX_BYTES, TOOL_OUTPUT_EARLIER_MARKER, TOOL_OUTPUT_READ_MAX_BYTES,
-    TOOL_OUTPUT_TRUNCATED_MARKER,
+    CARD_TITLE_MAX_CHARS, TOOL_OUTPUT_BLOB_MAX_BYTES, TOOL_OUTPUT_EARLIER_MARKER,
+    TOOL_OUTPUT_READ_MAX_BYTES, TOOL_OUTPUT_TRUNCATED_MARKER,
 };
+use goat2_contracts::tool_output::thread_send_entry;
 use serde_json::Value;
 
 mod io;
@@ -569,8 +571,42 @@ fn ensure_compact_output_writable(meta: &mut goat2_contracts::CompactToolOutput)
     goat2_contracts::tool_output_meta::fit_compact_tool_output(meta);
 }
 
+/// A `thread.send` line keeps whom the message reached and a preview of it as one `outputMeta.threads`
+/// row, read from the result while the item still carries it ([thread_send_entry]). A result that is
+/// already off the line, or a row that is already there, changes nothing.
+fn attach_thread_send_target(
+    tool_name: Option<&str>,
+    input: &Value,
+    output: Option<&Value>,
+    meta: &mut Option<Box<goat2_contracts::CompactToolOutput>>,
+) {
+    if meta.as_deref().is_some_and(|m| m.threads.is_some())
+        || !goat2_contracts::is_thread_send_tool_call(tool_name, input)
+    {
+        return;
+    }
+    if let Some(entry) = output.and_then(thread_send_entry) {
+        meta.get_or_insert_default().threads = Some(vec![entry]);
+    }
+}
+
+/// Secrets leave the labels and the preview of every thread row whole, before each is cut to its
+/// length: a cut token can escape the rules.
+fn redact_thread_entries(meta: &mut goat2_contracts::CompactToolOutput) {
+    let clean = |field: &mut Option<String>, max: usize| {
+        *field = field.take().and_then(|text| {
+            goat2_contracts::single_line_text(&goat2_secret_redaction::redact_text(&text), max)
+        });
+    };
+    for entry in meta.threads.iter_mut().flatten() {
+        clean(&mut entry.title, CARD_TITLE_MAX_CHARS);
+        clean(&mut entry.bot_name, CARD_TITLE_MAX_CHARS);
+        clean(&mut entry.message_preview, MESSAGE_PREVIEW_MAX_CHARS);
+    }
+}
+
 /// Scrub secrets from `TurnItem.title`, `DynamicTool.tool_summary`, `output_meta.inner_calls`,
-/// and `output_meta.screen_run`. `goat_screen_run` is fail-closed: any secret in `screen_run.title`
+/// the labels and previews in `output_meta.threads`, and `output_meta.screen_run`. `goat_screen_run` is fail-closed: any secret in `screen_run.title`
 /// clears the title and resets the row title to `"Screen tool"`, and any secret in a target label
 /// drops that target.
 fn redact_item_metadata(item: &mut TurnItem) {
@@ -580,8 +616,13 @@ fn redact_item_metadata(item: &mut TurnItem) {
             input,
             tool_summary,
             output_meta,
+            output,
             ..
         } => {
+            attach_thread_send_target(tool_name.as_deref(), input, output.as_ref(), output_meta);
+            if let Some(meta) = output_meta.as_deref_mut() {
+                redact_thread_entries(meta);
+            }
             let is_screen = goat2_contracts::is_screen_tool_call(tool_name.as_deref(), input);
             if is_screen {
                 if let Some(title) = item.title.as_deref()

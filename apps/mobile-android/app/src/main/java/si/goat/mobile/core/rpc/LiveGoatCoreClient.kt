@@ -539,8 +539,19 @@ class LiveGoatCoreClient private constructor(
 
     override fun setActiveThreadPresence(environmentId: String, rawThreadId: String) = runtime.setActiveThreadPresence(environmentId, rawThreadId)
 
+    override fun enterThread(environmentId: String, rawThreadId: String, screen: Any) = runtime.enterThread(environmentId, rawThreadId, screen)
+
+    override fun leaveThread(environmentId: String, rawThreadId: String, screen: Any) {
+        if (runtime.leaveThread(environmentId, rawThreadId, screen)) leaveSurface(environmentId, rawThreadId)
+    }
+
+    override fun resubscribeThread(environmentId: String, rawThreadId: String) = runtime.resubscribeThread(environmentId, rawThreadId)
+
     override fun clearActiveThreadPresence(environmentId: String?, rawThreadId: String?) {
-        runtime.clearActiveThreadPresence(environmentId, rawThreadId)
+        if (runtime.clearActiveThreadPresence(environmentId, rawThreadId)) leaveSurface(environmentId, rawThreadId)
+    }
+
+    private fun leaveSurface(environmentId: String?, rawThreadId: String?) {
         val surface = lastForegroundSurface
         if (surface is NativeClientSurface.Thread && (environmentId == null || (surface.environmentId == environmentId && (rawThreadId == null || surface.threadId == rawThreadId)))) {
             lastForegroundSurface = NativeClientSurface.Workspace
@@ -650,7 +661,11 @@ class LiveGoatCoreClient private constructor(
         runtime.scheduleDrain()
     }
 
-    fun onNetworkAvailable() = runtime.retryOfflineHostsImmediately(reason = "network", supersedePending = false)
+    /** Wi-Fi to 5G and back: a connection of the old network still looks fine, so the connected ones are asked for an answer. */
+    fun onNetworkAvailable() {
+        runtime.retryOfflineHostsImmediately(reason = "network", supersedePending = false)
+        if (visible) runtime.probeConnectedSockets()
+    }
 
     override fun onUiHidden() {
         runtime.evictIdleThreadFlowsIfNeeded()

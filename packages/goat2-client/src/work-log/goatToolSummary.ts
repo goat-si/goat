@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/thread_control/tool_failure.rs
 export type GoatMcpToolSummaryAction =
   | "capabilities"
   | "delegate"

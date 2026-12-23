@@ -4,12 +4,12 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useState } from "react";
 import * as DateTime from "effect/DateTime";
+import { computerUseItemResult } from "@goat2/client/runtime/work-log/computerUse";
 import {
-  computerUseItemResult,
   computerUseObservedTarget,
   type ComputerUseRun,
   type ComputerUseRunStatus,
-} from "@goat2/client-runtime/work-log/computer-use";
+} from "@goat2/client/work-log";
 import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 import { ComputerUseIcon } from "../icons/SurfaceUseIcons.tsx";

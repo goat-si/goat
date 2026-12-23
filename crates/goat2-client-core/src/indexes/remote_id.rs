@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/threadIdentity.ts
 //! Runtime thread ids of remote machines, exactly as `packages/goat2-client/src/threadIdentity.ts` writes and reads them:
 //! `goat2-remote:<encodeURIComponent(nodeId)>:<threadId>`, and the one canonical child-list key a reader's parent
 //! id names (`childListKey` / `childListKeyOf` in `packages/client-runtime/src/goat2/threadRegistry.ts`).
