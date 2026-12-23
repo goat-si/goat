@@ -8,6 +8,7 @@ import "../index.css";
 import "../lift-entry.css";
 import type { BotProfile } from "@goat2/contracts-rs";
 import { BotChat } from "../app/BotChat.tsx";
+import { __releaseComposerAttachmentDraftsForTests } from "../composerAttachmentDrafts.ts";
 import { __resetComposerDraftStoreForTests } from "../composer/composerDraftStore.ts";
 import { item, line } from "../host/fakeHost.ts";
 import type { HostFrame, LogLine, ThreadCard } from "../host/wire.ts";
@@ -19,10 +20,11 @@ import { botRow, connectedClient, makeBotCard, mountWithHost, threadSubId } from
 vi.setConfig({ testTimeout: 60_000, expect: { poll: { timeout: 15_000 } } });
 
 const cleanup: Array<() => void> = [];
-afterEach(() => {
+afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) fn();
   setWebLocaleForTest(null);
   __resetComposerDraftStoreForTests({ clearStorage: true });
+  await __releaseComposerAttachmentDraftsForTests();
   document.documentElement.classList.remove("dark");
   document.body.replaceChildren();
 });
@@ -239,6 +241,73 @@ it("keeps the recipient while Backspace is held", async () => {
   expect(bar()).not.toBeNull();
   await userEvent.keyboard("{Backspace}");
   await expect.poll(bar).toBeNull();
+});
+
+const refuse = (transport: { emit: (frame: HostFrame) => void }, frame: Sent) =>
+  transport.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "not_found", reason: "refused", message: "Not available.", retryable: false } } as unknown as HostFrame);
+const copyButton = () => [...document.querySelectorAll("button")].find((button) => button.textContent === "Copy to composer");
+const question = [
+  line(15, at(15), { type: "item.completed", runId: "r-i4", engineLocator: null, item: item("t-main", "r-i4", "ask", at(15), { type: "user_input_request", requestId: "req-q",
+    questions: [{ id: "env", header: "Environment", question: "Which environment?", options: [{ label: "Staging", description: "" }, { label: "Production", description: "" }], allowCustomAnswer: true }] } as never) } as never),
+  line(16, at(16), { type: "request.opened", requestId: "req-q", kind: "question", runId: "r-i4", itemId: "ask", origin: "agent", responseMode: "async", summary: "Which environment?" } as never),
+];
+const answered = line(17, at(17), { type: "request.resolved", requestId: "req-q", outcome: "answered", answers: { env: "Staging" } } as never);
+
+it("keeps a set-aside draft's recipient when a failed message is copied during a question", async () => {
+  const { transport, later } = await open({ kind: "bot", lines: CHAT_LINES });
+  await type("Any news?");
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => sends(transport).length).toBe(1);
+  refuse(transport, sends(transport)[0]!);
+  await expect.poll(copyButton).toBeDefined();
+  await pick("ops");
+  await type("Roll back prod");
+  later(...question);
+  await expect.poll(() => document.body.textContent).toContain("Which environment?");
+  await expect.poll(() => editor().textContent).not.toContain("Roll back prod");
+  expect(bar()).toBeNull();
+  copyButton()!.click();
+  await expect.poll(() => editor().textContent).toBe("Any news?");
+  later(answered);
+  await expect.poll(() => editor().textContent).toBe("Roll back prod");
+  await expect.poll(() => bar()?.textContent).toContain("Sending to Ops");
+  editor().focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => sends(transport).length).toBe(2);
+  expect(sends(transport)[1]).toMatchObject({ text: "Roll back prod", contextRecords: [{ kind: "bot", botId: "ops" }] });
+});
+
+it("does not copy another bot's failed message into the answer to a question", async () => {
+  const { transport, later } = await open({ kind: "bot", lines: CHAT_LINES });
+  await pick("ops");
+  await type("Roll back");
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => sends(transport).length).toBe(1);
+  refuse(transport, sends(transport)[0]!);
+  await expect.poll(copyButton).toBeDefined();
+  await type("Thanks");
+  later(...question);
+  await expect.poll(() => document.body.textContent).toContain("Which environment?");
+  await expect.poll(() => editor().textContent).toBe("");
+  copyButton()!.click();
+  await expect.poll(() => document.body.textContent).toContain("Answer the pending request first.");
+  expect(editor().textContent).toBe("");
+  later(answered);
+  await expect.poll(() => editor().textContent).toBe("Thanks");
+  expect(bar()).toBeNull();
+});
+
+it("uploads a file without tying it to this chat, so another bot can receive it", async () => {
+  const { transport } = await open({ kind: "bot", lines: CHAT_LINES });
+  (transport as { uploadHttpBase?: string }).uploadHttpBase = location.origin;
+  transport.emit({ type: "bot_changed", subId: "", bot: BOTS[1] } as unknown as HostFrame);
+  await pick("ops");
+  const data = new DataTransfer();
+  data.items.add(new File(["boot ok"], "deploy.log", { type: "text/plain" }));
+  const uploads = () => (transport.sent as Array<Sent & { threadId?: string }>).filter((frame) => frame.type === "create_attachment_upload_url");
+  editor().dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  await expect.poll(() => uploads().length).toBe(1);
+  expect(uploads()[0]!.threadId).toBeUndefined();
 });
 
 it("gives a refused message back with its recipient", async () => {

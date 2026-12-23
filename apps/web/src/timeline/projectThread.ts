@@ -547,7 +547,7 @@ export function projectGoat2Lines(
     const notice = botInputNotice(input);
     if (!notice) return false;
     if (notice.kind === "hidden") return true;
-    // Another thread's own words keep their sender: the row shows who wrote them (BotCrossThreadCard), and the bot chat
+    // Another thread's own words keep their sender: the row shows who wrote them (CrossThreadRow.tsx), and the bot chat
     // keeps only the ones from another bot (botChatRows.ts).
     if (notice.kind === "update" && input.senderThreadId != null) return false;
     const message = botNoticeText(notice, {

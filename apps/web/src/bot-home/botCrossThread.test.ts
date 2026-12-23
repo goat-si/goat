@@ -117,6 +117,10 @@ describe("what find and late cards see", () => {
     expect(botChatRows(rows, isPeer).map((row) => row.id)).toEqual(["a", "b", "c"]);
     expect(botChatRows(rows, isPeer, false).map((row) => row.id)).toEqual(["a", "b", "c", "d"]);
   });
+  it("keeps a message with linked context on its own row, where its links resolve", () => {
+    const linked = { ...update("b", "completed"), message: { ...update("b", "completed").message, context: { records: [{}] } } };
+    expect(botChatRows([update("a", "completed"), linked, update("c", "completed")], isPeer).map((row) => row.id)).toEqual(["a", "b", "c"]);
+  });
   it("finds only the agent messages the surface shows", () => {
     const projected = (id: string, fields: Record<string, unknown>) => ({ item: { id, type: "user_message", text: id, ...fields } }) as never;
     const items = [projected("me", { createdBy: "user" }), projected("peer", { createdBy: "agent", senderThreadId: "t-ops" }), projected("worker", { createdBy: "agent", senderThreadId: "t-w" })];

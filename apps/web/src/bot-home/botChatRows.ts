@@ -18,7 +18,7 @@ import { botInputNotice } from "@goat2/client/bot-input-notice";
 // ([GOAT watchdog: ...], user.notified watchdog/routine lines), and routine/background notifications (those live
 // in the right sidebar / inspector and BotStallDock).
 // A message from another bot stays (2026-12-23): bots talking to each other is part of the conversation. It shows as that
-// bot's own card (BotCrossThreadCard), never as the person's bubble.
+// bot's own card (CrossThreadRow.tsx), never as the person's bubble.
 //
 // Standalone events are kept by name (owner 2026-12-10, pure bot chat): a stopped run's end, an engine error and the person's
 // own decisions (a handoff ask, a secret request). Any other event type, including one a newer host adds before this list
@@ -109,17 +109,19 @@ export function botChatRows<R extends { readonly kind: string; readonly id: stri
 
 interface PeerMessage extends MessageFields {
   readonly attachments?: ReadonlyArray<unknown>;
+  readonly context?: { readonly records: ReadonlyArray<unknown> };
 }
 const peerGroups = new WeakMap<object, { readonly updates: ReadonlyArray<PeerMessage>; readonly row: object }>();
 
-/** The peer message a row holds when it can join a run. Attachments, or a status worth showing, keep it on its own row. */
+/** The peer message a row holds when it can join a run. Attachments, linked
+ * context (each message names its own) or a status worth showing keep it on its own row. */
 function peerMessageOf(row: { readonly kind: string }): PeerMessage | null {
   if (row.kind !== "message") return null;
   const { message, projectedItem } = row as { readonly message?: PeerMessage; readonly projectedItem?: { readonly item?: { readonly status?: string } } };
   const status = projectedItem?.item?.status;
   if (status !== undefined && status !== "completed" && status !== "pending" && status !== "waiting") return null;
   // Only peer bots' agent messages are left after the filter above.
-  return message?.role === "user" && message.createdBy === "agent" && !message.attachments?.length ? message : null;
+  return message?.role === "user" && message.createdBy === "agent" && !message.attachments?.length && !message.context?.records.length ? message : null;
 }
 
 /** Messages one bot sent back to back become one row that opens to all of them. Anything between them ends the run, so no
