@@ -79,7 +79,8 @@ export async function runEmulationPlan(
 
 /**
  * Clears a tab's emulation. The media registry is cleared first, so the preview's next theme update is plain; while a
- * JS dialog holds the renderer the clear waits for Page.javascriptDialogClosed (bounded), as focus emulation does.
+ * JS dialog holds the renderer the clear waits (bounded) for it to close: Page.javascriptDialogClosed for Chromium's own
+ * dialogs, dialogClosed for window.prompt(), which the browser answers itself and Chromium never reports.
  */
 export async function clearTabEmulation(input: {
   readonly session: Pick<AutomationCdpSession, "send" | "onEvent">;
@@ -87,23 +88,26 @@ export async function clearTabEmulation(input: {
   readonly preview: PreviewColorScheme;
   readonly webContentsId: number | null;
   readonly dialogOpen: () => boolean;
+  readonly dialogClosed?: () => { readonly promise: Promise<void>; readonly cancel: () => void };
   readonly dialogWaitMs?: number;
 }): Promise<EmulationRun> {
   setAgentMedia(input.webContentsId, null);
   const steps = emulationPlan(input.previous, null, input.preview);
   if (steps.length === 0) return "ok";
   if (input.dialogOpen()) {
+    const settled = input.dialogClosed?.();
     const closed = await new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => {
-        off();
-        resolve(false);
-      }, input.dialogWaitMs ?? EMULATION_RESET_DIALOG_WAIT_MS);
-      const off = input.session.onEvent((method) => {
-        if (method !== "Page.javascriptDialogClosed") return;
+      const finish = (value: boolean) => {
         clearTimeout(timer);
         off();
-        resolve(true);
+        settled?.cancel();
+        resolve(value);
+      };
+      const timer = setTimeout(() => finish(false), input.dialogWaitMs ?? EMULATION_RESET_DIALOG_WAIT_MS);
+      const off = input.session.onEvent((method) => {
+        if (method === "Page.javascriptDialogClosed") finish(true);
       });
+      void settled?.promise.then(() => finish(true));
     });
     if (!closed) return "dialog_open";
   }
@@ -135,7 +139,7 @@ interface EmulatedTab extends AgentEmulationFields {
  * tries again (debugger busy, a dialog that outlived the wait).
  */
 export function createAgentEmulationKeeper(deps: {
-  readonly tabs: Pick<AutomationTabSource, "cdp" | "state" | "hasOpenDialog">;
+  readonly tabs: Pick<AutomationTabSource, "cdp" | "state" | "hasOpenDialog" | "waitForDialogClosed">;
   readonly tabOf: (runtimeTabId: string) => EmulatedTab | undefined;
 }) {
   /** Forget a guest's emulation without sending anything (closed, or replaced by a new guest). */
@@ -157,7 +161,11 @@ export function createAgentEmulationKeeper(deps: {
       const session = await deps.tabs.cdp(runtimeTabId);
       if (session === null || typeof session === "string") return false;
       const preview = deps.tabs.state(runtimeTabId)?.colorScheme ?? "system";
-      const ran = await clearTabEmulation({ session, previous, preview, webContentsId: tab.webContentsId, dialogOpen: () => deps.tabs.hasOpenDialog?.(runtimeTabId) === true });
+      const waitForClosed = deps.tabs.waitForDialogClosed;
+      const ran = await clearTabEmulation({
+        session, previous, preview, webContentsId: tab.webContentsId, dialogOpen: () => deps.tabs.hasOpenDialog?.(runtimeTabId) === true,
+        ...(waitForClosed ? { dialogClosed: () => waitForClosed(runtimeTabId) } : {}),
+      });
       if (ran !== "ok") return false;
       if (tab.emulation === previous) drop(tab);
       return true;

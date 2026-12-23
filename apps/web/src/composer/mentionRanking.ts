@@ -972,19 +972,3 @@ export function rankMentions<T>(
 
   return ranked;
 }
-
-/**
- * Legacy GOAT 1 alphabetical prefix filter retained for explicit regression comparison tests.
- */
-export function rankMentionsV1Legacy<T>(
-  candidates: ReadonlyArray<RankingCandidate<T>>,
-  rawQuery: string,
-): RankingCandidate<T>[] {
-  const q = rawQuery.trim().toLowerCase();
-  if (!q) {
-    return [...candidates].sort((a, b) => a.primary.localeCompare(b.primary));
-  }
-  return candidates
-    .filter((c) => c.primary.toLowerCase().startsWith(q))
-    .sort((a, b) => a.primary.localeCompare(b.primary));
-}

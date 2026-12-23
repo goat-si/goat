@@ -494,8 +494,17 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
                 .toString(),
         )
 
-        // Observe thread + receive thread_caught_up cursor
+        // Observe thread + receive thread_caught_up cursor. Beta .24 subscribes once the first page is there.
+        bridge.rpcResponder = { rpc ->
+            if (rpc.method == "read_page") {
+                true to """{"hasMore":false,"lines":[{"seq":15,"type":"item.completed","item":{"id":"m-15","type":"assistant_message","text":"Msg 15"}}]}"""
+            } else {
+                true to "{}"
+            }
+        }
         live.observeThread("env-hub-1::thr-1")
+        runCurrent()
+        assertEquals(1, bridge.sentSubscriptions.count { it.topic == "subscribe_thread" })
         bridge.emitInboundFrame(
             "env-hub-1",
             "pen-env-hub-1-1",
@@ -835,7 +844,10 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
         val bridge = FakeNativeClientBridge()
         var pageCalls = 0
         bridge.rpcResponder = { rpc ->
-            if (rpc.method == "read_page") {
+            // Beta .24 fills in 70 older lines by itself. When that fails, scrolling up must still load them.
+            if (rpc.method == "read_page" && JSONObject(rpc.paramsJson).getInt("limit") == 70) {
+                false to "busy"
+            } else if (rpc.method == "read_page") {
                 pageCalls += 1
                 val params = JSONObject(rpc.paramsJson)
                 val before = params.getLong("before")

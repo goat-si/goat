@@ -23,6 +23,10 @@ pub enum PhoneFramePolicy {
 mod routines;
 pub use routines::ROUTINE_WRITE_SCOPES;
 
+#[path = "phone_policy_bot_channel.rs"]
+mod bot_channel;
+pub use bot_channel::bot_channel_policy;
+
 /// Exhaustive frame -> required scope / policy mapping for every [ClientFrame] variant.
 ///
 /// Intentionally has NO wildcard arm so any newly added [ClientFrame] requires an explicit
@@ -290,6 +294,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ListBotProposals { .. }
         | ClientFrame::ListBotWork { .. }
         | ClientFrame::ListQueued { .. }
+        | ClientFrame::PushSealKey { .. }
         | ClientFrame::SurfaceIconUrl { .. } => PhoneFramePolicy::Scope("orchestration:read"),
 
         // A project script edit sets commands this machine runs: `settings:write` beside operate, as
@@ -899,36 +904,6 @@ pub fn slack_channel_policy(op: &goat2_contracts::SlackChannelOp) -> PhoneFrameP
         Op::Configure { .. } | Op::SetSearchToken { .. } | Op::Disconnect { .. } => {
             PhoneFramePolicy::LocalUiOnly
         }
-    }
-}
-
-/// Exhaustive paired-phone policy for every [goat2_contracts::BotChannelOp] variant (no wildcard).
-/// Reads require `orchestration:read`, routing/OAuth/ping/link/BYOB config ops require
-/// `settings:write`, and destructive disconnect/connection removal stay strictly `LocalUiOnly`.
-/// Sidecar slots: listing is a read, a stream reconnect (no `POST /shutdown`) is
-/// `settings:write`, and upsert (it carries the write-only bearer token), stop-and-restart (it
-/// sends `POST /shutdown`) and removal stay `LocalUiOnly`.
-pub fn bot_channel_policy(op: &goat2_contracts::BotChannelOp) -> PhoneFramePolicy {
-    use goat2_contracts::BotChannelOp as Op;
-    match op {
-        Op::ListConnections { .. }
-        | Op::GetConnection { .. }
-        | Op::ListScopes { .. }
-        | Op::ListSidecarSlots => PhoneFramePolicy::Scope("orchestration:read"),
-        Op::StartOAuth { .. }
-        | Op::CompleteOAuth { .. }
-        | Op::ConfigureByob { .. }
-        | Op::TestPing { .. }
-        | Op::Reconnect { .. }
-        | Op::IssueLinkCode { .. }
-        | Op::UnlinkUser { .. }
-        | Op::UpdateRouting { .. }
-        | Op::ReconnectSidecarSlot { .. } => PhoneFramePolicy::Scope("settings:write"),
-        Op::Disconnect { .. }
-        | Op::RemoveConnection { .. }
-        | Op::UpsertSidecarSlot { .. }
-        | Op::StopAndRestartSidecarSlot { .. }
-        | Op::RemoveSidecarSlot { .. } => PhoneFramePolicy::LocalUiOnly,
     }
 }
 

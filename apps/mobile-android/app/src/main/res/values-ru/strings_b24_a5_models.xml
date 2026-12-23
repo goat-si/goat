@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24m_model_signed_out">Войдите в %1$s на компьютере</string>
+    <string name="b24m_model_not_installed">%1$s не установлен на компьютере</string>
+    <string name="b24m_approval_needs_tap">Нажмите на карточку, чтобы ответить.</string>
+    <string name="b24m_approval_changed">Запрос на подтверждение изменился. Нажмите на карточку, чтобы проверить его.</string>
+    <string name="b24m_open_parent">Открыть родительский тред</string>
+    <string name="b24m_read_aloud">Прочитать вслух</string>
+    <string name="b24m_read_aloud_stop">Остановить чтение</string>
+    <string name="b24m_read_aloud_failed">Не удалось прочитать этот ответ вслух</string>
+    <string name="b24m_read_aloud_code">Блок кода пропущен.</string>
+</resources>

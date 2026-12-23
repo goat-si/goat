@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24f_retry">Reintentar</string>
+    <string name="b24f_retrying">Reintentando…</string>
+    <string name="b24f_continue_without_setup">Continuar sin configuración</string>
+    <string name="b24f_preparation_failed">Error al preparar el espacio de trabajo</string>
+    <string name="b24f_run_failed">La ejecución falló.</string>
+    <string name="b24f_run_interrupted">Ejecución interrumpida</string>
+    <string name="b24f_run_stopped">La ejecución se detuvo.</string>
+    <string name="b24f_run_no_result">La ejecución terminó sin resultado.</string>
+    <string name="b24f_plan_approved">Plan aprobado.</string>
+    <string name="b24f_plan_revision_sent">Revisión solicitada.</string>
+    <string name="b24f_plan_rejected">Plan rechazado.</string>
+    <string name="b24f_calls_shown">%1$d de %2$d llamadas</string>
+    <string name="b24f_step_done">Listo</string>
+    <string name="b24f_step_running">En curso</string>
+    <string name="b24f_step_pending">Pendiente</string>
+    <string name="b24f_call_failed">Error</string>
+    <string name="b24f_call_needs_you">Te necesita</string>
+    <string name="b24f_call_stopped">Detenida</string>
+    <string name="b24f_subagent_open">Abrir el trabajo de este agente</string>
+    <string name="b24f_subagent_task">Tarea</string>
+    <string name="b24f_subagent_work">Trabajo</string>
+    <string name="b24f_subagent_result">Resultado</string>
+    <string name="b24f_subagent_loading">Cargando trabajo…</string>
+    <string name="b24f_subagent_truncated">No se muestran los pasos anteriores.</string>
+    <string name="b24f_subagent_no_steps">El ordenador no tiene pasos registrados de este agente.</string>
+    <string name="b24f_tool_output">Salida de la herramienta</string>
+    <string name="b24f_tool_failed">Error de la herramienta</string>
+    <string name="b24f_history_incomplete">Parte de la conversación anterior ya no está en el ordenador.</string>
+    <string name="b24f_draft_first">Envía o borra primero tu borrador.</string>
+    <string name="b24f_follow_up_waits">Añadido a tu borrador. Responde primero a la solicitud abierta.</string>
+</resources>

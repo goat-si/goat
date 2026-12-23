@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { clearTabEmulation } from "./automation/AutomationEmulation.ts";
 import { createBrowserJavaScriptDialogs } from "./BrowserJavaScriptDialogs.ts";
 import * as GuestProtocol from "./GuestProtocol.ts";
+import { noticePopupLimit } from "./TabLifePopupHelpers.ts";
 
 interface FakeGuestIpc {
   readonly listeners: Map<string, Array<(event: FakeSyncEvent, payload: unknown) => void>>;
@@ -341,5 +343,98 @@ describe("G2-BRW-3: JS dialog frame origin/URL sanitization and additive preserv
     });
     assert.equal(dialogs.answer(303, { accept: false }), true);
     dispose();
+  });
+
+  it("keeps an audit entry when an agent's page is left with unsaved work, and none when a person answered", () => {
+    const events: Array<{ id: number; type: string; origin: string }> = [];
+    const dialogs = createBrowserJavaScriptDialogs({ now: () => 42, onDialogEvent: (id, record) => events.push({ id, type: record.type, origin: record.origin }), onBeforeUnload: () => true });
+    let agentDrives = true;
+    const tab = makeFakeGuest(205, "https://app.example/doc?token=1");
+    dialogs.install(tab.guest, { isAgentDriven: () => agentDrives });
+    tab.emit("will-prevent-unload", { preventDefault: () => undefined });
+    const expected = { seq: 1, type: "beforeunload", message: "", defaultPromptText: "", origin: "https://app.example", autoAccepted: true, timestamp: 42 };
+    assert.deepEqual(dialogs.getState(205).history, [expected]);
+    assert.deepEqual(events, [{ id: 205, type: "beforeunload", origin: "https://app.example" }]);
+    assert.deepEqual(dialogs.recentAlerts(205), [], "the page raised no alert");
+    agentDrives = false;
+    tab.emit("will-prevent-unload", { preventDefault: () => undefined });
+    assert.deepEqual(dialogs.getState(205).history, [expected]);
+  });
+});
+
+describe("waiting for a page's dialogs to close", () => {
+  const promptOn = (tab: ReturnType<typeof makeFakeGuest>) => {
+    const event: FakeSyncEvent = { returnValue: undefined };
+    tab.ipc.emitSync(GuestProtocol.PREVIEW_SYNC_PROMPT_CHANNEL, event, { message: "name?" });
+    return event;
+  };
+
+  it("resolves when window.prompt() is answered, after the last queued dialog, and when the guest goes away", async () => {
+    const dialogs = createBrowserJavaScriptDialogs();
+    const tab = makeFakeGuest(301);
+    dialogs.install(tab.guest);
+    await dialogs.waitForClose(301).promise;
+
+    const first = promptOn(tab);
+    promptOn(tab);
+    let closed = false;
+    const waiting = dialogs.waitForClose(301).promise.then(() => { closed = true; });
+    dialogs.answer(301, { accept: true, promptText: "Ada" });
+    await Promise.resolve();
+    assert.equal(first.returnValue, "Ada");
+    assert.equal(closed, false, "the queued prompt holds the page now");
+    dialogs.answer(301, { accept: false });
+    await waiting;
+
+    promptOn(tab);
+    const gone = dialogs.waitForClose(301).promise;
+    tab.destroy();
+    await gone;
+  });
+
+  it("clears emulation as soon as a synthetic prompt is dismissed, without Page.javascriptDialogClosed", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const dialogs = createBrowserJavaScriptDialogs();
+    const tab = makeFakeGuest(302);
+    dialogs.install(tab.guest);
+    promptOn(tab);
+    const sent: string[] = [];
+    let listening = 0;
+    const clearing = clearTabEmulation({
+      session: { send: async (method: string) => { sent.push(method); return {}; }, onEvent: () => { listening += 1; return () => { listening -= 1; }; } },
+      previous: { offline: true },
+      preview: "system",
+      webContentsId: 302,
+      dialogOpen: () => dialogs.hasOpen(302),
+      dialogClosed: () => dialogs.waitForClose(302),
+    });
+    await Promise.resolve();
+    assert.deepEqual(sent, [], "the page is held");
+    dialogs.answer(302, { accept: false });
+    assert.equal(await clearing, "ok");
+    assert.ok(sent.length > 0);
+    assert.equal(listening, 0);
+  });
+
+  it("lists what the browser refused with the page's alerts until the page is left", () => {
+    const dialogs = createBrowserJavaScriptDialogs();
+    const tab = makeFakeGuest(303);
+    dialogs.recordNotice(303, "not installed yet");
+    dialogs.install(tab.guest);
+    tab.emit("-run-dialog", { dialogType: "alert", messageText: "saved" }, () => undefined);
+    noticePopupLimit((id) => (id === "tab-a" ? 303 : null), dialogs, () => undefined)("tab-a", "12 tabs are still open");
+    assert.deepEqual(dialogs.recentAlerts(303).map((r) => r.message), ["saved", "[GOAT] The page's new tab or popup was not opened: 12 tabs are still open. Close one, then try again."]);
+    assert.equal(dialogs.observedDialog(303)?.message, "saved", "a notice is not a dialog of the page");
+    tab.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+    assert.deepEqual(dialogs.recentAlerts(303), []);
+  });
+
+  it("logs a page's refused popups once, however many it opens", () => {
+    const lines: string[] = [];
+    const notice = noticePopupLimit(() => null, createBrowserJavaScriptDialogs(), (line) => lines.push(line));
+    for (let i = 0; i < 1_000; i += 1) notice("tab-a", "12 tabs are still open");
+    for (let i = 0; i < 1_000; i += 1) notice("popup-" + i, "12 tabs are still open");
+    assert.equal(lines.filter((line) => line.includes("sourceTabId=tab-a ")).length, 1);
+    assert.equal(lines.length, 64);
   });
 });

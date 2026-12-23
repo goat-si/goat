@@ -4,6 +4,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import si.goat.mobile.core.models.ALL_TIME_USAGE_WINDOW
 import si.goat.mobile.core.models.usageTotalsKey
+import si.goat.mobile.features.threads.newtask.LiveNewTaskDefaults
 import si.goat.mobile.features.threads.newtask.NewTaskStartJournal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -91,6 +92,7 @@ internal class LiveNewTaskAndHistoryCalls(
     private val fleetProjectsByEnv = ConcurrentHashMap<String, List<NewTaskProject>>()
     private val fleetModelsByEnv = ConcurrentHashMap<String, List<ComposerModelOption>>()
     private val fleetDefaultSelectionByEnv = ConcurrentHashMap<String, ComposerSelection>()
+    private val defaults = LiveNewTaskDefaults(runtime)
 
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
@@ -132,27 +134,28 @@ internal class LiveNewTaskAndHistoryCalls(
             val parsed = HostScopedThreadId.parse(thread.id, thread.environmentId)
             projectRefByEnvAndTitle[parsed.environmentId to thread.projectName]?.let { threadProjects[parsed.threadId] = it }
         }
-        return NewTaskCatalog(
+        return defaults.applyTo(NewTaskCatalog(
             attached = true, hasConnections = envs.isNotEmpty(), pendingProjectEnvironmentIds = pendingProjects,
             // The runtime names its machines once the saved computers are read; an unreadable storage is not waited for.
             isLoadingConnections = workspace.isLoading || (!runtimeCatalog.attached && workspace.connectionState !is CoreConnectionState.Error),
             hasLoadedProjects = projects.isNotEmpty() || pendingProjects.isEmpty(),
             environments = envs, projects = projects, threadProjects = threadProjects,
-            lastProject = lastProject, useLastProject = true,
-        )
+            lastProject = lastProject,
+        ))
     }
 
     val newTaskCatalog: StateFlow<NewTaskCatalog> = combine(
-        runtime.workspaceFlow, runtime.frames.projectsVersion, runtime.newTaskCatalogFlow, lastProjectFlow, fleetProjectsVersion,
+        runtime.workspaceFlow, runtime.frames.projectsVersion, runtime.newTaskCatalogFlow, lastProjectFlow, combine(fleetProjectsVersion, defaults.version) { a, b -> a + b },
     ) { workspace, _, runtimeCatalog, lastProject, _ ->
         buildNewTaskCatalog(workspace, runtimeCatalog, lastProject)
     }.stateInWhileSubscribedOnDemand(runtime.scope, NewTaskCatalog(attached = true)) {
         buildNewTaskCatalog(runtime.workspaceFlow.value, runtime.newTaskCatalogFlow.value, lastProjectFlow.value)
     }
 
-    suspend fun loadNewTaskModels(environmentId: String): CoreValueResult<NewTaskModelCatalog> {
+    suspend fun loadNewTaskModels(environmentId: String, projectId: String): CoreValueResult<NewTaskModelCatalog> {
         val models = runtime.frames.usageAndCatalog.availableModels(environmentId).ifEmpty { fleetModelsByEnv[environmentId].orEmpty() }
-        val defaultSelection = fleetDefaultSelectionByEnv[environmentId]?.takeIf { sel -> models.any { it.id == sel.modelId } }
+        val defaultSelection = defaults.projectModel(environmentId, projectId, models)
+            ?: fleetDefaultSelectionByEnv[environmentId]?.takeIf { sel -> models.any { it.id == sel.modelId } }
             ?: models.firstOrNull()?.let { ComposerSelection(modelId = it.id, modelLabel = it.label, providerInstanceId = it.providerInstanceId) }
         return CoreValueResult.Success(NewTaskModelCatalog(models = models, defaultSelection = defaultSelection))
     }
@@ -362,6 +365,7 @@ internal class LiveNewTaskAndHistoryCalls(
 
     fun rememberNewTaskProject(ref: NewTaskProjectRef): CoreActionResult {
         lastProjectFlow.value = ref
+        defaults.rememberProject(ref)
         return CoreActionResult.Accepted
     }
 
@@ -460,6 +464,7 @@ internal class LiveNewTaskAndHistoryCalls(
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return
         val options = root.optJSONObject("machineNewThreadOptions") ?: root.optJSONObject("options") ?: root
         options.optJSONArray("projects")?.let { projectsArr ->
+            defaults.recordProjects(machineEnvironmentId, projectsArr)
             fleetProjectsByEnv[machineEnvironmentId] = buildList(projectsArr.length()) {
                 for (i in 0 until projectsArr.length()) {
                     val p = projectsArr.optJSONObject(i) ?: continue
@@ -510,8 +515,11 @@ internal class LiveNewTaskAndHistoryCalls(
         }
     }
 
-    suspend fun rememberNewTaskExecutionMachine(hostEnvironmentId: String, machineEnvironmentId: String): CoreActionResult =
-        actions.rpcToAction(hostEnvironmentId, "update_settings", JSONObject().put("defaultExecutionMachine", machineEnvironmentId))
+    /** Kept on this phone only: the computer's own "Default machine" setting is the person's to change. */
+    fun rememberNewTaskExecutionMachine(hostEnvironmentId: String, machineEnvironmentId: String): CoreActionResult {
+        defaults.rememberMachine(hostEnvironmentId, machineEnvironmentId)
+        return CoreActionResult.Accepted
+    }
 
     fun loadPaletteProjects(): CoreValueResult<List<PaletteProject>> = CoreValueResult.Success(
         runtime.frames.allProjects().map { (envId, proj) -> PaletteProject(envId, proj.id, proj.title, proj.workspaceRoot, proj.pinned, proj.archived) },

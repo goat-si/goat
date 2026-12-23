@@ -8,7 +8,7 @@ import type { Project, ThreadCard } from "@goat2/contracts-rs";
 import { threadKey } from "../host/threadIdentity.ts";
 import { applyNewThreadDefault, __resetNewThreadDraftForTests, readNewThreadDraft, targetNewThreadMachine } from "../newThreadDraft";
 import { clearPalettePortStateForTests, installPalettePort, recordCreatedProjectAlias, type PaletteHostPort } from "../palette/palettePort";
-import { useNewThreadHandler } from "./useHandleNewThread";
+import { useNewThreadHandler } from "../palette/useHandleNewThread";
 
 afterEach(() => { clearPalettePortStateForTests(); __resetNewThreadDraftForTests(); });
 

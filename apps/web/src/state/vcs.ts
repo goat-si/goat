@@ -6,7 +6,7 @@
 //   `git_checkout_branch`, `git_delete_branch`, and `git_status` on the connected HostClient.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { AtomCommand } from "~/lib/atomCommands.ts";
-import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
 import {
   SourceControlProviderKind,
   type EnvironmentId,

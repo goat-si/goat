@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import si.goat.mobile.R
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.rpc.OutboxCopy
@@ -28,8 +29,8 @@ import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.ComposerSuggestion
 import si.goat.mobile.features.threads.OutboxStatus
+import si.goat.mobile.features.threads.PendingApproval
 import si.goat.mobile.features.threads.SuggestionTrigger
-import si.goat.mobile.features.threads.ThreadCardState
 import si.goat.mobile.features.threads.ThreadCardStateStore
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
@@ -91,28 +92,7 @@ class ThreadViewModel(
     internal var presentationProjectionCountForTests: Int = 0
         private set
 
-    private data class EphemeralChromeState(
-        val showModelPickerSheet: Boolean = false,
-        val showAttachPickerSheet: Boolean = false,
-        val showStatusSheet: Boolean = false,
-        val statusUsageSummary: String? = null,
-        val chosenFollowUp: ComposerDispatchMode? = null,
-        val preferences: ThreadPreferences = ThreadPreferences(),
-        val card: ThreadCardState = ThreadCardState(),
-        val isSyncing: Boolean = false,
-        val runStopPhase: ThreadRunStopPhase = ThreadRunStopPhase.NONE,
-        val isForceStopping: Boolean = false,
-        val feedbackMessage: String? = null,
-        val isRetryingLoad: Boolean = false,
-        val loadErrorMessage: String? = null,
-        val dismissedPopoverTrigger: ActiveTriggerQuery? = null,
-        val hasBoard: Boolean = false,
-        val cursorOffset: Int? = null,
-    ) {
-        val followUpBehavior: ComposerDispatchMode get() = ThreadTurnControl.followUp(chosenFollowUp, preferences.followUp, card)
-    }
-
-    private val chrome = MutableStateFlow(EphemeralChromeState())
+    private val chrome = MutableStateFlow(ThreadChromeUiState())
 
     init {
         refreshPreferences()
@@ -626,6 +606,24 @@ class ThreadViewModel(
     private fun clearDraftTextPreservingAttachments() {
         chrome.update { it.copy(dismissedPopoverTrigger = null, feedbackMessage = null) }
         store.mutate(threadId) { it.copy(draftText = "", draftRevision = it.draftRevision + 1L) }
+    }
+
+    /** Answers the open approval with the typed word. The draft goes only when the computer took it; [otherwise] may still use it. */
+    internal fun answerApproval(shown: PendingApproval, isStillOpen: () -> Boolean, otherwise: () -> Boolean) {
+        val reservation = store.tryReserveSend(threadId) ?: return
+        chrome.update { it.copy(feedbackMessage = null) }
+        scope.launch {
+            var answer: TypedApprovalAnswer = TypedApprovalAnswer.Refused("")
+            try { answer = ThreadTypedApproval.answer(coreClient, threadId, reservation.draftText, shown, isStillOpen) }
+            catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { /* Refused, and said so below. */ }
+            finally { store.finishSend(threadId, reservation, clearDraftIfUnchanged = answer == TypedApprovalAnswer.Sent) }
+            when (val it = answer) {
+                TypedApprovalAnswer.Sent -> Unit
+                TypedApprovalAnswer.NeedsTap -> if (!otherwise()) showFeedback(resolveComposerText(ComposerAttachText.Res(R.string.b24m_approval_needs_tap)))
+                TypedApprovalAnswer.CardChanged -> showFeedback(resolveComposerText(ComposerAttachText.Res(R.string.b24m_approval_changed)))
+                is TypedApprovalAnswer.Refused -> showFeedback(it.message.ifBlank { say(ThreadNotice.GENERIC) })
+            }
+        }.invokeOnCompletion { cause -> if (cause != null) store.finishSend(threadId, reservation, clearDraftIfUnchanged = false) }
     }
 
     private fun dispatchSideChatSend(

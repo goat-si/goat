@@ -144,11 +144,17 @@ class Beta22HostRebootReconnectTest {
         /** Opens the relayed thread on screen and returns the id of its subscription. */
         fun openPeerThread(): String {
             fleet("online")
+            // Beta .24 subscribes once the first page is there.
+            bridge.rpcResponder = { request ->
+                if (request.method != "read_page") true to "{}"
+                else true to """{"hasMore":false,"lines":[{"seq":1,"type":"item.completed","item":{"id":"m-1","type":"assistant_message","text":"Hi"}}]}"""
+            }
             scope.backgroundScope.launch(UnconfinedTestDispatcher(scope.testScheduler)) {
                 client.observeThread(PEER_THREAD).collect()
             }
             scope.runCurrent()
             assertEquals(1, peerSubscriptions().size)
+            bridge.rpcResponder = null
             return client.runtime.threadSubIdsByScopedId.getValue(PEER_THREAD).second
         }
 

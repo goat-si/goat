@@ -68,12 +68,16 @@ import si.goat.mobile.designsystem.theme.GoatTokens
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun NotesDestination(coreClient: GoatCoreClient) {
+fun NotesDestination(
+    coreClient: GoatCoreClient,
+    /** The computers to list, or every paired one when null. */
+    computers: Set<String>? = null,
+) {
     val navigator = LocalGoatNavigator.current
     val context = LocalContext.current
     val colors = GoatTheme.colors
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
-    val environments = workspace.hosts
+    val environments = if (computers == null) workspace.hosts else workspace.hosts.filter { it.id in computers }
     var indexState by rememberSaveable(stateSaver = NotesIndexSavedStateSaver) {
         mutableStateOf(NotesIndexSavedState())
     }

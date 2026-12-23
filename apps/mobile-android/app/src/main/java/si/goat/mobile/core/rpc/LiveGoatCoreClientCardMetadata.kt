@@ -239,6 +239,7 @@ internal object LiveGoatCoreClientCardMetadata {
             launchedByDetached = launchedByDetached,
             isRemoteDelegatedChild = isRemoteDelegatedChild,
             directParentThreadId = directParentThreadId,
+            forkedFromThreadId = obj.optJSONObject("forkedFrom")?.optNonNullString("threadId")?.trim()?.ifEmpty { null },
             lineageRelationship = lineageRelationship,
             isWorkerKind = kindRaw == "worker",
         )

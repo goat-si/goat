@@ -135,6 +135,8 @@ internal data class ThreadRowActionContext(
     val canStartThreadOnBranch: Boolean = false,
     val canSetParent: Boolean = false,
     val canArrange: Boolean = false,
+    /** The paired host forwards archive and delete to the machine that owns the thread. */
+    val remoteDeleteArchive: Boolean = false,
     val groups: ThreadRowGroups = ThreadRowGroups(),
 ) {
     val isRemote: Boolean get() = metadata?.isRemoteMachine == true
@@ -158,9 +160,23 @@ internal data class ThreadRowActionContext(
             entry.status == ThreadListStatus.REQUEST
     val canStopRemote: Boolean
         get() = isRemote && canOperate && runtimeActive && ThreadListActionCall.STOP in availableCalls
+    /**
+     * A thread that another one started, with a turn of its own to stop (web `canStopTaskChild`, ThreadSidebarList.tsx:467).
+     * The row shows its children's state too, so the thread's own status decides.
+     */
+    val canStopChild: Boolean
+        get() = !isRemote && canOperate && ThreadListActionCall.STOP in availableCalls &&
+            (entry.depth > 0 || hasDisplayParent(metadata)) &&
+            when (metadata?.status) {
+                ThreadListStatus.WORKING, ThreadListStatus.APPROVAL, ThreadListStatus.INPUT, ThreadListStatus.REQUEST -> true
+                // Waiting with a turn of its own is a held one. Without, it only waits for its subagents.
+                else -> entry.thread.isRunning
+            }
     val canMarkRemoteRead: Boolean
         get() = isRemote && canOperate && (entry.isUnread || entry.isWoke) &&
             ThreadListActionCall.MARK_READ in availableCalls
     val canForwardRemote: Boolean
         get() = isRemote && canOperate && metadata?.remoteThreadCommandsSupported == true
+    val canDeleteAndArchive: Boolean
+        get() = if (isRemote) canOperate && remoteDeleteArchive else true
 }

@@ -27,6 +27,13 @@
         android:name="android.permission.REQUEST_INSTALL_PACKAGES"
         tools:node="remove" />
 
+    <!-- Android 11+ hides the text-to-speech engine that reads replies aloud unless it is named here. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <application
         android:name=".app.GoatNativeApplication"
         android:allowBackup="true"
@@ -53,6 +60,7 @@
         <activity
             android:name=".app.MainActivity"
             android:exported="true"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|uiMode|density|fontScale|fontWeightAdjustment|layoutDirection"
             android:launchMode="singleTop"
             android:resizeableActivity="true"
             android:windowSoftInputMode="adjustResize">
@@ -133,9 +141,11 @@
             android:value="false" />
 
         <!-- Receives FCM pushes and token refreshes. The class comes from src/firebaseDirect (extends FirebaseMessagingService)
-             when the build links the Firebase SDK, and from src/firebaseStub otherwise. -->
+             when the build links the Firebase SDK, and from src/firebaseStub otherwise. app/build.gradle.kts turns the entry
+             off in a build without a Firebase app, which can receive no push. -->
         <service
             android:name=".core.push.GoatFcmMessagingService"
+            android:enabled="${firebaseMessagingEnabled}"
             android:exported="false">
             <intent-filter>
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />

@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads.list
 
 import si.goat.mobile.features.threads.ThreadsTerminalSummary
+import si.goat.mobile.features.threads.detail.ThreadPendingJumps
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -24,6 +25,11 @@ internal fun openThreadViaNavigatorOrCallback(
     } else {
         fallback(threadId)
     }
+}
+
+/** A row listed for a message opens its thread at that message (RN HomeScreen.tsx:546-557). Call it before the thread opens. */
+internal fun ThreadListV2Entry.ThreadRow.requestMessageJump() {
+    searchMessageId?.let { ThreadPendingJumps.request(rawThreadIdOf(thread.id), it) }
 }
 
 internal fun resolveNewTerminalAction(

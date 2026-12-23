@@ -2,6 +2,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
+  alignUserAgentWithRequests,
   applyGlobalBrowserUserAgent,
   browserRequestHeaders,
   chromeUserAgent,
@@ -152,4 +153,55 @@ test("install registers one onBeforeSendHeaders hook on the session and forwards
     (value) => (response = value),
   );
   assert.equal((response as { requestHeaders: Record<string, string> }).requestHeaders["User-Agent"], googleAuthUa);
+});
+
+test("requests of a page and navigator.userAgent carry one identity, on Google sign-in and everywhere else", () => {
+  const clean = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36";
+  const electron = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.129 Electron/45.7.0 Safari/537.36";
+  const listeners: Array<{ event: string; run: (event: unknown) => void }> = [];
+  const set: string[] = [];
+  let current = clean;
+  let shown = "";
+  const guest = {
+    isDestroyed: () => false,
+    getURL: () => shown,
+    getUserAgent: () => current,
+    setUserAgent: (ua: string) => { current = ua; set.push(ua); },
+    on: (event: string, run: (event: unknown) => void) => listeners.push({ event, run }),
+  };
+  alignUserAgentWithRequests(guest as never, () => electron);
+  alignUserAgentWithRequests(guest as never, () => electron);
+  assert.equal(listeners.length, 2, "attached once per guest");
+  const navigate = (url: string, over: object = {}, event = "did-start-navigation") => {
+    for (const each of listeners) if (each.event === event) each.run({ url, isMainFrame: true, isSameDocument: false, ...over });
+  };
+  const headerFor = (url: string, resourceType: string, pageUrl?: string) => {
+    const headers = { "User-Agent": current, "Sec-CH-UA": "x" };
+    return (browserRequestHeaders({ url, resourceType, ...(pageUrl ? { pageUrl } : {}), requestHeaders: headers }, {}, { googleAuthUserAgent: electron }) ?? headers)["User-Agent"];
+  };
+  const signIn = "https://accounts.google.com/v3/signin";
+  const shop = "https://shop.example/cart";
+
+  navigate(shop);
+  navigate(signIn, { isMainFrame: false });
+  navigate(shop + "#a", { isSameDocument: true });
+  assert.deepEqual(set, [], "an ordinary page keeps the clean identity");
+  assert.equal(headerFor("https://accounts.google.com/gsi/iframe", "subFrame", shop), current, "a sign-in frame on another site's page");
+
+  navigate(signIn);
+  assert.equal(current, electron);
+  assert.equal(headerFor(signIn, "mainFrame"), current);
+  assert.equal(headerFor("https://play.google.com/log", "xhr", signIn), current, "a request whose referrer the page withheld");
+
+  navigate(shop);
+  assert.equal(current, clean);
+  assert.equal(headerFor(shop, "mainFrame", signIn), current);
+
+  navigate("https://shop.example/auth/google");
+  assert.equal(current, clean);
+  shown = signIn;
+  navigate("", {}, "did-stop-loading");
+  assert.equal(current, electron, "a redirect into the sign-in page, once it has loaded");
+  assert.ok(!listeners.some((each) => each.event.includes("redirect")), "Chromium aborts when the user agent changes during a redirect");
+  alignUserAgentWithRequests({} as never);
 });

@@ -48,6 +48,8 @@ internal class PhoneAlertPoster(
     private val pushRegistered: () -> Boolean = { false },
     /** Whether a computer sends its own phone alerts (PHONE_ALERTS_CAPABILITY), already held to its alert settings. */
     private val sendsPhoneAlerts: (String) -> Boolean = { false },
+    /** Set for an alert that came as a sealed push. */
+    private val mark: SealedPushMark? = null,
     private val threadName: (String, String) -> String? = { _, _ -> null },
 ) {
     private val coordinator = RustDiagnosticsAndNotificationBridge.createNotificationCoordinator(coalesceWindowMs = 0L)
@@ -276,6 +278,7 @@ internal class PhoneAlertPoster(
                 putString("goat.thread", thread)
                 putString("goat.request", request)
                 putBoolean("goat.ask", kind in setOf("needs_you", "decision", "handoff"))
+                mark?.putInto(this)
             })
         if (privacy == NotificationPrivacyMode.FULL) {
             val name = if (legacy) frame.opt("botName") as? String else thread?.let { threadName(env, it) }

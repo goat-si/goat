@@ -460,10 +460,6 @@
       "types": "./src/shared/semver.ts",
       "import": "./src/shared/semver.ts"
     },
-    "./source-control": {
-      "types": "./src/shared/sourceControl.ts",
-      "import": "./src/shared/sourceControl.ts"
-    },
     "./release-resource": {
       "types": "./src/shared/releaseResource.ts",
       "import": "./src/shared/releaseResource.ts"

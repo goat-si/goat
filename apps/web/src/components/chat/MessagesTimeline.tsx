@@ -100,7 +100,7 @@ import { useThreadFindNavigation } from "./useThreadFindNavigation";
 import { TooltipScrollDismissArea } from "../ui/tooltip";
 import { CloudRunTimelineRow, WorktreeSetupTimelineRow } from "./TimelineEnvironmentRows";
 import type { CloudRunCard as CloudRunCardModel } from "@goat2/client-runtime/state/cloud-task";
-import { useOpenPrLink } from "~/lib/openPullRequestLink";
+import { useOpenPrLink } from "~/forge/openPullRequestLink";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
 import { type TimestampFormat } from "@goat2/contracts/settings";

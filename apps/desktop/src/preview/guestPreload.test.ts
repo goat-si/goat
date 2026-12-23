@@ -18,8 +18,8 @@ interface PreloadHarness {
   readonly sent: RecordedIpcMessage[];
   readonly sentToHost: RecordedIpcMessage[];
   readonly sendSyncCalls: RecordedIpcMessage[];
-  readonly executedScripts: string[];
-  readonly exposedMainWorld: Map<string, unknown>;
+  /** The page's own world, where executeInMainWorld runs. */
+  readonly page: vm.Context;
   readonly dispatchIpc: (channel: string, ...args: unknown[]) => void;
   readonly dispatchWindow: (type: string, event: Record<string, unknown>) => void;
   readonly emitPaint: (name: string) => void;
@@ -151,24 +151,25 @@ function makeFakeElement(tag: string, attrs: Record<string, string> = {}, rect =
   return el;
 }
 
-function loadGuestPreload(options?: {
+const loadGuestPreload = (options?: Parameters<typeof loadPreload>[1]): PreloadHarness => loadPreload("guestPreload.cts", options);
+
+function loadPreload(file: string, options?: {
   readonly hoverTarget?: FakeDomElement;
   readonly paintEntries?: ReadonlyArray<{ name: string }>;
   readonly onSendSync?: (channel: string, payload: unknown) => unknown;
 }): PreloadHarness {
-  const source = readFileSync(new URL("./guestPreload.cts", import.meta.url), "utf8");
-  const transpiled = ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2022,
-    },
-  });
+  const transpile = (name: string) =>
+    ts.transpileModule(readFileSync(new URL("./" + name, import.meta.url), "utf8"), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    });
+  const transpiled = transpile(file);
 
   const sent: RecordedIpcMessage[] = [];
   const sentToHost: RecordedIpcMessage[] = [];
   const sendSyncCalls: RecordedIpcMessage[] = [];
-  const executedScripts: string[] = [];
-  const exposedMainWorld = new Map<string, unknown>();
+  // Electron's guest page: Window is the window's class, and prompt() is an own property that throws.
+  const page = vm.createContext({});
+  vm.runInContext("globalThis.window = globalThis; globalThis.Window = class Window {}; Object.setPrototypeOf(globalThis, Window.prototype); window.prompt = () => { throw new Error('prompt() is not supported.'); };", page);
   const ipcListeners = new Map<string, Array<(...args: unknown[]) => void>>();
   const windowListeners = new Map<string, Array<(event: Record<string, unknown>) => void>>();
   let nextTimerId = 1;
@@ -183,15 +184,9 @@ function loadGuestPreload(options?: {
 
   const electronMock = {
     contextBridge: {
-      exposeInMainWorld: (key: string, api: unknown) => {
-        exposedMainWorld.set(key, api);
-      },
-    },
-    webFrame: {
-      executeJavaScript: (code: string) => {
-        executedScripts.push(code);
-        return Promise.resolve(undefined);
-      },
+      // As Electron does it: the function's source text runs in the page's world.
+      executeInMainWorld: ({ func, args }: { func: (...args: unknown[]) => unknown; args?: unknown[] }) =>
+        (vm.runInContext("(" + func.toString() + ")", page) as typeof func)(...(args ?? [])),
     },
     ipcRenderer: {
       send: (channel: string, payload?: unknown) => {
@@ -230,8 +225,12 @@ function loadGuestPreload(options?: {
     PerformanceObserver: FakePerformanceObserver,
     performance: { getEntriesByType: (type: string) => type === "paint" ? options?.paintEntries ?? [] : [] },
     require: (specifier: string) => {
-      assert.equal(specifier, "electron");
-      return electronMock;
+      if (specifier === "electron") return electronMock;
+      // The bundler inlines the preload's own module.
+      assert.equal(specifier, "./syncPromptBridge.ts");
+      const exports: Record<string, unknown> = {};
+      vm.runInNewContext(transpile("syncPromptBridge.ts").outputText, { exports });
+      return exports;
     },
     window: {
       devicePixelRatio: 1,
@@ -284,8 +283,7 @@ function loadGuestPreload(options?: {
     sent,
     sentToHost,
     sendSyncCalls,
-    executedScripts,
-    exposedMainWorld,
+    page,
     emitPaint: (name) => paintCallback?.({ getEntries: () => [{ name }] }),
     dispatchIpc: (channel, ...args) => {
       for (const listener of ipcListeners.get(channel) ?? []) {
@@ -343,8 +341,9 @@ describe("guestPreload", () => {
   });
   it("uses the GuestProtocol.ts channel names", () => {
     const source = readFileSync(new URL("./guestPreload.cts", import.meta.url), "utf8");
+    const bridge = readFileSync(new URL("./syncPromptBridge.ts", import.meta.url), "utf8");
     const inlined = Object.fromEntries(
-      [...source.matchAll(/^const ([A-Z_]+_CHANNEL) = "([^"]+)";$/gmu)].map((match) => [match[1], match[2]]),
+      [...(source + bridge).matchAll(/^const ([A-Z_]+_CHANNEL) = "([^"]+)";$/gmu)].map((match) => [match[1], match[2]]),
     );
     assert.deepEqual(Object.keys(inlined).sort(), [
       "ANNOTATION_CAPTURED_CHANNEL",
@@ -367,7 +366,7 @@ describe("guestPreload", () => {
       assert.equal(value, (GuestProtocol as Record<string, string>)[name], name);
     }
     // Nothing but electron may be required by a sandboxed preload.
-    assert.deepEqual([...source.matchAll(/require\("([^"]+)"\)/gu)].map((match) => match[1]), ["electron"]);
+    assert.deepEqual([...source.matchAll(/require\("([^"]+)"\)/gu)].map((match) => match[1]), ["electron", "./syncPromptBridge.ts"]);
   });
 
   it("keeps human control alive via composition events without emitting raw keydowns during Korean Hangul (안세영)", () => {
@@ -721,31 +720,36 @@ describe("guestPreload", () => {
     assert.equal(harness.overlayHosts().length, 0);
   });
 
-  it("B1a: deletes Electron's throwing window.prompt and exposes sync IPC prompt via contextBridge", () => {
+  it("B1a: restores window.prompt() on Window.prototype with the native shape, over one sync IPC message", () => {
     let nextReply: unknown = "alice";
-    const harness = loadGuestPreload({
-      onSendSync: () => nextReply,
+    const harness = loadGuestPreload({ onSendSync: () => nextReply });
+    const page = harness.page;
+    const evaluate = (code: string): unknown => vm.runInContext(code, page);
+    assert.deepEqual({ ...(evaluate("({ own: Object.hasOwn(window, 'prompt'), ...Object.getOwnPropertyDescriptor(Window.prototype, 'prompt'), value: 0 })") as object) }, {
+      own: false, value: 0, writable: true, enumerable: true, configurable: true,
     });
-    assert.ok(
-      harness.executedScripts.some((script) => script.includes("delete window.prompt")),
-      "should delete Electron's throwing window.prompt via webFrame.executeJavaScript",
-    );
-    const exposedPrompt = harness.exposedMainWorld.get("prompt");
-    assert.equal(typeof exposedPrompt, "function");
-    const promptFn = exposedPrompt as (message?: unknown, defaultText?: unknown) => string | null;
+    assert.equal(evaluate("prompt.length"), 0);
+    assert.equal(evaluate("prompt.name"), "prompt");
+    assert.match(String(evaluate("Function.prototype.toString.call(prompt)")), /\[native code\]/u);
 
-    assert.equal(promptFn("Enter name", "bob"), "alice");
-    assert.deepEqual(harness.sendSyncCalls.at(-1), {
-      channel: (GuestProtocol as Record<string, string>)["PREVIEW_SYNC_PROMPT_CHANNEL"],
-      payload: { message: "Enter name", defaultPromptText: "bob" },
-    });
-
+    const channel = GuestProtocol.PREVIEW_SYNC_PROMPT_CHANNEL;
+    assert.equal(evaluate("prompt('Enter name', 'bob')"), "alice");
+    assert.deepEqual(harness.sendSyncCalls.at(-1), { channel, payload: { message: "Enter name", defaultPromptText: "bob" } });
     nextReply = null;
-    assert.equal(promptFn(undefined, undefined), null);
-    assert.deepEqual(harness.sendSyncCalls.at(-1), {
-      channel: (GuestProtocol as Record<string, string>)["PREVIEW_SYNC_PROMPT_CHANNEL"],
-      payload: { message: "", defaultPromptText: "" },
-    });
+    assert.equal(evaluate("window.prompt({ toString: () => 'from an object' }, 7)"), null);
+    assert.deepEqual(harness.sendSyncCalls.at(-1), { channel, payload: { message: "from an object", defaultPromptText: "7" } });
+    assert.equal(evaluate("prompt()"), null);
+    assert.deepEqual(harness.sendSyncCalls.at(-1), { channel, payload: { message: "", defaultPromptText: "" } });
+    assert.equal(evaluate("window.prompt = () => 'the page\\'s own'; prompt()"), "the page's own", "a page can replace it");
+  });
+
+  it("the popup preload restores window.prompt() and touches nothing else", () => {
+    const { page, sendSyncCalls, sent } = loadPreload("popupPreload.cts", { onSendSync: () => "ok" });
+    assert.equal(vm.runInContext("prompt('code?')", page), "ok");
+    assert.equal(sendSyncCalls.length, 1);
+    assert.deepEqual(sent, []);
+    const source = readFileSync(new URL("./popupPreload.cts", import.meta.url), "utf8");
+    assert.deepEqual([...source.matchAll(/require\("([^"]+)"\)/gu)].map((match) => match[1]), ["electron", "./syncPromptBridge.ts"]);
   });
 
   it("P0 #2 (BD-203): scrubs Korean sensitive inputs (placeholder/aria-label/title) in picker HTML while preserving checkboxes", () => {

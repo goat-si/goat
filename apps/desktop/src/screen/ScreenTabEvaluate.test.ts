@@ -142,7 +142,7 @@ test("BT-E05 & BD-216-R1: evaluate distinguishes SyntaxError/runtime throw from 
   const secondHalf = await serveRequest(
     port,
     reqId(5),
-    { op: "evaluate", tabRef: ref, expression: "fetch('/checkout', { method: 'POST' }); 'horse trailing words'" },
+    { op: "evaluate", tabRef: ref, expression: "document.querySelector('#checkout').click(); 'horse trailing words'" },
     60_000,
     () => 0,
   );

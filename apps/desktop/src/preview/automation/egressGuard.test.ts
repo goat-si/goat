@@ -710,4 +710,46 @@ describe("FA-P0-1: Desktop Electron agent egress guard", () => {
     assert.ok(blocked.length > 0);
     for (const dispose of disposers) dispose();
   });
+
+  it("lets a person's workers go once the last agent tab has closed, and keeps holding an agent site's leftover worker", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+    let beforeRequest: ((details: Partial<Electron.OnBeforeRequestListenerDetails>, cb: (response: Electron.CallbackResponse) => void) => void) | null = null;
+    const session = { webRequest: { onBeforeRequest: (fn: typeof beforeRequest) => { beforeRequest = fn; }, onBeforeRedirect: () => {}, onCompleted: () => {}, onErrorOccurred: () => {} } };
+    const attach = (id: number, url: () => string, isAgent: () => boolean) =>
+      attachAgentEgressGuard({ id, session, isDestroyed: () => false, getURL: url, on: () => {}, once: () => {}, off: () => {} } as never, {
+        isAgent, lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+      });
+    let nextId = 7_000;
+    const blocks = async (details: Partial<Electron.OnBeforeRequestListenerDetails>) =>
+      (await new Promise<Electron.CallbackResponse>((resolve) => beforeRequest!({ id: nextId++, resourceType: "xhr", ...details }, resolve))).cancel === true;
+    const devWorker = { url: "http://localhost:8080/api", initiatorOrigin: "http://localhost:3000" };
+    const agentSiteWorker = { url: "http://10.0.0.1/internal", initiatorOrigin: "https://frame.agent.example" };
+
+    let personUrl = "http://localhost:3000/";
+    const person = attach(801, () => personUrl, () => false);
+    assert.equal(await blocks(devWorker), false, "no agent was ever here");
+
+    let handedBack = false;
+    const first = attach(802, () => "https://agent.example/", () => !handedBack);
+    const second = attach(803, () => "https://agent.example/other", () => true);
+    await blocks({ webContentsId: 802, resourceType: "subFrame", url: "https://frame.agent.example/widget" });
+    assert.equal(await blocks(devWorker), true, "an agent tab is open");
+    handedBack = true;
+    second();
+    t.mock.timers.tick(60_000);
+    assert.equal(await blocks(devWorker), true, "a worker the agent started may still run");
+    first();
+    t.mock.timers.tick(5 * 60_000);
+    assert.equal(await blocks(devWorker), false, "the person's dev server worker reaches its other port again");
+    assert.equal(await blocks({ url: "http://10.0.0.1/internal", initiatorOrigin: "https://person.example" }), false);
+    assert.equal(await blocks(agentSiteWorker), true, "a sync event can still wake the worker of a site the agent showed");
+    assert.equal(await blocks({ url: "http://10.0.0.1/internal" }), true, "that worker may send its request without naming its site");
+    personUrl = "https://frame.agent.example/";
+    assert.equal(await blocks(agentSiteWorker), false, "the person opened that site themselves");
+
+    const again = attach(804, () => "about:blank", () => true);
+    assert.equal(await blocks(devWorker), true, "a new agent tab brings the rules back at once");
+    again();
+    person();
+  });
 });
