@@ -1,6 +1,7 @@
 package si.goat.mobile.features.bots.face
 
 import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.saveable.SaverScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -187,6 +188,44 @@ class BotFaceMotionTest {
         assertEquals("idle", engines.live.single().seed)
         repeat(12) { tick(16_666_667) }
         assertEquals("working", engines.live.single().seed)
+    }
+
+    @Test fun aFailedRowThatScrollsBackDoesNotShakeAgain() = runTest {
+        val saver = BotFaceMotion.saver { motion() }
+        fun scrolledBack(from: BotFaceMotion): BotFaceMotion {
+            val saved = with(saver) { SaverScope { true }.save(from) }
+            from.leave()
+            return checkNotNull(saver.restore(checkNotNull(saved)))
+        }
+        val failed = wish(BotFaceState.FAILED, 34f, BotFacePlace.LIST)
+        val row = motion()
+        row.update(failed)
+        start(row)
+        engines.live.single().restMs = 3_600_000.0
+        repeat(4) { tick(16_666_667) }
+        val back = scrolledBack(row)
+        back.update(failed)
+        assertTrue(engines.live.isEmpty())
+        assertFalse("it has no picture of its own yet", back.showsLastPicture)
+        // Work since then makes the next failure a new one.
+        back.update(wish(BotFaceState.WORKING, 34f, BotFacePlace.LIST))
+        back.update(failed)
+        assertEquals(1, engines.live.size)
+    }
+
+    @Test fun aLookOutlivesTheEngineThatWasAskedForIt() = runTest {
+        val motion = motion()
+        motion.update(wish())
+        motion.lookAt(0f, -1f, 5_000)
+        motion.update(wish(canMove = false))
+        assertTrue(engines.live.isEmpty())
+        nanos += 1_000_000_000
+        motion.update(wish())
+        assertTrue("look 0.0 -1.0" in engines.live.single().calls)
+        motion.update(wish(canMove = false))
+        nanos += 5_000_000_000
+        motion.update(wish())
+        assertFalse("it is over", "look 0.0 -1.0" in engines.live.single().calls)
     }
 
     @Test fun aFailedFacePlaysOnceAndGivesTheMotionUp() = runTest {

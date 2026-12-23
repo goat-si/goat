@@ -13,6 +13,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -30,6 +31,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import kotlin.math.abs
 import si.goat.mobile.designsystem.components.rememberSystemReduceMotionEnabled
 
 /**
@@ -59,7 +61,10 @@ internal fun BotFace(
         }
         return
     }
-    val motion = remember(look.rig, seed) { BotFaceMotion(look.rig, seed) }
+    // Saved, so a failed row that scrolls away and comes back does not shake its head again.
+    val motion = rememberSaveable(look.rig, seed, saver = BotFaceMotion.saver { BotFaceMotion(look.rig, seed) }) {
+        BotFaceMotion(look.rig, seed)
+    }
     MovingFace(motion, still, paint, state, size, place, modifier, sinceMs, cues, overlay)
 }
 
@@ -102,7 +107,7 @@ internal fun MovingFace(
         val isLive = motion.turn != 0
         // Reading the count here, and only here, makes a new picture redraw this canvas.
         if (isLive) motion.pictures
-        val picture = if (isLive || (motion.hasShaken && !reduceMotion)) motion.picture else still
+        val picture = if (isLive || (motion.showsLastPicture && !reduceMotion)) motion.picture else still
         drawIntoCanvas { paint.draw(it.nativeCanvas, picture, this.size.width) }
         overlay(paint.bounds)
     }
@@ -121,6 +126,9 @@ private fun Modifier.touchFace(motion: BotFaceMotion, takesTaps: Boolean): Modif
         val down = awaitFirstDown(requireUnconsumed = false)
         var sideways = 0f
         val start = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
+            // One event of a fast swipe can pass the slop both ways. The page scrolls then.
+            val moved = change.position - down.position
+            if (abs(moved.y) >= abs(moved.x)) return@awaitHorizontalTouchSlopOrCancellation
             change.consume()
             sideways = overSlop
         }

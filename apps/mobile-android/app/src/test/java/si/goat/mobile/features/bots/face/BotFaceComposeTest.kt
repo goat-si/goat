@@ -221,6 +221,23 @@ class BotFaceComposeTest {
         assertTrue("$turned dp of 80", turned in 55.0..80.0)
     }
 
+    @Test fun aFastSwipeThatIsMostlyVerticalScrollsThePage() {
+        val scroll = ScrollState(0)
+        show {
+            Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
+                Face()
+                Spacer(Modifier.height(2_000.dp))
+            }
+        }
+        // The first move already passes the slop both ways.
+        touch(MotionEvent.ACTION_DOWN, 48f, 60f)
+        touch(MotionEvent.ACTION_MOVE, 72f, 10f)
+        touch(MotionEvent.ACTION_MOVE, 80f, -40f)
+        touch(MotionEvent.ACTION_UP, 80f, -40f)
+        assertTrue("the page scrolls", scroll.value > 0)
+        assertFalse("dragStart" in engines.live.single().calls)
+    }
+
     @Test fun aButtonAroundAFaceKeepsItsClick() {
         var clicks = 0
         show { Box(Modifier.clickable { clicks += 1 }) { Face(BotFacePlace.LIST) } }

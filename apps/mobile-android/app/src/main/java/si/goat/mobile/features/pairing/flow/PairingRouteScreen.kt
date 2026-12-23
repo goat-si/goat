@@ -245,6 +245,7 @@ fun PairingRouteScreen(
                         }
                     },
                     onDone = if (state.penDoneAvailable) vm::onPenDone else null,
+                    showsSpinner = !showsFace,
                 )
             }
             MobileAccountSignInCard(

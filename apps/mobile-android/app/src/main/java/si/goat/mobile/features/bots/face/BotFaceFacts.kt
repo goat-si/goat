@@ -33,7 +33,8 @@ data class ThreadFaceFacts(
 private val ThreadSummary.faceStatus: String
     get() = when {
         needsAttention -> ThreadFaceFacts.WAITING
-        face != null -> face.status
+        // A live event ended the run. The next card says how.
+        face != null -> if (face.status == ThreadFaceFacts.RUNNING && !isRunning) ThreadFaceFacts.IDLE else face.status
         isRunning -> ThreadFaceFacts.RUNNING
         lastMessagePreview.isNotEmpty() -> ThreadFaceFacts.COMPLETED
         else -> ThreadFaceFacts.IDLE

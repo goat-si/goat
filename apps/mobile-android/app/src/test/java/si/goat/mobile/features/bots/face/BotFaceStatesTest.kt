@@ -77,6 +77,15 @@ class BotFaceStatesTest {
         assertEquals(BotFaceTasks(waiting = 1, active = 1), botFaceInput(session, workers, 0).tasks)
     }
 
+    @Test fun aWorkerWhoseRunEndedIsNotActiveUntilTheNextCard() {
+        val session = card("session", "idle")
+        val running = card("child", "running", "parent" to JSONObject().put("threadId", "session").put("via", "delegate_task"))
+        val ended = LiveGoatCoreClientCardsPolicy.applyThreadEventToCard(running, false, null, atMs + 1_000, atMs + 1_000)
+        fun tasks(worker: ThreadSummary) = botFaceInput(session, listOf(worker), 0).tasks
+        assertEquals(BotFaceTasks(active = 1), tasks(running))
+        assertEquals(BotFaceTasks(), tasks(ended))
+    }
+
     @Test fun aWorkerOnAnotherComputerCounts() {
         val json = JSONObject().put("id", "remote").put("title", "remote").put("status", "failed").put("updatedAt", at)
             .put("launchedBy", JSONObject().put("threadId", "session").put("environmentId", "node-1").put("via", "delegate_task"))

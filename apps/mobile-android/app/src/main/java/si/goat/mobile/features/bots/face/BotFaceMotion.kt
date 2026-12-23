@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import kotlin.math.ceil
@@ -45,9 +46,12 @@ internal class BotFaceMotion(
         private set
     val picture = BotFacePicture()
 
-    /** A failed face stays as its shake left it, with its head down. The still picture of the state holds the head up. */
+    /** The failed face has shaken its head, which it does once for a failure. */
     var hasShaken by mutableStateOf(false)
         private set
+
+    /** A failed face stays as its shake left it, with its head down. The still picture of the state holds the head up. */
+    val showsLastPicture: Boolean get() = hasShaken && turns > 0
 
     fun answersTouch(sizeDp: Float): Boolean = sizeRule(sizeDp).touch
 
@@ -65,6 +69,9 @@ internal class BotFaceMotion(
     private var isHeld = false
     private var lastTouch = NEVER
 
+    /** Where the screen asked the face to look, for an engine that starts before that look is over. */
+    private var look: Look? = null
+
     fun update(next: BotFaceWish) {
         val last = wish
         if (next == last) return
@@ -74,7 +81,8 @@ internal class BotFaceMotion(
             input { setSize(next.sizeDp) }
         }
         if (next.state != last?.state) {
-            hasShaken = false
+            // The first wish of a face that came back is no new failure.
+            if (last != null || next.state != BotFaceState.FAILED) hasShaken = false
             input { setState(next.state) }
         }
         ask()
@@ -89,7 +97,10 @@ internal class BotFaceMotion(
 
     fun play(move: BotFaceMove) = input { play(move) }
 
-    fun lookAt(x: Float, y: Float, holdMs: Long) = input { lookAt(x, y, holdMs) }
+    fun lookAt(x: Float, y: Float, holdMs: Long) {
+        look = if (holdMs > 0) Look(x, y, nanoTime() + holdMs * NANOS_PER_MS) else null
+        input { lookAt(x, y, holdMs) }
+    }
 
     fun tap() {
         if (!takeTouch()) return
@@ -128,6 +139,10 @@ internal class BotFaceMotion(
         val from = shown ?: wish.state
         val opened = open(rig, seed, wish.sizeDp, from) ?: return
         if (from != wish.state) opened.setState(wish.state)
+        look?.let {
+            val leftMs = (it.untilNanos - nanoTime()) / NANOS_PER_MS
+            if (leftMs > 0) opened.lookAt(it.x, it.y, leftMs)
+        }
         engine = opened
         lastFrame = NEVER
         isResting = false
@@ -227,23 +242,29 @@ internal class BotFaceMotion(
         inputs.trySend(Unit)
     }
 
-    private companion object {
-        const val NEVER = Long.MIN_VALUE
-        const val NANOS_PER_MS = 1_000_000L
-        const val NANOS_PER_SECOND = 1_000_000_000L
+    private class Look(val x: Float, val y: Float, val untilNanos: Long)
+
+    companion object {
+        /** Keeps whether the failed face has shaken its head. */
+        fun saver(create: () -> BotFaceMotion): Saver<BotFaceMotion, Boolean> =
+            Saver(save = { it.hasShaken }, restore = { shaken -> create().also { it.hasShaken = shaken } })
+
+        private const val NEVER = Long.MIN_VALUE
+        private const val NANOS_PER_MS = 1_000_000L
+        private const val NANOS_PER_SECOND = 1_000_000_000L
 
         /** Frame times wander a little around the pace of the screen. */
-        const val FRAME_SLACK_NANOS = 1_500_000L
+        private const val FRAME_SLACK_NANOS = 1_500_000L
 
         /** Direct touch keeps the motion this long after the last input. */
-        const val TOUCH_HOLD_MS = 3_000L
+        private const val TOUCH_HOLD_MS = 3_000L
 
         /** No state rests this long between two moves. */
-        const val SETTLED_MS = 120_000.0
+        private const val SETTLED_MS = 120_000.0
     }
 }
 
-/** Lets a screen talk to the face on it: where to look, and a nod for a message that was sent. A still face ignores it. */
+/** Lets a screen talk to the face on it: where to look, and a nod for a message that was sent. A still face does not nod. */
 @Stable
 internal class BotFaceCues {
     internal var face: BotFaceMotion? = null
