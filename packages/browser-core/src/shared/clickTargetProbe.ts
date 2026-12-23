@@ -2,14 +2,23 @@
 
 const CLICK_TARGET_WORLD_NAME = "goat2-click-target-probe";
 
-/** Where a click aimed at an element would land: on it, outside the visible area, or on something covering it. */
-export type ClickTargetState = "visible" | "not_in_viewport" | "occluded" | "unknown";
+/**
+ * Where a click aimed at an element would land: on it, outside the visible area, or on something covering it. via_label:
+ * on the label of the checkbox or radio it aims at, which toggles it on a left click only.
+ */
+export type ClickTargetState = "visible" | "via_label" | "not_in_viewport" | "occluded" | "unknown";
+
+/** What takes a click inside a label for itself, so the label's control does not toggle. */
+const LABEL_INTERACTIVE_SELECTOR =
+  "a[href],button,input,select,textarea,summary,iframe,embed,object,img[usemap],audio[controls],video[controls],[tabindex],[contenteditable]:not([contenteditable=false])," +
+  ["button", "link", "checkbox", "radio", "switch", "tab", "option", "menuitem", "combobox", "textbox"].map((role) => `[role=${role}]`).join(",");
 
 /**
  * Runs in an isolated world with this = the target node. (px, py) is the click point in this frame's viewport, or
  * null to use the center of the target's box. The hit test walks into open shadow roots; a hit on the target, inside
  * it, or on an ancestor that no scroll container clips away counts as visible. Otherwise a clipping ancestor or the
- * viewport edge that excludes the point means not_in_viewport, and anything else on top means occluded.
+ * viewport edge that excludes the point means not_in_viewport, and anything else on top means occluded. A hit on the
+ * label of an enabled checkbox or radio is via_label, unless something interactive inside the label takes the click.
  */
 export const CLICK_TARGET_SCRIPT = `function(px, py) {
   var el = this;
@@ -40,8 +49,20 @@ export const CLICK_TARGET_SCRIPT = `function(px, py) {
     hit = inner;
   }
   if (!hit) return "not_in_viewport";
+  var hitsOwnLabel = function() {
+    if (tag !== "INPUT" || (el.type !== "checkbox" && el.type !== "radio") || el.matches(":disabled")) return false;
+    for (var n = hit, s = 0; n && s < 512; n = up(n), s++) {
+      if (n.nodeType !== 1) continue;
+      if (String(n.tagName).toUpperCase() === "LABEL") return n.control === el;
+      if (n.matches(${JSON.stringify(LABEL_INTERACTIVE_SELECTOR)})) return false;
+    }
+    return false;
+  };
   for (var n = hit, s = 0; n && s < 512; n = up(n), s++) if (n === el) return "visible";
-  for (var a = up(el), t = 0; a && t < 512; a = up(a), t++) if (a === hit) return clippedBetween(el, hit) ? "not_in_viewport" : "visible";
+  for (var a = up(el), t = 0; a && t < 512; a = up(a), t++) {
+    if (a === hit) return !clippedBetween(el, hit) ? "visible" : hitsOwnLabel() ? "via_label" : "not_in_viewport";
+  }
+  if (hitsOwnLabel()) return "via_label";
   return clippedBetween(el, null) ? "not_in_viewport" : "occluded";
 }`;
 
@@ -76,7 +97,7 @@ export async function probeClickTargetInIsolatedWorld(
       silent: true,
     })) as { exceptionDetails?: unknown; result?: { value?: unknown } } | null;
     const state = response?.exceptionDetails ? undefined : response?.result?.value;
-    return state === "visible" || state === "not_in_viewport" || state === "occluded" ? state : "unknown";
+    return state === "visible" || state === "via_label" || state === "not_in_viewport" || state === "occluded" ? state : "unknown";
   } finally {
     await send("Runtime.releaseObject", { objectId }).catch(() => undefined);
   }

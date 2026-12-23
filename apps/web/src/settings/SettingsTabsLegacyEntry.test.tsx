@@ -10,9 +10,11 @@ import { DEFAULT_UI, UiStore } from "../ui-state/uiState.ts";
 vi.mock("../surfaces.ts", () => ({
   V1Boundary: ({ children }: any) => children,
   SkillsMcpSettingsScreen: () => null,
-  scrollToSettingsTarget: () => {},
   setV1Location: () => {},
   targetNewThreadMachine: () => {},
+}));
+vi.mock("../surfaces.settings.ts", () => ({
+  scrollToSettingsTarget: () => {},
 }));
 vi.mock("../host/HostProvider.tsx", () => ({ useHostSelector: () => undefined, useOptionalHostClient: () => null }));
 vi.mock("../providers/ModelChip.tsx", () => ({ DEFAULT_SELECTION: {}, useBotModelChange: () => ({}) }));
