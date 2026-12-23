@@ -50,37 +50,35 @@ All paths are under `apps/mobile-android/app/src/main/java/si/goat/mobile`.
 
 ## Checks
 
-On goat2 `f583d51bff` (#7149) with this branch at `c759d22726`, on Linux. Later commits change only this file.
+#7162 was merged at `feea163bb6`. The page rule for the first connection, the engine that goes on after a stop and the still
+face in a cross-thread card came after it. These runs are on goat2 `3c7479401e` with those three, on Linux.
 
-- `:app:testPreviewDebugUnitTest`: 5280 tests, 0 failed, 15 skipped. That build has no Rust library.
-- With the Rust library built for the test machine, the 50 face and first connection tests pass and none is skipped. One
-  of them reaches all eight states through the shared function.
-- With the same library, `:app:contactSheetPreviewDebug` drew the faces and the bot and pairing screens. The whole task
-  ran at `24276eb8fa`, and its face, bot and pairing tests again at `c759d22726`. Nine of its 119 tests fail, in
-  `DemoContactSheetTest`, `RichContentEvidenceTest`, `ThreadScreenEvidenceTest`,
-  `ThreadsRenderTest`, `ThreadsRosterAndEmptyRenderTest` and `WorkspaceNavigationRobolectricTest`. The same nine fail
-  with the Android code of goat2 `f583d51bff`.
+- `:app:testPreviewDebugUnitTest`: 5549 tests, 0 failed, 17 skipped. That build has no Rust library.
+- With the Rust library built for the test machine, the 80 face and first connection tests pass and none is skipped. With
+  the same library, `:app:contactSheetPreviewDebug` drew the face, bot and pairing screens again.
 - No recomposition per frame: `BotFaceComposeTest` counts the changes of the recomposer while pictures are drawn, and the
   count stays the same. No frames at rest: `BotFaceMotionTest` asks the frame clock whether somebody waits for one, and
   `BotFaceComposeTest` that nothing is drawn.
-- Tests that failed before their fix: a chat that did not follow how its last run ended, and a fast tilted swipe that
-  turned the head instead of scrolling.
-- Two rounds of independent review, no P0 or P1. The fixes for the last five P3, the waking at the start of pairing and
-  the ink of the chat header came after round two. They were tested, not reviewed again.
+- Tests that fail without their fix, with the real engine: a bot that has just turned turns again after 1 s away, and a
+  touch shakes a failed head again. Also a chat that did not follow how its last run ended, a fast tilted swipe that turned
+  the head instead of scrolling, and a first connection face that went away for a frame when the navigation bar changed.
+- Independent review: two rounds before `c5c0c03582` and one of the changes up to `bf6d27f19f`, no P0 or P1. What came after
+  #7162 is tested, not reviewed.
+- A `--tests` filter turns off the separate processes for Compose tests. With many bot classes in one filter, chat tests
+  then fail at "Loading messages", also without this work.
 
-Size of the installed, stripped library, against the same tree without the engine. The limit is 150 KB per ABI.
+Size of the installed, stripped library, against the same tree without the engine. The limit is 150 KB per ABI. The first
+version parsed the rig's JSON at run time. #7164 turned it into constant tables.
 
-| ABI | with #7149 | with constant tables (`bba3260d35`, `fix/bot-face-rig-tables`) |
+| ABI | with #7149 | with the tables, at `bba3260d35` before #7164 was merged |
 |---|---|---|
 | armeabi-v7a | +246,424 | +85,312 |
 | arm64-v8a | +325,512 | +101,448 |
 | x86 | +418,552 | +122,304 |
 | x86_64 | +383,440 | +111,440 |
 
-So the limit is not met until that branch is merged. The cause was the code that parses the rig's JSON at run time.
-
-NOT RUN: everything on the emulator (live captures, recordings, frame statistics, time per step). A person paused the
-shared device. NOT RUN: time per step on a phone, TalkBack, a signed or minified release build.
+NOT RUN: everything on an emulator or a phone (live captures, recordings, frame statistics, time per step), TalkBack, a
+signed or minified release build.
 
 ## Open
 
