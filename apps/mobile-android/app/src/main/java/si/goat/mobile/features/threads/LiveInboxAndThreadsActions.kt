@@ -46,6 +46,12 @@ internal class LiveInboxAndThreadsActions(
     private val actions: LiveGoatCoreClientActions,
 ) : ThreadControlOperationsBase(), InboxQueueClient, ThreadsListActionsClient {
 
+    init {
+        runtime.frames.threadFrames.live.onGap = { environmentId, subId, itemId ->
+            ThreadControlWireCodec.resyncItemFrame(subId, itemId)?.let { runtime.sendFireAndForgetFrame(environmentId, it) }
+        }
+    }
+
     private val openedSecretIds = MutableStateFlow<Set<String>>(emptySet())
     private val openedHandoffsById = MutableStateFlow<Map<String, InboxHandoffHuman>>(emptyMap())
     private val handoffOpenGenById = ConcurrentHashMap<String, Long>()

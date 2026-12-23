@@ -2,6 +2,7 @@ package si.goat.mobile.features.bots.chat
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import si.goat.mobile.features.settings.M4CResult
 import java.util.concurrent.atomic.AtomicLong
@@ -247,7 +248,8 @@ internal class GoatBotHistoryRefreshController(
         if (readState().isRefreshing) return
         val generation = loadGeneration.incrementAndGet()
         editState { it.copy(isRefreshing = true, actionErrorMessage = null) }
-        val job = scope.launch {
+        // Known as the running load before its first update arrives.
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 when (val result = service.refreshSnapshot()) {
                     is M4CResult.Failure -> if (generation == loadGeneration.get()) {
@@ -269,6 +271,8 @@ internal class GoatBotHistoryRefreshController(
             }
         }
         replaceLoadJob(job)
+        ensureLiveUpdates()
+        job.start()
     }
 
     fun loadOlderHistory() {

@@ -55,6 +55,8 @@ internal class LiveGoatCoreClientCardsStore(
     /** Between two passes over all cards while no screen shows the list. A caller that sets its own pace keeps it. */
     private val hiddenListIntervalMs: Long =
         if (cardsPublishDebounceMs == LiveGoatCoreClientFrames.DEFAULT_CARDS_PUBLISH_DEBOUNCE_MS) HIDDEN_LIST_INTERVAL_MS else cardsPublishDebounceMs,
+    /** The newest line this phone received of a thread. */
+    private val newestLine: (scopedId: String) -> Long = { 0L },
 ) {
     private val cardsLock = Any()
     private val cardsPublishLock = Any()
@@ -483,6 +485,7 @@ internal class LiveGoatCoreClientCardsStore(
             val localNodeMap = localNodeIdMapProvider()
             for (serialized in cards) {
                 val card = serialized.json
+                val appliedSeq = card.optLong("appliedSeq", 0L)
                 val parsed = LiveThreadCardParser.parseThreadCard(environmentId, defaultEnvName, projectNames, card, nowMs, localNodeMap) ?: continue
                 val summary = parsed.first
                 if (summary.environmentId.isNotBlank() && summary.environmentId != environmentId) {
@@ -504,14 +507,17 @@ internal class LiveGoatCoreClientCardsStore(
                     parsed.second?.let { cardProjectIdByScopedId[summary.id] = it }
                     val pinKey = card.optNonNullString("pinOrderKey").trim().ifEmpty { card.optNonNullString("orderKey").trim() }
                     if (pinKey.isNotEmpty()) pinOrderKeyByScopedId[summary.id] = pinKey else if (!summary.isPinned) pinOrderKeyByScopedId.remove(summary.id)
-                    if (!summary.isRunning && threadFlows.containsKey(summary.id)) {
+                    // An older computer behind a hub never names its turn, for example while an approval waits in it.
+                    val report = ThreadRunState.ofCard(card, isRelayed = summary.environmentId != environmentId)
+                    // Cards and lines come on their own ways. A card from before the newest line can speak of the turn before.
+                    val isOutdated = appliedSeq in 1L until newestLine(summary.id)
+                    if (!summary.isRunning && !isOutdated && report != null && report.runId == null && threadFlows.containsKey(summary.id)) {
                         (settledThreadIds ?: ArrayList<String>(4).also { settledThreadIds = it }).add(summary.id)
                     }
                 }
                 if (environmentId !in partialCardEnvs && environmentId !in baselineOverflowEnvs) {
                     if (!trackRawBaselineCardLocked(environmentId, summary.id, serialized.text())) newlyOverflowed = true
                 }
-                val appliedSeq = card.optLong("appliedSeq", 0L)
                 if (appliedSeq > 0L) latestSeqByThread.merge(summary.id, appliedSeq, ::maxOf)
             }
             if (anyDirty) catchupGuard.recordMutation(environmentId)

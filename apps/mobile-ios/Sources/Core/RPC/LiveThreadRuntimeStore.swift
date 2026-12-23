@@ -20,6 +20,9 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
     var runningToolsByEnvThread: [String: [String: LiveRunningToolItem]] = [:]
     var runningToolOrder: UInt64 = 0
     var toolOutputs = LiveToolOutputTable()
+    var reasoning = LiveReasoningTable()
+    /// A reasoning item began, which no frame says.
+    var onReasoningStarted: (@Sendable (_ environmentID: String, _ rawThreadID: String) -> Void)?
 
     init() { LiveToolOutputRouter.shared.register(self) }
 
@@ -204,6 +207,7 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                 let key = canonicalThreadTargetLocked(environmentID: targetEnv, rawThreadID: rawThreadID).threadKey
                 activeRunIDByEnvThread.removeValue(forKey: key)
                 runningToolsByEnvThread.removeValue(forKey: key)
+                reasoning.forget { $0.threadKey == key }
                 runsByEnvThread[key] = []
                 childDraftRunIDByEnvThread[key] = [:]
                 var nativeMap: [String: LiveNativeSubagentRecord] = [:]
@@ -248,6 +252,7 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                 let key = target.threadKey
                 // The host sends every item that is still running right after this frame (`thread_feed.rs` `send_running`).
                 runningToolsByEnvThread.removeValue(forKey: key)
+                settleReasoningLocked(activeRunID: projected.activeRunID, namesRun: projected.hasFold || card != nil, threadKey: key)
                 if let card {
                     ingestCardLocked(card, environmentID: resolvedEnv, transportEnvironmentID: environmentID)
                 }

@@ -1,9 +1,4 @@
-import {
-  type DesktopSshPreparationProgress,
-  type ExecutionEnvironmentDescriptor,
-  type SshHostStatus,
-  EnvironmentId,
-} from "@goat2/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { RelayEnvironmentEndpointFailure } from "@goat2/contracts/relay";
 import * as Schema from "effect/Schema";
 
@@ -63,9 +58,6 @@ export class Goat2PenConnectionTarget extends Schema.TaggedClass<Goat2PenConnect
   },
 ) {}
 
-export const hubProxyConnectionId = (hubEnvironmentId: string, nodeId: string): string =>
-  `hub:${hubEnvironmentId}:${encodeURIComponent(nodeId)}`;
-
 export const ConnectionTarget = Schema.Union([
   PrimaryConnectionTarget,
   BearerConnectionTarget,
@@ -86,8 +78,6 @@ export const PersistedConnectionTarget = Schema.Union([
 export type PersistedConnectionTarget = typeof PersistedConnectionTarget.Type;
 
 export type ConnectionTargetKind = ConnectionTarget["_tag"];
-
-export type NetworkStatus = "unknown" | "offline" | "online";
 
 export const ConnectionTransientReason = Schema.Literals([
   "network",
@@ -186,117 +176,3 @@ export class ConnectionAttemptSuperseded extends Schema.TaggedError<ConnectionAt
     return this.detail;
   }
 }
-
-export type ConnectionFailure = ConnectionTransientError | ConnectionBlockedError;
-export type ConnectionAttemptError = ConnectionFailure | ConnectionAttemptSuperseded;
-
-export interface ConnectionAttemptIdentity {
-  readonly supervisorId: string;
-  readonly attemptId: number;
-  readonly routeId: string;
-}
-
-export interface ConnectionFailureOrigin extends ConnectionAttemptIdentity {
-  readonly stage: ConnectionAttemptStage;
-  readonly setupTimeout: boolean;
-}
-
-export interface ConnectionSshPreparation extends ConnectionAttemptIdentity {
-  readonly operationId: string;
-  readonly phase: Exclude<DesktopSshPreparationProgress["phase"], null>;
-  readonly hostAnswered: boolean;
-}
-
-export interface ConnectionSshRuntimeReady extends ConnectionAttemptIdentity {
-  readonly operationId: string;
-  readonly attachmentId: string;
-  readonly runtimeStatus: SshHostStatus;
-}
-
-export const DPOP_ACCESS_TOKEN_REFRESH_SKEW_MS = 60_000;
-
-export type PreparedHttpAuthorization =
-  | {
-      readonly _tag: "Bearer";
-      readonly token: string;
-    }
-  | {
-      readonly _tag: "Dpop";
-      readonly accessToken: string;
-      readonly expiresAtEpochMs: number;
-      readonly hubProxyOwner?: {
-        readonly environmentId: EnvironmentId;
-        readonly nodeId: string;
-        readonly httpBaseUrl: string;
-        readonly endpointMode: "managed" | "direct";
-      };
-    };
-
-export interface PreparedConnection {
-  readonly environmentId: EnvironmentId;
-  readonly label: string;
-  readonly httpBaseUrl: string;
-  readonly socketUrl: string;
-  readonly hubVcsBranchSupported?: boolean;
-  readonly httpAuthorization: PreparedHttpAuthorization | null;
-  readonly target: ConnectionTarget;
-  readonly descriptor?: ExecutionEnvironmentDescriptor;
-}
-
-export type SupervisorConnectionPhase =
-  | "available"
-  | "offline"
-  | "connecting"
-  | "backoff"
-  | "connected"
-  | "blocked";
-
-export type ConnectionAttemptStage = "preparing" | "opening" | "synchronizing";
-
-export interface SupervisorConnectionState {
-  readonly desired: boolean;
-  readonly network: NetworkStatus;
-  readonly phase: SupervisorConnectionPhase;
-  readonly stage: ConnectionAttemptStage | null;
-  readonly attempt: number;
-  readonly generation: number;
-  readonly lastFailure: ConnectionFailure | null;
-  readonly failureOrigin?: ConnectionFailureOrigin;
-  readonly sshPreparation?: ConnectionSshPreparation;
-  readonly sshRuntimeReady?: ConnectionSshRuntimeReady;
-  readonly retryAt: number | null;
-  /** While connected: saved routes whose host refused this device's credential on the way. */
-  readonly refusedRouteIds: ReadonlyArray<string>;
-}
-
-export const NO_REFUSED_ROUTES: ReadonlyArray<string> = Object.freeze([]);
-
-export type ConnectionProjectionPhase = "disconnected" | "synchronizing" | "ready";
-
-export function connectionProjectionPhase(
-  state: SupervisorConnectionState,
-): ConnectionProjectionPhase {
-  switch (state.phase) {
-    case "connecting":
-      return "synchronizing";
-    case "connected":
-      return "ready";
-    case "available":
-    case "offline":
-    case "backoff":
-    case "blocked":
-      return "disconnected";
-  }
-}
-
-export const AVAILABLE_CONNECTION_STATE: SupervisorConnectionState = Object.freeze({
-  desired: false,
-  network: "unknown",
-  phase: "available",
-  stage: null,
-  attempt: 0,
-  generation: 0,
-  lastFailure: null,
-  retryAt: null,
-  refusedRouteIds: NO_REFUSED_ROUTES,
-});

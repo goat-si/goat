@@ -20,8 +20,8 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
   ThreadRuntimeSummary,
-} from "@goat2/client-runtime/state/models";
-import type { ThreadCheckpointSummary } from "@goat2/client-runtime/state/thread-checkpoints";
+} from "@goat2/client/runtime/state/models";
+import type { ThreadCheckpointSummary } from "@goat2/client/runtime/state/threadCheckpoints";
 import { videoMimeType } from "@goat2/shared/video";
 
 export { videoMimeType } from "@goat2/shared/video";

@@ -267,15 +267,11 @@ pub(super) fn parse_point(val: &Value) -> Option<ScreenTabPoint> {
         Some(Value::Null) => None,
         Some(_) => return None,
         None => {
-            let has_obs = obj
-                .get("observationId")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.is_empty());
             let has_reg = obj
                 .get("regionId")
                 .and_then(Value::as_str)
                 .is_some_and(|s| !s.is_empty());
-            if has_obs && has_reg {
+            if has_reg {
                 Some(ScreenTabCoordinateSpace::Screenshot)
             } else {
                 None

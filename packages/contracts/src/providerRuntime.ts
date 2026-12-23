@@ -498,7 +498,7 @@ const UserInputResolvedPayload = Schema.Struct({
 });
 export type UserInputResolvedPayload = typeof UserInputResolvedPayload.Type;
 
-/** Claude reports activation deltas; Codex reports cumulative totals. Merge per provider in client-runtime. */
+/** Claude reports activation deltas; Codex reports cumulative totals. Merge per provider. */
 export const RuntimeTaskUsage = Schema.Struct({
   totalTokens: NonNegativeInt,
   inputTokens: Schema.optional(NonNegativeInt),

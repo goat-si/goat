@@ -1,5 +1,5 @@
 // Lifted from GOAT 1 PullRequestTimelineTab.tsx @ 916b5ccc1b2, with GOAT 2 discussion callbacks.
-import { capitalizeTerm } from "@goat2/client-runtime/source-control-clients";
+import { capitalizeTerm } from "@goat2/client/runtime/sourceControlClients";
 import { useContext, useState, type ReactNode, Children, isValidElement } from "react";
 import type { PullRequestActivity, PullRequestActor, PullRequestReaction } from "@goat2/contracts";
 import { LegendList } from "@legendapp/list/react";

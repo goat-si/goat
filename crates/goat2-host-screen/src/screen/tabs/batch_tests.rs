@@ -678,7 +678,25 @@ async fn compressed_snapshot_enforces_14000_char_cap_and_metadata_deterministica
         "indexedText chars {} exceeded 14,000",
         text1.chars().count()
     );
-    assert!(text1.ends_with(OBSERVATION_TRUNCATION_MARKER));
+    // Both ends stay, with one line where the middle was.
+    assert!(text1.lines().next().is_some_and(|l| l.starts_with("[1] ")));
+    assert!(
+        text1
+            .lines()
+            .last()
+            .is_some_and(|l| l.starts_with("[320] "))
+    );
+    let gaps: Vec<&str> = text1
+        .lines()
+        .filter(|l| l.contains("rows left out here"))
+        .collect();
+    let left_out = 320 - v1["elements"].as_array().expect("elements").len();
+    assert_eq!(
+        gaps,
+        [format!(
+            "{OBSERVATION_TRUNCATION_MARKER} {left_out} rows left out here"
+        )]
+    );
 
     let total_chars = v1["totalChars"].as_u64().expect("totalChars");
     assert!(

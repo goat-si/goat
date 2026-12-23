@@ -1,0 +1,400 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Beta .25: files, Git, issues, pull requests and Media Studio. -->
+<resources>
+    <string name="b25_media_relayed">Pareie diretamente com %1$s para alterar chaves ou itens salvos, ou para criar edições e vídeos.</string>
+    <string name="b25_save">Salvar</string>
+    <string name="b25_go">Ir</string>
+    <string name="b25_open_in_browser">Abrir no navegador</string>
+    <string name="b25_files_edit">Editar</string>
+    <string name="b25_files_find">Localizar no arquivo</string>
+    <string name="b25_files_go_to_line">Ir para a linha</string>
+    <string name="b25_files_line_number">Número da linha</string>
+    <string name="b25_files_no_matches">Nenhum resultado</string>
+    <string name="b25_files_previous_match">Resultado anterior</string>
+    <string name="b25_files_next_match">Próximo resultado</string>
+    <string name="b25_files_close_find">Fechar a busca</string>
+    <string name="b25_files_close_editor">Fechar o editor</string>
+    <string name="b25_files_unsaved">Alterações não salvas</string>
+    <string name="b25_files_contents_of">Conteúdo de %1$s</string>
+    <string name="b25_files_discard_title">Descartar as alterações?</string>
+    <string name="b25_files_discard_message">Suas alterações neste arquivo não foram salvas.</string>
+    <string name="b25_files_discard">Descartar</string>
+    <string name="b25_files_keep_editing">Continuar editando</string>
+    <string name="b25_files_changed_title">Este arquivo mudou no computador</string>
+    <string name="b25_files_changed_message">Substitua-o pelo seu texto, ou descarte seu texto e use a versão do computador.</string>
+    <string name="b25_files_changed_locked">Ele não pode mais ser editado aqui. Copie seu texto antes de fechar o editor.</string>
+    <string name="b25_files_overwrite">Substituir</string>
+    <string name="b25_files_use_latest">Usar a versão do computador</string>
+    <string name="b25_files_deleted_title">Este arquivo foi excluído no computador</string>
+    <string name="b25_files_deleted_message">Crie-o de novo com seu texto ou continue editando.</string>
+    <string name="b25_files_create_again">Criar de novo</string>
+    <string name="b25_git_search_branches">Buscar branches</string>
+    <string name="b25_git_no_matching_branches">Nenhum branch correspondente</string>
+    <string name="b25_git_remote_branches">Branches remotos</string>
+    <string name="b25_git_no_remote_branches">Nenhum outro branch remoto</string>
+    <string name="b25_git_branch_remote">Só no remoto. Ao fazer checkout, um branch local é criado.</string>
+    <string name="b25_git_pr_title">Título</string>
+    <string name="b25_git_pr_description">Descrição</string>
+    <string name="b25_git_pr_base">Branch base</string>
+    <string name="b25_git_pr_generated">Escrito automaticamente se vazio</string>
+    <string name="b25_git_pr_base_default">Branch padrão</string>
+    <string name="b25_git_pr_draft">Criar como rascunho</string>
+    <string name="b25_git_pr_create">Enviar e criar</string>
+    <string name="b25_git_publish">Publicar no GitHub</string>
+    <string name="b25_git_publish_hint">Cria um repositório no GitHub e envia esta pasta para ele.</string>
+    <string name="b25_git_publish_unfinished">A publicação parou no meio. Retome-a.</string>
+    <string name="b25_git_publish_checking">Verificando a conta do GitHub…</string>
+    <string name="b25_git_publish_sign_in">Este computador não está conectado ao GitHub. Entre primeiro por lá.</string>
+    <string name="b25_git_publish_account">Conta do GitHub %1$s</string>
+    <string name="b25_git_publish_repository">Repositório</string>
+    <string name="b25_git_publish_private">Repositório privado</string>
+    <string name="b25_git_publish_action">Publicar</string>
+    <string name="b25_git_publishing">Publicando…</string>
+    <string name="b25_git_publish_resume">Retomar a publicação</string>
+    <string name="b25_git_published">Repositório publicado</string>
+    <string name="b25_git_published_no_commit">Ainda não há commit para enviar. Faça um commit e depois envie.</string>
+    <string-array name="b25_pr_text">
+        <item>\u0020aprovou</item>
+        <item>\u0020comentou</item>
+        <item>\u0020solicitou alterações</item>
+        <item>\u0020iniciou uma discussão</item>
+        <item>#{0} · Offline</item>
+        <item>1 arquivo alterado</item>
+        <item>1 arquivo</item>
+        <item>1 etapa</item>
+        <item>1 arquivo de teste oculto</item>
+        <item>1 arquivo visível</item>
+        <item>Um contrato para verificar</item>
+        <item>Uma decisão de produto</item>
+        <item>Um risco a avaliar</item>
+        <item>Uma troca a ponderar</item>
+        <item>Ação necessária</item>
+        <item>Atividade</item>
+        <item>A atividade não está disponível neste host.</item>
+        <item>Tipo de atividade, {0}</item>
+        <item>Adicionar uma reação</item>
+        <item>Adicionar comentário</item>
+        <item>Adicionar etiquetas</item>
+        <item>Adiciona os commits como estão. O branch precisa conter a base.</item>
+        <item>Adiciona os commits sem um commit de merge.</item>
+        <item>Atender ao feedback</item>
+        <item>Toda a atividade</item>
+        <item>Todas as verificações passaram</item>
+        <item>Permitir edições de mantenedores</item>
+        <item>Permitir a execução dos workflows desta merge request? Revise antes as alterações dos workflows.</item>
+        <item>Permitir a execução dos workflows desta pull request? Revise antes as alterações dos workflows.</item>
+        <item>Uma decisão de acessibilidade</item>
+        <item>Um agente está lendo a mudança e escrevendo o tour. Você pode sair e voltar quando estiver pronto.</item>
+        <item>Aprovar fluxos de trabalho</item>
+        <item>Aprovado</item>
+        <item>Aprovado antes do último commit</item>
+        <item>Aprovado por {0}</item>
+        <item>Thread arquivada</item>
+        <item>Fazer uma pergunta</item>
+        <item>Anexos</item>
+        <item>Merge automático pendente</item>
+        <item>Merge automático pendente ({0})</item>
+        <item>Aguardando revisão</item>
+        <item>Base: {0}. Abra uma camada para revisá-la ou faça merge da pilha até essa camada.</item>
+        <item>Comentários de bots</item>
+        <item>Branch</item>
+        <item>Branch, {0}</item>
+        <item>Cancelado</item>
+        <item>Arquivos alterados</item>
+        <item>Alterações solicitadas</item>
+        <item>Marcado</item>
+        <item>Procurando um guia salvo…</item>
+        <item>Verificando composição da pilha…</item>
+        <item>Verificando pilha…</item>
+        <item>Verificações concluídas</item>
+        <item>As verificações precisam de atenção</item>
+        <item>Verificações em andamento</item>
+        <item>Verificações, {0}</item>
+        <item>Fechar merge request</item>
+        <item>Fechar solicitação de pull</item>
+        <item>Fechar esta merge request sem fazer merge das alterações?</item>
+        <item>Fechar esta pull request sem fazer merge das alterações?</item>
+        <item>Fechado</item>
+        <item>Código</item>
+        <item>Recolher descrição</item>
+        <item>Recolhido</item>
+        <item>Combina os commits em um só.</item>
+        <item>Comentado</item>
+        <item>Comentários</item>
+        <item>Commits</item>
+        <item>Conflitos com {0}</item>
+        <item>Contexto</item>
+        <item>Continuar a thread</item>
+        <item>Converter em rascunho</item>
+        <item>Copiar o branch base {0}</item>
+        <item>Copiar o branch de origem {0}</item>
+        <item>Copiar link</item>
+        <item>Não foi possível atualizar o guia</item>
+        <item>Não foi possível salvar o acesso dos mantenedores</item>
+        <item>Não foi possível salvar a descrição</item>
+        <item>Não foi possível iniciar o guia de revisão.</item>
+        <item>Não foi possível escrever o guia</item>
+        <item>Não foi possível verificar a composição da pilha. Atualize antes de fazer merge.</item>
+        <item>Não foi possível concluir o merge</item>
+        <item>Não foi possível carregar esta merge request</item>
+        <item>Não foi possível carregar esta pull request</item>
+        <item>Não foi possível abrir uma thread</item>
+        <item>Não foi possível salvar a reação</item>
+        <item>Não foi possível atualizar esta merge request</item>
+        <item>Não foi possível atualizar esta pull request</item>
+        <item>Criar um commit de merge</item>
+        <item>Criar merge request de reversão</item>
+        <item>Criar pull request de reversão</item>
+        <item>Atual</item>
+        <item>Excluir branch</item>
+        <item>Excluir {0} de {1}? Branches locais e worktrees não serão alterados.</item>
+        <item>Excluindo…</item>
+        <item>Descrição</item>
+        <item>Desativar mesclagem automática</item>
+        <item>Desativar merge automático?</item>
+        <item>Discussão</item>
+        <item>Resposta da discussão</item>
+        <item>Docs</item>
+        <item>Rascunho</item>
+        <item>Editar</item>
+        <item>Editar comentário</item>
+        <item>Editar descrição</item>
+        <item>Editar etiquetas</item>
+        <item>Editar título</item>
+        <item>Ativar mesclagem automática</item>
+        <item>Ativar merge automático?</item>
+        <item>Fim do guia</item>
+        <item>Os trechos ficam ocultos até o guia ser reescrito para o HEAD atual.</item>
+        <item>Expandir descrição</item>
+        <item>Expandido</item>
+        <item>Explicar esta MR</item>
+        <item>Explicar esta PR</item>
+        <item>Falhou</item>
+        <item>Mesclagem fast-forward</item>
+        <item>Filtrar atividade, {0} ocultos</item>
+        <item>Filtrar arquivos da revisão</item>
+        <item>Concluir revisão</item>
+        <item>Concluir tour</item>
+        <item>Corrigir verificações com falha</item>
+        <item>Gerado</item>
+        <item>Um tour pela mudança, com trechos de código e notas sobre o que merece atenção.</item>
+        <item>Guia</item>
+        <item>Opções do guia</item>
+        <item>Há conflitos</item>
+        <item>Ocultar arquivos de teste</item>
+        <item>Mantém os commits e adiciona um commit de merge.</item>
+        <item>Carregar mais arquivos</item>
+        <item>Carregar mais respostas</item>
+        <item>Carregando os arquivos alterados</item>
+        <item>Carregando o guia…</item>
+        <item>Carregando os detalhes da pull request</item>
+        <item>Carregando etapa…</item>
+        <item>Carregando {0}…</item>
+        <item>Carregando...</item>
+        <item>Ações do agente para a MR</item>
+        <item>Os mantenedores podem enviar alterações para este branch. Se o fork tiver workflows, eles também poderão acessar seus segredos.</item>
+        <item>Marque como prontas para revisão todas as camadas do merge.</item>
+        <item>Marcar como pronto para revisão</item>
+        <item>Marque este rascunho como pronto para revisão antes de fazer merge.</item>
+        <item>Fazer merge</item>
+        <item>Fazer merge de #{0} em {1} usando {2}.</item>
+        <item>Fazer merge de #{0} usando {1} assim que os requisitos forem atendidos. Isso pode acontecer imediatamente.</item>
+        <item>Fazer merge da merge request</item>
+        <item>Opções de merge</item>
+        <item>Mesclar solicitação de pull</item>
+        <item>Status da merge request, {0}</item>
+        <item>Merge indisponível</item>
+        <item>Fazer merge de {0} em {1} usando {2}. As camadas acima de #{3} continuam abertas.</item>
+        <item>Fazer merge de {0} camadas da pilha?</item>
+        <item>Mesclado</item>
+        <item>Mocks</item>
+        <item>Mais ações</item>
+        <item>Há mais atividade no provedor.</item>
+        <item>Neutro</item>
+        <item>Novas mudanças desde este guia</item>
+        <item>Mais recentes</item>
+        <item>Mais recentes primeiro</item>
+        <item>Próxima etapa</item>
+        <item>Próxima · {0} de {1}</item>
+        <item>Nenhuma atividade corresponde a estes filtros.</item>
+        <item>Nenhuma verificação informada</item>
+        <item>Nenhuma verificação informada.</item>
+        <item>Sem conflitos</item>
+        <item>Sem conflitos com {0}</item>
+        <item>Nenhuma descrição fornecida.</item>
+        <item>Nenhum arquivo além dos testes foi carregado ainda</item>
+        <item>Nenhuma alteração de texto.</item>
+        <item>Ninguém atribuído</item>
+        <item>Não informado</item>
+        <item>Notas sobre esta etapa</item>
+        <item>Mais antigos</item>
+        <item>Mais antigas primeiro</item>
+        <item>Só arquivos de teste foram alterados</item>
+        <item>Aberta</item>
+        <item>Abrir uma nova merge request que reverta estas alterações?</item>
+        <item>Abrir uma nova pull request que reverta estas alterações?</item>
+        <item>Abrir o anexo {0}</item>
+        <item>Abrir verificações no provedor</item>
+        <item>Abrir no {0}</item>
+        <item>Abrir a discussão resolvida em {0}</item>
+        <item>Abrir a discussão não resolvida em {0}</item>
+        <item>Abrir {0} na linha {1} do diff completo</item>
+        <item>Desatualizado</item>
+        <item>Visão geral</item>
+        <item>Ações do agente para a PR</item>
+        <item>Passou</item>
+        <item>Pendente</item>
+        <item>Publicando…</item>
+        <item>Status da pull request, {0}</item>
+        <item>Questões a considerar</item>
+        <item>Conexão somente leitura</item>
+        <item>Rebase</item>
+        <item>Fazer rebase e merge</item>
+        <item>Reconecte ou peça a alguém com acesso de escrita para tentar de novo.</item>
+        <item>Reconecte para excluir esta branch.</item>
+        <item>Reconectar para fazer merge</item>
+        <item>Reconecte-se para fazer merge.</item>
+        <item>Atualize a pilha antes de fazer merge.</item>
+        <item>Atualize a pilha para carregar as revisões mais recentes antes do merge.</item>
+        <item>Renomeado de {0}</item>
+        <item>Reabrir merge request</item>
+        <item>Reabrir solicitação de pull</item>
+        <item>Reabra as camadas fechadas antes de fazer merge desta pilha.</item>
+        <item>Reabra esta merge request antes de fazer merge.</item>
+        <item>Reabrir esta merge request?</item>
+        <item>Reabra esta pull request antes de fazer merge.</item>
+        <item>Reabrir esta pull request?</item>
+        <item>Responder</item>
+        <item>Resposta publicada.</item>
+        <item>Responder…</item>
+        <item>Raiz do repositório</item>
+        <item>Solicitar uma revisão</item>
+        <item>Solicitar revisão</item>
+        <item>Resolver</item>
+        <item>Resolver conflitos</item>
+        <item>Resolva conflitos para fazer merge</item>
+        <item>Resolva os conflitos de branch antes de fazer merge.</item>
+        <item>Resolvida</item>
+        <item>Resolvidos ou dispensados</item>
+        <item>Recarregar os arquivos</item>
+        <item>Tentar consultar pilha novamente</item>
+        <item>Guia de revisão</item>
+        <item>Os guias de revisão estão desativados para este servidor.</item>
+        <item>Revisões</item>
+        <item>Revisões aprovadas</item>
+        <item>Reescrever o guia</item>
+        <item>Reescrevendo o guia</item>
+        <item>Reescrevendo…</item>
+        <item>Salvando...</item>
+        <item>Thread resolvida</item>
+        <item>Resolvida: {0}</item>
+        <item>Compartilhar…</item>
+        <item>Mostrar menos</item>
+        <item>Mostrar mais</item>
+        <item>Mostrar arquivos de teste</item>
+        <item>Pulado</item>
+        <item>Squash</item>
+        <item>Agrupar commits e fazer merge</item>
+        <item>Pilha</item>
+        <item>Pilha, {0} de {1}</item>
+        <item>Pilha, {0} de {1}, exibindo pilha salva</item>
+        <item>Iniciar uma nova conversa</item>
+        <item>Iniciar o tour</item>
+        <item>Iniciado em {0}</item>
+        <item>Começar a trabalhar a partir desta MR requer acesso de escrita ao repositório.</item>
+        <item>Começar a trabalhar a partir desta PR requer acesso de escrita ao repositório.</item>
+        <item>Impedir que o provedor faça merge automático desta merge request.</item>
+        <item>Impedir que o provedor faça merge automático desta pull request.</item>
+        <item>Etapa {0}</item>
+        <item>Etapa {0}: {1}</item>
+        <item>Enviar revisão</item>
+        <item>Enviar revisão · {0}</item>
+        <item>Os arquivos de teste estão ocultos nesta revisão.</item>
+        <item>Inclui arquivos de teste</item>
+        <item>Testes</item>
+        <item>O provedor não conseguiu concluir esta ação.</item>
+        <item>Não há camadas abertas para merge até esta merge request.</item>
+        <item>Não há camadas abertas para merge até esta pull request.</item>
+        <item>Esta discussão não está mais disponível.</item>
+        <item>Este ambiente pode exibir pilhas, mas não pode fazer merge delas.</item>
+        <item>Esta conexão de ambiente é somente leitura.</item>
+        <item>Este guia foi reescrito. Volte para iniciar o novo tour.</item>
+        <item>Esta merge request já foi mesclada.</item>
+        <item>Esta merge request não está mais na pilha. Atualize-a.</item>
+        <item>Este provedor não oferece suporte a merge aqui.</item>
+        <item>As pilhas deste provedor não podem ter merge aqui. Faça primeiro o merge da camada aberta mais baixa.</item>
+        <item>Esta pull request já foi mesclada.</item>
+        <item>Esta pull request não está mais na pilha. Atualize-a.</item>
+        <item>Este repositório não tem métodos de merge disponíveis.</item>
+        <item>Tentar novamente</item>
+        <item>Tente novamente em instantes.</item>
+        <item>Tente de novo.</item>
+        <item>Indisponível</item>
+        <item>Desmarcado</item>
+        <item>Autor desconhecido</item>
+        <item>Revisor desconhecido</item>
+        <item>Marcar como não resolvido</item>
+        <item>Não resolvida</item>
+        <item>Atualizado</item>
+        <item>Atualizar branch</item>
+        <item>Atualizar com merge</item>
+        <item>Atualizar com rebase</item>
+        <item>Atualizado há {0}</item>
+        <item>Atualizando…</item>
+        <item>Ver o commit {0}, {1}</item>
+        <item>Ver o diff de {0}, {1} adições, {2} remoções</item>
+        <item>Ver o diff de {0}, {1} adições, {2} remoções, visto</item>
+        <item>Ver diff do arquivo</item>
+        <item>Ver revisores no provedor</item>
+        <item>Acompanhar MR</item>
+        <item>Acompanhar PR</item>
+        <item>Quebra de linha</item>
+        <item>Trabalhar na MR</item>
+        <item>Trabalhar na PR</item>
+        <item>Processando…</item>
+        <item>Escrever o guia</item>
+        <item>Escrever um guia requer conexão e acesso de escrita.</item>
+        <item>Escrevendo o guia…</item>
+        <item>Você</item>
+        <item>Você pode continuar lendo este guia enquanto o agente escreve a atualização.</item>
+        <item>Você pode ler o guia anterior ou reescrevê-lo para as mudanças mais recentes.</item>
+        <item>Sua conta não pode fazer merge desta merge request.</item>
+        <item>Sua conta não pode fazer merge desta pull request.</item>
+        <item>atrás de {0}</item>
+        <item>merge request</item>
+        <item>controle de código</item>
+        <item>a visão geral</item>
+        <item>por 1 arquivo</item>
+        <item>por {0} arquivos</item>
+        <item>polegar para baixo</item>
+        <item>polegar para cima</item>
+        <item>{0} e {1}</item>
+        <item>{0} aprovações</item>
+        <item>{0} aguardando ação</item>
+        <item>{0} atrás de {1}</item>
+        <item>{0} arquivos alterados</item>
+        <item>{0} verificação com falha</item>
+        <item>{0} verificações com falha</item>
+        <item>{0} concluídas</item>
+        <item>{0} arquivos</item>
+        <item>{0} ocultos</item>
+        <item>{0} precisam de atenção</item>
+        <item>{0} precisa de atenção</item>
+        <item>{0} de {1}</item>
+        <item>{0} de {1} aprovadas</item>
+        <item>{0} pendentes</item>
+        <item>{0} reagiu com {1}</item>
+        <item>{0} revisor</item>
+        <item>{0} revisores</item>
+        <item>{0} pilha ({1})</item>
+        <item>{0} etapas</item>
+        <item>{0} arquivos de teste ocultos</item>
+        <item>{0} vistos</item>
+        <item>{0} arquivos visíveis</item>
+        <item>{0} aguardando aprovação</item>
+        <item>{0} · merge automático desativado</item>
+        <item>{0} · merge automático ativado</item>
+        <item>{0}, Revisão solicitada</item>
+        <item>{0}:{1}–{2} não está no diff carregado.</item>
+    </string-array>
+</resources>

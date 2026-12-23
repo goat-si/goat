@@ -422,6 +422,12 @@ pub struct FfiComposerContextRecordInput {
     pub machine_node_id: Option<String>,
     pub machine_name: Option<String>,
     pub always_attach: bool,
+    /// The bot whose own chat this thread is, when it was picked as a bot.
+    #[uniffi(default = None)]
+    pub bot_id: Option<String>,
+    /// That bot's name when it was picked.
+    #[uniffi(default = None)]
+    pub bot_name: Option<String>,
 }
 
 impl From<FfiComposerContextRecordInput> for core::ComposerContextRecordInput {
@@ -438,6 +444,8 @@ impl From<FfiComposerContextRecordInput> for core::ComposerContextRecordInput {
             machine_node_id: v.machine_node_id,
             machine_name: v.machine_name,
             always_attach: v.always_attach,
+            bot_id: v.bot_id,
+            bot_name: v.bot_name,
         }
     }
 }

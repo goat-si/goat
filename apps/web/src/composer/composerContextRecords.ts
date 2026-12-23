@@ -101,6 +101,12 @@ function sanitizeMachineRef(input: {
   return { nodeId, name: sanitizeMachineName(input.machineName, nodeId) };
 }
 
+/** The extra bot id a `thread` record of a bot chip carries beside the wire contract's own fields. */
+export function threadRecordBotId(record: ComposerContextRecord | undefined): string | undefined {
+  const botId = record?.kind === "thread" ? (record as { readonly botId?: unknown }).botId : undefined;
+  return typeof botId === "string" ? botId : undefined;
+}
+
 function isPullRequestTabId(tabId: string): boolean {
   return tabId.startsWith("pr-");
 }
@@ -114,7 +120,7 @@ class RecordCollector {
     app: 0,
     window: 0,
     thread: 0,
-    // The web composer never addresses a message to a bot (a mobile bot-chat `@` pick does): no bot mention ids.
+    // A bot chat's recipient is not in the text: it is kept beside the draft and added on send (botTargetRecord.ts).
     bot: 0,
   };
 
@@ -222,6 +228,8 @@ class RecordCollector {
     readonly machine?: unknown;
     readonly host?: unknown;
     readonly machineName?: unknown;
+    /** The bot whose thread this is. An older host ignores it and reads the thread. */
+    readonly botId?: unknown;
   }): void {
     if (this.records.length >= MAX_COMPOSER_CONTEXT_RECORDS) return;
     const threadId = sanitizeContextField(input.threadId);
@@ -232,6 +240,7 @@ class RecordCollector {
     this.seenTargets.add(key);
 
     const mentionId = this.allocateMentionId("thread", input.mentionId);
+    const botId = sanitizeContextField(input.botId);
     const title = sanitizeContextLabel(input.title);
     this.records.push({
       kind: "thread",
@@ -239,6 +248,7 @@ class RecordCollector {
       threadId,
       ...(title !== undefined ? { title } : {}),
       ...(machine !== undefined ? { machine } : {}),
+      ...(botId !== undefined ? { botId } : {}),
     });
   }
 
@@ -320,6 +330,8 @@ export function extractContextRecordsFromTipTapDoc(
           host: attrs.host,
           machineName: attrs.machineName,
         });
+      } else if (type === "composer-bot") {
+        collector.addThread({ threadId: attrs.threadId, title: attrs.name, botId: attrs.botId });
       }
     }
   };
@@ -472,7 +484,7 @@ export function extractContextRecordsFromMarkdown(
   for (const { rawLabel, href, fullMatch } of links) {
     if (href.startsWith("goat-context://")) continue;
 
-    if (href.startsWith("thread:") && /^Thread:\s+/.test(rawLabel)) {
+    if (href.startsWith("thread:") && /^(?:Thread|Bot):\s+/.test(rawLabel)) {
       const rest = href.slice("thread:".length);
       if (rest.length > 0) {
         const colonIdx = rest.indexOf(":");
@@ -480,7 +492,7 @@ export function extractContextRecordsFromMarkdown(
         const rawId = colonIdx > 0 ? rest.slice(colonIdx + 1) : rest;
         if (rawId.length > 0) {
           const threadId = safeDecodeURIComponent(rawId);
-          const title = unescapeReadableLinkLabel(rawLabel.replace(/^Thread:\s+/, ""));
+          const title = unescapeReadableLinkLabel(rawLabel.replace(/^(?:Thread|Bot):\s+/, ""));
           const host = rawHost && rawHost !== GOAT2_ENVIRONMENT_ID ? rawHost : undefined;
           const matchedThread = sidecarTabs?.find(
             (record): record is Extract<ComposerContextRecord, { readonly kind: "thread" }> =>
@@ -493,6 +505,7 @@ export function extractContextRecordsFromMarkdown(
             title,
             ...(matchedThread?.mentionId ? { mentionId: matchedThread.mentionId } : {}),
             ...(matchedThread?.machine ? { machine: matchedThread.machine } : host ? { host } : {}),
+            botId: threadRecordBotId(matchedThread),
           });
         }
       }
@@ -622,6 +635,7 @@ export function sanitizeContextRecord(raw: unknown): ComposerContextRecord | nul
         title: candidate.title,
         mentionId: candidate.mentionId,
         machine: candidate.machine,
+        botId: candidate.botId,
       });
       break;
     default:

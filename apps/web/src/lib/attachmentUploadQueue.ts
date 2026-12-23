@@ -4,8 +4,8 @@ import {
   type ChatAttachment,
   type EnvironmentId,
 } from "@goat2/contracts";
-import { parseScopedThreadKey } from "@goat2/client-runtime/environment/scoped";
-import { createAttachmentUploadRegistry } from "@goat2/client-runtime/state/attachmentUploadRegistry";
+import { parseScopedThreadKey } from "@goat2/client/runtime/environment/scoped";
+import { createAttachmentUploadRegistry } from "./attachmentUploadRegistry.ts";
 import { resolveAssetUrl } from "~/lib/assetUrl.ts";
 import {
   deletePendingAttachmentUpload,

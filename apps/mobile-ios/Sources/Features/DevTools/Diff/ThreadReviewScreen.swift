@@ -495,11 +495,36 @@ public struct ThreadReviewScreen: View {
                     }
                 }
             }
+
+            commitMenu
         } label: {
             Image(systemName: "ellipsis")
                 .foregroundStyle(palette.icon.color)
         }
         .accessibilityLabel("Select diff")
+    }
+
+    @ViewBuilder private var commitMenu: some View {
+        let title = FilesL10n.text("Commit", ko: "커밋", effectiveLocale)
+        if !viewModel.commits.isEmpty {
+            Menu(title) {
+                ForEach(viewModel.commits) { commit in
+                    Toggle(isOn: Binding(
+                        get: { viewModel.selectedSection?.commitSHA == commit.sha },
+                        set: { _ in viewModel.selectCommit(commit) }
+                    )) {
+                        Text(commit.reviewTitle)
+                        Text(commit.reviewSubtitle)
+                    }
+                }
+            }
+        } else if viewModel.commitsErrorMessage != nil {
+            Button(action: {}) {
+                Text(title)
+                Text(FilesL10n.text("Couldn't read the commits", ko: "커밋을 읽지 못했어요", effectiveLocale))
+            }
+            .disabled(true)
+        }
     }
 
     private func sectionMenuButton(_ section: ThreadReviewSectionPayload?, title: String) -> some View {
@@ -550,7 +575,7 @@ public struct ThreadReviewScreen: View {
 
 // MARK: - Selection Action Bar (RN `ReviewSelectionActionBar`)
 
-private struct ReviewSelectionActionBar: View {
+struct ReviewSelectionActionBar: View {
     @Environment(\.goatPalette) private var palette
     let title: String
     let canOpenComment: Bool

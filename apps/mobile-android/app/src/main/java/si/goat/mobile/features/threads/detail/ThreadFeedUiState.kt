@@ -40,4 +40,8 @@ data class ThreadFeedUiState(
     val draftRevision: Long = 0,
     val errorMessage: String? = null,
     val olderHistory: ThreadOlderHistory = ThreadOlderHistory.IDLE,
+    /** How many loads of earlier pages are over. */
+    val olderLoads: Int = 0,
+    /** Where the loaded part begins, see [historyStart]. */
+    val historyStart: String = "",
 )

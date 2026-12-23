@@ -104,8 +104,7 @@ extension ThreadDetailViewModel {
         guard !text.isEmpty else { return false }
         // A card has its own fields and no way to ask first.
         guard !ComposerSecretScanner.containsSecret(text) else {
-            sendErrorMessage = SecretVaultL10n.pick("카드에 적은 글에 키가 들어 있어 보내지 않았어요. 필요하면 메시지로 직접 보내 주세요.",
-                                                    "The text in the card contains a key, so it was not sent. Send it as a message if you need to.")
+            sendErrorMessage = SecretVaultL10n.cardHoldsKey()
             return false
         }
         let sends = Self.cardSends.state(for: self)
@@ -126,7 +125,7 @@ extension ThreadDetailViewModel {
         if isMachineOffline { return await queueCardPrompt(text) }
         ThreadRunStopCoordinator.shared.clear(for: self)
         let optimistic = ThreadMessageItem(
-            id: "optimistic-\(UUID().uuidString)", role: .user, authorLabel: "You", body: text, timestampLabel: "Sending…",
+            id: "optimistic-\(UUID().uuidString)", role: .user, authorLabel: "You", body: text, timestampLabel: ThreadDetailCopy.sending(),
             isStreaming: false, localTime: .sending
         )
         pendingOptimisticMessages.append(optimistic)

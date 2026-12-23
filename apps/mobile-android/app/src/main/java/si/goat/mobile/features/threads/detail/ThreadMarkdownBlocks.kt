@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.richcontent.rememberMessageLinkHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -465,13 +466,15 @@ internal fun styleInlineMarkdownPresentation(
     allowLeadingSlashCommand: Boolean = false,
 ): InlineMarkdownPresentation {
     val colors = GoatTheme.colors
-    return remember(raw, colors, onOpenThreadLink, highlightComposerTokens, allowLeadingSlashCommand) {
+    val links = rememberMessageLinkHandler()
+    return remember(raw, colors, onOpenThreadLink, highlightComposerTokens, allowLeadingSlashCommand, links) {
         buildInlineMarkdownPresentation(
             raw = raw,
             colors = colors,
             onOpenThreadLink = onOpenThreadLink,
             highlightComposerTokens = highlightComposerTokens,
             allowLeadingSlashCommand = allowLeadingSlashCommand,
+            onOpenUrl = links::openUri,
         )
     }
 }

@@ -6,7 +6,7 @@ import type { Fold } from "@goat2/contracts-rs";
 import { blankCard, item, line } from "../host/fakeHost.ts";
 import { apply, emptyState, emptyThread, type HostState, type ThreadView } from "../host/store.ts";
 import type { HostFrame, LogLine } from "../host/wire.ts";
-import { projectGoat2Thread } from "./projectThread.ts";
+import { projectGoat2Thread } from "./testing/projectGoat2Thread.ts";
 
 const AT = "2026-12-06T00:22:00.000Z";
 const withSub = (): HostState => ({ ...emptyState(), cardsSubId: "c1", threads: { t: emptyThread("t", "s1") } });

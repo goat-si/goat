@@ -108,10 +108,9 @@ fun isOpenableMarkdownHref(
     canOpenAppLink: (GoatDeepLink) -> Boolean = { false },
     canOpenThreadLink: (String) -> Boolean = { false },
 ): Boolean =
-    href.startsWith("http://", ignoreCase = true) ||
-        href.startsWith("https://", ignoreCase = true) ||
+    ((href.startsWith("http://", ignoreCase = true) || href.startsWith("https://", ignoreCase = true)) && !isWebLinkNeverFromAMessage(href)) ||
         parseThreadLinkHref(href)?.let(canOpenThreadLink) == true ||
-        GoatDeepLink.parse(href)?.let(canOpenAppLink) == true ||
+        messageAppLink(href)?.let(canOpenAppLink) == true ||
         (allowFileLinks && parseMarkdownFileLink(href)?.let { resolveFileLinkPath(it.path) } != null)
 
 private fun appendInline(
@@ -209,13 +208,17 @@ private fun appendInline(
             if (angle != null) {
                 flush()
                 val href = angle.groupValues[1]
+                i = angle.range.last + 1
+                if (isWebLinkNeverFromAMessage(href)) {
+                    builder.append(href)
+                    continue
+                }
                 builder.pushStringAnnotation(LINK_TAG, href)
                 builder.pushStyle(SpanStyle(color = colors.link))
                 appendSourceControlLinkIcon(builder, href)
                 builder.append(href)
                 builder.pop()
                 builder.pop()
-                i = angle.range.last + 1
                 continue
             }
         }
@@ -224,13 +227,17 @@ private fun appendInline(
             if (bareEnd > i) {
                 flush()
                 val href = text.substring(i, bareEnd)
+                i = bareEnd
+                if (isWebLinkNeverFromAMessage(href)) {
+                    builder.append(href)
+                    continue
+                }
                 builder.pushStringAnnotation(LINK_TAG, href)
                 builder.pushStyle(SpanStyle(color = colors.link))
                 appendSourceControlLinkIcon(builder, href)
                 builder.append(href)
                 builder.pop()
                 builder.pop()
-                i = bareEnd
                 continue
             }
         }

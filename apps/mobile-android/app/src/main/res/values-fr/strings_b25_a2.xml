@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b25_cell_blocked">Appel bloqué</string>
+    <string name="b25_cell_blocked_at">Appel bloqué, ligne %1$d</string>
+    <string name="b25_cell_arguments">Arguments</string>
+    <string name="b25_cell_done">Déjà fait</string>
+    <string name="b25_clear_relayed">/clear est impossible ici, car ce fil se trouve sur un ordinateur joint via un autre.</string>
+    <string name="b25_mention_remove">Retirer %1$s</string>
+    <string name="b25_model_switch_waits">%1$s prendra le relais à la fin de ce tour.</string>
+    <string name="b25_model_switch_now">Changer maintenant</string>
+    <string name="b25_model_switch_cancel">Garder le modèle actuel</string>
+    <string name="b25_open_browser">Ouvrir le navigateur</string>
+    <string name="b25_exit_code">Code de sortie %1$d</string>
+    <string name="b25_work_locally_file">Impossible de lire %1$s, rien n’a donc été déplacé.</string>
+    <string name="b25_work_locally_failed">Impossible de démarrer le fil dans le dossier du projet.</string>
+    <string name="b25_restore_created">Nouveau</string>
+    <string name="b25_restore_modified">Modifié</string>
+    <string name="b25_restore_deleted">Supprimé</string>
+    <string name="b25_restore_outside">Modifié en dehors de GOAT. Ces modifications seront perdues.</string>
+    <string name="b25_drop_refused">Ajout impossible : %1$s</string>
+    <string name="b25_localhost_elsewhere">%1$s tourne sur %2$s et ce téléphone ne peut pas y accéder. Ouvrez-le sur cet ordinateur.</string>
+    <string name="b25_work_locally_started">Ce fil a déjà commencé, ses messages restent donc ici.</string>
+    <string name="b25_work_locally_maybe">Un nouveau fil a peut-être déjà démarré. Vérifiez d’abord dans Fils. Touchez de nouveau « Work locally » pour le démarrer quand même.</string>
+    <plurals name="b25_restore_more">
+        <item quantity="one">%d autre fichier</item>
+        <item quantity="many">%d d’autres fichiers</item>
+        <item quantity="other">%d autres fichiers</item>
+    </plurals>
+</resources>

@@ -29,6 +29,7 @@ mod goat_call;
 mod goat_done;
 mod phone_call;
 mod replies;
+mod shot_dedupe;
 pub(super) mod tab_call;
 mod wire;
 mod write_task;
@@ -545,6 +546,9 @@ impl ScreenChild {
                     table.phones.clear();
                     table.tabs.clear();
                     table.tab_ids.clear();
+                    table.shot_hashes.clear();
+                    table.shown_shots.clear();
+                    table.long_reads.clear();
                     table.phone_cursor_cache.clear();
                     std::mem::take(&mut table.cursor_targets)
                 } else {

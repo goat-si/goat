@@ -10,6 +10,7 @@ import {
   clearThreadAgentCursors,
   closeThreadView,
   planReadOlder,
+  receiveBrowserOwnerFrame,
   releaseThreadWatch,
   requestHistoryPage,
   requestVcs,
@@ -30,6 +31,7 @@ import {
   type VcsRequestPorts,
   type VcsWaiter,
 } from "./threadCommands.ts";
+import { foldBrowserOwnerFrame } from "./frameRouter.ts";
 import type { FrameOf } from "./wire.ts";
 
 const machine = { nodeId: "n1", name: "Studio" };
@@ -272,10 +274,10 @@ describe("browser owner registry", () => {
   const owner = (threadId: string, tabId: string) => ({ type: "browser_tab_owner", threadId, tabId }) as unknown as FrameOf<HostFrame, "browser_tab_owner">;
 
   it("fences, replays owners and the caught-up marker of a ready thread", () => {
-    const reg: BrowserOwnerRegistry = { watchers: new Set(), owners: new Map(), ready: new Map() };
+    const reg: BrowserOwnerRegistry = { watchers: new Set(), owners: new Map(), ready: new Map(), unreadable: new Set() };
     const o = owner("t", "tab1");
     reg.owners.set("t", new Map([["tab1", o]]));
-    reg.ready.set("t", "e1");
+    reg.ready.set("t", { type: "browser_tab_owners_caught_up", subId: "sub-0", threadId: "t", ownerEpoch: "e1" });
     const seen: BrowserOwnerEvent[] = [];
     const off = subscribeBrowserOwners(reg, (e) => seen.push(e), () => "sub-1");
     expect(seen).toEqual([
@@ -289,5 +291,40 @@ describe("browser owner registry", () => {
     expect(seen).toEqual([{ type: "browser_tab_owners_reset", threadId: "t" }]);
     off();
     expect(reg.watchers.size).toBe(0);
+  });
+
+  it("tells a late listener that the host's tab list was complete, and adds nothing an older host did not say", () => {
+    const frame = (threadId: string, extra: object = {}) =>
+      ({ type: "browser_tab_owners_caught_up", subId: "sub-1", threadId, ownerEpoch: "e1", ...extra }) as FrameOf<HostFrame, "browser_tab_owners_caught_up">;
+    const reg: BrowserOwnerRegistry = { watchers: new Set(), owners: new Map(), ready: new Map(), unreadable: new Set() };
+    expect(foldBrowserOwnerFrame(reg.owners, reg.ready, frame("full", { tabsComplete: true }), "sub-1")).toBe("notify");
+    expect(foldBrowserOwnerFrame(reg.owners, reg.ready, frame("older"), "sub-1")).toBe("notify");
+    const seen: BrowserOwnerEvent[] = [];
+    subscribeBrowserOwners(reg, (e) => seen.push(e), () => "sub-2");
+    expect(seen.slice(1)).toEqual([
+      { type: "browser_tab_owners_caught_up", subId: "sub-2", threadId: "full", ownerEpoch: "e1", tabsComplete: true },
+      { type: "browser_tab_owners_caught_up", subId: "sub-2", threadId: "older", ownerEpoch: "e1" },
+    ]);
+  });
+
+  it("never calls a list complete after a record it could not read, until the next list begins", () => {
+    const reg: BrowserOwnerRegistry = { watchers: new Set(), owners: new Map(), ready: new Map(), unreadable: new Set() };
+    const record = (tabId: string, sequence: number) => ({ type: "browser_tab_owner", subId: "s", threadId: "t", tabId, sequence, generation: 1, owner: "agent" }) as FrameOf<HostFrame, "browser_tab_owner">;
+    const end = { type: "browser_tab_owners_caught_up", subId: "s", threadId: "t", ownerEpoch: "e1", tabsComplete: true } as FrameOf<HostFrame, "browser_tab_owners_caught_up">;
+    const seen: BrowserOwnerEvent[] = [];
+    subscribeBrowserOwners(reg, (e) => seen.push(e), () => "s");
+    receiveBrowserOwnerFrame(reg, record("tab1", 1), "s");
+    receiveBrowserOwnerFrame(reg, record("tab2", 0), "s");
+    receiveBrowserOwnerFrame(reg, end, "s");
+    expect(seen.at(-1)).toMatchObject({ type: "browser_tab_owners_caught_up", ownerEpoch: "e1" });
+    expect(seen.at(-1)).not.toHaveProperty("tabsComplete");
+    const late: BrowserOwnerEvent[] = [];
+    subscribeBrowserOwners(reg, (e) => late.push(e), () => "s");
+    expect(late.at(-1)).not.toHaveProperty("tabsComplete");
+
+    clearBrowserOwners(reg, "t");
+    receiveBrowserOwnerFrame(reg, record("tab1", 1), "s");
+    receiveBrowserOwnerFrame(reg, end, "s");
+    expect(seen.at(-1)).toHaveProperty("tabsComplete", true);
   });
 });

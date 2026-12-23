@@ -2,11 +2,9 @@ import {
   changeRequestReferenceAutolinker,
   expandGithubEmojiAliases,
   resolveChangeRequestMediaUrl,
-} from "@goat2/client-runtime/pull-request-markdown";
-import {
-  sourceControlClients,
-  type ReferenceAutolink,
-} from "@goat2/client-runtime/source-control-clients";
+} from "~/forge/pullRequestMarkdown.ts";
+import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
+import type { ReferenceAutolink } from "@goat2/client/forge-definitions";
 import {
   CHAT_MARKDOWN_REHYPE_PLUGINS,
   CHAT_MARKDOWN_REMARK_PLUGINS,
@@ -16,10 +14,7 @@ import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import { unified, type PluggableList } from "unified";
 
-export {
-  splitPullRequestBody,
-  type PullRequestBodySegment,
-} from "@goat2/client-runtime/pull-request-markdown";
+export { splitPullRequestBody, type PullRequestBodySegment } from "~/forge/pullRequestMarkdown.ts";
 
 type MarkdownNode = {
   type: string;

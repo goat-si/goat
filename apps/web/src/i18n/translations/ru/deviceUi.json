@@ -68,6 +68,7 @@
   "deviceUi.remoteStatusWorking": "Агент работает",
   "deviceUi.remoteThreadDevices": "Устройства этого треда",
   "deviceUi.remoteTitle": "Устройства на {machine}",
+  "deviceUi.removeFromThread": "Убрать из треда",
   "deviceUi.reopenAuth": "Требуется действие на {device}",
   "deviceUi.reset3d": "Восстановить 3D-вид",
   "deviceUi.resetStream": "Сбросить поток",

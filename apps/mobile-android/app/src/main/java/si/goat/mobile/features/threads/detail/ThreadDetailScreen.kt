@@ -106,12 +106,14 @@ fun ThreadDetailScreen(
     val threadKey = coreClient.threadKey(environmentId, rawId)
     DisposableEffect(coreClient, environmentId, rawId) {
         val presence = coreClient as? ClientPresenceClient
+        // The page of the same thread that was left a moment ago can still slide out below this one.
+        val screen = Any()
         if (presence != null && environmentId.isNotBlank() && rawId.isNotBlank()) {
-            presence.setActiveThreadPresence(environmentId, rawId)
+            presence.enterThread(environmentId, rawId, screen)
         }
         onDispose {
             if (presence != null && environmentId.isNotBlank() && rawId.isNotBlank()) {
-                presence.clearActiveThreadPresence(environmentId, rawId)
+                presence.leaveThread(environmentId, rawId, screen)
             }
         }
     }
@@ -420,12 +422,7 @@ private fun ThreadFeedPane(
     val showJumpToBottom by remember(listState, jumpThresholdPx) {
         derivedStateOf { ThreadFeedEndFollow.shouldShowJumpToBottom(listState, jumpThresholdPx) }
     }
-    val oldestVisible by remember(listState) {
-        derivedStateOf { listState.layoutInfo.totalItemsCount > 0 && !listState.canScrollForward }
-    }
-    LaunchedEffect(feedController, oldestVisible, feed.hasMoreHistory, feed.rows.firstOrNull()?.key) {
-        if (oldestVisible && feed.hasMoreHistory && feed.olderHistory != ThreadOlderHistory.FAILED) feedController.loadOlderHistory()
-    }
+    ThreadOlderHistoryEffect(listState, feed, feedController)
     val latestUserKey = feed.rows.lastOrNull {
         it is ThreadFeedRow.PendingMessage ||
             (it is ThreadFeedRow.Message && it.message.item.kind == si.goat.mobile.features.threads.ThreadMessageKind.USER)
@@ -481,7 +478,7 @@ private fun ThreadFeedPane(
         val hasFloatingBottomControl = effectiveSubagentPill != null || showJumpToBottom || chips.isNotEmpty()
         Column(modifier = modifier) {
             CompositionLocalProvider(LocalPreparationActions provides preparationActions) {
-                ThreadWorktreeSetupSlot(feed = feed, controller = feedController, controlCoordinator = controlCoordinator)
+                ThreadWorktreeSetupSlot(feed = feed, controller = feedController, canWork = online && feed.canOperateThread, onOpenThread = feedActions.onOpenThread)
             }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 ThreadFeedList(

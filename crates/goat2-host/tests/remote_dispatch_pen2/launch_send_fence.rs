@@ -32,12 +32,12 @@ fn personal_launch(key: &str) -> ThreadLaunchArgs {
 fn mention(id: &ThreadId, key: &str) -> ClientFrame {
     ClientFrame::SendInput {
         machine: None,
-        context_records: Some(vec![goat2_contracts::ComposerContextRecord::Thread {
-            mention_id: "thread_1".into(),
-            thread_id: "thr_mentioned".into(),
-            title: Some("JOAT2GOAT".into()),
-            machine: None,
-        }]),
+        context_records: Some(vec![goat2_contracts::ComposerContextRecord::thread(
+            "thread_1",
+            "thr_mentioned",
+            Some("JOAT2GOAT"),
+            None,
+        )]),
         req_id: format!("r-{key}"),
         client_request_id: key.into(),
         thread_id: id.clone(),

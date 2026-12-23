@@ -517,6 +517,20 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
         )
     }
 
+    public func runPullRequestForgeAction(target: GoatPullRequestTarget, action: PullRequestForgeAction) async throws {
+        let (panel, cwd, rawThreadID) = try prTargetContext(target)
+        _ = try await performPullRequestRPC(
+            panel: panel,
+            method: "pull_request_run_action",
+            payload: [
+                "cwd": cwd,
+                "pullRequest": pullRequestWireTarget(target),
+                "input": Self.attachingExpectedAccountID(action.wireInput, from: target),
+            ],
+            threadID: rawThreadID
+        )
+    }
+
     public func reviewPullRequestDeployment(
         target: GoatPullRequestTarget,
         headSha: String,
@@ -658,7 +672,20 @@ extension PullRequestRoutingClient: PullRequestExtendedOperationsProviding {
     }
 }
 
+extension PullRequestRoutingClient {
+    public func runPullRequestForgeAction(target: GoatPullRequestTarget, action: PullRequestForgeAction) async throws {
+        guard let ext = underlying as? any PullRequestExtendedOperationsProviding else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "pullRequests.\(action.kind.rawValue)")
+        }
+        _ = try await executeRoutedWrite(target: target) { try await ext.runPullRequestForgeAction(target: $0, action: action) }
+    }
+}
+
 extension GoatCoreClientForwarding {
+    public func runPullRequestForgeAction(target: GoatPullRequestTarget, action: PullRequestForgeAction) async throws {
+        try await forwardExtendedPR("changing the pull request", methodName: "runPullRequestForgeAction").runPullRequestForgeAction(target: target, action: action)
+    }
+
     private func forwardExtendedPR(_ operation: String, methodName: String) async throws -> any PullRequestExtendedOperationsProviding {
         guard let ext = try await forwardingTarget(operation: operation) as? any PullRequestExtendedOperationsProviding else {
             throw GoatCoreError.coreBindingNotAttached(operation: methodName)

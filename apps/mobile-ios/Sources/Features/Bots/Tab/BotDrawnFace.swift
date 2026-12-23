@@ -71,7 +71,7 @@ extension GoatBotFullViewModel {
     /// What the face at the top of the chat says. Nil, a still face, while the computer is away.
     var faceMotion: BotFaceMotionRequest? {
         guard isBotOnline else { return nil }
-        let state: BotFaceMotionState = if !approvals.isEmpty || !questions.isEmpty {
+        let state: BotFaceMotionState = if !approvals.isEmpty || !questions.isEmpty || !personRequests.isEmpty {
             .waiting
         } else if turnRunning {
             liveStatus == .thinking ? .reading : .working

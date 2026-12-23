@@ -70,6 +70,9 @@ use tokio::sync::mpsc;
 #[path = "lib/session_spec.rs"]
 mod session_spec;
 pub use session_spec::*;
+#[path = "lib/account_signal.rs"]
+mod account_signal;
+pub use account_signal::*;
 #[path = "lib/events.rs"]
 mod events;
 pub use events::*;

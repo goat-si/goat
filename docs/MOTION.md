@@ -1,7 +1,7 @@
 # Bot Motion & Live Orbs Specification
 
 > **Status:** **2026-12-18 Recessed Precision Canon** — Owner-locked specification shipped on `goat2` (`#6234`, `#6249`, `#6260`, `#6277`, and Wave 3C offscreen orb pause gate). Supersedes the 2026-11-29 `FACE FINAL` static-head / flat-fill rule.
-> **Applies to:** `packages/goat2-client/src/shared/{botFaceHead.ts,botFaceMotion.ts}`, `packages/client-runtime/src/goatBot/{face.ts,faceHead.ts,faceMotion.ts}`, `packages/bot-face/src/shapes.ts`, `apps/web/src/components/goatBot/GoatBotFace.tsx`, `apps/web/src/face/`, `apps/mobile/src/features/goat-bot/GoatBotFace.tsx`, `apps/web/src/voice/{LiveVoiceOrbCanvas.tsx,liveVoiceOrb.css,orbMotion.ts,liveVoiceStateMachine.ts}`, and `apps/mobile/src/features/voice-input/LivePresenceOrb.tsx`.
+> **Applies to:** `packages/goat2-client/src/shared/{botFaceHead.ts,botFaceMotion.ts}`, `packages/goat2-client/runtime/goatBot/face.ts`, `packages/bot-face/src/shapes.ts`, `apps/web/src/components/goatBot/GoatBotFace.tsx`, `apps/web/src/face/`, `apps/mobile/src/features/goat-bot/GoatBotFace.tsx`, `apps/web/src/voice/{LiveVoiceOrbCanvas.tsx,liveVoiceOrb.css,orbMotion.ts,liveVoiceStateMachine.ts}`, and `apps/mobile/src/features/voice-input/LivePresenceOrb.tsx`.
 
 > `apps/mobile/` paths below refer to the archived React Native app (tag `archive-rn-mobile-legacy-20261223`).
 
@@ -52,7 +52,7 @@ On the `viewBox="2 2 20 20"` head centered at `(12, 12.4)` with resting eye cent
 
 ### 2.2 Bot States: Shipped Baselines (`origin/goat2` `ec9365eff2d`) vs. Phase 14 Targets
 
-Shared head art and motion curves live in `packages/goat2-client/src/shared/{botFaceHead.ts,botFaceMotion.ts}`; state hold timings (`FACE_HOLD_MS = 1.2s`, `FINISHED_MS = 4s`, `SLEEP_AFTER_MS = 2h`) live in `packages/client-runtime/src/goatBot/face.ts:42-44`:
+Shared head art and motion curves live in `packages/goat2-client/src/shared/{botFaceHead.ts,botFaceMotion.ts}`; state hold timings (`FACE_HOLD_MS = 1.2s`, `FINISHED_MS = 4s`, `SLEEP_AFTER_MS = 2h`) live in `packages/goat2-client/runtime/goatBot/face.ts:44-46`:
 
 | State | When (`goatBotFace`) | Eyes / Pose | Shipped Baseline (`botFaceMotion.ts`) & Phase 14 Target |
 |---|---|---|---|

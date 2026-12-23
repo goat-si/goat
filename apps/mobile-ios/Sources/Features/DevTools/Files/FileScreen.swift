@@ -13,6 +13,14 @@ struct FileScreen: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
+    @Environment(\.locale) private var environmentLocale
+    @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
+    @State private var asksToDiscard = false
+    @State private var asksForLine = false
+    @State private var lineText = ""
+    @State private var commentSheetPresented = false
+
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
 
     var body: some View {
         // A folder replaces this screen's chrome with the Files browser's own (P6G2-04).
@@ -29,10 +37,24 @@ struct FileScreen: View {
 
     private var fileBody: some View {
         VStack(spacing: 0) {
-            if viewModel.presentation.hasModeSwitch {
-                fileModeSwitch
+            if let editor = viewModel.editor {
+                FileEditView(
+                    editor: editor, fontSize: CGFloat(max(12, viewModel.codeFontSize)), locale: locale,
+                    onOverwrite: { Task { await viewModel.overwriteFile() } },
+                    onReload: { Task { await viewModel.reloadDiscardingEdits() } }
+                )
+            } else {
+                if viewModel.presentation.hasModeSwitch {
+                    fileModeSwitch
+                }
+                if let find = viewModel.find, viewModel.mode == .source {
+                    FileFindBar(model: find, locale: locale) { viewModel.find = nil }
+                }
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .modifier(FilePreviewLinks(viewModel: viewModel))
+                    .overlay(alignment: .bottom) { lineCommentBar }
             }
-            content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(palette.sheet.color.ignoresSafeArea())
@@ -42,55 +64,44 @@ struct FileScreen: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .navigationBarBackButtonHidden(viewModel.editor != nil)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    // RN draws Preview / Source as an inline section with the active mode checked (`ThreadFilesHeaders.tsx:125-136`).
-                    let modes = FileActionsMenu.modeItems(viewModel.presentation)
-                    if !modes.isEmpty {
-                        Picker("File mode", selection: $viewModel.mode) {
-                            ForEach(modes, id: \.mode) { item in Label(item.title, systemImage: item.symbol).tag(item.mode) }
-                        }.pickerStyle(.inline)
-                    }
-                    // Screenshot 7 (`ThreadFile--file-actions-menu.png`): titled "File actions" menu section.
-                    Section("File actions") {
-                        if viewModel.actions.contains(.wordWrap) {
-                            Button(viewModel.wordWrap ? "Disable word wrap" : "Enable word wrap", systemImage: FileActionsMenu.symbol(for: .wordWrap)) { viewModel.wordWrap.toggle() }
-                            if viewModel.actions.contains(.selectText) {
-                                Button(viewModel.selectingText ? "Done selecting" : "Select text", systemImage: FileActionsMenu.symbol(for: .selectText)) { viewModel.selectingText.toggle() }
-                            }
-                        }
-                        if let media = viewModel.mediaActions {
-                            ForEach(media.actions) { action in
-                                Button(action.title, systemImage: action.systemImage) { media.start(action) }
-                                    .disabled(action.isDisabled)
-                            }
-                        } else {
-                            Button("Copy path", systemImage: FileActionsMenu.symbol(for: .copyPath)) { copy(viewModel.path) }
-                        }
-                        if case .content(let file) = viewModel.state {
-                            Button(file.truncated ? "Copy preview" : "Copy contents", systemImage: FileActionsMenu.symbol(for: .copyContents)) { copy(file.contents) }
-                        }
-                        if viewModel.actions.contains(.openPDF) {
-                            Button("Open PDF", systemImage: "arrow.up.left.and.arrow.down.right") { viewModel.pdfPresented = true }
-                        }
-                        if viewModel.actions.contains(.openSafari), let url = viewModel.assetURL {
-                            Button("Open in Safari", systemImage: "safari") {
-                                if FileNavigationPolicy.allowsExternal(url.absoluteString) { openURL(url) }
-                            }
-                        }
-                        if viewModel.actions.contains(.refresh) {
-                            Button("Refresh", systemImage: "arrow.clockwise") { Task { await viewModel.retryPreview() } }
-                        }
-                    }
-                } label: { Image(systemName: "ellipsis").foregroundStyle(palette.foreground.color) }.accessibilityLabel("File actions")
+            if let editor = viewModel.editor {
+                editingToolbar(editor)
+            } else {
+                ToolbarItem(placement: .primaryAction) { fileActionsMenu }
             }
         }
         .fileInspectorControls(inspector)
         .task { if case .loading = viewModel.state { await viewModel.load() } }
+        // Asked again after every read: a phone that was still connecting has no grants yet.
+        .task(id: viewModel.loadedFile?.version) {
+            await viewModel.resolveLinkContext()
+            await viewModel.loadWriteAccess()
+        }
+        .onChange(of: viewModel.editor?.revision) { old, _ in if old != nil { viewModel.followEditor() } }
         .onChange(of: viewModel.mode) { _, _ in Task { await viewModel.load() } }
         .fileMediaActionsAlert(viewModel.mediaActions)
-        .onDisappear { viewModel.mediaActions?.cancelPending() }
+        .fileDocumentPresenter(viewModel.document)
+        .alert(FilesL10n.text("Go to line", ko: "줄로 이동", locale), isPresented: $asksForLine) {
+            TextField(FilesL10n.text("Line number", ko: "줄 번호", locale), text: $lineText)
+                #if os(iOS)
+                .keyboardType(.numberPad)
+                #endif
+            Button(FilesL10n.text("Go", ko: "이동", locale)) { if let line = Int(lineText) { viewModel.goToLine(line) } }
+            Button(GoatL10n.string(.actionCancel, locale: locale), role: .cancel) {}
+        } message: {
+            Text(verbatim: "1–\(max(1, viewModel.sourceLineCount))")
+        }
+        .sheet(isPresented: $commentSheetPresented) {
+            if let thread = viewModel.commentThread {
+                ThreadReviewCommentSheet(thread: thread, client: viewModel.client).environment(\.goatPalette, palette)
+            }
+        }
+        .onDisappear {
+            viewModel.mediaActions?.cancelPending()
+            viewModel.screenDisappeared()
+        }
         #if os(iOS)
         .fullScreenCover(isPresented: $viewModel.imagePresented) { fullScreenImage }
         .fullScreenCover(isPresented: $viewModel.pdfPresented) { fullScreenPDF }
@@ -98,6 +109,116 @@ struct FileScreen: View {
         .sheet(isPresented: $viewModel.imagePresented) { fullScreenImage }
         .sheet(isPresented: $viewModel.pdfPresented) { fullScreenPDF }
         #endif
+    }
+
+    private var fileActionsMenu: some View {
+        Menu {
+            // RN draws Preview / Source as an inline section with the active mode checked (`ThreadFilesHeaders.tsx:125-136`).
+            let modes = FileActionsMenu.modeItems(viewModel.presentation)
+            if !modes.isEmpty {
+                Picker("File mode", selection: $viewModel.mode) {
+                    ForEach(modes, id: \.mode) { item in Label(item.title, systemImage: item.symbol).tag(item.mode) }
+                }.pickerStyle(.inline)
+            }
+            // Screenshot 7 (`ThreadFile--file-actions-menu.png`): titled "File actions" menu section.
+            Section("File actions") {
+                if viewModel.actions.contains(.edit) {
+                    Button(FilesL10n.text("Edit", ko: "편집", locale), systemImage: FileActionsMenu.symbol(for: .edit)) { viewModel.beginEditing() }
+                }
+                if viewModel.actions.contains(.find) {
+                    Button(FilesL10n.text("Find in file", ko: "파일에서 찾기", locale), systemImage: FileActionsMenu.symbol(for: .find)) {
+                        viewModel.beginFind()
+                    }
+                }
+                if viewModel.actions.contains(.goToLine) {
+                    Button(FilesL10n.text("Go to line", ko: "줄로 이동", locale), systemImage: FileActionsMenu.symbol(for: .goToLine)) {
+                        lineText = ""
+                        asksForLine = true
+                    }
+                }
+                if viewModel.actions.contains(.wordWrap) {
+                    Button(viewModel.wordWrap ? "Disable word wrap" : "Enable word wrap", systemImage: FileActionsMenu.symbol(for: .wordWrap)) { viewModel.wordWrap.toggle() }
+                    if viewModel.actions.contains(.selectText) {
+                        Button(viewModel.selectingText ? "Done selecting" : "Select text", systemImage: FileActionsMenu.symbol(for: .selectText)) { viewModel.selectingText.toggle() }
+                    }
+                }
+                if let media = viewModel.mediaActions {
+                    ForEach(media.actions) { action in
+                        Button(action.title, systemImage: action.systemImage) { media.start(action) }
+                            .disabled(action.isDisabled)
+                    }
+                } else {
+                    Button("Copy path", systemImage: FileActionsMenu.symbol(for: .copyPath)) { copy(viewModel.path) }
+                }
+                if case .content(let file) = viewModel.state {
+                    Button(file.truncated ? "Copy preview" : "Copy contents", systemImage: FileActionsMenu.symbol(for: .copyContents)) { copy(file.contents) }
+                }
+                if viewModel.actions.contains(.openPDF) {
+                    Button("Open PDF", systemImage: "arrow.up.left.and.arrow.down.right") { viewModel.pdfPresented = true }
+                }
+                if viewModel.actions.contains(.openSafari), let url = viewModel.assetURL {
+                    Button("Open in Safari", systemImage: "safari") { openURL(url) }
+                }
+                if viewModel.actions.contains(.quickLook) {
+                    Button(FilesL10n.text("Quick Look", ko: "훑어보기", locale), systemImage: FileActionsMenu.symbol(for: .quickLook)) {
+                        viewModel.document.startQuickLook()
+                    }
+                    .disabled(viewModel.document.isPreparing)
+                }
+                if viewModel.actions.contains(.share) {
+                    Button(FilesL10n.text("Save or share", ko: "저장 또는 공유", locale), systemImage: FileActionsMenu.symbol(for: .share)) {
+                        viewModel.document.startShare()
+                    }
+                    .disabled(viewModel.document.isPreparing)
+                }
+                if viewModel.actions.contains(.refresh) {
+                    Button("Refresh", systemImage: "arrow.clockwise") { Task { await viewModel.retryPreview() } }
+                }
+            }
+        } label: { Image(systemName: "ellipsis").foregroundStyle(palette.foreground.color) }.accessibilityLabel("File actions")
+    }
+
+    @ToolbarContentBuilder
+    private func editingToolbar(_ editor: FileEditModel) -> some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button(GoatL10n.string(.actionCancel, locale: locale)) {
+                if editor.isDirty { asksToDiscard = true } else { viewModel.discardEdits() }
+            }
+            .disabled(editor.isSaving)
+            .confirmationDialog(
+                FilesL10n.text("Discard your changes?", ko: "변경한 내용을 버릴까요?", locale), isPresented: $asksToDiscard, titleVisibility: .visible
+            ) {
+                Button(FilesL10n.text("Discard changes", ko: "변경 내용 버리기", locale), role: .destructive) { viewModel.discardEdits() }
+                Button(FilesL10n.text("Keep editing", ko: "계속 편집", locale), role: .cancel) {}
+            }
+        }
+        ToolbarItem(placement: .confirmationAction) {
+            if editor.isSaving {
+                ProgressView().accessibilityLabel(FilesL10n.text("Saving", ko: "저장 중", locale))
+            } else {
+                Button(GoatL10n.string(.actionSave, locale: locale)) { Task { await viewModel.saveEdits() } }
+                    .disabled(!editor.isDirty)
+            }
+        }
+    }
+
+    @ViewBuilder private var lineCommentBar: some View {
+        if let selection = viewModel.lineSelection, viewModel.mode == .source {
+            let label = selection.count == 1 ? "L\(selection.lowerBound)" : "L\(selection.lowerBound)–L\(selection.upperBound)"
+            ReviewSelectionActionBar(
+                title: FilesL10n.text("Comment on \(label)", ko: "\(label)에 댓글 달기", locale),
+                canOpenComment: true, onOpenComment: openCommentSheet, onClear: { viewModel.clearLineSelection() }
+            )
+        }
+    }
+
+    private func openCommentSheet() {
+        guard viewModel.prepareLineComment(store: .shared), let thread = viewModel.commentThread else { return }
+        if let navigator, navigator.canOpen(.threadReviewComment) {
+            navigator.navigate(.threadReviewComment(thread))
+        } else {
+            commentSheetPresented = true
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -120,6 +241,8 @@ struct FileScreen: View {
                 FileWebPreview(url: url, fixtureHTML: isPreviewFixture ? PreviewFileFixtures.html : nil)
             }
             else { mediaPreview(contents: nil) }
+        case .document:
+            FileDocumentView(path: viewModel.path, document: viewModel.document, locale: locale)
         case .content(let file):
             VStack(alignment: .leading, spacing: 0) {
                 if file.truncated {
@@ -254,64 +377,7 @@ struct FileScreen: View {
     }
 
     private func source(_ contents: String) -> some View {
-        let language = SourceSyntaxLanguage.detect(path: viewModel.path)
-        let isDark = colorScheme == .dark
-        let tokenizedLines = viewModel.cachedSourceTokens.isEmpty
-            ? SourceCodeSyntaxHighlighter.tokenizeLines(contents, language: language)
-            : viewModel.cachedSourceTokens
-        return Group {
-            if viewModel.selectingText {
-                // RN `SourceFileSurface.tsx:287-332`: one selectable text view permits multi-line document selection.
-                ScrollView(viewModel.wordWrap ? Axis.Set.vertical : Axis.Set([.vertical, .horizontal])) {
-                    Text(SourceCodeSyntaxHighlighter.attributedDocument(tokenizedLines: tokenizedLines, palette: palette, isDark: isDark))
-                        .font(GoatTokens.Typography.mono)
-                        .lineSpacing(4)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: !viewModel.wordWrap, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                }
-                .refreshable { await viewModel.refresh() }
-            } else {
-                let digits = max(2, String(max(1, tokenizedLines.count)).count)
-                let gutterWidth = CGFloat(digits * 9 + 18)
-                ScrollViewReader { proxy in
-                    ScrollView(viewModel.wordWrap ? Axis.Set.vertical : Axis.Set([.vertical, .horizontal])) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(tokenizedLines.enumerated()), id: \.offset) { index, lineTokens in
-                                let lineNumber = index + 1
-                                let highlighted = viewModel.presentation.line == lineNumber
-                                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                    Text("\(lineNumber)")
-                                        .font(GoatTokens.Typography.mono)
-                                        .monospacedDigit()
-                                        .foregroundStyle(palette.foregroundMuted.color)
-                                        .frame(width: gutterWidth, alignment: .trailing)
-                                        .accessibilityHidden(true)
-                                    Text(SourceCodeSyntaxHighlighter.attributedLine(lineTokens, palette: palette, isDark: isDark))
-                                        .font(GoatTokens.Typography.mono)
-                                        .fixedSize(horizontal: !viewModel.wordWrap, vertical: true)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                                .padding(.trailing, 16)
-                                .padding(.vertical, 2)
-                                .frame(minHeight: 20, alignment: .leading)
-                                .background(highlighted ? palette.primary.color.opacity(0.1) : Color.clear)
-                                .id(lineNumber)
-                            }
-                        }
-                        .padding(.top, 8)
-                        .padding(.bottom, 24)
-                    }
-                    .refreshable { await viewModel.refresh() }
-                    .onAppear { if let line = viewModel.presentation.line { proxy.scrollTo(line, anchor: .top) } }
-                    .onChange(of: viewModel.presentation.line) { _, line in
-                        if let line { proxy.scrollTo(line, anchor: .top) }
-                    }
-                }
-            }
-        }
+        FileSourceView(viewModel: viewModel, contents: contents, locale: locale)
     }
 
     private func copy(_ text: String) {

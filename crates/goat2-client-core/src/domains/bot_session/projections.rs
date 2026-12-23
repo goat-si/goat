@@ -1,5 +1,3 @@
-// Parity-Pair: packages/goat2-client/runtime/scheduledTasks/scheduleLabel.ts
-// Parity-Pair: packages/goat2-client/src/shared/scheduledTaskRun.ts
 //! Projections for GoatBotFull chat tabs and routines.
 
 use std::collections::BTreeSet;

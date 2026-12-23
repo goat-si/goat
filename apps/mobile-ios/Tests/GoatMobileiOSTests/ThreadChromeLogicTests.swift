@@ -103,7 +103,7 @@ final class ThreadChromeLogicTests: XCTestCase {
         XCTAssertEqual(waiting, [
             .openFiles, .openTerminal, .openReview, .openGitOverview,
             .copyThread, .runProjectScript, .openComputerUseHistory, .openHistorySearch,
-            .revertCheckpoint, .undoCheckpointRevert,
+            .revertCheckpoint, .undoCheckpointRevert, .openBrowser,
         ])
         let ahead = loaded(ThreadGitStatusSummary(refName: "f", aheadCount: 1))
         XCTAssertTrue(ThreadHeaderLogic.waitingDestinations(snapshot: ahead, layout: .phone, available: [])
@@ -281,7 +281,7 @@ final class ThreadChromeLogicTests: XCTestCase {
         }
         let entries = ThreadHeaderLogic.threadActionEntries(snapshot: snapshot, layout: .phone, available: everything)
         XCTAssertEqual(entries.map(\.title), [
-            "Board", "Copy thread", "Find in thread", "Revert to checkpoint…", "Undo last revert",
+            "Board", "Copy thread", "Find in thread", "Open browser", "Revert to checkpoint…", "Undo last revert",
             "Run Test", "Open side chat", "Computer use history", "Ask a bot to follow…", "Stop following",
         ])
         XCTAssertEqual(entries[0].subtitle, "2 need you · 1 active")
@@ -318,7 +318,7 @@ final class ThreadChromeLogicTests: XCTestCase {
         }
         XCTAssertEqual(
             ThreadHeaderLogic.threadActionEntries(snapshot: snapshot, layout: .phone, available: everything).map(\.title),
-            ["Copy thread", "Find in thread", "Revert to checkpoint…", "Undo last revert"]
+            ["Copy thread", "Find in thread", "Open browser", "Revert to checkpoint…", "Undo last revert"]
         )
     }
 
@@ -326,7 +326,7 @@ final class ThreadChromeLogicTests: XCTestCase {
         let side = loaded { $0.sideChat = .sideChat(hasParent: true, canArchive: true, subtitle: "Main · Working") }
         XCTAssertEqual(
             ThreadHeaderLogic.threadActionEntries(snapshot: side, layout: .phone, available: everything).map(\.title),
-            ["Copy thread", "Find in thread", "Revert to checkpoint…", "Undo last revert", "Back to main thread", "Archive side chat"]
+            ["Copy thread", "Find in thread", "Open browser", "Revert to checkpoint…", "Undo last revert", "Back to main thread", "Archive side chat"]
         )
         XCTAssertEqual(ThreadHeaderLogic.title(snapshot: side, threadTitle: "Fix login"), "Side chat")
         XCTAssertEqual(ThreadHeaderLogic.title(snapshot: loaded(), threadTitle: "Fix login"), "Fix login")

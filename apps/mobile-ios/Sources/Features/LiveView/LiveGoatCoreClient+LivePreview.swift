@@ -256,8 +256,14 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         tabID: String?,
         url: String
     ) async throws -> RemoteBrowserControlState? {
+        try await performLiveViewNavigate(environmentID: environmentID, threadID: threadID, tabID: tabID, url: url, openNewTab: false)
+    }
+
+    func performLiveViewNavigate(
+        environmentID: String?, threadID: String, tabID: String?, url: String, openNewTab: Bool
+    ) async throws -> RemoteBrowserControlState? {
         let target = try resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID)
-        var params: [String: Any] = ["threadId": target.rawThreadID, "url": url, "openNewTab": false]
+        var params: [String: Any] = ["threadId": target.rawThreadID, "url": url, "openNewTab": openNewTab]
         if let machineWire = target.remoteMachine?.wireObject { params["machine"] = machineWire }
         if let tabID, !tabID.isEmpty { params["tabId"] = tabID }
         do {
@@ -394,6 +400,12 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
             return ["type": "mouse", "action": action.rawValue, "x": x, "y": y, "button": button.rawValue, "buttons": buttons, "clickCount": clickCount, "modifiers": modifiers]
         case let .wheel(x, y, deltaX, deltaY, modifiers):
             return ["type": "wheel", "x": x, "y": y, "deltaX": deltaX, "deltaY": deltaY, "modifiers": modifiers]
+        case let .key(action, key):
+            var obj: [String: Any] = [
+                "type": "key", "action": action.rawValue, "key": key.rawValue, "code": key.rawValue, "keyCode": key.keyCode, "modifiers": 0,
+            ]
+            if action == .down, let text = key.text { obj["text"] = text }
+            return obj
         case let .text(value): return ["type": "text", "text": value]
         case let .history(direction): return ["type": "history", "direction": direction.rawValue]
         case let .reload(ignoreCache):

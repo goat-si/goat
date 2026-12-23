@@ -396,6 +396,7 @@ public final class PullRequestsViewModel {
             let page = try await client.loadPullRequestList(request: request)
             guard gen == listGeneration else { return }
             applyPageLocally(page, appending: true)
+            if page.nextCursor != nil { loadMoreError = page.errors.first }
             await syncAndFilterOffMainActor(replacingAll: false)
         } catch is CancellationError {
             return

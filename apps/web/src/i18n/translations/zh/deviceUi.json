@@ -68,6 +68,7 @@
   "deviceUi.remoteStatusWorking": "智能体工作中",
   "deviceUi.remoteThreadDevices": "此线程的设备",
   "deviceUi.remoteTitle": "{machine} 上的设备",
+  "deviceUi.removeFromThread": "从线程中移除",
   "deviceUi.reopenAuth": "需要在 {device} 上执行操作",
   "deviceUi.reset3d": "重置3D视图",
   "deviceUi.resetStream": "重置串流",

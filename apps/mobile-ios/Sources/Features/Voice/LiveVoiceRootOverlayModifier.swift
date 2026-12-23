@@ -41,6 +41,7 @@ public struct LiveVoiceRootOverlayModifier: ViewModifier {
             }
             // The window that shows the controls is going away, also when another window of the app stays open.
             .onChange(of: scenePhase) { _, next in
+                if next == .active, store.presenterID == hostID { Task { await store.handleForegroundTransition() } }
                 guard next == .background else { return }
                 if store.presenterID == hostID { Task { await store.handleBackgroundTransition() } }
                 if let session = dictation.session, session.hostID == hostID {
