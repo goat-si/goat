@@ -61,7 +61,7 @@ struct SettingsProjectScriptSheet: View {
                 script == nil ? SettingsProjectEditL10n.newAction : SettingsProjectEditL10n.editAction, palette: palette,
                 saving: model.isSaving(member), canSave: draft.isComplete
             ) {
-                Task { if await model.saveScript(draft, editingID: script?.id, member: member) { dismiss() } }
+                Task { if await model.saveScript(draft, editingID: script?.id, original: script.map(SettingsProjectScriptDraft.init), member: member) { dismiss() } }
             }
         }
         .onAppear { model.clearError(member) }

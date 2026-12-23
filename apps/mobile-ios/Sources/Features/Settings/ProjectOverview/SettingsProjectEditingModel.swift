@@ -81,23 +81,29 @@ public final class SettingsProjectEditingModel {
 
     @discardableResult
     public func save(_ patch: SettingsProjectPatch, member: SettingsProjectOverviewMember) async -> Bool {
-        await edit(member) { _ in patch }
+        await edit(member) { _, _ in patch }
     }
 
     /// The icon belongs to the project a person sees, so it goes to every shown checkout, as its name does.
     @discardableResult
     public func saveIcon(_ icon: SettingsProjectIcon?, members: [SettingsProjectOverviewMember]) async -> Bool {
         var saved = !members.isEmpty
-        for member in members where await !edit(member, { _ in .icon(icon) }) { saved = false }
+        for member in members where await !edit(member, { _, _ in .icon(icon) }) { saved = false }
         return saved
     }
 
     /// The host replaces the whole list, so an edit starts from the list the computer has now.
     @discardableResult
-    public func saveScript(_ draft: SettingsProjectScriptDraft, editingID: String?, member: SettingsProjectOverviewMember) async -> Bool {
+    public func saveScript(
+        _ draft: SettingsProjectScriptDraft, editingID: String?, original: SettingsProjectScriptDraft? = nil, member: SettingsProjectOverviewMember
+    ) async -> Bool {
         guard draft.isComplete else { return false }
-        return await edit(member, fresh: true) { record in
-            guard let next = SettingsProjectScriptEdits.upsert(draft, editingID: editingID, into: record.scripts, takenIDs: []) else {
+        return await edit(member, fresh: true) { record, all in
+            // A keyboard shortcut names an action by its ID alone, so a new one is unique on the whole computer (web allScriptIds).
+            let taken = Set(all.flatMap(\.scripts).map(\.id))
+            guard let next = SettingsProjectScriptEdits.upsert(
+                draft, editingID: editingID, original: original, into: record.scripts, takenIDs: taken
+            ) else {
                 throw GoatCoreError.rpcFailure(message: SettingsProjectEditL10n.actionGone)
             }
             return .scripts(next)
@@ -106,13 +112,13 @@ public final class SettingsProjectEditingModel {
 
     @discardableResult
     public func deleteScript(id: String, member: SettingsProjectOverviewMember) async -> Bool {
-        await edit(member, fresh: true) { .scripts($0.scripts.filter { $0.id != id }) }
+        await edit(member, fresh: true) { record, _ in .scripts(record.scripts.filter { $0.id != id }) }
     }
 
     @discardableResult
     public func addFolder(_ path: String, member: SettingsProjectOverviewMember) async -> Bool {
         guard let path = Self.folder(path) else { return false }
-        return await edit(member, fresh: true) { record in
+        return await edit(member, fresh: true) { record, _ in
             var roots = record.memberRoots
             // A project with one folder lists none. Its own folder leads the list it gets now.
             if roots.isEmpty {
@@ -128,41 +134,47 @@ public final class SettingsProjectEditingModel {
     @discardableResult
     public func removeFolder(id: String, member: SettingsProjectOverviewMember) async -> Bool {
         guard let shown = records[member.id]?.memberRoots.first(where: { $0.id == id }), !shown.isPrimary else { return false }
-        return await edit(member, fresh: true) { .memberRoots($0.memberRoots.filter { $0.id != id || $0.isPrimary }) }
+        return await edit(member, fresh: true) { record, _ in .memberRoots(record.memberRoots.filter { $0.id != id || $0.isPrimary }) }
     }
 
-    /// Points the project at another folder. A task folder's own folder is its first member, so both move together.
+    /// Points the project at another folder. A task folder's own folder is its first member, so both move together. A folder that
+    /// already is a member takes that place with its own actions and secrets.
     @discardableResult
     public func changeProjectFolder(_ path: String, member: SettingsProjectOverviewMember) async -> Bool {
         guard let path = Self.folder(path) else { return false }
         if let shown = records[member.id], Self.folder(shown.workspaceRoot) == path { return true }
-        return await edit(member, fresh: true) { record in
-            let roots = record.memberRoots.compactMap { root -> SettingsProjectMemberRoot? in
-                guard root.isPrimary else { return Self.folder(root.path) == path ? nil : root }
-                var moved = root
-                moved.path = path
-                return moved
+        return await edit(member, fresh: true) { record, _ in
+            guard var first = record.memberRoots.first(where: { Self.folder($0.path) == path }) ?? record.memberRoots.first(where: \.isPrimary) else {
+                return .workspaceRoot(path, memberRoots: [])
             }
-            return .workspaceRoot(path, memberRoots: roots)
+            let others = record.memberRoots.filter { !$0.isPrimary && $0.id != first.id }
+            first.path = path
+            first.isPrimary = true
+            return .workspaceRoot(path, memberRoots: [first] + others)
         }
     }
 
     private func edit(
-        _ member: SettingsProjectOverviewMember, fresh: Bool = false, _ patch: (SettingsProjectRecord) throws -> SettingsProjectPatch
+        _ member: SettingsProjectOverviewMember, fresh: Bool = false,
+        _ patch: (_ record: SettingsProjectRecord, _ all: [SettingsProjectRecord]) throws -> SettingsProjectPatch
     ) async -> Bool {
-        guard let shown = records[member.id], saving.insert(member.id).inserted else { return false }
+        guard saving.insert(member.id).inserted else { return false }
         errors[member.id] = nil
         defer { saving.remove(member.id) }
         do {
-            var base = shown
-            if fresh {
-                guard let current = try await service.loadRecords(environmentID: member.environmentID).first(where: { $0.projectID == member.projectID }) else {
+            let base: SettingsProjectRecord
+            var all: [SettingsProjectRecord] = []
+            if !fresh, let shown = records[member.id] {
+                base = shown
+            } else {
+                all = try await service.loadRecords(environmentID: member.environmentID)
+                guard let current = all.first(where: { $0.projectID == member.projectID }) else {
                     throw GoatCoreError.rpcFailure(message: SettingsProjectEditL10n.projectGone)
                 }
                 base = current
                 records[member.id] = current
             }
-            records[member.id] = try await service.save(environmentID: member.environmentID, projectID: member.projectID, patch: patch(base))
+            records[member.id] = try await service.save(environmentID: member.environmentID, projectID: member.projectID, patch: patch(base, all))
         } catch is CancellationError {
             return false
         } catch {

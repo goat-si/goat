@@ -86,8 +86,8 @@ public struct GoatScheduledTask: Identifiable, Equatable, Sendable {
         freshSession ? .freshSession : (threadID == nil ? .newThread : .sameConversation)
     }
 
-    /// A webhook routine needs its request. Every other one can start now.
-    public var canStartNow: Bool { appEvent != nil || schedule != .webhook }
+    /// The host starts only timed routines by hand. A webhook or app event routine needs its event (service.rs load_manual_task).
+    public var canStartNow: Bool { appEvent == nil && schedule != .webhook }
 }
 
 public struct GoatScheduledTasksResult: Equatable, Sendable {

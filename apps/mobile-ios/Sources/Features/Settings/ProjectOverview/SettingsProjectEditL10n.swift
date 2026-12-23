@@ -77,6 +77,8 @@ enum SettingsProjectEditL10n {
     static var actionGone: String { SettingsL10n.pair(en: "This action no longer exists on the computer.", ko: "이 작업은 컴퓨터에 더 이상 없어요.") }
     static var projectGone: String { SettingsL10n.pair(en: "This project no longer exists on the computer.", ko: "이 프로젝트는 컴퓨터에 더 이상 없어요.") }
     static var loadFailed: String { SettingsL10n.pair(en: "Could not load the project's settings.", ko: "프로젝트 설정을 불러오지 못했어요.") }
+    static var readFailed: String { SettingsL10n.pair(en: "The computer did not return its projects. Try again.", ko: "컴퓨터가 프로젝트를 보내지 않았어요. 다시 시도하세요.") }
+    static var saveUnconfirmed: String { SettingsL10n.pair(en: "The computer did not confirm the project change.", ko: "컴퓨터가 프로젝트 변경을 확인해 주지 않았어요.") }
     static var iconPlay: String { SettingsL10n.pair(en: "Play", ko: "실행") }
     static var iconTest: String { SettingsL10n.pair(en: "Test", ko: "테스트") }
     static var iconLint: String { SettingsL10n.pair(en: "Lint", ko: "린트") }

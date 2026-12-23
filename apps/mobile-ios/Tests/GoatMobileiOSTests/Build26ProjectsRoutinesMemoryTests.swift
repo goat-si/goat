@@ -139,11 +139,12 @@ final class Build26ProjectsRoutinesMemoryTests: XCTestCase {
         private var stored: [String: SettingsProjectRecord]
         private var sent: [(environmentID: String, projectID: String, patch: SettingsProjectPatch)] = []
         private var refusal: String?
+        nonisolated(unsafe) var others: [SettingsProjectRecord] = []
         init(_ stored: [String: SettingsProjectRecord]) { self.stored = stored }
         var patches: [(environmentID: String, projectID: String, patch: SettingsProjectPatch)] { lock.withLock { sent } }
         func change(_ environmentID: String, _ body: (inout SettingsProjectRecord) -> Void) { lock.withLock { body(&stored[environmentID]!) } }
         func refuse(_ message: String?) { lock.withLock { refusal = message } }
-        func loadRecords(environmentID: String) async throws -> [SettingsProjectRecord] { lock.withLock { stored[environmentID].map { [$0] } ?? [] } }
+        func loadRecords(environmentID: String) async throws -> [SettingsProjectRecord] { lock.withLock { (stored[environmentID].map { [$0] } ?? []) + others } }
         func models(environmentID: String) async -> [ComposerModelOption] { [] }
         func save(environmentID: String, projectID: String, patch: SettingsProjectPatch) async throws -> SettingsProjectRecord {
             try lock.withLock {
@@ -238,6 +239,70 @@ final class Build26ProjectsRoutinesMemoryTests: XCTestCase {
         XCTAssertNotNil(roots.first?["secrets"], "The project's folder keeps its own secrets")
         XCTAssertNil(roots.first?["isGit"], "The host refuses fields it derives itself")
         XCTAssertNil(roots.last?["primary"])
+    }
+
+    func testMovingTheProjectOntoAMemberFolderKeepsThatFoldersOwnSettings() async throws {
+        let service = ProjectService(["mac": try Self.record(["memberRoots": Self.folders])])
+        let model = SettingsProjectEditingModel(service: service)
+        let member = Self.member("mac")
+        await model.load([member])
+        let moved = await model.changeProjectFolder("/work/docs", member: member)
+        XCTAssertTrue(moved)
+        let roots = try XCTUnwrap(service.patches.last?.patch.wireFields["memberRoots"] as? [[String: Any]])
+        XCTAssertEqual(json(roots), json([["path": "/work/docs", "primary": true]]), "The host keeps what the folder already has")
+    }
+
+    func testMovingTheProjectFolderKeepsItsIDAndTheNameThePersonGaveIt() async throws {
+        let service = ProjectService(["mac": try Self.record(["memberRoots": Self.folders])])
+        let model = SettingsProjectEditingModel(service: service)
+        let member = Self.member("mac")
+        await model.load([member])
+        _ = await model.changeProjectFolder("/work/goat-v2", member: member)
+        let first = try XCTUnwrap((service.patches.last?.patch.wireFields["memberRoots"] as? [[String: Any]])?.first)
+        XCTAssertEqual(first["id"] as? String, "goat")
+        XCTAssertEqual(first["label"] as? String, "Main")
+    }
+
+    func testAnEditChangesOnlyWhatThePersonChanged() async throws {
+        let service = ProjectService(["mac": try Self.record()])
+        let model = SettingsProjectEditingModel(service: service)
+        let member = Self.member("mac")
+        await model.load([member])
+        let opened = SettingsProjectScriptDraft(script: try XCTUnwrap(model.record(for: member)?.scripts.last))
+        service.change("mac") { $0.scripts[1].command = "pnpm test --all" }
+        var draft = opened
+        draft.name = "Check all"
+        let saved = await model.saveScript(draft, editingID: "check", original: opened, member: member)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(model.record(for: member)?.scripts.last?.name, "Check all")
+        XCTAssertEqual(model.record(for: member)?.scripts.last?.command, "pnpm test --all", "Changed on the computer while the form was open")
+    }
+
+    func testANewActionTakesNoIDOfAnotherProject() async throws {
+        let service = ProjectService(["mac": try Self.record()])
+        service.others = [try Self.record(["id": "proj-2", "scripts": [["id": "lint", "name": "Lint", "command": "x"]]])]
+        let model = SettingsProjectEditingModel(service: service)
+        let member = Self.member("mac")
+        await model.load([member])
+        var draft = SettingsProjectScriptDraft()
+        draft.name = "Lint"
+        draft.command = "pnpm lint"
+        _ = await model.saveScript(draft, editingID: nil, member: member)
+        XCTAssertEqual(model.record(for: member)?.scripts.last?.id, "lint-2", "A shortcut names an action by its ID alone")
+    }
+
+    func testAnIconForACheckoutThatCouldNotBeReadIsSavedOrSaysWhy() async throws {
+        let service = ProjectService(["mac": try Self.record(), "mini": try Self.record()])
+        let model = SettingsProjectEditingModel(service: service)
+        let members = [Self.member("mac"), Self.member("mini")]
+        await model.load([members[0]])
+        let saved = await model.saveIcon(.emoji("🐐"), members: members)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(model.record(for: members[1])?.icon, .emoji("🐐"))
+        let gone = Self.member("gone")
+        let refused = await model.saveIcon(.emoji("🐐"), members: [gone])
+        XCTAssertFalse(refused)
+        XCTAssertNotNil(model.errors[gone.id])
     }
 
     func testTheIconGoesToEveryShownCheckout() async throws {
@@ -380,6 +445,8 @@ final class Build26ProjectsRoutinesMemoryTests: XCTestCase {
         XCTAssertTrue(model.canCreatePages)
         XCTAssertFalse(model.beginCreatingPage(folder: .projects, name: "goat"), "That page exists")
         XCTAssertNil(model.fileEditor)
+        let cased = SettingsMemoryV2ViewModel(environmentID: "mac", snapshot: Self.memorySnapshot([Self.memoryFile("projects/GOAT.md")]), actions: actions)
+        XCTAssertFalse(cased.beginCreatingPage(folder: .projects, name: "goat"), "A Mac does not tell the two names apart")
         XCTAssertTrue(model.beginCreatingPage(folder: .projects, name: "web"))
         XCTAssertEqual(model.fileEditor?.path, "projects/web.md")
         let readOnly = SettingsMemoryV2ViewModel(environmentID: "mac", snapshot: Self.memorySnapshot([]))
@@ -537,14 +604,14 @@ final class Build26ProjectsRoutinesMemoryTests: XCTestCase {
         XCTAssertNil(other.draft.botThreadID, "Only a bot of this computer")
     }
 
-    func testAnAppEventRoutineCanRunAndPauseButNotBeEdited() async throws {
+    func testAnAppEventRoutineCanPauseButNotRunOrBeEdited() async throws {
         let event = Build23SchedMemSettingsTests.taskRow(["schedule": ["type": "app_event", "provider": "github", "connectionId": "c", "eventType": "pull_request"]])
         let hostOnly = Build23SchedMemSettingsTests.taskRow(["scheduledTaskId": "sched-mcp", "schedule": ["type": "mcp_event", "server": "s", "eventKind": "notification"]])
         let (client, _, result) = try await routines([event, hostOnly])
         XCTAssertEqual(result.tasks.map(\.id), ["sched-1"], "A trigger the phone does not know must not hide the other routines")
         let task = try XCTUnwrap(result.tasks.first)
         XCTAssertEqual(task.appEvent, GoatScheduledTaskAppEvent(provider: "github", eventType: "pull_request"))
-        XCTAssertTrue(task.canStartNow)
+        XCTAssertFalse(task.canStartNow, "The host refuses to run one by hand (service.rs load_manual_task)")
         var ran: [String] = [], toggled: [Bool] = [], deleted: [String] = [], opened: [SettingsRouteRequest] = []
         let store = SettingsScheduledTaskEditorStore()
         var crud = result
@@ -563,7 +630,7 @@ final class Build26ProjectsRoutinesMemoryTests: XCTestCase {
         model.startEditTask(target: Self.target, task: task)
         model.requestDelete(target: Self.target, task: task)
         await model.confirmDelete()
-        XCTAssertEqual(ran, ["sched-1"])
+        XCTAssertTrue(ran.isEmpty)
         XCTAssertEqual(toggled, [false])
         XCTAssertTrue(opened.isEmpty)
         XCTAssertNil(store.session)

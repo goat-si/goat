@@ -34,6 +34,19 @@ public struct SettingsProjectScriptDraft: Equatable, Sendable {
 
     public var isComplete: Bool { name.trimmedNonEmpty != nil && command.trimmedNonEmpty != nil }
 
+    /// This form with every field the person left alone taken from the action as the computer has it now.
+    func merged(openedAs original: Self, onto current: Self) -> Self {
+        var out = self
+        func keep<Value: Equatable>(_ field: WritableKeyPath<Self, Value>) {
+            if self[keyPath: field] == original[keyPath: field] { out[keyPath: field] = current[keyPath: field] }
+        }
+        for text in [\Self.name, \.command, \.icon, \.previewURL] { keep(text) }
+        for flag in [
+            \Self.runOnWorktreeCreate, \.waitForSetup, \.runOnSettle, \.stopOnSettle, \.runAsCheck, \.checkInSharedCheckout, \.autoOpenPreview,
+        ] { keep(flag) }
+        return out
+    }
+
     /// Saves the form into the action, keeping what the form does not show.
     func applied(to script: SettingsProjectScriptRecord) -> SettingsProjectScriptRecord {
         var out = script
@@ -81,7 +94,8 @@ public enum SettingsProjectScriptEdits {
     /// one runs on settle and one is the check, so the saved action takes the role from the one that had it
     /// (web projectHelpers.ts releaseClaimedRoles).
     public static func upsert(
-        _ draft: SettingsProjectScriptDraft, editingID: String?, into scripts: [SettingsProjectScriptRecord], takenIDs: Set<String>
+        _ draft: SettingsProjectScriptDraft, editingID: String?, original: SettingsProjectScriptDraft? = nil,
+        into scripts: [SettingsProjectScriptRecord], takenIDs: Set<String>
     ) -> [SettingsProjectScriptRecord]? {
         var next = scripts
         let index: Int
@@ -93,7 +107,8 @@ public enum SettingsProjectScriptEdits {
             next.append(SettingsProjectScriptRecord(id: id, name: "", command: ""))
             index = next.count - 1
         }
-        let saved = draft.applied(to: next[index])
+        let form = original.map { draft.merged(openedAs: $0, onto: SettingsProjectScriptDraft(script: next[index])) } ?? draft
+        let saved = form.applied(to: next[index])
         next[index] = saved
         for other in next.indices where other != index {
             if saved.runOnWorktreeCreate, next[other].runOnWorktreeCreate {

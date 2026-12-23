@@ -117,12 +117,13 @@ extension SettingsProjectMemberRoot {
     }
 
     /// `TaskFolderMemberInput`: the host keeps the ID, label, actions and secrets of a folder it knows by its path, so only a
-    /// folder that `moved` has to bring its own actions and secrets.
-    func wire(moved: Bool) -> [String: Any] {
+    /// folder that moved has to bring its own. A name the host made from the old folder is made again from the new one.
+    var wire: [String: Any] {
         var out: [String: Any] = ["path": path]
         if isPrimary { out["primary"] = true }
-        if moved, let stored = preservedJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject) {
-            for key in ["scripts", "secrets"] { out[key] = stored[key] }
+        if let stored = preservedJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject), let old = stored["path"] as? String, old != path {
+            for key in ["id", "scripts", "secrets"] { out[key] = stored[key] }
+            if !label.isEmpty, label != old.split(whereSeparator: { "/\\".contains($0) }).last.map(String.init) { out["label"] = label }
         }
         return out
     }
@@ -136,10 +137,10 @@ extension SettingsProjectPatch {
         case .autoPull(let on): return ["autoPull": on]
         case .icon(let icon): return ["projectIcon": icon?.wire ?? NSNull()]
         case .scripts(let scripts): return ["scripts": scripts.map(\.wire)]
-        case .memberRoots(let roots): return ["memberRoots": roots.map { $0.wire(moved: false) }]
+        case .memberRoots(let roots): return ["memberRoots": roots.map(\.wire)]
         case .workspaceRoot(let path, let roots):
             guard !roots.isEmpty else { return ["workspaceRoot": path] }
-            return ["workspaceRoot": path, "memberRoots": roots.map { $0.wire(moved: $0.isPrimary) }]
+            return ["workspaceRoot": path, "memberRoots": roots.map(\.wire)]
         }
     }
 }

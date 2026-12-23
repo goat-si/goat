@@ -70,7 +70,7 @@ extension LiveGoatCoreClient {
             if frameType == "projects", let records = SettingsProjectRecord.list(from: root) {
                 answer.finish(.success(records))
             } else {
-                answer.finish(.failure(GoatCoreError.rpcFailure(message: root["message"] as? String ?? "The computer did not return its projects.")))
+                answer.finish(.failure(GoatCoreError.rpcFailure(message: root["message"] as? String ?? SettingsProjectEditL10n.readFailed)))
             }
         }
         defer {
@@ -84,7 +84,7 @@ extension LiveGoatCoreClient {
         )
         let expiry = Task {
             try await Task.sleep(for: timeout)
-            answer.finish(.failure(GoatCoreError.rpcFailure(message: "The computer did not return its projects. Try again.")))
+            answer.finish(.failure(GoatCoreError.rpcFailure(message: SettingsProjectEditL10n.readFailed)))
         }
         defer { expiry.cancel() }
         return try await answer.wait()
@@ -100,7 +100,7 @@ extension LiveGoatCoreClient {
         )
         guard let object = LiveGoatCoreClientProjections.parseJSONObject(raw)?["project"] as? [String: Any],
               let record = SettingsProjectRecord.parse(object), record.projectID == projectID else {
-            throw GoatCoreError.rpcFailure(message: "The computer did not confirm the project change.")
+            throw GoatCoreError.rpcFailure(message: SettingsProjectEditL10n.saveUnconfirmed)
         }
         cacheProjectRecord(record, environmentID: envID)
         return record

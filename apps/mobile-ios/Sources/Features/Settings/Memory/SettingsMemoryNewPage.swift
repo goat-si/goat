@@ -77,7 +77,8 @@ public extension SettingsMemoryV2ViewModel {
 
     var showsCreateUserFile: Bool { canCreatePages && !hasFile(SettingsMemoryNewPage.userFile) }
 
-    func hasFile(_ path: String) -> Bool { visibleFiles.contains { $0.path == path } }
+    /// Macs and Windows do not tell names apart by case, so a page that differs only there counts as the same one.
+    func hasFile(_ path: String) -> Bool { visibleFiles.contains { $0.path.caseInsensitiveCompare(path) == .orderedSame } }
 
     func beginCreatingUserFile(now: Date = Date()) {
         guard showsCreateUserFile else { return }

@@ -8,7 +8,7 @@ On the native iOS app:
   (BT-11, GP-16, RP-07, TH-10).
 - Memory can create USER.md and a new page (DM-02).
 - A scheduled task opens its last run (DM-03), chooses where its runs go (RP-06) and can be given to a bot (DM-04). Tasks an app event
-  starts are listed, and can run and pause (DM-09).
+  starts are listed, and can pause and resume (DM-09).
 - Add route for one computer refuses the QR code of another one (D3-NEW-05).
 - The machine page shows the GOAT version (DM-06) and opens the worktrees of the computer (DM-10).
 
@@ -32,10 +32,14 @@ Baseline `2f3c2e15df`. Read in the source:
   sent back as they came.
 - **One role, one action**: only one action can set up worktrees, run on settle or be the check. The form names the action that loses the role.
 - **Moving a task folder project** sends its folders in the same edit, because its own folder is also the first member. That member brings its own
-  actions and secret references along.
+  actions, secret references, ID and chosen name along. A folder that already is a member keeps its own.
+- **Only the changed fields of an action are saved**, so a form left open does not undo a change made on the computer.
 - **Icon**: letters or an emoji, saved on every checkout shown. A symbol chosen on the computer stays, and only its color can be changed here.
 - **Saved tasks**: the picker offers only what the host accepts. The bot and conversation of a saved task are shown, and a note says to change them on
   the computer. Important updates fall back to all runs when no thread stays.
+- **No Run now for app event tasks**: the lane brief asked for it, but the host refuses to run one by hand
+  (crates/goat2-host-ports/src/scheduled_tasks/service.rs, load_manual_task) and keeps test events on the computer
+  (phone_policy.rs). The button would always fail, so it is not shown. The first review found this.
 - **App event tasks** stay out of the bot pages, because those pages edit every row they show.
 - **New memory pages** are sent with an empty base revision. The host refuses to replace a file that appeared in the meantime, and the editor shows
   it as a conflict. A name that is too long or reserved on Windows is refused in the form. Web shortens or renames it.
@@ -59,4 +63,6 @@ NOT RUN: scanning a real QR code on a device.
 ## Open Gaps
 
 1. The secret references of a project are kept but cannot be edited on the phone.
-2. A task with an MCP event trigger is not listed on the phone.
+2. A project with its own actions and repository actions turned off has no control on the phone to turn them on again.
+3. Run now for app event tasks needs a change on the host. Web shows the button too, and gets the same refusal.
+4. A task with an MCP event trigger is not listed on the phone.
