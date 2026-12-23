@@ -480,37 +480,6 @@ async fn b8_an_avd_only_failure_does_not_hide_working_phones() {
     assert!(result.android_discovery_incomplete);
 }
 
-// B9: a Simulator shut down from Xcode or simctl.
-
-#[tokio::test]
-async fn b9_a_simulator_shut_down_outside_goat_is_noticed_only_while_its_session_is_open() {
-    let f = fixture(FakeDeviceHost::new(vec![
-        FakeHubDevice::ios(SIM, "iPhone").booted(),
-    ]))
-    .await;
-    let _client = f.svc.subscribe();
-    let mut last = None;
-    for _ in 0..2 {
-        assert!(!f.svc.presence_tick(&mut last).await);
-    }
-    assert_eq!(f.fake.simctl_reads(), 0, "no session, no simctl");
-
-    f.open(SIM, DevicePlatform::Ios).await;
-    assert!(!f.svc.presence_tick(&mut last).await, "still running");
-    assert_eq!(f.fake.simctl_reads(), 1);
-
-    assert!(f.fake.hub().simulate_external_simulator_shutdown(SIM));
-    assert!(f.svc.presence_tick(&mut last).await);
-    let state = f.svc.state().await;
-    assert!(state.devices.iter().any(|d| d.id == SIM && !d.booted));
-    assert!(!f.svc.presence_tick(&mut last).await, "listed once");
-    assert_eq!(
-        f.fake.simctl_reads(),
-        2,
-        "a stopped Simulator is not asked about"
-    );
-}
-
 // B10: one warning per failure, without anything that identifies a device or opens a door.
 
 const SECRET_QUERY: &str = "?device=SECRET-DEVICE&hostId=local&token=SECRET-TOKEN";

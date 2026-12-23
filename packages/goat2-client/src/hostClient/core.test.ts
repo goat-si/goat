@@ -2,7 +2,7 @@
 // effect the browser used to get from a global now goes through the platform member that names it.
 import { describe, expect, it, vi } from "vitest";
 import type { ClientFrame, HostFrame, ThreadCard } from "@goat2/contracts-rs";
-import { CARD_PUBLISH_HIDDEN_MS, CARD_PUBLISH_MS, TOOL_OUTPUT_BATCH_MS } from "../clientSharedTypes.ts";
+import { CARD_PUBLISH_HIDDEN_MS, CARD_PUBLISH_MS, TOOL_OUTPUT_BATCH_MS, type CacheStorage } from "../clientSharedTypes.ts";
 import { compareSeen, itemSeenKey, sendSeenKey } from "@goat2/contracts-rs";
 import { memoryStorage } from "../outbox.ts";
 import type { HostAccessRefusal } from "../connectionLifecycle.ts";
@@ -11,7 +11,7 @@ import type { HostClientPlatform, HostClientTransport } from "./platform.ts";
 
 type Pending = { readonly run: () => void; readonly ms: number; cleared: boolean };
 
-function setup(options: { readonly hidden?: boolean; readonly raf?: boolean } = {}) {
+function setup(options: { readonly hidden?: boolean; readonly raf?: boolean; readonly cache?: CacheStorage } = {}) {
   const sent: ClientFrame[] = [];
   let deliver: (frame: HostFrame) => void = () => {};
   let deliverRefusal: (reason: HostAccessRefusal) => void = () => {};
@@ -58,7 +58,7 @@ function setup(options: { readonly hidden?: boolean; readonly raf?: boolean } = 
     warn: vi.fn(),
     error: vi.fn(),
   } satisfies HostClientPlatform;
-  const client = new HostClientCore(transport, { outbox: memoryStorage(), cache: null, demo: null, platform });
+  const client = new HostClientCore(transport, { outbox: memoryStorage(), cache: options.cache ?? null, demo: null, platform });
   const flushRaf = () => {
     const pending = rafQueue.splice(0, rafQueue.length);
     for (const item of pending) if (!item.cancelled) item.run();
@@ -765,4 +765,106 @@ it("ignores output after an attach's end and keeps the restarted shell's, whatev
   output(2, 1);
   output(2, 9);
   expect(received).toHaveLength(4);
+});
+
+describe("a steady card feed", () => {
+  const cursor = (cardSeq: number) => ({ epoch: "e", cardSeq });
+  const cached = (stored: unknown = null) => {
+    const saves: unknown[] = [];
+    const lazy: Array<() => unknown> = [];
+    const cache = {
+      load: () => stored,
+      save: (snapshot: unknown) => { saves.push(snapshot); },
+      saveLazily: (build: () => unknown) => { lazy.push(build); },
+      flush: vi.fn(),
+      clear: vi.fn(),
+      setRefusal: () => {},
+    };
+    return { ...setup({ cache: cache as never }), cache, saves, lazy };
+  };
+
+  it("wakes card watchers with the changed ids, never with everything, once caught up", () => {
+    const { client, platform, deliver } = setup();
+    const run = () => { for (const [task] of platform.queueMicrotask.mock.calls.splice(0)) task(); };
+    deliver({ type: "card_changed", subId: "cards-1", card: card("t1") });
+    deliver({ type: "cards_caught_up", subId: "cards-1", cursor: cursor(1) });
+    const wakes: Array<{ all: boolean; ids: string[] }> = [];
+    client.watchCards((changes) => wakes.push({ all: changes.all, ids: [...changes.ids] }), { intervalMs: 0 });
+    run();
+    expect(wakes).toEqual([{ all: true, ids: [] }]);
+    wakes.length = 0;
+    for (let n = 2; n < 12; n++) {
+      deliver({ type: "card_changed", subId: "cards-1", card: { ...card("t1"), title: "v" + n, cardSeq: n } });
+      deliver({ type: "cards_caught_up", subId: "cards-1", cursor: cursor(n), delta: true });
+      client.getSnapshot();
+      run();
+    }
+    expect(wakes.length).toBeGreaterThan(0);
+    expect(wakes.filter((wake) => wake.all)).toEqual([]);
+    expect(wakes.every((wake) => wake.ids.length === 1 && wake.ids[0] === "t1")).toBe(true);
+  });
+
+  it("saves the first full sync at once and later flushes lazily, only from a settled state", () => {
+    const { deliver, saves, lazy } = cached();
+    deliver({ type: "card_changed", subId: "cards-1", card: card("t1") });
+    deliver({ type: "cards_caught_up", subId: "cards-1", cursor: cursor(1) });
+    expect(saves).toHaveLength(1);
+    for (let n = 2; n < 102; n++) {
+      deliver({ type: "card_changed", subId: "cards-1", card: { ...card("t1"), title: "v" + n, cardSeq: n } });
+      deliver({ type: "cards_caught_up", subId: "cards-1", cursor: cursor(n) });
+    }
+    expect(saves).toHaveLength(1);
+    const build = lazy.at(-1)!;
+    expect(build()).toMatchObject({ cards: { t1: { title: "v101" } } });
+    // A reset empties the cards until the host has sent them again: the stored copy must stay.
+    deliver({ type: "cards_reset", subId: "cards-1", reason: "epoch_changed", epoch: "e2" });
+    expect(build()).toBeNull();
+    deliver({ type: "card_changed", subId: "cards-1", card: card("t2") });
+    deliver({ type: "cards_caught_up", subId: "cards-1", cursor: { epoch: "e2", cardSeq: 1 } });
+    expect(build()).toMatchObject({ cards: { t2: { id: "t2" } } });
+  });
+
+  it("stores nothing partial when a thread catches up during a card reset, and one failed view stops no save", () => {
+    const { client, deliver, saves, lazy } = cached();
+    deliver({ type: "card_changed", subId: "cards-1", card: card("t1") });
+    deliver({ type: "cards_caught_up", subId: "cards-1", cursor: cursor(1) });
+    client.watchThread("t1");
+    const subId = client.getSnapshot().state.threads["t1"]!.subId!;
+    saves.length = 0;
+    deliver({ type: "cards_reset", subId: "cards-1", reason: "epoch_changed", epoch: "e2" });
+    deliver({ type: "thread_caught_up", subId, threadId: "t1", cursor: { epoch: "s", seq: 0 } } as never);
+    expect(saves).toEqual([]);
+    deliver({ type: "card_changed", subId: "cards-1", card: card("t1") });
+    deliver({ type: "cards_caught_up", subId: "cards-1", cursor: { epoch: "e2", cardSeq: 1 } });
+    client.watchThread("t2");
+    deliver({ type: "card_changed", subId: "cards-1", card: { ...card("t1"), cardSeq: 2 } });
+    deliver({ type: "cards_caught_up", subId: "cards-1", cursor: { epoch: "e2", cardSeq: 2 } });
+    expect(lazy.at(-1)!(), "a view still replaying").toBeNull();
+    const view = client.getSnapshot().state.threads["t2"]!;
+    deliver({ type: "error", subId: view.subId!, code: "thread_not_found", message: "gone" } as never);
+    expect(client.getSnapshot().state.threads["t2"]!.subscriptionError).toBeTruthy();
+    expect(lazy.at(-1)!()).toMatchObject({ cards: { t1: { id: "t1" } } });
+  });
+
+  it("saves on a cold start before the first sync: the cards from the cache are whole", () => {
+    const { client, deliver, saves } = cached({ cards: { t1: card("t1") }, bots: {}, lines: {} });
+    client.watchThread("t1");
+    const subId = client.getSnapshot().state.threads["t1"]!.subId!;
+    deliver({ type: "thread_caught_up", subId, threadId: "t1", cursor: { epoch: "s", seq: 0 } } as never);
+    expect(client.getSnapshot().state.cardsCaughtUp).toBe(false);
+    expect(saves.at(-1)).toMatchObject({ cards: { t1: { id: "t1" } } });
+  });
+
+  it("flushes a waiting save when the client closes and writes nothing for a refused device", () => {
+    const { client, deliver, deliverRefusal, cache, lazy } = cached();
+    deliver({ type: "card_changed", subId: "cards-1", card: card("t1") });
+    deliver({ type: "cards_caught_up", subId: "cards-1", cursor: cursor(1) });
+    deliver({ type: "card_changed", subId: "cards-1", card: { ...card("t1"), cardSeq: 2 } });
+    deliver({ type: "cards_caught_up", subId: "cards-1", cursor: cursor(2) });
+    expect(lazy).toHaveLength(1);
+    deliverRefusal("authentication");
+    expect(lazy[0]!()).toBeNull();
+    client.close();
+    expect(cache.flush).toHaveBeenCalled();
+  });
 });

@@ -52,7 +52,13 @@ export interface MainIdleHeapReclaimOptions {
 export interface MainIdleHeapReclaim {
   noteCandidate(reason: MainIdleHeapCandidate): void;
   noteActivity(): void;
+  /** An explicit request (the memory.reclaimNow RPC): runs at once, past the cooldown and the heap threshold. */
   reclaimNow(reason: string): MainIdleHeapReclaimResult;
+  /**
+   * Memory pressure (the low-memory watchdog). Keeps the cooldown and the heap threshold: pressure is measured in native
+   * memory, which a GC of a small V8 heap cannot give back, so it may repeat for as long as the app runs.
+   */
+  reclaimUnderPressure(reason: string): MainIdleHeapReclaimResult;
   stats(): MainIdleHeapReclaimStats;
   dispose(): void;
 }
@@ -189,6 +195,10 @@ export function createMainIdleHeapReclaim(options: MainIdleHeapReclaimOptions): 
     reclaimNow(reason) {
       clearTimer();
       return executeReclaim(reason, true);
+    },
+
+    reclaimUnderPressure(reason) {
+      return executeReclaim(reason, false);
     },
 
     stats() {

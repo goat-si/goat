@@ -86,4 +86,31 @@ describe("main V8 idle_heap_reclaim", () => {
     controller.dispose();
     assert.equal(timers.size, 0);
   });
+
+  it("reclaims under pressure only past the cooldown and the heap threshold, and never cancels an armed reclaim it skips", () => {
+    let nowMs = 10_000;
+    let heapBytes = 17 * 1024 * 1024;
+    let gcCalls = 0;
+    let armed = 0;
+    const controller = createMainIdleHeapReclaim({
+      enabled: true,
+      log: () => undefined,
+      getHeapUsedBytes: () => heapBytes,
+      runGc: () => { gcCalls += 1; },
+      clock: { now: () => nowMs, setTimer: () => { armed += 1; return armed; }, clearTimer: () => { armed -= 1; } },
+    });
+    assert.equal(controller.reclaimUnderPressure("watchdog").skippedReason, "below_threshold");
+    heapBytes = 140 * 1024 * 1024;
+    assert.equal(controller.reclaimUnderPressure("watchdog").reclaimed, true);
+    nowMs += 299_000;
+    assert.equal(controller.reclaimUnderPressure("watchdog").skippedReason, "cooldown");
+    assert.equal(gcCalls, 1);
+    nowMs += 1_000;
+    controller.noteCandidate("window-blur");
+    heapBytes = 17 * 1024 * 1024;
+    assert.equal(controller.reclaimUnderPressure("watchdog").skippedReason, "below_threshold");
+    assert.equal(armed, 1);
+    assert.equal(controller.reclaimNow("rpc").reclaimed, true, "an explicit request still runs");
+    controller.dispose();
+  });
 });

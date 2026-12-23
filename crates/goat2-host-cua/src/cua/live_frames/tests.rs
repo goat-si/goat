@@ -1587,6 +1587,36 @@ fn owner_privacy_nested_frame_refusal_preserves_only_unambiguous_privacy() {
     }
 }
 
+/// C2: a minimized window is still open, however the driver words it; only a missing one is gone.
+#[test]
+fn a_minimized_window_is_not_reported_closed() {
+    let reason = |reply: serde_json::Value| {
+        let reply = EnvelopeReply {
+            envelope: json!({"result": {"structuredContent": reply}}),
+            images: vec![],
+        };
+        match classify_driver_reply(&reply) {
+            RawCaptureOutcome::Unavailable(reason) => reason,
+            _ => panic!("a refusal has a reason"),
+        }
+    };
+    for reply in [
+        json!({"code": "window_minimized"}),
+        json!({"detail": "The window is minimized."}),
+        json!({"message": "window not found on screen: it is minimized"}),
+    ] {
+        assert_eq!(
+            reason(reply.clone()),
+            PreviewFrameNoPicture::WindowUnknown,
+            "{reply}"
+        );
+    }
+    assert_eq!(
+        reason(json!({"message": "No such window"})),
+        PreviewFrameNoPicture::WindowGone
+    );
+}
+
 #[test]
 fn owner_privacy_diagnostics_do_not_hide_revocations() {
     for code in [

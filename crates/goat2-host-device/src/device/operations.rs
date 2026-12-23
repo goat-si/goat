@@ -22,7 +22,6 @@ const HUB_JSON_TIMEOUT: Duration = Duration::from_secs(15);
 const ANDROID_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(45);
 const LIST_TIMEOUT: Duration = Duration::from_secs(40);
 const ERASE_TIMEOUT: Duration = Duration::from_secs(60);
-const SIMCTL_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 const AVDMANAGER_LIST_FAILED: &str = "[android-utils] Failed to run `avdmanager list avd`";
 
@@ -790,45 +789,6 @@ pub async fn shutdown_device(
     }
 }
 
-/// UDIDs of the iOS Simulators `simctl` lists as booted; `None` when `simctl` failed or its answer is unreadable.
-pub(crate) async fn booted_simulators() -> Option<std::collections::BTreeSet<String>> {
-    let output = run_direct_command(
-        "xcrun",
-        &["simctl", "list", "devices", "booted", "--json"],
-        None,
-        SIMCTL_LIST_TIMEOUT,
-    )
-    .await
-    .ok()?;
-    output
-        .status
-        .success()
-        .then(|| parse_booted_simulators(&output.stdout))
-        .flatten()
-}
-
-fn parse_booted_simulators(json: &[u8]) -> Option<std::collections::BTreeSet<String>> {
-    #[derive(Deserialize)]
-    struct Listing {
-        devices: std::collections::HashMap<String, Vec<Simulator>>,
-    }
-    #[derive(Deserialize)]
-    struct Simulator {
-        udid: String,
-        state: String,
-    }
-    let listing: Listing = serde_json::from_slice(json).ok()?;
-    Some(
-        listing
-            .devices
-            .into_values()
-            .flatten()
-            .filter(|sim| sim.state == "Booted")
-            .map(|sim| sim.udid)
-            .collect(),
-    )
-}
-
 /// Erase an existing iOS simulator in place (shuts down first if booted; never creates new simulators).
 pub async fn erase_device(
     http: &reqwest::Client,
@@ -1194,17 +1154,6 @@ mod tests {
             joined.contains("/opt/homebrew/bin/avdmanager"),
             "must include Homebrew path tried: {joined}"
         );
-    }
-
-    #[test]
-    fn b9_booted_simulators_are_read_from_simctl_json() {
-        // B9: only Simulators simctl calls booted count as running; an unreadable answer is no answer.
-        let json = br#"{"devices":{"iOS-27-0":[{"udid":"A","state":"Booted"},{"udid":"B","state":"Shutting Down"}],"iOS-26-0":[]}}"#;
-        assert_eq!(
-            parse_booted_simulators(json),
-            Some(std::collections::BTreeSet::from(["A".to_owned()]))
-        );
-        assert_eq!(parse_booted_simulators(b"error"), None);
     }
 
     #[test]

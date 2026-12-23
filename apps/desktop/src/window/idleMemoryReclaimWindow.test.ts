@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { describe, it } from "node:test";
 import { readFileSync } from "node:fs";
+import type { RendererMemorySample } from "./idleMemoryReclaim.ts";
 import { createIdleMemoryReclaim, type ReclaimProbeRequest } from "./idleMemoryReclaimWindow.ts";
 
 const MiB = 1024 * 1024;
@@ -91,6 +92,27 @@ function setup(enabled = true) {
 const heavySample = { heapUsedBytes: 100 * MiB, heapTotalBytes: 140 * MiB, blinkAllocatedBytes: 20 * MiB, webCacheReclaimableBytes: 0 };
 const lightSample = { heapUsedBytes: 80 * MiB, heapTotalBytes: 84 * MiB, blinkAllocatedBytes: 20 * MiB, webCacheReclaimableBytes: 0 };
 
+/** Answers every probe of one window with the current sample while something is awaited. */
+function answering(
+  reclaim: ReturnType<typeof setup>["reclaim"],
+  probes: readonly ReclaimProbeRequest[],
+  contents: unknown,
+  mainFrame: unknown,
+  current: () => RendererMemorySample,
+) {
+  let answered = probes.length;
+  const answer = async <T>(clock: ReturnType<typeof fakeClock>, work: Promise<T>): Promise<T> => {
+    let done = false;
+    void work.finally(() => (done = true));
+    for (let i = 0; i < 20 && !done; i++) {
+      await clock.settle();
+      for (; answered < probes.length; answered++) reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes[answered]?.id, ...current() });
+    }
+    return work;
+  };
+  return { answer };
+}
+
 describe("idle memory reclaim window wiring", () => {
   it("does nothing at all behind the kill switch", async () => {
     const { clock, probes, lines, reclaim } = setup(false);
@@ -168,11 +190,25 @@ describe("idle memory reclaim window wiring", () => {
 
     failPurge = false;
     debuggerCalls.length = 0;
-    const pressure = reclaim.reclaimOnMemoryPressure("critical");
-    await clock.settle();
-    reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes.at(-1)?.id, ...lightSample });
-    assert.equal(await pressure, 1);
+    // The full reclaim above started a cooldown; critical pressure waits for it like any other reclaim.
+    await clock.advance(300_000);
+    const { answer } = answering(reclaim, probes, contents, mainFrame, () => lightSample);
+    assert.equal(await answer(clock, reclaim.reclaimOnMemoryPressure("critical")), 1);
     assert.deepEqual(debuggerCalls, ["attach", "HeapProfiler.collectGarbage", "Memory.purgeMemory", "detach"]);
+  });
+
+  it("clears the web cache under a warning only when there is something to give back", async () => {
+    const { clock, probes, reclaim } = setup();
+    const { win, contents, mainFrame, debuggerCalls } = fakeWindow();
+    reclaim.attach(win as never);
+    let webCacheReclaimableBytes = 1 * MiB;
+    const { answer } = answering(reclaim, probes, contents, mainFrame, () => ({ ...lightSample, webCacheReclaimableBytes }));
+    assert.equal(await answer(clock, reclaim.reclaimOnMemoryPressure("warning")), 0);
+    assert.deepEqual(probes.map((probe) => probe.op), ["sample"]);
+    webCacheReclaimableBytes = 40 * MiB;
+    assert.equal(await answer(clock, reclaim.reclaimOnMemoryPressure("warning")), 1);
+    assert.deepEqual(probes.map((probe) => probe.op), ["sample", "sample", "clear-web-cache"]);
+    assert.deepEqual(debuggerCalls, [], "a warning never pauses the page for a GC");
   });
 
   it("takes renderer signals and samples only from the trusted top frame of that window", async () => {

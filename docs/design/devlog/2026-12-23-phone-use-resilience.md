@@ -26,6 +26,7 @@ Baseline `goat2` at `3a9bd6149d`. Findings come from reading the source (inferre
   - A curtain covered a final error such as an unplugged phone. The error now replaces it.
   - One P2 fixed too: a fallback scroll reads the screen size wherever it is reported, so rows on an iPad are not missed.
 - Final review round 2 at `59bd6545ad`: GO, no P0 or P1. Its one P3, a snapshot that blanked while an MJPEG attempt failed behind it, is fixed with a test.
+- `goat2` gained its own check for a Simulator closed outside GOAT (`service_absence.rs`), which also ends the session. The one written here did less and was removed in the merge.
 - Camera access goes to the main app only. A host that runs as a launchd service is not covered in this PR, because its need is inferred and untested.
 
 ## macOS camera boundary

@@ -289,6 +289,7 @@ fn cached_card_with_future_enum_loads_without_refolding() {
     card.card.needs_you = Some(NeedsYou {
         kind: RequestKind::Unknown("future_request".into()),
         summary: "future".into(),
+        request_id: None,
     });
     card.fold.last_run_outcome = Some(RunOutcome::Unknown("future_run".into()));
     std::fs::write(&path, serde_json::to_vec(&card).unwrap()).unwrap();

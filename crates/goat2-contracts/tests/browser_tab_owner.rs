@@ -27,6 +27,28 @@ fn owner_replay_marker_preserves_the_host_epoch() {
 }
 
 #[test]
+fn owner_replay_marker_says_when_the_list_is_complete() {
+    let value = json!({"type":"browser_tab_owners_caught_up", "subId":"s", "threadId":"t", "ownerEpoch":"0123456789abcdef", "tabsComplete":true});
+    let frame: HostFrame = serde_json::from_value(value.clone()).unwrap();
+    assert!(matches!(
+        &frame,
+        HostFrame::BrowserTabOwnersCaughtUp {
+            tabs_complete: true,
+            ..
+        }
+    ));
+    assert_eq!(serde_json::to_value(frame).unwrap(), value);
+    let schema = serde_json::to_value(schemars::schema_for!(HostFrame)).unwrap();
+    assert!(jsonschema::validator_for(&schema).unwrap().is_valid(&value));
+    // An older host sends no flag, and a list that may be short leaves it out: never "complete".
+    let mut short = value;
+    short["tabsComplete"] = json!(false);
+    let frame: HostFrame = serde_json::from_value(short.clone()).unwrap();
+    short.as_object_mut().unwrap().remove("tabsComplete");
+    assert_eq!(serde_json::to_value(frame).unwrap(), short);
+}
+
+#[test]
 fn agent_owner_metadata_round_trips() {
     let value = json!({"type":"browser_tab_owner", "subId":"s", "threadId":"t", "tabId":"tab", "generation":1, "owner":"agent", "sequence":2, "title":"Example", "url":"https://example.test/"});
     let frame: HostFrame = serde_json::from_value(value.clone()).unwrap();

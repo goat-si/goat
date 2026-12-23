@@ -1,7 +1,6 @@
 //! Faults the device fakes can simulate: a hub that crashes or cannot start, devices that change outside GOAT, and
 //! the answers of the Android tools (`adb`, `emulator`) and `simctl`.
 
-use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
@@ -183,20 +182,5 @@ impl FakeDeviceHost {
     /// How many hub starts were tried, refused ones included.
     pub fn hub_start_attempts(&self) -> usize {
         self.hub_start_attempts.load(Ordering::SeqCst)
-    }
-
-    /// How many times `simctl` was asked for the running Simulators.
-    pub fn simctl_reads(&self) -> usize {
-        self.simctl_reads.load(Ordering::SeqCst)
-    }
-
-    pub(super) fn read_booted_simulators(&self) -> BTreeSet<String> {
-        self.simctl_reads.fetch_add(1, Ordering::SeqCst);
-        self.hub_state
-            .devices()
-            .into_iter()
-            .filter(|d| d.platform == DevicePlatform::Ios && !d.physical && d.booted)
-            .map(|d| d.id)
-            .collect()
     }
 }

@@ -228,6 +228,10 @@ export abstract class HostClientState {
   protected outboxLastSendEnd = 0;
   getOutboxLastSendEnd = () => this.outboxLastSendEnd;
   protected readonly cache: CacheStorage | null;
+  /** The cards subscription whose first full sync is in the cache. */
+  protected cacheSavedFor: string | null = null;
+  /** A reset dropped cards the host has not sent again yet; cards from the cache or before a reconnect are whole. */
+  protected cardsDropped = false;
   protected static readonly DEFAULT_COMMAND_TIMEOUT_MS = 15000;
   commandTimeoutMs = HostClientState.DEFAULT_COMMAND_TIMEOUT_MS;
   vcsTimeoutMs = 30000;

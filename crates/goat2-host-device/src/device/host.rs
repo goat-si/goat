@@ -4,8 +4,6 @@
 //! `test_support::FakeDeviceHost` runs an in-process fake hub so the service, the hub proxy,
 //! WebRTC signalling, media tickets and session release are tested without a simulator.
 
-use std::collections::BTreeSet;
-
 use async_trait::async_trait;
 
 use super::android_tools::{AndroidTools, SystemAndroidTools};
@@ -37,10 +35,6 @@ pub trait DeviceHost: Send + Sync + 'static {
     /// The Android tools GOAT reads next to the hub's own device list.
     fn android_tools(&self) -> &dyn AndroidTools {
         &SystemAndroidTools
-    }
-    /// UDIDs of the iOS Simulators running now, from `simctl`; `None` when it could not be asked.
-    async fn booted_simulators(&self) -> Option<BTreeSet<String>> {
-        operations::booted_simulators().await
     }
     /// Boot `device` through the hub at `origin`; returns the running id (an emulator's serial). `listed` is the
     /// device list the boot was decided on (running emulators hold their console ports).

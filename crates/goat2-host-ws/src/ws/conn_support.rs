@@ -166,12 +166,19 @@ pub(super) fn relay_attach(app: &App, tx: &Tx, value: &Value, relay_seq: &mut Op
     let guide = listed(crate::screen::relay::PERMISSION_GUIDE_CAPABILITY);
     // Track 6A-2: only a desktop that enforces the blocked browser hosts gets requests while the list is non-empty.
     let blocked_hosts = listed(crate::screen::relay::BLOCKED_HOSTS_CAPABILITY);
-    // #7090: desktop advertises "tabs_unavailable" when it cannot host or bootstrap browser tabs.
-    let tabs_available = !listed(crate::screen::relay::TABS_UNAVAILABLE_CAPABILITY);
+    let caps = crate::screen::relay::DesktopCaps {
+        guide,
+        blocked_hosts,
+        // #7090: desktop advertises "tabs_unavailable" when it cannot host or bootstrap browser tabs.
+        tabs_available: !listed(crate::screen::relay::TABS_UNAVAILABLE_CAPABILITY),
+        // The desktop names its open agent tabs after this attach, and "tabs_listed" ends that list.
+        tab_list: listed(crate::screen::relay::TAB_LIST_CAPABILITY),
+        tabs_listed: listed(crate::screen::relay::TABS_LISTED_CAPABILITY),
+    };
     // Same connection + same desktop epoch: update capabilities in place so live tab owners, pending
     // requests and open permission guides are never dropped or poisoned (#7090).
     if let Some(existing_seq) = *relay_seq
-        && relay.update_attachment_caps(existing_seq, &epoch, guide, blocked_hosts, tabs_available)
+        && relay.update_desktop(existing_seq, &epoch, caps)
     {
         send(tx, HostFrame::command_ok(req_id, Default::default()));
         return;
@@ -182,6 +189,5 @@ pub(super) fn relay_attach(app: &App, tx: &Tx, value: &Value, relay_seq: &mut Op
     // The answer is queued before the attachment is published, so the desktop always reads it
     // before any request (review r1 P2 on df50d014).
     send(tx, HostFrame::command_ok(req_id, Default::default()));
-    *relay_seq =
-        Some(relay.attach_with_tab_availability(epoch, sink, guide, blocked_hosts, tabs_available));
+    *relay_seq = Some(relay.attach_desktop(epoch, sink, caps));
 }

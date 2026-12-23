@@ -167,17 +167,26 @@ pub(crate) fn initial_title_request(
     let first_message = summary.as_str();
     let trivial = accepted.attachments.is_empty()
         && goat2_host_kit::title_prompt::trivial_first_message(first_message);
+    let by_person = card.title_source == Some(TitleSource::Person);
+    // A media-only message's seed names its files, which its summary does not repeat word for word.
+    let media_seed = !by_person
+        && goat2_host_kit::media_turn::is_media_title_seed(
+            &card.title,
+            &accepted.text,
+            &accepted.attachments,
+        );
     let wanted = card.kind != ThreadKind::Bot
         && card.title_regeneration.is_none()
         && !first_message.trim().is_empty()
         && ((trivial_seed(card) && !trivial)
             || (never_used(card)
-                && !title_set_before_first_message(
-                    &card.title,
-                    first_message,
-                    card.side_chat_of.is_some(),
-                    card.title_source == Some(TitleSource::Person),
-                )));
+                && (media_seed
+                    || !title_set_before_first_message(
+                        &card.title,
+                        first_message,
+                        card.side_chat_of.is_some(),
+                        by_person,
+                    ))));
     if wanted && trivial {
         return Some(ThreadChanged {
             title: Some(

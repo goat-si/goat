@@ -876,7 +876,15 @@ closed?: boolean, } | { "type": "browser_tab_owners_caught_up", subId: string, t
 /**
  * Identifies this host's owner sequence lifetime; missing on older hosts.
  */
-ownerEpoch?: string, } | { "type": "agent_cursor",
+ownerEpoch?: string,
+/**
+ * True when this replay named every open tab the host knows for the thread, in the
+ * desktop and in the headless browser, so one of those it did not name is closed. Tabs
+ * in another browser engine (the person's own Chrome) are never in the replay, and it
+ * says nothing about them. Missing when the list may be short, and on older hosts,
+ * whose replay leaves headless tabs out: a client then removes nothing.
+ */
+tabsComplete?: boolean, } | { "type": "agent_cursor",
 /**
  * Forwarded origin; absent for this host.
  */
