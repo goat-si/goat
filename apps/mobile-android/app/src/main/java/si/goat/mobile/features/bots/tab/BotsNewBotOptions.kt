@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import kotlinx.coroutines.CancellationException
+import si.goat.mobile.features.bots.BotFaceContractBridge
 import si.goat.mobile.features.bots.BotRosterEntry
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -77,9 +78,11 @@ internal fun BotsNewBotOptions(service: GoatBotRosterClient, environment: String
     if (tab == "face" && caps.accent) {
         Text(stringResource(R.string.bot_profile_color))
         FlowRow {
+            // A color picked on Web is saved by its name.
+            val chosen = BotFaceContractBridge.isExplicitHexColor(color)
             palette.forEach { (label, hex) ->
                 val description = stringResource(label)
-                GoatProfileColorSwatch(description, hex?.let { Color(android.graphics.Color.parseColor(it)) }, color == hex, !busy && !pending) { onColor(hex) }
+                GoatProfileColorSwatch(description, hex?.let { Color(android.graphics.Color.parseColor(it)) }, hex.equals(chosen, ignoreCase = true), !busy && !pending) { onColor(hex) }
             }
         }
     }

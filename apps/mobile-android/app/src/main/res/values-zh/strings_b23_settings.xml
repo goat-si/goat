@@ -232,7 +232,7 @@
     <string name="b23_conn_scope_header">机器人连接器范围</string>
     <string name="b23_conn_pending_header">待所有者批准</string>
     <string name="b23_conn_installed_header">已安装的连接器 (%1$s)</string>
-    <string name="b23_conn_none_installed">此电脑尚未安装任何连接器。请在 GOAT Desktop 中添加官方 MCP 或 Google Workspace 连接器。</string>
+    <string name="b23_conn_none_installed">此电脑尚未安装任何连接器。请在 GOAT Desktop 中添加官方 MCP 连接器。</string>
     <string name="b23_conn_builtin_header">内置集成</string>
     <string name="b23_conn_manual_oauth">手动 OAuth 回调（备用方式）</string>
     <string name="b23_conn_oauth_state">OAuth state 参数</string>

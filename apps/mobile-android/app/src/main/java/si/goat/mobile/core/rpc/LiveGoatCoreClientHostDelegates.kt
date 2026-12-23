@@ -125,7 +125,7 @@ internal object HostHttpErrorBody {
     private const val PREFIX = "http_body:"
 
     fun encode(path: String, status: Int, body: String): String? =
-        if (path.startsWith("/api/account/") && body.trimStart().startsWith("{")) "$PREFIX$status:$body" else null
+        if ((path.startsWith("/api/account/") || path.startsWith("/api/connectors/")) && body.trimStart().startsWith("{")) "$PREFIX$status:$body" else null
 
     fun decode(failure: CoreValueResult.Failure): Pair<Int, String>? {
         val rest = failure.errorCode?.takeIf { it.startsWith(PREFIX) }?.removePrefix(PREFIX) ?: return null
