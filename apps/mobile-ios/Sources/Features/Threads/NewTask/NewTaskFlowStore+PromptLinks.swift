@@ -182,12 +182,14 @@ extension NewTaskFlowStore {
             resolveLinkedModel(environmentId: environmentId, provider: provider, model: request.model)
         }
         if request.provider != nil { modelUnavailable = resolved?.exact != true }
+        let linkedText = request.prompt.map { mentionDraft($0.text) }
         store.update(draftId) { record in
-            if let prompt = request.prompt { record.text = prompt.text }
+            if let linkedText { record.text = linkedText }
             if let resolved {
                 var configuration = record.configuration?.configuration ?? ComposerConfiguration()
                 configuration.modelID = resolved.model.id
                 configuration.modelLabel = resolved.model.displayName
+                configuration.providerInstanceID = resolved.model.providerInstanceID
                 record.configuration = NewTaskStoredConfiguration(configuration)
             }
         }

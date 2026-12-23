@@ -105,18 +105,19 @@ fn wire_lines_are_exact() {
     assert_eq!(v["continue"], true);
 }
 
-/// Phase 4a-1: GOAT_PEN_IMPL (set and non-empty) always wins over the Labs setting, an unknown value too (Go with its
-/// warning); unset or empty, the setting decides; neither is Go, the default.
+/// GOAT_PEN_IMPL (set and non-empty) always wins over the Labs setting, an unknown value too (Go with its warning); unset
+/// or empty, the setting decides; neither is Rust, the default since Phase 4b. An explicit "rust" is that default.
 #[test]
 fn the_variable_wins_over_the_setting_and_the_setting_over_the_default() {
     use goat2_contracts::{PenImplChoice as C, PenImplSource as S};
     let rust = Some(C::Rust);
     let go = Some(C::Go);
     for (env, setting, requested, source, ignored) in [
-        (None, None, PenImpl::Go, S::Default, None),
-        (None, go, PenImpl::Go, S::Default, None),
-        (None, rust, PenImpl::Rust, S::Setting, None),
-        (Some(""), rust, PenImpl::Rust, S::Setting, None),
+        (None, None, PenImpl::Rust, S::Default, None),
+        (None, go, PenImpl::Go, S::Setting, None),
+        (None, rust, PenImpl::Rust, S::Default, None),
+        (Some(""), rust, PenImpl::Rust, S::Default, None),
+        (Some(""), go, PenImpl::Go, S::Setting, None),
         (Some("go"), rust, PenImpl::Go, S::Env, None),
         (Some("rust"), go, PenImpl::Rust, S::Env, None),
         (Some("rust"), None, PenImpl::Rust, S::Env, None),
@@ -141,7 +142,7 @@ fn the_variable_wins_over_the_setting_and_the_setting_over_the_default() {
     );
     assert_eq!(
         ResolvedImpl::resolve(None, None).selection,
-        ImplSelection::GO
+        ImplSelection::RUST
     );
 }
 
@@ -152,7 +153,7 @@ fn status_reports_a_rust_selection_that_is_not_running() {
     use goat2_contracts::PenImplBlocked as B;
     let rust = ResolvedImpl::resolve(None, Some(PenImplChoice::Rust));
     let env_rust = ResolvedImpl::resolve(Some(OsStr::new("rust")), None);
-    let go = ResolvedImpl::resolve(None, None);
+    let go = ResolvedImpl::resolve(None, Some(PenImplChoice::Go));
     for (missing, running, want) in [
         (false, true, None),
         (false, false, Some(B::NotRunning)),
@@ -178,13 +179,13 @@ fn status_reports_a_rust_selection_that_is_not_running() {
     let s = rust.status_with(false, false);
     assert_eq!(
         (s.active, s.source),
-        (PenImplChoice::Rust, PenImplSource::Setting)
+        (PenImplChoice::Rust, PenImplSource::Default)
     );
     // on the wire: omitted while running, camelCase otherwise
     let json = |s: &PenImplStatus| serde_json::to_value(s).unwrap();
     assert_eq!(
         json(&rust.status_with(false, true)),
-        serde_json::json!({"active": "rust", "source": "setting"})
+        serde_json::json!({"active": "rust", "source": "default"})
     );
     assert_eq!(
         json(&rust.status_with(true, false))["blocked"],
@@ -194,4 +195,44 @@ fn status_reports_a_rust_selection_that_is_not_running() {
         json(&rust.status_with(false, false))["blocked"],
         serde_json::json!("notRunning")
     );
+}
+
+/// Phase 4b: only a default Rust gives way to Go; GOAT_PEN_IMPL=rust fails closed and Go has nothing to give way to.
+#[test]
+fn only_a_default_rust_may_fall_back() {
+    let resolve = |env: Option<&str>, setting| ResolvedImpl::resolve(env.map(OsStr::new), setting);
+    assert!(resolve(None, None).may_fall_back());
+    assert!(resolve(None, Some(PenImplChoice::Rust)).may_fall_back());
+    assert!(!resolve(Some("rust"), None).may_fall_back());
+    assert!(!resolve(Some("rust"), Some(PenImplChoice::Rust)).may_fall_back());
+    assert!(!resolve(None, Some(PenImplChoice::Go)).may_fall_back());
+    assert!(!resolve(Some("go"), None).may_fall_back());
+}
+
+/// A fallback reports Go as what runs, what had selected Rust, the reason and the host's words.
+#[test]
+fn a_fallback_is_reported_with_its_reason() {
+    let fallback = ImplFallback::new(PenImplFallbackReason::StartFailed, "it exited 3 times");
+    let status = ResolvedImpl::resolve(None, None).status_fallen_back(&fallback);
+    assert_eq!(
+        serde_json::to_value(&status).unwrap(),
+        serde_json::json!({
+            "active": "go",
+            "source": "default",
+            "fallbackReason": "startFailed",
+            "fallbackDetail": "it exited 3 times"
+        })
+    );
+    assert!(fallback.problem().contains("fell back to Go goat2-pen"));
+    assert!(fallback.problem().ends_with("it exited 3 times"));
+}
+
+/// A process that is no host (the goat2 CLI, tools) does not know the host's choice: only the variable selects Rust.
+#[test]
+fn a_process_without_a_setting_keeps_the_variable_only_rule() {
+    let of = |v: Option<&str>| ResolvedImpl::variable_only(v.map(OsStr::new));
+    assert_eq!(of(None).selection, ImplSelection::GO);
+    assert_eq!(of(Some("")).selection, ImplSelection::GO);
+    assert_eq!(of(Some("rust")).selection, ImplSelection::RUST);
+    assert_eq!(of(Some("rust")).source, PenImplSource::Env);
 }

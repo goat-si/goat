@@ -152,7 +152,9 @@ static ISOLATE_GIT_BEFORE_MAIN: extern "C" fn() = isolate_git_before_main;
 /// Keeps this process, and every host or goat2-pen it starts, away from the user's Pen node and ssh files:
 /// GOAT2_MANAGED_PEN=off (a test host starts no goat2-pen it finds on the machine), and for the release and the Dev
 /// node a scratch GOAT2_PEN_SSH_DIR and GOAT2_PEN_HOSTKEYS=none (no sshd key of this machine in a test mesh). An
-/// inherited GOAT2_PEN_HOME, which would name the user's node, is removed. A test of a real or fake Pen sets what it
+/// inherited GOAT2_PEN_HOME, which would name the user's node, is removed. The fake Pens of these tests answer as Go's
+/// node, and a host's default is Rust, so GOAT_PEN_IMPL is go unless it is set already: a test of the default passes it
+/// empty, which counts as unset. A test of a real or fake Pen sets what it
 /// needs on its own command.
 ///
 /// Why: a test host found the installed goat2-pen and started it with only GOAT2_PEN_HOME in the test's folder, and
@@ -167,6 +169,9 @@ pub fn isolate_pen() {
         // SAFETY: as in isolate_git_config, the first call runs before main, while the process has one thread.
         unsafe {
             std::env::set_var("GOAT2_MANAGED_PEN", "off");
+            if std::env::var_os("GOAT_PEN_IMPL").is_none() {
+                std::env::set_var("GOAT_PEN_IMPL", "go");
+            }
             for pen in ["GOAT2_PEN", "GOAT2_DEV_PEN"] {
                 std::env::remove_var(format!("{pen}_HOME"));
                 std::env::set_var(format!("{pen}_SSH_DIR"), &ssh);

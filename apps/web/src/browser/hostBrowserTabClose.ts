@@ -137,6 +137,39 @@ export function closeHostBrowserTabs(
 }
 
 /**
+ * A complete tab list of one of this host's threads (hostTabList.ts) did not name some tabs: every host-served Browser
+ * tab of the thread that this window already showed when the list began (shownBefore) and the list leaves out is gone.
+ * It leaves the panel (not remembered for reopening), and a close of it this window still waits on will not bring it
+ * back. Returns the tabs that are gone. A thread this window draws itself, or one of another machine (its peers send no
+ * tab list), keeps every tab.
+ */
+export function dropUnlistedHostTabs(
+  client: ClientCards,
+  threadId: string,
+  isListed: (tabId: string) => boolean,
+  shownBefore: Parameters<typeof selectThreadRightPanelState>[0],
+  hasBridge: boolean = readGoat2PreviewBridge() !== null,
+): readonly string[] {
+  const panelRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
+  const served = hostServedBrowserThread(client, panelRef, hasBridge);
+  if (!served || served.machine !== null) return [];
+  const before = new Set(selectThreadRightPanelState(shownBefore, panelRef).surfaces.map((surface) => surface.id));
+  const prefix = scopedThreadKey(panelRef) + "\0";
+  for (const [key, pending] of pendingCloses) {
+    const tabId = key.startsWith(prefix) ? key.slice(prefix.length) : null;
+    if (tabId !== null && before.has(`browser:${tabId}`) && !isListed(tabId)) pending.confirmed = true;
+  }
+  const store = useRightPanelStore.getState();
+  const gone = selectThreadRightPanelState(store.byThreadKey, panelRef).surfaces.flatMap((surface) =>
+    surface.kind === "preview" && surface.resourceId && before.has(surface.id) && !isListed(surface.resourceId)
+      ? [{ surfaceId: surface.id, tabId: surface.resourceId }]
+      : [],
+  );
+  for (const { surfaceId } of gone) closeWithoutReopenRecord(() => store.closeSurface(panelRef, surfaceId));
+  return gone.map(({ tabId }) => tabId);
+}
+
+/**
  * A host told this window a browser tab closed (its `browser_tab_owner` closed record, which names a desktop tab by its
  * runtime id): another window, a phone or the agent closed it. A host-served Browser tab of it leaves the panel here
  * too (not remembered for reopening), and a close of it this window still waits on will not bring it back.

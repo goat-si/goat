@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/internal_delivery/wakes.rs
 // Platform-neutral GOAT 2 subagent projection helpers shared by Web
 // (apps/web/src/timeline/childSubagentRows.ts, projectThread.ts, apps/web/src/agents/project.ts)
 // and Mobile runtime (packages/goat2-client/runtime/goat2/threadProjectionSubagents.ts,

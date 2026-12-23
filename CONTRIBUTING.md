@@ -73,6 +73,8 @@ pnpm --filter @goat2/web test
 When touching `pen/`, also run `(cd pen && go vet ./... && go test -count=1 ./...)`.
 
 - **File size guidance:** Do not create new god files (multi-thousand-line monoliths); keep new modules cohesive within `pnpm check:ratchets`. Existing files around ~1,000 lines are readable as-is—avoid mechanical file-splitting churn unless a file is genuinely growing into a monolith.
+- **Client parity pairs:** a file that starts with `// Parity-Pair: <path>` has a counterpart in the other client core (TypeScript or Rust). Review and update that counterpart and their shared golden vector in the same PR.
+- The pairs are listed in [`scripts/client-parity-pairs.json`](./scripts/client-parity-pairs.json). Run `pnpm check:parity`, `cargo test --locked -p goat2-client-core` and `pnpm --filter @goat2/client test` after a change to either side.
 
 On Linux with glibc older than 2.38 (Ubuntu 22.04, Debian 12), add `--features goat2-host/semantic-onnx-dynamic` to the
 cargo commands above that build goat2-host (`cargo check --workspace`, `cargo test -p goat2-host`); the README's

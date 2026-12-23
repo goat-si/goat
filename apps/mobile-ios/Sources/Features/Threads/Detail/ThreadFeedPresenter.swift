@@ -58,6 +58,8 @@ public struct ThreadWorkToggleModel: Identifiable, Sendable, Equatable {
     public let thought: String?
     public var checkpoint: ThreadFeedCheckpoint?
     public var continuesWorkLog: Bool
+    /// The reasoning item `thought` comes from while the agent still writes it. The row follows its text.
+    var liveThoughtItemID: String? = nil
 }
 
 public struct ThreadRunFoldModel: Identifiable, Sendable, Equatable {
@@ -427,10 +429,10 @@ public enum ThreadFeedPresenter {
         let single: ThreadFeedActivity? = activities.count == 1 ? latest : nil
         let liveThinking = live && !expanded
             && activities.contains { $0.kind == .reasoning && $0.isStreaming }
-        let thoughtSource = (live && !expanded)
-            ? activities.last { $0.kind == .reasoning && !($0.detail ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }?.detail
+        let thoughtActivity = (live && !expanded)
+            ? activities.last { $0.kind == .reasoning && !($0.detail ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             : nil
-        let thought = thoughtSource.map { ThreadWorkLogText.compact(ThreadWorkLogText.liveThoughtLine($0)) } ?? ""
+        let thought = thoughtActivity?.detail.map(ThreadWorkLogText.liveThought) ?? ""
 
         let summary: String
         if live {
@@ -481,7 +483,8 @@ public enum ThreadFeedPresenter {
             shimmers: shimmer,
             thought: thought.isEmpty ? nil : thought,
             checkpoint: nil,
-            continuesWorkLog: false
+            continuesWorkLog: false,
+            liveThoughtItemID: thoughtActivity?.liveReasoningItemID
         )))
         guard expanded else { return }
         result.append(.workLog(ThreadWorkLogRowsModel(

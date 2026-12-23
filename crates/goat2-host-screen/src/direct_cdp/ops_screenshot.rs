@@ -180,6 +180,9 @@ fn image_options(
     Some((region, jpeg.then_some(quality)))
 }
 
+/// JPEG qualities tried, best first, when a PNG nobody asked for by name does not fit one reply.
+const FALLBACK_QUALITIES: [u8; 3] = [90, 80, 60];
+
 /// The image pixels a CSS viewport region covers, cut at the image's edges; None when it lies outside.
 /// `scale` is CSS pixels per image pixel, `offset` the CSS point of the image's first pixel.
 fn region_pixels(
@@ -313,21 +316,22 @@ pub(super) async fn screenshot(handle: &TabHandle, request: &Map<String, Value>)
             None => return refused("params_not_allowed"),
         },
     };
+    let encode = |quality: Option<u8>| png_mask::encode_masked(&masked, cut, quality);
     let encoded = if cut.is_some() || jpeg_quality.is_some() {
-        match png_mask::encode_masked(&masked, cut, jpeg_quality) {
+        match encode(jpeg_quality) {
             Ok(encoded) => encoded,
             Err(_) => return refused("redaction_refused"),
         }
     } else {
-        masked
+        masked.clone()
     };
     handle.with_tab(|t| {
         t.unknown_effect = false;
-        // Points of a region image do not address the viewport: the last whole image keeps that role.
-        if region.is_none() {
-            t.screenshot_scale = Some((scale_x, scale_y, offset_x, offset_y));
-        }
+        // The whole viewport was captured, whatever part is sent: this is the newest scale. A cut's
+        // pixels count from cropX, cropY (below), and the host adds them.
+        t.screenshot_scale = Some((scale_x, scale_y, offset_x, offset_y));
     });
+    let whole = (pixel_w, pixel_h, css_w, css_h);
     let (pixel_w, pixel_h, css_w, css_h) = match cut {
         None => (pixel_w, pixel_h, css_w, css_h),
         Some(cut) => (
@@ -337,17 +341,7 @@ pub(super) async fn screenshot(handle: &TabHandle, request: &Map<String, Value>)
             f64::from(cut.height) * scale_y,
         ),
     };
-    let mime_type = if jpeg_quality.is_some() {
-        "image/jpeg"
-    } else {
-        "image/png"
-    };
     let mut obj = Map::new();
-    obj.insert("mimeType".into(), json!(mime_type));
-    obj.insert(
-        "base64".into(),
-        json!(base64::engine::general_purpose::STANDARD.encode(&encoded)),
-    );
     obj.insert("width".into(), json!(pixel_w));
     obj.insert("height".into(), json!(pixel_h));
     obj.insert("pixelWidth".into(), json!(pixel_w));
@@ -356,6 +350,12 @@ pub(super) async fn screenshot(handle: &TabHandle, request: &Map<String, Value>)
     obj.insert("cssHeight".into(), json!(round_metric(css_h)));
     obj.insert("scale".into(), json!(round_metric(wire_scale)));
     obj.insert("dpr".into(), json!(dpr));
+    obj.insert("sourceWidth".into(), json!(whole.0));
+    obj.insert("sourceHeight".into(), json!(whole.1));
+    obj.insert("sourceCssWidth".into(), json!(whole.2));
+    obj.insert("sourceCssHeight".into(), json!(whole.3));
+    obj.insert("cropX".into(), json!(cut.map_or(0, |cut| cut.x)));
+    obj.insert("cropY".into(), json!(cut.map_or(0, |cut| cut.y)));
     obj.insert("pageScaleFactor".into(), json!(round_metric(page_scale)));
     if let (Some(vw), Some(vh)) = (visual_w.filter(|&v| v > 0.0), visual_h.filter(|&v| v > 0.0)) {
         obj.insert(
@@ -369,11 +369,34 @@ pub(super) async fn screenshot(handle: &TabHandle, request: &Map<String, Value>)
             }),
         );
     }
-    let value = Value::Object(obj);
-    if !fits_value_budget(&value) {
-        return refused("image_too_large");
+    let reply = |bytes: &[u8], mime_type: &str| {
+        let mut obj = obj.clone();
+        obj.insert("mimeType".into(), json!(mime_type));
+        obj.insert(
+            "base64".into(),
+            json!(base64::engine::general_purpose::STANDARD.encode(bytes)),
+        );
+        Some(Value::Object(obj)).filter(fits_value_budget)
+    };
+    let named = request
+        .get("format")
+        .is_some_and(|format| !format.is_null());
+    let first = if jpeg_quality.is_some() {
+        "image/jpeg"
+    } else {
+        "image/png"
+    };
+    // A busy page at 2x is too large as a PNG: the same pixels go as a JPEG, so points still fit.
+    let value = reply(&encoded, first).or_else(|| {
+        FALLBACK_QUALITIES
+            .into_iter()
+            .filter(|_| !named)
+            .find_map(|quality| reply(&encode(Some(quality)).ok()?, "image/jpeg"))
+    });
+    match value {
+        Some(value) => ok_value(value, false),
+        None => refused("image_too_large"),
     }
-    ok_value(value, false)
 }
 
 /// The viewport as a PNG with every field, flagged text run and opaque frame masked, or the refusal.

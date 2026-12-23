@@ -21,10 +21,10 @@ struct GoatBotComposerEditor: View {
     var body: some View {
         ComposerTextEditor(
             text: Binding(
-                get: { viewModel.composerText },
+                get: { viewModel.shownComposerText },
                 set: { next in
                     draftOrigin.recordEditorEmit(next)
-                    viewModel.composerText = next
+                    viewModel.shownComposerText = next
                 }
             ),
             placeholder: placeholder,
@@ -47,7 +47,7 @@ struct GoatBotComposerEditor: View {
         )
         .frame(maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeightChange($0) }
-        .onChange(of: viewModel.composerText) { _, next in
+        .onChange(of: viewModel.shownComposerText) { _, next in
             // Send, a picked suggestion or dictation changed the draft: the editor takes it even mid-composition.
             if !draftOrigin.consumeEditorEmitIfMatching(next) { externalMutationRevision &+= 1 }
         }

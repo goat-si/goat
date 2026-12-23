@@ -79,6 +79,18 @@ const SERVICE_METHODS = new Set<string>([
   "consume",
   "save_to_file",
 ]);
+/**
+ * Declared pub(crate) in goat2-host-secrets, so no other crate can call them. Other crates may use the same names for
+ * functions of their own. The test checks that the declarations stay crate-private.
+ */
+export const VAULT_PRIVATE_SYMBOLS: ReadonlySet<string> = new Set([
+  "open_record",
+  "random_record",
+  "open_sealed_record",
+  "open_sealed_bytes",
+  "expose_master_key",
+]);
+const VAULT_CRATE = "crates/goat2-host-secrets/";
 const DIRECT_METHODS = SECRET_ACCESS_SYMBOLS.filter((symbol) => !symbol.includes("::") && !SERVICE_METHODS.has(symbol));
 const KNOWN_SYMBOLS = new Set<string>(SECRET_ACCESS_SYMBOLS);
 const RUST_SOURCE = /^crates\/[^/]+\/src\/.*\.rs$/u;
@@ -346,6 +358,7 @@ export function scanSecretAccess(repoRoot: string): SecretAccessFinding[] {
     if (!SECRET_ACCESS_SYMBOLS.some((symbol) => text.includes(symbol.replace(/^.*::/u, "")))) continue;
     const code = rustProductionCode(text);
     for (const symbol of DIRECT_METHODS) {
+      if (VAULT_PRIVATE_SYMBOLS.has(symbol) && !file.startsWith(VAULT_CRATE)) continue;
       const pattern = new RegExp(`\\b${escapeRegExp(symbol)}\\s*\\(`, "gu");
       addMatches(findings, file, code, symbol, pattern);
     }

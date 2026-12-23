@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/botNotifyDedup.ts
 //! Canonical feed projection helpers shared across mobile surfaces.
 //!
 //! Includes `is_no_reply_suppressed`, `could_be_no_reply_suppressed_prefix`,

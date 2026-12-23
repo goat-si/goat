@@ -222,9 +222,6 @@ pub fn restore_when_ready(host: Arc<dyn WsHost>) {
     let Some(supervisor) = host.opencodex_child_link() else {
         return;
     };
-    let Some(programs) = programs(&supervisor) else {
-        return;
-    };
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return;
     };
@@ -244,6 +241,10 @@ pub fn restore_when_ready(host: Arc<dyn WsHost>) {
             () = supervisor.closed() => return,
             () = ready => {}
         }
+        // read once Pen's links are up, so a host that fell back to Go meanwhile restarts the forward with Go
+        let Some(programs) = programs(&supervisor) else {
+            return;
+        };
         let check: Arc<dyn OwnerCheck> = Arc::new(HostOwnerCheck { host });
         supervisor.restore_once(&programs, check).await;
     });

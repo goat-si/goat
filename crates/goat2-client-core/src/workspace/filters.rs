@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/shared/threadSort.ts
 //! Deterministic thread-list filtering (`OwnedAgentsOnly`, machine, folder, status, search)
 //! and sorting (`threadListPriority.ts` + `threadSort.ts` parity).
 

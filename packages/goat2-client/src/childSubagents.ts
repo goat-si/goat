@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/internal_delivery/wakes.rs
 // Child subagent helpers shared by the Web timeline (apps/web/src/timeline/childSubagentRows.ts) and
 // the phone's thread projection (packages/goat2-client/runtime/goat2/threadProjectionSubagents.ts): the host's
 // child-completion wake header, the subagent title rule, v1 status/outcome mapping, the provider slug rule and the

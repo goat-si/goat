@@ -63,6 +63,10 @@ public struct NewTaskBranchScreen: View {
                     checkoutProgressRow
                 }
 
+                if let name = model.creatableBranchName {
+                    NewTaskCreateBranchRow(name: name, isBusy: model.isCheckingOut) { create() }
+                }
+
                 if let emptyState = model.emptyState {
                     emptyStateView(emptyState)
                 } else {
@@ -341,6 +345,14 @@ public struct NewTaskBranchScreen: View {
     }
 
     // MARK: - Selection
+
+    private func create() {
+        guard !model.isCheckingOut else { return }
+        haptics?.selectionTick()
+        Task {
+            if await model.createBranch(), isScreenVisible { onBack() }
+        }
+    }
 
     private func select(_ branch: NewTaskBranchRef) {
         guard !model.isCheckingOut else { return }

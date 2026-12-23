@@ -311,7 +311,7 @@ public struct PullRequestReviewRouteScreenView: View {
                             Text(detailLoadError)
                                 .font(GoatTokens.Typography.caption)
                                 .foregroundStyle(palette.danger.color)
-                            GoatSecondaryButton("Try again") {
+                            GoatSecondaryButton(ForgeText.guideTryAgain.string()) {
                                 Task { await detailLoader.load(target: params.target, client: coordinator.client) }
                             }
                         }
@@ -405,7 +405,7 @@ public struct PullRequestInlineCommentRouteScreenView: View {
                             Text(detailLoadError)
                                 .font(GoatTokens.Typography.caption)
                                 .foregroundStyle(palette.danger.color)
-                            GoatSecondaryButton("Try again") {
+                            GoatSecondaryButton(ForgeText.guideTryAgain.string()) {
                                 Task { await detailLoader.load(target: params.target, client: coordinator.client) }
                             }
                         }
@@ -478,7 +478,7 @@ public struct PullRequestDiscussionContentView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if let location = ReviewDiscussionRules.locationLabel(thread) { Text(location).font(GoatTokens.Typography.mono).foregroundStyle(palette.foregroundMuted.color) }
                     Text(ReviewDiscussionRules.statusLabel(thread)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
-                    if let path = thread.path, !path.isEmpty { GoatSecondaryButton("View file diff", systemImage: "doc.text") { onViewFileDiff(path) } }
+                    if let path = thread.path, !path.isEmpty { GoatSecondaryButton(ForgeText.viewFileDiff.string(), systemImage: "doc.text") { onViewFileDiff(path) } }
                 }
                 .padding(.bottom, 4)
 
@@ -489,7 +489,7 @@ public struct PullRequestDiscussionContentView: View {
                     }
                 }
                 if hasMoreReplies {
-                    GoatSecondaryButton(isBusy ? "Loading\u{2026}" : "Load more replies", isFullWidth: true, isDisabled: isBusy) { onLoadMoreReplies() }
+                    GoatSecondaryButton((isBusy ? ForgeText.loadingShort : .loadMoreReplies).string(), isFullWidth: true, isDisabled: isBusy) { onLoadMoreReplies() }
                 }
             } else {
                 Text(ReviewDiscussionRules.unavailable).font(GoatTokens.Typography.body).foregroundStyle(palette.foregroundMuted.color)
@@ -514,7 +514,7 @@ public struct PullRequestDiscussionContentView: View {
                 PullRequestReactionsBarView(reactions: meta?.reactions ?? [], canReact: canReact) { onToggleReaction(comment.id, $0, $1) }
                 Spacer(minLength: 4)
                 if meta?.canEdit == true {
-                    Button("Edit") { onEditComment(comment) }
+                    Button(GoatL10n.string(.actionEdit, locale: GoatL10n.activeLocale)) { onEditComment(comment) }
                         .font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).buttonStyle(.plain).goatMinTouchTarget()
                 }
             }

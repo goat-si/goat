@@ -164,8 +164,8 @@ lanConnections?: boolean,
 directMode?: DirectMode,
 /**
  * Labs: which Pen implementation this host runs (Phase 4a-1, docs/design/devlog/
- * 2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Go goat2-pen (the default, not written) or the opt-in
- * Rust goat2-pen-rust. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a
+ * 2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Rust goat2-pen-rust (the default since Phase 4b, not
+ * written) or, opted out, Go goat2-pen. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a
  * change takes effect at the next start (`host_status.penImpl` says what runs). A person's setting, changed only
  * by the local UI's `update_settings`; no agent surface and no phone sets it.
  */

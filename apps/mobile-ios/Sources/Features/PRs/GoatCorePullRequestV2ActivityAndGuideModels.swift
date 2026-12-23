@@ -12,6 +12,7 @@ public struct PullRequestActivityComment: Identifiable, Sendable, Equatable, Has
     public let createdAtMs: UInt64
     public let canEdit: Bool
     public var reactions: [PullRequestReactionSummary]
+    public let url: String?
 
     public init(
         id: String,
@@ -22,9 +23,11 @@ public struct PullRequestActivityComment: Identifiable, Sendable, Equatable, Has
         reviewState: String? = nil,
         createdAtMs: UInt64 = 0,
         canEdit: Bool = false,
-        reactions: [PullRequestReactionSummary] = []
+        reactions: [PullRequestReactionSummary] = [],
+        url: String? = nil
     ) {
         self.id = id
+        self.url = url
         self.kind = kind
         self.author = author
         self.body = body
@@ -58,6 +61,8 @@ public struct PullRequestActivityThread: Identifiable, Sendable, Equatable, Hash
     public let createdAtMs: UInt64
     public let nextCommentsCursor: String?
     public let commentMetadataByID: [String: PullRequestThreadCommentMeta]
+    /// Links of its comments and of the reviews that posted them.
+    public let linkURLs: [String]
 
     public init(
         id: String,
@@ -65,9 +70,11 @@ public struct PullRequestActivityThread: Identifiable, Sendable, Equatable, Hash
         starter: PullRequestActor? = nil,
         createdAtMs: UInt64 = 0,
         nextCommentsCursor: String? = nil,
-        commentMetadataByID: [String: PullRequestThreadCommentMeta] = [:]
+        commentMetadataByID: [String: PullRequestThreadCommentMeta] = [:],
+        linkURLs: [String] = []
     ) {
         self.id = id
+        self.linkURLs = linkURLs
         self.thread = thread
         self.starter = starter
         self.createdAtMs = createdAtMs

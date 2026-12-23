@@ -8,7 +8,7 @@ falls back to a plaintext file. This is PR 1 of the Secret Vault stack.
 
 ## Baseline & Audit Evidence
 
-- Started from goat2 17c6ac7a24, later merged with goat2 4c2f216532, 79e44965b7 and bb37e4840f.
+- Started from goat2 17c6ac7a24, later merged with goat2 4c2f216532, 79e44965b7, bb37e4840f and 3ddc288afb.
 - Observed at the baseline: managed secrets were plaintext `<dir>/<name>.bin` files, and so was the MCP OAuth seal key.
 - Plan audit by gpt-6.1-terra: go with fixes, 6 blockers. 4 were folded into the plan and 2 were answered with tests.
 

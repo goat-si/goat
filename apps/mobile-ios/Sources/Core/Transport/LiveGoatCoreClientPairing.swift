@@ -133,17 +133,19 @@ enum LiveGoatCoreClientPairing {
     }
 
     /// Sanitizes device name to 1..64 non-control ASCII/UTF-8 characters matching `goat2_contracts::phone::valid_name`.
-    static func sanitizedDeviceName(_ raw: String? = nil) -> String {
+    static func sanitizedDeviceName(_ raw: String? = nil, isPad: Bool = GoatDeviceFamily.isPad) -> String {
         #if canImport(UIKit)
-        let defaultName = "iPhone"
+        let defaultName = genericDeviceName(isPad: isPad)
         #else
         let defaultName = Host.current().localizedName ?? "GOAT iOS"
         #endif
         let candidate = (raw?.isEmpty == false) ? raw! : defaultName
         let cleaned = String(String.UnicodeScalarView(candidate.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F }))
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned.isEmpty ? "GOAT iPhone" : String(cleaned.prefix(64))
+        return cleaned.isEmpty ? "GOAT \(genericDeviceName(isPad: isPad))" : String(cleaned.prefix(64))
     }
+
+    static func genericDeviceName(isPad: Bool) -> String { isPad ? "iPad" : "iPhone" }
 
     private static func checkCurrent(_ isCurrent: (@Sendable () -> Bool)?) throws {
         if let isCurrent, !isCurrent() { throw CancellationError() }

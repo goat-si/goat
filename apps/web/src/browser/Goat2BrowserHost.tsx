@@ -70,6 +70,7 @@ import { forwardedPreviewShortcuts } from "./forwardedShortcuts";
 import { BrowserDownloadsTracker } from "./BrowserDownloadPill";
 import { BrowserPermissionDock } from "./BrowserPermissionDock";
 import { BrowserPromptDock } from "./BrowserPromptDock";
+import { watchHostTabLists } from "./hostTabList";
 import { watchRemoteBrowserTabs } from "./remoteBrowserTabs";
 import { useShownBrowserTabs } from "./shownBrowserTabs";
 
@@ -369,7 +370,11 @@ function useBrowserHostLifetime(): void {
     const unsubscribeRemoteTabs = client
       ? watchRemoteBrowserTabs(client, { includeHostThreads: previewBridge === null })
       : undefined;
+    const onTabList = client
+      ? watchHostTabLists(client, (threadId, tabId) => useAgentBrowserSessions.getState().close(tabId, threadId))
+      : undefined;
     const unsubscribeHoldCursors = client?.subscribeBrowserOwners((event) => {
+      onTabList?.(event);
       if (event.type === "browser_tab_owner" && event.closed) {
         const previous = usePersonHeldBrowserTabs.getState().owners[event.tabId];
         if (!previous || event.sequence > previous.sequence) {

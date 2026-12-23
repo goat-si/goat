@@ -10,6 +10,7 @@ import {
   formatSecretAccessDifferences,
   parseSecretAccessList,
   scanSecretAccess,
+  VAULT_PRIVATE_SYMBOLS,
 } from "../check-secret-access.ts";
 
 function fixture(files: Record<string, string>, run: (root: string) => void): void {
@@ -92,6 +93,25 @@ test("consume and save_to_file use the narrow SecretRequests receiver rule", () 
     assert.deepEqual(findings.map((finding) => finding.symbol), ["consume", "save_to_file"]);
     assert.deepEqual(findings.map((finding) => finding.line), [4, 5]);
   });
+});
+
+test("a vault-private name counts in the vault's crate and not as another crate's own function", () => {
+  const code = "fn read(store: &Store) {\n    open_record(store, id);\n}\n";
+  fixture({ "crates/a/src/lib.rs": code, "crates/goat2-host-secrets/src/lib.rs": code }, (root) => {
+    assert.deepEqual(scanSecretAccess(root).map((finding) => finding.path), ["crates/goat2-host-secrets/src/lib.rs"]);
+  });
+});
+
+test("the vault-private functions stay private to the vault's crate", () => {
+  const folder = NodePath.resolve(NodePath.dirname(fileURLToPath(import.meta.url)), "../../crates/goat2-host-secrets/src");
+  const code = NodeFS.readdirSync(folder, { recursive: true, encoding: "utf8" })
+    .filter((file) => file.endsWith(".rs"))
+    .map((file) => NodeFS.readFileSync(NodePath.join(folder, file), "utf8"))
+    .join("\n");
+  for (const symbol of VAULT_PRIVATE_SYMBOLS) {
+    const declared = [...code.matchAll(new RegExp("^.*\\bfn " + symbol + "\\b", "gmu"))].map((match) => match[0].trim());
+    assert.deepEqual(declared, ["pub(crate) fn " + symbol], symbol);
+  }
 });
 
 test("malformed, duplicate and unsorted rows fail list validation", () => {

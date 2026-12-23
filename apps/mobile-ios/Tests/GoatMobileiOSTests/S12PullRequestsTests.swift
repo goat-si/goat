@@ -361,9 +361,9 @@ final class S12PullRequestsTests: XCTestCase {
         XCTAssertFalse(fileScreenSource.contains("\"Explain diff\""), "Fabricated file AI helper deleted (P6G4-03)")
         XCTAssertTrue(detailSource.contains("PullRequestIdentityHeaderView(viewModel: viewModel)"), "Shared identity header renders above segmented tabs (P6G4-06)")
         XCTAssertTrue(guideSource.contains("while navigator?.path.last?.name == .pullRequestGuideStop"), "Finish tour pops all guide stops back to PR detail (P6G4-11)")
-        XCTAssertTrue(identitySource.contains("roleLabel: \"base branch\"") && identitySource.contains("roleLabel: \"head branch\""), "Base and head branches have separate copy buttons (P6G4-13)")
+        XCTAssertTrue(identitySource.contains("copyLabel: .copyBaseBranch") && identitySource.contains("copyLabel: .copyHeadBranch"), "Base and head branches have separate copy buttons (P6G4-13)")
         XCTAssertTrue(fileScreenSource.contains("ScrollViewReader") && fileScreenSource.contains("PullRequestDiffTargetSeeker"), "File screen loads target pages and scrolls to file/line anchors")
-        XCTAssertTrue(detailSource.contains("Explain this \\(shortLabel)") && fileScreenSource.contains("Explain this \\(shortLabel)"), "AI helpers use provider shortLabel (P7C-06)")
+        XCTAssertTrue(detailSource.contains("ForgeText.explainTerm.format(effectiveLocale, shortLabel)") && fileScreenSource.contains("Explain this \\(shortLabel)"), "AI helpers use provider shortLabel (P7C-06)")
         XCTAssertTrue(detailSource.contains("capabilities?.deleteBranch == true, !isOpen"), "Draft PRs never show Delete branch (P7C-07)")
     }
 

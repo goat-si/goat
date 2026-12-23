@@ -1,16 +1,19 @@
 //! The control server: accept with 512 slots (a connection over the cap is closed at once), one request line per
 //! connection within the limits, then Go's order with the switch contract's gates:
 //!
-//! 1. A bound-invite line (`boundOp`, before any decoding) is a side effect: `impl_unverified` on an unverified
-//!    connection, the fail-closed refusal on a failed-closed node, else the bound handler (P2-G) or `unknown op`.
+//! 1. A bound-invite line (`boundOp`, before any decoding): the fail-closed refusal on a failed-closed node, else the
+//!    bound handler (P2-G) or `unknown op`.
 //! 2. A line that does not decode as a request: `{"error":"bad request"}`.
 //! 3. `{"op":"status","continue":true}` on a fresh connection: the compact status (`impl` first), then exactly one
 //!    more request line under the same limits, served as a verified request (its own `continue` is not looked at).
-//! 4. Unverified and not read-only (`status`, `ls`, `watch`, `watch.snapshot`, `impl.yield`):
-//!    `{"error":"pen impl: unverified client","code":"impl_unverified"}`, before any registry lookup, so ops no lane
-//!    serves yet are refused the same way.
-//! 5. Failed closed and not `status`, `stop` or `impl.yield`: the fail-closed refusal.
-//! 6. The op: P2-A's own, a registered handler, or `unknown op "<op>"` (D9).
+//! 4. Failed closed and not `status`, `stop` or `impl.yield`: the fail-closed refusal.
+//! 5. The op: P2-A's own, a registered handler, or `unknown op "<op>"` (D9).
+//!
+//! Until Phase 4b a side effect on a connection without that check was refused (`impl_unverified`), so a host on Go never
+//! acted through a Rust daemon left behind. Rust is the default now, and the `goat2-pen` people have installed is Go's
+//! CLI, which knows no check: its `invite`, `join`, `revoke` or `down` has to work on this daemon as on Go's
+//! (docs/design/devlog/2026-12-23-rust-pen-default-go-fallback.md). A host on Go still knows a Rust daemon by the `impl`
+//! marker in `status`, `watch.snapshot`, `t=registered` and `t=ready`, and yields it.
 //!
 //! Owner: lane P2-A (runtime + control). Ports `pen/internal/daemon/control.go:200-290` (`serveControl`,
 //! `handleControl`) and the daemon half of the blueprint's switch contract.
@@ -20,8 +23,7 @@ use std::time::Duration;
 
 use goat2_pen_proto::control::godecode::{GoDecode as _, field_index};
 use goat2_pen_proto::control::{
-    BAD_REQUEST_LINE, IMPL_UNVERIFIED, REQUEST_LINE_CAP, Request, error_line, gojson, is_bound_op,
-    side_effect_free, unknown_op,
+    BAD_REQUEST_LINE, REQUEST_LINE_CAP, Request, error_line, gojson, is_bound_op, unknown_op,
 };
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -118,9 +120,7 @@ async fn serve_request(
     let mut verified = false;
     loop {
         if is_bound_op(&line) {
-            if !verified {
-                let _ = conn.write(IMPL_UNVERIFIED).await;
-            } else if let Some(r) = core.fail_closed() {
+            if let Some(r) = core.fail_closed() {
                 let _ = conn.write(&fail_closed_line(&r)).await;
             } else if let Some(h) = registry.bound() {
                 let request = Request {
@@ -160,10 +160,6 @@ async fn serve_request(
                 }
                 None => return,
             }
-        }
-        if !verified && !side_effect_free(&req.op) {
-            let _ = conn.write(IMPL_UNVERIFIED).await;
-            return;
         }
         if let Some(r) = core.fail_closed()
             && !matches!(req.op.as_str(), "status" | "stop" | "impl.yield")

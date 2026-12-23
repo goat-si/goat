@@ -433,6 +433,12 @@ public final class InboxViewModel {
         return succeeded
     }
 
+    /// Closes an optional question without an answer.
+    public func dismissQuestion(item: InboxDecisionItem, using client: any GoatCoreClientProtocol) async -> Bool {
+        guard item.canOperate && !item.isPaused else { return false }
+        return await perform(itemID: item.id) { try await client.dismissDecisionQuestion(decisionID: item.id) }
+    }
+
     private func perform(itemID: String, operation: () async throws -> Void) async -> Bool {
         guard !inFlightItemIDs.contains(itemID) else { return false }
         inFlightItemIDs.insert(itemID)

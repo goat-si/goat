@@ -541,7 +541,7 @@ pub(super) async fn execute_9(
                         s.notifications = next_notifications.normalized();
                     }
                     if let Some(next_proactive) = proactive_bot {
-                        s.proactive_bot = (*next_proactive).normalized();
+                        s.proactive_bot = (*next_proactive).following(&s.proactive_bot);
                     }
                     if let Some(next_allowed) = allowed_model_providers {
                         s.allowed_model_providers = *next_allowed;

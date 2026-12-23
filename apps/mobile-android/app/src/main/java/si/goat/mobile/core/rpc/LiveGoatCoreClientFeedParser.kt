@@ -430,6 +430,7 @@ internal object LiveGoatCoreClientFeedParser {
         return when (reqKind) {
             "secret" -> {
                 val s = obj.optJSONObject("secret") ?: nestedItem?.optJSONObject("secret")
+                si.goat.mobile.features.secrets.SecretRequestFactsStore.remember(obj.optNonNullString("requestId"), s)
                 val body = summary.ifEmpty { s?.optNonNullString("label").orEmpty().trim().ifEmpty { s?.optNonNullString("reason").orEmpty().trim() }.ifEmpty { context.ifEmpty { "Secret requested" } } }
                 ThreadFeedItem(reqId, ThreadMessageKind.SYSTEM, "Secret request", body, timestampLabel, runId = runId, createdAtEpochMs = tsMs, seq = itemSeq)
             }
