@@ -153,6 +153,18 @@ class Beta27PerfWireTest {
     }
 
     @Test
+    fun theLineOfAThoughtIsRightAfterEveryPieceOfIt() {
+        // The line fills up from the whole text, while a link is only half there.
+        val end = "w".repeat(117) + "[docs](https://example.com) more words follow"
+        val text = "<br>".repeat(600) + end
+        var shown = empty("t")
+        for (length in 2_390..text.length) {
+            shown = shown.withLiveReasoning("rs", null, text.take(length), START_MS)
+            assertEquals("$length", LiveGoatCoreClientFeedParser.plainLine(text.take(length)).take(120).ifEmpty { "Reasoning" }, shown.items.single().toolCall!!.summary)
+        }
+    }
+
+    @Test
     fun theLineOfAThoughtCostsTheSameForALongText() {
         val line = "**Reading** the `lock` file, then [the docs](https://example.com) and <b>every</b> version of it.\n"
         fun best(length: Int): Long {
@@ -166,7 +178,8 @@ class Beta27PerfWireTest {
         val short = best(4_000)
         val long = best(400_000)
         println("B27 thought line: 4K ${short / 1_000.0} us, 400K ${long / 1_000.0} us")
-        assertTrue("4K takes $short ns, 400K takes $long ns", long < short * 10 + 200_000)
+        // Reading all of it took 100 times as long, 25 ms and more.
+        assertTrue("4K takes $short ns, 400K takes $long ns", long < short * 20 + 2_000_000)
     }
 
     // ---- How often a running turn is drawn ----

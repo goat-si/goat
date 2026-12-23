@@ -31,6 +31,8 @@ internal class LiveTurnWriter(
         val thoughts = LinkedHashSet<String>()
         val outputs = LinkedHashMap<String, Output>()
         var isWindowOpen = false
+        /** The thread was closed or started over, so nothing may wait here any more. */
+        var isForgotten = false
         val isEmpty get() = thoughts.isEmpty() && outputs.isEmpty()
     }
 
@@ -107,6 +109,7 @@ internal class LiveTurnWriter(
         val waiting = waitingByThread.computeIfAbsent(scopedId) { Waiting() }
         val timer = scope?.takeIf { it.isActive }
         synchronized(waiting) {
+            if (waiting.isForgotten) return // Its rows are gone too.
             add(waiting)
             if (isUrgent || timer == null || !waiting.isWindowOpen) draw(scopedId, waiting, isLate = false)
             if (timer == null || waiting.isWindowOpen) return
@@ -132,7 +135,7 @@ internal class LiveTurnWriter(
 
     /** The thread is closed or starts over, and what waits goes with its rows. */
     fun forget(scopedId: String) {
-        waitingByThread.remove(scopedId)?.let { synchronized(it) { it.thoughts.clear(); it.outputs.clear() } }
+        waitingByThread.remove(scopedId)?.let { synchronized(it) { it.isForgotten = true; it.thoughts.clear(); it.outputs.clear() } }
         text.forget(scopedId)
     }
 

@@ -528,21 +528,18 @@ internal object LiveGoatCoreClientFeedParser {
     }
 
     /**
-     * The line that stands for a thought. Every piece of a running thought asks for it, so a long [text] is read only as far as the line
-     * needs. What was cut off there can change the end of what was read, never its first [THOUGHT_LINE_CHARS] characters. [shown] is the
-     * line of the same thought until now, with its text: once full, it stays.
+     * The line that stands for a thought: the first [THOUGHT_LINE_CHARS] characters of [plainLine]. Every piece of a running thought asks for
+     * it, so only the start of a long [text] is read, and only once. When that gives too little, for example because it is all markup, the
+     * whole text is read.
      */
-    fun thoughtLine(text: String, shown: ToolCallPayload? = null): String {
+    fun thoughtLine(text: String): String {
         if (text.length > THOUGHT_HEAD_CHARS) {
-            val isSame = shown != null && shown.summary.length == THOUGHT_LINE_CHARS && shown.outputPreview.length >= THOUGHT_HEAD_CHARS &&
-                text.regionMatches(0, shown.outputPreview, 0, THOUGHT_HEAD_CHARS)
-            if (isSame) return shown.summary
+            lastThought?.let { (head, line) -> if (text.startsWith(head)) return line }
             val head = text.substring(0, THOUGHT_HEAD_CHARS)
             // An open "[" can be a link whose end was cut off.
-            if (head.lastIndexOf('[') <= head.lastIndexOf(']')) {
-                val line = plainLine(head)
-                if (line.length >= THOUGHT_LINE_CHARS + THOUGHT_CUT_CHARS) return line.take(THOUGHT_LINE_CHARS)
-            }
+            val open = head.lastIndexOf('[')
+            val line = plainLine(if (open > head.lastIndexOf(']')) head.substring(0, open) else head)
+            if (line.length >= THOUGHT_LINE_CHARS + THOUGHT_CUT_CHARS) return line.take(THOUGHT_LINE_CHARS).also { lastThought = head to it }
         }
         return plainLine(text).take(THOUGHT_LINE_CHARS)
     }
@@ -578,6 +575,8 @@ internal object LiveGoatCoreClientFeedParser {
     private const val THOUGHT_HEAD_CHARS = 2_000
     /** The longest start of a tag, an entity or a heading that shows as text when the rest is cut off. */
     private const val THOUGHT_CUT_CHARS = 8
+    /** The start of the thought that was read last, and its line. */
+    @Volatile private var lastThought: Pair<String, String>? = null
     private val CODE_FENCE_REGEX = Regex("```[^\\n]*\\n?")
     private val HTML_BLOCK_TAG_REGEX = Regex("</?(?:div|p|br|li|ul|ol|tr|td|th|table|h[1-6]|section|article|header|footer|blockquote|pre|hr)\\b[^>]*>", RegexOption.IGNORE_CASE)
     private val HTML_TAG_REGEX = Regex("</?[a-zA-Z!][^>]*>")
