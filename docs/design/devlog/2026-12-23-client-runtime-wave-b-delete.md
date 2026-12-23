@@ -15,7 +15,8 @@ Out of scope: any behaviour change and any native app file.
   the package are imported from outside, all from `apps/web`. `apps/desktop` and the other packages import none. Production code
   reaches 85 files: 52 forwarders and 33 with code. The two outside mentions in `scripts/` are test strings.
 - `pnpm check:ratchets` fails on the base already: 10 orphaned exports in `runtime/state/{providerInstanceDisplay,
-  subagentRuntime}.ts`, left when #7118 removed the callers of code #7104 had just moved. This branch removes them.
+  subagentRuntime}.ts`, left when #7118 removed the callers of code #7104 had just moved. #7131 removed them on `goat2`, and this branch
+  picked that up in a merge.
 - A trial deletion that kept only the 33 files made `audit-unwired-seams` report 165 new items: 163 orphaned exports, nearly all
   in `@goat2/client`, and two wire tags whose only TypeScript reader was the package (`phone_alert`, `subscribe_fleet_summary`).
 - No Rust, Swift or Kotlin build or test reads a file of the package. The mentions there are source comments.
@@ -36,6 +37,9 @@ Out of scope: any behaviour change and any native app file.
 | `goat2/testing/{hostDouble,longThreadFixture}` | `apps/web/src/perf/testing/` | none |
 | `device/{stream,frame}`, `state/commandOutput` | none | the web already runs its own copies |
 | `state/{threadSort,hubFleet}`, `errors/{index,transport}` | none | callers name `@goat2/client/thread-sort` and `@goat2/client/safe-error-log`; nothing reads `hubFleet` |
+
+Non-null assertions in the moved files are rewritten with the same results (most through `entryAt`), because the exemption for
+lifted files does not follow them to their new homes.
 
 Zone B refuses `@goat2/shared`, so what the moved files read there moves to `packages/goat2-client/runtime/shared/`. The old path
 re-exports `orchestrationV2PendingBackgroundWork`, `quotaVerdict`, the tool labels of `toolActivity` and `formatTokens`, as #7106
@@ -88,7 +92,27 @@ did. `orchestrationV2ManualContinuation` and `pairingCode` had no caller left an
 
 ## Verification Proofs
 
-Pending.
+Run on 2026-12-23 at `7411c803c6` (base `b1ce71ef16`) with Node 26.12.1 on Linux, unless a row names another commit. The commit after it
+changes only this file.
+
+| Check | Result |
+|---|---|
+| `pnpm check:ratchets` | exit 0. `client-runtime-nonshim-prod-files` 0 / 0 (was 311), `v1-seam-pkg-v1-imports` 31 / 31 (was 68), no ceiling raised |
+| `pnpm check:frontend --changed origin/goat2`, `check:i18n`, `check:parity`, `lint:oxlint` | exit 0 each |
+| `node scripts/check-discipline.ts origin/goat2 HEAD` | 0 findings |
+| `pnpm -r typecheck` | every package passed except `apps/web`, which the kernel killed for memory. `pnpm --filter @goat2/web typecheck` alone then exited 0 |
+| `@goat2/client` tests | 302 files, 3708 tests passed |
+| `@goat2/shared` tests | 120 files, 1733 tests passed |
+| `@goat2/desktop` tests | 2259 passed, 8 skipped, 0 failed, with `NODE_DISABLE_COMPILE_CACHE` unset. The compile cache tests fail when a shell sets it |
+| `@goat2/web` unit tests, at `486cd4521d` | 10211 passed, 3 skipped, 1 failed: a 5 s timeout in `BotChatFind.test.tsx`, which passed 3 of 3 runs alone. The next commit changes one `@goat2/client` test |
+| `check-entry-bundle.mjs` after a fresh build | passed. Entry JS 1,385,959 B gzip against the 1,500,000 B target |
+| `checkDraft` of `check-release-upgrade.mjs` | passed for the four release tags the script samples |
+| `cargo test -p goat2-client-core` for `native_rules_golden`, `client_rules_golden`, `runtime_rules_golden`, `indexes_parity` | passed before the first merge commit. Only a comment in `native_rules_golden.rs` changed after |
+| Independent review (Opus 5.6, high) | 0 P0, 0 P1 in two rounds. Seven P2 in round 1 and one in round 2, all fixed |
+
+- NOT RUN: the host half of `check-release-upgrade.mjs`. It needs a built `goat2-host`, and no host code changes here.
+- NOT RUN: `cargo test --workspace` and Clippy. The machine has no kache, so `scripts/disk-preflight.sh` refuses heavy builds.
+- NOT RUN: browser and Playwright suites.
 
 ## Open Gaps
 
