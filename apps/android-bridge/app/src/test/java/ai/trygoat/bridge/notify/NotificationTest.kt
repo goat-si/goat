@@ -108,6 +108,24 @@ class NotificationTest {
     }
 
     @Test
+    fun koreanCodeWordsAreKnown() {
+        // OTP, confirmation, PIN and approval number.
+        for (words in listOf("OTP\uBC88\uD638", "\uD655\uC778\uBC88\uD638", "PIN\uBC88\uD638", "\uC2B9\uC778\uBC88\uD638")) {
+            assertEquals(words, ProtectedTextMatcher.MASK, reader.read(posted(builder(words, "123456").build()))!!.text)
+            assertFalse(words, matcher.scan("$words 123456").text.contains("123456"))
+        }
+    }
+
+    @Test
+    fun ordinaryPagesThatMentionCodeStayReadable() {
+        val page = "The source code of this project was first published in 2026. ".repeat(6)
+        assertEquals(page, matcher.scan(page).text)
+        val elsewhere = ProtectedTextMatcher.CodeWords.ELSEWHERE_ON_SCREEN
+        assertEquals("Model SM-G991N in stock", matcher.scan("Model SM-G991N in stock", elsewhere).text)
+        assertEquals(ProtectedTextMatcher.MASK, matcher.scan("G-482913", elsewhere).text)
+    }
+
+    @Test
     fun theIdentityCannotBeGuessedWithoutTheKeyOfThePhone() {
         val other = NotificationReader(guard, matcher, KeyedHash(ByteArray(32) { 2 }))
         val notification = posted(builder("Your code is 482913").build())

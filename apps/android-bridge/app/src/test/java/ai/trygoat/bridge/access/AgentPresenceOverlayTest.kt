@@ -1,6 +1,7 @@
 package ai.trygoat.bridge.access
 
 import android.content.Context
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -13,6 +14,7 @@ import ai.trygoat.bridge.control.PausedBy
 import ai.trygoat.bridge.rpc.BridgeException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,9 +23,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowWindowManagerImpl
 import org.robolectric.shadow.api.Shadow
+import java.util.concurrent.TimeUnit
 
 /** The real overlay in the window manager of Robolectric. */
 @RunWith(RobolectricTestRunner::class)
@@ -43,6 +47,10 @@ class AgentPresenceOverlayTest {
     fun theButtonsStopTheHostAndTheOverlayFollowsTheLink() {
         assertTrue(views.isEmpty())
         overlay.setConnected(true)
+        assertEquals(2, views.size)
+        overlay.setOwnScreenVisible(true)
+        assertTrue(views.isEmpty())
+        overlay.setOwnScreenVisible(false)
         assertEquals(2, views.size)
         button("Pause").performClick()
         assertEquals(PausedBy.PERSON, control.snapshot().pausedBy)
@@ -67,12 +75,17 @@ class AgentPresenceOverlayTest {
     }
 
     @Test
-    fun aScreenshotSeesNoOverlayAndADetachedOneIsGone() = runBlocking {
+    fun aScreenshotSeesNoOverlayAndADetachedOneIsGone() {
         overlay.setConnected(true)
-        overlay.suppressForScreenshot(true)
-        assertTrue(views.all { it.visibility == View.INVISIBLE })
-        overlay.suppressForScreenshot(false)
-        assertTrue(views.all { it.visibility == View.VISIBLE })
+        val hiding = CoroutineScope(Dispatchers.Main.immediate).launch { overlay.suppressForScreenshot(true) }
+        assertTrue("nothing may be captured before the empty frame is out", hiding.isActive)
+        assertTrue(views.all { it.alpha == 0f })
+        val accelerated = WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        assertTrue(views.all { (it.layoutParams as WindowManager.LayoutParams).flags and accelerated != 0 })
+        shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
+        assertTrue(hiding.isCompleted)
+        runBlocking { overlay.suppressForScreenshot(false) }
+        assertTrue(views.all { it.alpha == 1f })
         overlay.detach()
         assertTrue(views.isEmpty())
     }

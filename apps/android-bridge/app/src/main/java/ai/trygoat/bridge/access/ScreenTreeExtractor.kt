@@ -42,8 +42,8 @@ class ScreenTreeExtractor(private val policy: ScreenPolicy, private val matcher:
             if (policy.hidesElements(window)) continue
             window.root?.let { collect(it, area, found, hidden) }
         }
-        val asksForCode = found.any { node -> matcher.asksForCode(node.text) || matcher.asksForCode(node.contentDescription) }
-        val words = if (asksForCode) CodeWords.ELSEWHERE_ON_SCREEN else CodeWords.NONE
+        val mentionsCode = found.any { node -> matcher.mentionsCode(node.text) || matcher.mentionsCode(node.contentDescription) }
+        val words = if (mentionsCode) CodeWords.ELSEWHERE_ON_SCREEN else CodeWords.NONE
         val hashes = LinkedHashSet<String>()
         // A code can sit in any element, so all of them are scanned, also those that do not fit into the answer.
         val described = found.map { node -> describe(node, area, read.size, words, hidden, hashes) }

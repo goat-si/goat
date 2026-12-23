@@ -22,8 +22,13 @@ class SensitivePackageGuard(
         }
     }
 
-    private companion object {
-        val PERMISSION_SCREENS = setOf(
+    companion object {
+        private const val GOOGLE_SERVICES = "com.google.android.gms"
+
+        /** Protected apps without a launcher entry. The settings screen has to look for them by name. */
+        val WITHOUT_LAUNCHER = listOf(GOOGLE_SERVICES, "com.google.android.settings.intelligence")
+
+        private val PERMISSION_SCREENS = setOf(
             "com.android.permissioncontroller",
             "com.google.android.permissioncontroller",
             "com.android.packageinstaller",
@@ -38,10 +43,12 @@ class SensitivePackageGuard(
             "com.vivo.permissionmanager",
             "com.iqoo.secure",
         )
-        val WHOLE_PARTS = setOf("otp", "totp", "passwords", "passkey", "stock", "securities", "finance", "wallet", "vault", "pass")
-        val PART_ENDINGS = listOf("bank", "banking", "pay", "wallet")
-        val PART_CONTENTS = listOf("authenticator", "passwordmanager", "keepass", "creditcard", "bitcoin", "crypto", "mobilebank", "smartbank", "samsungpass", "freeotp")
-        val KNOWN = setOf(
+        private val WHOLE_PARTS = setOf("otp", "totp", "passwords", "passkey", "stock", "securities", "finance", "wallet", "vault", "pass")
+        private val PART_ENDINGS = listOf("bank", "banking", "pay", "wallet")
+        private val PART_CONTENTS = listOf("authenticator", "passwordmanager", "keepass", "creditcard", "bitcoin", "crypto", "mobilebank", "smartbank", "samsungpass", "freeotp")
+        private val KNOWN = setOf(
+            // Google account prompts, security codes and saved passwords
+            GOOGLE_SERVICES,
             // Android settings and app stores
             "com.android.settings",
             "com.google.android.settings.intelligence",

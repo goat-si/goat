@@ -26,10 +26,9 @@ class ProtectedTextMatcher(private val hashes: KeyedHash) {
         while (secrets.size > MAX_SECRETS) secrets.removeFirst()
     }
 
-    fun asksForCode(text: CharSequence?): Boolean = text != null && CODE_WORDS.containsMatchIn(text)
-
-    private fun mentionsCode(text: CharSequence?): Boolean =
-        text != null && (asksForCode(text) || LOOSE_CODE.containsMatchIn(text))
+    /** A long text that merely mentions a code, such as a page about source code, does not count. */
+    fun mentionsCode(text: CharSequence?): Boolean = text != null &&
+        (CODE_WORDS.containsMatchIn(text) || (text.length <= MAX_LOOSE && LOOSE_CODE.containsMatchIn(text)))
 
     fun scan(raw: CharSequence, words: CodeWords = CodeWords.NONE): Scan {
         val text = raw.toString().take(MAX_SCAN)
@@ -43,7 +42,10 @@ class ProtectedTextMatcher(private val hashes: KeyedHash) {
             val alone = digits in 4..8 && words == CodeWords.ELSEWHERE_ON_SCREEN && match.value == text.trim()
             if (card || code || alone) ranges += match.range
         }
-        if (inMessage || words != CodeWords.NONE) LETTER_CODE.findAll(text).forEach { ranges += it.range }
+        LETTER_CODE.findAll(text).forEach { match ->
+            val alone = words == CodeWords.ELSEWHERE_ON_SCREEN && match.value == text.trim()
+            if (inMessage || alone) ranges += match.range
+        }
         if (ranges.isEmpty()) return Scan(text, emptyList())
         val merged = merge(ranges)
         val found = merged.map { hash(text.substring(it.first, it.last + 1)) }.distinct()
@@ -108,14 +110,16 @@ class ProtectedTextMatcher(private val hashes: KeyedHash) {
         private const val MIN_SECRET = 4
         private const val MAX_SECRETS = 16
         private const val MAX_SCAN = 4000
+        private const val MAX_LOOSE = 300
         private val DIGIT_RUN = Regex("""(?<![\d])\d(?:[ \-]?\d){3,18}(?![\d])""")
         private val LETTER_CODE = Regex("""\b(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])[A-Z0-9]{1,4}-?[A-Z0-9]{3,8}\b""")
         private val CODE_WORDS = Regex(
-            """\b(otp|one[- ]time|verification|passcode|2fa|security code|login code|sign[- ]in code|auth(entication)? code)\b""" +
-                """|\uC778\uC99D\s*(\uBC88\uD638|\uCF54\uB4DC)|\uBCF4\uC548\s*\uCF54\uB4DC|\uC77C\uD68C\uC6A9|\uD655\uC778\s*\uCF54\uB4DC""",
+            // Korean endings follow a Latin word without a space, so only Latin letters and digits count as neighbours.
+            """(?<![a-z0-9])(otp|one[- ]time|verification|passcode|2fa|security code|login code|sign[- ]in code|auth(entication)? code)(?![a-z0-9])""" +
+                """|(\uC778\uC99D|\uD655\uC778|\uC2B9\uC778|\uBCF4\uC548)\s*(\uBC88\uD638|\uCF54\uB4DC)|\uC77C\uD68C\uC6A9""",
             RegexOption.IGNORE_CASE,
         )
-        private val LOOSE_CODE = Regex("""\b(code|pin)\b|\uCF54\uB4DC""", RegexOption.IGNORE_CASE)
+        private val LOOSE_CODE = Regex("""(?<![a-z0-9])(code|pin)(?![a-z0-9])|\uCF54\uB4DC""", RegexOption.IGNORE_CASE)
     }
 }
 

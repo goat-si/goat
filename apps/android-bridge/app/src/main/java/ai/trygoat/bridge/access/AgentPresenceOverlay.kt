@@ -18,12 +18,14 @@ import ai.trygoat.bridge.control.Origin
 import ai.trygoat.bridge.rpc.BridgeException
 import ai.trygoat.bridge.rpc.ErrorCode
 import ai.trygoat.bridge.rpc.PresencePort
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Shows on every screen that a computer is connected, and lets the person stop it. The windows belong to the accessibility
@@ -58,6 +60,7 @@ class AgentPresenceOverlay(
     private var attached = false
     private var connected = false
     private var suppressed = false
+    private var ownScreenVisible = false
     private var glowUntil: Job? = null
     private var edge = PillEdge.TOP
     private val listener = BridgeControlState.Listener { _, _, _ -> scope.launch(Dispatchers.Main.immediate) { render() } }
@@ -73,6 +76,12 @@ class AgentPresenceOverlay(
 
     fun setConnected(value: Boolean) {
         connected = value
+        render()
+    }
+
+    /** The app has its own Pause and Revoke all buttons, and a host cannot use its screens. The bar would only cover them. */
+    fun setOwnScreenVisible(value: Boolean) {
+        ownScreenVisible = value
         render()
     }
 
@@ -95,7 +104,7 @@ class AgentPresenceOverlay(
 
     private fun render() {
         val state = control.snapshot()
-        val wanted = connected && !state.revoked
+        val wanted = connected && !state.revoked && !ownScreenVisible
         if (wanted && !attached) {
             windows.addView(glow, params(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, false))
             windows.addView(pill, pillParams.apply { place(this) })
@@ -111,14 +120,28 @@ class AgentPresenceOverlay(
         }
         status.setText(if (state.paused) R.string.pill_paused else R.string.pill_connected)
         pause.setText(if (state.paused) R.string.resume else R.string.pause)
-        val visibility = if (suppressed) View.INVISIBLE else View.VISIBLE
-        glow.visibility = visibility
-        pill.visibility = visibility
+        val alpha = if (suppressed) 0f else 1f
+        glow.alpha = alpha
+        pill.alpha = alpha
     }
 
+    /**
+     * Returns once the empty overlay was handed to the display. A fixed wait alone is not enough on a busy phone. The windows stay
+     * where they are, so Pause and Revoke all keep working in that moment.
+     */
     override suspend fun suppressForScreenshot(suppressed: Boolean) = withContext(Dispatchers.Main.immediate) {
         this@AgentPresenceOverlay.suppressed = suppressed
+        val drawn = if (suppressed && attached) listOf(glow, pill).map(::nextFrame) else emptyList()
         render()
+        withTimeoutOrNull(FRAME_TIMEOUT_MS) { drawn.forEach { it.await() } }
+        Unit
+    }
+
+    private fun nextFrame(view: View): CompletableDeferred<Unit> {
+        val drawn = CompletableDeferred<Unit>()
+        view.viewTreeObserver.registerFrameCommitCallback { drawn.complete(Unit) }
+        view.invalidate()
+        return drawn
     }
 
     override suspend fun glideTo(x: Int, y: Int) = withContext(Dispatchers.Main.immediate) {
@@ -172,6 +195,8 @@ class AgentPresenceOverlay(
         WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            // Windows of a service are drawn in software without this, and then neither the shader nor frame callbacks work.
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
             if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
         PixelFormat.TRANSLUCENT,
     ).apply {
@@ -215,6 +240,7 @@ class AgentPresenceOverlay(
         const val GLIDE_STEPS = 12
         const val RIPPLE_STEPS = 16
         const val MOVE_MS = 50L
+        const val FRAME_TIMEOUT_MS = 500L
     }
 }
 

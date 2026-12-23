@@ -17,6 +17,8 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <package android:name="com.google.android.gms" />
+        <package android:name="com.google.android.settings.intelligence" />
     </queries>
 
     <application

@@ -102,6 +102,7 @@ class ScreenTreeExtractorTest {
         val tree = extract(FakeNode(text = "Your verification code"), code)
         assertEquals(ProtectedTextMatcher.MASK, tree.elements[1].text)
         assertTrue(code.bounds in tree.hiddenAreas)
+        assertEquals(ProtectedTextMatcher.MASK, extract(FakeNode(text = "Enter this code"), code).elements[1].text)
         assertEquals("482 913", extract(code).elements.single().text)
     }
 
@@ -109,7 +110,7 @@ class ScreenTreeExtractorTest {
     fun guardKnowsProtectedAppsWithoutCatchingOthers() {
         val guard = SensitivePackageGuard("ai.trygoat.bridge") { emptySet() }
         for (name in listOf("viva.republica.toss", "com.example.mybank", "com.foo.authenticator", "com.samsung.android.spay",
-            "com.samsung.android.samsungpass", "com.naverfin.payapp", "org.fedorahosted.freeotp", "com.android.vending")) {
+            "com.samsung.android.samsungpass", "com.naverfin.payapp", "org.fedorahosted.freeotp", "com.android.vending", "com.google.android.gms")) {
             assertTrue(name, guard.isBlocked(name))
         }
         for (name in listOf("com.example.player", "com.example.notes", "com.google.android.youtube", "com.example.display")) {

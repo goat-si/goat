@@ -139,6 +139,13 @@ class BridgeRuntime(
 
     val isReadyToConnect: Boolean get() = pairing.isPaired && !pairing.isRefused && !control.snapshot().revoked
 
+    /** Whether a screen of this app is in front. Set on the main thread. */
+    var isScreenVisible = false
+        set(value) {
+            field = value
+            overlay?.setOwnScreenVisible(value)
+        }
+
     /** Called by the foreground service, which keeps the process alive while the link is wanted. */
     fun connect() {
         monitor.start()
@@ -162,7 +169,10 @@ class BridgeRuntime(
     fun attachDevice(port: DevicePort, presence: AgentPresenceOverlay) {
         device = port
         overlay = presence
-        scope.launch(Dispatchers.Main) { presence.setConnected(link.state.value == LinkState.CONNECTED) }
+        scope.launch(Dispatchers.Main) {
+            presence.setOwnScreenVisible(isScreenVisible)
+            presence.setConnected(link.state.value == LinkState.CONNECTED)
+        }
         emitServiceState()
         DeviceBridgeForegroundService.start(context)
     }

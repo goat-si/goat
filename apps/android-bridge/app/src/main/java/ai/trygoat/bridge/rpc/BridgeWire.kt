@@ -72,6 +72,9 @@ object BridgeWire {
             JSONTokener(text).nextValue() as? JSONObject
         } catch (_: JSONException) {
             null
+        } catch (_: StackOverflowError) {
+            // Brackets inside strings can hide real nesting from the count above.
+            null
         } ?: throw BridgeException(ErrorCode.INVALID_REQUEST, "The request is not a JSON object.")
         val id = (json.opt("id") as? String)?.takeIf { it.isNotEmpty() && it.length <= 200 }
             ?: throw BridgeException(ErrorCode.INVALID_REQUEST, "The request has no usable id.")

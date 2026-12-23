@@ -99,6 +99,13 @@ class WireFixtureTest {
     }
 
     @Test
+    fun bracketsInsideAStringDoNotHideDeepNesting() {
+        val text = "[\"" + "]".repeat(120_000) + "\"," + "[".repeat(120_000)
+        val error = runCatching { BridgeWire.parse(text) }.exceptionOrNull()
+        assertEquals(ErrorCode.INVALID_REQUEST, (error as BridgeException).code)
+    }
+
+    @Test
     fun badRequestsKeepTheirIdWhenThereIsOne() {
         val noOp = runCatching { BridgeWire.parse("""{"id":"r1"}""") }.exceptionOrNull() as InvalidRequest
         assertEquals("r1", noOp.id)

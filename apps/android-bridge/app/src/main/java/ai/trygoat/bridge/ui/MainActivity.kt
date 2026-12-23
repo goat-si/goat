@@ -27,6 +27,7 @@ import ai.trygoat.bridge.BridgeRuntime
 import ai.trygoat.bridge.BuildConfig
 import ai.trygoat.bridge.R
 import ai.trygoat.bridge.access.DeviceControlAccessibilityService
+import ai.trygoat.bridge.access.SensitivePackageGuard
 import ai.trygoat.bridge.control.Origin
 import ai.trygoat.bridge.diag.ExitCause
 import ai.trygoat.bridge.diag.ExitDiagnosis
@@ -78,6 +79,16 @@ class MainActivity : ComponentActivity(), BridgeActions {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        runtime.isScreenVisible = true
+    }
+
+    override fun onPause() {
+        runtime.isScreenVisible = false
+        super.onPause()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         readLink(intent)
@@ -125,12 +136,13 @@ class MainActivity : ComponentActivity(), BridgeActions {
 
     private fun findApps(): List<ProtectedApp> {
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        return packageManager.queryIntentActivities(launcher, 0)
-            .distinctBy { it.activityInfo.packageName }
-            .filterNot { runtime.guard.isAlwaysBlocked(it.activityInfo.packageName) }
-            .map {
-                val name = it.activityInfo.packageName
-                ProtectedApp(name, it.loadLabel(packageManager).toString(), !runtime.guard.isBlocked(name), runtime.guard.isSensitive(name))
+        val names = packageManager.queryIntentActivities(launcher, 0).map { it.activityInfo.packageName }
+        return (names + SensitivePackageGuard.WITHOUT_LAUNCHER).distinct()
+            .filterNot(runtime.guard::isAlwaysBlocked)
+            .mapNotNull { name ->
+                val info = runCatching { packageManager.getApplicationInfo(name, 0) }.getOrNull() ?: return@mapNotNull null
+                val label = packageManager.getApplicationLabel(info).toString()
+                ProtectedApp(name, label, !runtime.guard.isBlocked(name), runtime.guard.isSensitive(name))
             }
             .sortedBy { it.label.lowercase() }
     }
