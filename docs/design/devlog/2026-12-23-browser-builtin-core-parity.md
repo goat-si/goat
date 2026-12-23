@@ -146,6 +146,11 @@ No P0. One P1 and two P2, all fixed in 467519d5ba.
 - Found while adding the shared case: verify answered no for the visible end of a very long text, because an observation
   cuts it short. Both browsers now ask the page as well.
 
+### Final code review
+
+A fresh reviewer read the whole diff at 0e6990b338 and ran the Desktop side. Verdict GO, no P0, no P1, four P2. The Rust
+side was read, not run. The P2 findings are listed under Open Gaps and are fixed after this change lands.
+
 ### Other choices
 
 - `waitFor` text counts only inside the viewport, as `verify` already does on Desktop. A miss that is only out of view
@@ -201,3 +206,9 @@ After merging the base at b1ce71ef16:
 - Service workers of a claimed page keep the agent's network rules for their existing linger period after a release.
 - The generation floor uses the wall clock. A clock set back between two desktop starts can make a new claim look stale to
   a host that kept running.
+- Text in view, when one text node holds more than 64 matches and does not run straight down the page (columns, or one long
+  line scrolled sideways): visible text can be reported as out of view.
+- Text scrolled out of an inner panel still counts as in view while its position is inside the window. This was so before.
+- On a very large Desktop page (about 20,000 elements), verify gives the page script 250 ms. When that runs out, the
+  shortened observation decides, and it can answer no for visible text.
+- A common word in very many separate elements makes one text check slow (2.3 s for 20,000 matches on a loaded machine).
