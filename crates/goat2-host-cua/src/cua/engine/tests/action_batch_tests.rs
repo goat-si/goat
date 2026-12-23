@@ -55,7 +55,7 @@ const BATCH_DRIVER: &str = r#"
                 rows = rows[:6]
             if flag("filtered") and snap() > 1:
                 rows = [r if r[1] != "Alice" else ("AXStaticText", "Bob") + r[2:] for r in rows[:6]]
-            elif flag("filtered"):
+            elif flag("filtered") and not flag("same_ids"):
                 rows = rows[:6]
             typed = open(os.path.join(FLAGS, "value")).read() if flag("value") else "old"
             els = []
@@ -66,6 +66,8 @@ const BATCH_DRIVER: &str = r#"
                     e["parent_index"] = 0
                 if sub:
                     e["subrole"] = sub
+                if flag("same_ids") and label == "Delete":
+                    e["identifier"] = "deleteButton"
                 if label == "Name":
                     e["value"] = typed
                 els.append(e)
@@ -483,6 +485,16 @@ async fn a_read_between_steps_never_moves_a_step_to_another_row() {
         tell(&outcomes),
         ["confirmed", "stale_reference NotSent"]
     );
+    assert_eq!(rig.sent(), ["set_value"]);
+
+    // Every row's button has the same id, and the filter leaves one of them.
+    let rig = BatchRig::start_with(&["filtered", "unread", "same_ids"]).await;
+    let calls = BatchRig::calls(vec![
+        (AppMethod::SetValue, rig.on(2, json!({"value": "Bob"}))),
+        (AppMethod::Click, rig.on(5, json!({}))),
+    ]);
+    let outcomes = rig.engine.call_action_batch(&calls).await.expect("batched");
+    assert_eq!(tell(&outcomes), ["confirmed", "stale_reference NotSent"]);
     assert_eq!(rig.sent(), ["set_value"]);
 }
 

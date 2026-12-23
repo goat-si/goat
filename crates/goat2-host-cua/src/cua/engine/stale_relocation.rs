@@ -59,6 +59,7 @@ fn placed_rows<'a>(
         .map(|row| AnchorRow {
             token: &row.driver_token,
             role: &row.role,
+            id: row.id.as_deref(),
             name: &row.name,
             text: row.text.as_deref(),
             frame: bound
@@ -450,8 +451,12 @@ impl CuaAppEngine {
             subrole.or(written.subrole.as_deref()),
             unchanged,
         );
-        let not_taken =
-            now.is_some_and(|now| now != asked && (old == Some(now) || old == Some(asked)));
+        let differs = matches!(
+            verdict,
+            crate::cua::desktop::ax_text::AxValueReadbackVerdict::TransformedOrDiverged
+        );
+        let not_taken = differs
+            && now.is_some_and(|now| now != asked && (old == Some(now) || old == Some(asked)));
         let mut carried = HashMap::new();
         let mut uncertain = HashSet::new();
         for (token, fingerprint) in named {

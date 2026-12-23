@@ -92,6 +92,10 @@ Delete tied to one row could become another row's. Later steps now follow the re
 and repeated names included, and the host refuses a step whose element that read did not place. An old value that equals the wanted one no
 longer proves a later write, and a tall container beside a list no longer counts as a row.
 
+The check of that fix found one more path to the same fault: an accessibility id that every row of a list shares matched once the other
+rows were gone. A target now remembers whether its id was repeated in its own read, and such an id is never used to find it again. This
+also closes the gap for stale recovery of a single call, which had it before.
+
 ## Verification
 
 - `cargo test -p goat2-host-cua`, `-p goat2-screen-cell`, `-p goat2-host-skills` and `-p goat2-host-mcp-catalog` pass, and clippy with `-D warnings` is clean.

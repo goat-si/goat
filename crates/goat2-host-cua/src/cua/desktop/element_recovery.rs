@@ -7,7 +7,7 @@
 //! - Requires the exact same `(pid, window_id)` across re-observation.
 //! - Never recovers secure fields (`AXSecureTextField` role or subrole).
 //! - Tiered matching requires `matches.len() == 1` at each tier:
-//!   1. Exact `id` + normalized `role`
+//!   1. Exact `id` + normalized `role` — skipped when the target's own read held that id twice
 //!   2. Exact normalized `role` + non-empty `name` + exact `ancestor_roles`
 //!   3. Exact normalized `role` + non-empty `name` + frame proximity (<= 24pt) — FORBIDDEN whenever
 //!      `(role, name)` occurs more than once in the window (prevents mis-clicking shifted list/table
@@ -42,6 +42,7 @@ pub struct SpatialAnchor {
 pub struct AnchorRow<'a> {
     pub token: &'a str,
     pub role: &'a str,
+    pub id: Option<&'a str>,
     pub name: &'a str,
     pub text: Option<&'a str>,
     pub frame: Option<Rect>,
@@ -63,6 +64,9 @@ pub struct ElementFingerprint {
     /// Whether another element of that read had the same role and name. The one that is left later
     /// may be the other one.
     pub repeated: bool,
+    /// Whether another element of that read had the same role and id, as the rows of a list built from
+    /// one template do. Such an id names no element.
+    pub id_repeated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -343,6 +347,7 @@ pub fn fingerprint_from_row(
         anchor: None,
         label_offset: None,
         repeated: false,
+        id_repeated: false,
     }
 }
 
@@ -361,6 +366,16 @@ pub fn fingerprint_target(
         .map(|row| row.token)
         .collect();
     target.repeated = alike.iter().any(|other| *other != token);
+    let id_of = |id: Option<&str>| {
+        id.map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+    };
+    let own_id = id_of(target.id.as_deref());
+    target.id_repeated = own_id.is_some()
+        && rows.iter().any(|row| {
+            row.token != token && norm_role(row.role) == role && id_of(row.id) == own_id
+        });
     target.label_offset = anchor
         .as_ref()
         .and_then(|anchor| anchor.near_label.as_deref())
@@ -430,6 +445,7 @@ pub fn relocate_element(
         .map(|c| AnchorRow {
             token: &c.driver_token,
             role: &c.fingerprint.role,
+            id: c.fingerprint.id.as_deref(),
             name: &c.fingerprint.name,
             text: c.text.as_deref(),
             frame: c.fingerprint.frame,
@@ -498,7 +514,7 @@ pub fn recover_element(
         .id
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && !target.id_repeated)
     {
         let tier1: Vec<&RecoveryCandidate> = safe_candidates
             .iter()
@@ -654,6 +670,7 @@ mod tests {
                 anchor: None,
                 label_offset: None,
                 repeated: false,
+                id_repeated: false,
             },
             text: None,
         }
@@ -715,6 +732,7 @@ mod tests {
             .map(|c| AnchorRow {
                 token: &c.driver_token,
                 role: &c.fingerprint.role,
+                id: c.fingerprint.id.as_deref(),
                 name: &c.fingerprint.name,
                 text: c.text.as_deref(),
                 frame: c.fingerprint.frame,
@@ -808,6 +826,57 @@ mod tests {
     }
 
     #[test]
+    fn an_id_that_every_row_shares_names_no_control() {
+        let button = |token: &str, id: &str, name: &str| {
+            cand(token, "AXButton", Some(id), name, &["row"], None)
+        };
+        let planned = |rows: &[RecoveryCandidate], at: usize| {
+            let placed: Vec<AnchorRow<'_>> = rows
+                .iter()
+                .map(|c| AnchorRow {
+                    token: &c.driver_token,
+                    role: &c.fingerprint.role,
+                    id: c.fingerprint.id.as_deref(),
+                    name: &c.fingerprint.name,
+                    text: None,
+                    frame: None,
+                })
+                .collect();
+            fingerprint_target(
+                rows[at].fingerprint.clone(),
+                &rows[at].driver_token,
+                &placed,
+                None,
+            )
+        };
+        let twins = [
+            button("a", "delete", "Delete"),
+            button("b", "delete", "Delete"),
+        ];
+        let target = planned(&twins, 0);
+        assert!(target.id_repeated);
+        let left = [button("n", "delete", "Delete")];
+        assert_eq!(relocate_element(&target, &left, true), Relocation::NotFound);
+        // The name still finds a control when it was the only one with that name.
+        let named = [button("a", "row", "Alice"), button("b", "row", "Bob")];
+        let target = planned(&named, 0);
+        let gone = [button("n", "row", "Bob")];
+        assert_eq!(relocate_element(&target, &gone, true), Relocation::NotFound);
+        let stayed = [button("n", "row", "Alice")];
+        assert!(matches!(
+            relocate_element(&target, &stayed, true),
+            Relocation::Found(_)
+        ));
+        // An id of its own still counts after a rename.
+        let own = [button("a", "save", "Save"), button("b", "quit", "Quit")];
+        let renamed = [button("n", "save", "Saved")];
+        assert!(matches!(
+            relocate_element(&planned(&own, 0), &renamed, true),
+            Relocation::Found(_)
+        ));
+    }
+
+    #[test]
     fn a_window_or_group_with_the_wanted_title_is_no_row() {
         let holder = |role: &str, frame| cand("holder", role, None, "Bob", &[], frame);
         let mut rows = list("t", &["Alice"]);
@@ -869,6 +938,7 @@ mod tests {
             .map(|c| AnchorRow {
                 token: &c.driver_token,
                 role: &c.fingerprint.role,
+                id: c.fingerprint.id.as_deref(),
                 name: &c.fingerprint.name,
                 text: None,
                 frame: c.fingerprint.frame,
