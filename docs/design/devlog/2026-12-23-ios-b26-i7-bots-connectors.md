@@ -60,13 +60,27 @@ never overwrite what another device changed.
   the thread link. `Build26ScreenTests` hosts the two views on a real window.
 - Third red run, after all Build 26 tests passed on the real sources: each of the five testable fixes removed, and each one
   made its test fail.
+- Review round 3 of `97183b7249` (a new reviewer, allowed by the coordinator beyond the usual two rounds): PASS, two P2 and
+  three P3.
+- On `97183b7249`: a build from nothing with 0 warnings and the Debug Simulator build succeeded. The full suite had one
+  failure. `Build15Live21HostP0FixesTests` looked for a line of source text that had only matched the failed-reply branch;
+  it now looks for the call that draws streaming and finished replies.
+- Full suite after that change and a longer delay in `Build26ScreenTests`: 5,413 tests, 86 skipped, 0 failures. Only tests
+  and this entry differ from the reviewed commit.
 - The pulse test alone: 20 of 20 runs passed on a loaded Mac.
 - Ratchets: every row at or under its ceiling. Discipline on the branch: 0 findings.
 
 ## Open Gaps
 
-- The two review rounds this lane may use are spent and both ended in FAIL. The commit that answers round 2 has not been
-  reviewed by anyone else.
+- Review round 3 left these open. None of them blocks:
+  - P2: an edited queued message can be refused each time while the phone holds an old queue revision
+    (`LiveGoatCoreClient+BotPersonRequests.swift`). The words stay in the message box. Next step: read `list_queued` after a
+    mismatch and use its revision.
+  - P2: after a tools save that failed for another reason, such as a lost connection, the editor accepts a list changed on
+    another device without saying so, and the next Save replaces it (`SettingsBotToolsSection.swift`). Next step: take the
+    new list only after `SettingsBotToolsChanged`.
+  - P3: `thread:` links in a failed reply that has a card stay plain (`GoatBotGenUi.swift`).
+  - P3: a failed manual Refresh of the connectors drops instructions that were typed and not saved.
 - NOT RUN: the new screens on a Simulator or phone against a paired host. No screenshots were taken.
 - NOT RUN: the pulse test on the Mac where it used to fail.
 - An older Slack host has no connection to list channels from, so its channel picker takes a typed ID only.

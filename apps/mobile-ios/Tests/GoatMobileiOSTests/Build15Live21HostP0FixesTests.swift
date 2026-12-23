@@ -896,7 +896,7 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
         let vm = GoatBotFullViewModel(service: PreviewGoatBotFullService())
         vm.replaceRows([streamingRow])
         // Streaming rows avoid per-delta ViewModel re-parsing (`Wave12AGoatBotFullTests` T9) while
-        // `GoatBotBotReplyView` renders them through `ThreadMarkdownRendererView(blocks: MarkdownBlockParser.parseCached(...))`.
+        // `GoatBotBotReplyView` renders them through `ThreadMarkdownRendererView(parsedDocument: GoatBotReplyDocument.document(...))`.
         XCTAssertNil(vm.markdownByRowID[streamingRow.id])
         XCTAssertFalse(MarkdownBlockParser.parseCached(streamingRow.text).isEmpty)
 
@@ -920,8 +920,8 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
             encoding: .utf8
         )
         XCTAssertTrue(
-            feedViewsSource.contains("ThreadMarkdownRendererView(")
-                && feedViewsSource.contains("MarkdownBlockParser.parseCached(row.text)"),
+            feedViewsSource.contains("ThreadMarkdownRendererView(\n                parsedDocument: document,")
+                && feedViewsSource.contains("GoatBotReplyDocument.document(row.text, isStreaming: row.isStreaming)"),
             "GoatBotBotReplyView must render streaming and finished bot replies via ThreadMarkdownRendererView"
         )
         XCTAssertTrue(

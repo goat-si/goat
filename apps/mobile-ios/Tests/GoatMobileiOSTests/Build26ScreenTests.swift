@@ -21,7 +21,8 @@ final class Build26ScreenTests: XCTestCase {
         let screen = Build24Window(
             // Bare in a stack, as the chat has it. A frame of its own would keep an empty row alive.
             VStack(spacing: 0) {
-                GoatBotSavedMessagesRow(delay: .milliseconds(300))
+                // Long enough that the first picture is taken before the notice, also on a busy Mac.
+                GoatBotSavedMessagesRow(delay: .seconds(2))
                 Color.clear.frame(height: 40)
             },
             size: CGSize(width: 390, height: 80)
