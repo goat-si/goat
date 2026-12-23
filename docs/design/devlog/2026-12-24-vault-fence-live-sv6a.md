@@ -94,6 +94,9 @@ On mac-studio, macOS 26.6.2 arm64, with `goat2` at `f3d262c8ad` merged:
     3 times alone.
   - Three terminal tests expected no `HC_SOCKET`. They were adapted and pass.
 - The smoke test against the real terminal server (`hc` 0.1.22): passed, with an empty `HC_SOCKET` in the shell.
+- After merging `ef4206e062`: Clippy, the live Seatbelt tests, the library tests of `goat2-host-secrets` and `goat2-sandbox`,
+  `serve_first` and `remote_thread_view` passed again.
+- The saved items on the card, from the host's reply, in light and dark: `SecretSurfaces.browser.test.tsx`, 10 passed.
 - Clippy for the workspace, formatting, line budgets, parity, the list of secret readers (46 rows), web card tests and web type
   check: passed.
 
