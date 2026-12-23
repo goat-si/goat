@@ -53,9 +53,7 @@ final class Build26ProjectsRoutinesMemorySnapshotTests: XCTestCase {
             let format = UIGraphicsImageRendererFormat()
             format.scale = 2
             format.opaque = true
-            let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-                _ = controller.view.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
-            }
+            let image = UIGraphicsImageRenderer(size: size, format: format).image { controller.view.layer.render(in: $0.cgContext) }
             try XCTUnwrap(image.pngData()).write(to: directory.appendingPathComponent("b26-i6-\(name)-\(scheme == .dark ? "dark" : "light").png"))
             window.isHidden = true
         }
@@ -67,9 +65,9 @@ final class Build26ProjectsRoutinesMemorySnapshotTests: XCTestCase {
         store.selection.selectProject("repo:github.com/goat-si/goat")
         let plain = SettingsProjectOverviewModel(client: client, scopeStore: store)
         await plain.refresh()
+        let connected = plain.selectedMembers.map(\.environmentID)
+        for other in connected.dropFirst() { store.selection.toggleEnvironment(other, connected: connected, known: connected) }
         let member = try XCTUnwrap(plain.selectedMembers.first)
-        let connected = Set(plain.selectedMembers.map(\.environmentID))
-        store.selection.toggleEnvironment(member.environmentID, connected: Array(connected), known: Array(connected))
         var setup = SettingsProjectScriptRecord(id: "setup", name: "Set up", command: "pnpm install")
         setup.icon = "configure"
         setup.runOnWorktreeCreate = true

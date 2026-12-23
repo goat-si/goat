@@ -168,6 +168,7 @@ struct SettingsProjectOverviewActionsSection: View {
                     Text(description)
                         .font(.footnote)
                         .foregroundStyle(palette.foregroundMuted.color)
+                        .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)

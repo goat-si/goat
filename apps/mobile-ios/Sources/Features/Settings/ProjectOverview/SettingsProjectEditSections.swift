@@ -86,10 +86,12 @@ struct SettingsProjectEditSections: View {
                 Text(SettingsProjectEditL10n.envLocal).tag(ProjectThreadEnvMode.local)
                 Text(SettingsProjectEditL10n.envWorktree).tag(ProjectThreadEnvMode.worktree)
             }
-            SettingsSymbolToggle(
-                symbol: nil, label: SettingsProjectEditL10n.autoPull, subtitle: SettingsProjectEditL10n.autoPullDetail,
-                isOn: Binding(get: { record.autoPull }, set: { on in Task { await editing.save(.autoPull(on), member: member) } })
-            )
+            Toggle(isOn: Binding(get: { record.autoPull }, set: { on in Task { await editing.save(.autoPull(on), member: member) } })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(SettingsProjectEditL10n.autoPull).foregroundStyle(palette.foreground.color)
+                    Text(SettingsProjectEditL10n.autoPullDetail).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+                }
+            }
             Button { sheet = .folder(member, .projectFolder) } label: {
                 valueRow(SettingsProjectEditL10n.projectFolder, record.workspaceRoot)
             }

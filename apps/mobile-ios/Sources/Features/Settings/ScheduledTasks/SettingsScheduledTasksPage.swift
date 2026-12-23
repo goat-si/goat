@@ -238,6 +238,7 @@ struct SettingsScheduledTaskCrudRow: View {
                         Text(SettingsScheduledTaskL10n.appEventReadOnly)
                             .font(.footnote)
                             .foregroundStyle(palette.foregroundMuted.color)
+                            .multilineTextAlignment(.leading)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
