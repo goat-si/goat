@@ -319,6 +319,7 @@ export const createPreviewManager = (
   const registerWebview = async (tabId: string, webContentsId: number): Promise<void> => {
     detachFindListener(tabId);
     await tabs.registerWebview(tabId, webContentsId);
+    if (automation.isAgentTab(tabId)) idleThrottle.guestRegistered(tabId);
     if (store.get().get(tabId)?.webContentsId !== webContentsId) return;
     const wc = port.fromId(webContentsId);
     if (wc && !wc.isDestroyed()) attachFindListener(tabId, wc);
@@ -391,7 +392,7 @@ export const createPreviewManager = (
   const axWarm = new Map<string, ReturnType<typeof setTimeout>>();
   const automation = createAutomationPorts({
     egress,
-    onAgentActivityChange: handleAgentActivityChange,
+    onAgentActivityChange: handleAgentActivityChange, onAgentTouch: idleThrottle.touch,
     tabs: {
       state: (tabId) => {
         const stored = store.get().get(tabId);

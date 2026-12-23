@@ -335,5 +335,24 @@ it("B021/B061: background_agent_tab_holds_rendering_active_and_main_window_throt
   assert.equal(guestThrottled, false, "the next step finds the page at full speed");
   if (!("kind" in next)) next.end();
 
+  // Reading is use too: it lifts the throttle, and a tab that is only read is never throttled under the agent.
+  kit.clock.advance(90_000);
+  assert.equal(guestThrottled, true);
+  assert.equal("kind" in (await port.logs(ref, 0)), false);
+  assert.equal(guestThrottled, false, "a read finds the page at full speed");
+  for (let n = 0; n < 6; n++) {
+    kit.clock.advance(60_000);
+    await port.logs(ref, 0);
+    assert.equal(guestThrottled, false, "a tab the agent keeps reading stays at full speed");
+  }
+
+  // A new guest starts unthrottled; without the agent it is throttled in turn.
+  kit.clock.advance(90_000);
+  assert.equal(guestThrottled, true);
+  await manager.registerWebview(ref.tabId, 888);
+  assert.equal(guestThrottled, false);
+  kit.clock.advance(90_000);
+  assert.equal(guestThrottled, true);
+
   await manager.destroy();
 });

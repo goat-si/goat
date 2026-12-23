@@ -143,6 +143,20 @@ describe("createSnapshotCacheStore", () => {
     expect(store.load()).toBe(3);
   });
 
+  it("keeps the stored copy when a lazy build throws, and takes the next lazy save", () => {
+    const { ports, advance, timers } = fakePorts();
+    const mem = memoryStorage();
+    mem.data.set("k", "1");
+    const store = createSnapshotCacheStore<number, number, number>({ key: "k", debounceMs: 10, storage: () => mem.port, timers: ports });
+    store.saveLazily(() => { throw new Error("build"); });
+    advance(SNAPSHOT_CACHE_LAZY_MS);
+    expect(store.load()).toBe(1);
+    expect(timers.size).toBe(0);
+    store.saveLazily(() => 2);
+    advance(SNAPSHOT_CACHE_LAZY_MS);
+    expect(store.load()).toBe(2);
+  });
+
   it("writes a waiting lazy save on flush, drops it on clear and replaces it with a direct save", () => {
     const { ports, advance } = fakePorts();
     const mem = memoryStorage();

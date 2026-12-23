@@ -59,6 +59,22 @@ it("leaves a tab in use alone and looks again later: a step in time, a busy page
   assert.equal(throttle.resting("tab"), true);
 });
 
+it("counts a read or a new guest as use, without cutting a running step short", () => {
+  const { throttle, flags, armed, idle } = setup();
+  throttle.guestRegistered("tab");
+  assert.equal(armed(), AGENT_TAB_IDLE_MS, "a tab that is only opened is throttled too");
+  idle();
+  throttle.touch("tab");
+  assert.deepEqual(flags(), [true, false]);
+  assert.equal(armed(), AGENT_TAB_IDLE_MS);
+  idle();
+  throttle.guestRegistered("tab");
+  assert.equal(throttle.resting("tab"), false);
+  throttle.activity("tab", true);
+  throttle.touch("tab");
+  assert.equal(armed(), null, "a running step holds the timer off");
+});
+
 it("keeps nothing for a closed tab", () => {
   const { throttle, state, flags, armed, idle } = setup();
   throttle.activity("tab", false);

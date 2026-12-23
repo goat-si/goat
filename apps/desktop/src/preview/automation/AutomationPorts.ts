@@ -47,6 +47,8 @@ export function createAutomationPorts(deps: {
   readonly egress?: AgentEgressOptions;
   /** Notifies Manager when a tab's agent CDP lease or stepsInFlight transitions between idle and active. */
   readonly onAgentActivityChange?: (runtimeTabId: string, active: boolean) => void;
+  /** The agent, or the paired person driving its tab, uses the tab right now, reads included. */
+  readonly onAgentTouch?: (runtimeTabId: string) => void;
 }) {
   const openWaitMs = deps.openWaitMs ?? 30_000;
   const openCommitWaitMs = Math.max(0, deps.openCommitWaitMs ?? 5_000);
@@ -259,7 +261,7 @@ export function createAutomationPorts(deps: {
       if (tab.controller === "human" || state?.controller === "human") {
         if (!allowHumanOwner || tab.remoteHumanTakeover !== true) return refusal("user_in_control", "The person has control of this tab.");
       } else if (tab.controller !== "agent") return refusal("not_in_control", `Tab ${ref.tabId} is not under agent control.`);
-      tab.lastTouchAt = now();
+      tab.lastTouchAt = now(); deps.onAgentTouch?.(ref.tabId);
       return { tab, state: state ?? (tab.asleep as NonNullable<AgentTab["asleep"]>).state };
     };
     const live = (ref: AgentTabRef): { tab: AgentTab; state: DesktopPreviewTabState } | AutomationRefusal =>
@@ -327,6 +329,7 @@ export function createAutomationPorts(deps: {
     const needsDnsCheck = deps.egress?.dnsCheck === true || deps.egress?.lookup !== undefined;
     const notYet = (what: string) => refusal("method_not_allowed", `${what} is not available on this desktop build yet.`);
     const liveControl = createAutomationLiveControl({
+      ...(deps.onAgentTouch ? { onTouch: deps.onAgentTouch } : {}),
       threadKey,
       tabs: deps.tabs,
       agentTabs,

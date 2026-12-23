@@ -51,14 +51,18 @@ export const DEFAULT_WATCHDOG_THRESHOLDS: LowMemoryWatchdogThresholds = Object.f
 /** Memory growth since the last trigger that counts as worse pressure. */
 const WORSE_GROWTH_RATIO = 1.25;
 
-/** The triggers of one severity while its pressure lasts. */
-interface TriggerSeries {
-  count: number;
-  lastAt: number;
+interface PressureSample {
+  readonly reason: string;
+  readonly rssBytes: number;
+  readonly workingSetBytes: number | null;
+  readonly availableBytes: number | null;
+}
+
+/** The triggers of one severity while its pressure lasts, with the worst they saw. */
+interface TriggerSeries extends PressureSample {
+  readonly count: number;
+  readonly lastAt: number;
   lastSeenAt: number;
-  reason: string;
-  rssBytes: number;
-  workingSetBytes: number | null;
 }
 
 export interface LowMemoryWatchdogOptions {
@@ -173,23 +177,33 @@ export function createLowMemoryWatchdog(options: LowMemoryWatchdogOptions): LowM
     return { severity: "normal", reason: "ok" };
   };
 
-  /** Pressure got worse since the last trigger: a reason it did not have, or a quarter more memory. */
-  const gotWorse = (held: TriggerSeries, reason: string, rssBytes: number, workingSetBytes: number | null): boolean => {
+  /** Pressure is worse than anything this series saw: a new reason, a quarter more memory in use, or a fifth less left. */
+  const gotWorse = (held: TriggerSeries, seen: PressureSample): boolean => {
     const known = held.reason.split(",");
     return (
-      reason.split(",").some((part) => !known.includes(part)) ||
-      rssBytes >= held.rssBytes * WORSE_GROWTH_RATIO ||
-      (workingSetBytes !== null && held.workingSetBytes !== null && workingSetBytes >= held.workingSetBytes * WORSE_GROWTH_RATIO)
+      seen.reason.split(",").some((part) => !known.includes(part)) ||
+      seen.rssBytes >= held.rssBytes * WORSE_GROWTH_RATIO ||
+      (seen.workingSetBytes !== null && held.workingSetBytes !== null && seen.workingSetBytes >= held.workingSetBytes * WORSE_GROWTH_RATIO) ||
+      (seen.availableBytes !== null && held.availableBytes !== null && seen.availableBytes * WORSE_GROWTH_RATIO <= held.availableBytes)
     );
+  };
+  /** The worst of both samples, so a value hovering around its threshold is not news each time it is back. */
+  const worst = (held: TriggerSeries | null, seen: PressureSample): PressureSample => {
+    if (held === null) return seen;
+    const pick = (choose: (...values: number[]) => number, a: number | null, b: number | null) => (a === null || b === null ? (a ?? b) : choose(a, b));
+    return {
+      reason: [...new Set([...held.reason.split(","), ...seen.reason.split(",")])].join(","),
+      rssBytes: Math.max(held.rssBytes, seen.rssBytes),
+      workingSetBytes: pick(Math.max, held.workingSetBytes, seen.workingSetBytes),
+      availableBytes: pick(Math.min, held.availableBytes, seen.availableBytes),
+    };
   };
 
   /** Whether this evaluation reclaims; records it in its severity's series when it does. */
   const takeTrigger = (
     severity: "warning" | "critical",
-    reason: string,
     nowMs: number,
-    rssBytes: number,
-    workingSetBytes: number | null,
+    seen: PressureSample,
   ): boolean => {
     let held = series[severity];
     // Pressure that was gone for a full back-off window starts over. Shorter gaps are a value hovering around its
@@ -204,12 +218,12 @@ export function createLowMemoryWatchdog(options: LowMemoryWatchdogOptions): LowM
     if (held !== null) {
       const elapsed = nowMs - held.lastAt;
       if (elapsed < base) return false;
-      if (!gotWorse(held, reason, rssBytes, workingSetBytes)) {
+      if (!gotWorse(held, seen)) {
         if (elapsed < Math.min(thresholds.maxCooldownMs, base * 2 ** (held.count - 1))) return false;
         count = held.count + 1;
       }
     }
-    series[severity] = { count, lastAt: nowMs, lastSeenAt: nowMs, reason, rssBytes, workingSetBytes };
+    series[severity] = { count, lastAt: nowMs, lastSeenAt: nowMs, ...worst(held, seen) };
     return true;
   };
 
@@ -225,7 +239,7 @@ export function createLowMemoryWatchdog(options: LowMemoryWatchdogOptions): LowM
     if (!options.enabled || disposed || severity === "normal") {
       return { severity, reason, ts, rssBytes, heapUsedBytes, availableMemoryBytes, reclaimed: false };
     }
-    if (inProgress || !takeTrigger(severity, reason, ts, rssBytes, workingSetBytes)) {
+    if (inProgress || !takeTrigger(severity, ts, { reason, rssBytes, workingSetBytes, availableBytes: availableMemoryBytes })) {
       return { severity, reason, ts, rssBytes, heapUsedBytes, availableMemoryBytes, reclaimed: false };
     }
 

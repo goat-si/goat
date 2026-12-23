@@ -146,8 +146,9 @@ The sidebar passes named in the plan audit only stood out under the discarded lo
 - A browser tab inside the window takes the focus from the app's document. The document cannot tell that from another window, so
   a window whose active element is a browser tab counts as in use and keeps its old behaviour. NOT RUN: that case in a real
   focused Electron window (no window could take the focus on the build machine).
-- An agent's tab is throttled 90 s after the agent's last step, and runs at full speed again before the next one. Agent input, an
-  open dialog and a running capture put it off. Before, only an idle thread of this machine let the tab hibernate.
+- An agent's tab is throttled once nobody has used it for 90 s, counted from its opening, the agent's last step or read, or a paired
+  person's last input. Any of those, or a new page process, puts it back to full speed. Agent input, an open dialog and a
+  running capture put it off. Before, only an idle thread of this machine let the tab hibernate.
 
 A page that draws on every frame, in the repository's Electron on macOS:
 
@@ -188,3 +189,15 @@ What this does and does not show:
 - NOT RUN: the packaged app on the machine of the report. The reproduction reached 17-20% renderer CPU before the change, not
   48-57%, and 740 MB, not 2,047 MB, so how much of the production load these causes explain is open until a build with
   them runs there for some hours.
+
+## Independent review of the diff
+Round 1 at 4dcae347fc: BLOCK, one P1. The reviewer reproduced the P1, the P2s and the partial cache; the rest was found by
+reading. Everything but the last point is fixed, with a test that fails without the fix:
+- P1: the agent tab throttle heard steps only. Reads (observe, evaluate, waits, logs) and a paired person's input neither put it off
+  nor lifted it, so a page could stall under an agent that was reading it.
+- P2: a tab that was only opened, or whose page process was replaced while throttled, was never throttled.
+- P2: the watchdog's back-off started over each time a second metric came back over its threshold. A series now keeps the worst it saw.
+- P2: one thread view that failed to open stopped the periodic cache write.
+- P3: a thread catching up during a card reset stored a partial cache, falling available memory did not count as worse pressure, and
+  a throwing payload build stopped later lazy saves.
+- Open (P3): a reader who leaves while an older page is still loading keeps the loaded lines until the thread is opened and closed again.

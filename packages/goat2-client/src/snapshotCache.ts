@@ -79,8 +79,10 @@ export function createSnapshotCacheStore<Snapshot, TimerHandle = unknown, IdleHa
   const flush = () => {
     cancelScheduled();
     // A waiting lazy save is newer than the pending snapshot (a direct save drops the lazy one before it).
-    const built = lazy?.build() ?? null;
+    const waiting = lazy;
     dropLazy();
+    let built: Snapshot | null = null;
+    try { built = waiting?.build() ?? null; } catch { /* best effort: the stored copy stays, and the next save tries again */ }
     const next = built !== null ? { snapshot: built } : pending;
     pending = null;
     if (next !== null) saveStoredJson(storage, key, next.snapshot);

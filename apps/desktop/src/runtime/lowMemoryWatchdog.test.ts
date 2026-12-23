@@ -117,6 +117,32 @@ describe("Desktop H-23 low-memory watchdog", () => {
     assert.equal(state.triggersAt.length, last + 1, "RSS grew by more than a quarter");
   });
 
+  it("keeps the back-off while a second metric hovers around its threshold", async () => {
+    let tick = 0;
+    const { state, run } = wired({
+      heap: () => 17 * MiB,
+      watchdog: { readRssBytes: () => 527 * MiB, readAppWorkingSetBytes: () => (tick++ % 2 === 0 ? 1_400 : 2_100) * MiB },
+    });
+    await run(30);
+    assert.ok(state.triggersAt.length <= 11, state.triggersAt.length + " triggers");
+    assert.ok(gaps(state.triggersAt).slice(-3).every((gap) => gap >= 300));
+  });
+
+  it("reacts at once when the memory left on the machine falls further inside the critical band", async () => {
+    let available = 200 * MiB;
+    const { state, run } = wired({
+      heap: () => 17 * MiB,
+      watchdog: { platform: "win32", readOsFreeMem: () => available, readRssBytes: () => 200 * MiB, readAppWorkingSetBytes: () => 700 * MiB },
+    });
+    await run(20);
+    const last = state.triggersAt.length;
+    await run(0.5);
+    assert.equal(state.triggersAt.length, last, "steady pressure waits");
+    available = 20 * MiB;
+    await run(0.5);
+    assert.equal(state.triggersAt.length, last + 1);
+  });
+
   it("parses Linux /proc/meminfo MemAvailable accurately and honors kill switch", () => {
     const sample = [
       "MemTotal:       16384000 kB",

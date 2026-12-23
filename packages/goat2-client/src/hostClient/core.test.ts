@@ -824,6 +824,28 @@ describe("a steady card feed", () => {
     expect(build()).toMatchObject({ cards: { t2: { id: "t2" } } });
   });
 
+  it("stores nothing partial when a thread catches up during a card reset, and one failed view stops no save", () => {
+    const { client, deliver, saves, lazy } = cached();
+    deliver({ type: "card_changed", subId: "cards-1", card: card("t1") });
+    deliver({ type: "cards_caught_up", subId: "cards-1", cursor: cursor(1) });
+    client.watchThread("t1");
+    const subId = client.getSnapshot().state.threads["t1"]!.subId!;
+    saves.length = 0;
+    deliver({ type: "cards_reset", subId: "cards-1", reason: "epoch_changed", epoch: "e2" });
+    deliver({ type: "thread_caught_up", subId, threadId: "t1", cursor: { epoch: "s", seq: 0 } } as never);
+    expect(saves).toEqual([]);
+    deliver({ type: "card_changed", subId: "cards-1", card: card("t1") });
+    deliver({ type: "cards_caught_up", subId: "cards-1", cursor: { epoch: "e2", cardSeq: 1 } });
+    client.watchThread("t2");
+    deliver({ type: "card_changed", subId: "cards-1", card: { ...card("t1"), cardSeq: 2 } });
+    deliver({ type: "cards_caught_up", subId: "cards-1", cursor: { epoch: "e2", cardSeq: 2 } });
+    expect(lazy.at(-1)!(), "a view still replaying").toBeNull();
+    const view = client.getSnapshot().state.threads["t2"]!;
+    deliver({ type: "error", subId: view.subId!, code: "thread_not_found", message: "gone" } as never);
+    expect(client.getSnapshot().state.threads["t2"]!.subscriptionError).toBeTruthy();
+    expect(lazy.at(-1)!()).toMatchObject({ cards: { t1: { id: "t1" } } });
+  });
+
   it("flushes a waiting save when the client closes and writes nothing for a refused device", () => {
     const { client, deliver, deliverRefusal, cache, lazy } = cached();
     deliver({ type: "card_changed", subId: "cards-1", card: card("t1") });

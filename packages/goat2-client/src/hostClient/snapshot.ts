@@ -297,7 +297,7 @@ export abstract class HostClientSnapshot extends HostClientState {
    * refuseConnection, keptPerComputerStore.ts:170-178, purges what was kept and starts the reads over). Waiting, pinned
    * and bot cards first, then running ones, then the newest (@goat2/client cardCache.ts). */
   protected saveCache() {
-    if (!this.cache || this.snapshot.accessRefused) return;
+    if (!this.cache || this.snapshot.accessRefused || !cardsSettled(this.snapshot.state)) return;
     this.cache.save(this.cachePayload());
   }
 
@@ -310,7 +310,7 @@ export abstract class HostClientSnapshot extends HostClientState {
     if (!this.cache.saveLazily) { this.saveCache(); return; }
     this.cache.saveLazily(() => {
       const { state, accessRefused } = this.snapshot;
-      const replaying = Object.values(state.threads).some((view) => view.subId !== null && !view.caughtUp && view.lines.length === 0);
+      const replaying = Object.values(state.threads).some((view) => view.subId !== null && !view.subscriptionError && !view.caughtUp && view.lines.length === 0);
       return accessRefused || !cardsSettled(state) || replaying ? null : this.cachePayload();
     });
   }
