@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -12,6 +13,8 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -117,13 +120,20 @@ internal class ThreadOlderHistoryLoading(
 @Composable
 internal fun ThreadOlderHistoryEffect(listState: LazyListState, feed: ThreadFeedUiState, controller: ThreadFeedController) {
     val isAtOldEnd by remember(listState) { derivedStateOf { listState.isAtOldEnd() } }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // The list keeps its last place when the page is left, and the load goes on without the page.
+    val isShown = remember(listState) { AtomicBoolean(true) }
+    DisposableEffect(listState) {
+        isShown.set(true)
+        onDispose { isShown.set(false) }
+    }
     val mayLoad = feed.hasMoreHistory && feed.olderHistory == ThreadOlderHistory.IDLE
     // A finished load counts by itself: it can leave the rows, the place and everything else as they were.
     LaunchedEffect(controller, isAtOldEnd, mayLoad, feed.olderLoads, feed.rows.firstOrNull()?.key) {
         if (!isAtOldEnd || !mayLoad) return@LaunchedEffect
         // Rows that came with this change are laid out by the next frame, and can have moved the end away.
         withFrameNanos { }
-        if (listState.isAtOldEnd()) controller.loadOlderHistory { listState.isAtOldEnd() }
+        if (listState.isAtOldEnd()) controller.loadOlderHistory { isShown.get() && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && listState.isAtOldEnd() }
     }
 }
 

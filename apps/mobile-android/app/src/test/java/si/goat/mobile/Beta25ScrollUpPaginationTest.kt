@@ -2,9 +2,11 @@ package si.goat.mobile
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -48,6 +50,7 @@ import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
 import si.goat.mobile.features.threads.detail.ThreadFeedController
 import si.goat.mobile.features.threads.detail.ThreadOlderHistory
+import si.goat.mobile.features.threads.detail.findMessageRow
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /**
@@ -93,6 +96,32 @@ class Beta25ScrollUpPaginationTest : Beta22ThreadSteerSyncHarness() {
         }
     }
 
+    @Test
+    fun c1_aLongFoldLoadsOnOnlyWhileSomebodyLooks() = runTest(UnconfinedTestDispatcher()) {
+        val client = PagedClient(listOf(message("done", ThreadMessageKind.ASSISTANT, "All done"), tool("t-0")), (1..40).map { listOf(tool("t-$it")) })
+        val controller = ThreadFeedController(key, client, backgroundScope)
+        runCurrent()
+        controller.loadOlderHistory()
+        runCurrent()
+        assertEquals("Eight pages without a row", 8 to ThreadOlderHistory.IDLE, client.loads to controller.uiState.value.olderHistory)
+        controller.loadOlderHistory { client.loads < 20 }
+        runCurrent()
+        assertEquals("As long as the person stays", 20, client.loads)
+    }
+
+    @Test
+    fun c1_aJumpToAMessageOutlastsASlowPage() = open { bridge, client ->
+        loaded(bridge)
+        val controller = ThreadFeedController(thread, client, backgroundScope)
+        runCurrent()
+        val row = backgroundScope.async { controller.findMessageRow("m-880") }
+        busy(bridge, seconds = 80)
+        assertTrue("80 seconds, and the page may still come", row.isActive)
+        bridge.answer(bridge.reads().last(), page(876..900))
+        runCurrent()
+        assertEquals(120, row.await())
+    }
+
     // ---- C2: two loads that meet ----
 
     @Test
@@ -110,6 +139,21 @@ class Beta25ScrollUpPaginationTest : Beta22ThreadSteerSyncHarness() {
         runCurrent()
         assertEquals("Retry is offered", ThreadOlderHistory.FAILED, controller.uiState.value.olderHistory)
         assertTrue(client.now().hasMoreHistory)
+    }
+
+    @Test
+    fun c2_whoeverWaitsReadsWhenTheOtherOneIsCancelled() = open { bridge, client ->
+        loaded(bridge)
+        val first = older(client)
+        val second = older(client)
+        val reads = bridge.reads().size
+        first.cancel()
+        runCurrent()
+        assertEquals("The page is asked for again", listOf(901L), bridge.reads().drop(reads).map { it.before() })
+        bridge.answer(bridge.reads().last(), page(801..900))
+        runCurrent()
+        assertTrue(second.isCompleted)
+        assertEquals("Line 801", client.texts().last())
     }
 
     // ---- C3: no place to read from yet ----
@@ -207,6 +251,14 @@ class Beta25ScrollUpPaginationTest : Beta22ThreadSteerSyncHarness() {
         bridge.answer(smaller, page(876..900))
         runCurrent()
         assertEquals("Line 876", client.texts().last())
+        older(client)
+        val next = bridge.reads().last()
+        assertEquals("It came quickly, so a little more", 876L to 50, next.before() to next.limit())
+        advanceTimeBy(20_000)
+        bridge.answer(next, page(826..875))
+        runCurrent()
+        older(client)
+        assertEquals("It came slowly, so not more than that", 50, bridge.reads().last().limit())
     }
 
     @Test
@@ -340,6 +392,40 @@ class Beta25ScrollUpPaginationTest : Beta22ThreadSteerSyncHarness() {
         assertEquals(1, bridge.sentRawTextFrames.count { "history_backfill" in it.second })
     }
 
+    @Test
+    fun c7_aGapNobodyFillsIsReadAsPages() = open { bridge, client ->
+        loaded(bridge)
+        var isOpen = false
+        val session = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(RustThreadSessionBinding::class.java)) { _, method, args ->
+            when (method.name) {
+                "replayGapState", "applyThreadCaughtUpJson" ->
+                    RustThreadBackfillState(HUB, raw, "e", 1_300L, if (isOpen) RustReplayGap(1_001L, 1_250L, 250L, "e", 1_300L) else null, null, null, isOpen)
+                "beginHistoryBackfill" -> RustHistoryBackfillCommand(args[2] as String, raw, null, 1_001L, 1_251L, args[4] as Int, null, "{\"type\":\"history_backfill\"}")
+                "clearReplayGap" -> true.also { isOpen = false }
+                "openThreadSession", "closeThreadSession", "failHistoryBackfill" -> true
+                else -> null
+            }
+        } as RustThreadSessionBinding
+        client.runtime.frames.setThreadSessionForTests(session)
+        client.runtime.clearActiveThreadPresence(HUB, raw)
+        client.runtime.setActiveThreadPresence(HUB, raw)
+        bridge.answer(bridge.newestReads().last(), page(1_271..1_300))
+        isOpen = true
+        bridge.frame(batch(1_251..1_300))
+        bridge.frame("""{"type":"thread_caught_up","threadId":"$raw","cursor":{"epoch":"e","seq":1300},"replayGap":{"fromSeq":1001,"toSeq":1250}}""")
+        runCurrent()
+        val reads = bridge.reads().size
+        // The connection works all the time. A silent one would be replaced, and the gap would wait for the next one.
+        busy(bridge, seconds = 70)
+        val first = bridge.reads().drop(reads).first()
+        assertEquals("The parts never came, the pages have the lines too", 1_251L, first.before())
+        bridge.answer(first, page(1_051..1_250))
+        runCurrent()
+        bridge.answer(bridge.reads().last(), page(851..1_050))
+        runCurrent()
+        assertEquals("Nothing is missing", (1_300 downTo 851).map { "Line $it" }, client.texts())
+    }
+
     // ---- C8: an older page for a window that is gone ----
 
     @Test
@@ -390,6 +476,7 @@ class Beta25ScrollUpPaginationTest : Beta22ThreadSteerSyncHarness() {
         bridge.answer(oldNewest, page(971..1_000))
         runCurrent()
         assertEquals("Only the new log", (8 downTo 5).map { "Line $it" }, client.texts())
+        client.runtime.threadFlows.getValue(thread).update { it!!.copy(items = emptyList()) }
         assertTrue("The phone's copy of the old log stays away", !client.runtime.outboxSync.showSavedPage(HostScopedThreadId.parse(thread), HUB))
     }
 
@@ -417,7 +504,7 @@ class Beta25ScrollUpPaginationTest : Beta22ThreadSteerSyncHarness() {
     @Test
     fun theWholeWayUpThroughTheAppsClient() = open { bridge, client ->
         val app = CutoverGatedGoatCoreClient(
-            PenChannel.DEV, MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.NoLegacyData), { client }, backgroundScope, UnconfinedTestDispatcher(testScheduler),
+            PenChannel.DEV, MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.NoLegacyData), { client }, backgroundScope, StandardTestDispatcher(testScheduler), // Its copy of the thread follows a moment later.
         )
         loaded(bridge)
         val controller = ThreadFeedController(thread, app, backgroundScope)
@@ -505,6 +592,12 @@ class Beta25ScrollUpPaginationTest : Beta22ThreadSteerSyncHarness() {
         runCurrent()
         bridge.frame(caughtUp(1_000))
         runCurrent()
+    }
+
+    /** Something else arrives all the time. */
+    private fun TestScope.busy(bridge: FakeNativeClientBridge, seconds: Int) = repeat(seconds / 5) {
+        advanceTimeBy(5_000)
+        bridge.frame("""{"type":"agent_cursor","threadId":"thr-other"}""")
     }
 
     private fun TestScope.older(client: LiveGoatCoreClient): Job = backgroundScope.launch { client.loadOlderThreadHistory(thread) }.also { runCurrent() }

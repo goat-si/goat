@@ -4,11 +4,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -34,6 +31,7 @@ internal class LiveThreadOlderPages(
     private val oldestLoadedSeqByThread: ConcurrentHashMap<String, Long>,
     private val defaultThreadSnapshot: (String) -> ThreadDetailSnapshot,
     private val transportAndMachine: (HostScopedThreadId) -> Pair<String?, JSONObject?>,
+    private val clockMs: () -> Long,
 ) {
     /** One load. Whoever asks meanwhile waits for it. [savers] get the page that ends right before their line. */
     private class Flight {
@@ -111,7 +109,8 @@ internal class LiveThreadOlderPages(
             val params = JSONObject().put("threadId", scoped.threadId).put("before", before).put("limit", limit)
             machine?.let { params.put("machine", it) }
             val socket = sync.openLoader.socketId(scoped)
-            val isPlaced = when (val answer = readOver(scoped, socket, transport, params)) {
+            val askedAt = clockMs()
+            val isPlaced = when (val answer = sync.openLoader.readPageOverOneConnection(scoped, transport, params)) {
                 is CoreValueResult.Failure -> {
                     val now = sync.openLoader.socketId(scoped)
                     when {
@@ -139,7 +138,8 @@ internal class LiveThreadOlderPages(
                     } catch (error: Exception) {
                         return CoreActionResult.Rejected("read_page answer: ${error::class.simpleName}")
                     }
-                    if (limit * 4 < lines) lineLimits[key] = limit * 4 else lineLimits.remove(key)
+                    // More lines again once they come quickly. Otherwise each larger page would first cost its whole timeout.
+                    if (limit < lines && clockMs() - askedAt < QUICK_MS) lineLimits[key] = limit * 2
                     noteOwners(scoped, page.items)
                     val oldest = page.oldestSeq
                     val placed = when {
@@ -161,17 +161,6 @@ internal class LiveThreadOlderPages(
             // Whoever asked sees that the thread moved, and asks again when that is not enough.
             if (barePages >= MAX_BARE_PAGES || restarts >= MAX_RESTARTS) return CoreActionResult.Accepted
         }
-    }
-
-    /** An answer never comes over a connection that was replaced, and nobody says so. */
-    private suspend fun readOver(scoped: HostScopedThreadId, socket: String?, transport: String?, params: JSONObject): CoreValueResult<String> = coroutineScope {
-        val answer = async { sync.openLoader.readPage(transport, params) }
-        while (true) {
-            withTimeoutOrNull(SOCKET_CHECK_MS) { answer.await() }?.let { return@coroutineScope it }
-            if (socket != null && sync.openLoader.socketId(scoped).let { it != null && it != socket }) break
-        }
-        answer.cancel()
-        CoreValueResult.Failure("The connection was replaced.", isUnavailable = true, errorCode = RPC_OUTCOME_UNKNOWN)
     }
 
     private fun end(key: String): CoreActionResult {
@@ -245,7 +234,7 @@ internal class LiveThreadOlderPages(
     private companion object {
         const val PAYLOAD_TOO_LARGE = "payload_too_large"
         const val FEW_LINES = 25
-        const val SOCKET_CHECK_MS = 1_000L
+        const val QUICK_MS = 5_000L
         /** Pages without a message that one load goes through. */
         const val MAX_BARE_PAGES = 8
         const val MAX_RESTARTS = 3

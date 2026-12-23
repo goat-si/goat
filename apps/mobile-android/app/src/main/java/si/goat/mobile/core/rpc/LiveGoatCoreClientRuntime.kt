@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectThreadBaselineCacheUniFfi
 import si.goat.mobile.core.auth.CoreActionResult
@@ -662,7 +663,8 @@ internal class LiveGoatCoreClientRuntime(
         outboxSync.dispatchReadyOutbox(attached, targetClientRequestId, targetEntryId)
     fun refreshOutboxSnapshots() = outboxSync.refreshOutboxSnapshots()
     fun resolveScopedThreadId(rawThreadId: String): HostScopedThreadId = outboxSync.resolveScopedThreadId(rawThreadId)
-    suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult = outboxSync.loadOlderThreadHistory(threadId)
+    /** Reading a page, and waiting for one that is being put in place, is no work for the main thread. */
+    suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult = withContext(ioDispatcher) { outboxSync.loadOlderThreadHistory(threadId) }
     fun defaultThreadSnapshot(scopedThreadId: String): ThreadDetailSnapshot = outboxSync.defaultThreadSnapshot(scopedThreadId)
 
     companion object {

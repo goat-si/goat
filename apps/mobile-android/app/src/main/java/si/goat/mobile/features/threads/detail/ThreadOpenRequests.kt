@@ -72,7 +72,7 @@ internal fun ThreadPendingJumpEffect(threadKey: String, controller: ThreadFeedCo
 }
 
 private const val MAX_JUMP_PAGES = 60
-private const val JUMP_PAGE_TIMEOUT_MS = 65_000L // Longer than a page may take on a slow connection.
+private const val JUMP_PAGE_TIMEOUT_MS = 20_000L
 
 /** The message's place counted from the newest row, or null when the thread does not have it. */
 internal suspend fun ThreadFeedController.findMessageRow(messageId: String): Int? {
@@ -90,16 +90,9 @@ internal suspend fun ThreadFeedController.findMessageRow(messageId: String): Int
         }
         if (!state.hasMoreHistory) return null
         loadOlderHistory()
-        if (!awaitOlderLoad(state.olderLoads)) return null
+        // Each page can bring the message. How long one may take, and when to give up, is up to the load.
+        val next = uiState.first { it.olderLoads != state.olderLoads || it.historyStart != state.historyStart }
+        if (next.olderHistory == ThreadOlderHistory.FAILED) return null
     }
     return null
-}
-
-/** One load can bring several pages. Each of them gets its own time. */
-private suspend fun ThreadFeedController.awaitOlderLoad(loadsBefore: Int): Boolean {
-    while (true) {
-        val start = uiState.value.historyStart
-        val next = withTimeoutOrNull(JUMP_PAGE_TIMEOUT_MS) { uiState.first { it.olderLoads != loadsBefore || it.historyStart != start } } ?: return false
-        if (next.olderLoads != loadsBefore) return next.olderHistory != ThreadOlderHistory.FAILED
-    }
 }

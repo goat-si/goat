@@ -203,6 +203,10 @@ internal class LiveGoatCoreClientThreadFrames(
         onReplayGap?.invoke(scoped.compositeId, ThreadReplayGap(gap.fromSeq, gap.toSeq))
     }
 
+    fun forgetReplayGap(scoped: HostScopedThreadId) {
+        runCatching { session()?.clearReplayGap(scoped.environmentId, scoped.threadId) }
+    }
+
     fun beginHistoryBackfill(
         environmentId: String,
         rawThreadId: String,

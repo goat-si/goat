@@ -6,6 +6,8 @@ import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -215,6 +217,18 @@ internal class LiveThreadOpenLoader(
         return withContext(patience) { rt.performCanonicalRpc(transport, LiveGoatCoreClient.METHOD_READ_PAGE, params, null, PAGE_TIMEOUT_MS) }
     }
 
+    /** Like [readPage], and gives up when the connection is replaced: no answer comes over the old one, and nobody says so. */
+    suspend fun readPageOverOneConnection(scoped: HostScopedThreadId, transport: String?, params: JSONObject): CoreValueResult<String> = coroutineScope {
+        val socket = socketId(scoped)
+        val answer = async { readPage(transport, params) }
+        while (true) {
+            withTimeoutOrNull(SOCKET_CHECK_MS) { answer.await() }?.let { return@coroutineScope it }
+            if (socket != null && socketId(scoped).let { it != null && it != socket }) break
+        }
+        answer.cancel()
+        CoreValueResult.Failure("The connection was replaced.", isUnavailable = true, errorCode = RPC_OUTCOME_UNKNOWN)
+    }
+
     private fun accept(scoped: HostScopedThreadId, transport: String?, raw: String, knownBefore: Long, log: Int): Outcome {
         val key = scoped.compositeId
         sync.readPageFullParseCount.incrementAndGet()
@@ -322,6 +336,7 @@ internal class LiveThreadOpenLoader(
         const val HOLE_LINES = 200
         const val MAX_HOLE_PARTS = 3
         private const val MAX_HOLE_FAILURES = 5
+        private const val SOCKET_CHECK_MS = 1_000L
         const val PAGE_HEAD_START_MS = 2_000L
         const val PAGE_TIMEOUT_MS = 30_000L
         const val PAGE_MAX_TIMEOUT_MS = 60_000L

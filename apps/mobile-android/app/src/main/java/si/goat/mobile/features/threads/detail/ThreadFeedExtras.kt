@@ -252,7 +252,6 @@ internal class ThreadFeedExtrasController(
                 if (answer.isUnavailable) CoreActionResult.Unavailable(answer.message) else CoreActionResult.Rejected(answer.message)
             }
             is CoreValueResult.Success -> {
-                inheritedLines = PART_LINES
                 val root = runCatching { JSONObject(answer.value) }.getOrNull()
                 val part = root?.optJSONObject("inheritedHistory") ?: root?.optJSONObject("page")?.optJSONObject("inheritedHistory")
                 InheritedHistoryStore.receiveOlder(historyKey, part ?: JSONObject().put("status", "incomplete"))
@@ -263,7 +262,7 @@ internal class ThreadFeedExtrasController(
 
     private suspend fun readInherited(transport: String?, params: JSONObject): CoreValueResult<String> {
         val live = coreClient.unwrapLiveCoreClient()?.runtime
-        if (live != null) return live.outboxSync.openLoader.also { it.attach(live) }.readPage(transport, params)
+        if (live != null) return live.outboxSync.openLoader.also { it.attach(live) }.readPageOverOneConnection(scoped, transport, params)
         val rpc = coreClient as? LiveViewHostRpc ?: return CoreValueResult.Failure("This action requires a connected host.", isUnavailable = true)
         return rpc.performLiveViewRpc(transport, "read_page", params, null)
     }

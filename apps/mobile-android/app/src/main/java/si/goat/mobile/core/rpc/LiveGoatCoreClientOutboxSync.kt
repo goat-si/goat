@@ -48,7 +48,7 @@ internal class LiveGoatCoreClientOutboxSync(
     private val savedPageLock = Any()
     /** Held while rows and the place they begin at change together. Taken after [savedPageLock] and before the lock of [coverage]. */
     internal val pageLock = Any()
-    internal val older = LiveThreadOlderPages(this, frames, threadFlows, oldestLoadedSeqByThread, ::defaultThreadSnapshot, ::transportAndMachineOf)
+    internal val older = LiveThreadOlderPages(this, frames, threadFlows, oldestLoadedSeqByThread, ::defaultThreadSnapshot, ::transportAndMachineOf, clockMs)
 
     internal val notices = LiveGoatCoreClientOutboxNotices()
     private val answerRetry = SavedAnswerRetry()

@@ -88,6 +88,15 @@ internal class LiveThreadCoverage {
         onHole?.invoke(scopedId, hole)
     }
 
+    /** The computer left lines out, and asking for them did not help. The pages of the thread have them too. */
+    fun gapStaysOpen(scopedId: String, after: Long, before: Long) {
+        val hole = synchronized(holeLock) {
+            val open = holes[scopedId]
+            Hole(minOf(after, open?.after ?: after), maxOf(before, open?.before ?: before)).also { holes[scopedId] = it }
+        }
+        onHole?.invoke(scopedId, hole)
+    }
+
     /** The log begins anew, and its newest window comes over the subscription that is there. */
     fun startsOver(scopedId: String) {
         forget(scopedId)
