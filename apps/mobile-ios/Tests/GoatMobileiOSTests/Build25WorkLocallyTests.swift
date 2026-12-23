@@ -167,6 +167,110 @@ final class Build25WorkLocallyTests: XCTestCase {
         XCTAssertEqual(params("create_attachment_upload_url").count, 1, "the files are not sent again")
     }
 
+    // MARK: Restarts (Build 27, P3-A1)
+
+    private lazy var journalFile = FileManager.default.temporaryDirectory.appendingPathComponent("work-locally-\(UUID().uuidString).json")
+
+    /// The app ends and starts again: memory is gone, the file is there.
+    private func restart() async -> ThreadDetailViewModel {
+        ThreadDetailViewModel.workLocallyJournal = ThreadWorkLocallyJournal(file: journalFile)
+        let screen = ThreadDetailViewModel(threadID: "env-1::\(threadID)", machineID: "env-1", client: client)
+        slowNetSeed(screen)
+        await screen.load()
+        screen.composerConfig = ComposerConfiguration(modelID: "claude-opus", modelLabel: "Opus", providerInstanceID: "claude")
+        return screen
+    }
+
+    private func useJournalOnDisk() {
+        ThreadDetailViewModel.workLocallyJournal = ThreadWorkLocallyJournal(file: journalFile)
+        addTeardownBlock { @MainActor [journalFile] in
+            ThreadDetailViewModel.workLocallyJournal = .shared
+            try? FileManager.default.removeItem(at: journalFile)
+        }
+    }
+
+    private var startIDs: [String?] { bridge.recordedRPCs.filter { $0.method == "start_thread" }.map(\.clientRequestID) }
+
+    func testALostLocalStartIsRepeatedWordForWordAfterARestart() async throws {
+        useJournalOnDisk()
+        let first = try await screen(["inputId": "in-1", "text": "Fix the login"])
+        script.loseNextAnswer()
+        await workLocally(first)
+        let again = await restart()
+        XCTAssertTrue(again.canWorkLocally)
+        await workLocally(again)
+        XCTAssertEqual(startIDs.count, 2)
+        XCTAssertEqual(startIDs.first, startIDs.last, "the machine knows the repeated command")
+        XCTAssertEqual(params("start_thread").compactMap { $0["text"] as? String }, ["Fix the login", "Fix the login"])
+        XCTAssertEqual(script.threads, 1)
+        XCTAssertEqual(opened.count, 1)
+    }
+
+    func testAThreadThatMovedOffersNothingAfterARestart() async throws {
+        useJournalOnDisk()
+        await workLocally(try await screen(["inputId": "in-1", "text": "Fix the login"]))
+        let again = await restart()
+        XCTAssertNotNil(again.waitingMessages, "the old thread still holds its messages")
+        XCTAssertFalse(again.canWorkLocally)
+        await workLocally(again)
+        XCTAssertEqual(startIDs.count, 1)
+    }
+
+    func testTheRecordIsOnDiskBeforeTheStartLeaves() async throws {
+        useJournalOnDisk()
+        let screen = try await screen(["inputId": "in-1", "text": "Fix the login"])
+        let file = journalFile, answer = bridge.rpcResponder, seen = SendableBox(false)
+        bridge.rpcResponder = { method, params in
+            if method == "start_thread" { seen.value = FileManager.default.fileExists(atPath: file.path) }
+            return answer?(method, params) ?? (true, "{}", nil)
+        }
+        await workLocally(screen)
+        XCTAssertTrue(seen.value)
+    }
+
+    func testWithoutARecordNothingStarts() async throws {
+        // A folder that is a file cannot hold the record.
+        let blocked = FileManager.default.temporaryDirectory.appendingPathComponent("blocked-\(UUID().uuidString)")
+        try Data().write(to: blocked)
+        addTeardownBlock { @MainActor in
+            ThreadDetailViewModel.workLocallyJournal = .shared
+            try? FileManager.default.removeItem(at: blocked)
+        }
+        ThreadDetailViewModel.workLocallyJournal = ThreadWorkLocallyJournal(file: blocked.appendingPathComponent("journal.json"))
+        let screen = try await screen(["inputId": "in-1", "text": "Fix the login"])
+        await workLocally(screen)
+        await workLocally(screen)
+        XCTAssertEqual(startIDs.count, 0, "not on another tap either")
+        XCTAssertEqual(screen.workspaceActions.failure?.action, .workLocally)
+    }
+
+    func testAStartTheMachineMayHaveForgottenIsNotRepeatedByItself() async throws {
+        useJournalOnDisk()
+        let first = try await screen(["inputId": "in-1", "text": "Fix the login"])
+        script.loseNextAnswer()
+        await workLocally(first)
+        let again = await restart(), later = Date().addingTimeInterval(26 * 60)
+        await again.workLocally(cancelling: setup, now: later) { opened.append($0) }
+        XCTAssertEqual(startIDs.count, 1, "the first tap only says so")
+        XCTAssertEqual(again.workspaceActions.failure?.message, ThreadDetailCopy.mayHaveStarted())
+        await again.workLocally(cancelling: setup, now: later) { opened.append($0) }
+        XCTAssertEqual(startIDs.count, 2, "the next one decides")
+        XCTAssertNotEqual(startIDs.first, startIDs.last)
+    }
+
+    func testARepeatThatDoesNotReachTheMachineKeepsTheRecord() async throws {
+        useJournalOnDisk()
+        let first = try await screen(["inputId": "in-1", "text": "Fix the login"])
+        script.loseNextAnswer()
+        await workLocally(first)
+        script.refuse("start_thread", "not_available: the machine is offline")
+        await workLocally(first)
+        script.refuse("start_thread", nil)
+        await workLocally(first)
+        XCTAssertEqual(Set(startIDs).count, 1, "all three are the same command")
+        XCTAssertEqual(script.threads, 1)
+    }
+
     func testAnEditedAndReorderedQueueIsWhatStarts() async throws {
         let screen = try await screen(["inputId": "in-1", "text": "Fix the login"], after: [
             ["v": 1, "seq": 2, "at": "2026-12-23T01:00:01Z", "type": "input.accepted", "from": ["kind": "user"], "inputId": "in-2", "text": "Then add a test"],
