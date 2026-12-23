@@ -16,31 +16,32 @@ const usage = (...used: number[]): NonNullable<ServerProviderEntry["usage"]> => 
   windows: used.map((usedPercent, i) => ({ id: "w" + i, kind: "session", label: "W" + i, usedPercent, resetsAt: "2026-12-23T03:00:00.000Z" })),
 } as unknown as NonNullable<ServerProviderEntry["usage"]>);
 
+const BY_ORDER = { order: [] };
 describe("accounts of a provider", () => {
   it("numbers accounts in the saved order and leaves a single account without a number", () => {
     const entries = demo();
-    expect(accountIndexOf(entries, "codex", [])).toBe(1);
-    expect(accountIndexOf(entries, "codex-2", [])).toBe(2);
-    expect(accountIndexOf(entries, "codex-2", ["codex-2", "codex"])).toBe(1);
-    expect(accountIndexOf(entries, "cursor", [])).toBeUndefined();
+    expect(accountIndexOf(entries, "codex", BY_ORDER)).toBe(1);
+    expect(accountIndexOf(entries, "codex-2", BY_ORDER)).toBe(2);
+    expect(accountIndexOf(entries, "codex-2", { order: ["codex-2", "codex"] })).toBe(1);
+    expect(accountIndexOf(entries, "cursor", BY_ORDER)).toBeUndefined();
   });
 
   it("never treats two registry agents as accounts of one provider", () => {
     const entries = demo();
-    expect(ids(accountsOf(entries, byId(entries, "acp-kilo"), []))).toEqual(["acp-kilo"]);
+    expect(ids(accountsOf(entries, byId(entries, "acp-kilo"), BY_ORDER))).toEqual(["acp-kilo"]);
   });
 
   it("puts a paused account after the ones that are on, so the default is always usable", () => {
     const entries = demo().map((e) => (e.instanceId === "codex" ? { ...e, enabled: false } : e));
-    expect(ids(accountsOf(entries, byId(entries, "codex"), []))).toEqual(["codex-2", "codex"]);
-    expect(accountIndexOf(entries, "codex-2", [])).toBe(1);
+    expect(ids(accountsOf(entries, byId(entries, "codex"), BY_ORDER))).toEqual(["codex-2", "codex"]);
+    expect(accountIndexOf(entries, "codex-2", BY_ORDER)).toBe(1);
   });
 
   it("lists a switched-off built-in account only where it can be turned on again", () => {
     const entries = demo().map((e) => (e.instanceId === "codex" ? { ...e, enabled: false, probe: { ...e.probe, auth: { status: "unknown" as const } } } : e));
-    expect(ids(accountsOf(entries, byId(entries, "codex-2"), []))).toEqual(["codex-2"]);
-    expect(ids(accountsOf(entries, byId(entries, "codex-2"), [], { withBuiltIn: true }))).toEqual(["codex-2", "codex"]);
-    expect(accountIndexOf(entries, "codex-2", [])).toBeUndefined();
+    expect(ids(accountsOf(entries, byId(entries, "codex-2"), BY_ORDER))).toEqual(["codex-2"]);
+    expect(ids(accountsOf(entries, byId(entries, "codex-2"), BY_ORDER, { withBuiltIn: true }))).toEqual(["codex-2", "codex"]);
+    expect(accountIndexOf(entries, "codex-2", BY_ORDER)).toBeUndefined();
   });
 
   it("makes an account the default without moving other providers", () => {
@@ -64,7 +65,7 @@ describe("accounts of a provider", () => {
 
   it("offers the next account only when it is ready, has room and has the model", () => {
     const entries = demo();
-    const accounts = accountsOf(entries, byId(entries, "codex"), []);
+    const accounts = accountsOf(entries, byId(entries, "codex"), BY_ORDER);
     expect(nextOpenAccount(accounts, "codex", "gpt-6.1-sol", NOW)?.instanceId).toBe("codex-2");
     expect(nextOpenAccount(accounts, "codex", "only-here", NOW)).toBeNull();
     const change = (patch: object) => accounts.map((e) => (e.instanceId === "codex-2" ? { ...e, ...patch } : e));

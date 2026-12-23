@@ -196,6 +196,31 @@ export class FakeProviders {
     }
   }
 
+  /** What the host says about an account's ability to take work; undefined for a plain open one. */
+  setHealth(instanceId: string, accountHealth: ServerProviderEntry["accountHealth"]) {
+    const e = this.entry(instanceId);
+    if (!e) throw new Error(`No fake provider ${instanceId}`);
+    const { accountHealth: _before, ...rest } = e;
+    this.replace(accountHealth ? { ...rest, accountHealth } : rest);
+  }
+
+  rename(instanceId: string, name: string) {
+    const e = this.entry(instanceId);
+    if (!e) return;
+    const { displayName: _before, ...rest } = e;
+    this.replace(name ? { ...rest, displayName: name } : rest);
+  }
+
+  /** The host's answer to a sign-in on an account another entry already uses: refused, and signed out again. */
+  refuseSignIn(instanceId: string, siblingId: string) {
+    const e = this.entry(instanceId);
+    const alias = this.entry(siblingId)?.displayName;
+    if (!e) return;
+    this.replace({ ...e, authFlow: { instanceId, phase: "failed", flowId: e.authFlow?.flowId ?? null, authorizationUrl: null, expiresAt: null,
+      message: `This account is already signed in as ${alias ?? siblingId}. This entry was signed out again.`,
+      failure: { reason: "duplicate_account", instanceId: siblingId, ...(alias ? { alias } : {}) } } });
+  }
+
   /** Answers a provider command, or null when the frame is not one. */
   run(body: { type: string } & Record<string, unknown>): ProviderCommandOutcome | null {
     const f = body as ProviderCommandBody;

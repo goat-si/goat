@@ -29,7 +29,7 @@ import { cycleSpeed, persisted, resolveEffortTrack, resolveSpeed } from "./effor
 import { ComposerEffortPopover } from "./ComposerEffortPopover.tsx";
 import { ModelPicker } from "./deferredModelPicker.ts";
 import { accountIndexOf } from "./accounts.ts";
-import { useProviderOrder } from "./providerOrder.ts";
+import { useAccountView } from "./providerOrder.ts";
 import { StatusDot, needsYou } from "./modelPickerStatus.tsx";
 import { InfinityGlyph, SpeedGlyph } from "./composerGlyphs.tsx";
 
@@ -308,8 +308,9 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const logoSize = composer ? 13 : 16;
   const chipNeed = needsYou(entry);
   // The default account keeps the plain mark; another one carries its number, and its name joins the hint and the label.
-  const localOrder = useProviderOrder({ scoped: false }).order;
-  const accountIndex = accountIndexOf(entries, selection.instanceId, entriesOverride === undefined && contextMachine === null ? localOrder : []);
+  const owner = machine === undefined ? contextMachine : machine;
+  const accountView = useAccountView({ elsewhere: entriesOverride !== undefined || owner !== null, machine: owner }).view;
+  const accountIndex = accountIndexOf(entries, selection.instanceId, accountView);
   const otherAccount = accountIndex !== undefined && accountIndex > 1 && entry ? titleParts(entry).account ?? t("providers.detail.accountN", { count: accountIndex }) : null;
   const logo = (
     <span data-model-chip-logo="" style={{ alignItems: "center", display: "flex", flexShrink: 0, height: logoSize, justifyContent: "center", position: "relative", width: logoSize }}>
@@ -459,7 +460,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
             entries={entries}
             loaded={listed !== null}
             remote={entriesOverride !== undefined}
-            machine={machine === undefined ? contextMachine : machine}
+            machine={owner}
             onOpenProviders={onOpenProviders}
             selection={deferredSelection ?? selection}
             activeSelection={selection}

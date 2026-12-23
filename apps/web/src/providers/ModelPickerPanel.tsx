@@ -21,10 +21,10 @@ import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 import { findCatalogModel, type Selection } from "./defaultSelection.ts";
 import { FAINT, INK, MUTED, Logo, text } from "./ui.tsx";
 import { lockedProviderReason, matchesProviderLock, type ProviderLock } from "./lock.ts";
-import { useProviderOrder } from "./providerOrder.ts";
+import { useAccountView, useProviderOrder } from "./providerOrder.ts";
 import { ModelCapabilityPills, ProviderLoginBadge, translateTrait } from "./ModelCatalogBadges.tsx";
 import { localizeHostError } from "../i18n/hostErrors";
-import { accountGroupKey, accountsOf, orderWithDefault, usesApiKey } from "./accounts.ts";
+import { accountGroupKey, accountsOf, isPaused, usesApiKey } from "./accounts.ts";
 import { AccountMenu, AccountOverrideBar, AccountSwitcherPill, useAccountName, type AccountScope } from "./AccountSwitcher.tsx";
 import { NoProvidersPanel } from "./ModelPickerNoProviders.tsx";
 import type { PersistenceChoice } from "./PersistenceToggle.tsx";
@@ -76,13 +76,12 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
   // goat-si/goat#4257: the rail lists providers in the person's order from Settings > Providers (this machine's).
   const savedOrder = useProviderOrder({ scoped: false });
   const providerOrder = savedOrder.order;
+  // Accounts: one rail icon per driver, numbered and defaulted as the machine that owns them says. When it is not known
+  // which machine that is, they keep their built-in order and offer no "Set default".
+  const { view: accountView, setDefault: saveDefault } = useAccountView({ elsewhere: remote || machine !== null, machine });
   // Providers ruled out by a started thread's lock sort last and stay disabled with a clear reason.
-  const added = addedProviders(entries, [], [], providerOrder).filter((e) => e.enabled);
+  const added = addedProviders(entries, [], [], providerOrder).filter((e) => e.enabled && (e.instanceId === selection.instanceId || !isPaused(e, accountView)));
   const providers = [...added.filter((e) => matchesProviderLock(e, locked)), ...added.filter((e) => !matchesProviderLock(e, locked))];
-  // Accounts: one rail icon per driver. The order saved here is this machine's, so another machine's accounts keep their
-  // built-in order and offer no "Set default".
-  const elsewhere = remote || machine !== null;
-  const accountOrder = elsewhere ? [] : providerOrder;
   const accountName = useAccountName();
   const now = useMinuteNow();
   // The account whose list shows in each group, once the person switched it here.
@@ -92,8 +91,8 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
   const groups = [...new Set(providers.map(accountGroupKey))].flatMap((key) => {
     const first = providers.find((p) => accountGroupKey(p) === key);
     if (!first) return [];
-    const accounts = accountsOf(entries, first, accountOrder);
-    const on = accounts.filter((a) => a.enabled);
+    const accounts = accountsOf(entries, first, accountView);
+    const on = accounts.filter((a) => a.enabled && (a.instanceId === selection.instanceId || !isPaused(a, accountView)));
     const shown = on.find((a) => a.instanceId === viewed[key]) ?? on.find((a) => a.instanceId === selection.instanceId) ?? on[0] ?? first;
     return [{ key, accounts, shown }];
   });
@@ -198,7 +197,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
   const onAccount = (entry: ServerProviderEntry): Selection | null => {
     const same = findCatalogModel(entry.probe.models, selection.model);
     const model = same ?? entry.probe.models.find((m) => m.isDefault) ?? entry.probe.models[0];
-    if (!model || needsYou(entry) !== null) return null;
+    if (!model || needsYou(entry) !== null || isPaused(entry, accountView)) return null;
     return persisted({ instanceId: entry.instanceId, model: model.slug, ...(same && selection.options?.length ? { options: selection.options } : {}) }, model);
   };
   const activeGroup = !q && active !== "favorites" ? groups.find((g) => g.key === active) : undefined;
@@ -211,11 +210,10 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
     const next = onAccount(entry);
     if (next) onPick(next);
   };
-  const saveOrder = elsewhere ? null : savedOrder.save;
   const [orderError, setOrderError] = useState<string | null>(null);
-  const setDefault = saveOrder === null ? null : (entry: ServerProviderEntry) => {
+  const setDefault = saveDefault === null ? null : (entry: ServerProviderEntry) => {
     setOrderError(null);
-    void saveOrder(orderWithDefault(entries, entry.instanceId, accountOrder)).then(setOrderError);
+    void saveDefault(entries, entry).then(setOrderError);
   };
   // The bar shows only while the chosen model runs on an account other than the default.
   const chosenGroup = groupOf(selection.instanceId);
@@ -262,7 +260,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
                 <div style={{ alignItems: "center", display: "flex", gap: 6, justifyContent: "space-between" }}>
                   <div style={headerStyle}>{s.title}</div>
                   {activeGroup && activeGroup.accounts.length > 1 && s.entry ? (
-                    <AccountSwitcherPill account={s.entry} position={activeGroup.accounts.indexOf(s.entry) + 1} open={accountMenu} now={now} buttonRef={accountPill} onToggle={() => setAccountMenu((o) => !o)} />
+                    <AccountSwitcherPill account={s.entry} view={accountView} position={activeGroup.accounts.indexOf(s.entry) + 1} open={accountMenu} now={now} buttonRef={accountPill} onToggle={() => setAccountMenu((o) => !o)} />
                   ) : s.entry && !s.need ? <ProviderLoginBadge entry={s.entry} /> : null}
                 </div>
                 {s.handoffHint ? (
@@ -340,11 +338,11 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
         </div>
         {chosenAccount ? (
           <AccountOverrideBar name={accountName(chosenAccount, chosenAt + 1)} scope={accountScope}
-            onSaveDefault={setDefault && chosenAccount.enabled && !usesApiKey(chosenAccount) ? () => setDefault(chosenAccount) : null}
+            onSaveDefault={setDefault && !isPaused(chosenAccount, accountView) && !usesApiKey(chosenAccount) ? () => setDefault(chosenAccount) : null}
             onRevert={revertTo && chosenGroup ? () => { setViewed((v) => ({ ...v, [chosenGroup.key]: revertTo.instanceId })); onPick(revertTo); } : null} />
         ) : null}
         {accountMenu && activeGroup && activeGroup.accounts.length > 1 ? (
-          <AccountMenu accounts={activeGroup.accounts} active={activeGroup.shown.instanceId} now={now} buttonRef={accountPill}
+          <AccountMenu accounts={activeGroup.accounts} view={accountView} active={activeGroup.shown.instanceId} now={now} buttonRef={accountPill}
             onPick={(entry) => switchAccount(activeGroup.key, entry)} onSetDefault={setDefault}
             onClose={(refocus) => { setAccountMenu(false); if (refocus) accountPill.current?.focus(); }} />
         ) : null}

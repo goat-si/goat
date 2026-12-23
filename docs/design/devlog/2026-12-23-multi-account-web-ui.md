@@ -21,16 +21,28 @@ are separate branches. This stage works on a host without them.
   switch waits for the next one. Accounts billed per use are never offered.
 - `ProviderDetail.tsx` went from 999 lines to about 300 by moving whole sections into their own files.
 
-## Waiting for PR 1 and PR 2
+## On a host that keeps account settings (stage 2, on PR 2 head `a1709f82b4`)
 
-- `AccountPolicyRows.tsx` has the five policy rows with the PR 1 names. Nothing mounts them yet.
-- The rate-limit bar takes a paid choice (reset credit or paid API). Nothing passes one yet.
-- Credits, reset credits and `accountHealth` are read when the host sends them.
-- PR 1 leaves out settings at their default, so a missing field does not tell an older host from a default one. PR 2 adds the
-  protocol capability `multi_account_settings/1`. The policy rows show only on a host with it, and a missing field then means
-  the default.
-- `driverDefaultAccounts`, `providerAccountOrder` and `pausedAccounts` replace `providerOrder` and `enabled` in `accounts.ts`
-  and `ProviderDetail.tsx`.
+PR 2 was merged into this branch, because pushed branches are not rebased here (AGENTS.md).
+
+- **Capability:** `host_status.multiAccountSettings` decides. Without it everything above works as before. With it,
+  `hostAccounts.ts` reads the default, order, pauses and rules from the settings feed, where a missing field means the default.
+- **Edits:** default, order, pause and rename go out one entry at a time (`patch_provider_accounts`), in the order they were
+  clicked. They show at once and go back with the reason when refused. A pause leaves the account on and signed in.
+- **Another machine:** the picker, the composer mark and the limit bar read that machine's settings and change them there. A
+  machine that answers `remote_outdated` falls back to the older way and hides the rules.
+- **Order:** the default comes first, as in the host's own search. Moving an account into the first place makes it the
+  default. A paused account and an API key account cannot get there.
+- **Rules:** the notes say what the host does today. Automatic switching covers only work that names no account. With extra
+  credits off, a thread already on the account can still spend them, because the host refuses only a paused account by name.
+  `claudeOAuthUsageChecks` and `runningSessionSwitchPolicy` are saved and have no effect yet, and their notes say so.
+- **Health:** cards give the reason, the end of the limit and the appeal link. The picker shows a word in place of the
+  percentage. The list is not sent again when a limit ends, so a stated end that has passed counts as over.
+- **Repeated sign-in:** the dialog names the account that has it and starts a new sign-in in the same slot.
+- **Limit bar:** an API key account is offered as "Continue with paid API", never as the next account.
+- **New chats** start on the default account. The last-used model also remembered an account picked for one thread, which
+  moved the next new chat too.
+- No command redeems a reset credit yet, so the bar has no button for it. Cards show how many are left.
 
 ## Known limits
 
@@ -40,11 +52,13 @@ are separate branches. This stage works on a host without them.
 - OpenAI's terms prohibit getting around usage limits, and a search summary of Anthropic's policy describes a similar
   restriction (checked 2026-12-23). Owner decision 2026-12-23: keep the next-account button and the automatic switch. The
   switch is off by default and carries the terms notice. Choosing an account per thread stays the main way.
-- Another machine's accounts show in their built-in order in the model picker and have no Set default there. Settings has it.
+- The client cannot tell whether another machine is too old for the rules until that machine answers an edit, so they can show
+  for an older one. Its refusal is shown and the change goes back.
+- New bots still start on the first ready account, not on the default one.
 
 ## Proof
 
-- Component tests: `ProviderGlyph.accounts`, `accounts`, `ModelPicker.accounts`, `ProviderAccounts` in `apps/web/src/providers/`.
+- Component tests: `ProviderGlyph.accounts`, `accounts`, `ModelPicker.accounts`, `ProviderAccounts`, `HostAccounts` in `apps/web/src/providers/`.
 - Browser: `apps/web/e2e/multi-account.spec.ts`, Light and Dark, plus Korean at 768px.
 - Independent review of `2341dd556c5`: no P0, three P1, all fixed with tests.
 - Second review, of `f09126c575d`: the three P1 are fixed, two new P1 and two P2. A late clean-up could delete a newer

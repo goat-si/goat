@@ -9,8 +9,10 @@ import { useAction, useProviderCall, useProviderEntries } from "./context.tsx";
 import { CLOUD, DRIVERS } from "./catalogMeta.ts";
 import { headerLine, providerState, readyNote, title, titleParts, iconOf, warningNote } from "./view.ts";
 import { Button, DotMark, ErrorLine, FAINT, INK, Logo, MUTED, Row, Section, Toggle, text } from "./ui.tsx";
-import { accountsOf, editLanded, orderWithDefault, orderWithMove, withAccountEdits, withoutRefused, type AccountEdit, type ShownEdit } from "./accounts.ts";
+import type { ProviderAccountEdit } from "@goat2/contracts-rs";
+import { accountsOf, editLanded, isPaused, moveEdits, orderWithDefault, orderWithMove, withAccountEdits, withoutRefused, type AccountEdit, type ShownEdit } from "./accounts.ts";
 import { AccountCardList, type AccountCardActions } from "./AccountCardList.tsx";
+import { AccountPolicyRows } from "./AccountPolicyRows.tsx";
 import { AccountLogoutConfirm } from "./AccountLogoutConfirm.tsx";
 import { AccountSection } from "./AccountSection.tsx";
 import { AddAccountModal } from "./AddAccountModal.tsx";
@@ -70,7 +72,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
   const checking = act.busy === "refresh";
   // A settings write replaces the whole instance, so it starts from what the page shows, a rename on its way included.
   const setEnabled = (on: boolean) => {
-    if (several) { accountActions.onPause(e.instanceId, !on); return; }
+    if (several) { turnAccount(e.instanceId, on); return; }
     void act.run("toggle", async () => {
       await call("goat2.setProviderInstance", wireInstance(e, { enabled: on }));
       onKeptOff(e.instanceId, !on);
@@ -107,17 +109,26 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
   const open = [...edits].filter(([id, shown]) => !editLanded(entries.find((x) => x.instanceId === id), shown));
   if (open.length < edits.size) setEdits(new Map(open));
   const edited = withAccountEdits(entries, edits);
-  const accounts = e.driver === "acpRegistry" ? [] : accountsOf(edited, e, providerOrder.order, { withBuiltIn: true });
+  const accounts = e.driver === "acpRegistry" ? [] : accountsOf(edited, e, providerOrder, { withBuiltIn: true });
   const several = accounts.length > 1;
   const account = (instanceId: string) => edited.find((x) => x.instanceId === instanceId);
   const nameOf = (x: ServerProviderEntry) => titleParts(x).account ?? tr("providers.detail.accountN", { count: accounts.indexOf(x) + 1 });
   const leaving = signingOut === null ? undefined : account(signingOut);
   const saveOrder = providerOrder.save;
+  const savePolicy = providerOrder.accounts?.savePolicy ?? null;
   // The order shows at once too (useProviderOrder), so a second click never waits for the first one's answer.
   const reorder = (next: string[] | null) => {
     if (next === null || saveOrder === null) return;
     act.setError(null);
     void saveOrder(next).then((refused) => { if (refused !== null) act.setError(tr("providers.order.saveFailed", { error: refused })); });
+  };
+  const kept = providerOrder.accounts ?? null;
+  const editHost = kept?.edit ?? null;
+  /** Sends edits to a host that keeps the account settings; the hook shows them at once and takes a refused one back. */
+  const patchAccounts = (edits: readonly ProviderAccountEdit[] | null) => {
+    if (edits === null || editHost === null) return;
+    act.setError(null);
+    void editHost(e.driver, edits).then((refused) => { if (refused !== null) act.setError(refused); });
   };
   /** Sends one account's change; true when the host took it. */
   const editAccount = async (id: string, edit: AccountEdit): Promise<boolean> => {
@@ -125,7 +136,12 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
     if (!x) return false;
     act.setError(null);
     setEdits((m) => new Map(m).set(id, { edit: { ...m.get(id)?.edit, ...edit }, waiting: (m.get(id)?.waiting ?? 0) + 1, answered: null }));
-    return await call("goat2.setProviderInstance", wireInstance(x, edit)).then(() => {
+    // Only the name goes out where the host takes it alone, so a change made elsewhere at the same time stays.
+    const name = editHost !== null && edit.enabled === undefined ? edit.displayName : undefined;
+    const sent = editHost !== null && name !== undefined
+      ? editHost(x.driver, [{ kind: "set_display_name", instanceId: id, displayName: name }]).then((refused) => { if (refused !== null) throw new Error(refused); })
+      : call("goat2.setProviderInstance", wireInstance(x, edit));
+    return await sent.then(() => {
       const answered = latestEntries.current.find((y) => y.instanceId === id) ?? null;
       setEdits((m) => { const shown = m.get(id); return shown ? new Map(m).set(id, { ...shown, waiting: shown.waiting - 1, answered }) : m; });
       return true;
@@ -136,12 +152,22 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       return false;
     });
   };
+  const turnAccount = (id: string, on: boolean) => { void editAccount(id, { enabled: on }).then((took) => { if (took) onKeptOff(id, !on); }); };
   const accountActions: AccountCardActions = {
     onOpen: onSelect,
-    onSetDefault: saveOrder === null ? null : (id) => reorder(orderWithDefault(edited, id, providerOrder.order)),
-    onMove: saveOrder === null ? null : (id, step) => reorder(orderWithMove(edited, id, step, providerOrder.order)),
+    onSetDefault: kept ? (instanceId) => patchAccounts([{ kind: "set_default", instanceId }])
+      : saveOrder === null ? null : (id) => reorder(orderWithDefault(edited, id, providerOrder.order)),
+    onMove: kept ? (id, step) => patchAccounts(moveEdits(edited, id, step, providerOrder))
+      : saveOrder === null ? null : (id, step) => reorder(orderWithMove(edited, id, step, providerOrder.order)),
+    canMove: (id, step) => (kept ? moveEdits(edited, id, step, providerOrder) : orderWithMove(edited, id, step, providerOrder.order)) !== null,
     onRename: (id, displayName) => { void editAccount(id, { displayName }); },
-    onPause: (id, paused) => { void editAccount(id, { enabled: !paused }).then((took) => { if (took) onKeptOff(id, paused); }); },
+    onPause: (id, paused) => {
+      const x = account(id);
+      if (!x) return;
+      // An account turned off by the header switch, or by an earlier version's Pause, comes back with the same click.
+      if (!kept || (!paused && !x.enabled)) turnAccount(id, !paused);
+      if (kept && isPaused({ ...x, enabled: true }, providerOrder) !== paused) patchAccounts([{ kind: "set_paused", instanceId: id, paused }]);
+    },
     onSignOut: (id) => { act.setError(null); setSigningOut(id); },
   };
   const leaveAccount = async (id: string, how: "logout" | "delete") => {
@@ -196,7 +222,9 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       {state.need === "repair" && !state.busy ? <RepairCard e={e} onReinstall={e.setup?.canInstall ? install : null} busy={act.busy === "install"} /> : null}
       {state.need === "install" && !state.busy && e.enabled ? <InstallCard e={e} onInstall={e.setup?.canInstall ? install : null} busy={act.busy === "install"} /> : null}
       {e.install && (INSTALLING.has(e.install.phase) || e.install.phase === "failed") ? <InstallProgress e={e} onCancel={cancelInstall} onRetry={install} /> : null}
-      {several ? <AccountCardList accounts={accounts} current={e.instanceId} now={now} busy={act.busy !== null} actions={accountActions} /> : null}
+      {several ? <AccountCardList accounts={accounts} view={providerOrder} current={e.instanceId} now={now} busy={act.busy !== null || (kept !== null && editHost === null)} actions={accountActions} /> : null}
+      {kept && e.driver !== "acpRegistry" && e.probe.installed ? <AccountPolicyRows driver={e.driver} several={several} policy={kept.policy}
+        onChange={savePolicy ? (patch) => { act.setError(null); void savePolicy(patch).then((refused) => { if (refused !== null) act.setError(refused); }); } : null} /> : null}
       <AccountSection e={e} onAddAccount={e.driver === "acpRegistry" ? null : () => setAdding(true)} autoSignIn={signInAfterInstall}
         onSignOut={several ? () => accountActions.onSignOut(e.instanceId) : undefined} />
       {/* With several accounts the cards already show each one's limits. */}

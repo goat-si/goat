@@ -8,6 +8,8 @@ import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 export function isStartableProviderEntry(entry: ServerProviderEntry): boolean {
   if (!entry.enabled || !entry.probe.installed) return false;
   if (entry.probe.status === "disabled" || entry.probe.status === "error") return false;
+  // A paused account takes no new work.
+  if (entry.accountHealth?.closedReason === "paused") return false;
   const st = providerState(entry);
   return st.busy === null && st.need !== "sign-in" && st.need !== "install" && st.need !== "repair";
 }

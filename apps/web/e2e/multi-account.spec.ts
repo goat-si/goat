@@ -6,7 +6,7 @@ import { expect, test, type Page } from "@playwright/test";
 test.use({ deviceScaleFactor: 2 });
 
 const SHOTS = process.env.GOAT2_SHOTS_DIR ?? "e2e/.results/shots";
-type Win = { __goat2Fake: { received: Array<Record<string, unknown>> }; __goat2FakeProviders: { setUsage(id: string, usage: unknown): void; completeAuth(id: string, email: string): void } };
+type Win = { __goat2Fake: { received: Array<Record<string, unknown>> }; __goat2FakeProviders: { setUsage(id: string, usage: unknown): void; completeAuth(id: string, email: string): void; refuseSignIn(id: string, sibling: string): void; setHealth(id: string, health: unknown): void } };
 const sent = (page: Page, type: string) => page.evaluate((t) => (window as unknown as Win).__goat2Fake.received.filter((f) => f.type === t), type);
 
 async function open(page: Page, scene: string, scheme: "light" | "dark") {
@@ -60,7 +60,8 @@ for (const scheme of ["light", "dark"] as const) {
     // One click makes the other account the default; the thread itself stays where it is.
     await picker.locator("[data-account-pill]").click();
     await picker.locator('[data-account-menu-row="codex-2"] [data-account-set-default]').click();
-    expect(await sent(page, "update_settings")).toEqual([expect.objectContaining({ providerOrder: expect.arrayContaining(["codex-2", "codex"]) })]);
+    expect(await sent(page, "patch_provider_accounts")).toEqual([expect.objectContaining({ driver: "codex", edit: { kind: "set_default", instanceId: "codex-2" } })]);
+    expect(await sent(page, "update_settings")).toEqual([]);
     await expect(menu.locator("[data-account-menu-row]").first()).toHaveAttribute("data-account-menu-row", "codex-2");
   });
 
@@ -95,6 +96,23 @@ for (const scheme of ["light", "dark"] as const) {
     await page.mouse.move(5, 5);
     await main.screenshot({ path: SHOTS + "/cards-" + scheme + ".png" });
 
+    // A limit the host reports, a pause that keeps the sign-in, and the rules, each saved with one click.
+    await page.evaluate(() => {
+      (window as unknown as Win).__goat2FakeProviders.setHealth("codex-2", { status: "cooldown", closedReason: "quota_exhausted", cooldownUntil: new Date(Date.now() + 2.5 * 3_600_000).toISOString() });
+    });
+    await expect(main.locator('[data-account-card="codex-2"] [data-account-health]')).toContainText("This account's limit is used up.");
+    await main.getByRole("button", { name: "Pause Personal" }).click();
+    await expect(main.locator('[data-account-card="codex"]')).toContainText("Paused");
+    const rules = main.locator("[data-account-policy]");
+    await rules.getByRole("switch", { name: "Allow Codex extra credits" }).click();
+    await expect(rules.getByRole("switch", { name: "Allow Codex extra credits" })).toBeChecked();
+    expect(await sent(page, "update_settings")).toEqual([expect.objectContaining({ codexAllowExtraCredits: true })]);
+    await rules.scrollIntoViewIfNeeded();
+    await page.mouse.move(5, 5);
+    await main.screenshot({ path: SHOTS + "/rules-" + scheme + ".png" });
+    await main.getByRole("button", { name: "Resume Personal" }).click();
+    expect(await sent(page, "set_provider_instance")).toEqual([]);
+
     await main.getByRole("button", { name: "Sign out of Work only" }).click();
     const leave = page.getByRole("alertdialog");
     await expect(leave.getByRole("button", { name: "Cancel" })).toBeFocused();
@@ -112,6 +130,13 @@ for (const scheme of ["light", "dark"] as const) {
     const signIn = page.getByRole("dialog", { name: "Sign in to Side" });
     await expect(signIn.getByRole("button", { name: "Copy sign-in link" })).toBeVisible();
     await page.screenshot({ path: SHOTS + "/add-sign-in-" + scheme + ".png" });
+    // The host refuses an account another entry uses: the dialog names it and offers a new link in the same place.
+    await page.evaluate(() => { (window as unknown as Win).__goat2FakeProviders.refuseSignIn("codex-3", "codex-2"); });
+    const repeat = page.getByRole("dialog", { name: "This account is already here" });
+    await expect(repeat).toContainText("Work uses the same sign-in");
+    await page.screenshot({ path: SHOTS + "/add-duplicate-" + scheme + ".png" });
+    await repeat.getByRole("button", { name: "Use a different account" }).click();
+    await expect(signIn.getByRole("button", { name: "Copy sign-in link" })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(signIn).toHaveCount(0);
     await expect(main.locator("[data-account-card]")).toHaveCount(2);

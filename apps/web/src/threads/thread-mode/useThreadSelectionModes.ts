@@ -7,7 +7,9 @@ import { useNewThreadTarget } from "../../surfaces.threadColumn.ts";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../../host/wire.ts";
 import { startableSelection, useThreadModelChange, type Selection } from "../../providers/ModelChip.tsx";
+import { onDefaultAccount } from "../../providers/accounts.ts";
 import { useProviderLock } from "../../providers/lock.ts";
+import { useProviderOrder } from "../../providers/providerOrder.ts";
 import { interactionModeAvailable } from "../planMode.ts";
 import { selectionForMachine } from "../newThreadRemote.ts";
 import type { ThreadColumnRun, ThreadMachineArg, ThreadProviderEntries } from "./threadColumnHelpers.ts";
@@ -32,13 +34,16 @@ export function useThreadModelSelection({ card, newTarget, providerEntries }: {
   const lastUsedModel = useLastUsedModelSelection();
   const welcome = useWelcomeDefault();
   const savedDefault = welcome ? withoutPersistence(welcome) : null;
-  const localNewChatFallback: Selection | null = newTarget.machine
+  // The last-used model may have run on an account picked for one thread only; a new chat starts on the default account.
+  const accountView = useProviderOrder({ scoped: false });
+  const preselected: Selection | null = newTarget.machine
     ? null
     : lastUsedModel && (providerEntries === null || startableSelection(lastUsedModel, providerEntries, null).ok)
       ? lastUsedModel
       : savedDefault && (providerEntries === null || startableSelection(savedDefault, providerEntries, null).ok)
         ? savedDefault
         : firstHealthyProviderSelection(providerEntries);
+  const localNewChatFallback = preselected && onDefaultAccount(preselected, providerEntries, accountView);
   const newSelection =
     selectionForMachine(pickedNewSelection, selectionMachine, providerEntries, !card && newTarget.machine !== null, localNewChatFallback ?? savedDefault) ??
     (newTarget.machine ? null : localNewChatFallback);

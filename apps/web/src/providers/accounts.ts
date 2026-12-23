@@ -1,11 +1,25 @@
-// The accounts of one provider: every instance of a driver, numbered in the person's provider order (host setting
-// providerOrder). The first account that is on is the default (#1): the picker opens on it and its logo carries no
-// number. This is the one place that decides numbering and the default, so a host that later states them itself changes
-// only this file. A registry agent is one provider each, never an account of another agent.
+// The accounts of one provider: every instance of a driver, numbered with the default account first (#1, whose logo carries
+// no number). A host that keeps account settings (hostAccounts.ts) names the default, the order of the others and the
+// paused ones. On an older host the person's provider order decides, the first account that is on is the default, and an
+// account pauses by being off. A registry agent is one provider each, never an account of another agent.
+import type { ProviderAccountEdit } from "@goat2/contracts-rs";
 import { resolveProviderLoginState } from "@goat2/client";
 import { isStartableProviderEntry } from "./defaultSelection.ts";
 import { addedProviders, isUnserved, moveProvider } from "./view.ts";
+import type { AccountPrefs } from "./hostAccounts.ts";
 import type { ServerProviderEntry } from "./wire.ts";
+
+/** What decides numbering, the default and pauses (ProviderOrderState has both). */
+export interface AccountView {
+  readonly order: ReadonlyArray<string>;
+  readonly accounts?: AccountPrefs | null;
+}
+/** Another machine's accounts while its settings are unknown: the built-in order. */
+export const NO_ACCOUNT_VIEW: AccountView = { order: [], accounts: null };
+
+/** Whether no new work may start on the account. */
+export const isPaused = (e: ServerProviderEntry, view: AccountView): boolean =>
+  !e.enabled || (view.accounts ? view.accounts.paused[e.driver]?.includes(e.instanceId) === true : e.accountHealth?.closedReason === "paused");
 
 /** Drivers whose host sign-in offers an API key under the method id "api-key" (goat2-engine-* auth.rs). */
 export const API_KEY_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent", "cursor", "grok"]);
@@ -72,11 +86,16 @@ const isAccount = (e: ServerProviderEntry) =>
 export function accountsOf(
   entries: ReadonlyArray<ServerProviderEntry>,
   e: Pick<ServerProviderEntry, "driver" | "instanceId">,
-  order: ReadonlyArray<string>,
+  view: AccountView,
   { withBuiltIn = false }: { readonly withBuiltIn?: boolean } = {},
 ): ServerProviderEntry[] {
   const key = accountGroupKey(e);
-  const at = new Map(fullProviderOrder(entries, order).map((id, i) => [id, i] as const));
+  const prefs = view.accounts;
+  // The host's own search order (account_health.rs choose): the default, the person's order, then the list as it is.
+  const ranked = prefs
+    ? [prefs.defaults[e.driver] ?? e.driver, ...(prefs.order[e.driver] ?? []), ...entries.map((x) => x.instanceId)]
+    : fullProviderOrder(entries, view.order);
+  const at = new Map([...new Set(ranked)].map((id, i) => [id, i] as const));
   return entries
     .filter((x) => accountGroupKey(x) === key && (isAccount(x) || (withBuiltIn && !isUnserved(x))))
     .sort((a, b) => Number(b.enabled) - Number(a.enabled) || (at.get(a.instanceId) ?? 0) - (at.get(b.instanceId) ?? 0));
@@ -86,11 +105,11 @@ export function accountsOf(
 export function accountIndexOf(
   entries: ReadonlyArray<ServerProviderEntry>,
   instanceId: string,
-  order: ReadonlyArray<string>,
+  view: AccountView,
 ): number | undefined {
   const entry = entries.find((e) => e.instanceId === instanceId);
   if (!entry) return undefined;
-  const accounts = accountsOf(entries, entry, order);
+  const accounts = accountsOf(entries, entry, view);
   return accounts.length < 2 ? undefined : accounts.indexOf(entry) + 1;
 }
 
@@ -102,7 +121,7 @@ export function orderWithDefault(
 ): string[] {
   const ids = fullProviderOrder(entries, order);
   const entry = entries.find((e) => e.instanceId === instanceId);
-  const first = entry ? accountsOf(entries, entry, order)[0] : undefined;
+  const first = entry ? accountsOf(entries, entry, { order })[0] : undefined;
   return first ? moveProvider(ids, instanceId, ids.indexOf(first.instanceId)) : ids;
 }
 
@@ -115,11 +134,33 @@ export function orderWithMove(
 ): string[] | null {
   const entry = entries.find((e) => e.instanceId === instanceId);
   if (!entry) return null;
-  const accounts = accountsOf(entries, entry, order);
+  const accounts = accountsOf(entries, entry, { order });
   const neighbour = accounts[accounts.indexOf(entry) + step];
   if (!neighbour || neighbour.enabled !== entry.enabled) return null;
   const ids = fullProviderOrder(entries, order);
   return moveProvider(ids, instanceId, ids.indexOf(neighbour.instanceId));
+}
+
+/** The host edits that move an account one place among its own; null where it cannot go. The first place is the default,
+ * so a move into or out of it changes the default too, which an API key or a paused account never becomes this way. */
+export function moveEdits(
+  entries: ReadonlyArray<ServerProviderEntry>,
+  instanceId: string,
+  step: -1 | 1,
+  view: AccountView,
+): ProviderAccountEdit[] | null {
+  const entry = entries.find((e) => e.instanceId === instanceId);
+  if (!entry) return null;
+  const accounts = accountsOf(entries, entry, view);
+  const at = accounts.indexOf(entry);
+  const neighbour = accounts[at + step];
+  if (!neighbour || neighbour.enabled !== entry.enabled) return null;
+  const next = accounts.map((a, i) => (i === at ? neighbour : i === at + step ? entry : a));
+  const first = next[0];
+  if (!first) return null;
+  const order: ProviderAccountEdit = { kind: "set_order", instanceIds: next.map((a) => a.instanceId) };
+  if (first === accounts[0]) return [order];
+  return isPaused(first, view) || usesApiKey(first) ? null : [{ kind: "set_default", instanceId: first.instanceId }, order];
 }
 
 /** The room left in the account's tightest limit, 0 to 100; null when the host has no current number. */
@@ -132,30 +173,28 @@ export function accountRemaining(e: ServerProviderEntry, now: number): number | 
   return left.length > 0 ? Math.min(...left) : null;
 }
 
-/** Fields the multi-account host adds to the provider list (PR 1 contract); absent on a host without them. */
-type AccountUsage = NonNullable<ServerProviderEntry["usage"]> & {
-  readonly credits?: { readonly hasCredits: boolean; readonly unlimited: boolean; readonly balance?: string | null };
-  readonly resetCredits?: { readonly availableCount: number };
-};
-type AccountEntry = ServerProviderEntry & {
-  readonly accountHealth?: { readonly status: "open" | "cooldown" | "creditsActive" | "closed"; readonly duplicateOfInstanceId?: string };
-};
-const usageOf = (e: ServerProviderEntry): AccountUsage | undefined => e.usage;
-const healthOf = (e: AccountEntry) => e.accountHealth;
-
 /** The account's purchased credits, or null when it has none or the host does not say. */
 export function accountCredits(e: ServerProviderEntry) {
-  const credits = usageOf(e)?.credits;
+  const credits = e.usage?.credits;
   return credits && (credits.hasCredits || credits.unlimited) ? credits : null;
 }
 
 /** Limit resets the account can still spend. */
-export const accountResetCredits = (e: ServerProviderEntry): number => usageOf(e)?.resetCredits?.availableCount ?? 0;
+export const accountResetCredits = (e: ServerProviderEntry): number => e.usage?.resetCredits?.availableCount ?? 0;
 
-/** Whether the host holds the account back now: cooling down after a limit, or closed by the provider. */
-const heldBack = (e: ServerProviderEntry): boolean => { const s = healthOf(e)?.status; return s === "cooldown" || s === "closed"; };
+/** Whether the host holds the account back now: cooling down after a limit, or closed. The list is not sent again when a
+ * limit ends, so a stated end that has passed counts as over. */
+export function heldBack(e: ServerProviderEntry, now: number): boolean {
+  const health = e.accountHealth;
+  if (health?.status !== "cooldown" && health?.status !== "closed") return false;
+  return !(health.cooldownUntil !== undefined && Date.parse(health.cooldownUntil) <= now);
+}
 
 export const usesApiKey = (e: ServerProviderEntry): boolean => resolveProviderLoginState(e) === "api_key";
+
+const canTakeOver = (e: ServerProviderEntry, current: string, model: string, now: number, view: AccountView) =>
+  e.instanceId !== current && isStartableProviderEntry(e) && !isPaused(e, view) && !heldBack(e, now) &&
+  e.probe.models.some((m) => m.slug === model || m.aliases?.includes(model) === true);
 
 /** The next account a limited thread can move to: ready to run, not known to be out of room, not billed per use, and
  * offering the model. */
@@ -164,10 +203,23 @@ export function nextOpenAccount(
   current: string,
   model: string,
   now: number,
+  view: AccountView = NO_ACCOUNT_VIEW,
 ): ServerProviderEntry | null {
-  return accounts.find((e) =>
-    e.instanceId !== current && isStartableProviderEntry(e) && !heldBack(e) && !usesApiKey(e) && accountRemaining(e, now) !== 0 &&
-    e.probe.models.some((m) => m.slug === model || m.aliases?.includes(model) === true)) ?? null;
+  return accounts.find((e) => canTakeOver(e, current, model, now, view) && !usesApiKey(e) && accountRemaining(e, now) !== 0) ?? null;
+}
+
+/** An account of the same provider that bills per use and can run the model: a way on only when the person picks it. */
+export function paidAccount(accounts: ReadonlyArray<ServerProviderEntry>, current: string, model: string, now: number, view: AccountView): ServerProviderEntry | null {
+  return accounts.find((e) => canTakeOver(e, current, model, now, view) && usesApiKey(e)) ?? null;
+}
+
+/** A new thread's pre-selected model on the provider's default account: an account picked for one thread stays there. */
+export function onDefaultAccount<S extends { readonly instanceId: string; readonly model: string }>(selection: S, entries: ReadonlyArray<ServerProviderEntry> | null, view: AccountView): S {
+  const entry = entries?.find((e) => e.instanceId === selection.instanceId);
+  if (!entries || !entry) return selection;
+  const first = accountsOf(entries, entry, view)[0];
+  if (!first || first === entry || isPaused(first, view) || !isStartableProviderEntry(first)) return selection;
+  return first.probe.models.some((m) => m.slug === selection.model || m.aliases?.includes(selection.model) === true) ? { ...selection, instanceId: first.instanceId } : selection;
 }
 
 /**
@@ -175,7 +227,7 @@ export function nextOpenAccount(
  * and kind match, which two workspaces of one person can also do, so the person decides. No address is never a match.
  */
 export function duplicateAccountOf(entries: ReadonlyArray<ServerProviderEntry>, e: ServerProviderEntry): { readonly entry: ServerProviderEntry; readonly certain: boolean } | null {
-  const stated = healthOf(e)?.duplicateOfInstanceId;
+  const stated = e.accountHealth?.duplicateOfInstanceId;
   const original = stated === undefined ? undefined : entries.find((x) => x.instanceId === stated);
   if (original) return { entry: original, certain: true };
   const email = e.probe.auth.email?.trim().toLowerCase();

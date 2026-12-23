@@ -1,21 +1,12 @@
-// How GOAT may move between accounts by itself: one inline row per choice, saved with one click. A row shows only when the
-// host states that setting, so nothing here is a switch without an effect. Names follow HostSettings.
+// What the host may do between accounts by itself: one inline row per choice, saved with one click. Shown only for a host
+// that keeps these settings (hostAccounts.ts). A choice the host stores without acting on it yet says so in its note.
 import type { ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
-import { Toggle } from "./ui.tsx";
+import type { AccountPolicy } from "./hostAccounts.ts";
+import { Section, Toggle } from "./ui.tsx";
 import "./accounts.css";
 
-export const RUNNING_SWITCH_CHOICES = ["ask", "restart", "keep"] as const;
-export type RunningSessionSwitchPolicy = (typeof RUNNING_SWITCH_CHOICES)[number];
-
-export interface AccountPolicy {
-  readonly automaticAccountSwitching?: boolean;
-  readonly excludeApiKeysFromAutoSwitch?: boolean;
-  readonly codexAllowExtraCredits?: boolean;
-  /** Off is "passive only": limits come from normal use, never from a request GOAT sends to check them. */
-  readonly claudeOAuthUsageChecks?: boolean;
-  readonly runningSessionSwitchPolicy?: RunningSessionSwitchPolicy;
-}
+const RUNNING_SWITCH_CHOICES = ["ask", "restart", "keep"] as const;
 
 const RUNNING_LABEL = {
   ask: "providers.policy.runningAsk",
@@ -23,46 +14,38 @@ const RUNNING_LABEL = {
   keep: "providers.policy.runningKeep",
 } as const;
 
-export function AccountPolicyRows({ driver, policy, onChange }: {
+export function AccountPolicyRows({ driver, several, policy, onChange }: {
   readonly driver: string;
+  /** With one account only its own spending is a choice. */
+  readonly several: boolean;
   readonly policy: AccountPolicy;
-  /** Saves one setting; the caller shows it at once and puts it back when the host refuses. */
-  readonly onChange: (patch: AccountPolicy) => void;
+  /** Saves one setting, which shows at once and goes back when the host refuses; null while it cannot be saved. */
+  readonly onChange: ((patch: Partial<AccountPolicy>) => void) | null;
 }) {
   const t = useWebT();
-  const auto = policy.automaticAccountSwitching;
-  const running = policy.runningSessionSwitchPolicy;
+  if (!several && driver !== "codex") return null;
+  const row = (key: Exclude<keyof AccountPolicy, "runningSessionSwitchPolicy">, label: string, note: string, inverted = false) => (
+    <PolicyRow label={label} note={note}>
+      <Toggle on={policy[key] !== inverted} disabled={onChange === null} label={label} onChange={(on) => onChange?.({ [key]: on !== inverted })} />
+    </PolicyRow>
+  );
   return (
-    <div data-account-policy="">
-      {auto === undefined ? null : (
-        <PolicyRow label={t("providers.policy.autoSwitch")} note={t("providers.policy.autoSwitchTerms")}>
-          <Toggle on={auto} label={t("providers.policy.autoSwitch")} onChange={(on) => onChange({ automaticAccountSwitching: on })} />
-        </PolicyRow>
-      )}
-      {policy.excludeApiKeysFromAutoSwitch === undefined ? null : (
-        <PolicyRow label={t("providers.policy.excludeApiKeys")} note={t("providers.policy.excludeApiKeysNote")}>
-          <Toggle on={policy.excludeApiKeysFromAutoSwitch} disabled={auto !== true} label={t("providers.policy.excludeApiKeys")} onChange={(on) => onChange({ excludeApiKeysFromAutoSwitch: on })} />
-        </PolicyRow>
-      )}
-      {driver !== "codex" || policy.codexAllowExtraCredits === undefined ? null : (
-        <PolicyRow label={t("providers.policy.extraCredits")} note={t("providers.policy.extraCreditsNote")}>
-          <Toggle on={policy.codexAllowExtraCredits} label={t("providers.policy.extraCredits")} onChange={(on) => onChange({ codexAllowExtraCredits: on })} />
-        </PolicyRow>
-      )}
-      {driver !== "claudeAgent" || policy.claudeOAuthUsageChecks === undefined ? null : (
-        <PolicyRow label={t("providers.policy.passiveOnly")} note={t("providers.policy.passiveOnlyNote")}>
-          <Toggle on={!policy.claudeOAuthUsageChecks} label={t("providers.policy.passiveOnly")} onChange={(on) => onChange({ claudeOAuthUsageChecks: !on })} />
-        </PolicyRow>
-      )}
-      {running === undefined ? null : (
-        <PolicyRow label={t("providers.policy.running")} note={t("providers.policy.runningNote")}>
-          <select aria-label={t("providers.policy.running")} value={running}
-            onChange={(event) => { const next = RUNNING_SWITCH_CHOICES.find((x) => x === event.target.value); if (next) onChange({ runningSessionSwitchPolicy: next }); }}>
-            {RUNNING_SWITCH_CHOICES.map((x) => <option key={x} value={x}>{t(RUNNING_LABEL[x])}</option>)}
-          </select>
-        </PolicyRow>
-      )}
-    </div>
+    <Section title={t("providers.policy.title")}>
+      <div data-account-policy="">
+        {several ? row("automaticAccountSwitching", t("providers.policy.autoSwitch"), t("providers.policy.autoSwitchTerms")) : null}
+        {several ? row("excludeApiKeysFromAutoSwitch", t("providers.policy.excludeApiKeys"), t("providers.policy.excludeApiKeysNote")) : null}
+        {driver === "codex" ? row("codexAllowExtraCredits", t("providers.policy.extraCredits"), t("providers.policy.extraCreditsNote")) : null}
+        {several && driver === "claudeAgent" ? row("claudeOAuthUsageChecks", t("providers.policy.passiveOnly"), t("providers.policy.passiveOnlyNote"), true) : null}
+        {several ? (
+          <PolicyRow label={t("providers.policy.running")} note={t("providers.policy.runningNote")}>
+            <select aria-label={t("providers.policy.running")} value={policy.runningSessionSwitchPolicy} disabled={onChange === null}
+              onChange={(event) => { const next = RUNNING_SWITCH_CHOICES.find((x) => x === event.target.value); if (next) onChange?.({ runningSessionSwitchPolicy: next }); }}>
+              {RUNNING_SWITCH_CHOICES.map((x) => <option key={x} value={x}>{t(RUNNING_LABEL[x])}</option>)}
+            </select>
+          </PolicyRow>
+        ) : null}
+      </div>
+    </Section>
   );
 }
 

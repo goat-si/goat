@@ -23,6 +23,9 @@ function formatResetCountdown(tr: Translate, deltaMs: number): string {
   return hours > 0 ? tr("providers.usage.resetsDaysHours", { days, hours }) : tr("providers.usage.resetsDays", { days });
 }
 
+/** "Resets in 3h", for a limit that ends later. */
+export const resetNote = (tr: Translate, resetMs: number, now: number): string => formatResetCountdown(tr, resetMs - now);
+
 function formatUsageResetNote(tr: Translate, resetMs: number | null, now: number, stale: boolean): string | null {
   if (resetMs === null) return stale ? tr("providers.usage.stale") : null;
   const resetText = resetMs <= now ? tr("providers.usage.resetting") : formatResetCountdown(tr, resetMs - now);

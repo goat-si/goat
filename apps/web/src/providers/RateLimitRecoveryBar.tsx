@@ -4,8 +4,9 @@ import { useState, type MouseEvent } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { useMinuteNow } from "../mux/minuteNow.ts";
-import { accountsOf, nextOpenAccount } from "./accounts.ts";
-import { useProviderOrder } from "./providerOrder.ts";
+import type { MachineRef } from "@goat2/contracts-rs";
+import { accountsOf, nextOpenAccount, paidAccount } from "./accounts.ts";
+import { useAccountView } from "./providerOrder.ts";
 import type { Selection } from "./defaultSelection.ts";
 import { titleParts } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
@@ -44,13 +45,13 @@ export function RateLimitRecoveryBar({ label, detail, nextAccount, onOtherProvid
 }
 
 /** The bar for one thread: finds the next account with room and moves only this thread to it. */
-export function ThreadRateLimitRecovery({ label, detail, selection, entries, remote, running, onChange, onDefer, onOtherProvider }: {
+export function ThreadRateLimitRecovery({ label, detail, selection, entries, machine, running, onChange, onDefer, onOtherProvider }: {
   readonly label: string;
   readonly detail: string;
   readonly selection: Selection | null;
   readonly entries: ReadonlyArray<ServerProviderEntry> | null;
-  /** The thread runs on another machine, whose provider order this window does not read. */
-  readonly remote: boolean;
+  /** The other machine the thread runs on, whose accounts these are; null for this one. */
+  readonly machine: MachineRef | null;
   /** A turn is running: the switch waits for the next one, as a pick in the model picker does. */
   readonly running: boolean;
   readonly onChange: ((selection: Selection) => void) | null;
@@ -58,15 +59,18 @@ export function ThreadRateLimitRecovery({ label, detail, selection, entries, rem
   readonly onOtherProvider: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
   const t = useWebT();
-  const order = useProviderOrder({ scoped: false }).order;
+  const { view } = useAccountView({ elsewhere: machine !== null, machine });
   const now = useMinuteNow();
   const [waitingFor, setWaitingFor] = useState<string | null>(null);
   // The message names the limit that was hit, so it is done with once the person moved on, on whichever account.
   const key = [label, detail].join("/");
   if (waitingFor === key) return null;
   const current = entries?.find((e) => e.instanceId === selection?.instanceId);
-  const accounts = entries && current ? accountsOf(entries, current, remote ? [] : order) : [];
-  const next = selection && onChange ? nextOpenAccount(accounts, selection.instanceId, selection.model, now) : null;
+  const accounts = entries && current ? accountsOf(entries, current, view) : [];
+  const next = selection && onChange ? nextOpenAccount(accounts, selection.instanceId, selection.model, now, view) : null;
+  // An API key account bills per use, so it is its own choice and never the "next account".
+  const paid = selection && onChange ? paidAccount(accounts, selection.instanceId, selection.model, now, view) : null;
+  const moveTo = (instanceId: string) => { if (!selection || !onChange) return; setWaitingFor(key); (running ? onDefer : onChange)({ ...selection, instanceId }); };
   return (
     <RateLimitRecoveryBar
       label={label}
@@ -74,9 +78,10 @@ export function ThreadRateLimitRecovery({ label, detail, selection, entries, rem
       nextAccount={accounts.length < 2 || !onChange ? null : next && selection
         ? {
             name: titleParts(next).account ?? t("providers.detail.accountN", { count: accounts.indexOf(next) + 1 }),
-            onUse: () => { setWaitingFor(key); (running ? onDefer : onChange)({ ...selection, instanceId: next.instanceId }); },
+            onUse: () => moveTo(next.instanceId),
           }
         : "none"}
+      paid={paid ? { kind: "paid-api", onUse: () => moveTo(paid.instanceId) } : null}
       onOtherProvider={onChange ? onOtherProvider : null}
       onWait={() => setWaitingFor(key)}
     />

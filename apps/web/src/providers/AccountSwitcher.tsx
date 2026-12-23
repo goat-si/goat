@@ -4,11 +4,12 @@
 import type { KeyboardEvent, RefObject } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { accountRemaining, usesApiKey } from "./accounts.ts";
+import { accountStatus } from "./accountHealth.tsx";
+import { accountRemaining, isPaused, usesApiKey, type AccountView } from "./accounts.ts";
 import { CaretGlyph, CheckGlyph } from "./composerGlyphs.tsx";
 import { moveFocus } from "./composerChoices.tsx";
 import { DotMark } from "./ui.tsx";
-import { providerState, titleParts } from "./view.ts";
+import { titleParts } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 import "./accounts.css";
 
@@ -20,8 +21,9 @@ export function useAccountName() {
   return (e: ServerProviderEntry, position: number) => titleParts(e).account ?? t("providers.detail.accountN", { count: position });
 }
 
-export function AccountSwitcherPill({ account, position, open, now, buttonRef, onToggle }: {
+export function AccountSwitcherPill({ account, view, position, open, now, buttonRef, onToggle }: {
   readonly account: ServerProviderEntry;
+  readonly view: AccountView;
   readonly position: number;
   readonly open: boolean;
   readonly now: number;
@@ -30,25 +32,27 @@ export function AccountSwitcherPill({ account, position, open, now, buttonRef, o
 }) {
   const t = useWebT();
   const name = useAccountName()(account, position);
-  const left = accountRemaining(account, now);
+  const status = accountStatus(t, account, view, now);
+  const left = status.word === null ? accountRemaining(account, now) : null;
   return (
     <button ref={buttonRef} type="button" data-account-pill="" aria-haspopup="menu" aria-expanded={open}
-      aria-label={[t("providers.account.switchAria", { provider: titleParts(account).name, account: name }), left === null ? null : t("providers.usage.left", { percent: left })].filter(Boolean).join(", ")}
+      aria-label={[t("providers.account.switchAria", { provider: titleParts(account).name, account: name }), status.word, left === null ? null : t("providers.usage.left", { percent: left })].filter(Boolean).join(", ")}
       onClick={onToggle}>
-      <DotMark dot={providerState(account).dot} />
+      <DotMark dot={status.dot} />
       <span data-account-pill-name="">{name}</span>
-      {left === null ? null : <span data-account-left="">{left}%</span>}
+      {status.word ? <span data-account-left="">{status.word}</span> : left === null ? null : <span data-account-left="">{left}%</span>}
       <CaretGlyph />
     </button>
   );
 }
 
-export function AccountMenu({ accounts, active, now, onPick, onSetDefault, onClose, buttonRef }: {
+export function AccountMenu({ accounts, view, active, now, onPick, onSetDefault, onClose, buttonRef }: {
   readonly accounts: ReadonlyArray<ServerProviderEntry>;
+  readonly view: AccountView;
   readonly active: string;
   readonly now: number;
   readonly onPick: (e: ServerProviderEntry) => void;
-  /** Null while the order cannot be saved, or for another machine's accounts. */
+  /** Null while the default cannot be saved. */
   readonly onSetDefault: ((e: ServerProviderEntry) => void) | null;
   readonly onClose: (refocus: boolean) => void;
   readonly buttonRef: RefObject<HTMLButtonElement | null>;
@@ -75,19 +79,20 @@ export function AccountMenu({ accounts, active, now, onPick, onSetDefault, onClo
       {accounts.map((e, i) => {
         const name = nameOf(e, i + 1);
         const left = accountRemaining(e, now);
-        const state = providerState(e);
+        const status = accountStatus(t, e, view, now);
+        const paused = isPaused(e, view);
         const on = e.instanceId === active;
         return (
           <div key={e.instanceId} role="none" data-account-menu-row={e.instanceId}>
-            <button type="button" role="menuitemradio" aria-checked={on} data-choice-row={e.instanceId} tabIndex={on ? 0 : -1} disabled={!e.enabled}
+            <button type="button" role="menuitemradio" aria-checked={on} data-choice-row={e.instanceId} tabIndex={on ? 0 : -1} disabled={paused}
               onClick={() => onPick(e)}>
-              <DotMark dot={state.dot} />
+              <DotMark dot={status.dot} />
               <span data-account-menu-name="">{name}</span>
-              <span data-account-left="">{!e.enabled ? t("providers.account.paused") : state.need !== "none" ? state.word : left === null ? "" : left + "%"}</span>
+              <span data-account-left="">{status.word ?? (left === null ? "" : left + "%")}</span>
               <span data-choice-check="" aria-hidden="true">{on ? <CheckGlyph /> : null}</span>
             </button>
             {i === 0 ? <span data-account-default="">{t("providers.account.default")}</span>
-              : onSetDefault && e.enabled && !usesApiKey(e) ? (
+              : onSetDefault && !paused && !usesApiKey(e) ? (
                 <button type="button" role="menuitem" data-account-set-default="" tabIndex={on ? 0 : -1} aria-label={t("providers.account.setDefaultAria", { account: name, provider })}
                   onClick={() => onSetDefault(e)}>{t("providers.account.setDefault")}</button>
               ) : null}

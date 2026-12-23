@@ -2,7 +2,6 @@
 // Settings > Providers with several accounts: the cards' one-click actions, signing one account out, and adding one.
 import { act, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AccountPolicyRows } from "./AccountPolicyRows.tsx";
 import { accountsTestHost, buttonNamed, click, type } from "./__tests__/accountsTestHost.tsx";
 import { useProviderEntries } from "./context.tsx";
 import type { Selection } from "./defaultSelection.ts";
@@ -291,27 +290,6 @@ describe("adding an account", () => {
   });
 });
 
-describe("account policy rows", () => {
-  it("shows a row only for a setting the host states", () => {
-    host.render(<AccountPolicyRows driver="codex" policy={{}} onChange={vi.fn()} />);
-    expect(document.querySelectorAll("[data-account-policy-row]")).toHaveLength(0);
-    host.render(<AccountPolicyRows driver="cursor" policy={{ codexAllowExtraCredits: false, claudeOAuthUsageChecks: false }} onChange={vi.fn()} />);
-    expect(document.querySelectorAll("[data-account-policy-row]")).toHaveLength(0);
-  });
-
-  it("saves each choice in one click; passive only is the opposite of the host's usage checks", async () => {
-    const onChange = vi.fn();
-    host.render(<AccountPolicyRows driver="claudeAgent" policy={{ automaticAccountSwitching: false, excludeApiKeysFromAutoSwitch: true, claudeOAuthUsageChecks: false, runningSessionSwitchPolicy: "ask" }} onChange={onChange} />);
-    const toggle = (name: string) => { const s = [...document.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find((b) => b.getAttribute("aria-label") === name); if (!s) throw new Error(name); return s; };
-    expect(toggle("Leave out API key accounts").disabled).toBe(true);
-    expect(toggle("Read limits only from normal use").getAttribute("aria-checked")).toBe("true");
-    await click(toggle("Switch to the next account at a limit"));
-    await click(toggle("Read limits only from normal use"));
-    expect(onChange.mock.calls).toEqual([[{ automaticAccountSwitching: true }], [{ claudeOAuthUsageChecks: true }]]);
-    expect([...document.querySelectorAll("option")].map((o) => o.value)).toEqual(["ask", "restart", "keep"]);
-  });
-});
-
 describe("rate-limit recovery", () => {
   const LIMIT = { label: "Usage limit reached", detail: "Resets at 3:00." };
 
@@ -319,7 +297,7 @@ describe("rate-limit recovery", () => {
     const onChange = vi.fn();
     const onDefer = vi.fn();
     const other = vi.fn();
-    host.render(<ThreadRateLimitRecovery {...LIMIT} selection={{ instanceId: "codex", model: "gpt-6.1-sol" }} entries={host.fake.entries} remote={false} running={false} onDefer={onDefer} onChange={onChange} onOtherProvider={other} />);
+    host.render(<ThreadRateLimitRecovery {...LIMIT} selection={{ instanceId: "codex", model: "gpt-6.1-sol" }} entries={host.fake.entries} machine={null} running={false} onDefer={onDefer} onChange={onChange} onOtherProvider={other} />);
     await click(buttonNamed(document, "Choose another model"));
     expect(other).toHaveBeenCalledTimes(1);
     await click(buttonNamed(document, "Use Work in this thread"));
@@ -331,7 +309,7 @@ describe("rate-limit recovery", () => {
   });
 
   it("goes away on Wait, and comes back for another limit", async () => {
-    const bar = (detail: string) => host.render(<ThreadRateLimitRecovery label="Limit" detail={detail} selection={{ instanceId: "codex", model: "gpt-6.1-sol" }} entries={host.fake.entries} remote={false} running={false} onDefer={vi.fn()} onChange={vi.fn()} onOtherProvider={vi.fn()} />);
+    const bar = (detail: string) => host.render(<ThreadRateLimitRecovery label="Limit" detail={detail} selection={{ instanceId: "codex", model: "gpt-6.1-sol" }} entries={host.fake.entries} machine={null} running={false} onDefer={vi.fn()} onChange={vi.fn()} onOtherProvider={vi.fn()} />);
     bar("first");
     await click(buttonNamed(document, "Wait for the reset"));
     expect($("[data-rate-limit-recovery]")).toBeNull();
@@ -346,7 +324,7 @@ describe("rate-limit recovery", () => {
       const [wanted, setWanted] = useState<Selection | null>(null);
       return (
         <>
-          <ThreadRateLimitRecovery {...LIMIT} selection={PERSONAL} entries={host.fake.entries} remote={false} running={running} onDefer={setWanted} onChange={onChange} onOtherProvider={vi.fn()} />
+          <ThreadRateLimitRecovery {...LIMIT} selection={PERSONAL} entries={host.fake.entries} machine={null} running={running} onDefer={setWanted} onChange={onChange} onOtherProvider={vi.fn()} />
           <ModelChip selection={PERSONAL} onChange={onChange} label="Thread" switchingStopsTurn={running} deferRequest={wanted} />
         </>
       );
@@ -360,7 +338,7 @@ describe("rate-limit recovery", () => {
   });
 
   it("offers no switch while the thread's model is locked", () => {
-    host.render(<ThreadRateLimitRecovery {...LIMIT} selection={{ instanceId: "codex", model: "gpt-6.1-sol" }} entries={host.fake.entries} remote={false} running onDefer={vi.fn()} onChange={null} onOtherProvider={vi.fn()} />);
+    host.render(<ThreadRateLimitRecovery {...LIMIT} selection={{ instanceId: "codex", model: "gpt-6.1-sol" }} entries={host.fake.entries} machine={null} running onDefer={vi.fn()} onChange={null} onOtherProvider={vi.fn()} />);
     expect([...document.querySelectorAll<HTMLElement>("[data-limit-choice]")].map((b) => b.dataset.limitChoice)).toEqual(["wait"]);
   });
 

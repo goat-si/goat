@@ -50,14 +50,23 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
   const trimmed = name.trim();
   const taken = entries.some((e) => e.driver === source.driver && e.instanceId !== instanceId && (e.displayName ?? "").trim().toLowerCase() === trimmed.toLowerCase() && trimmed !== "");
   const created = instanceId === null ? undefined : entries.find((e) => e.instanceId === instanceId);
+  // The host checks the account before a sign-in counts and refuses one another entry already uses. "Use a different
+  // account" then starts over in the same slot, so that refusal is answered and only a new one shows.
+  const flow = created?.authFlow;
+  const refusal = flow?.phase === "failed" && flow.failure?.reason === "duplicate_account" ? flow.failure : null;
+  const [answered, setAnswered] = useState<string | null>(null);
+  const refused = refusal && (flow?.flowId ?? "") !== answered ? refusal : null;
   // The address decides whether this account is a repeat, so the result waits for the check that reads it.
   // A finished sign-in the check cannot name (Codex behind another endpoint reports "unknown") counts as signed in.
-  const signedIn = created !== undefined && !isProbeChecking(created.probe) &&
+  const signedIn = created !== undefined && refusal === null && flow?.phase !== "verifying" && !isProbeChecking(created.probe) &&
     (created.probe.auth.status === "authenticated" || (created.probe.auth.status === "unknown" && created.authFlow?.phase === "succeeded"));
   const [keepBoth, setKeepBoth] = useState(false);
   const match = signedIn && created ? duplicateAccountOf(entries, created) : null;
   const duplicate = match && !(keepBoth && !match.certain) ? match : null;
-  const step = instanceId === null ? "name" : duplicate ? "duplicate" : signedIn ? "ready" : "sign-in";
+  const original = refused ? entries.find((e) => e.instanceId === refused.instanceId) : duplicate?.entry;
+  const originalName = refused?.alias ?? (original ? title(original) : refused?.instanceId ?? "");
+  const certain = refused !== null || duplicate?.certain === true;
+  const step = instanceId === null ? "name" : refused || duplicate ? "duplicate" : signedIn ? "ready" : "sign-in";
 
   const create = () => act.run("create", async () => {
     const id = nextInstanceId(entries, source.driver, (x) => isAccountIdHeld(node, x));
@@ -66,21 +75,20 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
     setAsked(request);
     const failure = await call("goat2.setProviderInstance", { instanceId: id, driver: source.driver, enabled: true, displayName: trimmed })
       .then(() => null, (error: unknown) => (error instanceof Error ? error : new Error(String(error))));
-    const refused = failure instanceof ProviderRefusedError;
+    const denied = failure instanceof ProviderRefusedError;
     // Left while it ran: what the request made goes, and only that. The id stays held until then.
-    if (abandoned.current && (failure === null || (!refused && madeByRequest(currentEntries(port), request)))) {
+    if (abandoned.current && (failure === null || (!denied && madeByRequest(currentEntries(port), request)))) {
       await call("goat2.deleteProviderInstance" as Parameters<typeof call>[0], { instanceId: id }).catch(() => undefined);
     }
     release();
     if (abandoned.current) return;
-    if (refused) setAsked(null);
+    if (denied) setAsked(null);
     if (failure !== null) throw failure;
     setInstanceId(id);
   });
   /** Deletes the account that was never finished; true when it is gone. */
   const discard = () => act.run("discard", async () => {
     if (instanceId === null) return;
-    const flow = created?.authFlow;
     if (flow?.flowId && (flow.phase === "starting" || flow.phase === "waiting" || flow.phase === "verifying")) {
       await call("providerAuth.cancel", { instanceId, flowId: flow.flowId }).catch(() => undefined);
     }
@@ -95,6 +103,8 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
     else setRemoveFailed(true);
   };
   const tryAnother = async () => {
+    // The host signed the slot out again, so it takes another account as it is.
+    if (refused && created?.probe.auth.status !== "authenticated") { setAnswered(flow?.flowId ?? ""); return; }
     if (await discard()) { setAsked(null); setInstanceId(null); setRemoveFailed(false); }
     else setRemoveFailed(true);
   };
@@ -137,10 +147,10 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
           <>
             <DialogHeader>
               <DialogTitle>
-                {duplicate ? t(duplicate.certain ? "providers.addAccount.duplicateTitle" : "providers.addAccount.similarTitle") : t(step === "ready" ? "providers.addAccount.readyTitle" : "providers.addAccount.signInTitle", { account: trimmed })}
+                {step === "duplicate" ? t(certain ? "providers.addAccount.duplicateTitle" : "providers.addAccount.similarTitle") : t(step === "ready" ? "providers.addAccount.readyTitle" : "providers.addAccount.signInTitle", { account: trimmed })}
               </DialogTitle>
               <DialogDescription>
-                {duplicate ? t(duplicate.certain ? "providers.addAccount.duplicateBody" : "providers.addAccount.similarBody", { account: title(duplicate.entry) })
+                {step === "duplicate" ? t(certain ? "providers.addAccount.duplicateBody" : "providers.addAccount.similarBody", { account: originalName })
                   : step === "ready" ? t("providers.auth.addAccountNote")
                   : t(method === "browser" ? "providers.addAccount.privateHint" : "providers.addAccount.cancelHint")}
               </DialogDescription>
@@ -155,7 +165,7 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
               {step === "ready" ? <DialogAction type="button" onClick={() => void leave()}>{t("providers.addAccount.done")}</DialogAction> : (
                 <>
                   <DialogButton type="button" variant="outline" disabled={act.busy !== null} onClick={() => void leave()}>{t(removeFailed ? "providers.addAccount.close" : "providers.addAccount.cancelAdd")}</DialogButton>
-                  {duplicate && !duplicate.certain ? <DialogButton type="button" variant="outline" disabled={act.busy !== null} onClick={() => setKeepBoth(true)}>{t("providers.addAccount.addAnyway")}</DialogButton> : null}
+                  {step === "duplicate" && !certain ? <DialogButton type="button" variant="outline" disabled={act.busy !== null} onClick={() => setKeepBoth(true)}>{t("providers.addAccount.addAnyway")}</DialogButton> : null}
                   {step === "duplicate" ? <DialogAction type="button" disabled={act.busy !== null} onClick={() => void tryAnother()}>{t("providers.addAccount.tryAnother")}</DialogAction> : null}
                 </>
               )}
