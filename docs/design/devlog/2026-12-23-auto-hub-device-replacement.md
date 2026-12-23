@@ -64,6 +64,9 @@ Round 1 (independent, on `ba764faeda`): 0 P0, 1 P1. The P1 was that a new comput
 the old one completed without a move and cleared the old one for removal. Decisions 7, 8 and 11 and the
 generation check under the lock come from that round.
 
+Round 2 (on `efc06867fd`): PASS, 0 P0 and 0 P1. After it, `da1315497e` added the guard for a computer that has
+already sealed its bots, a test of the rank rule and clearer messages. That commit had no separate review.
+
 ## Active Branches/SHAs
 
 | Branch | Scope | Tip |
@@ -72,10 +75,46 @@ generation check under the lock come from that round.
 
 ## Verification Proofs
 
-Filled in below from runs on this branch.
+Linux x86_64, 2 build jobs, 4 test threads. Bot, fleet and Clippy runs are on `da1315497e`. The mesh and ws
+runs are on `64597b85aa`, which has the same mesh and ws sources.
+
+| Command | Result |
+|---|---|
+| `cargo test -p goat2-host-mesh --lib` | 468 passed, 0 failed, 5 ignored |
+| `cargo test -p goat2-host-bot --lib` | 543 passed, 0 failed |
+| `cargo test -p goat2-host-ws --lib` | 675 passed, 0 failed, 1 ignored |
+| `cargo test -p goat2-host --test fleet_auto_hub` | 8 passed, 0 failed (280 s) |
+| `cargo clippy -p goat2-host-mesh -p goat2-host-bot -p goat2-host-ws --all-targets -- -D warnings` | clean |
+| `cargo clippy -p goat2-host --test fleet_auto_hub -- -D warnings` | clean |
+| `cargo fmt --all --check` | clean |
+| `python3 scripts/check-layers.py --manifests` | 76 crates, 0 violations |
+| `node scripts/check-discipline.ts` | 0 findings |
+| `git diff --stat origin/goat2...HEAD -- crates/goat2-host-core` | empty |
+
+`node scripts/check-ratchets.ts` fails on one entry, `host-core-src-lines` 88367 / 88000. This branch changes no line
+of that crate, so the baseline is already over.
+
+`fleet_auto_hub/replace_device.rs` runs two desktops over the production RPC with standby copies off. The new
+one has newer activity. It joins, refuses to take the Hub while another computer is expected to hold it,
+then receives the copy, waits while the old one is cut off, and gets the pinned Hub. The old founder
+returns and the Hub stays. The same test failed (the new laptop kept its own Hub and never joined) on a
+build in which decision 7 was switched off by mistake.
+
+NOT RUN: `cargo test --workspace`, workspace Clippy, macOS and Windows, repeated runs under load for flakes, Go and
+web tests (no Go or TypeScript changed), a run between two real computers.
 
 ## Open Gaps
 
+- A second replacement (A by C, later C by D), or a Hub that was once switched by hand. The Hub names bots by the
+  computer they were first made on, so C's own key is not in it. The move works, but `canRetirePrevious` stays false
+  and the status asks the person to check. Next step: accept a completed move whose source was the replaced
+  computer as proof.
+- The request yields only while it is active. If the old computer is offline for more than 30 minutes before
+  the first shared Hub is chosen, or the person arms after that choice, the new computer can end up with the
+  Hub and without the old bots. The status then says so. Arm before signing in.
+- A new computer that already has bots of its own keeps them archived when it yields. Nothing warns about it yet.
+- A saved warning is final. The person starts the replacement again to check once more.
+- The majority check counts votes, not which voters are online.
 - Routines with a gate script, a webhook or an event trigger stay on the computer that holds them, by
   design. The new computer cannot see them, so `canRetirePrevious` does not cover them. The window should
   say so when it offers to remove the old computer.
