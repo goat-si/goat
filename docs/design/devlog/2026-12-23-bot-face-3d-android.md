@@ -40,6 +40,10 @@ All paths are under `apps/mobile-android/app/src/main/java/si/goat/mobile`.
   because the PRD puts the face above the title. This is decided once for a screen, its bars and a text size. A camera that
   is on from the start does not delay it, and the card counts with its height at rest. When the screen changes during a
   pairing, the face keeps its size and is decided for again afterwards.
+- A pairing link opens a sheet of 55 to 70 percent of the height, which has no face. Only `settings/environment-new?pen=` opens
+  the whole page with a link. Its card then counts, and the size is decided for again when the link is cancelled. Next to
+  that card a phone of 412 x 915 has no room for the face and one of 430 x 932 has 72 dp. A link that comes to an open page
+  does not change the size.
 - A face that stops leaves its engine with the arbiter. The same bot goes on with it, in the same place or another one,
   from the still picture and after the time in between. A new engine would not know that the bot has just turned, and
   would turn again. The screen has one engine, moving or kept. It is closed when another bot starts to move or when the
@@ -56,8 +60,8 @@ All paths are under `apps/mobile-android/app/src/main/java/si/goat/mobile`.
 #7162 was merged at `feea163bb6`. #7177 has what came after it. These runs are on that branch with goat2 `b21a10f85d`, on
 Linux.
 
-- `:app:testPreviewDebugUnitTest`: 5556 tests, 0 failed, 19 skipped. That build has no Rust library.
-- With the Rust library built for the test machine, the 87 face, first connection and cross-thread tests pass and none is
+- `:app:testPreviewDebugUnitTest`: 5560 tests, 0 failed, 19 skipped. That build has no Rust library.
+- With the Rust library built for the test machine, the 91 face, first connection and cross-thread tests pass and none is
   skipped. With the same library, `:app:contactSheetPreviewDebug` drew the face, bot and pairing screens again.
 - No recomposition per frame: `BotFaceComposeTest` counts the changes of the recomposer while pictures are drawn, and the
   count stays the same. No frames at rest: `BotFaceMotionTest` asks the frame clock whether somebody waits for one, and
@@ -66,9 +70,10 @@ Linux.
   touch shakes a failed head again. Also a chat that did not follow how its last run ended, a fast tilted swipe that turned
   the head instead of scrolling, and a first connection face that went away for a frame when the navigation bar changed.
   And the four findings of the last review: no face when the camera was already allowed, a size that stayed wrong after the
-  screen changed during a pairing or with the camera refused, and a failed face frozen in the middle of a move.
-- Independent review: two rounds before `c5c0c03582`, one of the changes up to `bf6d27f19f` and one of #7177 at
-  `9ca41623d7`, no P0 or P1. The fixes for the four P2 of the last one are tested, not reviewed.
+  screen changed during a pairing or with the camera refused, and a failed face frozen in the middle of a move. And the one
+  of the review after it: no face for a whole pairing when a link opens the page.
+- Independent review: two rounds before `c5c0c03582`, one of the changes up to `bf6d27f19f`, and #7177 at `9ca41623d7` and at
+  `2f4c587d5c`, no P0 or P1. The fix for the P2 of the last one is tested, not reviewed.
 - A `--tests` filter turns off the separate processes for Compose tests. With many bot classes in one filter, chat tests
   then fail at "Loading messages", also without this work.
 
