@@ -383,6 +383,8 @@ data class GoatBotFullSnapshot(
     val attachmentsSupported: Boolean = true,
     val maxUploadBytes: Long? = 25L * 1024L * 1024L,
     val canResetSession: Boolean = true,
+    /** The computer passes a message only between its own bots, so a chat relayed from another one offers none. */
+    val addressesBots: Boolean = true,
     val canResetBotMemory: Boolean = true,
     val activeRunId: String? = null,
     val availableModels: List<ComposerModelOption> = emptyList(),

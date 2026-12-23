@@ -27,6 +27,7 @@ import si.goat.mobile.features.bots.chat.BotRoutineContext
 import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
 import si.goat.mobile.features.bots.chat.GoatBotFullService
 import si.goat.mobile.features.bots.chat.GoatBotProactiveSourceKind
+import si.goat.mobile.features.bots.chat.GoatBotSendContext
 import si.goat.mobile.features.bots.chat.GoatBotSuggestionId
 import si.goat.mobile.features.prs.data.PullRequestActionInput
 import si.goat.mobile.features.prs.data.PullRequestCoreCalls
@@ -376,6 +377,8 @@ internal class CutoverGatedGoatCoreClientDelegates(
         override suspend fun loadOlderHistory() = gatedM4c { svc(it).loadOlderHistory() }
         override suspend fun uploadAttachments(attachments: List<GoatBotDraftAttachment>) = gatedM4c { svc(it).uploadAttachments(attachments) }
         override suspend fun sendMessageWithAttachments(text: String, attachments: List<GoatBotDraftAttachment>) = gatedM4c { svc(it).sendMessageWithAttachments(text, attachments) }
+        override suspend fun uploadAttachments(attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext) = gatedM4c { svc(it).uploadAttachments(attachments, context) }
+        override suspend fun sendMessageWithContext(text: String, attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext) = gatedM4c { svc(it).sendMessageWithContext(text, attachments, context) }
         override suspend fun resetBotMemory() = gatedM4c { svc(it).resetBotMemory() }
         override suspend fun stopActiveRun() = gatedM4c { svc(it).stopActiveRun() }
         override suspend fun createRoutine(prompt: String) = gatedM4c { svc(it).createRoutine(prompt) }

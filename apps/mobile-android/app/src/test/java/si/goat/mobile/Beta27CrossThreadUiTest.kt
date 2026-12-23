@@ -44,7 +44,7 @@ import si.goat.mobile.features.bots.chat.GoatBotFullFixtures
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.GoatBotPeerMessageRow
 import si.goat.mobile.features.bots.chat.GoatBotPeerMessages
-import si.goat.mobile.features.bots.chat.GoatBotSendContextBridge
+import si.goat.mobile.features.bots.chat.GoatBotSendContext
 import si.goat.mobile.features.bots.chat.GoatBotTargetBar
 import si.goat.mobile.features.bots.chat.LocalOpenPeerBot
 import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
@@ -86,7 +86,6 @@ class Beta27CrossThreadUiTest {
     fun tearDown() {
         Dispatchers.resetMain()
         ThreadInternalDeliveryClassifier.resetTestOverrides()
-        GoatBotSendContextBridge.clearForTest()
     }
 
     // ---- Cards after a turn ----
@@ -227,7 +226,7 @@ class Beta27CrossThreadUiTest {
         vm.updateComposer("")
         vm.updateComposer("Roll back to 2.4.0")
         assertEquals(ops, buildGoatBotComposerRenderSlice(vm.uiState.value, "GOAT").target)
-        vm.send(routedTo = ops); advanceUntilIdle()
+        vm.send(GoatBotSendContext(vm.uiState.value.snapshot?.activeThreadId, buildBotSendContextRecords(ops, "Roll back to 2.4.0"))); advanceUntilIdle()
         assertEquals("", vm.uiState.value.composerText)
         assertNull(vm.uiState.value.composerTarget)
     }
@@ -250,10 +249,8 @@ class Beta27CrossThreadUiTest {
 
     @Test
     fun filesForAnotherBotAreRecognisedBeforeTheyGoUp() {
-        GoatBotSendContextBridge.stage("env-hub", "thr_goat", buildBotSendContextRecords(ops, "Look"))
-        assertTrue(GoatBotSendContextBridge.isRouted("env-hub", "env-hub::thr_goat"))
-        GoatBotSendContextBridge.stage("env-hub", "thr_goat", JSONArray().put(JSONObject().put("kind", "thread")))
-        assertFalse(GoatBotSendContextBridge.isRouted("env-hub", "thr_goat"))
+        assertTrue(GoatBotSendContext("thr_goat", buildBotSendContextRecords(ops, "Look")).isRouted)
+        assertFalse(GoatBotSendContext("thr_goat", JSONArray().put(JSONObject().put("kind", "thread"))).isRouted)
     }
 
     @Test

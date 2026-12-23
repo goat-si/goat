@@ -258,12 +258,14 @@ internal fun rememberGoatBotComposerTriggerController(
             triggerSources = loadBotTriggerSourcesFromClient(coreClient, slice.environmentId, slice.botId)
         }
     }
-    val sections = remember(activeTrigger, triggerSources, slice.availableModels.isNotEmpty(), slice.canResetSession) {
+    // Clearing would reset this chat's bot while the text is written to another one.
+    val canClear = slice.canResetSession && targetBot == null && !slice.editsQueued
+    val sections = remember(activeTrigger, triggerSources, slice.availableModels.isNotEmpty(), canClear, slice.addressesBots) {
         GoatBotTriggerEngine.buildSections(
             trigger = activeTrigger,
-            sources = triggerSources,
+            sources = if (slice.addressesBots) triggerSources else triggerSources.copy(bots = emptyList()),
             canOpenModel = slice.availableModels.isNotEmpty(),
-            canClear = slice.canResetSession,
+            canClear = canClear,
         )
     }
 
@@ -285,6 +287,7 @@ internal fun rememberGoatBotComposerTriggerController(
             val trigger = activeTrigger ?: return@select
             when (row.action) {
                 GoatBotSuggestionAction.CLEAR -> {
+                    if (!canClear) return@select
                     val (nextText, nextCursor) = GoatBotTriggerEngine.applySuggestion(slice.composerText, trigger, row)
                     cursor = nextCursor
                     lastObservedText = nextText
@@ -321,7 +324,7 @@ internal fun rememberGoatBotComposerTriggerController(
         onDispatchSend = send@{
             if (slice.isSending || !slice.canSubmit) return@send
             val (syncBots, syncMachines) = resolveSyncBotAddressRoster(coreClient, triggerSources, slice.environmentId)
-            val typed = if (targetBot == null) {
+            val typed = if (targetBot == null && slice.addressesBots) {
                 GoatBotTriggerEngine.readTypedBotAddress(
                     text = slice.composerText,
                     bots = syncBots,
@@ -355,19 +358,16 @@ internal fun rememberGoatBotComposerTriggerController(
                     viewModel.reportAttachmentError("Addressing ${effectiveTarget.name} requires a connected host.")
                     return@send
                 }
-                GoatBotSendContextBridge.stage(
-                    environmentId = slice.environmentId,
-                    threadId = slice.activeThreadId,
-                    contextRecords = contextRecords,
-                    overrideText = if (typed is GoatBotTypedAddress.Bot) ComposerContextWireCodec.expandCapabilityMentionsForSend(outgoingText) else null,
+                viewModel.send(
+                    GoatBotSendContext(
+                        threadId = slice.activeThreadId,
+                        contextRecords = contextRecords,
+                        text = if (typed is GoatBotTypedAddress.Bot) ComposerContextWireCodec.expandCapabilityMentionsForSend(outgoingText) else null,
+                    ),
                 )
             } else {
-                GoatBotSendContextBridge.clear(
-                    environmentId = slice.environmentId,
-                    threadId = slice.activeThreadId,
-                )
+                viewModel.send()
             }
-            viewModel.send(routedTo = effectiveTarget)
         },
     )
 }

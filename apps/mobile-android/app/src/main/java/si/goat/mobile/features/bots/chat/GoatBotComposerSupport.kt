@@ -185,6 +185,8 @@ internal data class GoatBotComposerRenderSlice(
     val editsQueued: Boolean = false,
     /** The other bot the text is written to; null when it goes to this chat's own. */
     val target: GoatBotComposerTarget? = null,
+    /** Whether the text can go to another bot of this computer. */
+    val addressesBots: Boolean = true,
 ) {
     val canAttach: Boolean get() = canType && attachmentsSupported && !editsQueued
 }
@@ -212,7 +214,7 @@ internal fun buildGoatBotComposerRenderSlice(
         selectedModel = snapshot?.selectedModel,
         availableModels = snapshot?.availableModels.orEmpty(),
         placeholder = goatBotComposerPlaceholder(state),
-        canSubmit = state.canSubmit,
+        canSubmit = state.canSubmit && !state.isSwitchingChat,
         isSending = state.isSending,
         showsStopAction = state.showsStopAction,
         isStoppingRun = state.isStoppingRun,
@@ -220,7 +222,15 @@ internal fun buildGoatBotComposerRenderSlice(
         canType = snapshot?.isOnline == true || snapshot?.keepsUnsent("", 0) == true,
         followUpMode = state.offeredFollowUpMode(),
         editsQueued = state.editingQueuedId != null,
+        addressesBots = state.editingQueuedId == null && snapshot?.addressesBots != false,
     )
+}
+
+/** True when both are known chats and not the same one. A chat that only just got its thread is still the same chat. */
+internal fun isAnotherChat(written: GoatBotFullSnapshot?, open: GoatBotFullSnapshot?): Boolean {
+    val from = written?.activeThreadId?.takeIf { it.isNotBlank() } ?: return false
+    val to = open?.activeThreadId?.takeIf { it.isNotBlank() } ?: return false
+    return from != to || written.environmentId != open.environmentId
 }
 
 private data class CachedBotSkills(val loadedAtMs: Long, val skills: List<GoatBotTriggerSkill>)

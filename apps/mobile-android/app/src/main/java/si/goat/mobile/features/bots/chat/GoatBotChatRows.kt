@@ -429,6 +429,13 @@ internal fun GoatBotUserBubble(
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    entry.routedTo?.let { other ->
+                        Text(
+                            text = stringResource(R.string.b27_bot_target_sending_to, other.name),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.foregroundMuted,
+                        )
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
