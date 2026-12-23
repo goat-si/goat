@@ -92,7 +92,7 @@ internal fun LiveSettingsSuiteService.loadEnvironmentDetailImpl(environmentId: S
         EnvironmentDetailData(
             environmentId = host.id, label = persisted?.label?.takeIf { it.isNotBlank() } ?: host.name, displayUrl = displayUrl,
             connected = connected, enabled = persisted?.isEnabled ?: machineEnabledOverrides[host.id] ?: true,
-            connectUnavailable = false, machineKind = meta?.platform,
+            machineKind = meta?.platform,
             localEnvironmentCount = ws.hosts.size, currentHub = currentHub,
             // phone_policy.rs:34 allows local fleet_update_check (`orchestration:read`), while
             // worktree_cleanup, update_provider, and fleet_update_apply remain strictly LocalUiOnly.

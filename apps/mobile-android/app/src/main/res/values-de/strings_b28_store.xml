@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b28_report_action">KI-Antwort melden</string>
+    <string name="b28_report_body">Wenn eine Antwort schädlich, anstößig oder falsch ist, schreib uns an die E-Mail-Adresse auf unserer Kontaktseite und füge den Text der Antwort bei. Aus diesem Chat wird nichts automatisch gesendet.</string>
+    <string name="b28_report_open">Kontaktseite öffnen</string>
+</resources>

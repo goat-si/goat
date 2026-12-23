@@ -89,7 +89,7 @@ internal fun ConnectAppPage(
         }
         if (app.installed && app.state != ConnectAppState.PENDING_APPROVAL && app.state != ConnectAppState.CONNECTING && !app.turnedOff) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (app.state == ConnectAppState.CONNECTED && app.signInMode != ConnectSignInMode.NONE && !app.unavailable) {
+                if (app.state == ConnectAppState.CONNECTED && !app.needsReauth && app.signInMode != ConnectSignInMode.NONE && !app.unavailable) {
                     GoatSecondaryButton(stringResource(R.string.connect_apps_action_sign_in_again), enabled = !busy, onClick = { controller.connect(app) })
                 }
                 if (app.signedIn && !app.disconnectOnComputer) GoatSecondaryButton(stringResource(R.string.connect_apps_sign_out), enabled = !busy, onClick = { controller.signOut(app) })

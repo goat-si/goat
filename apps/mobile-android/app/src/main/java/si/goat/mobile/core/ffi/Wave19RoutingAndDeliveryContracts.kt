@@ -210,6 +210,8 @@ data class RustNormalizedHostFrame(
     val hasReplayGap: Boolean,
     val requiresResync: Boolean,
     val rawJson: String,
+    /** Whether the host named every open browser tab in the list that just ended. Null when it does not say. */
+    val tabsComplete: Boolean? = null,
 )
 
 enum class RustInternalDeliveryKind {

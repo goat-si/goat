@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b28_report_action">AI 응답 신고</string>
+    <string name="b28_report_body">유해하거나 불쾌하거나 잘못된 응답은 문의 페이지에 있는 이메일 주소로 응답 내용과 함께 알려 주세요. 이 대화의 내용은 자동으로 전송되지 않습니다.</string>
+    <string name="b28_report_open">문의 페이지 열기</string>
+</resources>

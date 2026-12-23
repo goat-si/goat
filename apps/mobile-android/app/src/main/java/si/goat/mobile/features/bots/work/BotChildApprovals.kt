@@ -42,7 +42,7 @@ import si.goat.mobile.features.bots.chat.GoatBotApprovalCopy
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.rememberBotText
 import si.goat.mobile.features.inbox.InboxApprovalOption
-import si.goat.mobile.features.inbox.InboxFleetFanInDedup
+import si.goat.mobile.features.inbox.isApprovalLive
 import si.goat.mobile.features.inbox.InboxQueueClient
 import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueKind
@@ -82,7 +82,7 @@ internal fun botChildApprovals(
         return false
     }
 
-    return InboxFleetFanInDedup.deduplicateQueueItems(items).mapNotNull { item ->
+    return items.mapNotNull { item ->
         val environmentId = item.environmentId ?: return@mapNotNull null
         val key = environmentId to raw(item.threadId)
         if (item.kind != InboxQueueKind.APPROVAL || key in own || !startedByBot(key)) return@mapNotNull null
@@ -102,7 +102,7 @@ private fun InboxQueueItem.offeredOptions(): List<InboxApprovalOption> =
 
 /** A request without an id here, such as one of a computer this phone cannot reach, is answered in its worker. */
 private fun InboxQueueItem.answerable(): Boolean =
-    requestRef() != null && canOperate && !paused && !responding && InboxFleetFanInDedup.isApprovalResumable(this, grouped = true)
+    requestRef() != null && canOperate && !paused && !responding && isApprovalLive(grouped = true)
 
 @Stable
 private class ChildApprovalAnswers(

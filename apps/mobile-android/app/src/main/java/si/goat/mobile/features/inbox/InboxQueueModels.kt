@@ -2,6 +2,7 @@ package si.goat.mobile.features.inbox
 
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.ffi.InboxPhase
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.responseCapability
 
@@ -11,12 +12,6 @@ enum class InboxResponseCapability { LIVE, NOT_RESUMABLE, OTHER }
 enum class InboxApprovalRequestKind { COMMAND, FILE_READ, FILE_CHANGE, MCP_ELICITATION, PERMISSION }
 enum class InboxApprovalFullAccessOverride { ASK_RULE, PROVIDER_CHECK }
 
-/**
- * Whether the request itself is on this phone. A computer that reports on another one sends only a summary, and long texts
- * arrive cut, so the thread has to be read before the person can answer.
- */
-enum class InboxRequestState { READY, NEEDS_LOADING, LOADING, FAILED, OWNER_ONLY }
-
 data class InboxApprovalOption(val decision: String, val label: String, val warning: String? = null)
 data class InboxRequestRef(
     val itemId: String,
@@ -24,7 +19,6 @@ data class InboxRequestRef(
     val environmentId: String,
     val threadId: String,
     val requestId: String,
-    val fromHost: String? = null,
 )
 data class InboxQuestionOption(val label: String, val value: String? = null, val description: String? = null)
 sealed interface InboxQuestionAnswer {
@@ -109,7 +103,8 @@ data class InboxQueueItem(
     val paused: Boolean = false,
     val responding: Boolean = false,
     val responseCapability: InboxResponseCapability? = null,
-    val requestState: InboxRequestState = InboxRequestState.READY,
+    /** How far the request is. Unless it is on this phone, its thread has to be read before the person can answer. */
+    val requestState: InboxPhase = InboxPhase.READY,
     val decisionOptions: List<InboxDecisionOption> = emptyList(),
     val decisionRecommended: String? = null,
     val handoffActions: Set<InboxHandoffAction> = emptySet(),
@@ -128,8 +123,6 @@ data class InboxQueueItem(
     val secretPrivacyNote: String? = null,
     /** Explicit sensitive/secret policy gate; routine approvals never force BiometricPrompt (RN InboxTabScreen.tsx:530). */
     val requiresBiometricApproval: Boolean = false,
-    /** Originating remote host (`from.host`) when Hub-forwarded (`#6417`); null for direct items. */
-    val fromHost: String? = null,
 ) {
     /** True only when an explicit sensitive/secret policy requires biometric verification before approval. */
     fun requiresBiometricPolicy(): Boolean = requiresBiometricApproval || kind == InboxQueueKind.SECRET
@@ -139,8 +132,7 @@ data class InboxQueueItem(
         val environment = environmentId?.takeIf { it.isNotBlank() } ?: return null
         val request = requestId?.takeIf { it.isNotBlank() } ?: return null
         if (id.isBlank() || machineId.isBlank() || threadId.isBlank()) return null
-        val resolvedFromHost = InboxFleetFanInDedup.forwardedRemoteHost(this)
-        return InboxRequestRef(id, machineId, environment, threadId, request, resolvedFromHost)
+        return InboxRequestRef(id, machineId, environment, threadId, request)
     }
 
     /** Grouped-row defaults; explicit empty options remain empty. RN InboxTabScreen.tsx:101-110, 1299. */
