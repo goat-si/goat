@@ -3,7 +3,7 @@
 use std::sync::{Arc, Weak};
 
 use goat2_contracts::{ApprovalOrigin, BotConnectorBindings, ThreadCard, ThreadId};
-use goat2_host_mcp::oauth::McpOAuthScope;
+use goat2_host_mcp::oauth::{McpOAuthScope, TransferDenial};
 use goat2_host_ports::connectors::{provenance::build_approval_origin, scope::BotScopeEvaluator};
 
 use super::actor::{OwningBotResolution, resolve_owning_bot_status};
@@ -63,6 +63,18 @@ impl McpOAuthScope for HostOAuthScope {
         };
         let parent = c.parent.as_ref().map(|p| p.thread_id.clone());
         Some(build_approval_origin(c.id, parent, bot))
+    }
+
+    fn workspace_transfer(
+        &self,
+        thread_id: &str,
+        connectors: &std::collections::BTreeSet<String>,
+        record: bool,
+    ) -> Result<(), TransferDenial> {
+        let inner = self.0.upgrade().ok_or_else(TransferDenial::unavailable)?;
+        Host { inner }
+            .running_model_refusal(&ThreadId::from(thread_id), connectors, record)
+            .map_or(Ok(()), |refusal| Err(refusal.into()))
     }
 }
 

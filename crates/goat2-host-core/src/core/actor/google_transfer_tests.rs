@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::api::WsHost;
+use crate::core::google_ai_transfer::TransferRefusal;
 use crate::core::workspace_taint::WorkspaceSet;
 use crate::core::{HostOptions, StartDispatchHook};
 use crate::engine::fake::{FakeEngine, FakeScript};
@@ -96,6 +97,11 @@ fn runs_finished(host: &Host, id: &ThreadId) -> usize {
         .iter()
         .filter(|line| matches!(line.event, LogEvent::RunFinished(_)))
         .count()
+}
+
+fn session_starts(fake: &FakeEngine, id: &ThreadId) -> usize {
+    let start = |call: &crate::engine::fake::FakeCall| matches!(call, crate::engine::fake::FakeCall::Start { thread_id, .. } if thread_id == id);
+    fake.calls().iter().filter(|call| start(call)).count()
 }
 
 fn consent(host: &Host, connector: &str, on: bool) {
@@ -242,5 +248,63 @@ async fn a_steer_and_a_model_switch_are_checked_too() {
         .unwrap_err();
         assert_eq!(refused.code, Reason::NotAllowed);
     }
+    r.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connector_call_asks_about_the_model_the_session_really_runs() {
+    let r = rig(None).await;
+    let gmail: WorkspaceSet = ["gmail".to_owned()].into();
+    let id = thread(&r.host, "thr_call", &[], None);
+    let ask = |record| r.host.running_model_refusal(&id, &gmail, record);
+    assert_eq!(ask(true), Some(TransferRefusal::Unavailable), "no session");
+
+    send(&r.host, &id, "one", "followup").await;
+    until("the turn runs", || r.fake.turn_texts(&id).len() == 1).await;
+    assert!(matches!(
+        ask(true),
+        Some(TransferRefusal::ConsentRequired { .. })
+    ));
+    assert_eq!(r.host.workspace_data_of(&id), Ok(WorkspaceSet::new()));
+
+    consent(&r.host, "gmail", true);
+    assert_eq!(ask(false), None);
+    assert_eq!(
+        r.host.workspace_data_of(&id),
+        Ok(WorkspaceSet::new()),
+        "a check alone records nothing"
+    );
+    assert_eq!(ask(true), None);
+    assert_eq!(r.host.workspace_data_of(&id), Ok(gmail.clone()));
+
+    // Another account, consented to or not, is not the one this session sends to.
+    let mut other = probe("apiKey");
+    other.auth.email = Some("second@example.com".into());
+    r.host
+        .inner
+        .providers
+        .state
+        .lock()
+        .unwrap()
+        .probes
+        .insert("codex".into(), other);
+    consent(&r.host, "gmail", true);
+    assert_eq!(ask(false), Some(TransferRefusal::Unavailable));
+    let starts = session_starts(&r.fake, &id);
+    r.host
+        .command(
+            serde_json::from_value(serde_json::json!({
+                "type": "stop_thread", "reqId": "i", "clientRequestId": "i", "threadId": id
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    until("the turn stops", || runs_finished(&r.host, &id) == 1).await;
+    send(&r.host, &id, "two", "followup").await;
+    until("a new session starts", || {
+        session_starts(&r.fake, &id) > starts && ask(false).is_none()
+    })
+    .await;
     r.host.shutdown().await;
 }

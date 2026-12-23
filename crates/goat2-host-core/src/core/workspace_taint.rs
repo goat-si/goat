@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use goat2_contracts::{GoogleWorkspaceData, LogEvent, ThreadId};
 use goat2_host_ports::connectors::google_ai_transfer::{
-    KnownServers, connectors_in_line, workspace_connectors_of,
+    KnownServers, connectors_in_line, workspace_connectors_of_config,
 };
 
 use super::Host;
@@ -133,14 +133,10 @@ impl Host {
             .mcp_servers
             .iter()
             .filter_map(|(name, config)| {
-                let url = match config {
-                    goat2_contracts::McpServerConfig::Http { url, .. } => Some(url.as_str()),
-                    goat2_contracts::McpServerConfig::Stdio { .. } => None,
-                };
                 let preset = connectors
                     .and_then(|svc| svc.registry.get(name))
                     .and_then(|record| record.catalog_preset_id);
-                let set = workspace_connectors_of(name, preset.as_deref(), url);
+                let set = workspace_connectors_of_config(name, preset.as_deref(), config);
                 (!set.is_empty()).then(|| (name.clone(), set))
             })
             .collect()

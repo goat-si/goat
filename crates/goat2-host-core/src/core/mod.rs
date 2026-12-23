@@ -209,6 +209,9 @@ pub struct Runtime {
     pub active_run: Option<RunId>,
     /// The provider sign-in the live session's latest turn went to (Google Workspace AI transfer).
     pub transfer_receiver: Option<google_ai_transfer::TransferReceiver>,
+    /// A Workspace call was refused because the live session's sign-in is no longer the current one.
+    /// The next turn starts a new session.
+    pub transfer_session_stale: bool,
     /// Active run tainted by an agent-answered live engine request (`answered_by.is_some()`).
     pub agent_answered_run: Option<RunId>,
     /// Native turn when the engine has acknowledged it; MCP can also run during start.

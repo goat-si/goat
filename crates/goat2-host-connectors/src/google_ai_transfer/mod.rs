@@ -10,7 +10,7 @@ mod tests;
 
 pub use classify::{Classification, GeminiKeyUse, TransferSubject, classify};
 pub use history::{KnownServers, connectors_in_line};
-pub use servers::{WORKSPACE_CONNECTORS, workspace_connectors_of};
+pub use servers::{WORKSPACE_CONNECTORS, workspace_connectors_of, workspace_connectors_of_config};
 pub use store::{TransferConsentStore, TransferStoreError};
 
 use std::collections::BTreeSet;

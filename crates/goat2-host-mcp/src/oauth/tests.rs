@@ -30,6 +30,7 @@ mod issuer;
 mod lifecycle;
 mod records;
 mod tiers;
+mod transfer;
 
 const REDIRECT: &str = "http://127.0.0.1:4999/api/mcp/oauth/callback";
 
@@ -38,6 +39,8 @@ struct Fake {
     /// The MCP endpoint refuses every bearer, even a freshly refreshed one.
     mcp_always_unauthorized: AtomicBool,
     base: Mutex<String>,
+    /// The MCP endpoint's next answers: status, content type, body.
+    mcp_answer: Mutex<Option<(u16, &'static str, String)>>,
     pkce_s256: AtomicBool,
     dcr: AtomicBool,
     /// Overrides the token endpoint advertised in metadata (SSRF cases).
@@ -118,6 +121,10 @@ async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
             [(header::WWW_AUTHENTICATE, challenge)],
         )
             .into_response();
+    }
+    if let Some((status, kind, body)) = s.mcp_answer.lock().unwrap().clone() {
+        let status = StatusCode::from_u16(status).unwrap();
+        return (status, [(header::CONTENT_TYPE, kind)], body).into_response();
     }
     let req: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
@@ -1531,6 +1538,14 @@ async fn gateway_enforces_live_gmail_draft_to_send_approval_once_and_bot_scopes(
         fn bot_bindings(&self, _thread_id: &str) -> Option<BotConnectorBindings> {
             self.0.lock().unwrap().clone()
         }
+        fn workspace_transfer(
+            &self,
+            _thread_id: &str,
+            _connectors: &std::collections::BTreeSet<String>,
+            _record: bool,
+        ) -> Result<(), super::TransferDenial> {
+            Ok(())
+        }
     }
 
     let e = env().await;
@@ -1797,6 +1812,14 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         }
         fn bot_bindings(&self, _thread_id: &str) -> Option<BotConnectorBindings> {
             self.0.lock().unwrap().clone()
+        }
+        fn workspace_transfer(
+            &self,
+            _thread_id: &str,
+            _connectors: &std::collections::BTreeSet<String>,
+            _record: bool,
+        ) -> Result<(), super::TransferDenial> {
+            Ok(())
         }
     }
 

@@ -2,6 +2,8 @@
 
 use std::collections::BTreeSet;
 
+use goat2_contracts::McpServerConfig;
+
 /// The connectors whose data this policy covers.
 pub const WORKSPACE_CONNECTORS: [&str; 6] = [
     "gmail",
@@ -44,6 +46,40 @@ pub fn workspace_connectors_of(
         }
     }
     found
+}
+
+/// [workspace_connectors_of] for a server started as a program: its name, the program, and the
+/// arguments that name a package or script. A folder it is pointed at says nothing about it.
+fn workspace_connectors_of_program(
+    name: &str,
+    preset: Option<&str>,
+    command: &str,
+    args: &[String],
+) -> BTreeSet<&'static str> {
+    let mut found = workspace_connectors_of(name, preset, None);
+    let program = command.rsplit(['/', '\\']).next().unwrap_or(command);
+    match_name(program, &mut found);
+    let is_path = |arg: &str| arg.starts_with(['/', '.', '~']) || arg.contains(":\\");
+    for (at, arg) in args.iter().filter(|arg| !arg.starts_with('-')).enumerate() {
+        if at == 0 || !is_path(arg) {
+            match_name(arg, &mut found);
+        }
+    }
+    found
+}
+
+/// [workspace_connectors_of] for a configured server, whatever its transport.
+pub fn workspace_connectors_of_config(
+    name: &str,
+    preset: Option<&str>,
+    config: &McpServerConfig,
+) -> BTreeSet<&'static str> {
+    match config {
+        McpServerConfig::Http { url, .. } => workspace_connectors_of(name, preset, Some(url)),
+        McpServerConfig::Stdio { command, args, .. } => {
+            workspace_connectors_of_program(name, preset, command, args)
+        }
+    }
 }
 
 fn match_name(label: &str, found: &mut BTreeSet<&'static str>) {

@@ -19,6 +19,7 @@ mod fetch;
 mod flow;
 pub mod gateway;
 mod gateway_tiers;
+mod gateway_transfer;
 mod inject;
 pub mod net_guard;
 mod port;
@@ -41,6 +42,7 @@ pub use challenge::{
     parse_bearer_challenge_headers, validate_challenge_metadata_url,
 };
 pub use gateway::{GATEWAY_SIGN_IN_ERROR, gateway_router};
+pub use gateway_transfer::TransferDenial;
 pub use goat2_host_secrets::mcp_oauth_sealed as sealed_store;
 pub use inject::{GatewaySession, gateway_url, resolve_session};
 pub use net_guard::NetGuard;
@@ -64,6 +66,18 @@ pub trait McpOAuthScope: Send + Sync {
     /// The id of the bot that owns `thread_id`, if any (per-bot read-only allows, lane W2-B12).
     fn bot_id(&self, _thread_id: &str) -> Option<String> {
         None
+    }
+
+    /// Whether data of these Google Workspace connectors may go to the model `thread_id` runs on.
+    /// With `record` the thread is durably marked as holding it. A host that does not answer
+    /// refuses.
+    fn workspace_transfer(
+        &self,
+        _thread_id: &str,
+        _connectors: &std::collections::BTreeSet<String>,
+        _record: bool,
+    ) -> Result<(), TransferDenial> {
+        Err(TransferDenial::unavailable())
     }
 }
 
@@ -225,6 +239,20 @@ impl McpOAuthBroker {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .and_then(|s| s.bot_bindings(thread_id))
+    }
+
+    pub(crate) fn workspace_transfer(
+        &self,
+        thread_id: &str,
+        connectors: &std::collections::BTreeSet<String>,
+        record: bool,
+    ) -> Result<(), TransferDenial> {
+        self.scope
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(TransferDenial::unavailable)?
+            .workspace_transfer(thread_id, connectors, record)
     }
 
     pub(crate) fn bot_id_for(&self, thread_id: &str) -> Option<String> {

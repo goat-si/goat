@@ -49,6 +49,27 @@ impl TransferRefusal {
     }
 }
 
+impl From<TransferRefusal> for goat2_host_mcp::oauth::TransferDenial {
+    fn from(refusal: TransferRefusal) -> Self {
+        let (code, message) = (refusal.code(), refusal.message());
+        match refusal {
+            TransferRefusal::Unavailable => Self::unavailable(),
+            TransferRefusal::ConsentRequired { .. } => Self {
+                status: axum::http::StatusCode::FORBIDDEN,
+                code,
+                message,
+                reason: None,
+            },
+            TransferRefusal::Blocked { reason } => Self {
+                status: axum::http::StatusCode::FORBIDDEN,
+                code,
+                message,
+                reason,
+            },
+        }
+    }
+}
+
 /// The provider sign-in a live engine session really uses, recorded when a turn starts. Tool calls are
 /// checked against it, since the thread's card can already name another model.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,6 +255,41 @@ impl Host {
                     .is_err()
                     .then_some(TransferRefusal::Unavailable)
             })
+        })
+    }
+
+    /// Why data of these connectors may not go to the model a thread's live session runs now. Asks
+    /// about the recorded receiver, never the card. With `record` an allowed answer first marks the
+    /// thread durably.
+    pub(crate) fn running_model_refusal(
+        &self,
+        id: &ThreadId,
+        incoming: &WorkspaceSet,
+        record: bool,
+    ) -> Option<TransferRefusal> {
+        let live = self.runtime_of(id).and_then(|rt| {
+            rt.transfer_receiver
+                .filter(|r| rt.session_alive && r.process_generation == rt.process_generation)
+        });
+        let Some(receiver) = live else {
+            return Some(TransferRefusal::Unavailable);
+        };
+        goat2_thread_store::off_async_workers(|| {
+            let Ok(own) = self.workspace_data_of(id) else {
+                return Some(TransferRefusal::Unavailable);
+            };
+            let all = own.union(incoming).cloned().collect();
+            // Policy first, so a blocked account is reported as blocked.
+            if let Some(refusal) = self.transfer_refusal_for(&all, &receiver.selection) {
+                return Some(refusal);
+            }
+            let now = self.transfer_fingerprint(receiver.selection.instance_id.as_str());
+            if now.is_none() || now != receiver.fingerprint {
+                self.runtime_update(id, |rt| rt.transfer_session_stale = true);
+                return Some(TransferRefusal::Unavailable);
+            }
+            (record && self.note_workspace_data(id, incoming).is_err())
+                .then_some(TransferRefusal::Unavailable)
         })
     }
 

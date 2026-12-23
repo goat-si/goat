@@ -682,6 +682,7 @@ impl Actor {
         };
         self.host.runtime_update(&self.id, |rt| {
             rt.transfer_receiver = Some(receiver);
+            rt.transfer_session_stale = false;
         });
     }
 
@@ -695,7 +696,11 @@ impl Actor {
                 .workspace_data_of(&self.id)
                 .is_ok_and(|data| !data.is_empty())
         });
-        holds_data
+        let refused_call = self
+            .host
+            .runtime_of(&self.id)
+            .is_some_and(|rt| rt.transfer_session_stale);
+        (holds_data || refused_call)
             && self
                 .host
                 .transfer_fingerprint(&session.provider_instance_id)
