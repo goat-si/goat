@@ -9,9 +9,12 @@ struct BotFaceMotionView: UIViewRepresentable {
     let id: UUID
     let face: BotFaceMotionUIView.Face
     let cues: BotFaceCues
+    /// The head shake of a failed face is over.
+    let onShaken: () -> Void
 
     func makeUIView(context: Context) -> BotFaceMotionUIView {
         let view = BotFaceMotionUIView(face, id: id)
+        view.onShaken = onShaken
         cues.attach(view)
         return view
     }
@@ -38,6 +41,7 @@ final class BotFaceMotionUIView: UIView {
     private lazy var clock = BotFaceClock { [weak self] in self?.step($0) ?? 0 }
     /// Pictures drawn since the view was made, for tests and measurements.
     private(set) var pictures = 0
+    var onShaken: (() -> Void)?
 
     var isAsleep: Bool { face.state == .sleeping }
     var ticks: Int { clock.ticks }
@@ -105,6 +109,11 @@ final class BotFaceMotionUIView: UIView {
     private func step(_ milliseconds: Double) -> Double {
         let step = engine.step(dtMs: milliseconds)
         if let frame = step.frame { draw(frame) }
+        // Nothing follows the shake, so the first long rest is its end.
+        if face.state == .failed, step.nextWakeMs > 1000 {
+            onShaken?()
+            onShaken = nil
+        }
         return step.nextWakeMs
     }
 

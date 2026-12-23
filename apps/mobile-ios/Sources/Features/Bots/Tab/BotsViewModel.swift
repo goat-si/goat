@@ -394,23 +394,11 @@ public final class BotsViewModel {
         if let cachedOfflineFallback,
            cachedOfflineFallback.scopeKey == scope,
            cachedOfflineFallback.machineIDs == machineIDs {
-            return Self.facing(cachedOfflineFallback.bots, machines)
+            return cachedOfflineFallback.bots
         }
         let loaded = rosterCache.loadOfflineBots(scopeKey: scope, machines: machines, now: now)
         cachedOfflineFallback = (scopeKey: scope, machineIDs: machineIDs, bots: loaded)
-        return Self.facing(loaded, machines)
-    }
-
-    /// The saved bots of a computer that is being reached say so. The status is not part of what is saved.
-    private static func facing(_ bots: [BotRosterItem], _ machines: [MachineSummary]) -> [BotRosterItem] {
-        let connecting = Set(machines.filter { $0.status == .connecting }.map(\.id))
-        guard !connecting.isEmpty else { return bots }
-        return bots.map { bot in
-            guard connecting.contains(bot.machineID) else { return bot }
-            var bot = bot
-            bot.faceFacts = BotFaceFacts(isConnecting: true)
-            return bot
-        }
+        return loaded
     }
 
     private func resolvedPinnedIDs() -> [String]? {

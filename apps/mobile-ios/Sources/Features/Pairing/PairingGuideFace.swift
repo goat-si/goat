@@ -55,10 +55,10 @@ struct PairingGuideFace: View {
         return isAwake ? .idle : .sleeping
     }
 
-    /// The camera and the code to compare are below the face.
+    /// The camera, the code to compare and the field for a link are below the face.
     static func looksDown(_ viewModel: PairingViewModel) -> Bool {
         if case .code = viewModel.penView { return true }
-        return viewModel.isCameraActive
+        return viewModel.isCameraActive || viewModel.advancedExpanded && !viewModel.penPairingActive
     }
 
     static func isPaired(_ viewModel: PairingViewModel) -> Bool {

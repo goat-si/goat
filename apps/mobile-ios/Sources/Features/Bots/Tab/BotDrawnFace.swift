@@ -32,6 +32,8 @@ struct BotDrawnFace: View {
     @State private var id = UUID()
     @State private var isScrolledAway = false
     @State private var track: BotFaceTrack?
+    /// A failed face shakes its head once, however often it gets the screen.
+    @State private var hasShaken = false
     @State private var ownCues = BotFaceCues()
 
     /// What this face may claim now.
@@ -60,7 +62,7 @@ struct BotDrawnFace: View {
     private func living(_ request: BotFaceMotionRequest) -> some View {
         let shown = (track ?? .next(after: nil, for: request)).shown
         let claim = Self.claim(
-            size > BotFacePaint.flatSize ? request.claim(showing: shown) : nil,
+            size > BotFacePaint.flatSize ? request.claim(showing: shown, hasShaken: hasShaken) : nil,
             tabActive: tabActive, sceneActive: scenePhase == .active, reduceMotion: reduceMotion, isScrolledAway: isScrolledAway
         )
         let moves = claim != nil && arbiter.owner == id
@@ -73,7 +75,8 @@ struct BotDrawnFace: View {
                         rig: drawing.rig, seed: seed, size: size, state: shown,
                         paint: .paint(drawing, size: size, isDark: RNWorkspaceSurfaces.isDark(palette))
                     ),
-                    cues: cues ?? ownCues
+                    cues: cues ?? ownCues,
+                    onShaken: { hasShaken = true }
                 )
                 // An engine draws one shape.
                 .id("\(drawing.rig.name) \(seed)")
@@ -103,6 +106,7 @@ struct BotDrawnFace: View {
             arbiter.claim(claim, for: id)
         }
         .onChange(of: request) { _, next in follow(next) }
+        .onChange(of: shown) { _, next in if next != .failed { hasShaken = false } }
         .onChange(of: claim) { _, next in arbiter.claim(next, for: id) }
         .onDisappear { arbiter.claim(nil, for: id) }
         // The hold, the end of `finished` and falling asleep need no news. Nobody waits for them where nobody looks.

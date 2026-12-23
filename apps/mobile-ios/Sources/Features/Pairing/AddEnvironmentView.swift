@@ -20,6 +20,7 @@ public struct AddEnvironmentView: View {
     @Environment(\.openURL) private var openURL
     @Bindable var viewModel: PairingViewModel
     let presentation: Presentation
+    private static let contentTop: CGFloat = 8
     private static let pageAnchor = "pairing-top"
     @State private var showsLeaveConfirm = false
     @State private var room = PairingGuideFace.Room()
@@ -37,15 +38,20 @@ public struct AddEnvironmentView: View {
                     if hasFace { PairingGuideFace(viewModel: viewModel) }
                     AddEnvironmentContent(viewModel: viewModel, onOpenSettings: openSettings, hasFace: hasFace) { end in
                         // What opens later, such as the code to compare, does not send the face away.
-                        if viewModel.showsOnlyTheStart { room.controls = end }
+                        if viewModel.showsOnlyTheStart { room.controls = end + Self.contentTop }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 8)
+                    .padding(.top, Self.contentTop)
                     .padding(.bottom, 36)
                 }
                 .id(Self.pageAnchor)
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room.screen = $0 }
+            .background {
+                // The keyboard covers the page and does not make it smaller, so it does not send the face away.
+                Color.clear
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room.screen = $0 }
+                    .ignoresSafeArea(.keyboard)
+            }
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: viewModel.scrollRequest) { _, request in
                 guard let request else { return }
@@ -75,8 +81,7 @@ public struct AddEnvironmentView: View {
             pairingModel.accountCard?.onMachineConnected = { [weak pairingModel] in
                 await pairingModel?.refreshPairedMachines()
             }
-            if !pairingModel.pairingReady { await pairingModel.load() }
-            pairingModel.noteFirstConnection()
+            if pairingModel.pairingReady { pairingModel.noteFirstConnection() } else { await pairingModel.load() }
         }
         .onReceive(
             NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)

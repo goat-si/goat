@@ -19,6 +19,10 @@ public struct BotFaceFacts: Sendable, Equatable, Hashable {
         public var createdAt: Int64?
         /// Since when the person's message waits for the bot to start.
         public var queuedAt: Int64?
+        /// How it counts for the bot it works for. A worker that could not start is a question there.
+        public var asWorker: Worker?
+
+        public enum Worker: Sendable { case waiting, active, failed, completed }
 
         public init() {}
 
@@ -32,8 +36,9 @@ public struct BotFaceFacts: Sendable, Equatable, Hashable {
             public var at: Int64
         }
 
-        public var waiting = 0
-        public var active = 0
+        /// Whether any does. How many would redraw the row and say nothing new.
+        public var isWaiting = false
+        public var isActive = false
         /// The newest worker that ended, when none waits or goes on.
         public var ended: End?
     }
@@ -76,6 +81,12 @@ extension BotFaceFacts.Conversation {
         self.createdAt = createdAt ?? (isLive ? nil : updatedAt)
         self.userMessageAt = userMessageAt
         queuedAt = status == "queued" ? userMessageAt ?? updatedAt : nil
+        asWorker = switch (card["status"] as? String ?? "").lowercased() {
+        case "needs_you": .waiting
+        case "queued", "running": .active
+        case "failed": .failed
+        default: hasAnswered ? .completed : nil
+        }
     }
 }
 
@@ -85,15 +96,31 @@ extension BotFaceFacts.Work {
         guard !workers.isEmpty else { return nil }
         self.init()
         for worker in workers {
-            switch worker.status {
-            case "needs_you": waiting += 1
-            case "queued", "running": active += 1
-            case "failed", "completed":
-                guard let at = worker.completedAt, at > ended?.at ?? .min else { continue }
-                ended = End(didFail: worker.hasFailed, at: at)
-            default: continue
+            switch worker.asWorker {
+            case .waiting: isWaiting = true
+            case .active: isActive = true
+            case .failed, .completed:
+                guard let at = worker.completedAt else { continue }
+                let didFail = worker.asWorker == .failed
+                // Of two that ended together the failed one counts, whatever order they come in.
+                if ended.map({ at > $0.at || at == $0.at && didFail }) ?? true { ended = End(didFail: didFail, at: at) }
+            case nil: continue
             }
         }
-        if waiting > 0 || active > 0 { ended = nil }
+        if isWaiting || isActive { ended = nil }
+    }
+}
+
+extension [BotRosterItem] {
+    /// Saved bots say when their computer is being reached.
+    func connecting(through machines: [MachineSummary]) -> [BotRosterItem] {
+        let reached = Set(machines.filter { $0.status == .connecting }.map(\.id))
+        guard !reached.isEmpty else { return self }
+        return map { bot in
+            guard reached.contains(bot.machineID) else { return bot }
+            var bot = bot
+            bot.faceFacts = BotFaceFacts(isConnecting: true)
+            return bot
+        }
     }
 }

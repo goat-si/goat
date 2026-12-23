@@ -317,6 +317,7 @@ enum LiveGoatCoreClientProjections {
         environmentID: String,
         threadsByRawID: [String: ThreadSummary] = [:],
         metadataByRawID: [String: LiveThreadCardMetadata] = [:],
+        facesByRawID: [String: BotFaceFacts.Conversation] = [:],
         workersByRawID: [String: [BotFaceFacts.Conversation]] = [:],
         inboxItems: [InboxDecisionItem] = []
     ) -> [BotRosterItem] {
@@ -409,11 +410,8 @@ enum LiveGoatCoreClientProjections {
                 workingStartedAt: workingStartedAt,
                 latestAnswerExcerpt: latestAnswerExcerpt,
                 face: profile.face,
-                faceFacts: sessionMeta?.face.map { conversation in
-                    BotFaceFacts(
-                        conversation: conversation,
-                        work: BotFaceFacts.Work(profile.sessionThreadRaw.flatMap { workersByRawID[$0] } ?? [])
-                    )
+                faceFacts: profile.sessionThreadRaw.flatMap { raw in
+                    facesByRawID[raw].map { BotFaceFacts(conversation: $0, work: BotFaceFacts.Work(workersByRawID[raw] ?? [])) }
                 }
             )
         }

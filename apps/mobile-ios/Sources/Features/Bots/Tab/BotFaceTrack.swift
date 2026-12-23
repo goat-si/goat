@@ -93,7 +93,7 @@ private extension FfiBotFaceShell {
 private extension FfiBotFaceTasks {
     init(_ work: BotFaceFacts.Work) {
         self.init(
-            waiting: UInt32(clamping: work.waiting), active: UInt32(clamping: work.active),
+            waiting: work.isWaiting ? 1 : 0, active: work.isActive ? 1 : 0,
             ended: work.ended.map { FfiBotFaceTaskEnd(status: $0.didFail ? .failed : .completed, at: $0.at) }
         )
     }

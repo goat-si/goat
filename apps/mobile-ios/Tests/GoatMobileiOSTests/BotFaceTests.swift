@@ -26,6 +26,19 @@ final class BotFaceTests: XCTestCase {
         XCTAssertEqual(arbiter.owner, header)
     }
 
+    func testAFailedFaceLeavesTheScreenToFacesAtRestAfterItsShake() {
+        let arbiter = BotFaceMotionArbiter(), failed = BotFaceMotionRequest(state: .failed, place: .hero)
+        arbiter.claim(.init(state: .idle, place: .list), for: header)
+        arbiter.claim(failed.claim(showing: .failed), for: row)
+        XCTAssertEqual(arbiter.owner, row)
+        arbiter.claim(failed.claim(showing: .failed, hasShaken: true), for: row)
+        XCTAssertEqual(arbiter.owner, header)
+        arbiter.claim(nil, for: header)
+        XCTAssertNil(arbiter.owner, "It does not shake again")
+        arbiter.touch(row, isDown: true)
+        XCTAssertEqual(arbiter.owner, row, "A finger still moves it")
+    }
+
     func testATouchedFaceHasTheScreenUntilAWhileAfterTheLastInput() async throws {
         let arbiter = BotFaceMotionArbiter(touchHold: .milliseconds(300))
         arbiter.claim(.init(state: .idle, place: .hero), for: header)
@@ -102,7 +115,7 @@ final class BotFaceTests: XCTestCase {
         XCTAssertNil(BotFaceFacts.Work([]))
         XCTAssertEqual(BotFaceFacts.Work(ended)?.ended, .init(didFail: false, at: 4))
         let going = BotFaceFacts.Work(ended + [conversation(["status": "running"])])
-        XCTAssertEqual(going?.active, 1)
+        XCTAssertEqual(going?.isActive, true)
         XCTAssertNil(going?.ended, "What ended does not matter while a worker goes on")
     }
 
@@ -160,7 +173,6 @@ final class BotFaceTests: XCTestCase {
         let model = pairing()
         XCTAssertFalse(model.isFirstConnection, "Not known yet")
         await model.load()
-        model.noteFirstConnection()
         XCTAssertTrue(model.isFirstConnection)
         model.pairedMachines = [.init(nodeId: "n", label: "Studio", environmentId: "e", relayCount: 1)]
         XCTAssertTrue(model.isFirstConnection, "It celebrates the first computer")
@@ -181,6 +193,10 @@ final class BotFaceTests: XCTestCase {
         XCTAssertTrue(PairingGuideFace.looksDown(model), "It looks at the code")
         XCTAssertEqual(state(), .idle)
         XCTAssertEqual(PairingGuideFace.state(model, isAwake: true, isCelebrating: true), .finished)
+        model.penView = nil
+        XCTAssertFalse(PairingGuideFace.looksDown(model))
+        model.advancedExpanded = true
+        XCTAssertTrue(PairingGuideFace.looksDown(model), "It looks at the field for a link")
     }
 
     func testTheGuideLeavesTheWaysToPairOnTheScreen() {

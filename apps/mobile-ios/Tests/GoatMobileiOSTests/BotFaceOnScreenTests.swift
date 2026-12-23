@@ -154,14 +154,16 @@ final class BotFaceOnScreenTests: XCTestCase {
         XCTAssertEqual(BotFaceTrack.next(after: track, for: request, now: now.addingTimeInterval(90)).shown, .idle)
     }
 
-    func testAFailedFaceShakesOnceAndIsStill() async throws {
-        show(face(.init(state: .failed, place: .hero), size: 140, arbiter: .init()))
-        await waitUntilPolled("it moves") { self.moving.first.map { $0.pictures > 5 } ?? false }
-        let view = try XCTUnwrap(moving.first)
-        await waitUntilPolled("it rests") { view.isWaiting && !view.isTicking }
-        let pictures = view.pictures
-        await pass(3)
-        XCTAssertEqual(view.pictures, pictures)
+    func testAFailedFaceShakesOnceAndThenOneAtRestMoves() async throws {
+        let arbiter = BotFaceMotionArbiter()
+        show(VStack {
+            face(.init(state: .failed, place: .hero), size: 140, arbiter: arbiter)
+            face(.init(state: .idle, place: .list), size: 81, arbiter: arbiter)
+        })
+        await waitUntilPolled("it shakes") { self.moving.first.map { $0.bounds.width == 140 && $0.pictures > 5 } ?? false }
+        await waitUntilPolled("the one at rest moves") { self.moving.map(\.bounds.width) == [81] }
+        await pass(2)
+        XCTAssertEqual(moving.map(\.bounds.width), [81])
     }
 
     // MARK: - Touch

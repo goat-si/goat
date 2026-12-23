@@ -73,6 +73,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     private var cardsRevision: UInt64 = 0, _workspaceDataRevision: UInt64 = 0
     private var cachedAllLiveThreads: (revision: UInt64, threads: [ThreadSummary])?
     private var cachedLiveThreadsByEnv: [String: (revision: UInt64, threads: [ThreadSummary])] = [:]
+    private var cachedWorkers: (revision: UInt64, byEnvAndRaw: [String: [String: [BotFaceFacts.Conversation]]])?
     private var cachedLiveThreadsIndex: (
         revision: UInt64,
         byMachineAndRaw: [String: [String: ThreadSummary]],
@@ -158,6 +159,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         cachedAllLiveThreads = nil
         cachedLiveThreadsByEnv.removeAll(keepingCapacity: true)
         cachedLiveThreadsIndex = nil
+        cachedWorkers = nil
     }
 
     var workspaceDataRevision: UInt64 { lock.withLock { _workspaceDataRevision } }
@@ -493,6 +495,23 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         return parsed
     }
 
+    /// The workers of every thread, by computer and thread. Read again only when a card changed.
+    private func workersLocked() -> [String: [String: [BotFaceFacts.Conversation]]] {
+        if let cached = cachedWorkers, cached.revision == cardsRevision { return cached.byEnvAndRaw }
+        var found: [String: [String: [BotFaceFacts.Conversation]]] = [:]
+        for (env, cards) in cardsByEnv {
+            for card in cards.values where !card.metadata.workerOf.isEmpty && !card.summary.isArchived {
+                guard let face = card.metadata.face else { continue }
+                let machine = card.summary.machineID.isEmpty ? env : card.summary.machineID
+                for owner in card.metadata.workerOf {
+                    for key in machine == env ? [env] : [machine, env] { found[key, default: [:]][owner, default: []].append(face) }
+                }
+            }
+        }
+        cachedWorkers = (cardsRevision, found)
+        return found
+    }
+
     func liveThreadsAndMetadataForBots(rawIDsByEnv: [String: Set<String>]) -> (
         byMachineAndRaw: [String: [String: ThreadSummary]], metadataByEnvAndRaw: [String: [String: LiveThreadCardMetadata]],
         workersByEnvAndRaw: [String: [String: [BotFaceFacts.Conversation]]]
@@ -521,16 +540,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                     }
                 }
             }
-            var workersByEnv: [String: [String: [BotFaceFacts.Conversation]]] = [:]
-            for (env, rawIDs) in rawIDsByEnv {
-                for card in (cardsByEnv[env] ?? [:]).values where !card.metadata.workerOf.isEmpty && !card.summary.isArchived {
-                    guard let face = card.metadata.face else { continue }
-                    for owner in card.metadata.workerOf where rawIDs.contains(owner) {
-                        workersByEnv[env, default: [:]][owner, default: []].append(face)
-                    }
-                }
-            }
-            return (byMachine, metaByEnv, workersByEnv)
+            return (byMachine, metaByEnv, workersLocked())
         }
     }
 
