@@ -83,27 +83,6 @@ extension ThreadDetailViewModel {
         sessionActionAlert = nil
     }
 
-    public func beginEditingQueuedMessage(_ entry: OutboxMessageEntry) {
-        if editingQueuedEntry == nil {
-            stashedDraftBeforeQueuedEdit = draftText
-        }
-        editingQueuedEntry = entry
-        draftText = queuedEditText(entry.text)
-        requestComposerFocus()
-    }
-
-    public func cancelEditingQueuedMessage() {
-        guard let entry = editingQueuedEntry else { return }
-        editingQueuedEntry = nil
-        let stashed = stashedDraftBeforeQueuedEdit
-        stashedDraftBeforeQueuedEdit = nil
-        if draftText == queuedEditText(entry.text) {
-            draftText = stashed ?? ""
-        } else {
-            addReviewComments(from: stashed ?? "")
-        }
-    }
-
     @discardableResult
     public func saveEditedQueuedMessage() async -> Bool {
         guard let entry = editingQueuedEntry, !isSavingQueuedEdit else { return false }
