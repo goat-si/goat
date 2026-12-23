@@ -260,8 +260,8 @@ extension ThreadDetailViewModel {
                 let hostHasIt = hostHasMessage(requestID)
                 if hostHasIt { secretsDispatched(secretIDs, openBefore: requestsBefore) }
                 showKeptMessage(kept, replacing: optimistic)
-                // Last, so that the person reads that a key was removed.
-                if !hostHasIt { secretsHeldBack(secretIDs) }
+                // Last: a message that is in the thread needs no note, and the person reads that a key was removed.
+                if hostHasIt { sendErrorMessage = nil } else { secretsHeldBack(secretIDs) }
                 return true
             }
             secretsDispatched(secretIDs)

@@ -56,6 +56,7 @@ final class Build27IntegrationTests: XCTestCase {
             answer.open()
             let sent = await sending.value
             XCTAssertTrue(sent, refusal)
+            XCTAssertNil(vm.sendErrorMessage, "the message is in the thread")
             XCTAssertEqual(vm.composerSecretChips.count, 0, refusal)
             XCTAssertEqual(vm.secretStore.readySecrets(in: vm.draftKey, requestID: "new-key", kind: .value).map(\.name), ["API_KEY"], refusal)
             vm.secretStore.clear(vm.draftKey)
