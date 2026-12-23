@@ -379,7 +379,6 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         options: UIScene.ConnectionOptions
     ) -> UISceneConfiguration {
         guard connectingSceneSession.role == .windowApplication else { return connectingSceneSession.configuration }
-        if let shortcutItem = options.shortcutItem { GoatQuickActionCenter.open(shortcutItem) }
         let configuration = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
         configuration.delegateClass = GoatQuickActionSceneDelegate.self
         return configuration

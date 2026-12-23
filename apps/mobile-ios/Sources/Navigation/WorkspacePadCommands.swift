@@ -109,10 +109,10 @@ extension WorkspaceViewModel {
     }
 
     /// The Threads list's rows in the order it shows them, for the numbered shortcuts (RN `threadJumpTarget`). A list
-    /// that was never on screen is laid out once for the key press.
+    /// that is not on screen keeps an old order, so it is laid out again for the key press.
     func keyboardThreadRows() -> [ThreadSummary] {
-        let layout = threadsListModel.lastActiveRenderSnapshot?.layout
-            ?? threadsListModel.layout(threads: threads, selectedThreadID: selectedThreadID)
+        let shown = navigator.activeSlot == .tab(.threads) ? threadsListModel.lastActiveRenderSnapshot?.layout : nil
+        let layout = shown ?? threadsListModel.layout(threads: threads, selectedThreadID: selectedThreadID)
         return layout.items.compactMap { item in
             if case .row(let row) = item { return row.thread }
             return nil

@@ -373,6 +373,8 @@ public struct GoatAppRootView: View {
         WorkspaceShellView(viewModel: workspaceViewModel)
             .liveVoiceOverlayMount(store: .shared, navigator: workspaceViewModel.navigator)
             .overlay(alignment: .top) { hostThemeReview }
+            .modifier(GoatInAppLinks(workspace: workspaceViewModel))
+            .modifier(GoatHomeScreenSync(workspace: workspaceViewModel))
             .environment(\.goatPalette, palette)
             .environment(\.locale, activeLocale)
             .modifier(GoatRootHapticsModifier(
@@ -382,8 +384,6 @@ public struct GoatAppRootView: View {
             .preferredColorScheme(appearance.colorScheme)
             .settingsTextSize(appearance.dynamicTypeSize)
             .tint(palette.focus.color)
-            .modifier(GoatInAppLinks(workspace: workspaceViewModel))
-            .modifier(GoatHomeScreenSync(workspace: workspaceViewModel))
             .settingsMemoryUndoObserver(workspace: workspaceViewModel)
             .notesOutboxWorker(workspace: workspaceViewModel)
             .incomingShareImportAlerts(viewModel: incomingShareViewModel)

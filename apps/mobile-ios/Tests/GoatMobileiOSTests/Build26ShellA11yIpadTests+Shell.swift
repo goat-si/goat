@@ -69,9 +69,16 @@ extension Build26ShellA11yIpadTests {
     func testTheAppDelegateAndRootWireQuickActions() throws {
         let delegate = try Self.text("Sources/App/GoatAppDelegate.swift")
         XCTAssertTrue(delegate.contains("configurationForConnecting"))
-        XCTAssertTrue(delegate.contains("options.shortcutItem"))
+        XCTAssertFalse(delegate.contains("options.shortcutItem"), "the scene delegate alone opens a launch's action, so it opens once")
+        let scene = try Self.text("Sources/App/GoatQuickActions.swift")
+        XCTAssertTrue(scene.contains("connectionOptions.shortcutItem"))
+        XCTAssertTrue(scene.contains("performActionFor shortcutItem"))
         XCTAssertTrue(delegate.contains("GoatQuickActionSceneDelegate.self"))
-        XCTAssertTrue(try Self.text("Sources/App/GoatAppRootView.swift").contains("GoatHomeScreenSync(workspace:"))
+        // Inside the app's language, so the actions follow it instead of the phone's.
+        let root = try Self.text("Sources/App/GoatAppRootView.swift")
+        let sync = try XCTUnwrap(root.range(of: "GoatHomeScreenSync(workspace:"))
+        let language = try XCTUnwrap(root.range(of: ".environment(\\.locale, activeLocale)"))
+        XCTAssertLessThan(sync.lowerBound, language.lowerBound)
     }
 
     private static func text(_ path: String) throws -> String {
@@ -80,6 +87,20 @@ extension Build26ShellA11yIpadTests {
     }
 
     // MARK: - TH-12 keyboard shortcuts
+
+    func testThreadNumbersDoNotUseTheOldOrderOfAListThatIsNotShowing() async throws {
+        let workspace = await makeWorkspace()
+        let model = workspace.threadsListModel
+        workspace.navigator.selectTab(.threads)
+        let rows = workspace.keyboardThreadRows()
+        XCTAssertGreaterThan(rows.count, 1)
+        let old = Array(workspace.threads.prefix(1))
+        model.lastActiveRenderSnapshot = ThreadsViewModel.ActiveRenderSnapshot(
+            threads: old, machines: [], bots: [], botSessionIDs: [], projectOptions: [], layout: model.layout(threads: old, selectedThreadID: nil)
+        )
+        workspace.navigator.selectTab(.bots)
+        XCTAssertEqual(workspace.keyboardThreadRows().map(\.id), rows.map(\.id))
+    }
 
     func testThePadEnablesSearchThreadNumbersAndThePaletteAndThreadToolsOnlyInAThread() async throws {
         let workspace = await makeWorkspace()

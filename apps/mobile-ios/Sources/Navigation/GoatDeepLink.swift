@@ -95,7 +95,8 @@ public enum GoatDeepLink: Equatable, Sendable {
     }
 
     private static func machineName(_ raw: String?) -> String? {
-        guard let name = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, !containsControlChar(name) else { return nil }
+        guard let name = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, !containsControlChar(name),
+              name != ".", name != "..", !name.contains(where: { $0 == "/" || $0 == "\\" || $0.isWhitespace }) else { return nil }
         return name
     }
 
@@ -136,6 +137,13 @@ public enum GoatDeepLink: Equatable, Sendable {
         }
     }
 
+    /// The computer, project, thread and bot of a web link are one segment each, as Rust requires of app links.
+    private static func hasSlashInID(_ percentEncodedPath: String) -> Bool {
+        let segments = percentEncodedPath.lowercased().split(separator: "/")
+        guard let head = segments.first, ["threads", "bot", "bots", "pull-requests", "projects"].contains(head) else { return false }
+        return segments.dropFirst().prefix(2).contains { $0.contains("%2f") || $0.contains("%5c") }
+    }
+
     private static func parseUniversalLinkWithoutThreadPrompt(_ url: URL, allowedHosts: Set<String>) -> GoatDeepLink? {
         let rawAbsolute = url.absoluteString
         guard !containsControlChar(rawAbsolute),
@@ -167,7 +175,7 @@ public enum GoatDeepLink: Equatable, Sendable {
         let hasTraversal = [rawPath, decodedPath, doubleDecodedPath].contains { candidate in
             candidate.split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains("..")
         }
-        guard !hasTraversal else { return nil }
+        guard !hasTraversal, !hasSlashInID(components.percentEncodedPath) else { return nil }
         for item in components.queryItems ?? [] {
             let decodedName = item.name.removingPercentEncoding ?? item.name
             if containsControlChar(item.name) || containsControlChar(decodedName) {

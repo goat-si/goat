@@ -118,6 +118,7 @@ struct GoatHomeScreenSync: ViewModifier {
                 publishQuickActions()
             }
             .onChange(of: workspace.machines.map(\.id)) { _, _ in publishQuickActions() }
+            .onChange(of: locale) { _, _ in publishQuickActions() }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .background else { return }
                 publishQuickActions()
@@ -193,8 +194,14 @@ enum GoatQuickActionCenter {
     }
 }
 
-/// UIKit sends a quick action to the scene once the app runs. SwiftUI keeps managing the window and its links.
+/// UIKit sends a quick action to the scene, when it connects and while the app runs. SwiftUI keeps managing the window and
+/// its links.
 final class GoatQuickActionSceneDelegate: NSObject, UIWindowSceneDelegate {
+    /// Every launch comes through here. A window that iOS restores never asks the app delegate for a configuration again.
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
+        if let shortcutItem = connectionOptions.shortcutItem { GoatQuickActionCenter.open(shortcutItem) }
+    }
+
     func windowScene(
         _ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem, completionHandler: @escaping (Bool) -> Void
     ) {

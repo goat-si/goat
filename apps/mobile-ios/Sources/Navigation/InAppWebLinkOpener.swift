@@ -111,8 +111,12 @@ public enum InAppWebLinkOpener {
     /// on the same forge host lends its sign-in, as on Web and RN.
     static func projectID(for link: ForgeWebLink, context: InAppWebLinkContext, projects: [PullRequestProjectOption]) -> String? {
         let own = projects.filter { $0.environmentId == context.environmentID }
-        // The project list may not have arrived yet, and the source project is still the best answer.
-        guard !own.isEmpty else { return context.projectID.flatMap { $0.isEmpty ? nil : $0 } }
+        // The project list may not have arrived yet. The source project is still the best answer for a forge everyone knows,
+        // while another host with such a path may be no forge at all.
+        guard !own.isEmpty else {
+            guard ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"].contains(link.host) else { return nil }
+            return context.projectID.flatMap { $0.isEmpty ? nil : $0 }
+        }
         let ordered = own.filter { $0.projectId == context.projectID } + own.filter { $0.projectId != context.projectID }
         let hosts = Set([link.host, link.host.split(separator: ":").first.map(String.init) ?? link.host])
         let keys = Set(hosts.map { "\($0)/\(link.repository)".lowercased() })
@@ -226,9 +230,14 @@ extension WorkspaceViewModel {
             projects: catalog?.projects ?? [], machines: machines, canDraw: navigator.registry.canDraw
         )
         switch destination {
-        case .inApp(let route): return navigator.navigate(route)
+        case .inApp(let route):
+            return navigator.aboveLocalSheets { $0.navigate(route) }
         case .external(let url): openExternal(url)
-        case .unreachable(let address, let computer): navigator.linkAlert = .unreachable(address: address, computer: computer)
+        case .unreachable(let address, let computer):
+            return navigator.aboveLocalSheets { navigator in
+                navigator.linkAlert = .unreachable(address: address, computer: computer)
+                return true
+            }
         case .refused: return false
         }
         return true
@@ -241,17 +250,29 @@ extension WorkspaceViewModel {
         let current = webLinkContext?.threadID
         switch resolveLinkedThread(threadID: reference, currentEnvironmentID: environment, currentThreadID: current) {
         case .ambiguous:
-            navigator.linkAlert = .ambiguousThread
-            return false
+            return navigator.aboveLocalSheets { navigator in
+                navigator.linkAlert = .ambiguousThread
+                return false
+            }
         case .resolved(let ref):
             guard navigator.canOpen(.thread) else { return false }
-            if !navigator.presentations.isEmpty, navigator.path.last == .thread(.existing(ref)) {
-                // The thread is already open under the sheet.
-                navigator.presentations = []
-                return navigator.presentations.isEmpty
+            return navigator.aboveLocalSheets { navigator in
+                // The thread is open under the sheet, itself or behind the page there.
+                if !navigator.presentations.isEmpty, navigator.path.suffix(2).contains(.thread(.existing(ref))) {
+                    navigator.presentations = []
+                    guard navigator.presentations.isEmpty else { return false }
+                }
+                return navigator.openLinkedThread(ref)
             }
-            return navigator.openLinkedThread(ref)
         }
+    }
+}
+
+extension GoatNavigator {
+    /// Opens now, or after the sheets a screen presented by itself have closed.
+    fileprivate func aboveLocalSheets(_ open: @escaping @MainActor (GoatNavigator) -> Bool) -> Bool {
+        if closeLocalSheets?({ [weak self] in if let self { _ = open(self) } }) == true { return true }
+        return open(self)
     }
 }
 
@@ -313,6 +334,9 @@ struct GoatInAppLinks: ViewModifier {
                 workspace?.openWebLink(url, context: context, openExternal: { openURL($0) }) ?? false
             })
             .modifier(GoatLinkAlertModifier(navigator: workspace.navigator, level: 0))
+            #if canImport(UIKit) && os(iOS)
+            .background { GoatLocalSheetsAnchor(navigator: workspace.navigator).accessibilityHidden(true) }
+            #endif
     }
 }
 

@@ -146,6 +146,45 @@ final class Build26InAppLinksTests: XCTestCase {
         XCTAssertEqual(workspace.navigator.presentations.count, 0)
     }
 
+    func testALinkInAScreensOwnSheetOpensOnceThatSheetHasClosed() async throws {
+        let workspace = await makeWorkspace()
+        let thread = try XCTUnwrap(workspace.threads.first { !$0.machineID.isEmpty })
+        workspace.navigator.selectDetail(.pullRequest(environmentId: thread.machineID, projectId: "p", repository: "a/b", number: 1))
+        var closed: (@MainActor () -> Void)?
+        workspace.navigator.closeLocalSheets = { closed = $0; return true }
+        XCTAssertTrue(workspace.openThreadReference(thread.id))
+        XCTAssertEqual(workspace.navigator.path.count, 1, "a page pushed now would lie under the sheet")
+        closed?()
+        XCTAssertEqual(workspace.selectedThreadID, thread.id)
+
+        closed = nil
+        XCTAssertTrue(workspace.openWebLink(try url("http://localhost:3000"), context: InAppWebLinkContext(environmentID: "none")) { _ in })
+        XCTAssertNil(closed, "the browser covers a sheet by itself")
+        workspace.navigator.closeLocalSheets = { _ in false }
+        XCTAssertTrue(workspace.openThreadReference(thread.id), "without such a sheet it opens at once")
+    }
+
+    func testAThreadBehindThePageUnderASheetComesToTheFront() async throws {
+        let workspace = await makeWorkspace()
+        let thread = try XCTUnwrap(workspace.threads.first { !$0.machineID.isEmpty })
+        XCTAssertTrue(workspace.openThreadReference(thread.id))
+        let ref = try XCTUnwrap(workspace.selectedThreadRef)
+        XCTAssertTrue(workspace.navigator.navigate(.pullRequest(environmentId: thread.machineID, projectId: "p", repository: "a/b", number: 1)))
+        XCTAssertTrue(workspace.navigator.navigate(.gitOverview(ref)))
+        XCTAssertTrue(workspace.openThreadReference(thread.id))
+        XCTAssertTrue(workspace.navigator.presentations.isEmpty)
+        XCTAssertEqual(workspace.navigator.path.last, .thread(.existing(ref)))
+    }
+
+    func testBeforeProjectsArriveOnlyAKnownForgeOpensInTheApp() {
+        let context = InAppWebLinkContext(environmentID: "e", projectID: "p")
+        func project(_ host: String) -> String? {
+            InAppWebLinkOpener.projectID(for: ForgeWebLink(kind: .pullRequest, host: host, repository: "a/b", number: 1), context: context, projects: [])
+        }
+        XCTAssertEqual(project("github.com"), "p")
+        XCTAssertNil(project("example.com"))
+    }
+
     func testTheRootGivesEveryScreenTheLinkOpeners() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         func source(_ path: String) throws -> String { try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8) }
@@ -208,6 +247,11 @@ final class Build26InAppLinksTests: XCTestCase {
         XCTAssertEqual(GoatDeepLink.parse(try url("goat2://threads/env-1/a%25b?machine=node%3Ab")), thread("node:b", "a%b"))
         XCTAssertEqual(GoatDeepLink.parse(try url("goat2://threads/thr_1")), .tab(.threads), "a bare id names no computer")
         XCTAssertEqual(GoatDeepLink.parse(try url("goat2://threads/thr_1?machine=")), .tab(.threads))
+        for bad in ["a%2F..%2Fb", "..", ".", "a%5Cb", "a%20b"] {
+            XCTAssertEqual(GoatDeepLink.parse(try url("goat2://threads/thr_1?machine=\(bad)")), .tab(.threads), bad)
+        }
+        XCTAssertNil(GoatDeepLink.parse(try url("https://app.trygoat.ai/threads/env/a%2Fb")), "an id is one segment")
+        XCTAssertNil(GoatDeepLink.parse(try url("https://app.trygoat.ai/pull-requests/e%2Fx/p/app/7")))
         XCTAssertTrue(GoatDeepLink.namesMachine(try url("goat2://threads/thr_1?machine=node%3Ab")))
         XCTAssertFalse(GoatDeepLink.namesMachine(try url("goat2://threads/env/thr_1")))
     }
