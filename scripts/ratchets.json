@@ -18,7 +18,7 @@
       "description": ".unwrap() and .expect( calls in production Rust under crates/*/src: test files, #[cfg(test)] code and modules, comments and strings excluded (scripts/lib/ratchet-source.ts)"
     },
     "unwired-stub-placeholders": {
-      "max": 16,
+      "max": 12,
       "description": "Unwired placeholder text and null snapshots"
     },
     "file-lines-over-1000": {
@@ -46,7 +46,7 @@
       "description": "React Compiler memo directives in apps/web (goat/no-manual-memo)"
     },
     "manual-memo-hooks": {
-      "max": 25,
+      "max": 0,
       "description": "Manual useMemo/useCallback calls in apps/web (goat/no-manual-memo)"
     },
     "native-title-tooltips": {
@@ -202,7 +202,7 @@
       "description": "Production files in packages/client-runtime that are not re-export shims (every statement export ... from another package): Part 13 countdown"
     },
     "deep-relative-package": {
-      "max": 9,
+      "max": 7,
       "description": "Relative import sites in production app and package code whose path lands in another package or app (use the package name): Part 13 countdown"
     },
     "lifted-v1-package-stale-files": {
