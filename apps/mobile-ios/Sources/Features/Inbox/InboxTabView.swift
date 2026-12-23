@@ -310,16 +310,12 @@ public struct InboxTabView: View {
                         : items.filter { filter.matches($0.kind) }.count
                     if filter == .all || count > 0 {
                         let active = viewModel.kindFilter == filter
-                        Button {
+                        InboxKindFilterChip(
+                            title: filter.localizedLabel(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+                            count: count, isSelected: active
+                        ) {
                             viewModel.kindFilter = filter
-                        } label: {
-                            InboxKindChipLabel(
-                                title: filter.localizedLabel(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
-                                count: count, isActive: active
-                            )
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(active ? .isSelected : [])
                     }
                 }
             }
@@ -390,33 +386,16 @@ public struct InboxTabView: View {
     }
 }
 
-/// A low capsule in a full touch target, as the machine chip beside it.
-struct InboxKindChipLabel: View {
-    @Environment(\.goatPalette) private var palette
+/// The shared chip, as the machine chip beside it and the strips of the other tabs.
+struct InboxKindFilterChip: View {
     let title: String
     let count: Int
-    let isActive: Bool
+    let isSelected: Bool
+    let action: () -> Void
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text(title)
-                .goatScaledFont(size: 13, weight: .medium)
-                .foregroundStyle(isActive ? palette.primaryForeground.color : palette.foreground.color)
-            Text("\(count)")
-                .goatScaledFont(size: 13)
-                .foregroundStyle(isActive ? palette.primaryForeground.color : palette.foregroundMuted.color)
-                .goatTabularDigits()
-        }
-        .padding(.horizontal, 14)
-        .frame(minHeight: 34)
-        .background(isActive ? palette.primary.color : RNWorkspaceSurfaces.rnGroupedCard(for: palette))
-        .clipShape(Capsule())
-        .overlay {
-            if !isActive {
-                Capsule().stroke(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-            }
-        }
-        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-        .contentShape(Rectangle())
+        Button(action: action) { WorkspaceChipLabel(label: title, count: count, isSelected: isSelected) }
+            .buttonStyle(WorkspaceChipStyle(isSelected: isSelected, isGlass: true))
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

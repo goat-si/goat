@@ -220,7 +220,7 @@ public struct ThreadsTerminalsView: View {
                 }
             }
         }
-        .buttonStyle(WorkspaceChipStyle(isSelected: active))
+        .buttonStyle(WorkspaceChipStyle(isSelected: active, isGlass: true))
         .accessibilityAddTraits(active ? .isSelected : AccessibilityTraits())
         .accessibilityIdentifier("threads-terminals-filter-\(filter.rawValue)")
     }

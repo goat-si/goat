@@ -182,7 +182,7 @@ public struct ForgeIssuesListView: View {
                 } label: {
                     WorkspaceChipLabel(label: ForgeIssuesL10n.assignedToMe(locale: effectiveLocale), isSelected: viewModel.assignedToMe)
                 }
-                .buttonStyle(WorkspaceChipStyle(isSelected: viewModel.assignedToMe))
+                .buttonStyle(WorkspaceChipStyle(isSelected: viewModel.assignedToMe, isGlass: true))
                 .accessibilityAddTraits(viewModel.assignedToMe ? .isSelected : [])
             }
 

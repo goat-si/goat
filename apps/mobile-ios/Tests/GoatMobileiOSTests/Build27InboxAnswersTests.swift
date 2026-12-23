@@ -451,7 +451,7 @@ final class Build27InboxAnswersTests: XCTestCase {
 
     /// The machine chip beside them is a low capsule in a 44 pt target too.
     func testAKindChipIsA34PointCapsuleInA44PointTarget() throws {
-        let renderer = ImageRenderer(content: InboxKindChipLabel(title: "Approvals", count: 2, isActive: true).environment(\.goatPalette, .light))
+        let renderer = ImageRenderer(content: InboxKindFilterChip(title: "Approvals", count: 2, isSelected: true) {}.environment(\.goatPalette, .light))
         renderer.scale = 1
         let image = try XCTUnwrap(renderer.cgImage)
         XCTAssertEqual(image.height, 44)

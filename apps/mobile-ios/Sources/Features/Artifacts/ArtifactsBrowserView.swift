@@ -101,7 +101,7 @@ public struct ArtifactsBrowserView: View {
                     } label: {
                         WorkspaceChipLabel(label: filterTitle, isSelected: isSelected)
                     }
-                    .buttonStyle(WorkspaceChipStyle(isSelected: isSelected))
+                    .buttonStyle(WorkspaceChipStyle(isSelected: isSelected, isGlass: true))
                     .accessibilityIdentifier("artifact-filter-\(filter.value)")
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
