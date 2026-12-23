@@ -19,6 +19,7 @@ extension Build26LiveVoiceWebRTCTests {
       await far.setRemoteDescription({type:'offer',sdp:offer});
       await far.setLocalDescription(await far.createAnswer());
       if (far.iceGatheringState !== 'complete') await new Promise(done => {
+        // discipline-allow: test-fixed-sleep an upper limit, the gathering event ends the wait
         const timer = setTimeout(done, 1000);
         far.onicegatheringstatechange = () => { if (far.iceGatheringState === 'complete') { clearTimeout(timer); done(); } };
       });
