@@ -75,7 +75,7 @@ GOAT 1 `apps/web/src/components/sidebar/SidebarUpdatePill.tsx:264-298` and `useU
 
 | GOAT 2 | GOAT 1 source @ `916b5ccc1b2` | How |
 | --- | --- | --- |
-| `packages/client-runtime/src/goatBot/visibility.ts` `goatBotObservationThreadKeys` | `packages/client-runtime/src/goatBot/visibility.ts` (`isVisibleWork`, `observedParents`) | adapted: GOAT 1's walk stopped at coding a bot launched and at any non-delegated launch; GOAT 2 hides any bot-dispatched thread (any `botWorkKind`, a bot launch) and walks every launch, as web's `botWorkOwnerOf` does. Deliberate difference: `docs/parity/bot-work-list-visibility.md` |
+| `packages/goat2-client/runtime/goatBot/visibility.ts` `goatBotObservationThreadKeys` | `packages/client-runtime/src/goatBot/visibility.ts` (`isVisibleWork`, `observedParents`) | adapted: GOAT 1's walk stopped at coding a bot launched and at any non-delegated launch; GOAT 2 hides any bot-dispatched thread (any `botWorkKind`, a bot launch) and walks every launch, as web's `botWorkOwnerOf` does. Deliberate difference: `docs/parity/bot-work-list-visibility.md` |
 
 ## P7 bot work rows on the wire (lane goat2_p7_host_events S5, 2026-12-05)
 
@@ -3288,10 +3288,10 @@ Owner ruling (Aside): replace the custom Wave 6-W2 palette (`c50d19d6e62`) and d
 | `lib/projectPaths.ts` | `apps/web/src/lib/projectPaths.ts` | verbatim (`v1-lift.d/palette.txt`) |
 | `lib/panelMenuActions.ts` | `apps/web/src/lib/panelMenuActions.ts` | verbatim (`v1-lift.d/palette.txt`) |
 | `wslPaths.ts` | `apps/web/src/wslPaths.ts` | verbatim (`v1-lift.d/palette.txt`) |
-| `packages/client-runtime/src/operations/projects.ts` | `packages/client-runtime/src/operations/projects.ts` (`pkg:@goat/client-runtime/operations/projects`) | verbatim (`v1-lift.d/palette.txt`) |
-| `packages/client-runtime/src/threadPullRequestCompatibility.ts` | `packages/client-runtime/src/threadPullRequestCompatibility.ts` (`pkg:@goat/client-runtime/thread-pull-request-compatibility`) | verbatim (`v1-lift.d/palette.txt`) |
-| `packages/client-runtime/src/threadReference.ts` | `packages/client-runtime/src/threadReference.ts` (`pkg:@goat/client-runtime/thread-reference`) | verbatim (`v1-lift.d/palette.txt`) |
-| `packages/shared/src/cloneUrl.ts` | `packages/shared/src/cloneUrl.ts` (`pkg:@goat/shared/cloneUrl`) | verbatim (`v1-lift.d/palette.txt`) |
+| `packages/goat2-client/runtime/operations/projects.ts` | `packages/client-runtime/src/operations/projects.ts` (`pkg:@goat/client-runtime/operations/projects`) | adapted: moved into @goat2/client, imports and types changed (`v1-lift.d/palette.txt`) |
+| `packages/goat2-client/runtime/threadPullRequestCompatibility.ts` | `packages/client-runtime/src/threadPullRequestCompatibility.ts` (`pkg:@goat/client-runtime/thread-pull-request-compatibility`) | adapted: moved into @goat2/client, imports and types changed (`v1-lift.d/palette.txt`) |
+| `packages/goat2-client/runtime/threadReference.ts` | `packages/client-runtime/src/threadReference.ts` (`pkg:@goat/client-runtime/thread-reference`) | adapted: moved into @goat2/client, imports and types changed (`v1-lift.d/palette.txt`) |
+| `packages/goat2-client/runtime/shared/cloneUrl.ts` | `packages/shared/src/cloneUrl.ts` (`pkg:@goat/shared/cloneUrl`) | adapted: moved into @goat2/client, imports and types changed (`v1-lift.d/palette.txt`) |
 | `seam/packages/shared/src/themePalettes.ts` over `packages/shared/src/themePalettes.ts` | `packages/shared/src/themePalettes.ts` (`bridge:` in `v1-lift.d/design_system.txt`) | re-exports GOAT 1 except the default palettes' codeBackground (DESIGN.md --surface-code-well); the phone keeps GOAT 1's values |
 | `seam/packages/client-runtime/src/{device/stream,device/frame,device/phoneViewer,providerSkills}.ts` over `packages/client-runtime/src/` | `packages/client-runtime/src/{device/stream,device/frame,device/phoneViewer,providerSkills}.ts` (`bridge:` in `v1-lift.d/device.txt`, `providers.txt`) | the web's adapted versions, moved from the deleted web copy with only their relative imports changed (WebGL frame renderer, GOP replay and iOS input in the stream, GPU snapshot upload, app/plugin skill scopes and catalog-digest retry); the phone keeps packages/v1's, whose WebView bundles `device/stream.ts` and `frame.ts` (devlog 2026-12-08-v1-packages-mirror-cleanup-phase3) |
 
@@ -4880,7 +4880,7 @@ T3 Code and Orca have no agent-facing pull request write tool (Orca's bot guide 
 | GOAT 2 | Source | Treatment |
 |---|---|---|
 | `packages/goat2-client/src/forge-definitions/` | `packages/source-control-*/src/shared/`, `packages/shared/src/git.ts`, `packages/shared/src/sourceControl.ts` @ `916b5ccc1b2` | Moved pure forge metadata, git remote parsing and registry behavior to the client. V1 wrappers retain settings and branded kinds for the helper. GitHub media uses a try/catch URL parser for Hermes. |
-| `packages/client-runtime/src/threadPullRequests.ts` | `packages/source-control-core/src/shared/threadPullRequests.ts` @ `916b5ccc1b2` | Inlined the v1 thread pull-request logic at its only client boundary. |
+| `packages/goat2-client/runtime/threadPullRequests.ts` | `packages/source-control-core/src/shared/threadPullRequests.ts` @ `916b5ccc1b2` | Inlined the v1 thread pull-request logic at its only client boundary. |
 Provider metadata data and ACP local presets in `packages/goat2-client/src/provider-meta/` come from the corresponding `packages/provider-*` client definitions and `packages/provider-acp-registry/src/localPresets.ts` at `916b5ccc1b2`. Annotated settings schemas in `apps/web/src/lib/providers/` (`apps/web/src/runtime-overrides/provider-*/` until Part 13 P13-3) come from the corresponding v1 settings files at that revision; client seam code is newly written. The previously lifted provider packages and effect-acp were deleted.
 
 ## Project card windows

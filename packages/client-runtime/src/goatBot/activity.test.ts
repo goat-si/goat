@@ -18,11 +18,10 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   goatBotActivity,
   goatBotActivityTask,
-  observeResidentAtom,
-  residentAtomValue,
   type GoatBotWorkerObservation,
 } from "./activity.ts";
 import { goatBotItemReaders } from "./readers.ts";
+import { observeResidentAtom, residentAtomValue } from "./residentAtom.ts";
 
 const decode = Schema.decodeUnknownSync(OrchestrationV2TurnItemJson);
 const at = (second: number) => `2026-10-28T12:00:${String(second).padStart(2, "0")}.000Z`;

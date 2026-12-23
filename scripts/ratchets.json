@@ -18,7 +18,7 @@
       "description": ".unwrap() and .expect( calls in production Rust under crates/*/src: test files, #[cfg(test)] code and modules, comments and strings excluded (scripts/lib/ratchet-source.ts)"
     },
     "unwired-stub-placeholders": {
-      "max": 16,
+      "max": 12,
       "description": "Unwired placeholder text and null snapshots"
     },
     "file-lines-over-1000": {
@@ -46,7 +46,7 @@
       "description": "React Compiler memo directives in apps/web (goat/no-manual-memo)"
     },
     "manual-memo-hooks": {
-      "max": 25,
+      "max": 0,
       "description": "Manual useMemo/useCallback calls in apps/web (goat/no-manual-memo)"
     },
     "native-title-tooltips": {
@@ -142,7 +142,7 @@
       "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md \u00a74)"
     },
     "v1-seam-pkg-v1-imports": {
-      "max": 86,
+      "max": 74,
       "description": "Non-test seam files (apps/web/v1-lift-manifest.json) importing @goat2/shared or @goat2/client-runtime by name or by a relative path into packages/ (lifted v1 package debt; D-2026-12-10-B freeze)"
     },
     "host-client-lines": {
@@ -198,11 +198,11 @@
       "description": "Production files in apps/web/src/components (tests, .d.ts and generated files excluded): Part 13 countdown"
     },
     "client-runtime-nonshim-prod-files": {
-      "max": 334,
+      "max": 317,
       "description": "Production files in packages/client-runtime that are not re-export shims (every statement export ... from another package): Part 13 countdown"
     },
     "deep-relative-package": {
-      "max": 9,
+      "max": 7,
       "description": "Relative import sites in production app and package code whose path lands in another package or app (use the package name): Part 13 countdown"
     },
     "lifted-v1-package-stale-files": {

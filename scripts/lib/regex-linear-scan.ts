@@ -28,6 +28,8 @@ const SCOPE_FILES = new Set([
   "apps/web/src/speech/markdownToSpeech.ts",
   "apps/web/src/bot-home/botChatText.ts",
   "apps/web/src/bot-home/botReplySanitizer.ts",
+  "packages/goat2-client/runtime/shared/attachmentOnlyPrompt.ts",
+  "packages/goat2-client/runtime/shared/composerContextLink.ts",
 ]);
 const SHARED_TEXT_NAME =
   /markdown|assistant|threadLink|threadFind|threadText|composerContext|codexMarkdown|codexFile|chartJson|delimited|citation|htmlRender|fileLinks|goatBotPreview|promptLinks|proposedPlan|textDirection|paletteSearch/iu;

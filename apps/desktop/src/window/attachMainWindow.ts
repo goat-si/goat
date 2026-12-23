@@ -25,6 +25,60 @@ export function displayBounds(log: (line: string) => void): Electron.Rectangle[]
   }
 }
 
+export function createHiddenWindowTracker() {
+  const hidden = new WeakMap<BrowserWindow, boolean>();
+  let nextHidden = false;
+  return {
+    createHidden: (create: () => BrowserWindow): BrowserWindow => {
+      nextHidden = true;
+      try {
+        return create();
+      } finally {
+        nextHidden = false;
+      }
+    },
+    takeNextHidden: (): boolean => {
+      const value = nextHidden;
+      nextHidden = false;
+      return value;
+    },
+    track: (win: BrowserWindow, savedMaximized: boolean): void => {
+      hidden.set(win, savedMaximized);
+      win.once("show", () => hidden.delete(win));
+    },
+    isHidden: (win: BrowserWindow): boolean => hidden.has(win),
+    clear: (win: BrowserWindow): void => {
+      hidden.delete(win);
+    },
+    applyMaximizeBeforeReveal: (win: BrowserWindow): void => {
+      const max = hidden.get(win);
+      hidden.delete(win);
+      if (max && !win.isDestroyed() && !win.isMaximized()) win.maximize();
+    },
+  };
+}
+
+export function attachMainWindowLifecycleLogs(
+  win: BrowserWindow,
+  deps: {
+    readonly stayHidden: boolean;
+    readonly liveWindowCount: () => number;
+    readonly log: (line: string) => void;
+    readonly onClosed: () => void;
+  },
+): void {
+  const winId = win.id;
+  const contentsId = win.webContents.id;
+  const logWin = (event: string) =>
+    deps.log(`main window ${event}: id=${winId} contentsId=${contentsId} hidden=${deps.stayHidden} liveWindows=${deps.liveWindowCount()}`);
+  logWin("created");
+  win.webContents.once("destroyed", () => logWin("webContents destroyed"));
+  win.once("closed", () => {
+    deps.onClosed();
+    logWin("closed");
+  });
+}
+
 export function reveal(win: BrowserWindow, reconcile: (win: BrowserWindow) => void): void {
   if (win.isMinimized()) win.restore();
   win.show();
@@ -38,11 +92,17 @@ export function createInitialWindowReveal(
   maximized: boolean | undefined,
   takeBackgroundLaunch: () => boolean,
   reconcile: (win: BrowserWindow) => void,
+  stayHidden = false,
 ): () => void {
   let shown = false;
   return () => {
     if (shown || win.isDestroyed()) return;
     shown = true;
+    // Hidden background automation window (#7090): stay invisible and never steal focus on any OS.
+    if (stayHidden) {
+      reconcile(win);
+      return;
+    }
     // A swap helper can relaunch the first window after an automatic update without stealing focus.
     if (takeBackgroundLaunch()) {
       win.showInactive();
@@ -154,15 +214,17 @@ export function attachMainWindowBounds(
     readonly windowStateFile: string;
     readonly log: (line: string) => void;
     readonly displayBounds: () => Electron.Rectangle[];
+    /** Skips persisting bounds while a hidden background window has never been shown to the user. */
+    readonly shouldPersist?: () => boolean;
   },
 ): void {
-  const { windowStateFile, log, displayBounds } = deps;
+  const { windowStateFile, log, displayBounds, shouldPersist } = deps;
   // v1 persists main window bounds (debounced, flushed on close) and restores them on display changes.
   let persistTimer: ReturnType<typeof setTimeout> | null = null;
   const persistBounds = () => {
     if (persistTimer !== null) clearTimeout(persistTimer);
     persistTimer = null;
-    if (win.isDestroyed() || win.isFullScreen() || win.isMinimized()) return;
+    if (win.isDestroyed() || win.isFullScreen() || win.isMinimized() || shouldPersist?.() === false) return;
     const maximized = win.isMaximized();
     const bounds = maximized
       ? normalBoundsOnWindowDisplay(win.getNormalBounds(), win.getBounds(), displayBounds())

@@ -13,8 +13,8 @@ import {
   type ProviderInstanceId,
   type ServerProviderModel,
 } from "@goat2/contracts";
-import { isReasoningControl } from "@goat2/client-runtime/model-traits";
-import { type CustomModelDefinition, normalizeCustomModelSlug } from "@goat2/shared/model";
+import { isReasoningControl } from "@goat2/client/runtime/modelTraits";
+import { type CustomModelDefinition, normalizeCustomModelSlug } from "@goat2/client/runtime/shared/model";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { cn } from "../../lib/utils";

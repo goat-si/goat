@@ -254,26 +254,45 @@ pub(crate) async fn resolve_node(handle: &TabHandle, target: &Target) -> Result<
     }
 }
 
-/// The CSS viewport point of a target; scrolling an element into view starts the effect.
+/// Where an input lands: a CSS viewport point and the handle that takes it. An element inside a
+/// child frame of another process is reached through that frame's own session, in its own viewport.
+struct Landing {
+    on: TabHandle,
+    x: f64,
+    y: f64,
+}
+
+/// The element an op works on: its walker id and the handle its document answers on.
+async fn resolve_element(handle: &TabHandle, target: &Target) -> Result<(TabHandle, u64), Value> {
+    let id = resolve_node(handle, target).await?;
+    super::oopif::localize(handle, id).await
+}
+
+/// The landing point of a target; scrolling an element into view starts the effect.
 async fn resolve_point(
     handle: &TabHandle,
     target: &Target,
     effect: &mut Effect,
-) -> Result<(f64, f64), Value> {
+) -> Result<Landing, Value> {
+    let here = |x: f64, y: f64| Landing {
+        on: handle.clone(),
+        x,
+        y,
+    };
     match target {
-        Target::Point(x, y) => return Ok((*x, *y)),
+        Target::Point(x, y) => return Ok(here(*x, *y)),
         Target::ScreenshotPoint(x, y) => {
             // Input.dispatchMouseEvent expects visual-viewport CSS coords (Chromium applies offsetX/Y internally).
             // Without a screenshot of the current page its pixels name nothing: a guess would click elsewhere.
             let Some((sx, sy, _, _)) = handle.with_tab(|t| t.screenshot_scale).flatten() else {
                 return Err(effect.fail("stale_reference"));
             };
-            return Ok(((*x * sx).round(), (*y * sy).round()));
+            return Ok(here((*x * sx).round(), (*y * sy).round()));
         }
         _ => {}
     }
-    let id = match resolve_node(handle, target).await {
-        Ok(id) => id,
+    let (on, id) = match resolve_element(handle, target).await {
+        Ok(found) => found,
         Err(refusal) => {
             return Err(if effect.started {
                 lost_channel()
@@ -293,14 +312,12 @@ async fn resolve_point(
         }
         effect.started = true;
         return match super::pierce::closed_shadow_node_center(handle, raw_bid).await {
-            Ok(pt) => Ok(pt),
+            Ok((x, y)) => Ok(here(x, y)),
             Err(OpError::Expired) => Err(effect.fail("expired")),
             Err(_) => Err(refused("field_mismatch")),
         };
     }
-    let center = handle
-        .call_world(scripts::CENTER_BY_ID_FN, &[json!(id)])
-        .await;
+    let center = on.call_world(scripts::CENTER_BY_ID_FN, &[json!(id)]).await;
     match center {
         Ok(Value::Null) => Err(refused("field_mismatch")),
         Ok(v) => {
@@ -309,7 +326,10 @@ async fn resolve_point(
                 v.get("x").and_then(Value::as_f64),
                 v.get("y").and_then(Value::as_f64),
             ) {
-                (Some(x), Some(y)) => Ok((x, y)),
+                (Some(x), Some(y)) => match super::oopif::session_point(&on, x, y).await {
+                    Some((x, y)) => Ok(Landing { on, x, y }),
+                    None => Err(effect.fail("field_mismatch")),
+                },
                 _ => Err(lost_channel()),
             }
         }
@@ -441,7 +461,7 @@ async fn click_at(
 }
 
 /// Read-only isolated-world classifier distinguishing rich editors, textareas, and standard inputs.
-const ACTIVE_INPUT_KIND_FN: &str = "(function() { var e = document.activeElement; if (!e || e.nodeType !== 1) return 'input'; if (e.isContentEditable) return 'rich'; if (typeof e.closest === 'function' && e.closest('.ProseMirror,.monaco-editor,.cm-editor')) return 'rich'; return (e.tagName || '').toUpperCase() === 'TEXTAREA' ? 'textarea' : 'input'; })";
+const ACTIVE_INPUT_KIND_FN: &str = "(function() { var e = document.activeElement; for (var d = 0; e && d < 32; d += 1) { var inner = null; try { inner = e.shadowRoot ? e.shadowRoot.activeElement : e.contentDocument ? e.contentDocument.activeElement : null; } catch (_) { inner = null; } if (!inner) break; e = inner; } if (!e || e.nodeType !== 1) return 'input'; if (e.isContentEditable) return 'rich'; if (typeof e.closest === 'function' && e.closest('.ProseMirror,.monaco-editor,.cm-editor')) return 'rich'; return (e.tagName || '').toUpperCase() === 'TEXTAREA' ? 'textarea' : 'input'; })";
 
 /// Read-only isolated-world probe for `click({ checked })`: returns `{ checked: boolean | "mixed", disabled }` or `"not_checkable"`.
 const PROBE_CHECKED_BY_ID_FN: &str = "(function(id) { var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return 'not_found'; var ref = reg.idToEl.get(id); var el = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; if (!el || !el.isConnected || el.nodeType !== 1) return 'not_found'; var tag = (el.tagName || '').toUpperCase(); var type = tag === 'INPUT' ? (el.type || '').toLowerCase() : ''; var role = (el.getAttribute('role') || '').toLowerCase(); var disabled = Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true'; if (type === 'checkbox' || type === 'radio') return { checked: el.indeterminate ? 'mixed' : Boolean(el.checked), disabled: disabled }; var ac = el.getAttribute('aria-checked'); if (ac === 'true') return { checked: true, disabled: disabled }; if (ac === 'false') return { checked: false, disabled: disabled }; if (ac === 'mixed') return { checked: 'mixed', disabled: disabled }; if (role === 'checkbox' || role === 'radio' || role === 'switch') return { checked: false, disabled: disabled }; return 'not_checkable'; })";
@@ -522,11 +542,11 @@ pub(crate) async fn click_target_for_chooser(
     target: &Target,
 ) -> Result<(), Value> {
     let mut effect = Effect::default();
-    let (x, y) = resolve_point(handle, target, &mut effect).await?;
+    let Landing { on, x, y } = resolve_point(handle, target, &mut effect).await?;
     if expired(handle) {
         return Err(effect.fail("expired"));
     }
-    click_at(handle, x, y, "left", 1, &[])
+    click_at(&on, x, y, "left", 1, &[])
         .await
         .map_err(|_| lost_channel())
 }
@@ -597,6 +617,7 @@ async fn drag(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         },
     };
     let mut effect = Effect::default();
+    let mut on = handle.clone();
     let points = match &explicit {
         Some(points) => points.clone(),
         None => {
@@ -625,7 +646,12 @@ async fn drag(handle: &TabHandle, request: &Map<String, Value>) -> Value {
                 Ok(p) => p,
                 Err(o) => return o,
             };
-            vec![start, end]
+            // The two ends must share one viewport; a drag across a frame border has none.
+            if start.on.frame != end.on.frame {
+                return effect.fail("unsupported_op");
+            }
+            on = start.on;
+            vec![(start.x, start.y), (end.x, end.y)]
         }
     };
     let steps = steps.unwrap_or(if points.len() > 2 { 1 } else { 4 });
@@ -633,6 +659,7 @@ async fn drag(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         return effect.fail("expired");
     }
     effect.started = true;
+    let handle = &on;
     let result = async {
         let (fx, fy) = points[0];
         mouse(handle, "mouseMoved", fx, fy, json!({})).await?;
@@ -727,9 +754,9 @@ pub(crate) async fn run(
                 if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
                     return refused("params_not_allowed");
                 }
-                let node_id = loop {
-                    match resolve_node(handle, &target).await {
-                        Ok(id) => break id,
+                let (on, node_id) = loop {
+                    match resolve_element(handle, &target).await {
+                        Ok(found) => break found,
                         Err(o)
                             if timeout_ms.is_some()
                                 && is_field_mismatch(&o)
@@ -745,7 +772,7 @@ pub(crate) async fn run(
                 if node_id >= super::pierce::CLOSED_SHADOW_ID_OFFSET {
                     return refused("unsupported_op");
                 }
-                match handle
+                match on
                     .call_world(PROBE_CHECKED_BY_ID_FN, &[json!(node_id)])
                     .await
                 {
@@ -765,7 +792,7 @@ pub(crate) async fn run(
                     Err(_) => return refused("unavailable"),
                 }
             }
-            let (x, y) = loop {
+            let Landing { on, x, y } = loop {
                 match resolve_point(handle, &target, &mut effect).await {
                     Ok(p) => break p,
                     Err(o)
@@ -784,7 +811,7 @@ pub(crate) async fn run(
             if expired(handle) {
                 return effect.fail("expired");
             }
-            match click_at(handle, x, y, button, count, &modifiers).await {
+            match click_at(&on, x, y, button, count, &modifiers).await {
                 Ok(()) => dispatched_ok(&handle.request_id, None),
                 Err(_) => lost_channel(),
             }
@@ -807,7 +834,7 @@ pub(crate) async fn run(
                     (Instant::now() + std::time::Duration::from_millis(ms)).min(handle.deadline)
                 })
                 .unwrap_or(handle.deadline);
-            let (x, y) = loop {
+            let Landing { on, x, y } = loop {
                 match resolve_point(handle, &target, &mut effect).await {
                     Ok(p) => break p,
                     Err(o)
@@ -826,7 +853,7 @@ pub(crate) async fn run(
             if expired(handle) {
                 return effect.fail("expired");
             }
-            match mouse(handle, "mouseMoved", x, y, json!({})).await {
+            match mouse(&on, "mouseMoved", x, y, json!({})).await {
                 Ok(()) => dispatched_ok(&handle.request_id, None),
                 Err(_) => lost_channel(),
             }
@@ -842,8 +869,9 @@ pub(crate) async fn run(
                     None => return refused("params_not_allowed"),
                 },
             };
+            let mut on = handle.clone();
             if let Some(target) = target {
-                let (x, y) = match resolve_point(handle, &target, &mut effect).await {
+                let landing = match resolve_point(handle, &target, &mut effect).await {
                     Ok(p) => p,
                     Err(o) => return o,
                 };
@@ -851,14 +879,18 @@ pub(crate) async fn run(
                     return effect.fail("expired");
                 }
                 effect.started = true;
-                if click_at(handle, x, y, "left", 1, &[]).await.is_err() {
+                on = landing.on;
+                if click_at(&on, landing.x, landing.y, "left", 1, &[])
+                    .await
+                    .is_err()
+                {
                     return lost_channel();
                 }
             }
             if expired(handle) {
                 return effect.fail("expired");
             }
-            let active_kind = handle
+            let active_kind = on
                 .call_world(ACTIVE_INPUT_KIND_FN, &[])
                 .await
                 .ok()
@@ -866,7 +898,7 @@ pub(crate) async fn run(
                 .unwrap_or_else(|| "input".to_owned());
             let translate_enter = active_kind == "rich" || active_kind == "textarea";
             let translate_tab = active_kind == "rich";
-            match insert_rich_text(handle, &text, translate_enter, translate_tab).await {
+            match insert_rich_text(&on, &text, translate_enter, translate_tab).await {
                 Ok(()) => dispatched_ok(&handle.request_id, None),
                 Err(_) => lost_channel(),
             }
@@ -905,25 +937,24 @@ pub(crate) async fn run(
             let (Some(dx), Some(dy)) = (delta("deltaX"), delta("deltaY")) else {
                 return refused("params_not_allowed");
             };
-            let (x, y) = match &target {
+            let Landing { on, x, y } = match &target {
                 Some(t) => match resolve_point(handle, t, &mut effect).await {
                     Ok(p) => p,
                     Err(o) => return o,
                 },
-                None => viewport_center(handle).await,
+                None => {
+                    let (x, y) = viewport_center(handle).await;
+                    Landing {
+                        on: handle.clone(),
+                        x,
+                        y,
+                    }
+                }
             };
             if expired(handle) {
                 return effect.fail("expired");
             }
-            match mouse(
-                handle,
-                "mouseWheel",
-                x,
-                y,
-                json!({"deltaX": dx, "deltaY": dy}),
-            )
-            .await
-            {
+            match mouse(&on, "mouseWheel", x, y, json!({"deltaX": dx, "deltaY": dy})).await {
                 Ok(()) => dispatched_ok(&handle.request_id, None),
                 Err(_) => lost_channel(),
             }
@@ -935,7 +966,7 @@ pub(crate) async fn run(
                 return refused("params_not_allowed");
             };
             if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
-                let (x, y) = match resolve_point(handle, &target, &mut effect).await {
+                let Landing { x, y, .. } = match resolve_point(handle, &target, &mut effect).await {
                     Ok(p) => p,
                     Err(o) => return o,
                 };
@@ -964,10 +995,11 @@ pub(crate) async fn run(
                     Err(_) => lost_channel(),
                 };
             }
-            let id = match resolve_node(handle, &target).await {
-                Ok(id) => id,
+            let (on, id) = match resolve_element(handle, &target).await {
+                Ok(found) => found,
                 Err(o) => return o,
             };
+            let handle = &on;
             if expired(handle) {
                 return refused("expired");
             }
@@ -1021,10 +1053,11 @@ pub(crate) async fn run(
             match direct {
                 Ok(Value::String(s)) if s == "ok" => dispatched_ok(&handle.request_id, None),
                 Ok(Value::String(s)) if s == "rich_editor" => {
-                    let (x, y) = match resolve_point(handle, &Target::Ref(id), &mut effect).await {
-                        Ok(p) => p,
-                        Err(o) => return o,
-                    };
+                    let Landing { x, y, .. } =
+                        match resolve_point(handle, &Target::Ref(id), &mut effect).await {
+                            Ok(p) => p,
+                            Err(o) => return o,
+                        };
                     if expired(handle) {
                         return effect.fail("expired");
                     }
@@ -1071,10 +1104,11 @@ pub(crate) async fn run(
             if value.is_none() && label.is_none() && values.is_none() {
                 return refused("params_not_allowed");
             }
-            let id = match resolve_node(handle, &target).await {
-                Ok(id) => id,
+            let (on, id) = match resolve_element(handle, &target).await {
+                Ok(found) => found,
                 Err(o) => return o,
             };
+            let handle = &on;
             if expired(handle) {
                 return refused("expired");
             }
@@ -1121,10 +1155,11 @@ pub(crate) async fn run(
             else {
                 return refused("params_not_allowed");
             };
-            let id = match resolve_node(handle, &target).await {
-                Ok(id) => id,
+            let (on, id) = match resolve_element(handle, &target).await {
+                Ok(found) => found,
                 Err(o) => return o,
             };
+            let handle = &on;
             if expired(handle) {
                 return refused("expired");
             }

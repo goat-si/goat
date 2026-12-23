@@ -1,4 +1,5 @@
 import { useLatestRef, useStableCallback } from "../lib/useLatest";
+import { cacheLast } from "../lib/cacheLast.ts";
 import { useComposerIssueSource } from "./useComposerIssueSource.ts";
 import type { buildIssueItems } from "./composerIssueItems.ts";
 import { findThreadCard } from "../host/threadIdentity";
@@ -11,7 +12,7 @@ import { useNewThreadDraft } from "../newThreadDraft";
 // - @ Models: live provider entries (enabled && probe.status !== "disabled" && !m.isLegacy, >= 2 query chars)
 // - $ Skills & / Slash commands: shared reactive globalSkillsFeed + composerSkillSlashSources.ts
 // - # Pull requests: pluggable source slot with honest empty state until P3-G WS frames land
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { useWebLocale, webT } from "../i18n/index.ts";
 import { formatUnavailableSummary } from "../palette/SearchStatusFooter.tsx";
@@ -255,6 +256,21 @@ function defaultEmptyMessage(
   }
 }
 
+/** The default host-backed search port wired to client.workspaceSearchEntries. */
+function hostPathSearchPort(
+  client: ReturnType<typeof useOptionalHostClient>,
+  threadId: string | null | undefined,
+  machine: ThreadCard["machine"] | null,
+  fileSearchScopeKey: string,
+): WorkspacePathSearchPort | null {
+  if (!client || typeof client.workspaceSearchEntries !== "function") return null;
+  const scope = threadId ? { threadId, ...(machine ? { machine } : {}) } : undefined;
+  return createHostWorkspacePathSearchPort(
+    (searchInput) => client.workspaceSearchEntries(searchInput, scope),
+    { throwOnError: true, ...(fileSearchScopeKey ? { scopeKey: fileSearchScopeKey } : {}) },
+  );
+}
+
 export function useComposerTriggerSources(
   input: UseComposerTriggerSourcesInput,
 ): ComposerTriggerSourcesResult {
@@ -330,17 +346,9 @@ export function useComposerTriggerSources(
     (state) => state.byThreadKey[threadBrowserKey]?.tabs,
   );
 
-  // Default host-backed search port wired to client.workspaceSearchEntries.
-  const defaultPort = useMemo<WorkspacePathSearchPort | null>(() => {
-    if (!client || typeof client.workspaceSearchEntries !== "function") return null;
-    const scope = threadId
-      ? { threadId, ...(resolvedThreadMachine ? { machine: resolvedThreadMachine } : {}) }
-      : undefined;
-    return createHostWorkspacePathSearchPort(
-      (searchInput) => client.workspaceSearchEntries(searchInput, scope),
-      { throwOnError: true, ...(fileSearchScopeKey ? { scopeKey: fileSearchScopeKey } : {}) },
-    );
-  }, [client, threadId, resolvedThreadMachine, fileSearchScopeKey]);
+  // The file search effect below re-runs on the port, so one port is held per client, thread, machine and scope key.
+  const [hostPortFor] = useState(() => cacheLast(hostPathSearchPort));
+  const defaultPort = hostPortFor(client, threadId, resolvedThreadMachine, fileSearchScopeKey);
 
   const activePort = pathSearchPort ?? defaultPort;
 
@@ -457,12 +465,15 @@ export function useComposerTriggerSources(
   const effectiveComputerUseTargets =
     computerUseTargetsOverride !== undefined ? computerUseTargetsOverride : needsComputerUseTargets ? computerUseFeed.targets : null;
 
-  const items = useMemo<ReadonlyArray<ComposerTriggerItem>>(() => {
+  // React Compiler caches the items on every value read below; the builders take the locale, so a language switch
+  // rebuilds them.
+  const items: ReadonlyArray<ComposerTriggerItem> = (() => {
     if (!trigger || (trigger.kind === "path" && draftMachine)) return [];
     const usageLookup = (id: string) => mentionUsageSnapshot[id] ?? getMentionUsage(id);
     switch (trigger.kind) {
       case "path":
         return buildUnifiedAtMentionItems({
+          locale,
           rawQuery: trigger.query,
           cwd,
           threadId,
@@ -497,6 +508,7 @@ export function useComposerTriggerSources(
         });
       case "slash-command":
         return buildSlashMenuItems({
+          locale,
           query: trigger.query,
           rangeStart: trigger.rangeStart,
           isAtPromptStart: isTriggerAtPromptStart(trigger),
@@ -523,44 +535,7 @@ export function useComposerTriggerSources(
           pullRequests === undefined && currentPr.inFlight ? currentPr.itemsQuery : trigger.query,
         ), ...issues.items];
     }
-  }, [
-    locale,
-    trigger,
-    draftMachine,
-    cwd,
-    pathResult,
-    fileSearchScopeKey,
-    browserTabs,
-    cards,
-    threadSearch,
-    threadQuery,
-    threadId,
-    providers,
-    effectiveCatalogSkills,
-    effectiveComputerUseTargets,
-    effectiveGlobalSkills,
-    disabledGlobalSkills,
-    disabledBuiltInSkills,
-    providerDriver,
-    providerSkills,
-    providerSlashCommands,
-    compactSlashCommandAvailable,
-    deliveredBuiltInSkills,
-    sideChatAvailable,
-    canFork,
-    canClear,
-    boardAvailable,
-    interactionModeEnabled,
-    showSkillsInSlashMenu,
-    expandedOtherHarnesses,
-    pullRequests,
-    effectivePullRequests,
-    issues.items,
-    currentPr.inFlight,
-    currentPr.itemsQuery,
-    mentionUsageSnapshot,
-    remoteSkillsMachine,
-  ]);
+  })();
 
   const cuaLoading =
     computerUseTargetsOverride !== undefined

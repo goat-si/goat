@@ -9,7 +9,7 @@ import type {
   MessagesTimelineRowsProjection,
 } from "../../timeline/messages-timeline/types";
 
-export { worktreeSetupAgentStarted } from "@goat2/client-runtime/worktree-setup";
+export { worktreeSetupAgentStarted } from "@goat2/client/runtime/worktreeSetup";
 export { toolGroupAction } from "@goat2/client-runtime/work-log/presentation";
 export type { TimelineLatestRun } from "./timelineLatestRun";
 export { timelineEntryStartsResponse } from "./timelineResponseBoundary";

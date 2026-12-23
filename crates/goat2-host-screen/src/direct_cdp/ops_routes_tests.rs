@@ -389,6 +389,7 @@ fn attached_handle(browser: &Arc<Browser>) -> TabHandle {
         external_tab_id: Some(7),
         request_id: "req-1".to_owned(),
         deadline: Instant::now() + Duration::from_secs(30),
+        frame: None,
     }
 }
 

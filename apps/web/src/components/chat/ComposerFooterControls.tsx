@@ -5,7 +5,7 @@ import type {
   ProviderInteractionMode,
   RuntimeMode,
 } from "@goat2/contracts";
-import { createModelSelection } from "@goat2/shared/model";
+import { createModelSelection } from "@goat2/client/runtime/shared/model";
 import { CheckIcon, CodeIcon, PencilRulerIcon } from "~/components/solar";
 import { type ComponentProps, memo } from "react";
 import { cn } from "~/lib/utils";

@@ -13,7 +13,7 @@ import {
   workEntryCommandActions,
 } from "@goat2/client-runtime/work-log/presentation";
 import type { RunId } from "@goat2/contracts";
-import { resolveGoatMcpItemCall } from "@goat2/shared/goatMcpToolPresentation";
+import { resolveGoatMcpItemCall } from "@goat2/client/runtime/shared/goatMcpToolPresentation";
 import { isHostPath } from "@goat2/client/path";
 import {
   collectToolFilePaths,
