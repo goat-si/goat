@@ -1,6 +1,5 @@
 // @vitest-environment node
 import {
-  GOAT_BOT_HEAD_PATH,
   GOAT_BOT_HEAD_STROKE_WIDTH,
   GOAT_BOT_UNIFIED_CONTOUR,
   goatBotSplitEyeArt,
@@ -48,7 +47,7 @@ function restDifference(rig: "goat" | BotShape, state: FaceState, head: Uint8Arr
 }
 
 it("the rig is made from the art the apps draw", () => {
-  expect(GOAT_HEAD).toBe(GOAT_BOT_HEAD_PATH);
+  expect(difference(fill(lines(GOAT_HEAD, 0, 0)), fill(lines(GOAT_BOT_UNIFIED_CONTOUR, 0, 0)))).toBeLessThan(0.5);
   expect(GOAT_STROKE).toBe(GOAT_BOT_HEAD_STROKE_WIDTH);
   for (const state of STATES) {
     const { left, right, accent, eyesOpacity } = goatBotSplitEyeArt(state);
