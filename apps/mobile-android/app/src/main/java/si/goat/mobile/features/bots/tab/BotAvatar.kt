@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
@@ -30,7 +31,10 @@ private fun composePath(ops: List<RosterPathOp>) = Path().apply {
     } }
 }
 
-/** RN MobileBotRosterNativeView.tsx:70-109; native RosterAvatarView.kt:127-181. */
+/**
+ * The plain still drawing, for a build without the shared face library. [BotDrawnFace] draws every face otherwise.
+ * RN MobileBotRosterNativeView.tsx:70-109; native RosterAvatarView.kt:127-181.
+ */
 @Composable
 internal fun BotAvatar(art: BotAvatarArt, size: Dp, needsYou: Boolean, modifier: Modifier = Modifier) {
     val colors = GoatTheme.colors
@@ -49,15 +53,17 @@ internal fun BotAvatar(art: BotAvatarArt, size: Dp, needsYou: Boolean, modifier:
             }
         }
         if (needsYou) {
-            val radius = if (size.value >= 66) 6f * density else 5f * density
-            // RN BotsTabScreen.tsx:178-195 anchors the badge to the visible face.
             val bounds = paths.first().first.getBounds()
-            val center = Offset(
-                dx + (bounds.right - art.left) * side / art.width - radius + 2 * density,
-                dy + (bounds.top - art.top) * side / art.height + radius - 2 * density,
-            )
-            drawCircle(colors.screen, radius, center)
-            drawCircle(colors.attention, (radius - 2 * density).coerceAtLeast(0f), center)
+            val corner = Offset(dx + (bounds.right - art.left) * side / art.width, dy + (bounds.top - art.top) * side / art.height)
+            needsYouDot(size, colors.attention, colors.screen, corner)
         }
     }
+}
+
+/** RN BotsTabScreen.tsx:178-195 anchors the badge to the visible face: its top right [corner]. */
+internal fun DrawScope.needsYouDot(size: Dp, color: Color, ring: Color, corner: Offset) {
+    val radius = if (size.value >= 66) 6f * density else 5f * density
+    val center = Offset(corner.x - radius + 2 * density, corner.y + radius - 2 * density)
+    drawCircle(ring, radius, center)
+    drawCircle(color, (radius - 2 * density).coerceAtLeast(0f), center)
 }

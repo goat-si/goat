@@ -1,0 +1,249 @@
+package si.goat.mobile.features.bots.face
+
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import kotlin.math.ceil
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** What a face shows and whether it may move now. */
+internal data class BotFaceWish(
+    val state: BotFaceState,
+    val sizeDp: Float,
+    val place: BotFacePlace,
+    /** Since when the bot works, which decides between two that work. */
+    val sinceMs: Long?,
+    /** On screen, in the open tab, in the foreground, with animations on. */
+    val canMove: Boolean,
+)
+
+/**
+ * The motion of one face. It asks [arbiter] for the screen's one motion, and has an engine only while it holds it.
+ * [run] is the clock. It stops while the engine rests. UI thread only.
+ */
+@Stable
+internal class BotFaceMotion(
+    private val rig: String,
+    private val seed: String,
+    private val arbiter: BotFaceArbiter = BotFaceArbiter.screen,
+    private val open: (rig: String, seed: String, sizeDp: Float, state: BotFaceState) -> BotFaceEngine? = BotFaceLibrary::open,
+    private val sizeRule: (Float) -> BotFaceSizeRule = BotFaceLibrary::sizeRule,
+    /** The time base of the frame clock. */
+    private val nanoTime: () -> Long = System::nanoTime,
+) : BotFaceArbiter.Face {
+    /** Which turn at moving this is, 0 while the face is still. */
+    var turn by mutableIntStateOf(0)
+        private set
+
+    /** Counts the pictures loaded into [picture]. Read it only while drawing, so a frame redraws and never recomposes. */
+    var pictures by mutableLongStateOf(0L)
+        private set
+    val picture = BotFacePicture()
+
+    fun answersTouch(sizeDp: Float): Boolean = sizeRule(sizeDp).touch
+
+    private var wish: BotFaceWish? = null
+    private var rule = BotFaceSizeRule(fps = 0, touch = false)
+    private var engine: BotFaceEngine? = null
+    private var turns = 0
+
+    /** The state on screen before the last change. An engine that starts now moves from there. */
+    private var shown: BotFaceState? = null
+    private var hasShaken = false
+
+    private var lastFrame = NEVER
+    private var isResting = false
+    private val inputs = Channel<Unit>(Channel.CONFLATED)
+    private var isHeld = false
+    private var lastTouch = NEVER
+
+    fun update(next: BotFaceWish) {
+        val last = wish
+        if (next == last) return
+        wish = next
+        if (next.sizeDp != last?.sizeDp) {
+            rule = sizeRule(next.sizeDp)
+            input { setSize(next.sizeDp) }
+        }
+        if (next.state != last?.state) {
+            hasShaken = false
+            input { setState(next.state) }
+        }
+        ask()
+        shown = next.state
+    }
+
+    /** The face leaves the screen for good. */
+    fun leave() {
+        wish = null
+        arbiter.release(this)
+    }
+
+    fun play(move: BotFaceMove) = input { play(move) }
+
+    fun lookAt(x: Float, y: Float, holdMs: Long) = input { lookAt(x, y, holdMs) }
+
+    fun tap() {
+        if (!takeTouch()) return
+        input { tap() }
+    }
+
+    fun dragStart() {
+        if (!takeTouch()) return
+        isHeld = true
+        input { dragStart() }
+    }
+
+    fun dragBy(dxDp: Float, dyDp: Float, dtMs: Long) {
+        if (!isHeld) return
+        lastTouch = nanoTime()
+        input { dragBy(dxDp, dyDp, dtMs) }
+    }
+
+    fun dragEnd() {
+        if (!isHeld) return
+        isHeld = false
+        lastTouch = nanoTime()
+        input { dragEnd() }
+    }
+
+    /** Runs while the face moves. It returns when the motion goes to another face. */
+    suspend fun run() {
+        while (engine != null) {
+            val restMs = withFrameNanos(::onFrame)
+            if (restMs > 0) rest(restMs)
+        }
+    }
+
+    override fun onMotionGranted() {
+        val wish = wish ?: return
+        val from = shown ?: wish.state
+        val opened = open(rig, seed, wish.sizeDp, from) ?: return
+        if (from != wish.state) opened.setState(wish.state)
+        engine = opened
+        lastFrame = NEVER
+        isResting = false
+        show(opened.frame())
+        turns += 1
+        turn = turns
+    }
+
+    override fun onMotionTaken() {
+        engine?.close()
+        engine = null
+        isHeld = false
+        turn = 0
+    }
+
+    private fun ask() {
+        val wish = wish ?: return
+        val isOver = wish.state == BotFaceState.FAILED && hasShaken
+        if (wish.canMove && wish.place != BotFacePlace.STILL && rule.fps > 0 && !isOver) {
+            arbiter.claim(this, wish.state, wish.place, wish.sinceMs)
+        } else {
+            arbiter.release(this)
+        }
+    }
+
+    /** Direct touch takes the motion. False when this face does not answer now. */
+    private fun takeTouch(): Boolean {
+        val wish = wish ?: return false
+        if (!wish.canMove || wish.place == BotFacePlace.STILL || !rule.touch) return false
+        if (arbiter.owner !== this) arbiter.claim(this, wish.state, wish.place, wish.sinceMs)
+        arbiter.touch(this)
+        lastTouch = nanoTime()
+        return engine != null
+    }
+
+    private fun endTouchWhenOver() {
+        if (lastTouch == NEVER || touchLeftMs() > 0) return
+        lastTouch = NEVER
+        arbiter.endTouch(this)
+        ask()
+    }
+
+    private fun touchLeftMs(): Long = when {
+        lastTouch == NEVER || isHeld -> Long.MAX_VALUE
+        else -> TOUCH_HOLD_MS - (nanoTime() - lastTouch) / NANOS_PER_MS
+    }
+
+    /** Moves the engine to this frame. Returns how long nothing changes, 0 while the face moves. */
+    private fun onFrame(now: Long): Long {
+        endTouchWhenOver()
+        val engine = engine ?: return 0
+        val passed = if (lastFrame == NEVER) 0L else (now - lastFrame).coerceAtLeast(0L)
+        // A faster screen asks more often than the face is drawn.
+        if (!isResting && lastFrame != NEVER && passed < NANOS_PER_SECOND / rule.fps - FRAME_SLACK_NANOS) return 0
+        lastFrame = now
+        val step = engine.step(passed.toDouble() / NANOS_PER_MS)
+        step.frame?.let(::show)
+        isResting = step.nextWakeMs > 0
+        if (step.nextWakeMs >= SETTLED_MS && wish?.state == BotFaceState.FAILED && !hasShaken) {
+            hasShaken = true
+            if (lastTouch == NEVER) ask()
+        }
+        return ceil(step.nextWakeMs).toLong()
+    }
+
+    /** Waits without a frame until the engine moves again or an input comes. */
+    private suspend fun rest(restMs: Long) {
+        val touchLeft = touchLeftMs().coerceAtLeast(0)
+        if (touchLeft < restMs) {
+            if (waitForInput(touchLeft)) return
+            endTouchWhenOver()
+            if (engine == null || waitForInput(restMs - touchLeft)) return
+        } else {
+            waitForInput(restMs)
+        }
+    }
+
+    private suspend fun waitForInput(ms: Long): Boolean = withTimeoutOrNull(ms) { inputs.receive() } != null
+
+    private fun show(frame: BotFaceFrame) {
+        picture.load(frame)
+        pictures += 1
+    }
+
+    private inline fun input(call: BotFaceEngine.() -> Unit) {
+        val engine = engine ?: return
+        if (isResting) {
+            // The engine has not heard of this rest yet, and time after an input counts as motion.
+            val now = nanoTime()
+            if (now > lastFrame) {
+                engine.advance((now - lastFrame).toDouble() / NANOS_PER_MS)
+                lastFrame = now
+            }
+            isResting = false
+        }
+        engine.call()
+        inputs.trySend(Unit)
+    }
+
+    private companion object {
+        const val NEVER = Long.MIN_VALUE
+        const val NANOS_PER_MS = 1_000_000L
+        const val NANOS_PER_SECOND = 1_000_000_000L
+
+        /** Frame times wander a little around the pace of the screen. */
+        const val FRAME_SLACK_NANOS = 1_500_000L
+
+        /** Direct touch keeps the motion this long after the last input. */
+        const val TOUCH_HOLD_MS = 3_000L
+
+        /** No state rests this long between two moves. */
+        const val SETTLED_MS = 120_000.0
+    }
+}
+
+/** Lets a screen talk to the face on it: where to look, and a nod for a message that was sent. A still face ignores it. */
+@Stable
+internal class BotFaceCues {
+    internal var face: BotFaceMotion? = null
+
+    fun lookAt(x: Float, y: Float, holdMs: Long) { face?.lookAt(x, y, holdMs) }
+    fun play(move: BotFaceMove) { face?.play(move) }
+}

@@ -1,0 +1,213 @@
+package si.goat.mobile.features.bots.face
+
+import androidx.compose.runtime.BroadcastFrameClock
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** The clock of a moving face, with an engine that writes down its calls and a screen that ticks by hand. */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class BotFaceMotionTest {
+    private val engines = FakeBotFaceEngines()
+    private val arbiter = BotFaceArbiter()
+    private var nanos = 0L
+    private val screen = BroadcastFrameClock()
+    private var clock: Job? = null
+
+    private fun motion(seed: String = "bot") = BotFaceMotion("goat", seed, arbiter, engines::open, engines::rule) { nanos }
+
+    private fun wish(
+        state: BotFaceState = BotFaceState.IDLE, sizeDp: Float = 96f, place: BotFacePlace = BotFacePlace.HERO, canMove: Boolean = true,
+    ) = BotFaceWish(state, sizeDp, place, sinceMs = null, canMove = canMove)
+
+    private fun TestScope.start(motion: BotFaceMotion) {
+        clock = backgroundScope.launch(screen) { motion.run() }
+        runCurrent()
+    }
+
+    /** Lets [ms] pass, and one display frame when somebody asked for it. Returns whether one did. */
+    private fun TestScope.tick(periodNanos: Long): Boolean {
+        nanos += periodNanos
+        val target = nanos / 1_000_000
+        if (target > currentTime) advanceTimeBy(target - currentTime)
+        runCurrent()
+        val asked = screen.hasAwaiters
+        screen.sendFrame(nanos)
+        runCurrent()
+        return asked
+    }
+
+    @Test fun aNewEngineGivesItsPictureBeforeTheFirstStep() = runTest {
+        val motion = motion()
+        motion.update(wish())
+        assertEquals(listOf("frame"), engines.live.single().calls)
+        assertEquals(1L, motion.pictures)
+        start(motion)
+        tick(16_666_667)
+        assertEquals(listOf(0.0), engines.live.single().steps)
+    }
+
+    @Test fun everyScreenRateDrawsAtMostTheRateOfTheSize() = runTest {
+        for ((hz, sizeDp, expected) in listOf(
+            Triple(60, 96f, 60), Triple(90, 96f, 45), Triple(120, 96f, 60), Triple(144, 96f, 48),
+            Triple(60, 40f, 30), Triple(90, 40f, 30), Triple(120, 40f, 30),
+        )) {
+            engines.opened.clear()
+            val motion = motion("${hz}Hz")
+            motion.update(wish(sizeDp = sizeDp))
+            start(motion)
+            val period = 1_000_000_000L / hz
+            // Two seconds, with frame times that wander by 0.2 ms.
+            repeat(hz * 2) { tick(period + if (it % 2 == 0) 200_000 else -200_000) }
+            val perSecond = engines.live.single().steps.size / 2.0
+            assertEquals("$hz Hz at $sizeDp dp", expected.toDouble(), perSecond, 1.0)
+            motion.leave()
+            clock?.cancel()
+            runCurrent()
+        }
+    }
+
+    @Test fun aRestAsksForNoFrameAndCountsInFull() = runTest {
+        val motion = motion()
+        motion.update(wish())
+        start(motion)
+        tick(16_666_667)
+        val engine = engines.live.single()
+        engine.restMs = 1_500.0
+        tick(16_666_667)
+        val drawn = motion.pictures
+        engine.steps.clear()
+        repeat(80) { assertFalse("frame $it of the rest", tick(16_666_667)) }
+        assertEquals(drawn, motion.pictures)
+        repeat(12) { tick(16_666_667) }
+        // 1500 ms of rest, then the next display frame.
+        assertEquals(1_500.0, engine.steps.first(), 20.0)
+    }
+
+    @Test fun aTapEndsARestAtOnceAndTheEngineHearsOfTheRestFirst() = runTest {
+        val motion = motion()
+        motion.update(wish())
+        start(motion)
+        tick(16_666_667)
+        val engine = engines.live.single()
+        engine.restMs = 60_000.0
+        tick(16_666_667)
+        repeat(30) { tick(16_666_667) }
+        engine.calls.clear()
+        motion.tap()
+        runCurrent()
+        assertEquals(listOf("advance 500", "tap"), engine.calls)
+        assertTrue(tick(16_666_667))
+    }
+
+    @Test fun losingTheScreenClosesTheEngineAndEndsTheClock() = runTest {
+        val motion = motion()
+        motion.update(wish())
+        start(motion)
+        tick(16_666_667)
+        motion.update(wish(canMove = false))
+        assertTrue(engines.live.isEmpty())
+        assertEquals(0, motion.turn)
+        tick(16_666_667)
+        assertFalse(tick(16_666_667))
+        assertTrue(clock!!.isCompleted)
+    }
+
+    @Test fun leavingClosesTheEngine() {
+        val motion = motion()
+        motion.update(wish())
+        motion.leave()
+        assertTrue(engines.live.isEmpty())
+        assertEquals(null, arbiter.owner)
+    }
+
+    @Test fun manyFacesHaveOneEngine() {
+        val faces = List(100) { motion("bot $it") }
+        faces.forEach { it.update(wish(sizeDp = 34f, place = BotFacePlace.LIST)) }
+        assertEquals(1, engines.live.size)
+        assertEquals("bot 99", engines.live.single().seed)
+    }
+
+    @Test fun stillPlacesAndSmallFacesNeverMove() {
+        motion().update(wish(place = BotFacePlace.STILL))
+        motion().update(wish(sizeDp = 20f, place = BotFacePlace.LIST))
+        assertTrue(engines.opened.isEmpty())
+    }
+
+    @Test fun aChangeThatWinsTheMotionPlaysFromTheStateBefore() {
+        val working = motion("working")
+        val sleeper = motion("sleeper")
+        working.update(wish(BotFaceState.WAITING))
+        sleeper.update(wish(BotFaceState.SLEEPING))
+        sleeper.update(wish(BotFaceState.WORKING))
+        val engine = engines.live.single()
+        assertEquals("sleeper", engine.seed)
+        assertEquals(listOf("state WORKING", "frame"), engine.calls)
+    }
+
+    @Test fun theFirstTouchTakesTheMotionAndIsNotLost() {
+        val working = motion("working")
+        val idle = motion("idle")
+        working.update(wish(BotFaceState.WORKING))
+        idle.update(wish(BotFaceState.IDLE))
+        assertEquals("working", engines.live.single().seed)
+        idle.dragStart()
+        val engine = engines.live.single()
+        assertEquals("idle", engine.seed)
+        assertEquals(listOf("frame", "dragStart"), engine.calls)
+    }
+
+    @Test fun touchKeepsTheMotionUntilThreeSecondsAfterTheLastInput() = runTest {
+        val working = motion("working")
+        val idle = motion("idle")
+        working.update(wish(BotFaceState.WORKING))
+        idle.update(wish(BotFaceState.IDLE))
+        idle.dragStart()
+        engines.live.single().restMs = 60_000.0
+        start(idle)
+        // A finger that holds still is still a touch.
+        repeat(300) { tick(16_666_667) }
+        assertEquals("idle", engines.live.single().seed)
+        idle.dragEnd()
+        repeat(174) { tick(16_666_667) }
+        assertEquals("idle", engines.live.single().seed)
+        repeat(12) { tick(16_666_667) }
+        assertEquals("working", engines.live.single().seed)
+    }
+
+    @Test fun aFailedFacePlaysOnceAndGivesTheMotionUp() = runTest {
+        val row = motion("row")
+        val failed = motion("failed")
+        row.update(wish(BotFaceState.IDLE, 34f, BotFacePlace.LIST))
+        failed.update(wish(BotFaceState.FAILED, 34f, BotFacePlace.LIST))
+        assertEquals("failed", engines.live.single().seed)
+        start(failed)
+        repeat(4) { tick(16_666_667) }
+        engines.live.single().restMs = 3_600_000.0
+        repeat(4) { tick(16_666_667) }
+        assertEquals("row", engines.live.single().seed)
+
+        // Coming back on screen is not a new failure.
+        row.leave()
+        failed.update(wish(BotFaceState.FAILED, 34f, BotFacePlace.LIST, canMove = false))
+        failed.update(wish(BotFaceState.FAILED, 34f, BotFacePlace.LIST))
+        assertTrue(engines.live.isEmpty())
+        failed.update(wish(BotFaceState.IDLE, 34f, BotFacePlace.LIST))
+        failed.update(wish(BotFaceState.FAILED, 34f, BotFacePlace.LIST))
+        assertEquals("failed", engines.live.single().seed)
+    }
+}

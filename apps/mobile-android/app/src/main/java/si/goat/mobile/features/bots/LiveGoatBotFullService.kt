@@ -38,6 +38,8 @@ import si.goat.mobile.features.bots.chat.GoatBotSuggestionId
 import si.goat.mobile.features.bots.chat.GoatBotTaskPeek
 import si.goat.mobile.features.bots.chat.GoatBotTaskSearchResult
 import si.goat.mobile.features.bots.chat.GoatBotUserText
+import si.goat.mobile.features.bots.face.botFaceInput
+import si.goat.mobile.features.bots.face.workersBySession
 import si.goat.mobile.features.bots.work.LiveBotWorkTasks
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.text
@@ -433,6 +435,13 @@ internal class LiveGoatBotFullService(
             avatarColor = profile?.entry?.avatarColor ?: botSummary?.avatarColor,
             avatarImageUrl = profile?.entry?.avatarImageUrl ?: botSummary?.avatarImageUrl,
             avatarCrop = profile?.entry?.avatarCrop ?: botSummary?.avatarCrop,
+            face = scopedKey?.let { key ->
+                botFaceInput(
+                    card = ws.threads.firstOrNull { it.id == key },
+                    workers = workersBySession(ws.threads, setOf(key))[key].orEmpty(),
+                    waitingCount = 0,
+                )
+            },
             botId = botKey,
             activeThreadId = rawTid,
             proactive = cachedProactive,
