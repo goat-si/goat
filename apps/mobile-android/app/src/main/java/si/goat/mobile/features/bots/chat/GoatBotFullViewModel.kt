@@ -88,6 +88,10 @@ class GoatBotFullViewModel(
         }
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
+            if (!keepSnapshot) {
+                val saved = service.loadSavedSnapshot()
+                if (saved != null && generation == loadGeneration.get()) edit { it.copy(loadState = GoatBotLoadState.Loaded(saved)) }
+            }
             when (val result = service.loadSnapshot()) {
                 is M4CResult.Failure -> {
                     if (generation != loadGeneration.get()) return@launch
@@ -106,7 +110,14 @@ class GoatBotFullViewModel(
                         autoRecoveryReloads = 0
                     }
                     snapshotEpoch.incrementAndGet()
-                    edit { s -> reconcileBotFilesWithSnapshot(s.copy(loadState = GoatBotLoadState.Loaded(result.value)), s.snapshot, result.value, explicitReload = true) }
+                    // An empty chat says so in its place. Above older messages it is a notice.
+                    val notice = result.value.takeIf { it.historyFailed && it.entries.isNotEmpty() }?.let { GoatBotEmptyCopy.historyFailure(it.botName) }
+                    edit { s ->
+                        reconcileBotFilesWithSnapshot(
+                            s.copy(loadState = GoatBotLoadState.Loaded(result.value), actionErrorMessage = notice ?: s.actionErrorMessage),
+                            s.snapshot, result.value, explicitReload = true,
+                        )
+                    }
                     ensureLiveUpdatesStarted()
                 }
             }

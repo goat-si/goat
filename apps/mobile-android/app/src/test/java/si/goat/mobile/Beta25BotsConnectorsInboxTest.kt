@@ -50,8 +50,10 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import si.goat.mobile.core.ffi.DirectFleetBoardUsageUniFfi
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.RustThreadBaselineStore
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
@@ -64,6 +66,8 @@ import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
 import si.goat.mobile.features.bots.chat.GoatBotChatScreen
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
+import si.goat.mobile.features.bots.chat.GoatBotEmptyState
+import si.goat.mobile.features.bots.chat.GoatBotEmptyStateResolver
 import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullService
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
@@ -81,6 +85,7 @@ import si.goat.mobile.features.bots.tab.BotsScreen
 import si.goat.mobile.features.bots.tab.BotsTabState
 import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueKind
+import si.goat.mobile.features.inbox.InboxScreen
 import si.goat.mobile.features.inbox.inboxFocusApprovalOptions
 import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
@@ -101,6 +106,7 @@ import si.goat.mobile.features.settings.machines.SettingsEnvironmentDetailScreen
 import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.pages.SettingsSubScreen
+import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.attach.COMPOSER_MAX_IMAGE_BYTES
 import si.goat.mobile.features.threads.list.ThreadListSettingsStore
 import si.goat.mobile.navigation.GoatDestinationRegistry
@@ -110,7 +116,6 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 
 /** Beta .25 lane A6: bots, connectors and Inbox, driven through the real services and pages against a fake computer. */
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
@@ -132,6 +137,7 @@ class Beta25BotsConnectorsInboxTest {
         openUi?.close()
         BotBriefingHiddenItems.resetForTests()
         ServerQueueAndHoldStore.clearAllForTests()
+        DirectFleetBoardUsageUniFfi.threadBaselineStoreFactoryOverride = null
         LiveSettingsSuiteRuntimeBindings.liveViewHttp = null
         LiveSettingsSuiteRuntimeBindings.updateScope(SettingsScope())
         RustPreferencesStoreAdapter.resetForTests()
@@ -585,6 +591,63 @@ class Beta25BotsConnectorsInboxTest {
         assertEquals("Resume", chat("cua_3", "Paused, you used the screen").first().second)
     }
 
+    // ---- D1-NEW-19, D1-NEW-20: the bot chat on a slow connection ----
+
+    @Test
+    fun d1new19_aFirstPageThatDoesNotArriveIsAnErrorAndNotAnEmptyChat() = runTest {
+        keepPages()
+        val live = attachLive()
+        live.emitBot()
+        live.refuse += "read_page"
+        val viewModel = botViewModel(live)
+        val failed = GoatBotEmptyStateResolver.resolve(viewModel.uiState.value, "GOAT")
+        assertTrue("$failed", failed is GoatBotEmptyState.Error)
+        live.refuse -= "read_page"
+        live.answers["read_page"] = { page("Hello again") }
+        viewModel.load()
+        settle()
+        assertTrue(viewModel.uiState.value.snapshot!!.entries.any { it is GoatBotEntry.User && it.text == "Hello again" })
+    }
+
+    @Test
+    fun d1new20_theSavedMessagesShowWhileTheComputerStillAnswers() = runTest {
+        keepPages()
+        val first = attachLive()
+        first.emitBot()
+        first.answers["read_page"] = { page("Kept on the phone") }
+        botViewModel(first)
+        // The next run of the app starts with what the phone saved.
+        val next = attachLive()
+        next.emitBot()
+        lateinit var viewModel: GoatBotFullViewModel
+        var shownMeanwhile: List<String>? = null
+        next.answers["read_page"] = {
+            shownMeanwhile = viewModel.uiState.value.snapshot?.entries.orEmpty().filterIsInstance<GoatBotEntry.User>().map { it.text }
+            null
+        }
+        viewModel = GoatBotFullViewModel(service = next.chat())
+        viewModel.load()
+        settle()
+        assertEquals(listOf("Kept on the phone"), shownMeanwhile)
+        val state = viewModel.uiState.value
+        assertTrue("They stay after a failure", state.snapshot!!.entries.any { it is GoatBotEntry.User && it.text == "Kept on the phone" })
+        assertEquals("Couldn't load messages from GOAT.", state.actionErrorMessage)
+    }
+
+    // ---- D1-NEW-21: the Inbox before the first answer ----
+
+    @Test
+    fun d1new21_theInboxLoadsUntilTheComputerSentItsRequests() = runTest {
+        val live = attachLive()
+        val ui = render {
+            CompositionLocalProvider(LocalGoatNavigator provides navigatorWith()) { InboxScreen(live.client, onOpenPairing = {}, onOpenThread = {}) }
+        }
+        val loading = RuntimeEnvironment.getApplication().getString(R.string.inbox_queue_loading)
+        assertTrue("${ui.texts()}", ui.has(loading))
+        live.emitRequests()
+        ui.await("the empty Inbox") { !ui.has(loading) }
+    }
+
     // ---- D2-NEW-07: large photos ----
 
     @Test
@@ -710,6 +773,25 @@ class Beta25BotsConnectorsInboxTest {
         val days = JSONObject().put("id", "days").put("question", "Which days?").put("multiSelect", true)
             .put("options", JSONArray().put(option("mon", "Monday")).put(option("fri", "Friday")))
         return request("q1", "question", "Two questions") { getJSONObject("pending").put("questions", JSONArray().put(region).put(days)) }
+    }
+
+    private fun page(text: String): String {
+        val item = JSONObject().put("id", "u1").put("messageId", "in1").put("type", "user_message").put("text", text)
+        val line = JSONObject().put("seq", 1).put("type", "item.completed").put("at", "2026-12-23T08:00:00Z").put("item", item)
+        return JSONObject().put("lines", JSONArray().put(line)).put("hasMore", false).toString()
+    }
+
+    /** The pages this phone saves, kept for the test instead of in the native store. */
+    private fun keepPages() {
+        val saved = HashMap<String, Pair<Long, String>>()
+        val store = object : RustThreadBaselineStore {
+            override fun loadThreadBaselineJson(environmentId: String, threadId: String, required: Boolean) = saved["$environmentId:$threadId"]
+            override fun saveThreadBaselineJson(environmentId: String, threadId: String, seq: Long, rawPageJson: String, essential: Boolean): Long {
+                saved["$environmentId:$threadId"] = seq to rawPageJson
+                return seq
+            }
+        }
+        DirectFleetBoardUsageUniFfi.threadBaselineStoreFactoryOverride = { store }
     }
 
     private fun settle() = repeat(12) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50)) }

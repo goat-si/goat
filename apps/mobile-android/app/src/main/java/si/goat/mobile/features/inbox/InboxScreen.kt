@@ -106,10 +106,12 @@ fun InboxScreen(
     val emptyQueue = remember { mutableStateOf(InboxQueueSnapshot()) }
     val rawQueue by (client?.inboxQueue?.collectAsStateWithLifecycle() ?: emptyQueue)
     // S3-02 + #6417: Exclude stale items from offline/connecting/auth-expired hosts and deduplicate fleet fan-in.
-    val queue = remember(rawQueue, workspace.hosts) {
+    val awaitsFirst = rememberInboxAwaitsFirstAnswer(coreClient, workspace.connectionState)
+    val queue = remember(rawQueue, workspace.hosts, awaitsFirst) {
         val liveItems = inboxLiveQueueItems(rawQueue.items, workspace.hosts)
         rawQueue.copy(
             items = InboxFleetFanInDedup.deduplicateQueueItems(liveItems),
+            isLoading = rawQueue.isLoading || (awaitsFirst && liveItems.isEmpty()),
             checkingItem = rawQueue.checkingItem?.let { item -> inboxLiveQueueItems(listOf(item), workspace.hosts).firstOrNull() },
         )
     }

@@ -54,7 +54,6 @@ import si.goat.mobile.R
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.media.LiveAttachmentUpload
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.ffi.LivePenHttp
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
@@ -79,13 +78,11 @@ internal class LiveGoatBotFullService(
     private val hiddenSuggestions = ConcurrentHashMap.newKeySet<GoatBotSuggestionId>()
     private val remoteProfilesByKey = ConcurrentHashMap<String, List<LiveBotProfile>>()
     private val subscribedRemoteThreadSockets = ConcurrentHashMap<String, String>()
-    private val loadedPageThreadSockets = ConcurrentHashMap<String, String>()
     private val uploadedAttachments = ConcurrentHashMap<String, JSONObject>()
-    private val oldestSeqByThread = ConcurrentHashMap<String, Long>()
-    private val hasMoreHistoryByThread = ConcurrentHashMap<String, Boolean>()
     private val sessionClearedMarkersByThread = ConcurrentHashMap<String, MutableList<ThreadFeedItem>>()
     private val optimisticMessages = ArrayList<OptimisticBotMessage>()
     private val activeScopedThreadFlow = MutableStateFlow<String?>(null)
+    private val pages = LiveGoatBotThreadPages(runtime, subscribedRemoteThreadSockets, sessionClearedMarkersByThread)
 
     @Volatile private var cachedNotes: List<GoatBotMemoryNote> = emptyList()
     private val work = LiveBotWorkTasks()
@@ -194,82 +191,24 @@ internal class LiveGoatBotFullService(
     private fun CoreValueResult.Failure.toM4c(): M4CResult.Failure =
         M4CResult.Failure(if (isUnavailable) M4CServiceError.Offline(message) else M4CServiceError.ValidationFailed(message))
 
-    private suspend fun ensureThreadLoaded(route: BotTargetRoute, rawTid: String, forceReadPage: Boolean) {
-        val scopedKey = HostScopedThreadId.format(route.effectiveEnvId, rawTid)
-        activeScopedThreadFlow.value = scopedKey
-        runtime.threadFlows.getOrPut(scopedKey) { MutableStateFlow(runtime.defaultThreadSnapshot(scopedKey)) }
-        runtime.refreshOutboxSnapshots()
-        val transport = route.transportEnvId ?: return
-        if (!runtime.isDirectlyConnected(transport)) return
-        val socketId = runtime.resolveAttachedSocket(transport)?.socketId ?: return
-        LiveGoatBotRelay.follow(route, rawTid, socketId, subscribedRemoteThreadSockets, runtime)
-        if (forceReadPage || loadedPageThreadSockets.put(scopedKey, socketId) != socketId) {
-            if (!fetchReadPageIntoFlow(route, rawTid, scopedKey, before = MAX_SAFE_WIRE_INTEGER, prependOlder = false)) {
-                loadedPageThreadSockets.remove(scopedKey, socketId)
-            }
-        }
-    }
-
-    private suspend fun fetchReadPageIntoFlow(
-        route: BotTargetRoute,
-        rawTid: String,
-        scopedKey: String,
-        before: Long,
-        prependOlder: Boolean,
-    ): Boolean {
-        val transport = route.transportEnvId ?: return false
-        val params = JSONObject()
-            .put("threadId", rawTid)
-            .put("before", before)
-            .put("limit", PAGE_LIMIT)
-            .withRoute(route, runtime, includeExpectedPoolOwner = false)
-        val res = runtime.performCanonicalRpc(transport, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)
-        if (res is CoreValueResult.Success) {
-            val page = LiveGoatCoreClientProjections.parseThreadPage(res.value).also { LiveGoatBotParityCalls.keepQueue(scopedKey, res.value, prependOlder) }
-            val root = runCatching { JSONObject(res.value) }.getOrNull()
-            val lines = root?.optJSONArray("lines") ?: root?.optJSONObject("page")?.optJSONArray("lines")
-            if (lines != null && runtime.frames.threadModels.current(scopedKey).modelId.isEmpty()) {
-                for (i in 0 until lines.length()) {
-                    lines.optJSONObject(i)?.let { runtime.frames.threadModels.line(scopedKey, it) }
-                }
-            }
-            val nextOldest = page.oldestSeq
-            if (prependOlder) {
-                val advanced = nextOldest != null && nextOldest < before
-                if (advanced) oldestSeqByThread[scopedKey] = nextOldest!!
-                // Guard against infinite pagination loop when host returns empty items or non-advancing cursor.
-                hasMoreHistoryByThread[scopedKey] = page.hasMore && advanced && page.items.isNotEmpty() && (nextOldest ?: 0L) > 1L
-            } else {
-                if (nextOldest != null) oldestSeqByThread[scopedKey] = nextOldest
-                hasMoreHistoryByThread[scopedKey] = page.hasMore && (nextOldest ?: 0L) > 1L
-            }
-            runtime.threadFlows.getOrPut(scopedKey) {
-                MutableStateFlow(runtime.defaultThreadSnapshot(scopedKey))
-            }.update { current ->
-                val base = current ?: runtime.defaultThreadSnapshot(scopedKey)
-                val cachedMarkers = sessionClearedMarkersByThread[scopedKey]?.let { synchronized(it) { it.toList() } }.orEmpty()
-                val mergedItems = LiveGoatBotFrameBuilders.mergeThreadPageWithSessionCleared(
-                    base.items, page.items, lines, cachedMarkers, prependOlder, runtime.clockMs(),
-                )
-                base.copy(
-                    items = mergedItems,
-                    runBoundaries = if (page.runBoundaries.isNotEmpty()) page.runBoundaries else base.runBoundaries,
-                    isStreaming = if (!prependOlder && page.sawRunLifecycle) page.hasOpenRun else base.isStreaming,
-                    isOffline = !runtime.isConnected(transport),
-                )
-            }
-            return true
-        }
-        if (prependOlder) {
-            hasMoreHistoryByThread[scopedKey] = false
-        }
-        return false
-    }
-
     private fun resolveAvailableModels(route: BotTargetRoute): List<ComposerModelOption> {
         val catalog = runtime.frames.usageAndCatalog
         return route.targetNodeId?.let { catalog.availableModels(it) }.orEmpty()
             .ifEmpty { route.transportEnvId?.let { catalog.availableModels(it) }.orEmpty() }
+    }
+
+    /** What this phone saved of the chat, so it shows before the computer answers. */
+    override suspend fun loadSavedSnapshot(): GoatBotFullSnapshot? {
+        val route = resolveRoute()
+        val profile = if (route.isRemoteHub) cachedRemoteProfile(route) else directProfile(route)
+        val rawTid = activeRawThreadId(route, profile) ?: return null
+        pages.showSaved(route, rawTid)
+        return buildSnapshot(route, profile).takeIf { it.entries.isNotEmpty() }
+    }
+
+    private suspend fun openThread(route: BotTargetRoute, rawTid: String, forceReadPage: Boolean) {
+        activeScopedThreadFlow.value = HostScopedThreadId.format(route.effectiveEnvId, rawTid)
+        pages.open(route, rawTid, forceReadPage)
     }
 
     override suspend fun loadSnapshot(): M4CResult<GoatBotFullSnapshot> = loadSnapshotInternal(forceReadPage = false)
@@ -303,13 +242,7 @@ internal class LiveGoatBotFullService(
         val rawTid = activeRawThreadId(route, profile)
             ?: return M4CResult.Success(buildSnapshot(route, profile))
         val scopedKey = HostScopedThreadId.format(route.effectiveEnvId, rawTid)
-        val before = oldestSeqByThread[scopedKey]
-        val hasMore = hasMoreHistoryByThread[scopedKey] == true
-        if (!hasMore || before == null || before <= 1L) {
-            hasMoreHistoryByThread[scopedKey] = false
-            return M4CResult.Success(buildSnapshot(route, profile))
-        }
-        val ok = fetchReadPageIntoFlow(route, rawTid, scopedKey, before = before, prependOlder = true)
+        val ok = pages.loadOlder(route, rawTid, scopedKey) ?: return M4CResult.Success(buildSnapshot(route, profile))
         return if (ok) {
             M4CResult.Success(buildSnapshot(route, profile))
         } else {
@@ -340,10 +273,10 @@ internal class LiveGoatBotFullService(
             activeScopedThreadFlow.value = HostScopedThreadId.format(route.effectiveEnvId, rawTid)
         }
         // A message kept from an earlier run of the app shows even while the computer is away.
-        if (!connected && rawTid != null) ensureThreadLoaded(route, rawTid, forceReadPage)
+        if (!connected && rawTid != null) openThread(route, rawTid, forceReadPage)
         if (connected) {
             coroutineScope {
-                val threadDeferred = rawTid?.let { async { ensureThreadLoaded(route, it, forceReadPage) } }
+                val threadDeferred = rawTid?.let { async { openThread(route, it, forceReadPage) } }
                 if (directHubEnv == null) {
                     cachedNotes = emptyList()
                     work.forgetLedger()
@@ -442,7 +375,7 @@ internal class LiveGoatBotFullService(
             pendingDeferred = pendingDeferredSwitch,
             clearDeferred = { pendingDeferredSwitch = null },
         )
-        val hasMore = scopedKey?.let { hasMoreHistoryByThread[it] } == true
+        val hasMore = scopedKey?.let(pages::hasMore) == true
         val botKey = resolvedBotId(route, profile).also { work.update(runtime, route.effectiveEnvId, directHubEnv, it, scopedKey, profile.chatThreadIds(rawTid)) }
         val activeWork = LiveGoatBotFullSupport.buildActiveWork(work.tasks, ws.threads, botKey, rawTid, route.effectiveEnvId)
         return GoatBotFullSnapshot(
@@ -477,6 +410,7 @@ internal class LiveGoatBotFullService(
             taskSearchSupported = true,
             workTasks = work.tasks,
             hasMoreHistory = hasMore,
+            historyFailed = scopedKey?.let(pages::failed) == true,
             chatTabs = openTabs,
             activeChatTabId = activeTabId,
             avatar = profile?.entry?.avatar ?: botSummary?.avatar.orEmpty(),
@@ -786,8 +720,6 @@ internal class LiveGoatBotFullService(
         }
 
     companion object {
-        private const val MAX_SAFE_WIRE_INTEGER: Long = 9_007_199_254_740_991L
-        private const val PAGE_LIMIT: Int = 100
         private val STANDARD_APPROVAL_OUTCOMES = setOf("accept", "acceptForSession", "acceptAlways", "decline", "cancel")
     }
 }

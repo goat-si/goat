@@ -22,6 +22,9 @@ interface GoatBotFullService {
 
     suspend fun loadSnapshot(): M4CResult<GoatBotFullSnapshot>
 
+    /** The chat as this phone saved it, without asking the computer. Null when nothing is saved. */
+    suspend fun loadSavedSnapshot(): GoatBotFullSnapshot? = null
+
     suspend fun sendMessage(text: String): M4CResult<GoatBotFullSnapshot>
 
     suspend fun resetSession(): M4CResult<GoatBotFullSnapshot>

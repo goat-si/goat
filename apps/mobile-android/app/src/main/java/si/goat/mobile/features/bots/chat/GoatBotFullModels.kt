@@ -393,6 +393,8 @@ data class GoatBotFullSnapshot(
     val routinesKnown: Boolean = true,
     /** Why the routine list could not be read. The routines shown then are the last ones that were. */
     val routinesError: String? = null,
+    /** The computer is connected but did not send its newest messages. [entries] then holds what the phone already had. */
+    val historyFailed: Boolean = false,
     /** A message written while the computer is away is kept on this phone and sent when it is back. */
     val canQueueOffline: Boolean = false,
     /** What a message does while a turn runs, from Settings. */
