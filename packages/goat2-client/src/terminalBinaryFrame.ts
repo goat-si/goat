@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/domains/terminal/binary_frame.rs
 // Binary terminal PTY output framing (`T1`, capability `terminal_ws.binary/1`) shared between
 // the Rust host (`crates/goat2-host-ports/src/terminal/ws/binary.rs`) and web/client transports.
 // Pure ESNext (Zone A: lib: ["ESNext"], types: []): no DOM or Node globals.

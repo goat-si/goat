@@ -922,7 +922,7 @@ dependencies = [
 
 [[package]]
 name = "cua-driver-contract"
-version = "0.79.2-goat.3"
+version = "0.79.2-goat.4"
 dependencies = [
  "schemars 1.2.3",
  "serde",

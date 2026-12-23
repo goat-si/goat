@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+// The client pair cases run with this file, so CI needs no second command.
+import "./check-client-parity-pairs.test.ts";
 import { type ParityManifest, readDiff, runParity, waiverComments } from "./check-surface-parity.ts";
 import { readFileSync } from "node:fs";
 import {

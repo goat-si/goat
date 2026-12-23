@@ -1,3 +1,6 @@
+// Parity-Pair: crates/goat2-client-core/src/stream.rs
+// Parity-Pair: crates/goat2-client-core/src/cursor.rs
+// Parity-Pair: crates/goat2-client-core/src/feed_projection/pagination.rs
 // Platform-neutral thread live-stream, log-line, and tool-output sync core shared by Web
 // (apps/web/src/host/store.ts) and Mobile runtime (packages/client-runtime/src/goat2/threadProjection.ts).
 import {

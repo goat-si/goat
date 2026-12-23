@@ -1,3 +1,6 @@
+// Parity-Pair: crates/goat2-client-core/src/composer_subagent/composer_triggers.rs
+// Parity-Pair: crates/goat2-client-core/src/composer_subagent/composer_file_links.rs
+// Parity-Pair: crates/goat2-client-core/src/composer/triggers.rs
 import { leadingRunEnd, trailingRunStart, type LinearScanMeter } from "./linearText.ts";
 import { parseMarkdownFileLink } from "./markdownLinks.ts";
 

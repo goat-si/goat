@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/indexes/launcher.rs
 // Platform-neutral push/1 card-cursor reconciliation, card-sync rules, WeakMap card revisions,
 // timer-injected persistence throttle, and launcher ownership resolution.
 import type { CardCursor, MachineRef, RemoteCardCursor, ThreadCard } from "@goat2/contracts-rs";

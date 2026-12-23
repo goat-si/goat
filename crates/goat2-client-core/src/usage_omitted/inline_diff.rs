@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/work-log/fileChangeDiff.ts
 //! R-20F bounded 400-line `file_change` inline diff extractor (iOS `ThreadInlineFileDiffExtractor`
 //! & Android `FileChangeInlineDiffExtractor` / RN `fileChangeDiff.ts` parity).
 
