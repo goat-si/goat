@@ -21,7 +21,30 @@ extension ThreadsViewModel {
         context.hasDisplayParent = ThreadParentRules.hasDisplayParent(thread)
         context.groups = store.groupOptions(for: thread, client: client)
         context.canCreateGroup = store.groupEnvironmentID(for: thread, client: client) != nil
+        // A thread behind another computer forks there, and only a host that says so can do it.
+        let forksHere = !row.lifecycle.isRemote || (client as? any ThreadListRoutingClient).flatMap { routing in
+            routing.groupRoute(threadID: thread.id).flatMap { routing.listFacts?.forksRemoteThreads(environmentID: $0.environmentID) }
+        } == true
+        context.canFork = row.lifecycle.canOperate && forksHere && ThreadSessionActionsClientResolver.resolve(client) != nil
+        context.canForkIntoWorktree = context.canFork
+            && ThreadDetailViewModel.offersForkIntoWorktree(client: client, isMainThread: (thread.sideChatOfThreadID ?? "").isEmpty)
         return context
+    }
+
+    func fork(_ thread: ThreadSummary, newWorktree: Bool, client: any GoatCoreClientProtocol, destinations: ThreadsTabDestinations,
+              refresh: @escaping @MainActor () async -> Void) async {
+        guard let actions = ThreadSessionActionsClientResolver.resolve(client), inFlightActionThreadIDs.insert(thread.id).inserted else { return }
+        defer { inFlightActionThreadIDs.remove(thread.id) }
+        var forked: ThreadSummary?
+        await run(GoatL10n.sourceText("Could not fork thread", ko: "스레드를 포크하지 못했습니다"), refresh) {
+            if newWorktree {
+                guard let forking = actions as? any ThreadForkWorktreeClient else { throw GoatCoreError.coreBindingNotAttached(operation: "forkThread") }
+                forked = try await forking.forkThread(threadID: thread.id, runID: nil, title: thread.title, worktree: ThreadForkWorktreeOptions())
+            } else {
+                forked = try await actions.forkThread(threadID: thread.id, runID: nil, title: thread.title)
+            }
+        }
+        if let forked { destinations.openRoute(.thread(.existing(GoatThreadRef(environmentId: forked.machineID, threadId: forked.id)))) }
     }
 
     /// Web `useThreadParent` move: nil puts the thread back at the top level.

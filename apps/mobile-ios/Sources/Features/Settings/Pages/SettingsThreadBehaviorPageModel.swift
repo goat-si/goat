@@ -11,7 +11,7 @@ public final class SettingsThreadBehaviorPageModel {
     public private(set) var hostSnapshot: SettingsThreadHostSnapshot?
     public var projectSelected = false
     public let goatBotSubtitle = "List bot conversations and the work bots keep under their tasks. Search finds them either way. Applies to this device."
-    public let workingFooter = "Order active threads by when each last came back to you. Running work stays in Priority at the top of the list. While this is on, active threads cannot be moved."
+    public let workingFooter = "Order active threads by when each last came back to you. Running work stays in Priority at the top of the list."
     public let toolCallFooter = "Hide the commands, edits, and searches agents run, so a thread reads like a conversation. Hide successful keeps calls that fail. Zen also hides the agent's in-between messages and shows only final answers. Approvals, questions, and errors always show."
 
     public init(
@@ -70,7 +70,7 @@ public final class SettingsThreadBehaviorPageModel {
     public func localizedWorkingFooter(locale: Locale) -> String {
         SettingsL10n.pair(
             en: workingFooter,
-            ko: "활성 스레드를 마지막 응답 시간순으로 정렬하며 실행 중인 작업은 상단의 우선순위 섹션에 유지됩니다. 이 옵션이 켜져 있으면 활성 스레드 순서를 직접 바꿀 수 없습니다.",
+            ko: "활성 스레드를 마지막 응답 시간순으로 정렬하며 실행 중인 작업은 상단의 우선순위 섹션에 유지됩니다.",
             locale: locale
         )
     }

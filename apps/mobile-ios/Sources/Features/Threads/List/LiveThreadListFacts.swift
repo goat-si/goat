@@ -69,6 +69,10 @@ final class LiveThreadListFacts: @unchecked Sendable {
     private var programsByEnv: [String: [String: TerminalProgramState]] = [:]
     private var unreadMarks = ThreadManualUnreadMarks.shared
     private var worktreesFromRemoteByEnv: [String: Bool] = [:]
+    private var mismatchByEnv: [String: HostProtocolMismatch] = [:]
+    /// The questions of each computer that may be closed without an answer. A computer is a key once its inbox arrived.
+    private var dismissibleByEnv: [String: Set<String>] = [:]
+    private var remoteForkEnvs: Set<String> = []
     private var projectDefaultsByEnv: [String: [String: NewTaskProjectDefault]] = [:]
 
     var manualUnread: ThreadManualUnreadMarks {
@@ -80,6 +84,10 @@ final class LiveThreadListFacts: @unchecked Sendable {
     func record(frameType: String, root: [String: Any], environmentID: String, terminalNodeID: String?) {
         switch frameType {
         case "projects": recordProjects(root, environmentID: environmentID)
+        case "phone_hello": lock.withLock { mismatchByEnv[environmentID] = HostProtocolMismatch(phoneHello: root) }
+        case "host_status": lock.withLock {
+            if root["remoteSideChatFork"] as? Bool == true { remoteForkEnvs.insert(environmentID) } else { remoteForkEnvs.remove(environmentID) }
+        }
         case "settings": recordSettings(root, environmentID: environmentID)
         case "terminal_status": recordTerminalStatus(root, environmentID: environmentID, nodeID: terminalNodeID)
         default: break
@@ -92,6 +100,9 @@ final class LiveThreadListFacts: @unchecked Sendable {
             programsByEnv.removeValue(forKey: environmentID)
             worktreesFromRemoteByEnv.removeValue(forKey: environmentID)
             projectDefaultsByEnv.removeValue(forKey: environmentID)
+            mismatchByEnv.removeValue(forKey: environmentID)
+            dismissibleByEnv.removeValue(forKey: environmentID)
+            remoteForkEnvs.remove(environmentID)
         }
     }
 
@@ -155,6 +166,18 @@ final class LiveThreadListFacts: @unchecked Sendable {
     }
 
     private static func terminalKey(_ id: String, nodeID: String?) -> String { "\(nodeID ?? "")::\(id)" }
+
+    // MARK: Hosts and Inbox
+
+    func protocolMismatch(environmentID: String) -> HostProtocolMismatch? { lock.withLock { mismatchByEnv[environmentID] } }
+
+    /// The computer creates forks of threads on machines behind it.
+    func forksRemoteThreads(environmentID: String) -> Bool { lock.withLock { remoteForkEnvs.contains(environmentID) } }
+
+    /// Called with each complete inbox. A reconnect keeps the last one.
+    func recordInbox(dismissible: Set<String>, environmentID: String) { lock.withLock { dismissibleByEnv[environmentID] = dismissible } }
+    func hasInbox(environmentID: String) -> Bool { lock.withLock { dismissibleByEnv[environmentID] != nil } }
+    func isDismissible(inboxItemID: String) -> Bool { lock.withLock { dismissibleByEnv.values.contains { $0.contains(inboxItemID) } } }
 
     // MARK: Search matches
 

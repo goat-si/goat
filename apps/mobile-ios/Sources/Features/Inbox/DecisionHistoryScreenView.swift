@@ -16,6 +16,8 @@ public struct DecisionHistoryScreenView: View {
     private let onOpenThread: ((String, String?) -> Void)?
     /// Reload trigger keyed on machine connection statuses so offline->online transitions reload targets.
     private let reloadTrigger: String
+    /// Where links in a decision's words lead. Nil sends a linked thread to onOpenThread.
+    var links: (@MainActor (DecisionHistoryThreadLookup.ThreadRef) -> InboxMarkdownLinks)?
 
     public init(
         viewModel: DecisionHistoryViewModel,
@@ -34,7 +36,8 @@ public struct DecisionHistoryScreenView: View {
             DecisionHistoryContent(
                 viewModel: viewModel,
                 onPairMachine: onPairMachine,
-                onOpenThread: onOpenThread
+                onOpenThread: onOpenThread,
+                links: links
             )
         }
         .background(palette.sheet.color.ignoresSafeArea())
@@ -59,12 +62,23 @@ public struct DecisionHistoryContent: View {
     @Bindable var viewModel: DecisionHistoryViewModel
     private let onPairMachine: (() -> Void)?
     private let onOpenThread: ((String, String?) -> Void)?
+    private let links: (@MainActor (DecisionHistoryThreadLookup.ThreadRef) -> InboxMarkdownLinks)?
 
     public init(
         viewModel: DecisionHistoryViewModel,
         onPairMachine: (() -> Void)? = nil,
         onOpenThread: ((String, String?) -> Void)? = nil
     ) {
+        self.init(viewModel: viewModel, onPairMachine: onPairMachine, onOpenThread: onOpenThread, links: nil)
+    }
+
+    init(
+        viewModel: DecisionHistoryViewModel,
+        onPairMachine: (() -> Void)?,
+        onOpenThread: ((String, String?) -> Void)?,
+        links: (@MainActor (DecisionHistoryThreadLookup.ThreadRef) -> InboxMarkdownLinks)?
+    ) {
+        self.links = links
         self.viewModel = viewModel
         self.onPairMachine = onPairMachine
         self.onOpenThread = onOpenThread
@@ -221,25 +235,19 @@ public struct DecisionHistoryContent: View {
 
     @ViewBuilder
     private func decisionRow(_ item: DecisionHistoryItem, environmentID: String) -> some View {
-        let rowBody = VStack(alignment: .leading, spacing: 4) {
-            Text(item.title)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(palette.foreground.color)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(item.context)
-                .font(.system(size: 14))
-                .foregroundStyle(palette.foregroundMuted.color)
-                .fixedSize(horizontal: false, vertical: true)
+        let source = DecisionHistoryThreadLookup.resolveThreadRef(for: item, fallbackEnvironmentID: environmentID)
+        let open: (() -> Void)? = source.flatMap { ref in onOpenThread.map { openThread in { openThread(ref.threadID, ref.machineID) } } }
+        let textLinks = textLinks(source ?? .init(threadID: "", machineID: environmentID))
+        let row = VStack(alignment: .leading, spacing: 4) {
+            title(item.title, open: open)
+            InboxMarkdownText(markdown: item.context, isMuted: true, links: textLinks)
             Text(DecisionHistoryRules.statusLine(item))
                 .font(.system(size: 14))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(item.pendingQuestions) { question in
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(question.question)
-                        .font(.system(size: 16))
-                        .foregroundStyle(palette.foreground.color)
-                        .fixedSize(horizontal: false, vertical: true)
+                    InboxMarkdownText(markdown: question.question, links: textLinks)
                     ForEach(Array(question.options.enumerated()), id: \.offset) { _, option in
                         Text(DecisionHistoryRules.questionOptionLine(option))
                             .font(.system(size: 14))
@@ -271,30 +279,41 @@ public struct DecisionHistoryContent: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
 
-        if let onOpenThread,
-           let threadRef = DecisionHistoryThreadLookup.resolveThreadRef(
-               for: item,
-               fallbackEnvironmentID: environmentID
-           ) {
-            Button {
-                onOpenThread(threadRef.threadID, threadRef.machineID)
-            } label: {
+        // A button around the row would take the taps on its links, so the title is the button and the rest of the row opens too.
+        if let open {
+            row.contentShape(Rectangle()).onTapGesture(perform: open)
+        } else {
+            row
+        }
+    }
+
+    @ViewBuilder
+    private func title(_ text: String, open: (() -> Void)?) -> some View {
+        let label = Text(text)
+            .font(.system(size: 18, weight: .semibold))
+            .foregroundStyle(palette.foreground.color)
+            .fixedSize(horizontal: false, vertical: true)
+        if let open {
+            Button(action: open) {
                 HStack(alignment: .top, spacing: 10) {
-                    rowBody
+                    label.frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(palette.iconMuted.color)
                         .padding(.top, 6)
                         .accessibilityHidden(true)
                 }
-                .frame(minHeight: GoatTokens.Layout.minTouchTarget, alignment: .top)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityHint("Opens source thread")
         } else {
-            rowBody
+            label
         }
+    }
+
+    private func textLinks(_ source: DecisionHistoryThreadLookup.ThreadRef) -> InboxMarkdownLinks {
+        links?(source) ?? InboxMarkdownLinks(openThread: { onOpenThread?($0, source.machineID) })
     }
 
     private func dangerLine(_ text: String) -> some View {

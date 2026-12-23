@@ -42,7 +42,7 @@ extension ThreadsViewModel {
         case false?:
             return "“\(title)” and its conversation history are deleted permanently."
         case true?:
-            return "“\(title)” moves to Recently deleted. You can restore it for 7 days from Settings › Memory & Storage › Archived threads on your computer."
+            return "“\(title)” moves to Recently deleted. You can restore it for 7 days from Settings › Archived threads on this phone."
         case nil:
             return "“\(title)” may be deleted permanently: the paired host has not said whether it keeps deleted threads for 7 days."
         }
@@ -113,6 +113,8 @@ extension ThreadsViewModel {
                 showUndo(ThreadsUndoNotice(kind: .unpinned, threadID: thread.id, restorePin: true, restoreSnooze: nil),
                          generation: generation, sequence: sequence)
             }
+        case .fork(let newWorktree):
+            await fork(thread, newWorktree: newWorktree, client: client, destinations: destinations, refresh: refresh)
         case .stop:
             await run("Stop thread", refresh) { _ = try await client.stopThreadRun(threadID: thread.id) }
         case .settle:
@@ -260,7 +262,7 @@ extension ThreadsViewModel {
     func beginAction(on threadID: String, _ action: ThreadRowAction) -> UInt64 {
         switch action {
         case .copyThread, .copyThreadID, .rename, .delete, .customSnooze, .arrange, .newThreadOnBranch,
-             .moveUnderThread, .setGroupMembership, .newGroupWithThread:
+             .moveUnderThread, .setGroupMembership, .newGroupWithThread, .fork:
             return actionGenerations[threadID, default: 0]
         default:
             let next = actionGenerations[threadID, default: 0] &+ 1

@@ -104,6 +104,15 @@ public struct ThreadsEmptyState: Equatable, Sendable {
     }
 }
 
+extension ThreadsEmptyState {
+    static func mismatch(computer: String, side: HostProtocolMismatch, locale: Locale) -> ThreadsEmptyState {
+        ThreadsEmptyState(
+            title: side.title(computer: computer, locale: locale), detail: side.detail(computer: computer, locale: locale),
+            action: side == .updateComputer ? .manageMachines : nil, showsSkeleton: false
+        )
+    }
+}
+
 /// RN `v2ListEmpty` (`HomeScreen.tsx:947-990`): threads exist but none is listed in this scope.
 public struct ThreadsListEmptyState: Equatable, Sendable {
     public let title: String
