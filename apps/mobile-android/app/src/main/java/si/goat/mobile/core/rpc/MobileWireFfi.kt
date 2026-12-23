@@ -231,6 +231,7 @@ internal object MobileWireFfi {
         if (t.isEmpty()) return false
         val low = t.lowercase(Locale.US)
         if (low in EXACT_SILENT_MARKERS || (low.startsWith("[silent]") && (low.length == 8 || low[8].isWhitespace()))) return true
+        if (low.trim { it.isWhitespace() || it in "\"'“”‘’*_" } == "[silent]") return true
         val stripped = t.trim { it.isWhitespace() || it in NO_REPLY_WRAPPING }.lowercase(Locale.US)
         return stripped in EXACT_SILENT_MARKERS || stripped in NO_REPLY_PHRASES
     }
