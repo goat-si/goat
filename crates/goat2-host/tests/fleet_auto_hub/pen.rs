@@ -78,6 +78,7 @@ impl Pen {
     }
 
     /// Cut or restore every stream this computer opened. Cut both ends to take one off the network.
+    #[allow(dead_code)] // Shared fixture: used by fleet_auto_hub, unused by board_* test targets.
     pub fn online(&self, up: bool) {
         self.network.send_replace(up);
     }
