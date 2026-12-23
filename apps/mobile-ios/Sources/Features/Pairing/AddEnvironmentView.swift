@@ -32,9 +32,10 @@ public struct AddEnvironmentView: View {
     public var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
+                let hasFace = viewModel.isFirstConnection && room.fits
                 VStack(spacing: 0) {
-                    if viewModel.isFirstConnection, room.fits { PairingGuideFace(viewModel: viewModel) }
-                    AddEnvironmentContent(viewModel: viewModel, onOpenSettings: openSettings) { end in
+                    if hasFace { PairingGuideFace(viewModel: viewModel) }
+                    AddEnvironmentContent(viewModel: viewModel, onOpenSettings: openSettings, hasFace: hasFace) { end in
                         // What opens later, such as the code to compare, does not send the face away.
                         if viewModel.showsOnlyTheStart { room.controls = end }
                     }
@@ -157,13 +158,14 @@ struct AddEnvironmentContent: View {
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: PairingViewModel
     let onOpenSettings: () -> Void
+    var hasFace = false
     /// How far down the page the ways to pair end: the scanner and the paste button.
     var onControlsEnd: (CGFloat) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
             IncomingPenLinkCard(viewModel: viewModel)
-            PairingViewCard(viewModel: viewModel, onOpenSettings: onOpenSettings)
+            PairingViewCard(viewModel: viewModel, onOpenSettings: onOpenSettings, hasFace: hasFace)
             if let accountCard = viewModel.accountCard {
                 CloudAccountCardView(viewModel: accountCard, isDisabled: viewModel.accountCardDisabled)
             }
