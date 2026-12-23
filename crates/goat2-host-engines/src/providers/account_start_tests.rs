@@ -71,6 +71,22 @@ impl Fixture {
         self.providers
             .select_omitted_account(&AccountSelector::driver("codex"), Some(model))
     }
+    /// The next check of id ends in an error, which names no sign-in.
+    fn check_fails(&self, id: &str) {
+        let mut failed = probe("chatgpt", "gpt-6-luna");
+        failed.status = ServerProviderState::Error;
+        failed.auth = unknown_auth();
+        self.set_probe(id, failed);
+    }
+    fn check_again(&self, id: &str) {
+        invalidate_probes(&mut self.providers.state.lock().unwrap(), id);
+    }
+    /// id finished a sign-in, and nobody knows yet of which kind.
+    fn signs_in(&self, id: &str) {
+        let mut done = auth::idle_auth(id, Vec::new());
+        done.phase = ProviderAuthPhase::Succeeded;
+        auth::store_auth(&mut self.providers.state.lock().unwrap(), id, done);
+    }
 }
 
 #[test]
@@ -92,6 +108,30 @@ fn a_named_account_is_refused_only_while_it_is_paused() {
     // A paid key may be named although it is never picked.
     f.set_probe("home", probe("apiKey", "gpt-6-luna"));
     assert_eq!(f.providers.check_named_account("home"), Ok(()));
+}
+
+#[test]
+fn a_named_account_the_provider_closed_is_refused_until_it_signs_in_again() {
+    for (text, sentence) in [
+        ("refresh_token_invalidated", "Sign in again"),
+        ("deactivated_workspace", "closed this account"),
+    ] {
+        let f = fixture();
+        f.limit("work", text);
+        let refused = f.providers.check_named_account("work").unwrap_err();
+        assert_eq!(refused.reason, "account_closed");
+        assert!(refused.message.contains("work"), "{}", refused.message);
+        assert!(refused.message.contains(sentence), "{}", refused.message);
+        assert_eq!(f.providers.check_named_account("home"), Ok(()));
+        f.signs_in("work");
+        assert_eq!(f.providers.check_named_account("work"), Ok(()));
+    }
+    // A limit may be over by now, and a bill is paid without signing in again.
+    for text in ["usageLimitExceeded", "apiKeySpendLimitExceeded"] {
+        let f = fixture();
+        f.limit("work", text);
+        assert_eq!(f.providers.check_named_account("work"), Ok(()), "{text}");
+    }
 }
 
 #[test]
@@ -225,6 +265,125 @@ fn accounts_not_checked_yet_do_not_stop_a_start() {
     assert_eq!(f.start("gpt-6-luna").as_deref(), Ok("codex"));
     f.pause(&["codex"]);
     assert_eq!(f.start("gpt-6-luna").as_deref(), Ok("work"));
+}
+
+#[test]
+fn a_used_up_default_whose_check_fails_still_stops_the_start() {
+    for text in ["usageLimitExceeded", "retry after 90s"] {
+        let f = fixture();
+        f.limit("codex", text);
+        f.check_fails("codex");
+        let refused = f.start("gpt-6-luna").unwrap_err();
+        assert_eq!(refused.reason, "no_open_account");
+        assert!(refused.retry_at.is_some());
+        f.settings
+            .update(|s| s.automatic_account_switching = true)
+            .unwrap();
+        assert_eq!(f.start("gpt-6-luna").as_deref(), Ok("work"));
+    }
+}
+
+#[test]
+fn a_paid_key_is_not_used_while_its_check_is_pending_or_late() {
+    let f = fixture();
+    f.set_probe("work", probe("apiKey", "gpt-6-luna"));
+    f.pause(&["codex", "home"]);
+    assert_eq!(f.start("gpt-6-luna").unwrap_err().reason, "no_open_account");
+    f.check_again("work");
+    assert_eq!(f.start("gpt-6-luna").unwrap_err().reason, "no_open_account");
+    f.check_fails("work");
+    f.providers
+        .state
+        .lock()
+        .unwrap()
+        .probes
+        .get_mut("work")
+        .unwrap()
+        .status = ServerProviderState::Warning;
+    assert_eq!(f.start("gpt-6-luna").unwrap_err().reason, "no_open_account");
+    // Nor while the subscriptions are checked again too.
+    f.check_again("codex");
+    f.check_again("home");
+    assert_eq!(f.start("gpt-6-luna").unwrap_err().reason, "no_open_account");
+}
+
+#[test]
+fn the_built_in_paid_key_is_not_used_while_the_subscription_is_checked_again() {
+    let f = fixture();
+    f.set_probe("codex", probe("apiKey", "gpt-6-luna"));
+    f.check_again("codex");
+    assert_eq!(f.start("gpt-6-luna").as_deref(), Ok("work"));
+    f.check_again("work");
+    f.check_again("home");
+    assert_eq!(f.start("gpt-6-luna").as_deref(), Ok("work"));
+}
+
+#[test]
+fn an_account_of_unknown_kind_is_not_used_while_a_subscription_is_signed_in() {
+    let f = fixture();
+    f.pause(&["codex", "home"]);
+    f.providers.state.lock().unwrap().probes.remove("work");
+    assert_eq!(f.start("gpt-6-luna").unwrap_err().reason, "no_open_account");
+    f.settings
+        .update(|s| s.exclude_api_keys_from_auto_switch = false)
+        .unwrap();
+    assert_eq!(f.start("gpt-6-luna").as_deref(), Ok("work"));
+    f.settings
+        .update(|s| s.exclude_api_keys_from_auto_switch = true)
+        .unwrap();
+    // A subscription that is only checked again stays one. A new sign-in may be a key.
+    f.set_probe("work", probe("chatgpt", "gpt-6-luna"));
+    f.check_again("work");
+    assert_eq!(f.start("gpt-6-luna").as_deref(), Ok("work"));
+    f.signs_in("work");
+    assert_eq!(f.start("gpt-6-luna").unwrap_err().reason, "no_open_account");
+    f.set_probe("work", probe("chatgpt", "gpt-6-luna"));
+    assert_eq!(f.start("gpt-6-luna").as_deref(), Ok("work"));
+}
+
+#[test]
+fn a_used_up_default_of_unknown_kind_still_stops_the_start() {
+    let f = fixture();
+    f.providers.state.lock().unwrap().probes.remove("codex");
+    f.limit("codex", "usageLimitExceeded");
+    let refused = f.start("gpt-6-luna").unwrap_err();
+    assert_eq!(refused.reason, "no_open_account");
+    assert!(refused.retry_at.is_some());
+}
+
+#[test]
+fn how_an_account_signs_in_is_known_after_a_restart_and_until_its_settings_change() {
+    use crate::providers::account_health::AccountKind;
+    let f = fixture();
+    f.set_probe("work", probe("apiKey", "gpt-6-luna"));
+    f.check_again("work");
+    f.check_again("home");
+    f.providers.save_account_health();
+    let restarted = Providers::open(f._dir.path(), BTreeMap::new());
+    let kind = |id: &str| restarted.state.lock().unwrap().health.kind(id);
+    let known = |api_key, current| Some(AccountKind { api_key, current });
+    assert_eq!(kind("work"), known(true, true));
+    assert_eq!(kind("home"), known(false, true));
+
+    let kind = |id: &str| f.providers.state.lock().unwrap().health.kind(id);
+    let change = |change: &dyn Fn(&mut ProviderInstance)| {
+        let mut state = f.providers.state.lock().unwrap();
+        let (version, secrets) = (state.settings_version, state.secrets.clone());
+        let mut instances = state.instances.clone();
+        change(
+            instances
+                .iter_mut()
+                .find(|i| i.instance_id == "home")
+                .unwrap(),
+        );
+        f.providers
+            .apply_settings(&mut state, version, instances, secrets);
+    };
+    change(&|home| home.display_name = Some("Home".into()));
+    assert_eq!(kind("home"), known(false, true), "a name says nothing");
+    change(&|home| home.environment = vec!["OPENAI_API_KEY".into()]);
+    assert_eq!(kind("home"), known(false, false));
+    assert_eq!(kind("work"), known(true, true));
 }
 
 #[test]

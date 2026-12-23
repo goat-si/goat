@@ -71,6 +71,33 @@ fn refused(res: SurfaceResult) -> SurfaceError {
     surface_error(res)
 }
 
+/// A provider error a session of host's account id reported.
+fn provider_said(host: &Host, id: &str, text: &str) {
+    let now = goat2_engine_api::now_ms();
+    let signal =
+        goat2_engine_api::AccountSignal::from_error(None, &[text], None, now).expect("a signal");
+    let providers = host.provider_registry();
+    providers.record_account_signal(host, id, providers.usage_epoch(id), None, &signal);
+}
+
+/// What the next check of host's account id finds.
+async fn check(machine: &PeerNodeHarness, id: &str, auth: Option<&str>) {
+    let found = match auth {
+        Some(status) => Ok(serde_json::from_value(serde_json::json!({
+            "installed": true, "status": "ready", "checkedAt": "2026-12-23T00:00:00Z",
+            "auth": {"status": status, "type": "chatgpt"},
+            "models": [{"slug": "gpt-6.1-terra", "name": "Terra", "isCustom": false}],
+        }))
+        .unwrap()),
+        None => Err(goat2_engine_api::EngineError::Unavailable(
+            "the check failed".into(),
+        )),
+    };
+    machine.fake.set_probe_for(id, found);
+    let providers = machine.host.provider_registry();
+    providers.refresh(&machine.host, Some(id)).await.unwrap();
+}
+
 /// The receipts of every keyed launch as a crash before the answer leaves them.
 fn forget_answers(host: &Host) {
     let mut guard = host.mesh_state().remote_dispatch().state.lock().unwrap();
@@ -201,6 +228,85 @@ async fn a_callers_account_the_other_machine_does_not_have_is_no_obstacle() {
             .await,
     );
     assert_eq!(account_of(&b.host, &value), "codex");
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_used_up_default_stops_unnamed_work_also_when_its_check_fails() {
+    let (a, b, _dialer) = two_peers().await;
+    let (_, me) = create_active_thread(&a.host, &a.fake, "me", "Me", RuntimeMode::FullAccess).await;
+    let mcp = a.host.mcp();
+    let none = serde_json::Value::Null;
+    for (to, machine) in [(None, &a), (Some("peer-b"), &b)] {
+        add_account(&machine.host, "work").await;
+        check(machine, "work", Some("authenticated")).await;
+        check(machine, "codex", Some("authenticated")).await;
+        provider_said(&machine.host, "codex", "usageLimitExceeded");
+        let threads = machine.host.store().cards().len();
+        for failed in [false, true] {
+            if failed {
+                check(machine, "codex", None).await;
+            }
+            let by_launch = refused(mcp.thread_launch(&me, launch(to, none.clone(), None)).await);
+            let by_task = refused(mcp.task_create(&me, task(to, none.clone())).await);
+            for (tool, error) in [("launch", by_launch), ("task", by_task)] {
+                let start = format!("{tool} to {to:?}, check failed: {failed}");
+                assert_eq!(error.reason, "no_open_account", "{start}");
+                assert!(error.retryable, "{start}");
+                assert!(
+                    error.message.contains("opens again at"),
+                    "{start}: {error:?}"
+                );
+                // Another machine's answer names the time in its message only.
+                let details = error.details.unwrap_or_default();
+                assert_eq!(details["retryAt"].is_string(), to.is_none(), "{start}");
+            }
+        }
+        assert_eq!(machine.host.store().cards().len(), threads);
+        machine
+            .host
+            .settings_store()
+            .update(|s| s.automatic_account_switching = true)
+            .unwrap();
+        let value = unwrap_ok(mcp.thread_launch(&me, launch(to, none.clone(), None)).await);
+        assert_eq!(account_of(&machine.host, &value), "work");
+    }
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn named_work_is_refused_on_a_closed_or_signed_out_account() {
+    let (a, b, _dialer) = two_peers().await;
+    let (_, me) = create_active_thread(&a.host, &a.fake, "me", "Me", RuntimeMode::FullAccess).await;
+    let mcp = a.host.mcp();
+    let named = |id: &str| serde_json::json!({"instanceId": id, "model": "gpt-6.1-terra"});
+    let target = |id: &str| serde_json::json!({"providerInstanceId": id});
+    for (to, machine) in [(None, &a), (Some("peer-b"), &b)] {
+        for id in ["revoked", "out"] {
+            add_account(&machine.host, id).await;
+        }
+        check(machine, "revoked", Some("authenticated")).await;
+        provider_said(&machine.host, "revoked", "refresh_token_invalidated");
+        check(machine, "out", Some("unauthenticated")).await;
+        let threads = machine.host.store().cards().len();
+        for (id, reason) in [
+            ("revoked", "account_closed"),
+            ("out", "provider_unavailable"),
+        ] {
+            let by_launch = refused(mcp.thread_launch(&me, launch(to, named(id), None)).await);
+            assert_eq!(by_launch.reason, reason, "{to:?} launch on {id}");
+            let by_task = refused(mcp.task_create(&me, task(to, target(id))).await);
+            assert_eq!(by_task.reason, reason, "{to:?} task on {id}");
+        }
+        assert_eq!(machine.host.store().cards().len(), threads);
+        // A thread without a first message runs nothing yet: the person can sign in before it does.
+        let mut empty = launch(to, named("out"), None);
+        empty.message = None;
+        let value = unwrap_ok(mcp.thread_launch(&me, empty).await);
+        assert_eq!(account_of(&machine.host, &value), "out");
+    }
     a.host.shutdown().await;
     b.host.shutdown().await;
 }

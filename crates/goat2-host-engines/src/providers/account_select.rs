@@ -9,8 +9,9 @@ use goat2_contracts::{
 use goat2_engine_api::AccountSignal;
 
 use super::account_health::{
-    AccountCandidate, AccountFacts, AccountSelectionDecision, CooldownBook, HealthFile, SignIn,
-    choose, classify, evaluate, is_api_key, same_account, worth_showing,
+    AccountCandidate, AccountFacts, AccountKind, AccountSelectionDecision, CooldownBook,
+    HealthFile, SignIn, choose, classify, evaluate, is_api_key, is_limit, same_account, takes_work,
+    worth_showing,
 };
 use super::*;
 
@@ -55,6 +56,7 @@ pub(super) fn note_sign_in(
         return;
     }
     let id = instance.instance_id.as_str();
+    state.health.set_kind(id, Some(kind_now(auth)));
     if state
         .probes
         .get(id)
@@ -66,6 +68,42 @@ pub(super) fn note_sign_in(
     if let Some(account) = goat2_contracts::usage_account_identity(&instance.driver, email, None) {
         state.health.note_account(id, &account.key);
     }
+}
+
+fn kind_now(auth: &ServerProviderAuth) -> AccountKind {
+    AccountKind {
+        api_key: is_api_key(auth),
+        current: true,
+    }
+}
+
+/// How an instance signs in: as its row says, else as its last finished check did. None when it never had one.
+fn kind_of(state: &State, instance_id: &str) -> Option<AccountKind> {
+    let signed_in = state
+        .probes
+        .get(instance_id)
+        .filter(|row| row.auth.status == ServerProviderAuthStatus::Authenticated);
+    signed_in
+        .map(|row| kind_now(&row.auth))
+        .or_else(|| state.health.kind(instance_id))
+}
+
+/// The instance's row is about to be replaced by one that names no sign-in.
+pub(super) fn keep_kind(state: &mut State, instance_id: &str) {
+    if state.health.kind(instance_id).is_none() {
+        let kind = kind_of(state, instance_id);
+        state.health.set_kind(instance_id, kind);
+    }
+}
+
+/// The instance signed in anew, or its settings may have changed its sign-in: the next check says how it signs in.
+pub(super) fn kind_may_change(state: &mut State, instance_id: &str) {
+    keep_kind(state, instance_id);
+    let kind = state.health.kind(instance_id).map(|kind| AccountKind {
+        current: false,
+        ..kind
+    });
+    state.health.set_kind(instance_id, kind);
 }
 
 /// Whether two instances run the same provider: registry agents share a driver but each is its own.
@@ -273,7 +311,8 @@ impl Providers {
     }
 
     /// The accounts of selector's provider that a session may use: on, allowed on this host, installed and not
-    /// failing. One not checked yet counts as open.
+    /// failing. One not checked yet counts as open. One that a limit closes is listed also when its check failed,
+    /// so the search still ends at it ([choose]).
     fn account_candidates(
         &self,
         settings: &HostSettings,
@@ -294,18 +333,58 @@ impl Providers {
                             ServerProviderState::Error | ServerProviderState::Disabled
                         )
                 });
-                if broken {
+                let auth = probe.map_or_else(unknown_auth, |p| p.auth.clone());
+                let health = self.health_in(&state, settings, i, &auth, model);
+                if broken && !health.closed_reason.as_ref().is_some_and(is_limit) {
                     return None;
                 }
-                let auth = probe.map_or_else(unknown_auth, |p| p.auth.clone());
                 Some(AccountCandidate {
                     instance_id: i.instance_id.clone(),
-                    health: self.health_in(&state, settings, i, &auth, model),
-                    api_key: is_api_key(&auth),
+                    health,
+                    api_key: is_api_key(&auth)
+                        || kind_of(&state, &i.instance_id).is_some_and(|kind| kind.api_key),
                     offers_model: model.is_none_or(|m| offers(&i.driver, probe, m)),
                 })
             })
             .collect()
+    }
+
+    /// While the person has a subscription of selector's provider, new work costs nothing extra: an account that may
+    /// bill per use counts as a key until a check says otherwise, and the built-in slot, a default nobody chose, is
+    /// left out like every other key.
+    fn leave_out_paid(
+        &self,
+        selector: &AccountSelector,
+        candidates: &mut Vec<AccountCandidate>,
+        default_chosen: bool,
+    ) {
+        let state = self.state.lock().expect("providers");
+        let signed_out = |id: &str| {
+            state
+                .probes
+                .get(id)
+                .is_some_and(|row| row.auth.status == ServerProviderAuthStatus::Unauthenticated)
+        };
+        let subscriptions: Vec<&str> = state
+            .instances
+            .iter()
+            .filter(|i| i.enabled && is_of(selector, i) && self.check_instance_allowed(i).is_ok())
+            .map(|i| i.instance_id.as_str())
+            .filter(|id| kind_of(&state, id).is_some_and(|kind| !kind.api_key) && !signed_out(id))
+            .collect();
+        if subscriptions.is_empty() {
+            return;
+        }
+        candidates.retain_mut(|c| {
+            let id = c.instance_id.as_str();
+            let unknown = !c.api_key
+                && !kind_of(&state, id).is_some_and(|kind| kind.current)
+                && subscriptions.iter().any(|other| *other != id);
+            c.api_key |= unknown;
+            // A closed one starts nothing, and its limit still ends the search.
+            let ends_search = unknown && !takes_work(&c.health);
+            default_chosen || !c.api_key || ends_search
+        });
     }
 
     fn signed_in_accounts(&self) -> std::collections::HashSet<String> {
@@ -337,16 +416,8 @@ impl Providers {
                 candidate.offers_model = true;
             }
         }
-        // The built-in slot is a default nobody chose. When it bills per use and the person also has a signed-in
-        // subscription, it is left out like every other key.
-        if settings.exclude_api_keys_from_auto_switch && chosen_default.is_none() {
-            let signed_in = self.signed_in_accounts();
-            if candidates
-                .iter()
-                .any(|c| !c.api_key && signed_in.contains(&c.instance_id))
-            {
-                candidates.retain(|c| !c.api_key);
-            }
+        if settings.exclude_api_keys_from_auto_switch {
+            self.leave_out_paid(selector, &mut candidates, chosen_default.is_some());
         }
         let order = settings
             .provider_account_order
@@ -374,8 +445,8 @@ impl Providers {
         closed
             .filter_map(|id| {
                 let instance = state.instances.iter().find(|i| i.instance_id == id)?;
-                let auth = &state.probes.get(id)?.auth;
-                self.health_in(&state, &settings, instance, auth, model)
+                let auth = (state.probes.get(id)).map_or_else(unknown_auth, |row| row.auth.clone());
+                self.health_in(&state, &settings, instance, &auth, model)
                     .cooldown_until
             })
             .min()

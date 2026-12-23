@@ -567,6 +567,7 @@ impl Providers {
             // probe for the deleted instance cannot land as fresh if the same id is re-added.
             invalidate_probes(&mut state, instance_id);
             state.probes.remove(instance_id);
+            state.health.set_kind(instance_id, None);
             state.auth.remove(instance_id);
             state.row_gens.remove(instance_id);
             self.auto_refresh.remove(instance_id);
@@ -655,6 +656,20 @@ impl Providers {
             {
                 next.enabled = current.enabled;
             }
+        }
+        // Another home, server or key can be another sign-in.
+        let signs_in_otherwise: Vec<String> = (instances.iter())
+            .filter(|next| {
+                let id = &next.instance_id;
+                let now = state.instances.iter().find(|i| i.instance_id == *id);
+                now.is_some_and(|now| {
+                    now.config != next.config || now.environment != next.environment
+                }) || state.secrets.get(id) != secrets.get(id)
+            })
+            .map(|next| next.instance_id.clone())
+            .collect();
+        for id in signs_in_otherwise {
+            account_select::kind_may_change(state, &id);
         }
         state.instances = instances;
         state.secrets = secrets;
