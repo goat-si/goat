@@ -116,7 +116,7 @@ enum ComposerSecretScanner {
                 if let match = step.match { found.append(match) }
                 index = max(step.next, index + 1)
             } else if bytes[index] == colon {
-                let match = userInfo(bytes, at: index) ?? jsonPair(bytes, at: index, unfinished: unfinished)
+                let match = userInfo(bytes, at: index, unfinished: unfinished) ?? jsonPair(bytes, at: index, unfinished: unfinished)
                 if let match { found.append(match) }
                 index = max(match?.end ?? 0, index + 1)
             } else if starts.contains(bytes[index]), let match = token(bytes, at: index, unfinished: unfinished) {
@@ -162,6 +162,8 @@ enum ComposerSecretScanner {
             if let before, rule.blocksBefore(before) { continue }
             for prefix in rule.prefixes where hasPrefix(bytes, start, prefix) {
                 let bodyStart = start + prefix.count
+                // xai-grok-4 is a model. Real keys have no word there.
+                if rule.id == "xai-api-key", hasPrefix(bytes, bodyStart, "grok-") { continue }
                 let limit = rule.exact ? min(bytes.count, bodyStart + rule.minimum) : bytes.count
                 var end = run(bytes, bodyStart, limit: limit, rule.body)
                 if end - bodyStart < rule.minimum {
@@ -314,7 +316,7 @@ enum ComposerSecretScanner {
     }
 
     /// The password in `scheme://user:password@host`.
-    private static func userInfo(_ bytes: [UInt8], at sign: Int) -> Found? {
+    private static func userInfo(_ bytes: [UInt8], at sign: Int, unfinished: Bool) -> Found? {
         guard hasPrefix(bytes, sign, "://"), sign >= 2 else { return nil }
         var scheme = sign
         while scheme > 0, sign - scheme < 32, isAlnum(bytes[scheme - 1]) || "+.-".utf8.contains(bytes[scheme - 1]) { scheme -= 1 }
@@ -323,10 +325,12 @@ enum ComposerSecretScanner {
         let user = run(bytes, sign + 3, limit: min(bytes.count, sign + 131)) { isPart($0) && $0 != colon }
         guard user < bytes.count, bytes[user] == colon else { return nil }
         let end = run(bytes, user + 1, isPart)
-        guard end > user + 1, end + 1 < bytes.count, bytes[end] == UInt8(ascii: "@"),
-              isWord(bytes[end + 1]) || ".[-".utf8.contains(bytes[end + 1]) else { return nil }
         // Variables and placeholders are not passwords.
-        guard !"$<%*".utf8.contains(bytes[user + 1]) else { return nil }
+        guard end > user + 1, !"$<%*".utf8.contains(bytes[user + 1]) else { return nil }
+        // Still being typed: the text ends before the host. Digits alone are a port.
+        let isCut = unfinished && end + 1 >= bytes.count && end - user > unfinishedMinimum && !bytes[(user + 1)..<end].allSatisfy(isDigit)
+        guard isCut || (end + 1 < bytes.count && bytes[end] == UInt8(ascii: "@")
+            && (isWord(bytes[end + 1]) || ".[-".utf8.contains(bytes[end + 1]))) else { return nil }
         return Found(id: "url-userinfo", name: "URL_PASSWORD", start: user + 1, end: end)
     }
 
@@ -367,9 +371,12 @@ enum ComposerSecretScanner {
 
     // MARK: - Bytes
 
-    /// A word such as `npm_config` is not the start of a key.
+    /// Words such as `npm_config` or `pypi-server2` are not the start of a key.
     private static func looksRandom(_ body: ArraySlice<UInt8>) -> Bool {
-        body.contains(where: isDigit) || (body.contains(where: isUpper) && body.contains(where: isLower))
+        body.split(whereSeparator: { !isAlnum($0) }).contains { part in
+            part.count >= unfinishedMinimum
+                && ((part.contains(where: isUpper) && part.contains(where: isLower)) || part.filter(isDigit).count >= 2)
+        }
     }
 
     private static let equals = UInt8(ascii: "="), colon = UInt8(ascii: ":"), dash = UInt8(ascii: "-"), dot = UInt8(ascii: "."), space = UInt8(ascii: " ")

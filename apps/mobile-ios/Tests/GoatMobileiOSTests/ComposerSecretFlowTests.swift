@@ -48,6 +48,29 @@ final class ComposerSecretFlowTests: XCTestCase {
         XCTAssertEqual(vm.handlePastedText("보통 글", selectionLength: 0), .insert)
     }
 
+    func testAReviewCommentLeavesATypedKeyInTheOpenDraft() async throws {
+        let vm = try await loadedViewModel()
+        vm.draftText = "배포 \(key)"
+        let comment = "<review_comment file=\"a.swift\">고쳐 주세요</review_comment>"
+        let stored = try XCTUnwrap(vm.draftStore)
+        stored.setDraft("배포 API_KEY\n\n\(comment)", attachments: [], for: vm.draftKey)
+        stored.postDraftChange(for: vm.draftKey)
+        for _ in 0..<50 where !vm.draftText.contains(comment) { await Task.yield() }
+        XCTAssertEqual(vm.draftText, "배포 \(key)\n\n\(comment)")
+        vm.flushDraft()
+        XCTAssertFalse(storedDrafts().contains(key))
+    }
+
+    func testALongPasteWithAKeyIsStillAttached() async throws {
+        let vm = try await loadedViewModel()
+        let log = String(repeating: "line of a log\n", count: 20_000)
+        let handled = vm.handlePastedText(log + key, selectionLength: 0)
+        XCTAssertNotEqual(handled, .insert)
+        if case .replace = handled { XCTFail("the whole log went into the editor") }
+        XCTAssertFalse(storedDrafts().contains(key))
+        XCTAssertEqual(vm.composerSecretChips.map(\.name), ["API_KEY"])
+    }
+
     func testTypingAKeyNeverWritesItToTheDraftFile() async throws {
         let vm = try await loadedViewModel()
         for length in 1...key.count {
@@ -326,6 +349,10 @@ final class ComposerSecretFlowTests: XCTestCase {
             let claimed = SecretIntakeCapability.deliverable(SecretIntake(route: SecretRouteTrust(tier: tier), allowsPhoneVaultSave: false, fileTtlSeconds: nil), viaHub: true)
             XCTAssertNotEqual(claimed.route.tier.tone, .neutral, "a hub may not call its own hop protected")
         }
+        let open = SecretIntake(route: SecretRouteTrust(tier: .hubWebRelayed, hubName: "any name"), allowsPhoneVaultSave: true, fileTtlSeconds: nil)
+        XCTAssertEqual(SecretIntakeCapability.reply(open, viaHub: true, hub: "hub", hubID: "h"), .hubUnconfirmed(hub: "hub", id: "h"),
+                       "a hub that says it can read the value still needs the person's trust")
+        XCTAssertEqual(SecretIntakeCapability.reply(open, viaHub: false, hub: nil, hubID: "h"), .intake(open))
     }
 }
 

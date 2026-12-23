@@ -29,6 +29,8 @@ public struct ThreadComposerBarView: View {
     @State private var measuredEditorHeight: CGFloat = 0
     @State private var cursorUTF16: Int = 0
     @State private var cursorRequest: Int?
+    /// What the person chose for the last send. The key warning goes on with it.
+    @State var lastSendAction = ComposerSendAction.primary
     @State private var externalMutationRevision: UInt64 = 0
     @State private var draftOriginTracker = ComposerDraftOriginTracker()
     @State private var skillCatalog = ComposerSkillCatalogController()
@@ -193,7 +195,7 @@ public struct ThreadComposerBarView: View {
                 externalMutationRevision &+= 1
             }
         }
-        .modifier(ComposerSecretSupport(viewModel: viewModel) { send(.primary) })
+        .modifier(ComposerSecretSupport(viewModel: viewModel) { send(lastSendAction) })
         .modifier(
             ComposerAttachmentPickers(
                 viewModel: viewModel,

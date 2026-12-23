@@ -24,12 +24,15 @@ enum SentSecretReferences {
 
     /// The message without the last paragraph that only lists tokens, and that paragraph.
     static func split(_ text: String) -> (body: String, trailing: String) {
-        guard let last = tokens(in: text).last, text[last.range.upperBound...].allSatisfy(\.isWhitespace) else { return (text, "") }
+        let tokens = tokens(in: text)
+        guard let last = tokens.last, text[last.range.upperBound...].allSatisfy(\.isWhitespace) else { return (text, "") }
         let start = text.range(of: "\n\n", options: .backwards)?.upperBound ?? text.startIndex
         let paragraph = String(text[start...])
-        var rest = paragraph
-        for token in tokens(in: paragraph) { rest = rest.replacingOccurrences(of: token.source, with: "") }
-        guard rest.allSatisfy(\.isWhitespace) else { return (text, "") }
+        var cursor = start
+        for token in tokens where token.range.lowerBound >= start {
+            guard text[cursor..<token.range.lowerBound].allSatisfy(\.isWhitespace) else { return (text, "") }
+            cursor = token.range.upperBound
+        }
         return (String(text[..<start]).trimmingCharacters(in: .whitespacesAndNewlines), paragraph.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 

@@ -75,6 +75,56 @@ final class SecretWaysOutTests: XCTestCase {
         XCTAssertFalse(files().contains(key), "every caller of the store is covered")
     }
 
+    func testASubmittedTaskKeepsItsKeyOffTheDiskAndStillCountsAsSent() throws {
+        let url = directory.appendingPathComponent("tasks.json")
+        func store() -> NewTaskDraftStore { NewTaskDraftStore(fileURL: url, scheduler: { _, work in work() }) }
+        let first = store()
+        first.update("d") { $0.text = "키는 \(self.key)" }
+        _ = try first.beginSubmission("d", threadId: "t", commandId: "c", messageId: "m", createdAt: Date(timeIntervalSince1970: 1))
+        XCTAssertFalse(files().contains(key))
+        // The app ended before the draft was cleared. The task exists, so the draft must go.
+        let restarted = store()
+        XCTAssertTrue(restarted.completeSubmission("d", messageId: "m"))
+        XCTAssertTrue(restarted.records.isEmpty)
+    }
+
+    func testEveryOldDraftIsCleanedOnce() throws {
+        let url = directory.appendingPathComponent("drafts.json")
+        func store() -> ComposerDraftStore { ComposerDraftStore(fileURL: url, scheduler: { _, work in work() }) }
+        let first = store()
+        first.setDraft("MARKER", attachments: [], for: "never-opened")
+        first.flush()
+        let written = try String(contentsOf: url, encoding: .utf8)
+        try written.replacingOccurrences(of: "MARKER", with: "키는 \(key)").write(to: url, atomically: true, encoding: .utf8)
+        _ = store()
+        XCTAssertFalse(files().contains(key))
+        XCTAssertTrue(files().contains("키는 API_KEY"))
+    }
+
+    func testATypedAnswerAsksBeforeAKeyGoesOut() {
+        let scope = SecretAnswerText.scope("q-\(UUID().uuidString)", in: "thread")
+        let answers: [String: ThreadUserInputAnswer] = ["a": .text("그냥 답"), "b": .text("키는 \(key)"), "c": .choices(["x"])]
+        XCTAssertTrue(SecretAnswerText.allows(["a": .text("그냥 답")], in: scope))
+        XCTAssertFalse(SecretAnswerText.allows(answers, in: scope))
+        XCTAssertEqual(state.warning(in: scope), .found)
+        state.approve(SecretAnswerText.joined(answers), in: scope)
+        XCTAssertFalse(SecretAnswerText.allows(["b": .text("키는 \(key)x")], in: scope), "another text asks again")
+        state.approve(SecretAnswerText.joined(answers), in: scope)
+        XCTAssertTrue(SecretAnswerText.allows(answers, in: scope))
+        XCTAssertEqual(SecretAnswerText.withoutKeys("키는 \(key)"), "키는 API_KEY")
+        state.dismissWarning(scope)
+    }
+
+    func testANotificationReplyNeverCarriesAKey() async {
+        let client = PreviewGoatCoreClient()
+        let outcome = await InteractiveNotificationActionCoordinator.handleAction(
+            actionIdentifier: InteractiveNotificationActionCoordinator.replyActionIdentifier, userText: "키는 \(key)",
+            userInfo: ["threadId": "thr-ios-scaffold"], client: client
+        )
+        guard case .rejected(let reason) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertFalse(reason.contains(key))
+    }
+
     func testAnAnswerNeverMovesToAnotherConnection() async throws {
         let bridge = FakeNativeClientBridge()
         let machines = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())

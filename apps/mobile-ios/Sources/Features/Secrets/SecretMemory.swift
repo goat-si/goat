@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Bytes of one secret. They are overwritten when dropped, and printing the box shows nothing.
@@ -13,6 +14,14 @@ final class SecretBytes: @unchecked Sendable, CustomStringConvertible, CustomDeb
     var description: String { "<redacted>" }
     var debugDescription: String { "<redacted>" }
     var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+/// Tells whether two values are the same without keeping either. The key is new in every run of the app.
+struct SecretFingerprint: Sendable, Equatable {
+    private static let key = SymmetricKey(size: .bits256)
+    private let code: Data
+
+    init(_ value: SecretBytes) { code = Data(HMAC<SHA256>.authenticationCode(for: Data(value.text.utf8), using: Self.key)) }
 }
 
 /// Decides when memory-only values of a thread are dropped: 2 minutes after the person leaves it or the app.

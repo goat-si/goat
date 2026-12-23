@@ -40,7 +40,7 @@ value goes, and keeps a key pasted into a message out of the conversation. This 
 - A value goes over the exact connection that was checked. If the machine is reached another way by then, nothing is sent.
   Trust in a hub counts for that hub and that request only, and a hub may not call its own hop protected.
 - VITE_ and NEXT_PUBLIC_ variables are public by design and are never treated as keys, even with a private key inside.
-- The new task screen, the bot chat and Edit message ask the same two questions before a key goes out as text. They have no
+- The new task screen, the bot chat, Edit message and typed answers to a question ask the same two questions before a key goes out as text. They have no
   chips, so there the key can only be taken out. No draft file holds a key.
 - Fields for keys leave the content type unset. Only sign-in and one-time code fields name one.
 
@@ -50,5 +50,10 @@ value goes, and keeps a key pasted into a message out of the conversation. This 
   the first 256 bytes of a value.
 - The first code review (Claude Opus 5.6) found three P1s: the new task screen and Edit message sent keys without asking, and
   trust given to one hub carried over to another. All three and its P2s are fixed with regression tests.
+- The second review (Claude Opus 5.6, commit 0ba2be50e3) found no P0 or P1. Its five P2s are fixed with tests: a submitted
+  task's file copy, a hub that says it can read the value, a corrected key after a save, a review comment that replaced a typed
+  key, and typed answers. A key in a notification reply is refused, because a notification cannot ask first. Seven of its eight
+  P3s are fixed too. Open: a check made without a live socket gives a pin without one, so the next call compares only the
+  machine. These last fixes were not reviewed again.
 - A test for a message with only a chip was added after the Android review: the button showed Stop during a run.
 - Results, reviews and checks that were not run are in the pull request.

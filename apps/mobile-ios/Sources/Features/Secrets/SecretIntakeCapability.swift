@@ -70,6 +70,13 @@ final class SecretIntakeCapability: @unchecked Sendable {
         return viaHub ? .hubUnconfirmed(hub: hub, id: hubID) : .notReported
     }
 
+    /// The host's report as this phone may use it. Behind a hub, "the hub can read it" needs the person's trust in that hub,
+    /// also when the hub says so itself.
+    static func reply(_ intake: SecretIntake, viaHub: Bool, hub: String?, hubID: String) -> SecretIntakeReply {
+        if viaHub, intake.route.tier == .hubWebRelayed { return .hubUnconfirmed(hub: hub, id: hubID) }
+        return .intake(deliverable(intake, viaHub: viaHub))
+    }
+
     /// This build cannot seal a value for a machine behind a hub, so the hub would read it. `viaHub` comes from this phone's
     /// own connection. Behind a hub no report may claim a protected route, whatever it calls it.
     static func deliverable(_ intake: SecretIntake, viaHub: Bool = false) -> SecretIntake {

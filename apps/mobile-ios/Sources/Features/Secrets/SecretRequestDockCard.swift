@@ -62,7 +62,7 @@ struct SecretRequestDockCard: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isBusy || !card.canRespond || route.locksInput)
-                .accessibilityLabel(SecretVaultL10n.pick("저장된 \(choice.name)으로 응답", "Answer with saved \(choice.name)"))
+                .accessibilityLabel(SecretVaultL10n.pick("저장된 \(SecretVaultL10n.by(choice.name)) 응답", "Answer with saved \(choice.name)"))
             }
             if choices.count > Self.visibleChoices {
                 Button(action: onReview) {

@@ -172,6 +172,7 @@ struct SecretRequestSheet: View {
         Task {
             if await flow.send(submission, saveAs: name, seen: seen) { dismiss() }
             else if flow.notice == .saveRefused { savesToVault = false }
+            else if case .savedEarlierValue = flow.notice { savesToVault = false }
         }
     }
 

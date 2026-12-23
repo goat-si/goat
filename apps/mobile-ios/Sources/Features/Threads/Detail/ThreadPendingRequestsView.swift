@@ -158,7 +158,11 @@ public struct ThreadPendingRequestsView: View {
             // Requests that go away pull the pager back into range.
             .onChange(of: approvals.count) { _, count in approvalIndex = min(approvalIndex, max(0, count - 1)) }
             .onChange(of: questions.count) { _, count in questionIndex = min(questionIndex, max(0, count - 1)) }
-            .onChange(of: secrets.count) { _, count in secretIndex = min(secretIndex, max(0, count - 1)) }
+            // A secret request answered elsewhere must not swap the one on screen, or its open form would close.
+            .onChange(of: secrets.map(\.decisionID)) { old, new in
+                let shown = old[safe: min(secretIndex, old.count - 1)]
+                secretIndex = shown.flatMap(new.firstIndex(of:)) ?? min(secretIndex, max(0, new.count - 1))
+            }
             .onChange(of: handoffs.count) { _, count in handoffIndex = min(handoffIndex, max(0, count - 1)) }
             }
         }

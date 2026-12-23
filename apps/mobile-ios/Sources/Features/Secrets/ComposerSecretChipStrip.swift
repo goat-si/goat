@@ -80,6 +80,23 @@ struct ComposerSecretSupport: ViewModifier {
     }
 }
 
+/// A typed answer to a question goes out as text too, so it gets the same two steps.
+enum SecretAnswerText {
+    static func scope(_ requestID: String, in place: String) -> String { "\(place)|answer|\(requestID)" }
+
+    static func joined(_ answers: [String: ThreadUserInputAnswer]) -> String {
+        answers.sorted { $0.key < $1.key }.compactMap { if case .text(let text) = $0.value { text } else { nil } }
+            .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    @MainActor
+    static func allows(_ answers: [String: ThreadUserInputAnswer], in scope: String) -> Bool {
+        ComposerSecretState.shared.allowsText(joined(answers), in: scope)
+    }
+
+    static func withoutKeys(_ text: String) -> String { ComposerSecretScanner.replacingSecrets(in: text) { $0.suggestedName } }
+}
+
 /// The two steps before a key goes out as text. Every composer uses this one.
 struct SecretTextWarning: ViewModifier {
     let scope: String

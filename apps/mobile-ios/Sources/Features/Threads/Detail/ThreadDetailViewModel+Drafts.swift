@@ -93,8 +93,9 @@ extension ThreadDetailViewModel {
     /// key pressed would save over it.
     private func mergeReviewComments(from written: String) {
         guard written.contains("<review_comment"), written != draftText else { return }
-        // Nothing was typed or sent since: the stored draft is the open one plus the comment.
-        if editingQueuedEntry == nil, turnControl.heldDraft == nil, draftStore?.draft(for: draftKey)?.text == written {
+        // Nothing was typed or sent since: the stored draft is the open one plus the comment. The stored one never holds a key,
+        // so a draft with a key keeps its own text.
+        if ComposerSecretScanner.redactedForStorage(draftText) == draftText, editingQueuedEntry == nil, turnControl.heldDraft == nil, draftStore?.draft(for: draftKey)?.text == written {
             draftText = written
             return
         }

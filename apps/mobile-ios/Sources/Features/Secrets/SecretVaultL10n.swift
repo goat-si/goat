@@ -13,6 +13,13 @@ enum SecretVaultL10n {
         return name + (endsInConsonant ? afterConsonant : afterVowel)
     }
 
+    /// 로 after a vowel or ㄹ, 으로 otherwise. Latin names keep the shared text's form. The quote, if any, follows the name.
+    static func by(_ name: String, quote: String = "") -> String {
+        let last = name.unicodeScalars.last?.value ?? 0
+        let isShort = (0xAC00...0xD7A3).contains(last) ? [0, 8].contains((last - 0xAC00) % 28) : [49, 50, 52, 53, 55, 56, 57].contains(last)
+        return name + quote + (isShort ? "로" : "으로")
+    }
+
     // MARK: Route
 
     struct RouteCopy: Equatable { let badge: String; let detail: String? }
@@ -118,7 +125,7 @@ enum SecretVaultL10n {
         case .entered(let origin):
             pick("\(origin)에 입력했어요. GOAT에 보관한 값은 지웠어요.", "Entered on \(origin). The temporary value was erased.", locale)
         case .vaultItemUsed(let name, let machine):
-            pick("\(machine) 금고의 '\(name)'으로 입력했어요.", "Filled using '\(name)' from \(machine) Vault.", locale)
+            pick("\(machine) 금고의 '\(by(name, quote: "'")) 입력했어요.", "Filled using '\(name)' from \(machine) Vault.", locale)
         case .fileReadable(let ttl):
             if let ttl, ttl <= 3600 {
                 pick("이 작업의 명령이 값을 읽을 수 있어요. 작업 종료 또는 최대 1시간 후 삭제돼요.", "Commands in this task can read the value. Deleted when the turn ends (max 1 hour).", locale)
@@ -137,6 +144,9 @@ enum SecretVaultL10n {
         case .answeredElsewhere: pick("이 요청은 이미 끝났어요. 더 보낸 것은 없어요.", "This request is already closed. Nothing more was sent.", locale)
         case .sendFailed: pick("전달됐는지 확인하지 못했어요. 입력한 값은 그대로 있으니 다시 시도해 주세요.", "Delivery could not be confirmed. Your entry is still here, so you can try again.", locale)
         case .saveRefused: pick("금고에 저장하지 못했어요. 저장하지 않고 한 번만 보낼 수 있어요.", "It could not be saved to the vault. You can still send it once.", locale)
+        case .savedEarlierValue(let name):
+            pick("금고의 '\(name)'에는 앞서 입력한 값이 저장돼 있어요. 지금 값은 저장 없이 한 번만 보내고, 금고의 항목은 따로 고쳐 주세요.",
+                 "'\(name)' in the vault holds the value you entered before. Send this one once without saving, then correct the vault entry.", locale)
         case .saveUncertain: pick("금고에 저장됐는지 확인하지 못했어요. 다시 확인하거나 저장 없이 한 번만 보내세요.", "The vault save could not be confirmed. Check again, or send it once without saving.", locale)
         }
     }

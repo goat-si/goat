@@ -35,6 +35,7 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
         let hubID = relay?.environmentId ?? environmentID
         let targetID = target.remoteMachineNodeID ?? relay?.nodeId ?? environmentID
         let viaHub = machine != nil || relay != nil
+        let hub = viaHub ? GoatMachineNameDirectory.shared.name(for: hubID) : nil
         let pin = SecretRoutePin(environmentID: environmentID, nodeID: target.remoteMachineNodeID, socketID: secretSocketID(environmentID))
         var payload: [String: Any] = ["threadId": target.wireThreadID, "requestId": requestID]
         if let machine { payload["machine"] = machine }
@@ -46,7 +47,7 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
         guard capability.isAdvertised(by: hubID), canRoute else {
             let reply = capability.replyWithoutReport(
                 machineIDs: [targetID] + [frames.catalog.transportEnvironmentID(forLocalNodeID: targetID)].compactMap { $0 },
-                viaHub: viaHub, hub: viaHub ? GoatMachineNameDirectory.shared.name(for: hubID) : nil, hubID: hubID
+                viaHub: viaHub, hub: hub, hubID: hubID
             )
             return SecretIntakeCheck(reply: reply, pin: pin)
         }
@@ -56,7 +57,7 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
         )
         let intake = try Self.parseSecretIntake(raw)
         capability.remember(targetID)
-        return SecretIntakeCheck(reply: .intake(SecretIntakeCapability.deliverable(intake, viaHub: viaHub)), pin: pin)
+        return SecretIntakeCheck(reply: SecretIntakeCapability.reply(intake, viaHub: viaHub, hub: hub, hubID: hubID), pin: pin)
     }
 
     private func secretSocketID(_ environmentID: String) -> String? {

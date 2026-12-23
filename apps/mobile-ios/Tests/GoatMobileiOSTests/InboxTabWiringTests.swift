@@ -54,6 +54,10 @@ final class InboxTabWiringTests: XCTestCase {
             let source = try String(contentsOf: file, encoding: .utf8)
             XCTAssertFalse(source.contains("SecureField("), file.lastPathComponent)
             XCTAssertFalse(source.contains("declined: false)"), file.lastPathComponent)
+            guard file.lastPathComponent != "InboxViewModel.swift" else { continue }
+            for store in ["secretValues", "secretPasswords", "secretCardFields", "secretAuthenticators"] {
+                XCTAssertFalse(source.contains(store), "\(file.lastPathComponent) binds \(store)")
+            }
         }
         let body = try String(contentsOf: folder.appendingPathComponent("InboxRowBodies.swift"), encoding: .utf8)
         XCTAssertTrue(body.contains("SecretInboxThreadNote(openThread: onOpenThread)"))

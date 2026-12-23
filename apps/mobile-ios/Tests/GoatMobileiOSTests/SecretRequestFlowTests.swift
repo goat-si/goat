@@ -159,6 +159,23 @@ final class SecretRequestFlowTests: XCTestCase {
         XCTAssertEqual(host.answers.count, 1)
     }
 
+    func testACorrectedValueIsNotTakenForTheSavedOne() async {
+        let host = Host()
+        host.route = reported(.directEncrypted, save: true)
+        host.createResults = [.saved(id: "sec_1", name: "KEY")]
+        host.answerError = GoatCoreError.transportBackpressure
+        _ = await host.flow().send(submission, saveAs: "KEY", seen: host.route)
+        host.answerError = nil
+        let corrected = InboxSecretSubmission(value: "corrected"), flow = host.flow()
+        let stopped = await flow.send(corrected, saveAs: "KEY", seen: host.route)
+        XCTAssertFalse(stopped)
+        XCTAssertEqual(flow.notice, .savedEarlierValue(name: "KEY"))
+        XCTAssertTrue(host.answers.isEmpty)
+        let sent = await flow.send(corrected, saveAs: nil, seen: host.route)
+        XCTAssertTrue(sent)
+        XCTAssertEqual(host.created, ["KEY"])
+    }
+
     func testAnUncertainSaveIsNeverCreatedAgain() async {
         let host = Host()
         host.route = reported(.local, save: true)

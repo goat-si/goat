@@ -113,7 +113,7 @@ public struct GoatBotChatView: View {
         .modifier(SecretTextWarning(
             scope: viewModel.secretScope, text: { viewModel.composerText },
             onHide: { viewModel.composerText = ComposerSecretScanner.replacingSecrets(in: viewModel.composerText) { $0.suggestedName } },
-            onSend: { viewModel.sendWithComposerTriggers() }
+            onSend: { viewModel.sendAfterKeyWarning() }
         ))
         .alert(item: Binding(get: { viewModel.alert }, set: { if $0 == nil { viewModel.dismissAlert() } })) { alert in
             Alert(title: Text(alert.title), message: Text(alert.message))

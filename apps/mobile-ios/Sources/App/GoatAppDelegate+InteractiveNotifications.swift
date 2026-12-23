@@ -554,6 +554,10 @@ public enum InteractiveNotificationActionCoordinator {
         guard let cleanReply = sanitizeReplyText(userText) else {
             return .rejected("Reply text is empty.")
         }
+        // A notification cannot ask first, so a key is never sent or queued from here.
+        guard !ComposerSecretScanner.containsSecret(cleanReply) else {
+            return .rejected("The reply contains a key. Open the thread to send it.")
+        }
         return await runWithTimeout(seconds: clampedTimeout) { [payload] in
             do {
                 if let requestID = payload.requestID {

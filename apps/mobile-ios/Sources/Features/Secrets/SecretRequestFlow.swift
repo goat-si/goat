@@ -10,6 +10,8 @@ enum SecretFlowNotice: Sendable, Equatable {
     case sendFailed
     case saveRefused
     case saveUncertain
+    /// The vault holds an earlier value of this form, and the form changed since.
+    case savedEarlierValue(name: String)
 }
 
 struct SecretRouteCheck {
@@ -36,11 +38,19 @@ struct SecretRequestActions {
 final class SecretSaveLedger {
     static let shared = SecretSaveLedger()
     private var states: [String: SecretRequestFlow.SaveState] = [:]
+    @ObservationIgnored private var values: [String: SecretFingerprint] = [:]
 
     subscript(key: String) -> SecretRequestFlow.SaveState {
         get { states[key] ?? .idle }
-        set { states[key] = newValue == .idle ? nil : newValue }
+        set {
+            states[key] = newValue == .idle ? nil : newValue
+            if newValue == .idle { values[key] = nil }
+        }
     }
+
+    /// Remembers which value went to the vault, so a corrected one is not taken for saved.
+    func began(_ key: String, with value: SecretBytes) { values[key] = SecretFingerprint(value) }
+    func isSaved(_ value: SecretBytes, for key: String) -> Bool { values[key] == SecretFingerprint(value) }
 }
 
 /// Sends one answer. The route the person saw is pinned at the tap and checked again right before anything leaves the phone.
@@ -148,17 +158,18 @@ final class SecretRequestFlow {
 
     /// True when the answer may follow: the value is in the vault.
     private func save(name: String, value: String, pin: SecretRoutePin?) async -> Bool {
+        let bytes = SecretBytes(value)
         switch saveState {
-        case .saved: return true
-        case .uncertain(let marker): return await confirmSave(marker: marker, pin: pin)
+        case .saved(let savedName): return isSaved(bytes, as: savedName)
+        case .uncertain(let marker): return await confirmSave(marker: marker, value: bytes, pin: pin)
         case .idle: break
         }
         let marker = "GOAT iPhone \(UUID().uuidString.lowercased())"
-        let bytes = SecretBytes(value)
         for attempt in 1...4 {
             guard mayContinue() else { return false }
             // Unclear until the host says otherwise, also for a sheet that is opened again meanwhile.
             saveState = .uncertain(marker: marker)
+            ledger.began(key, with: bytes)
             switch await actions.create(attempt == 1 ? name : "\(name)_\(attempt)", marker, bytes, pin) {
             case .saved(_, let savedName):
                 saveState = .saved(name: savedName)
@@ -183,12 +194,18 @@ final class SecretRequestFlow {
         return false
     }
 
-    private func confirmSave(marker: String, pin: SecretRoutePin?) async -> Bool {
+    private func isSaved(_ value: SecretBytes, as name: String) -> Bool {
+        guard !ledger.isSaved(value, for: key) else { return true }
+        notice = .savedEarlierValue(name: name)
+        return false
+    }
+
+    private func confirmSave(marker: String, value: SecretBytes, pin: SecretRoutePin?) async -> Bool {
         guard let found = try? await actions.find(marker, pin) else {
             notice = .saveUncertain
             return false
         }
         saveState = .saved(name: found.name)
-        return mayContinue()
+        return mayContinue() && isSaved(value, as: found.name)
     }
 }

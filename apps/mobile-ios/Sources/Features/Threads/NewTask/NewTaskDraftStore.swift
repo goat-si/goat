@@ -234,6 +234,8 @@ public final class NewTaskDraftStore: @unchecked Sendable {
             let raw = try drafts.mapValues { draft in
                 var stored = draft
                 stored.text = ComposerSecretScanner.redactedForStorage(draft.text)
+                // Cleaned the same way, so a sent draft still equals its submission after a restart.
+                stored.pendingSubmission?.submittedText = draft.pendingSubmission?.submittedText.map(ComposerSecretScanner.redactedForStorage)
                 return try JSONDecoder().decode(DraftJSON.self, from: Self.encoder().encode(stored))
             }
             let shape = FileShape(version: 1, drafts: raw, sticky: sticky, lastThreadProject: project, quarantine: quarantine.isEmpty ? nil : quarantine)

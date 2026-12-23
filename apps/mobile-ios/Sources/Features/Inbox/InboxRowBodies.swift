@@ -254,16 +254,31 @@ struct InboxExpandedBody: View {
             if canAnswer {
                 InboxSubmitPill(
                     title: waitingTitle(idle: "Submit answers"),
-                    isEnabled: hasAnswer && !questionControlsDisabled
-                ) {
-                    Task {
-                        if await viewModel.submitAnswers(item: item, routes: routes) {
-                            await onRefresh()
-                        }
-                    }
-                }
+                    isEnabled: hasAnswer && !questionControlsDisabled,
+                    action: submitAnswers
+                )
                 cannotOperateNote("This connection cannot submit answers.")
             }
+        }
+        .modifier(SecretTextWarning(
+            scope: SecretAnswerText.scope(item.id, in: "inbox"),
+            text: {
+                inboxAnswerPayload(for: item, selections: viewModel.questionSelections, customAnswers: viewModel.customAnswers)
+                    .map(SecretAnswerText.joined) ?? ""
+            },
+            onHide: {
+                for question in item.questions {
+                    let key = InboxViewModel.draftKey(itemID: item.id, questionID: question.id)
+                    viewModel.customAnswers[key] = viewModel.customAnswers[key].map(SecretAnswerText.withoutKeys)
+                }
+            },
+            onSend: submitAnswers
+        ))
+    }
+
+    private func submitAnswers() {
+        Task {
+            if await viewModel.submitAnswers(item: item, routes: routes) { await onRefresh() }
         }
     }
 

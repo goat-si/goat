@@ -49,7 +49,8 @@ public struct LiveSurfaceClients: Sendable {
     /// The preview-demo clients, made once.
     @MainActor static let previewDemo = LiveSurfaceClients(
         device: PreviewDevicePreviewClient(followsRequestedThread: true, demoStreams: true),
-        browser: PreviewRemoteBrowserService()
+        // Without a browser the floating cards do not cover the top of the thread.
+        browser: ProcessInfo.processInfo.arguments.contains("-goat-preview-no-browser") ? nil : PreviewRemoteBrowserService()
     )
     #endif
 }
