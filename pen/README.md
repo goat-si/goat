@@ -21,7 +21,7 @@ through relays that see only ciphertext. The wire rules are in [CONTRACT.md](pro
 ## Install
 
 `goat2-pen` ships with GOAT 2. Get it with the desktop app from
-[trygoat.ai/goat2-download](https://trygoat.ai/goat2-download/), or, on a machine without a screen, with the GOAT 2
+[trygoat.ai/download](https://trygoat.ai/download/), or, on a machine without a screen, with the GOAT 2
 server installer from [goat-si/goat2-releases](https://github.com/goat-si/goat2-releases). That installer checks the
 signed release, installs `goat2-host` with its own `goat2-pen`, and adds a `goat2-pen` launcher beside `goat2-host`
 (`~/.local/bin`; Windows `%LOCALAPPDATA%\goat2-host\bin`) unless another Pen 2 install already owns that name. Only

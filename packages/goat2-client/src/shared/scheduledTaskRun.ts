@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/domains/bot_session/projections.rs
 type RunFields = {
   lastRun?: { status: string; dispatchStatus: string } | undefined;
   lastRunStatus: string;

@@ -1,3 +1,5 @@
+// Parity-Pair: crates/goat2-client-core/src/internal_delivery/wakes.rs
+// Parity-Pair: crates/goat2-client-core/src/internal_delivery.rs
 import {
   type GuestMessageAttribution,
   type OrchestrationV2Actor,

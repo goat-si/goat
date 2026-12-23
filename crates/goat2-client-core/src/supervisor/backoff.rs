@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/backoff.ts
 //! Deterministic splitmix64 PRNG and AWS Full Jitter reconnect backoff controller (`backoff.ts` parity).
 
 use super::types::{

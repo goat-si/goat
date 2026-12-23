@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/usage_omitted/inline_diff.rs
 export interface WorkLogDiffFile {
   readonly name?: string | undefined;
   readonly prevName?: string | undefined;

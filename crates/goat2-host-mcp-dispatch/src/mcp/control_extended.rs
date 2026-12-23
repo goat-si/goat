@@ -4,6 +4,7 @@
 //! - `mcp_server.list`, `mcp_server.status`
 //! - `skill.list`, `skill.set_enabled`
 //! - `secret.list`
+//! - `secret.fetch`
 //! - `channel.list`, `channel.status`
 
 use std::collections::HashSet;
@@ -37,6 +38,8 @@ use bots::*;
 use channel_status::*;
 use mcp_servers::*;
 use skills_secrets::*;
+#[cfg(test)]
+pub(crate) use skills_secrets::{fit_secret_fetch_reply, handle_secret_fetch_when, run_ended};
 use workflow::*;
 
 // ------------------------------------------------------------------ Public Router Entrypoints
@@ -165,11 +168,12 @@ pub(crate) fn precheck_write(
             Ok(())
         }
         "workflow.run" => precheck_workflow_run(host, caller, args).map_err(|e| *e),
+        "secret.fetch" => precheck_secret_fetch(host, caller, args),
         _ => Ok(()),
     }
 }
 
-/// Real host-backed handlers for all 12 extended control-plane MCP paths.
+/// Real host-backed handlers for the extended control-plane MCP paths.
 pub(crate) async fn handle_host(
     host: &Host,
     caller: &Caller,
@@ -177,13 +181,8 @@ pub(crate) async fn handle_host(
     args: Value,
 ) -> Option<SurfaceResult> {
     let caps = crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id);
-    if path == "secret.list" && !caps.personal_vaults {
-        return Some(SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "capability_denied",
-            "This thread cannot access personal vaults.",
-            false,
-        ));
+    if matches!(path, "secret.list" | "secret.fetch") && !caps.personal_vaults {
+        return Some(personal_vaults_denied());
     }
     if path == "skill.set_enabled" && !caps.personal_skills {
         return Some(SurfaceResult::err(
@@ -206,6 +205,7 @@ pub(crate) async fn handle_host(
         "skill.list" => Some(handle_skill_list(host, caller, args).await),
         "skill.set_enabled" => Some(handle_skill_set_enabled(host, caller, args).await),
         "secret.list" => Some(handle_secret_list(host, args).await),
+        "secret.fetch" => Some(Box::pin(handle_secret_fetch(host, caller, args)).await),
         "channel.list" => Some(handle_channel_list(host, args)),
         "channel.status" => Some(handle_channel_status(host, args)),
         _ => None,

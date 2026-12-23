@@ -328,6 +328,9 @@ can leave the app deleted. Rules for every lane, reviewer and subagent:
 New domain features start in pure-logic crates, with host and app integration at the boundary.
 Done means the capability is reachable through the packaged app and live host, with zero built-but-unwired stubs. Every capability flag has a host-handler test. Keep all three seam suites and `pnpm check:ratchets` green. Do not introduce new god files (multi-thousand-line monoliths); keep new modules cohesive, and do not mechanically split existing ~1,000-line files just to lower line-count ratchets. Default runtime mode stays **`full-access`** across every engine (`docs/DECISIONS.md`).
 
+- **Client parity pairs:** a file that starts with `// Parity-Pair: <path>` has a counterpart in the other client core (`packages/goat2-client` in TypeScript, `crates/goat2-client-core` in Rust). Change it only together with a review of that counterpart and their shared golden vector in the same PR.
+- The pairs, their vectors and every intended difference are in `scripts/client-parity-pairs.json`; `pnpm check:parity` checks the markers and that a test on each side reads the vectors. `pnpm --filter @goat2/client test` and `cargo test -p goat2-client-core` replay them; CI runs the Rust replay only with the `ci:rust-test` label.
+
 ## Design philosophy & UI invariants
 
 Every agent and reviewer editing `apps/web`, `apps/desktop`, `apps/mobile-ios`, `apps/mobile-android`, `packages/provider-icons`, `packages/bot-face`, `packages/goat2-client`, `packages/shared`, or Inline Visualize assets (`crates/goat2-host-assets`) **must read root [`DESIGN.md`](./DESIGN.md), [`docs/MOTION.md`](./docs/MOTION.md), and [`.agents/skills/goat2/references/design-system.md`](./.agents/skills/goat2/references/design-system.md)** before changing UI code.

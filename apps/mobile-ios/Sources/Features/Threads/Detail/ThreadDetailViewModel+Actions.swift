@@ -83,31 +83,10 @@ extension ThreadDetailViewModel {
         sessionActionAlert = nil
     }
 
-    public func beginEditingQueuedMessage(_ entry: OutboxMessageEntry) {
-        if editingQueuedEntry == nil {
-            stashedDraftBeforeQueuedEdit = draftText
-        }
-        editingQueuedEntry = entry
-        draftText = ThreadUserMessageText.draft(entry.text)
-        requestComposerFocus()
-    }
-
-    public func cancelEditingQueuedMessage() {
-        guard let entry = editingQueuedEntry else { return }
-        editingQueuedEntry = nil
-        let stashed = stashedDraftBeforeQueuedEdit
-        stashedDraftBeforeQueuedEdit = nil
-        if draftText == ThreadUserMessageText.draft(entry.text) {
-            draftText = stashed ?? ""
-        } else {
-            addReviewComments(from: stashed ?? "")
-        }
-    }
-
     @discardableResult
     public func saveEditedQueuedMessage() async -> Bool {
         guard let entry = editingQueuedEntry, !isSavingQueuedEdit else { return false }
-        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let trimmed = preparedSecretText(draftText) else { return false }
         guard !trimmed.isEmpty else {
             sendErrorMessage = "Queued message text cannot be empty."
             return false
@@ -200,7 +179,8 @@ extension ThreadDetailViewModel {
             return false
         }
         let rawDraft = draftText
-        let trimmed = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let trimmed = preparedSecretText(rawDraft) else { return false }
+        let secretIDs = outgoingSecretIDs
         let attachmentsSnapshot = stagedAttachments
         guard !trimmed.isEmpty || !attachmentsSnapshot.isEmpty else { return false }
         if let limitError = validateStagedAttachmentsForSend(attachmentsSnapshot) {
@@ -208,6 +188,10 @@ extension ThreadDetailViewModel {
             return false
         }
         if let side = ComposerSideChatCommand.parse(rawDraft) {
+            guard composerSecretChips.isEmpty else {
+                sendErrorMessage = Self.chipsNeedMessage
+                return false
+            }
             await startSideChat(side)
             return false
         }
@@ -279,9 +263,11 @@ extension ThreadDetailViewModel {
             )
             let appended = result.message
             if case .queued(let kept) = appended.localTime {
+                secretsHeldBack(secretIDs)
                 showKeptMessage(kept, replacing: optimisticID)
                 return true
             }
+            secretsDispatched(secretIDs)
             runState = result.runState
             // Bump ONLY silentRefreshGeneration (never explicitLoadGeneration, so concurrent load() finishes cleanly).
             silentRefreshGeneration &+= 1
@@ -294,6 +280,10 @@ extension ThreadDetailViewModel {
         } catch GoatCoreError.environmentOffline {
             pendingOptimisticMessages.removeAll { $0.id == optimisticID }
             removeMessage(id: optimisticID)
+            if keepsSecretsOutOfOutbox(secretIDs) {
+                restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, error: GoatCoreError.environmentOffline(environmentID: machineID ?? ""))
+                return false
+            }
             do {
                 let queued = try await client.queueOutboxMessage(
                     threadID: actionThreadID,
@@ -302,6 +292,7 @@ extension ThreadDetailViewModel {
                 )
                 locallyQueuedOutboxEntries.append(LocallyQueuedOutboxEntry(entry: queued, queuedAfter: snapshotRequestCounter))
                 outboxEntries.append(queued)
+                secretsHeldBack(secretIDs)
                 sendErrorMessage = "Host offline. Queued in outbox for retry."
                 return true
             } catch {
@@ -327,7 +318,7 @@ extension ThreadDetailViewModel {
             return
         }
         let rawDraft = draftText
-        let trimmed = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let trimmed = preparedSecretText(rawDraft) else { return }
         let attachmentsSnapshot = stagedAttachments
         guard !trimmed.isEmpty || !attachmentsSnapshot.isEmpty else { return }
         if let limitError = validateStagedAttachmentsForSend(attachmentsSnapshot) {
@@ -347,6 +338,7 @@ extension ThreadDetailViewModel {
         trimmed: String,
         attachments: [ComposerAttachmentItem]
     ) async -> Bool {
+        let secretIDs = outgoingSecretIDs
         isSending = true
         sendErrorMessage = nil
         pinDraftAttachments(attachments)
@@ -365,6 +357,7 @@ extension ThreadDetailViewModel {
             // The outbox entry keeps the files pinned from here (outboxEntries didSet).
             locallyQueuedOutboxEntries.append(LocallyQueuedOutboxEntry(entry: entry, queuedAfter: snapshotRequestCounter))
             outboxEntries.append(entry)
+            secretsHeldBack(secretIDs)
             return true
         } catch {
             restoreFailedDraft(rawDraft: rawDraft, attachments: attachments, error: error)

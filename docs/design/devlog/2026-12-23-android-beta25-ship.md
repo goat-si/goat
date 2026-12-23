@@ -78,6 +78,19 @@ NOT RUN: pairing the signed APKs with a computer, returning to a thread on a dev
 animation, tests cover it), a change of network, a real ChatGPT or OpenAI call, real connector accounts, a physical phone, and the unit suites with the
 real bindings.
 
+## After the release
+
+`goat2` was merged once more before the pull request, with #7095 (secret requests and pasted keys). The published APKs do not have it. Three files
+conflicted, and both sides are kept:
+
+- A message shows its review cards and the names of its secrets.
+- The editor of a waiting message looks for keys in the words the field shows, then adds the references again.
+  `aWaitingMessageKeepsItsMentionAndItsKeysWhenItIsEdited` covers it.
+- **Changed behavior.** Lane A6 let a person type a secret in the bot chat. #7095 allows that only in the thread, where the route and the address are
+  checked. A secret request in a bot chat now opens the thread.
+
+No independent reviewer has read this merge.
+
 ## Open
 
 - A minimized call on a computer that offers only local speech stops hearing its replies, because leaving the thread ends its subscription.

@@ -2,6 +2,9 @@
 //! for one MCP call; moved out of `mcp/mod.rs` unchanged (R3-SPLIT-HOST-CORE-MCP-MOD).
 
 use super::*;
+use goat2_host_ports::mcp::secret_fetch::{
+    SECRET_FETCH_RECEIPT_EXTRA_MS, secret_fetch_receipt, secret_fetch_sent_nothing,
+};
 use goat2_host_ports::unshipped::Unshipped;
 
 fn decode_arg<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, serde_json::Error> {
@@ -48,6 +51,17 @@ fn create_settlement(result: &SurfaceResult) -> Settle {
                     | (ErrorCode::Timeout, "forge_timeout")
             ) =>
         {
+            Settle::Release
+        }
+        _ => settlement(result),
+    }
+}
+
+/// An approval covers one send, so the id stays used unless nothing reached the site.
+fn secret_fetch_settlement(result: &SurfaceResult) -> Settle {
+    match result {
+        SurfaceResult::NeedsHuman { .. } => Settle::Release,
+        SurfaceResult::Error { error } if secret_fetch_sent_nothing(&error.reason) => {
             Settle::Release
         }
         _ => settlement(result),
@@ -574,6 +588,8 @@ impl Service {
                             result = outcome_unknown(path);
                         }
                         settle
+                    } else if path == "secret.fetch" {
+                        secret_fetch_settlement(&result)
                     } else {
                         if (path == "thread.delete"
                             && matches!(&result, SurfaceResult::NeedsHuman { .. }))
@@ -633,10 +649,16 @@ impl Service {
                     // row stays running, which a later start reads as outcome_unknown.
                     let kept = match &keys {
                         Keys::Durable(store) => {
-                            let (store, k, r) = (store.clone(), key.clone(), result.clone());
+                            let (r, completed_at) = if path == "secret.fetch" {
+                                let kept_until = now_ms() + SECRET_FETCH_RECEIPT_EXTRA_MS;
+                                (secret_fetch_receipt(&result), kept_until)
+                            } else {
+                                (result.clone(), now_ms())
+                            };
+                            let (store, k) = (store.clone(), key.clone());
                             let written = tokio::task::spawn_blocking(move || match settle {
                                 Settle::Release => store.release(&k),
-                                Settle::Complete => store.complete(&k, &r, now_ms()),
+                                Settle::Complete => store.complete(&k, &r, completed_at),
                                 Settle::Unknown => store.unknown(&k),
                             })
                             .await;

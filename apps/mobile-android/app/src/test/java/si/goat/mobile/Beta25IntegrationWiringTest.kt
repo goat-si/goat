@@ -25,6 +25,7 @@ import si.goat.mobile.core.push.ClientPresenceClient
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.app.CutoverMigrationState
 import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.chat.GoatBotFilePreview
 import si.goat.mobile.features.bots.chat.GoatBotFilesListingResult
 import si.goat.mobile.features.bots.chat.GoatBotFullFixtures
@@ -40,6 +41,10 @@ import si.goat.mobile.features.prs.data.PullRequestAnchorRequests
 import si.goat.mobile.features.prs.data.PullRequestRoutes
 import si.goat.mobile.features.prs.data.PullRequestTarget
 import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.threads.OutboxMessageItem
+import si.goat.mobile.features.threads.OutboxStatus
+import si.goat.mobile.features.threads.detail.ComposerCopy
+import si.goat.mobile.features.threads.detail.ThreadQueueStrip
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -166,6 +171,39 @@ class Beta25IntegrationWiringTest {
         assertTrue(nav.openPullRequestRoute(linked("/commits")))
         assertEquals(listOf<GoatRoute>(linked("/commits")), nav.stack.map { it.route })
         assertEquals(mapOf(linked("/commits") to PullRequestAnchor.Commits), pending())
+    }
+
+    // ---- A2 and secrets (#7095): a waiting message with a mention and a key ----
+
+    @Test
+    fun aWaitingMessageKeepsItsMentionAndItsKeysWhenItIsEdited() {
+        val mention = "[Fix login](goat-thread://v1/thr-9)"
+        val saved = mutableListOf<String>()
+        val waiting = OutboxMessageItem(id = "q1", threadId = "env::t1", text = "Look at this $mention [secret:API_KEY]", status = OutboxStatus.QUEUED)
+        val ui = Beta25TestScreen {
+            GoatNativeTheme {
+                ThreadQueueStrip(
+                    queuedItems = listOf(waiting), threadKey = "env::t1", initialExpanded = true, onEdit = { _, text -> saved += text },
+                    onMoveUp = {}, onMoveDown = {}, onPromoteToSteer = {}, onCancel = {},
+                )
+            }
+        }
+        try {
+            ui.click(ComposerCopy.editQueuedPlaceholder())
+            assertTrue("The field shows only the words: " + ui.texts(), ui.texts().none { "goat-thread" in it || "[secret:" in it })
+            assertTrue(ui.has("Fix login") && ui.has("Secret API_KEY"))
+            val key = "ghp_" + "a1B2".repeat(9)
+            ui.moveCaret("Look at this".length)
+            ui.typeAtCaret(" with $key")
+            assertTrue("The key is taken out: " + ui.texts(), ui.texts().none { key in it })
+            ui.click(ComposerCopy.saveLabel())
+            val text = saved.single()
+            assertFalse(text, key in text)
+            assertTrue(text, text.startsWith("Look at this with") && mention in text && "[secret:API_KEY]" in text)
+            assertEquals("The new key goes by its name: $text", 2, Regex("\\[secret:[A-Z_]+]").findAll(text).count())
+        } finally {
+            ui.close()
+        }
     }
 
     // ---- A7: an MCP app card cannot open pairing either ----

@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/rpc/remote_gates.rs
 // Per-machine Settings > Storage cleanup feeds and runs for another machine (R2 remote parity S4), shared by Web and
 // the phone. Pure: the platform supplies the timer an unreachable machine's retry waits on. Moved from
 // apps/web/src/host/remoteStorageCleanup.ts (Part 3 slice 5C). Frames carry `machine` only while the connected host

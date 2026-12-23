@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/shared/composerTrigger.ts
 //! Composer `@mention`, `/slash`, and `$skill` trigger extraction & clean token replacement.
 //!
 //! Mirrors `apps/mobile/src/features/threads/composerTriggerParity.ts` with safe UTF-16 caret

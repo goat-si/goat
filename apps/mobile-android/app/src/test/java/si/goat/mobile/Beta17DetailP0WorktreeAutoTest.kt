@@ -219,7 +219,7 @@ class Beta17DetailP0WorktreeAutoTest {
             }
         }
 
-        private fun allNodes(): List<SemanticsNode> {
+        fun allNodes(): List<SemanticsNode> {
             fun collect(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::collect)
             val roots = mutableListOf(root)
             ShadowDialog.getShownDialogs().forEach { dialog ->
@@ -376,6 +376,11 @@ class Beta17DetailP0WorktreeAutoTest {
         assertNotNull(controller.uiState.value.handoffRequest)
         assertNotNull(controller.uiState.value.usageLimitRecovery)
 
+        // An answer that brings its own connection is not sent a second way.
+        var carried = 0
+        controller.submitSecret("req-sec-1", InboxSecretReply.Save("secret-val")) { carried++; CoreActionResult.Rejected("busy") }
+        assertEquals(1, carried)
+        assertTrue(client.rpcCalls.none { it.method == "answer_secret_request" })
         controller.submitSecret("req-sec-1", InboxSecretReply.Save("secret-val"))
         controller.reviewHandoff("req-ho-1")
         controller.respondHandoff("req-ho-1", InboxHandoffAction.COMPLETED)
@@ -391,8 +396,7 @@ class Beta17DetailP0WorktreeAutoTest {
 
     @Test
     fun b18_dtl_01_secretHandoffAndUsageLimitCardsRenderAndInteract() {
-        var submittedKind: String? = null
-        var submittedSecret: String? = null
+        var declined = 0
         val secretReq = ThreadPendingSecretRequest(
             requestId = "req-sec-ui",
             threadId = "thr-1",
@@ -408,20 +412,16 @@ class Beta17DetailP0WorktreeAutoTest {
                 request = secretReq,
                 canOperateThread = true,
                 responding = false,
-                onSubmit = { reply ->
-                    submittedKind = reply.kind
-                    submittedSecret = reply.fields["secret"]
-                },
-                onDecline = {},
+                onSubmit = { _, _ -> },
+                onDecline = { declined++ },
             )
         }) {
+            // The value is typed in a sheet, which is a window of its own (SecretVaultGalleryTest); the card itself takes no text.
             assertNotNull(findByText("Deploy Token"))
-            val saveBefore = findByText("Save securely")!!
-            assertTrue(SemanticsProperties.Disabled in saveBefore.config || SemanticsProperties.Disabled in (saveBefore.parent?.config ?: saveBefore.config))
-            setTextByDescription("Deploy Token", "super-secret-token")
-            clickText("Save securely")
-            assertEquals("save", submittedKind)
-            assertEquals("super-secret-token", submittedSecret)
+            assertNotNull(findByText("Enter securely"))
+            assertTrue(allNodes().none { it.config.getOrNull(SemanticsActions.SetText) != null })
+            clickText("Decline")
+            assertEquals(1, declined)
         }
 
         val handoffActions = mutableListOf<String>()

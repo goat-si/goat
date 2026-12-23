@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/runtime/userMessage.ts
 //! Canonical Rust internal-delivery classifier & Bot Chat D3 clean-view filter (Wave 19-R R-19C).
 //!
 //! Single source of truth matching:

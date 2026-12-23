@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/stream.rs
 // Live in-memory line window for a thread view (100-machine scale): bounded memory without dropping the latest turn.
 import type { LogLine } from "@goat2/contracts-rs";
 

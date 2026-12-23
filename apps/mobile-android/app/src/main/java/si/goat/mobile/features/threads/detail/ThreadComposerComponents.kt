@@ -450,7 +450,7 @@ private fun ThreadComposerBarContent(
                 action = {
                     val showLiveVoice = shouldShowThreadLiveVoiceTrigger(
                         draftText = slice.draftText,
-                        hasAttachments = slice.attachments.isNotEmpty(),
+                        hasAttachments = slice.attachments.isNotEmpty() || slice.canSend,
                         isStreaming = slice.isStreaming,
                         dictationActive = slice.dictationActive,
                         hasLiveVoice = onStartLiveVoice != null,

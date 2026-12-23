@@ -425,7 +425,7 @@ extension ThreadDetailViewModel {
                 editingQueuedEntry = nil
                 let stashed = stashedDraftBeforeQueuedEdit
                 stashedDraftBeforeQueuedEdit = nil
-                if draftText == ThreadUserMessageText.draft(editing.text) {
+                if draftText == queuedEditText(editing.text) {
                     draftText = stashed ?? ""
                 }
             }

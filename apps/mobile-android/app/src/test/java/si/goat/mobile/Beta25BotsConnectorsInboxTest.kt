@@ -615,18 +615,18 @@ class Beta25BotsConnectorsInboxTest {
 
     // ---- D2-NEW-19 and D2-NEW-20: requests the bot waits on are answered in its chat ----
 
+    /** A secret is typed only in the thread, where the route and the address are checked and the screen is protected (#7095). */
     @Test
-    fun d2new19_aSecretIsGivenInTheChat() = runTest {
+    fun d2new19_aSecretRequestLeadsToTheThreadOfTheChat() = runTest {
         val live = attachLive()
         live.emitBot()
-        val ui = renderChat(live)
+        val navigator = navigatorWith(GoatRouteName.Thread)
+        val ui = renderChat(live, navigator)
         live.emitRequests(request("s1", "secret", "Stripe key") { put("secret", JSONObject().put("kind", "secret")) })
         ui.await("the secret request") { ui.has("Stripe key") }
-        ui.type("Stripe key", "sk_test_1")
-        ui.click("Save securely")
-        val sent = live.sent("answer_secret_request").single()
-        assertEquals("thr-main" to "req-s1", sent.getString("threadId") to sent.getString("requestId"))
-        assertEquals("sk_test_1", sent.getJSONObject("answer").getString("secret"))
+        ui.click("Open in thread")
+        assertEquals("thr-main", ((navigator.topRoute as? GoatRoute.Thread)?.target as? GoatThreadTarget.Existing)?.ref?.threadId)
+        assertTrue(live.sent("answer_secret_request").isEmpty())
     }
 
     @Test

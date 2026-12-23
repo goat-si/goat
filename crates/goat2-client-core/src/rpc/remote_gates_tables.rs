@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/remoteCommandGates.ts
 //! Sorted static contract tables for `remote_gates` and `envelope` (`R-19A`).
 //!
 //! - The six `REMOTE_*_COMMAND_TYPES` tables are a 1:1 port of
@@ -237,6 +238,7 @@ pub const CLIENT_FRAME_OPTIONAL_MACHINE_REF: &[&str] = &[
     "memory_turn_receipt",
     "memory_write_file",
     "merge_back",
+    "offload_thread",
     "open_project_folder",
     "patch_mcp_server",
     "persistence_control",

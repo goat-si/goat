@@ -367,7 +367,7 @@ export type V1ComposerTriggerItem =
   | { readonly id: string; readonly kind: "cua-notice"; readonly category: "Apps"; readonly reason: string; readonly settingsAction?: string | undefined; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "skill"; readonly category: "Skills" | "Global & Workspace" | "Antigravity" | "Codex" | "Claude" | "Built-in" | "Other harnesses" | "Global skills" | "Provider skills" | "Built-in skills" | "Recent"; readonly name: string; readonly displayName: string; readonly sourceKind: V1ProviderSkillSourceKind; readonly catalogSource?: V1ComposerSkillSourceKind | undefined; readonly shadowed?: ReadonlyArray<V1ComposerSkillSourceKind> | undefined; readonly zone?: "available" | "other" | undefined; readonly pluginName?: string | undefined; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "skill-harness-group"; readonly category: "Other harnesses"; readonly harness: V1ComposerSkillSourceKind; readonly count: number; readonly expanded: boolean; readonly label: string; readonly description: string }
-  | { readonly id: string; readonly kind: "slash-command"; readonly category: "Commands"; readonly command: "side" | "model" | "fork" | "clear" | "status" | "plan" | "default" | "board"; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "slash-command"; readonly category: "Commands"; readonly command: "side" | "model" | "fork" | "clear" | "status" | "plan" | "default" | "board" | "secret"; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "provider-slash-command"; readonly category: "Commands"; readonly command: V1ProviderSlashCommand; readonly provider: string; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "issue"; readonly category: "Issues"; readonly number: number; readonly title: string; readonly url: string; readonly state: "open" | "closed"; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "pull-request"; readonly category: "Pull requests"; readonly number: number; readonly title: string; readonly url: string; readonly state?: "open" | "draft" | "merged" | "closed"; readonly label: string; readonly description: string };
@@ -386,6 +386,7 @@ export interface V1ComposerEditorHandle {
   readonly replaceTriggerWithChip: (trigger: V1ComposerTriggerMatch, chip: V1ComposerChipInsertion) => void;
   readonly replaceTriggerWithText: (trigger: V1ComposerTriggerMatch, text: string, options?: { readonly appendSpace?: boolean; readonly keepTriggerOpen?: boolean }) => void;
   readonly clearTrigger: (trigger: V1ComposerTriggerMatch) => void;
+  readonly openAddSecret?: () => void;
 }
 
 export declare function addComposerFolders(input: { readonly folders: ReadonlyArray<File>; readonly editor: V1ComposerEditorHandle | null | undefined; readonly remote?: boolean | undefined }): void;
@@ -563,7 +564,7 @@ export declare function useV1ThreadComposerState(input: {
     readonly contextRecords?: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>;
   }) => void;
   readonly clearAfterSend: (sentText: string, sentPastes?: ReadonlyArray<V1LargePasteChip>) => void;
-  readonly recordSent: (prompt: string) => void;
+  readonly recordSent: (prompt: string, createdThreadKey?: string) => void;
   readonly navigateHistory: (direction: "backward" | "forward") => boolean;
   readonly stashEntries: ReadonlyArray<V1PromptStashEntry>;
   readonly stashMenuOpen: boolean;

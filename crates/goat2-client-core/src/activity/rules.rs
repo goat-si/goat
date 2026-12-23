@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/cardSnooze.ts
 //! Pure projection, snooze hand-raise, filtering, badge aggregation, and sizing rules
 //! for [`crate::activity::ActivityInboxStore`].
 

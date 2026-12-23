@@ -1,0 +1,66 @@
+{
+  "description": "Rules that packages/goat2-client/runtime (runtime/clientRulesGolden.test.ts) and crates/goat2-client-core (tests/runtime_rules_golden.rs) must answer the same. GOAT2_UPDATE_GOLDEN=1 on the TypeScript test rewrites expect; a case with rustExpect is a recorded difference and difference says why.",
+  "sections": {
+    "defaultBranchConfirmation": [
+      {"name":"commit on the default branch","input":{"action":"commit","isDefaultBranch":true},"expect":false},
+      {"name":"commit","input":{"action":"commit","isDefaultBranch":false},"expect":false},
+      {"name":"push on the default branch","input":{"action":"push","isDefaultBranch":true},"expect":true},
+      {"name":"push","input":{"action":"push","isDefaultBranch":false},"expect":false},
+      {"name":"create_pr on the default branch","input":{"action":"create_pr","isDefaultBranch":true},"expect":true},
+      {"name":"create_pr","input":{"action":"create_pr","isDefaultBranch":false},"expect":false},
+      {"name":"commit_push on the default branch","input":{"action":"commit_push","isDefaultBranch":true},"expect":true},
+      {"name":"commit_push","input":{"action":"commit_push","isDefaultBranch":false},"expect":false},
+      {"name":"commit_push_pr on the default branch","input":{"action":"commit_push_pr","isDefaultBranch":true},"expect":true},
+      {"name":"commit_push_pr","input":{"action":"commit_push_pr","isDefaultBranch":false},"expect":false}
+    ],
+    "modelSelectionMatch": [
+      {"name":"same","input":{"left":{"instanceId":"codex","model":"gpt"},"right":{"instanceId":"codex","model":"gpt"}},"expect":true},
+      {"name":"other model","input":{"left":{"instanceId":"codex","model":"gpt"},"right":{"instanceId":"codex","model":"other"}},"expect":false},
+      {"name":"other provider","input":{"left":{"instanceId":"codex","model":"gpt"},"right":{"instanceId":"claude","model":"gpt"}},"expect":false},
+      {"name":"option order","input":{"left":{"instanceId":"codex","model":"gpt","options":[{"id":"reasoningEffort","value":"high"},{"id":"tier","value":"fast"}]},"right":{"instanceId":"codex","model":"gpt","options":[{"id":"tier","value":"fast"},{"id":"reasoningEffort","value":"high"}]}},"expect":true},
+      {"name":"other value","input":{"left":{"instanceId":"codex","model":"gpt","options":[{"id":"reasoningEffort","value":"high"}]},"right":{"instanceId":"codex","model":"gpt","options":[{"id":"reasoningEffort","value":"low"}]}},"expect":false},
+      {"name":"fast mode off is unset","input":{"left":{"instanceId":"codex","model":"gpt","options":[{"id":"fastMode","value":false}]},"right":{"instanceId":"codex","model":"gpt"}},"expect":false,"rustExpect":true,"difference":"Intended: Rust treats fast mode off as unset, because one client sends it and another leaves it out."},
+      {"name":"fast mode on","input":{"left":{"instanceId":"codex","model":"gpt","options":[{"id":"fastMode","value":true}]},"right":{"instanceId":"codex","model":"gpt"}},"expect":false},
+      {"name":"another switch off is not unset","input":{"left":{"instanceId":"codex","model":"gpt","options":[{"id":"thinking","value":false}]},"right":{"instanceId":"codex","model":"gpt"}},"expect":false},
+      {"name":"missing option","input":{"left":{"instanceId":"codex","model":"gpt","options":[{"id":"reasoningEffort","value":"high"}]},"right":{"instanceId":"codex","model":"gpt"}},"expect":false},
+      {"name":"text is no switch","input":{"left":{"instanceId":"codex","model":"gpt","options":[{"id":"fastMode","value":"false"}]},"right":{"instanceId":"codex","model":"gpt"}},"expect":false}
+    ],
+    "toolOutputFailure": [
+      {"name":"empty","input":{"text":""},"expect":false},
+      {"name":"ok","input":{"text":"ok"},"expect":false},
+      {"name":"Error: ENOENT: no such file","input":{"text":"Error: ENOENT: no such file"},"expect":true},
+      {"name":"File not found","input":{"text":"File not found"},"expect":true},
+      {"name":"zsh: command not found: x","input":{"text":"zsh: command not found: x"},"expect":true},
+      {"name":"No files found","input":{"text":"No files found"},"expect":true},
+      {"name":"exit code 2","input":{"text":"exit code 2"},"expect":true},
+      {"name":"exit code: 2","input":{"text":"exit code: 2"},"expect":true},
+      {"name":"exit code 0","input":{"text":"exit code 0"},"expect":false},
+      {"name":"exited with exit code 12","input":{"text":"exited with exit code 12"},"expect":true},
+      {"name":"exit code2","input":{"text":"exit code2"},"expect":false},
+      {"name":"exit code 02","input":{"text":"exit code 02"},"expect":false},
+      {"name":"EXIT CODE 1","input":{"text":"EXIT CODE 1"},"expect":true},
+      {"name":"exit code 1a","input":{"text":"exit code 1a"},"expect":false},
+      {"name":"Cannot find path 'x' because it does not exist.","input":{"text":"Cannot find path 'x' because it does not exist."},"expect":true},
+      {"name":"Cannot find path 'x'","input":{"text":"Cannot find path 'x'"},"expect":false},
+      {"name":"The term 'x' is not recognized as the name of a cmdlet","input":{"text":"The term 'x' is not recognized as the name of a cmdlet"},"expect":true},
+      {"name":"The term 'x' is not recognized","input":{"text":"The term 'x' is not recognized"},"expect":true},
+      {"name":"A parameter cannot be found that matches parameter name 'q'","input":{"text":"A parameter cannot be found that matches parameter name 'q'"},"expect":true},
+      {"name":"my exit codes: 3","input":{"text":"my exit codes: 3"},"expect":false},
+      {"name":"all 3 tests passed","input":{"text":"all 3 tests passed"},"expect":false}
+    ],
+    "legacyAutomation": [
+      {"name":"scheduled","input":{"id":"scheduled-task-message:task-1:1700000000000:scheduled","text":"[Triggered by schedule task: Daily report]\n\nDo it"},"expect":{"text":"Do it","taskId":"task-1"}},
+      {"name":"manual","input":{"id":"scheduled-task-message:task-1:1700000000000:manual","text":"[Triggered by schedule task: Daily report]\n\nDo it"},"expect":{"text":"Do it","taskId":"task-1"}},
+      {"name":"windows line ends","input":{"id":"scheduled-task-message:task-1:1700000000000:scheduled","text":"[Triggered by schedule task: Daily report]\r\n\r\nDo it"},"expect":{"text":"Do it","taskId":"task-1"}},
+      {"name":"mixed line ends","input":{"id":"scheduled-task-message:task-1:1700000000000:scheduled","text":"[Triggered by schedule task: Daily report]\r\n\nDo it"},"expect":{"text":"Do it","taskId":"task-1"}},
+      {"name":"another message id","input":{"id":"msg-1","text":"[Triggered by schedule task: Daily report]\n\nDo it"},"expect":{"text":"Do it","taskId":null}},
+      {"name":"a colon in the task id","input":{"id":"scheduled-task-message:a:b:17:manual","text":"[Triggered by schedule task: Daily report]\n\nDo it"},"expect":{"text":"Do it","taskId":"a:b"}},
+      {"name":"no time in the id","input":{"id":"scheduled-task-message:a:x:manual","text":"[Triggered by schedule task: Daily report]\n\nDo it"},"expect":{"text":"Do it","taskId":null}},
+      {"name":"one line end","input":{"id":"scheduled-task-message:task-1:1700000000000:scheduled","text":"[Triggered by schedule task: Daily report]\nDo it"},"expect":null},
+      {"name":"no name","input":{"id":"scheduled-task-message:task-1:1700000000000:scheduled","text":"[Triggered by schedule task: ]\n\nDo it"},"expect":null},
+      {"name":"a bracket in the name","input":{"id":"scheduled-task-message:task-1:1700000000000:scheduled","text":"[Triggered by schedule task: A [b] c]\n\nDo it"},"expect":{"text":"Do it","taskId":"task-1"},"rustExpect":null,"difference":"Drift: Rust ends the task name at the first ], TypeScript at the last one of the line."},
+      {"name":"not at the start","input":{"id":"scheduled-task-message:task-1:1700000000000:scheduled","text":"x [Triggered by schedule task: Daily report]\n\nDo it"},"expect":null},
+      {"name":"plain","input":{"id":"scheduled-task-message:task-1:1700000000000:scheduled","text":"Do it"},"expect":null}
+    ]
+  }
+}

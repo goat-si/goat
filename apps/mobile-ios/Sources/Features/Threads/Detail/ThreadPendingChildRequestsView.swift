@@ -66,7 +66,8 @@ struct ThreadChildRequestsSection: View {
                             Task { await model.answer(question, answers: answers, for: viewModel) }
                         },
                         onDismiss: { Task { await model.dismiss(question, for: viewModel) } },
-                        onCloseKeyboard: { viewModel.requestKeyboardDismissal() }
+                        onCloseKeyboard: { viewModel.requestKeyboardDismissal() },
+                        place: "child of \(viewModel.draftKey)"
                     )
                     failure(question.id)
                 }
