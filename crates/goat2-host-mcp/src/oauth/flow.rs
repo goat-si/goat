@@ -330,14 +330,19 @@ impl McpOAuthBroker {
         Ok((client_id, secret, auth))
     }
 
-    /// The exact scopes the catalog fixes for this app, when it does.
+    /// The exact scopes the catalog fixes for this app, when it does. A server added by hand is known
+    /// by its address, so another name asks for no more.
     fn pinned_scopes(&self, server: &str) -> Option<Vec<String>> {
-        let preset = self
-            .connectors_service()?
-            .registry
-            .get(server)?
-            .catalog_preset_id?;
-        let chosen = goat2_host_ports::connectors::catalog::sign_in_scopes(&preset)?;
+        use goat2_host_ports::connectors::catalog::{preset_for_url, sign_in_scopes};
+        let by_id = self
+            .connectors_service()
+            .and_then(|svc| svc.registry.get(server))
+            .and_then(|rec| rec.catalog_preset_id);
+        let by_url = || preset_for_url(&self.enabled_http_url(server)?);
+        let chosen = by_id
+            .as_deref()
+            .and_then(sign_in_scopes)
+            .or_else(|| sign_in_scopes(&by_url()?))?;
         Some(chosen.iter().map(|scope| (*scope).to_owned()).collect())
     }
 
@@ -399,7 +404,10 @@ impl McpOAuthBroker {
                     .into_iter()
                     .filter(|scope| allowed.contains(scope))
                     .collect();
-                if asked.is_empty() { allowed } else { asked }
+                if asked.is_empty() {
+                    return Err(McpOAuthErrorCode::InvalidRequest);
+                }
+                asked
             }
             (Some(explicit), None) => explicit,
             // A pinned app asks for its fixed scopes only. What the server advertises, granted before

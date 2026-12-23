@@ -443,7 +443,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                     }
                   />
                 ) : (
-                  <McpOAuthRow server={name} machine={host.remoteTarget} />
+                  <McpOAuthRow server={name} url={server.url} machine={host.remoteTarget} />
                 )}
               </Fragment>
             );

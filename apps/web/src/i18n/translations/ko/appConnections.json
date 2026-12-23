@@ -58,7 +58,7 @@
   "appConnections.cue.setup": "처음 한 번 설정 필요",
   "appConnections.disconnect.action": "연결 끊기",
   "appConnections.disconnect.body": "봇이 바로 사용을 멈춰요. 언제든 다시 연결할 수 있어요.",
-  "appConnections.disconnect.keep": "계속 연결",
+  "appConnections.disconnect.keep": "연결 유지",
   "appConnections.disconnect.title": "{name} 연결을 끊을까요?",
   "appConnections.emptyConnectedBody": "하나 연결해 두면 부탁할 때 봇이 사용할 수 있어요.",
   "appConnections.emptyConnectedTitle": "아직 연결한 앱이 없어요",

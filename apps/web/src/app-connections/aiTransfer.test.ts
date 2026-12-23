@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ModelSelection } from "@goat2/contracts-rs";
 import type { ServerProviderEntry } from "../providers/wire.ts";
+import { googleAppOf } from "./googleApps.ts";
 import { aiTransfer, asksBeforeSignIn, hostAiTransfer, needsNewAgreement } from "./aiTransfer.ts";
 
 const entry = (driver: string, auth: Record<string, unknown> = {}, instanceId = driver) => ({ driver, instanceId, displayName: driver, probe: { auth } }) as unknown as ServerProviderEntry;
@@ -16,12 +17,14 @@ describe("what the host says", () => {
     expect(hostAiTransfer({ googleAiTransfer: state("local_only") }, "b2", "codex-1")?.policy).toBe("local_only");
     expect(hostAiTransfer({}, "b1")).toBeNull();
   });
-  it("never takes a lighter answer from the computer for a bot with another AI or an unreadable answer of its own", () => {
-    const local = { googleAiTransfer: state("local_only") };
-    expect(hostAiTransfer(local, "b2", "other")?.policy).toBe("personal_plan_confirm");
-    expect(hostAiTransfer(local, "constructor", "toString")?.policy).toBe("personal_plan_confirm");
-    expect(hostAiTransfer({ ...local, googleAiTransferPerBot: { b1: { policy: 7 } } }, "b1", "codex-1")?.policy).toBe("personal_plan_confirm");
-    expect(hostAiTransfer({ googleAiTransfer: state("free_gemini_blocked") }, "b2", "other")?.policy).toBe("free_gemini_blocked");
+  it("takes the computer's answer only for the AI it is about", () => {
+    const unread = { policy: "unknown", fingerprint: null };
+    for (const policy of ["local_only", "commercial_or_api_confirm", "personal_plan_confirm"]) {
+      expect(hostAiTransfer({ googleAiTransfer: state(policy) }, "b2", "other")).toMatchObject(unread);
+      expect(hostAiTransfer({ googleAiTransfer: state(policy, { providerInstanceId: undefined }) }, "b2", "codex-1")).toMatchObject(unread);
+      expect(hostAiTransfer({ googleAiTransfer: state(policy), googleAiTransferPerBot: { b1: { policy: 7 } } }, "b1", "codex-1")).toMatchObject(unread);
+    }
+    expect(hostAiTransfer({ googleAiTransfer: state("local_only") }, "constructor", "toString")).toMatchObject(unread);
     // Something is there and cannot be read: the host decides, so nothing is sent on this window's word.
     expect(aiTransfer(hostAiTransfer({ googleAiTransfer: 7 }, "b1"), null, [])).toMatchObject({ rule: "personal", hostDecides: true, fingerprint: null });
   });
@@ -71,4 +74,10 @@ describe("asking again", () => {
     expect([needsNewAgreement(unknown, "f1"), asksBeforeSignIn(unknown, "f1")]).toEqual([false, true]);
     expect(asksBeforeSignIn(read(state("local_only", { fingerprint: null })), null)).toBe(false);
   });
+});
+
+it("knows a Google app by its id or its address, never by a lookalike", () => {
+  expect(googleAppOf("gmail", null)).toBe("gmail");
+  expect(googleAppOf("my-mail", "https://gmailmcp.googleapis.com/mcp/v1")).toBe("gmail");
+  for (const url of ["https://gmailmcp.googleapis.com.evil.dev/mcp", "https://mail.example.com/", "nonsense", null]) expect(googleAppOf("my-mail", url)).toBeNull();
 });

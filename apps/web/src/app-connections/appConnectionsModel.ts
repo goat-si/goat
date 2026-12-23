@@ -8,6 +8,7 @@ import type {
   ConnectorsSnapshot,
   McpOAuthConnection,
 } from "@goat2/contracts-rs";
+import { googleAppOf } from "./googleApps.ts";
 import type { McpOAuthFailure } from "../settings/mcp/mcpOAuthClient.ts";
 
 export type AppState =
@@ -96,6 +97,9 @@ export function connectorState(
   return { state: "not_connected", problem: null };
 }
 
+/** Where a connector the person added connects to. */
+export const recordUrl = (record: ConnectorManifestRecord): string | null => (record.spec.tierKind === "mcp" ? record.spec.url ?? null : null);
+
 export function appEntries(
   snapshot: ConnectorsSnapshot | null,
   connections: Readonly<Record<string, McpOAuthConnection>>,
@@ -146,7 +150,8 @@ export function appEntries(
     const connection = connections[record.id] ?? null;
     entries.push({
       id: record.id, presetId: record.catalogPresetId ?? record.id, name: record.displayName, hostDescription: "", kind: "connector",
-      topic: null, featured: false, recommended: false, unavailable: null, needsClient: false, ownClient: false, isGoogle: false,
+      topic: null, featured: false, recommended: false, unavailable: null, needsClient: false, ownClient: false,
+      isGoogle: googleAppOf(record.catalogPresetId ?? record.id, recordUrl(record)) !== null,
       ...connectorState(record, connection, flows[record.id] ?? null), record, connection,
     });
   }

@@ -125,7 +125,7 @@ function Block({ title = null, body, note = null, children }: { readonly title?:
 
 function Connecting({ entry, oauth, live, busy }: PageProps) {
   const t = useWebT();
-  const { ai } = useGoogleAi(entry.id);
+  const { ai, askFirst } = useGoogleAi(entry.id);
   const link = oauth.authorization?.server === entry.id ? oauth.authorization : null;
   return (
     <section className="ac-block" role="status">
@@ -135,7 +135,7 @@ function Connecting({ entry, oauth, live, busy }: PageProps) {
         {/* The page's address lives in the window that asked for it. After a reload, or from another window, a new sign-in
             replaces the waiting one. */}
         <Button variant={link !== null && !link.opened ? "default" : "outline"} disabled={link === null && (!live || busy)} data-app-open-again=""
-          onClick={() => { if (link !== null) openLink(link.url); else void connectApp(entry, { ai }); }}>
+          onClick={() => { if (link !== null && !(entry.isGoogle && askFirst)) openLink(link.url); else void connectApp(entry, { ai }); }}>
           {t("appConnections.connecting.openAgain")}
         </Button>
         <Button variant="ghost-muted" className="ac-text-action" data-app-cancel="" onClick={() => cancelConnect(entry.id)}>{t("appConnections.action.cancel")}</Button>

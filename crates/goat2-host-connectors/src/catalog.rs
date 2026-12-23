@@ -585,6 +585,18 @@ pub fn sign_in_scopes(preset_id: &str) -> Option<&'static [&'static str]> {
     }
 }
 
+/// The catalog app a server's address belongs to, however the person named it.
+pub fn preset_for_url(url: &str) -> Option<String> {
+    let host = |raw: &str| url::Url::parse(raw).ok()?.host_str().map(str::to_owned);
+    let wanted = host(url)?;
+    starter_catalog()
+        .into_iter()
+        .find(|entry| {
+            entry.default_url.as_deref().and_then(host).as_deref() == Some(wanted.as_str())
+        })
+        .map(|entry| entry.id)
+}
+
 /// Most suggestions a snapshot carries.
 pub const RECOMMENDED_MAX: usize = 4;
 
@@ -764,6 +776,19 @@ mod tests {
         channels.push(builtin_github_summary(true));
         let ids = recommended_ids(&[], &channels);
         assert!(blocked.iter().all(|entry| !ids.contains(&entry.id)));
+    }
+
+    #[test]
+    fn a_server_is_known_by_its_address_under_any_name() {
+        assert_eq!(
+            preset_for_url("https://GmailMCP.googleapis.com/mcp/v1?x=1").as_deref(),
+            Some("gmail")
+        );
+        assert_eq!(
+            preset_for_url("https://gmailmcp.googleapis.com.evil.dev/mcp"),
+            None
+        );
+        assert_eq!(preset_for_url("not a url"), None);
     }
 
     #[test]

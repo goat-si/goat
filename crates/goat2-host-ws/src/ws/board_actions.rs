@@ -364,9 +364,13 @@ pub(super) async fn list_bot_rooms(
         };
         let mut members = match service.members(&BoardCaller::Person, input).await {
             Ok(members) => members.members,
-            // Removed since the folder was listed, or not a readable board.
+            // Removed since the folder was listed.
             Err(error) if error.code() == BoardErrorCode::NotFound => continue,
-            Err(error) => return Err(error),
+            // One board that cannot be read does not hide the others.
+            Err(error) => {
+                tracing::warn!(board = %board_id, code = ?error.code(), "board left out of the bot rooms");
+                continue;
+            }
         };
         members.sort_by_key(|member| (member.thread_key != owner_thread_id, member.joined_at_seq));
         let mut bot_ids: Vec<BotId> = Vec::new();

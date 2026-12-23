@@ -14,7 +14,7 @@ import {
   type McpOAuthStore,
 } from "./settings/mcp/mcpOAuthClient.ts";
 import { openAppConnections } from "./app-connections/appConnectionsStore.ts";
-import { isGoogleApp } from "./app-connections/googleApps.ts";
+import { googleAppOf } from "./app-connections/googleApps.ts";
 import { SettingsRow } from "./components/settings/settingsLayout";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
@@ -89,10 +89,13 @@ function BrowserDidNotOpen({ url }: { readonly url: string }) {
 
 export function McpOAuthRow({
   server,
+  url = null,
   store,
   machine,
 }: {
   readonly server: string;
+  /** Where the server is, which tells a Google app under any name. */
+  readonly url?: string | null;
   readonly store?: McpOAuthStore;
   /** The machine the server is configured on, when it is not this window's host. */
   readonly machine?: MachineRef | null;
@@ -108,8 +111,8 @@ export function McpOAuthRow({
   const askClientId = failure === "registration_unavailable" || conn?.client === "static";
   const busy = snap.busy !== null;
   // Google content needs the person's agreement first, and App Connections asks for it on the computer that keeps the app.
-  const google = isGoogleApp(server);
-  const elsewhere = google && Boolean(machine);
+  const google = googleAppOf(server, url);
+  const elsewhere = google !== null && Boolean(machine);
   const page = state === "pending" && snap.authorization?.server === server ? snap.authorization : null;
 
   const description =
@@ -129,7 +132,7 @@ export function McpOAuthRow({
         <span className="block">
           <span>{description}</span>
           {elsewhere && state !== "connected" ? <span className="mt-1 block">{t("settings.skillsMcp.oauth.googleElsewhere")}</span> : null}
-          {askClientId && !google && state !== "connected" ? (
+          {askClientId && google === null && state !== "connected" ? (
             <span className="mt-1.5 flex items-center gap-2">
               <Input
                 size="sm"
@@ -147,7 +150,7 @@ export function McpOAuthRow({
               {t(failureKey(failure))}
             </span>
           ) : null}
-          {page && !page.opened ? <BrowserDidNotOpen url={page.url} /> : null}
+          {page && !page.opened && google === null ? <BrowserDidNotOpen url={page.url} /> : null}
         </span>
       }
       control={
@@ -156,8 +159,8 @@ export function McpOAuthRow({
             <Button
               size="xs"
               variant="outline"
-              disabled={busy || elsewhere || (!google && askClientId && clientId.trim().length === 0 && failure !== null)}
-              onClick={() => { if (google) openAppConnections(server); else void oauth.signIn(server, askClientId ? clientId : undefined); }}
+              disabled={busy || elsewhere || (google === null && askClientId && clientId.trim().length === 0 && failure !== null)}
+              onClick={() => { if (google !== null) openAppConnections(google); else void oauth.signIn(server, askClientId ? clientId : undefined); }}
             >
               {state === "signed_out"
                 ? t("settings.skillsMcp.oauth.signIn")

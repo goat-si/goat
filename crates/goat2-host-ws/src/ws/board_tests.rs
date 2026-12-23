@@ -9,7 +9,7 @@ use goat2_host_ports::board::{
     AttachmentBlobIndex, BoardCaller, BoardEffectiveWakePolicy, BoardServiceError, HostBoardRuntime,
 };
 
-use super::board_actions::list_bot_rooms;
+use super::actions::list_bot_rooms;
 use super::{BoardHub, Taken, command_error, take_frame};
 
 struct NoBlobs;

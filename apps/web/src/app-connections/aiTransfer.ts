@@ -78,12 +78,12 @@ function parseState(raw: unknown): HostAiTransfer | null {
 const at = (map: unknown, key: string | null | undefined): unknown =>
   key && map !== null && typeof map === "object" && Object.hasOwn(map, key) ? (map as Record<string, unknown>)[key] : undefined;
 
-const LIGHTER: ReadonlySet<AiTransferRule> = new Set(["commercial", "local"]);
 const UNREADABLE: HostAiTransfer = { policy: "unknown", providerId: null, providerInstanceId: null, planTier: null, fingerprint: null, reason: null, canAttestPaidGeminiKey: false };
 
 /**
  * What the snapshot says for this bot, else for the provider it uses, else for this computer. The computer's answer is about
- * its own default AI: for a bot that uses another one, or whose own answer cannot be read, it never makes the question lighter.
+ * its own default AI, so it says nothing about a bot that uses another one. An answer that cannot be read, or is about
+ * another AI, leaves nothing to agree to: the question shows and the host's part of it stays unanswered.
  */
 export function hostAiTransfer(snapshot: unknown, botId: string | null, instanceId: string | null = null): HostAiTransfer | null {
   if (snapshot === null || typeof snapshot !== "object") return null;
@@ -92,10 +92,8 @@ export function hostAiTransfer(snapshot: unknown, botId: string | null, instance
   const read = parseState(own);
   if (read !== null) return read;
   const shared = parseState(googleAiTransfer);
-  const unreadable = own !== undefined || (googleAiTransfer !== undefined && googleAiTransfer !== null && shared === null);
-  if (shared === null) return unreadable ? UNREADABLE : null;
-  const another = instanceId !== null && shared.providerInstanceId !== null && shared.providerInstanceId !== instanceId;
-  return (unreadable || another) && LIGHTER.has(hostRule(shared)) ? { ...shared, policy: "personal_plan_confirm" } : shared;
+  if (shared === null) return own === undefined && (googleAiTransfer === undefined || googleAiTransfer === null) ? null : UNREADABLE;
+  return own === undefined && (instanceId === null || shared.providerInstanceId === instanceId) ? shared : UNREADABLE;
 }
 
 /** A lighter rule counts only when the host also says which AI and plan it is about. */

@@ -221,4 +221,10 @@ async fn a_pinned_app_asks_for_its_own_scopes_and_never_for_everything_advertise
     ]);
     let started = e.broker.begin_login(narrow, REDIRECT).await.unwrap();
     assert_eq!(scopes_asked(&started.authorization_url), [events]);
+    let mut foreign = login("fake");
+    foreign.scopes = Some(vec!["https://www.googleapis.com/auth/drive".into()]);
+    assert_eq!(
+        e.broker.begin_login(foreign, REDIRECT).await.unwrap_err(),
+        McpOAuthErrorCode::InvalidRequest
+    );
 }
