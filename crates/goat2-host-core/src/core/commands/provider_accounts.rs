@@ -1,12 +1,11 @@
 //! One change at a time to a driver's account settings, applied on the machine that owns the accounts.
 //! This machine's own commands and another machine's edits end in [patch_provider_accounts].
 
-use goat2_contracts::account_settings::MAX_ACCOUNT_NAME_CHARS;
-use goat2_contracts::settings::provider_order;
-use goat2_contracts::{HostSettings, ProviderAccountEdit, ProviderAccounts};
+use goat2_contracts::{ProviderAccountEdit, ProviderAccounts};
 
 use super::providers::provider_refusal;
 use super::*;
+use crate::providers::account_edit::EditRefusal;
 
 /// What an edit left behind, kept under its request key so a repeat gets the same answer.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -32,9 +31,6 @@ pub(super) fn box_local_edit(
         }
     })
 }
-
-/// Boxed: the synchronous steps below return it by value.
-type Refusal = Box<CommandError>;
 
 fn answer(accounts: ProviderAccounts) -> CommandValue {
     CommandValue {
@@ -142,7 +138,11 @@ pub async fn patch_provider_accounts(
             };
         }
     }
-    let edited = apply(host, &driver, edit).map_err(|refusal| *refusal);
+    let edited = host
+        .inner
+        .providers
+        .edit_account(host, &driver, edit)
+        .map_err(edit_refused);
     let receipt = match &edited {
         Ok(accounts) => EditReceipt::Ok {
             accounts: accounts.clone(),
@@ -164,190 +164,16 @@ pub async fn patch_provider_accounts(
     edited
 }
 
-fn refusal(reason: Reason, message: impl Into<String>) -> Refusal {
-    Box::new(command_error(reason, message))
-}
-
-/// The account id names, when it belongs to driver.
-fn account_of(host: &Host, driver: &str, id: &str) -> Result<ProviderInstance, Refusal> {
-    let account = host.inner.providers.instance(id).ok_or_else(|| {
-        refusal(
-            Reason::ProviderNotFound,
-            format!("No provider instance named '{id}'."),
-        )
-    })?;
-    if account.driver != driver {
-        return Err(refusal(
-            Reason::InvalidRequest,
-            format!("{id} is an account of {}, not of {driver}", account.driver),
-        ));
-    }
-    Ok(account)
-}
-
-fn cannot_be_default(reason: &str, message: String) -> Refusal {
-    Box::new(CommandError {
-        code: goat2_contracts::AgentSurfaceErrorCode::FailedPrecondition,
-        reason: reason.to_owned(),
-        message,
-        retryable: false,
-        details: None,
-    })
-}
-
-fn apply(
-    host: &Host,
-    driver: &str,
-    edit: ProviderAccountEdit,
-) -> Result<ProviderAccounts, Refusal> {
-    let mut display_name = None;
-    let settings = match edit {
-        ProviderAccountEdit::SetDefault { instance_id } => {
-            let id = instance_id.as_str();
-            if !account_of(host, driver, id)?.enabled {
-                return Err(cannot_be_default(
-                    "account_disabled",
-                    format!("{id} is turned off. Turn it on before making it the default."),
-                ));
-            }
-            change(host, |s| {
-                if s.paused_accounts
-                    .get(driver)
-                    .is_some_and(|paused| paused.iter().any(|p| p == id))
-                {
-                    return Err(cannot_be_default(
-                        "account_paused",
-                        format!("{id} is paused. Resume it before making it the default."),
-                    ));
-                }
-                // The driver's first account is the default when nothing is stored.
-                if id == driver {
-                    s.driver_default_accounts.remove(driver);
-                } else {
-                    s.driver_default_accounts
-                        .insert(driver.to_owned(), id.to_owned());
-                }
-                Ok(())
-            })?
-        }
-        ProviderAccountEdit::SetPaused {
-            instance_id,
-            paused,
-        } => {
-            let id = instance_id.as_str();
-            account_of(host, driver, id)?;
-            change(host, |s| {
-                let mut ids = s.paused_accounts.remove(driver).unwrap_or_default();
-                ids.retain(|p| p != id);
-                if paused {
-                    ids.push(id.to_owned());
-                    ids = checked_list(ids)?;
-                }
-                if !ids.is_empty() {
-                    s.paused_accounts.insert(driver.to_owned(), ids);
-                }
-                Ok(())
-            })?
-        }
-        ProviderAccountEdit::SetOrder { instance_ids } => {
-            for id in &instance_ids {
-                account_of(host, driver, id.as_str())?;
-            }
-            let ids = checked_list(instance_ids.iter().map(|id| id.as_str().into()).collect())?;
-            change(host, |s| {
-                if ids.is_empty() {
-                    s.provider_account_order.remove(driver);
-                } else {
-                    s.provider_account_order.insert(driver.to_owned(), ids);
-                }
-                Ok(())
-            })?
-        }
-        ProviderAccountEdit::SetDisplayName {
-            instance_id,
-            display_name: name,
-        } => {
-            account_of(host, driver, instance_id.as_str())?;
-            let name = name.trim();
-            if name.chars().count() > MAX_ACCOUNT_NAME_CHARS || name.chars().any(char::is_control) {
-                return Err(refusal(
-                    Reason::InvalidRequest,
-                    format!(
-                        "displayName must be one line of at most {MAX_ACCOUNT_NAME_CHARS} characters"
-                    ),
-                ));
-            }
-            display_name = (!name.is_empty()).then(|| name.to_owned());
-            host.inner
-                .providers
-                .set_display_name(host, driver, instance_id.as_str(), display_name.clone())
-                .map_err(|why| Box::new(provider_refusal(why)))?;
-            host.inner.settings.get()
-        }
-    };
-    Ok(accounts_in(host, driver, &settings, display_name))
-}
-
-fn checked_list(ids: Vec<String>) -> Result<Vec<String>, Refusal> {
-    provider_order::clean(ids).map_err(|_| {
-        refusal(
-            Reason::InvalidRequest,
-            "an account list names each account once and at most 128 accounts",
-        )
-    })
-}
-
-/// One write of the settings file. change sees the settings as they are under the settings lock, so what a
-/// sign-out or another edit stored meanwhile stays; a refusal from it stores nothing.
-fn change(
-    host: &Host,
-    change: impl FnOnce(&mut HostSettings) -> Result<(), Refusal>,
-) -> Result<HostSettings, Refusal> {
-    let mut refused = None;
-    let saved = host
-        .inner
-        .settings
-        .update(|s| {
-            let mut next = s.clone();
-            match change(&mut next) {
-                Ok(()) => *s = next,
-                Err(error) => refused = Some(error),
-            }
-        })
-        .map_err(|why| refusal(Reason::NotAllowed, why))?;
-    if let Some(error) = refused {
-        return Err(error);
-    }
-    // The providers list shows paused accounts.
-    host.inner.providers.publish(host);
-    Ok(saved)
-}
-
-fn accounts_in(
-    host: &Host,
-    driver: &str,
-    settings: &HostSettings,
-    display_name: Option<String>,
-) -> ProviderAccounts {
-    let ids = |lists: &std::collections::BTreeMap<String, Vec<String>>| {
-        lists
-            .get(driver)
-            .into_iter()
-            .flatten()
-            .map(|id| ProviderInstanceId::new(id.as_str()))
-            .collect()
-    };
-    let default_instance_id = settings
-        .driver_default_accounts
-        .get(driver)
-        .cloned()
-        .or_else(|| host.inner.providers.instance(driver).map(|i| i.instance_id))
-        .map(ProviderInstanceId::new);
-    ProviderAccounts {
-        driver: driver.to_owned(),
-        default_instance_id,
-        order: ids(&settings.provider_account_order),
-        paused: ids(&settings.paused_accounts),
-        display_name,
+fn edit_refused(refusal: EditRefusal) -> CommandError {
+    match refusal {
+        EditRefusal::Provider(why) => provider_refusal(why),
+        EditRefusal::NotSaved(why) => command_error(Reason::NotAllowed, why),
+        EditRefusal::NoDefault { reason, message } => CommandError {
+            code: goat2_contracts::AgentSurfaceErrorCode::FailedPrecondition,
+            reason: reason.to_owned(),
+            message,
+            retryable: false,
+            details: None,
+        },
     }
 }

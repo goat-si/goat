@@ -158,8 +158,12 @@ The four findings of round 1 were confirmed as fixed. One new P1 and one P2, bot
   both tools on this machine and on a second one. Six mutations are each caught by at least one test.
 - An existing `goat2-host-core` test caught a draft that also treated `readMiniMaxCodeQuota` as harmless: turning it off has
   to drop the usage it read. That key resets the account, as before.
-- Green after, on Linux: all of `goat2-host` with 2,048 passed, 13 crates with only the two headless browser failures named
-  above left, workspace Clippy, `goat2-client` (2,769), `packages/contracts` (1,115) and the repository checks.
+- The rules for one account edit moved from `goat2-host-core` to `goat2-host-engines` (`providers/account_edit.rs`), since the
+  merged `goat2-host-core` was 37 lines over its limit. No refusal changed.
+- #7129 and #7131 were picked from `goat2`: `7ebcdfd4be` lacks both, which fails two `goat2-client-core` tests and one ratchet.
+- Green after, on Linux with `7ebcdfd4be` merged: all of `goat2-host` (2,048), 11 crates with 5,411 passed and only the two
+  headless browser failures named above, workspace Clippy, `goat2-client` (2,796), `client-runtime` (4,674),
+  `packages/contracts` (1,115), `pnpm -r typecheck` and the repository checks.
 - #7067 turned `automaticAccountSwitching` on by default. Its test of a child whose parent's account is used up expected the
   child to stay there with switching off. It now expects `no_open_account` with the reset time, as decision 4 says.
 - CI on `9578ffb01b` failed once in `provider_accounts_cli`: the test read the machine id before the host had it. The test
