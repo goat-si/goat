@@ -4,7 +4,7 @@ import { describedMachineKind } from "../i18n/machine.ts";
 
 // The list of every desktop string (DESKTOP_TEXT_EN) is its own chunk, fetched only when a desktop bridge takes the
 // catalog, so the web entry does not carry it (devlog 2026-12-19-bot-sprint-web-entry-bundle-headroom).
-const loadDesktopText = () => import("../../../desktop/src/i18n/desktopText.ts");
+const loadDesktopText = () => import("@goat2/desktop/i18n/desktopText");
 
 function desktopUiStrings(ids: readonly string[], locale: WebLocale): Record<string, string> {
   const strings: Record<string, string> = {};

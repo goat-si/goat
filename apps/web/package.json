@@ -39,6 +39,7 @@
     "@goat2/client-runtime": "workspace:*",
     "@goat2/contracts": "workspace:*",
     "@goat2/contracts-rs": "workspace:*",
+    "@goat2/desktop": "workspace:*",
     "@goat2/features": "workspace:*",
     "@goat2/motion": "workspace:*",
     "@goat2/provider-icons": "workspace:*",

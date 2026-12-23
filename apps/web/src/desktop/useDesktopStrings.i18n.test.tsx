@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { DESKTOP_TEXT_EN } from "../../../desktop/src/i18n/desktopText.ts";
+import { DESKTOP_TEXT_EN } from "@goat2/desktop/i18n/desktopText";
 import ko from "../i18n/translations/ko.ts";
 import ja from "../i18n/translations/ja.ts";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";

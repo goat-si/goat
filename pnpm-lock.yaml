@@ -880,6 +880,9 @@ importers:
       '@goat2/contracts-rs':
         specifier: workspace:*
         version: link:../../packages/contracts-rs
+      '@goat2/desktop':
+        specifier: workspace:*
+        version: link:../desktop
       '@goat2/features':
         specifier: workspace:*
         version: link:../../packages/goat2-features
