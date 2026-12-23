@@ -19,13 +19,14 @@ extension GoatBotChatRow {
 }
 
 /// Messages one bot sent back to back show as one row that opens to all of them. Anything between them ends the run, so no
-/// message moves past an answer or the person's words. A message with files keeps its own row.
-func goatBotFoldingPeerRows(_ rows: [GoatBotChatRow]) -> [GoatBotChatRow] {
+/// message moves past an answer or the person's words, and so does a new day. A message with files keeps its own row.
+func goatBotFoldingPeerRows(_ rows: [GoatBotChatRow], calendar: Calendar = .current) -> [GoatBotChatRow] {
     guard rows.contains(where: \.isPeer) else { return rows }
     var out: [GoatBotChatRow] = []
     for row in rows {
         guard case .peer(let next) = row.kind, row.attachments.isEmpty, let last = out.last, last.attachments.isEmpty,
-              case .peer(var held) = last.kind, held.threadID == next.threadID else {
+              case .peer(var held) = last.kind, held.threadID == next.threadID,
+              calendar.isDate(held.messages.last?.createdAt ?? last.createdAt, inSameDayAs: row.createdAt) else {
             out.append(row)
             continue
         }

@@ -143,6 +143,7 @@ extension GoatBotFullViewModel {
                 rawThreadID: session
             )
             insertion = goatBotThreadLink(id: session, title: picked.name)
+                + KoreanAddressParticle.typed(in: trigger.query, after: [picked.name, formatGoatBotAtHandle(name: picked.name, fallbackID: rawID)])
         } else if item.kind == .bot, let pickedBotID = item.botID {
             let result = goatBotReplaceTriggerToken(
                 text: shownComposerText,

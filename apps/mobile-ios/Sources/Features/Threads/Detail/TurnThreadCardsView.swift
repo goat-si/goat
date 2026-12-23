@@ -378,9 +378,30 @@ extension ThreadFeedTurnThreadCard {
 
     /// How the card names its thread's machine, best first. One nil means the machine of the thread around it.
     func machineHints(in context: TurnThreadCardsContext) -> [String?] {
-        let named = [nodeID, hostLabel].compactMap(CrossThreadText.trimmed)
-        let here = [context.machineNodeID, context.environmentID, context.machineName].compactMap(CrossThreadText.trimmed)
-        return named.isEmpty || named.contains(where: here.contains) ? [nil] : named
+        guard case .other(let node, let name) = machine(in: context) else { return [nil] }
+        return [node, name].compactMap { $0 }
+    }
+
+    enum Machine: Equatable {
+        case here
+        case other(node: String?, name: String?)
+
+        /// Two computers can have one name, so ids decide whenever both are known.
+        func isSame(as machine: Machine) -> Bool {
+            guard case .other(let node, let name) = self, case .other(let otherNode, let otherName) = machine else { return self == machine }
+            if let node, let otherNode { return node == otherNode }
+            return !Set([node, name].compactMap { $0?.lowercased() }).isDisjoint(with: [otherNode, otherName].compactMap { $0?.lowercased() })
+        }
+    }
+
+    /// The same rule as `openThreadIdentifier`: a name says "here" only when no known id says otherwise.
+    func machine(in context: TurnThreadCardsContext) -> Machine {
+        let node = CrossThreadText.trimmed(nodeID), name = CrossThreadText.trimmed(hostLabel)
+        guard let label = node ?? name else { return .here }
+        let ids = [context.machineNodeID, context.environmentID].compactMap(CrossThreadText.trimmed)
+        let sharesName = name != nil && name?.lowercased() == CrossThreadText.trimmed(context.machineName)?.lowercased()
+        if ids.contains(label) || sharesName && (node == nil || CrossThreadText.trimmed(context.machineNodeID) == nil) { return .here }
+        return .other(node: node, name: name)
     }
 
     /// The thread a tap opens: the listed one, else where the card's machine and the thread around it place it.

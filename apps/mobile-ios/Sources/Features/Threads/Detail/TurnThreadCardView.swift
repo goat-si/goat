@@ -18,6 +18,17 @@ public struct TurnThreadCardBots {
     }
 }
 
+/// Where a tap on a card goes: the chat of a bot the phone lists, else the thread on its own machine. A bot only the host named
+/// may be on a computer whose bots the phone does not have, and a chat opened without its computer is the first one's GOAT.
+enum TurnThreadCardDestination: Equatable {
+    case bot(CrossThreadBot)
+    case thread(String)
+
+    init(card: ThreadFeedTurnThreadCard, listed: CrossThreadBot?, context: TurnThreadCardsContext?) {
+        if let listed, listed.machineID != nil { self = .bot(listed) } else { self = .thread(card.openThreadID(in: context)) }
+    }
+}
+
 /// The two lines of a card: who the turn started or messaged, and what it said.
 struct TurnThreadCardWords: Equatable {
     let title: String
@@ -103,7 +114,8 @@ public struct TurnThreadCardView: View {
     public var body: some View {
         let resolved = effectiveCard
         let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
-        let bot = resolved.via == .send ? bots.resolve?(resolved) ?? resolved.sent?.namedBot(machineID: resolved.nodeID) : nil
+        let listed = resolved.via == .send ? bots.resolve?(resolved) : nil
+        let bot = resolved.via == .send ? listed ?? resolved.sent?.namedBot(machineID: resolved.nodeID) : nil
         let words = TurnThreadCardWords(card: resolved, bot: bot, locale: effectiveLocale)
         let title = words.title
         let subtitle = words.subtitle
@@ -182,10 +194,9 @@ public struct TurnThreadCardView: View {
         Group {
             if let onOpenThread {
                 Button {
-                    if let bot, let openBot = bots.open {
-                        openBot(bot)
-                    } else {
-                        onOpenThread(resolved.openThreadID(in: context))
+                    switch TurnThreadCardDestination(card: resolved, listed: bots.open == nil ? nil : listed, context: context) {
+                    case .bot(let bot): bots.open?(bot)
+                    case .thread(let id): onOpenThread(id)
                     }
                 } label: {
                     rowContent

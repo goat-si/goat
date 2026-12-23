@@ -134,6 +134,23 @@ final class BotCrossThreadUXTests: XCTestCase {
         XCTAssertNil(thread.namedBot(machineID: nil))
     }
 
+    /// A main bot has no id in its route, so without its machine the first computer's GOAT would open.
+    func testACardOfABotThePhoneDoesNotListOpensItsThread() {
+        let card = ThreadFeedTurnThreadCard(
+            threadID: "thr_bot", childKind: .subthread, via: .send,
+            sent: CrossThreadSend(targetBotID: "main", targetBotName: "GOAT", targetIsBot: true, messagePreview: "Go")
+        )
+        let relayed = TurnThreadCardsContext(threadID: "goat2-remote:node-b:thr_here", environmentID: "env-a", machineNodeID: "node-a", machineName: "A")
+        XCTAssertEqual(
+            TurnThreadCardDestination(card: card, listed: nil, context: relayed), .thread("goat2-remote:node-b:thr_bot"), "a relayed thread's bot"
+        )
+        XCTAssertEqual(TurnThreadCardDestination(card: card, listed: nil, context: here), .thread("thr_bot"), "a chat tab that was closed")
+        let listed = CrossThreadBot(botID: "main", name: "GOAT", isMain: true, machineID: "env-b")
+        XCTAssertEqual(TurnThreadCardDestination(card: card, listed: listed, context: here), .bot(listed))
+        let nowhere = CrossThreadBot(botID: "main", name: "GOAT", isMain: true)
+        XCTAssertEqual(TurnThreadCardDestination(card: card, listed: nowhere, context: here), .thread("thr_bot"))
+    }
+
     // MARK: - Titles from the same feed
 
     func testAThreadTheFeedStartedKeepsItsTitleWhenItIsMessagedLater() {
@@ -192,6 +209,17 @@ final class BotCrossThreadUXTests: XCTestCase {
         let cards = TurnThreadCardsExtractor.withoutRepeats([byBoth, byName], in: here, reported: [])
         XCTAssertEqual(cards.map(\.nodeID), ["node-2"])
         XCTAssertEqual(cards.first?.sent?.messagePreview, "Two")
+    }
+
+    func testMachinesOfOneNameStayApart() {
+        func send(_ host: String?, _ node: String?) -> ThreadFeedTurnThreadCard {
+            ThreadFeedTurnThreadCard(threadID: "thr_a", childKind: .subthread, via: .send, hostLabel: host, nodeID: node, sent: said("Go"))
+        }
+        func count(_ cards: [ThreadFeedTurnThreadCard]) -> Int { TurnThreadCardsExtractor.withoutRepeats(cards, in: here, reported: []).count }
+        XCTAssertEqual(count([send(nil, nil), send("Studio", "node-2")]), 2, "another computer with this one's name")
+        XCTAssertEqual(count([send("Air", "node-2"), send("Air", "node-3")]), 2)
+        XCTAssertEqual(send("Studio", "node-2").machineHints(in: here), ["node-2", "Studio"])
+        XCTAssertEqual(count([send(nil, "node-2"), send("Air", nil), send("Air", "node-2")]), 1, "the third says the first two are one")
     }
 
     func testACardWithNothingToSayGoesWhenAnotherCardNamesItsThread() {
@@ -367,6 +395,22 @@ final class BotCrossThreadUXTests: XCTestCase {
         XCTAssertEqual(group.messages.map(\.text), ["One", "Two"])
     }
 
+    /// Find selects a message; the list only has the row that holds it.
+    func testFindLandsOnTheRowThatHoldsAFoldedMessage() {
+        let rows = botChat([agentInput(1, "a", from: "thr_ops", "One"), agentInput(2, "b", from: "thr_ops", "Two")]).rows
+        XCTAssertEqual(GoatBotFindRevealCoordinator.resolveRowID(requestedID: "b", rows: rows), "a")
+        XCTAssertEqual(GoatBotFindRevealCoordinator.resolveRowID(requestedID: "a", rows: rows), "a")
+        XCTAssertNil(GoatBotFindRevealCoordinator.resolveRowID(requestedID: "gone", rows: rows))
+    }
+
+    func testMessagesOfAnotherDayStartTheirOwnRow() {
+        func day(_ seq: Int, _ id: String, _ at: String) -> [String: Any] { agentInput(seq, id, from: "thr_ops", id).merging(["at": at]) { $1 } }
+        let rows = botChat([day(1, "a", "2026-12-21T12:00:00Z"), day(2, "b", "2026-12-23T12:00:00Z"), day(3, "c", "2026-12-23T12:01:00Z")]).rows
+        let items = goatBotChatListItems(rows, calendar: Calendar(identifier: .gregorian))
+        let shown = items.compactMap { item -> String? in if case .row(let row, _) = item { return row.id } else { return nil } }
+        XCTAssertEqual(shown, ["a", "b"])
+    }
+
     // MARK: - Which bot a message goes to
 
     private let bots = [
@@ -424,6 +468,10 @@ final class BotCrossThreadUXTests: XCTestCase {
         model.pickSuggestion(try XCTUnwrap(model.composerSuggestions.first { $0.kind == .bot }))
         XCTAssertNil(model.addressedBotTarget, "a name inside the message is not its recipient")
         XCTAssertEqual(model.composerText.trimmingCharacters(in: .whitespaces), "Ask [Ops](goat-thread://v1/thr_ops)")
+
+        model.composerText = "Ask @Ops에게"
+        model.pickSuggestion(try XCTUnwrap(model.composerSuggestions.first { $0.kind == .bot }))
+        XCTAssertEqual(model.composerText.trimmingCharacters(in: .whitespaces), "Ask [Ops](goat-thread://v1/thr_ops)에게", "the particle stays")
     }
 
     func testASessionCommandIsNotSentToAnotherBot() async throws {
@@ -475,6 +523,10 @@ final class BotCrossThreadUXTests: XCTestCase {
             XCTAssertEqual(row?.title, "Ops", text)
             XCTAssertEqual(row?.bot?.botID, "ops", text)
         }
+        let text = "오늘 @Ops에게"
+        let trigger = try XCTUnwrap(ComposerMentionSource.mentionTrigger(text: text, cursorUTF16: text.utf16.count))
+        let row = try XCTUnwrap(ComposerMentionSource.rows(trigger: trigger, candidates: candidates).first { $0.id.hasPrefix("bot:") })
+        XCTAssertEqual(applyComposerTriggerAction(row.action, trigger: trigger, text: text).text, "오늘 [Ops](goat-thread://v1/thr_ops)에게 ")
     }
 
     func testABotNamedInsideABotChatKeepsItsIdOnTheWire() throws {
