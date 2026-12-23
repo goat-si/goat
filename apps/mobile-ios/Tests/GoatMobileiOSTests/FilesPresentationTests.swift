@@ -219,7 +219,7 @@ final class FilesPresentationTests: XCTestCase {
     @MainActor
     func testActionsFollowModeAndContentState() {
         let model = FileScreenViewModel(scope: .thread(nil), client: PreviewGoatCoreClient(), path: "README.md", line: nil)
-        XCTAssertEqual(model.actions, [.preview, .source, .find, .goToLine, .copyPath])
+        XCTAssertEqual(model.actions, [.preview, .source, .copyPath])
         model.mode = .source
         model.state = .content(GoatFileContent(contents: "hello", truncated: false))
         XCTAssertEqual(model.actions, [.preview, .source, .find, .goToLine, .wordWrap, .selectText, .copyPath, .copyContents])

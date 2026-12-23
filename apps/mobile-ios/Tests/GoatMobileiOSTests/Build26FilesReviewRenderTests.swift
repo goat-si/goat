@@ -15,7 +15,7 @@ final class Build26FilesReviewRenderTests: XCTestCase {
 
     private func draw(
         _ view: some View, _ name: String, theme: (name: String, palette: GoatColorPalette, scheme: ColorScheme), height: CGFloat = 620,
-        until isReady: (NSBitmapImageRep) -> Bool = { _ in true }
+        until isReady: (NSBitmapImageRep) -> Bool
     ) async throws -> NSBitmapImageRep {
         let host = NSHostingView(rootView: view
             .frame(width: 393, height: height, alignment: .top)
@@ -29,13 +29,13 @@ final class Build26FilesReviewRenderTests: XCTestCase {
         window.contentView = host
         defer { window.contentView = nil }
         var bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        repeat {
+        await waitUntilPolled("\(name) \(theme.name) is drawn") {
             host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(80))
-            bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            guard let next = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return false }
+            bitmap = next
             host.cacheDisplay(in: host.bounds, to: bitmap)
-        } while !isReady(bitmap) && ContinuousClock.now < deadline
+            return isReady(bitmap)
+        }
         if let directory = ProcessInfo.processInfo.environment["GOAT_SNAPSHOT_DIR"], !directory.isEmpty {
             let url = URL(fileURLWithPath: directory, isDirectory: true)
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -169,8 +169,9 @@ final class Build26FilesReviewRenderTests: XCTestCase {
                 ("files-tree", AnyView(FilesTreeContent(viewModel: tree, highlightedPath: nil, onOpenFile: { _ in }, onOpenMatch: { _, _ in }))),
                 ("files-contents", AnyView(FilesTreeContent(viewModel: search, highlightedPath: nil, onOpenFile: { _ in }, onOpenMatch: { _, _ in }))),
             ] {
-                let bitmap = try await draw(view, name, theme: theme)
-                XCTAssertGreaterThan(try pixels(of: theme.palette.foreground.color, in: bitmap), 20, "\(name) \(theme.name) is not blank")
+                _ = try await draw(view, name, theme: theme) {
+                    ((try? self.pixels(of: theme.palette.foreground.color, in: $0)) ?? 0) > 40
+                }
             }
         }
     }
