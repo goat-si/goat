@@ -12,6 +12,7 @@ use super::observations::js_number;
 use super::target_points::ScreenshotBasis;
 use crate::cua::js::js_number_string;
 use crate::cua::screen_error::{ScreenRunError, fail};
+use crate::screen::image_ingest::{ImageCodec, PixelRect};
 
 /// The delivered picture of a capture: its size, and the part of the capture it shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -23,6 +24,18 @@ pub struct Delivered {
     pub crop_y: f64,
     pub crop_width: f64,
     pub crop_height: f64,
+}
+
+/// How a capture becomes the picture the agent gets. The same capture bytes with the same plan give
+/// the same picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShotPlan {
+    /// The part of the capture shown, in capture pixels; None for all of it.
+    pub crop: Option<PixelRect>,
+    pub width: u32,
+    pub height: u32,
+    pub codec: Option<ImageCodec>,
+    pub quality: Option<u8>,
 }
 
 const NOT_CLICKABLE: &str = "The pixels of the latest picture cannot be clicked; take a screenshot (crop gives a close-up you can click) and use its [x, y] pixels. Nothing was sent.";

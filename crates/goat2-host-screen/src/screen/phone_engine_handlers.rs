@@ -180,7 +180,15 @@ impl Goat2PhoneEngine {
                 .get("includeMedia")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+        let skip_unchanged = match args.get("skipUnchanged") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(skip)) => *skip,
+            Some(_) => return Err(invalid_arg("skipUnchanged must be a boolean.")),
+        };
+        let caller =
+            super::super::observe_image::ScreenshotCallerKey::from_ids(&ctx.thread, &ctx.run_id);
         let cache_gen_before = self.screenshot_cache.device_generation(&binding.device_id);
+        let shot_gen_before = self.screenshot_cache.shot_generation(&binding.device_id);
         let curtain_before = self.adapter.privacy_curtain().snapshot(&binding.device_id);
         let pre_context = if include_image {
             self.adapter
@@ -329,30 +337,50 @@ impl Goat2PhoneEngine {
         let has_pw_or_redacted = reply.value.get("hasPasswordField").and_then(Value::as_bool)
             == Some(true)
             || reply.value.get("tierBRedacted").and_then(Value::as_bool) == Some(true);
-        let locked_or_curtained_or_protected = curtain_before.active
+        let refused_for_privacy = curtain_before.active
             || curtain_after.active
             || curtain_before != curtain_after
             || !flag_false(&reply.value, "locked")
             || !flag_false(&reply.value, "secureScreenDetected")
             || !flag_false(&reply.value, "privacyCurtainActive")
-            || fg_is_protected
-            || has_pw_or_redacted
-            || fg_bundle.is_none();
-        if locked_or_curtained_or_protected {
+            || fg_is_protected;
+        let locked_or_curtained_or_protected =
+            refused_for_privacy || has_pw_or_redacted || fg_bundle.is_none();
+        if refused_for_privacy {
             self.screenshot_cache.evict_device(&binding.device_id);
+        } else if locked_or_curtained_or_protected {
+            self.screenshot_cache
+                .evict_device_images(&binding.device_id);
         } else if let Some(fg) = fg_bundle.as_deref() {
             self.screenshot_cache
                 .evict_mismatched_foreground(&binding.device_id, fg);
         }
 
-        super::super::observe_image::attach_observe_image_with_context(
+        // Read only now, so a refusal or pause during the capture leaves nothing to compare with.
+        // The cell host names the one picture the agent has (child/shot_dedupe.rs).
+        let known = args.get("unchangedFromImageRef").and_then(Value::as_str);
+        let last_shot = (include_image && skip_unchanged)
+            .then(|| self.screenshot_cache.last_shot(&caller, &binding.device_id))
+            .flatten()
+            .filter(|last| known.is_none_or(|known| known == last.image_ref));
+        let shot = super::super::observe_image::attach_observe_image_or_unchanged(
             &mut reply,
             include_image,
             curtain_before,
             curtain_after,
             ctx.limits.image_bytes,
             pre_context.as_ref(),
+            last_shot.as_ref(),
         )?;
+        match shot {
+            Some(shot) => {
+                self.screenshot_cache
+                    .note_shot(&caller, &binding.device_id, shot_gen_before, shot)
+            }
+            // A withheld screenshot is a refusal: nothing seen before it is compared with later.
+            None if include_image => self.screenshot_cache.evict_device(&binding.device_id),
+            None => {}
+        }
         super::super::observe_image::attach_observe_coordinate_metadata(
             &mut reply.value,
             reply.image.as_ref(),
@@ -360,18 +388,15 @@ impl Goat2PhoneEngine {
         let post_has_pw_or_redacted = reply.value.get("hasPasswordField").and_then(Value::as_bool)
             == Some(true)
             || reply.value.get("tierBRedacted").and_then(Value::as_bool) == Some(true);
-        if reply.value.get("contextMismatch").and_then(Value::as_bool) == Some(true)
-            || post_has_pw_or_redacted
-        {
+        if reply.value.get("contextMismatch").and_then(Value::as_bool) == Some(true) {
             self.screenshot_cache.evict_device(&binding.device_id);
+        } else if post_has_pw_or_redacted {
+            self.screenshot_cache
+                .evict_device_images(&binding.device_id);
         } else if !locked_or_curtained_or_protected
             && let Some(ref img) = reply.image
             && let Some(dims) = super::super::observe_image::image_pixel_dimensions(&img.bytes)
         {
-            let caller = super::super::observe_image::ScreenshotCallerKey::from_ids(
-                &ctx.thread,
-                &ctx.run_id,
-            );
             let screen_ctx =
                 super::super::observe_image::extract_screen_context(&reply.value, Some(dims));
             let snap_id = reply

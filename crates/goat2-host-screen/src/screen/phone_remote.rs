@@ -19,7 +19,8 @@ use base64::Engine as _;
 use goat2_contracts::live_access::{LiveAccessMode, LiveAccessSurface};
 use goat2_contracts::remote_phone::{
     REMOTE_PHONE_TIMEOUT_MAX_MS, RemoteDeviceClass, RemotePhoneEffect, RemotePhoneImage,
-    RemotePhoneMethod, RemotePhoneOutcome, RemotePhoneRequest,
+    RemotePhoneInvalid, RemotePhoneMethod, RemotePhoneOutcome, RemotePhoneRequest,
+    SKIP_UNCHANGED_KEYS,
 };
 use goat2_contracts::{RunId, ThreadId};
 use goat2_host_kit::live_access::LiveAccessFence;
@@ -168,10 +169,31 @@ impl RoutingPhoneEngine {
                 "This phone call cannot be sent to another machine as given; nothing was sent.",
             ));
         }
-        let outcome = transport
+        // An owner older than skipUnchanged refuses the call for naming it, before running anything.
+        // It is only a wish for less data, so ask again without it.
+        let plain = SKIP_UNCHANGED_KEYS
+            .iter()
+            .any(|key| request.args.contains_key(*key))
+            .then(|| {
+                let mut plain = request.clone();
+                for key in SKIP_UNCHANGED_KEYS {
+                    plain.args.remove(key);
+                }
+                plain
+            });
+        let mut outcome = transport
             .call(peer, &ctx.thread, request, ctx.deadline)
             .await
             .map_err(|failure| transport_error(failure, remote))?;
+        if let (Some(plain), RemotePhoneOutcome::Refused { code, effect, .. }) = (plain, &outcome)
+            && code == RemotePhoneInvalid::UnknownArg.reason()
+            && *effect == RemotePhoneEffect::NotSent
+        {
+            outcome = transport
+                .call(peer, &ctx.thread, plain, ctx.deadline)
+                .await
+                .map_err(|failure| transport_error(failure, remote))?;
+        }
         let mut reply = outcome_reply(outcome)?;
         if let Some(obj) = reply.value.as_object_mut() {
             obj.insert("host".into(), json!(peer));

@@ -612,6 +612,7 @@ impl CuaAppEngine {
             return;
         }
         inner.ephemeral_frames.purge_thread(&thread);
+        inner.forget_thread_screenshots(&thread);
         inner.silent_freeze.forget_thread(&thread);
         inner.leases.release_thread(&thread);
         inner

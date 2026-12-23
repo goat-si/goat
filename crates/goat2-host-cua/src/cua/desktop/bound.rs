@@ -95,8 +95,13 @@ pub struct BoundWindow {
     /// True once a tree read on this window observed an `AXWebArea` (Chromium/Electron), used to
     /// surface background paint-freeze hints when screenshots stay identical while occluded.
     pub has_ax_web_area: bool,
-    /// Hash of the latest captured screenshot bytes on this window (for paint-freeze detection).
-    pub last_screenshot_hash: Option<u64>,
+    /// The last picture of this window handed to the cell: the fingerprint of its redacted bytes
+    /// and its imageRef. Made only after the privacy verdict and redaction, kept in memory only,
+    /// never logged, and forgotten on a refusal and at turn end ([Self::forget_last_screenshot]).
+    pub last_screenshot_hash: Option<(u64, String)>,
+    /// How that picture was cut and sized. None when its pixels could not be read, and then
+    /// skipUnchanged never matches it.
+    pub last_screenshot_plan: Option<super::shot_delivery::ShotPlan>,
     /// Cached live macOS AX menubar shortcuts queried for this bound app, used synchronously by
     /// `prepare_desktop_input` alongside the static destructive shortcut floor.
     pub menubar_shortcuts: Option<super::menubar_shortcuts::MenubarShortcutCache>,
@@ -158,6 +163,7 @@ impl BoundWindow {
             window_bounds: None,
             has_ax_web_area: false,
             last_screenshot_hash: None,
+            last_screenshot_plan: None,
             menubar_shortcuts: None,
         }
     }
@@ -171,6 +177,12 @@ impl BoundWindow {
     /// True for a macOS windowless app handle (`window_id == 0`, C2).
     pub fn is_windowless(&self) -> bool {
         self.window_id == 0
+    }
+
+    /// Forgets the last delivered picture, so no later screenshot is compared with it.
+    pub fn forget_last_screenshot(&mut self) {
+        self.last_screenshot_hash = None;
+        self.last_screenshot_plan = None;
     }
 
     /// Updates this bound window's `strict_input_guards` policy (`Some(true)` = strict, else relaxed).

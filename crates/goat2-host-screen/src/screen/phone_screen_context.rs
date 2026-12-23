@@ -393,6 +393,23 @@ pub struct CachedPhoneScreenshot {
     pub image_dims: (u32, u32),
 }
 
+/// How long a caller's last screenshot may still be named by `unchangedFromImageRef`.
+const LAST_SHOT_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The last screenshot a caller got of a device, for `phone.observe({ skipUnchanged: true })`: a
+/// fingerprint of the admitted, redacted picture and never the picture. In memory only, never
+/// logged, dropped on every privacy refusal and pause ([CallerScreenshotCache::evict_device]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LastPhoneShot {
+    pub hash: u64,
+    pub image_ref: String,
+    /// Pixel size of the picture the caller got, which its screenshot points count in.
+    pub image_dims: Option<(u32, u32)>,
+    /// The scale of a picture made smaller to fit the cell's image budget.
+    pub scale: Option<f64>,
+    pub taken_at: std::time::Instant,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct CacheKey {
     caller: ScreenshotCallerKey,
@@ -409,6 +426,31 @@ struct CacheInner {
     order: VecDeque<CacheKey>,
     global_eviction_gen: u64,
     device_eviction_gen: BTreeMap<String, u64>,
+    last_shots: BTreeMap<CacheKey, LastPhoneShot>,
+    /// Counts the evictions that also dropped `last_shots` of a device.
+    device_shot_gen: BTreeMap<String, u64>,
+}
+
+impl CacheInner {
+    fn evict_images(&mut self, dev: &str) {
+        let counter = self.device_eviction_gen.entry(dev.to_owned()).or_insert(0);
+        *counter = counter.saturating_add(1);
+        self.entries.retain(|k, _| k.device_id != dev);
+        self.order.retain(|k| k.device_id != dev);
+    }
+
+    fn shot_gen(&self, dev: &str) -> CacheEvictionGen {
+        let dev_gen = self.device_shot_gen.get(dev).copied().unwrap_or(0);
+        (self.global_eviction_gen, dev_gen)
+    }
+
+    /// Drops records past their time, and those of the same thread's other runs: their turn is over.
+    fn drop_old_shots(&mut self, caller: &ScreenshotCallerKey) {
+        self.last_shots.retain(|k, shot| {
+            shot.taken_at.elapsed() < LAST_SHOT_TTL
+                && (k.caller.thread_id != caller.thread_id || k.caller.run_id == caller.run_id)
+        });
+    }
 }
 
 /// Monotonic eviction generation token (`global_gen`, `device_gen`) used to close concurrent
@@ -532,10 +574,77 @@ impl CallerScreenshotCache {
             return;
         }
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let counter = guard.device_eviction_gen.entry(dev.clone()).or_insert(0);
+        guard.evict_images(&dev);
+        guard.last_shots.retain(|k, _| k.device_id != dev);
+        let counter = guard.device_shot_gen.entry(dev).or_insert(0);
         *counter = counter.saturating_add(1);
-        guard.entries.retain(|k, _| k.device_id != dev);
-        guard.order.retain(|k| k.device_id != dev);
+    }
+
+    /// Evicts the cached pictures of `device_id` but keeps the fingerprints of the last screenshots.
+    /// For a screen that is shown with its password field blacked out: that is no refusal, and the
+    /// fingerprint covers only the redacted picture.
+    pub fn evict_device_images(&self, device_id: &str) {
+        let dev = norm_device(device_id);
+        if dev.is_empty() {
+            return;
+        }
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .evict_images(&dev);
+    }
+
+    /// The eviction count to pass to [Self::note_shot], read before the capture begins.
+    pub fn shot_generation(&self, device_id: &str) -> CacheEvictionGen {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shot_gen(&norm_device(device_id))
+    }
+
+    /// The last screenshot `caller` got of `device_id` in this run.
+    pub fn last_shot(
+        &self,
+        caller: &ScreenshotCallerKey,
+        device_id: &str,
+    ) -> Option<LastPhoneShot> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.drop_old_shots(caller);
+        let key = CacheKey {
+            caller: caller.clone(),
+            device_id: norm_device(device_id),
+        };
+        guard.last_shots.get(&key).cloned()
+    }
+
+    /// Remembers the screenshot `caller` got, unless a refusal or pause came since `expected_gen`.
+    pub fn note_shot(
+        &self,
+        caller: &ScreenshotCallerKey,
+        device_id: &str,
+        expected_gen: CacheEvictionGen,
+        shot: LastPhoneShot,
+    ) {
+        let dev = norm_device(device_id);
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.drop_old_shots(caller);
+        if dev.is_empty() || guard.shot_gen(&dev) != expected_gen {
+            return;
+        }
+        let key = CacheKey {
+            caller: caller.clone(),
+            device_id: dev,
+        };
+        guard.last_shots.insert(key, shot);
+        while guard.last_shots.len() > MAX_CACHED_SCREENSHOTS {
+            let oldest = guard
+                .last_shots
+                .iter()
+                .min_by_key(|(_, shot)| shot.taken_at)
+                .map(|(key, _)| key.clone());
+            let Some(oldest) = oldest else { break };
+            guard.last_shots.remove(&oldest);
+        }
     }
 
     /// Evicts cached entries for `device_id` whose foreground bundle does not match `current_fg`.
@@ -566,6 +675,7 @@ impl CallerScreenshotCache {
         guard.global_eviction_gen = guard.global_eviction_gen.saturating_add(1);
         guard.entries.clear();
         guard.order.clear();
+        guard.last_shots.clear();
     }
 
     /// Returns `true` when `(caller, device_id)` currently holds a cached screenshot entry.

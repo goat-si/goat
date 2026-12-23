@@ -201,3 +201,94 @@ async fn pixels_of_the_delivered_window_picture_reach_the_point_they_show() {
     assert_eq!(refused.code(), "stale_reference");
     assert_eq!(last_shot_call(&dir, "click"), clicks);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unchanged_window_sends_no_second_picture_and_a_refusal_or_turn_end_forgets_it() {
+    use std::sync::atomic::Ordering;
+    let (engine, dir) = shot_points_fixture().await;
+    let skip = json!({"skipUnchanged": true});
+    let shoot = async |ctx: AppCallCtx, args: &Value| {
+        engine
+            .call(ctx, AppMethod::Screenshot, args.clone())
+            .await
+            .expect("screenshot")
+    };
+    // Another cell binds the same window again under its own target.
+    let next_cell = || {
+        let mut ctx = bound_ctx();
+        if let Some(reference) = ctx.target_ref.as_mut() {
+            reference["id"] = json!("t2");
+        }
+        ctx
+    };
+    let records = async || {
+        let inner = engine.inner.lock().await;
+        inner
+            .bound
+            .values()
+            .filter(|b| b.last_screenshot_hash.is_some())
+            .count()
+    };
+
+    let first = shoot(bound_ctx(), &skip).await;
+    let first_ref = first.value["imageRef"].clone();
+    assert!(first.image.is_some() && first_ref.is_string());
+    let same = shoot(bound_ctx(), &skip).await;
+    assert!(same.image.is_none());
+    assert_eq!(same.value["unchanged"], true, "{}", same.value);
+    assert_eq!(same.value["unchangedFromImageRef"], first_ref);
+    assert!(same.value.get("imageRef").is_none());
+    let later = shoot(next_cell(), &skip).await;
+    assert_eq!(later.value["unchangedFromImageRef"], first_ref);
+    assert_eq!(records().await, 1, "one record per window");
+    // A pixel of the picture the agent has reaches the point it shows.
+    engine
+        .call(
+            next_cell(),
+            AppMethod::Click,
+            json!({"x": 640, "y": 400, "regionId": later.value["regionId"]}),
+        )
+        .await
+        .expect("dispatched");
+    assert_sent_to(&last_shot_call(&dir, "click"), ("x", "y"), (800.0, 500.0));
+
+    // An ephemeral capture compares with nothing and leaves the record alone.
+    let ephemeral = shoot(
+        next_cell(),
+        &json!({"ephemeral": true, "skipUnchanged": true}),
+    )
+    .await;
+    assert!(ephemeral.image.is_some());
+    assert_eq!(records().await, 1);
+
+    // Secure input refuses the capture under one target; no target of the window keeps a record.
+    engine.secure_input_override.store(true, Ordering::SeqCst);
+    engine
+        .call(bound_ctx(), AppMethod::Screenshot, skip.clone())
+        .await
+        .expect_err("refused while a password is typed");
+    assert_eq!(records().await, 0);
+    engine.secure_input_override.store(false, Ordering::SeqCst);
+    let after = shoot(next_cell(), &skip).await;
+    assert!(after.image.is_some(), "{}", after.value);
+
+    // A subagent's turn end keeps its targets but not the record.
+    engine
+        .on_turn_ended("thread-a", 1, TurnEndReason::SubagentStop)
+        .await;
+    assert_eq!(records().await, 0);
+    let after = shoot(next_cell(), &skip).await;
+    assert!(after.image.is_some(), "{}", after.value);
+
+    let refused = engine
+        .call(
+            bound_ctx(),
+            AppMethod::Screenshot,
+            json!({"skipUnchanged": 1}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), "invalid_argument");
+    assert!(refused.nothing_sent());
+}

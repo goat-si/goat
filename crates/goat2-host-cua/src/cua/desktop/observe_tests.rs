@@ -903,7 +903,7 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
             "screenshot_height": 300,
             "snapshot_id": "snap-e1"
         }),
-        // 3. Second identical screenshot right after input on AXWebArea window -> emits freeze hint!
+        // 3. Second identical screenshot right after input on AXWebArea window.
         json!({
             "pid": 42,
             "window_id": 7,
@@ -912,10 +912,11 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
             "screenshot_height": 300,
             "snapshot_id": "snap-e1"
         }),
-        // 4. Third identical screenshot with no new input (only historical `last_input_at`) -> no hint.
+        // 4. Third screenshot, of the window behind another one.
         json!({
             "pid": 42,
             "window_id": 7,
+            "is_occluded": true,
             "window_bounds": {"x": 0, "y": 0, "width": 400, "height": 300},
             "screenshot_width": 400,
             "screenshot_height": 300,
@@ -985,13 +986,16 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
     )
     .await
     .expect("second shot");
-    assert_eq!(
-        shot2.value.get("hint").and_then(Value::as_str),
-        Some(CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT),
-        "identical screenshot after input on AXWebArea window must surface paint-freeze hint"
+    // The read itself compares no pictures: nothing is redacted yet. The same-picture hint is given
+    // where the redacted picture is handed out (engine/shot_ingest_tests.rs).
+    assert!(shot2.value.get("hint").is_none());
+    assert!(bound.last_screenshot_hash.is_none());
+    assert!(
+        bound.pending_paint_freeze_check,
+        "the input is still waiting for the picture that is handed out"
     );
 
-    // A subsequent unchanged screenshot without a new input must NOT falsely repeat the hint.
+    // An occluded web window is still flagged by the read.
     let shot3 = observe(
         &fake,
         &mut observations,
@@ -1002,9 +1006,9 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
     )
     .await
     .expect("third shot");
-    assert!(
-        shot3.value.get("hint").is_none(),
-        "unchanged screenshot without a fresh input must not repeat paint-freeze hint"
+    assert_eq!(
+        shot3.value.get("hint").and_then(Value::as_str),
+        Some(CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT)
     );
 }
 

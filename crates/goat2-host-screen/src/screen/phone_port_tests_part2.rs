@@ -640,6 +640,44 @@ async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforc
         2
     );
 
+    // 2b. skipUnchanged: the same screen answers with the picture the caller has. A picture the
+    // caller does not have is never named, and a batch step always sends its picture.
+    let skip = json!({ "screenshot": true, "skipUnchanged": true });
+    let has = reply_media.value["imageRef"].clone();
+    let same = engine
+        .call(make_ctx(1_048_576), PhoneMethod::PhoneObserve, skip.clone())
+        .await
+        .expect("observe with skipUnchanged");
+    assert!(same.image.is_none());
+    assert_eq!(same.value["unchanged"], json!(true), "{}", same.value);
+    assert_eq!(same.value["unchangedFromImageRef"], has);
+    assert_eq!(same.value["imageWidth"], json!(1));
+    let mut elsewhere = skip.clone();
+    elsewhere["unchangedFromImageRef"] = json!("img-never-sent");
+    let sent = engine
+        .call(make_ctx(1_048_576), PhoneMethod::PhoneObserve, elsewhere)
+        .await
+        .expect("observe naming another picture");
+    assert!(sent.image.is_some() && sent.value.get("unchanged").is_none());
+    let batched = engine
+        .call(
+            make_ctx(1_048_576),
+            PhoneMethod::PhoneBatch,
+            json!({ "steps": [{ "method": "observe", "args": skip }] }),
+        )
+        .await
+        .expect("batched observe");
+    assert!(batched.image.is_some(), "{}", batched.value);
+    let wrong = engine
+        .call(
+            make_ctx(1_048_576),
+            PhoneMethod::PhoneObserve,
+            json!({ "screenshot": true, "skipUnchanged": 1 }),
+        )
+        .await
+        .expect_err("skipUnchanged is a boolean");
+    assert_eq!(wrong.code(), "invalid_argument");
+
     // 3. Fail-closed on locked device: withholds PNG even when screenshot: true.
     mode.store(1, std::sync::atomic::Ordering::Release);
     let reply_locked = engine
@@ -653,6 +691,18 @@ async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforc
     assert_eq!(reply_locked.value["imageIncluded"], json!(false));
     assert!(reply_locked.value.get("imageRef").is_none());
     assert!(reply_locked.image.is_none());
+
+    // 3b. The refusal forgot what was sent before it: the first look after it is a picture.
+    mode.store(0, std::sync::atomic::Ordering::Release);
+    let after_lock = engine
+        .call(
+            make_ctx(1_048_576),
+            PhoneMethod::PhoneObserve,
+            json!({ "screenshot": true, "skipUnchanged": true }),
+        )
+        .await
+        .expect("observe after the lock");
+    assert!(after_lock.image.is_some(), "{}", after_lock.value);
 
     // 4. Fail-closed on secure element even when maxElements truncates the list before it.
     mode.store(2, std::sync::atomic::Ordering::Release);
