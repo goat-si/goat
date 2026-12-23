@@ -559,10 +559,12 @@ extension GoatNavigator {
 
     @discardableResult
     public func open(url: URL, draftStore: ComposerDraftStore? = nil) -> Bool {
-        guard let scheme = url.scheme else { return false }
-        let accepted = GoatDeepLink.acceptsScheme(scheme, registered: linkSchemes)
-            || scheme.lowercased() == "https"
-        guard accepted, let link = GoatDeepLink.parse(url) else { return false }
-        return open(link, draftStore: draftStore)
+        link(from: url).map { open($0, draftStore: draftStore) } ?? false
+    }
+
+    /// The link of a URL this build takes.
+    func link(from url: URL) -> GoatDeepLink? {
+        guard let scheme = url.scheme, GoatDeepLink.acceptsScheme(scheme, registered: linkSchemes) || scheme.lowercased() == "https" else { return nil }
+        return GoatDeepLink.parse(url)
     }
 }

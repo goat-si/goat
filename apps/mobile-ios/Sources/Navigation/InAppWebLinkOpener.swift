@@ -268,14 +268,6 @@ extension WorkspaceViewModel {
     }
 }
 
-extension GoatNavigator {
-    /// Opens now, or after the sheets a screen presented by itself have closed.
-    fileprivate func aboveLocalSheets(_ open: @escaping @MainActor (GoatNavigator) -> Bool) -> Bool {
-        if closeLocalSheets?({ [weak self] in if let self { _ = open(self) } }) == true { return true }
-        return open(self)
-    }
-}
-
 extension GoatRoute {
     /// The computer and project of a page that is not a thread's.
     var webLinkSource: InAppWebLinkContext? {

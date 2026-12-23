@@ -481,9 +481,9 @@ public struct GoatAppRootView: View {
             .onReceive(
                 NotificationCenter.default.publisher(for: .goatNotificationDeepLinkDidReceive)
                     .receive(on: DispatchQueue.main)
-            ) { notification in
-                if let link = PendingNotificationDeepLinkStore.shared.takePending()
-                    ?? (notification.userInfo?["link"] as? GoatDeepLink) { openNotificationLink(link) }
+            ) { _ in
+                // Every window hears this and one takes the link. The link in the notification would open it in each of them.
+                if let link = PendingNotificationDeepLinkStore.shared.takePending() { openNotificationLink(link) }
             }
             .onReceive(
                 NotificationCenter.default.publisher(for: .goatIncomingShareHandoffDidReceive)
@@ -571,16 +571,17 @@ public struct GoatAppRootView: View {
     }
 
     private func openAppLink(_ url: URL) {
-        if GoatDeepLink.namesMachine(url), let link = GoatDeepLink.parse(url) { return openNotificationLink(link) }
         workspaceViewModel.markColdStartUserInteraction()
-        _ = workspaceViewModel.navigator.open(url: url)
+        guard let link = workspaceViewModel.navigator.link(from: url) else { return }
+        if GoatDeepLink.namesMachine(url) { return openNotificationLink(link) }
+        workspaceViewModel.navigator.openFromOutside(link)
     }
 
     private func openUniversalLink(_ userActivity: NSUserActivity) {
         _ = UniversalLinkActivityRouter.handle(userActivity: userActivity) { link in
             if let url = userActivity.webpageURL, GoatDeepLink.namesMachine(url) { return openNotificationLink(link) }
             workspaceViewModel.markColdStartUserInteraction()
-            _ = workspaceViewModel.navigator.open(link)
+            workspaceViewModel.navigator.openFromOutside(link)
         }
     }
 
@@ -589,7 +590,7 @@ public struct GoatAppRootView: View {
         workspaceViewModel.markColdStartUserInteraction()
         Task { @MainActor in
             let resolved = await link.resolvingPushMachine(with: workspaceViewModel.client)
-            _ = workspaceViewModel.navigator.open(resolved)
+            workspaceViewModel.navigator.openFromOutside(resolved)
         }
     }
 

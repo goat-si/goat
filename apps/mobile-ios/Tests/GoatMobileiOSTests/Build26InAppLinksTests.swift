@@ -151,17 +151,63 @@ final class Build26InAppLinksTests: XCTestCase {
         let thread = try XCTUnwrap(workspace.threads.first { !$0.machineID.isEmpty })
         workspace.navigator.selectDetail(.pullRequest(environmentId: thread.machineID, projectId: "p", repository: "a/b", number: 1))
         var closed: (@MainActor () -> Void)?
-        workspace.navigator.closeLocalSheets = { closed = $0; return true }
+        workspace.navigator.closeLocalSheets = { closed = $0; return .closing }
         XCTAssertTrue(workspace.openThreadReference(thread.id))
         XCTAssertEqual(workspace.navigator.path.count, 1, "a page pushed now would lie under the sheet")
+        workspace.navigator.closeLocalSheets = { _ in .none }
         closed?()
         XCTAssertEqual(workspace.selectedThreadID, thread.id)
+        workspace.navigator.closeLocalSheets = { closed = $0; return .closing }
 
         closed = nil
         XCTAssertTrue(workspace.openWebLink(try url("http://localhost:3000"), context: InAppWebLinkContext(environmentID: "none")) { _ in })
         XCTAssertNil(closed, "the browser covers a sheet by itself")
-        workspace.navigator.closeLocalSheets = { _ in false }
+        workspace.navigator.closeLocalSheets = { _ in .none }
         XCTAssertTrue(workspace.openThreadReference(thread.id), "without such a sheet it opens at once")
+    }
+
+    /// A subagent's transcript keeps the feed's own link handler, which opens through the navigator.
+    func testAThreadOpenedThroughTheNavigatorWaitsForAScreensOwnSheetToo() async throws {
+        let workspace = await makeWorkspace()
+        let thread = try XCTUnwrap(workspace.threads.first { !$0.machineID.isEmpty })
+        let ref = GoatThreadRef(environmentId: thread.machineID, threadId: thread.id)
+        var closed: (@MainActor () -> Void)?
+        workspace.navigator.closeLocalSheets = { closed = $0; return .closing }
+        XCTAssertTrue(workspace.navigator.openLinkedThread(ref))
+        XCTAssertTrue(workspace.navigator.path.isEmpty)
+        closed?()
+        XCTAssertEqual(workspace.navigator.path, [.thread(.existing(ref))])
+    }
+
+    func testALinkFromOutsideClosesAScreensOwnSheetAndIsNeverLost() async throws {
+        let workspace = await makeWorkspace()
+        let navigator = workspace.navigator
+        let thread = try XCTUnwrap(workspace.threads.first { !$0.machineID.isEmpty })
+        let route = GoatRoute.thread(.existing(GoatThreadRef(environmentId: thread.machineID, threadId: thread.id)))
+        var closed: (@MainActor () -> Void)?
+        navigator.closeLocalSheets = { closed = $0; return .closing }
+        XCTAssertTrue(navigator.openFromOutside(.detail(route)))
+        XCTAssertTrue(navigator.path.isEmpty)
+        closed?()
+        XCTAssertEqual(navigator.path, [route])
+
+        closed = nil
+        XCTAssertTrue(navigator.openFromOutside(.shareHandoff(id: nil)))
+        XCTAssertNil(closed, "a share waits for the root and covers nothing")
+        _ = PendingIncomingShareHandoffStore.shared.takePending()
+
+        navigator.path = []
+        navigator.closeLocalSheets = { _ in .refused }
+        XCTAssertFalse(navigator.openLinkedThread(GoatThreadRef(environmentId: thread.machineID, threadId: thread.id)))
+        XCTAssertTrue(navigator.path.isEmpty, "an unsaved form keeps its sheet")
+        XCTAssertTrue(navigator.openFromOutside(.detail(route)))
+        XCTAssertEqual(navigator.path, [route])
+    }
+
+    func testANotificationLinkOpensInOneWindow() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("Sources/App/GoatAppRootView.swift"), encoding: .utf8)
+        XCTAssertFalse(source.contains("userInfo?[\"link\"]"))
     }
 
     func testAThreadBehindThePageUnderASheetComesToTheFront() async throws {
