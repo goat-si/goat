@@ -162,20 +162,26 @@ public struct ThreadShimmerLabel: View {
     @Environment(\.goatPalette) private var palette
     public let text: String
     public let glyph: ThreadWorkLogGlyph?
+    @Environment(\.workspaceTabActive) private var tabActive
+    /// Told when the sweep starts and stops. A window without a display draws no frames to see it by.
+    var onSweepChange: ((Bool) -> Void)?
     @State private var sweep = false
+    @State private var isOnScreen = false
 
     public init(_ text: String, glyph: ThreadWorkLogGlyph?) {
         self.text = text
         self.glyph = glyph
     }
 
-    /// True only while the app is foreground `.active` and Reduce Motion is off.
-    public nonisolated static func shouldAnimate(reduceMotion: Bool, scenePhase: ScenePhase) -> Bool {
-        !reduceMotion && scenePhase == .active
+    /// The label sweeps only where someone can see it. A repeating animation costs the app every frame.
+    public nonisolated static func shouldAnimate(
+        reduceMotion: Bool, scenePhase: ScenePhase, tabActive: Bool = true, isOnScreen: Bool = true
+    ) -> Bool {
+        !reduceMotion && scenePhase == .active && tabActive && isOnScreen
     }
 
     private var isAnimating: Bool {
-        Self.shouldAnimate(reduceMotion: reduceMotion, scenePhase: scenePhase)
+        Self.shouldAnimate(reduceMotion: reduceMotion, scenePhase: scenePhase, tabActive: tabActive, isOnScreen: isOnScreen)
     }
 
     public var body: some View {
@@ -205,25 +211,23 @@ public struct ThreadShimmerLabel: View {
                     .accessibilityHidden(true)
                 }
             }
-            .onAppear { syncAnimation(active: isAnimating) }
-            .onDisappear { syncAnimation(active: false) }
+            .onAppear { isOnScreen = true }
+            .onDisappear { isOnScreen = false }
             .onChange(of: isAnimating) { _, active in
                 syncAnimation(active: active)
             }
     }
 
     private func syncAnimation(active: Bool) {
+        onSweepChange?(active)
         if active {
             sweep = false
             withAnimation(.linear(duration: 1.4).delay(0.4).repeatForever(autoreverses: false)) {
                 sweep = true
             }
         } else {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                sweep = false
-            }
+            // Only another animation takes the place of one that repeats. A change without any leaves it running for good.
+            withAnimation(.linear(duration: 0)) { sweep = false }
         }
     }
 

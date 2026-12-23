@@ -114,20 +114,20 @@ public struct NewTaskPendingDraft: Identifiable, Equatable, Sendable {
     }
 
     public var destructiveActionLabel: String? {
-        if canDiscard { return "Discard" }
-        if canDelete { return "Delete" }
+        if canDiscard { return GoatL10n.sourceText("Discard") }
+        if canDelete { return GoatL10n.sourceText("Delete") }
         return nil
     }
 
     public var destructiveAlertTitle: String? {
-        if canDiscard { return "Discard draft?" }
-        if canDelete { return "Delete pending task?" }
+        if canDiscard { return GoatL10n.sourceText("Discard draft?") }
+        if canDelete { return GoatL10n.sourceText("Delete pending task?") }
         return nil
     }
 
     public var destructiveAlertMessage: String? {
-        if canDiscard { return "“\(title)” will be removed." }
-        if canDelete { return "“\(title)” has not been sent yet and will be removed from the outbox." }
+        if canDiscard { return GoatL10n.sourceText("“\(title)” will be removed.") }
+        if canDelete { return GoatL10n.sourceText("“\(title)” has not been sent yet and will be removed from the outbox.") }
         return nil
     }
 

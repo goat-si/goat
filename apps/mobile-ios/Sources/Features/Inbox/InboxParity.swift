@@ -27,8 +27,8 @@ public struct InboxMachineGroup: Sendable, Equatable, Identifiable {
 
 /// Empty copy from `InboxTabScreen.tsx` centered empty state.
 public enum InboxEmptyCopy {
-    public static let title = "Nothing needs you"
-    public static let detail = "Approvals, questions and sign-in codes from every machine land here."
+    public static var title: String { GoatL10n.sourceText("Nothing needs you") }
+    public static var detail: String { GoatL10n.sourceText("Approvals, questions and sign-in codes from every machine land here.") }
 }
 
 private let inboxChipOrder: [(id: String, label: String, kind: InboxDecisionKind?)] = [
@@ -162,29 +162,17 @@ public func inboxNoMatchRecoveryAction(
     kindFilter: InboxKindFilter,
     locale: Locale = GoatL10n.activeLocale
 ) -> InboxNoMatchRecovery {
-    let isKorean = GoatSupportedLocale.resolve(from: locale) == .ko
     let clearsMachine = (machineFilter != nil && !machineFilter!.isEmpty && machineScopedCount == 0)
     let hasKindFilter = (kindFilter != .all)
-    if isKorean {
-        return InboxNoMatchRecovery(
-            title: "일치하는 요청 없음",
-            detail: clearsMachine
-                ? "선택한 기기에 대기 중인 요청이 없습니다."
-                : (hasKindFilter
-                    ? "선택한 유형의 대기 중인 요청이 없습니다."
-                    : "기기 또는 유형 필터를 초기화해 모든 대기 요청을 확인하세요."),
-            buttonTitle: clearsMachine ? "모든 기기 보기" : "필터 초기화",
-            clearsMachineFilter: clearsMachine
-        )
-    }
+    func localized(_ english: GoatL10nSourceText) -> String { GoatL10n.sourceText(english, locale: locale) }
     return InboxNoMatchRecovery(
-        title: "No matching requests",
+        title: localized("No matching requests"),
         detail: clearsMachine
-            ? "There are no pending requests on the selected machine."
+            ? localized("There are no pending requests on the selected machine.")
             : (hasKindFilter
-                ? "There are no pending requests matching this type filter."
-                : "Clear the machine or type filter to see all pending requests."),
-        buttonTitle: clearsMachine ? "Show all machines" : "Reset filter",
+                ? localized("There are no pending requests matching this type filter.")
+                : localized("Clear the machine or type filter to see all pending requests.")),
+        buttonTitle: clearsMachine ? localized("Show all machines") : localized("Reset filter"),
         clearsMachineFilter: clearsMachine
     )
 }
@@ -251,15 +239,15 @@ public func inboxActionLabels(for item: InboxDecisionItem) -> [String] {
         let labels = options.map(\.label)
         return labels.isEmpty ? InboxApprovalRequest.defaultOptions.map(\.label) : labels
     case .userInput:
-        return ["Submit answers"]
+        return [GoatL10n.sourceText("Submit answers")]
     case .decision:
-        return ["Submit decision"]
+        return [GoatL10n.sourceText("Submit decision")]
     case .secret:
-        return ["Open in thread", "Decline"]
+        return [GoatL10n.sourceText("Open in thread"), GoatL10n.sourceText("Decline")]
     case .handoff:
-        var labels = ["Review request", "Decline"]
+        var labels = [GoatL10n.sourceText("Review request"), GoatL10n.sourceText("Decline")]
         if item.handoff?.canCancel == true {
-            labels.append("Cancel request")
+            labels.append(GoatL10n.sourceText("Cancel request"))
         }
         return labels
     }
@@ -271,7 +259,7 @@ public func inboxItemTitle(_ item: InboxDecisionItem, locale: Locale = GoatL10n.
     case .approval:
         return item.approval?.appName ?? item.approval?.detail ?? GoatL10n.string(.inboxApprovalNeeded, locale: locale)
     case .userInput:
-        return item.questions.first?.question ?? "Question waiting"
+        return item.questions.first?.question ?? GoatL10n.sourceText("Question waiting", locale: locale)
     case .decision:
         return item.decision?.title ?? item.title
     case .secret:
@@ -282,20 +270,21 @@ public func inboxItemTitle(_ item: InboxDecisionItem, locale: Locale = GoatL10n.
 }
 
 /// Subtitle kind (`InboxTabScreen.tsx` itemKindLabelOf).
-public func inboxKindLabel(for item: InboxDecisionItem) -> String {
+public func inboxKindLabel(for item: InboxDecisionItem, locale: Locale = GoatL10n.activeLocale) -> String {
     switch item.kind {
-    case .approval: return "Approval"
-    case .userInput: return "Question"
-    case .decision: return "Decision"
-    case .secret: return "Secret"
+    case .approval: return GoatL10n.sourceText("Approval", locale: locale)
+    case .userInput: return GoatL10n.sourceText("Question", locale: locale)
+    case .decision: return GoatL10n.sourceText("Decision", locale: locale)
+    case .secret: return GoatL10n.sourceText("Secret", locale: locale)
     case .handoff:
-        return item.handoff?.target == .desktop ? "Desktop handoff" : "Handoff"
+        return item.handoff?.target == .desktop ? GoatL10n.sourceText("Desktop handoff", locale: locale) : GoatL10n.sourceText("Handoff", locale: locale)
     }
 }
 
 /// Focus position (`InboxTabScreen.tsx`: position > 0 shows "{position} of {total}", else "Checking…").
-public func inboxFocusStatusLabel(position: Int, total: Int) -> String {
-    position > 0 ? "\(position) of \(total)" : "Checking…"
+public func inboxFocusStatusLabel(position: Int, total: Int, locale: Locale = GoatL10n.activeLocale) -> String {
+    position > 0
+        ? GoatL10n.sourceText("\(position) of \(total)", locale: locale) : GoatL10n.sourceText("Checking…", locale: locale)
 }
 
 public func inboxFocusShowsNext(position: Int, queueCount: Int) -> Bool {
@@ -424,7 +413,7 @@ public final class InboxStagedApprovals {
         if !order.contains(item.id) {
             order.append(item.id)
         }
-        undoLabels[item.id] = action == .deny ? "Declined · Undo" : "Approved · Undo"
+        undoLabels[item.id] = action == .deny ? GoatL10n.sourceText("Declined · Undo") : GoatL10n.sourceText("Approved · Undo")
         if let index = queue.firstIndex(where: { $0.id == item.id }) {
             let next = queue.dropFirst(index + 1).first { entries[$0.id] == nil }
             expandedID = next?.id

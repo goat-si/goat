@@ -9,16 +9,18 @@ public enum PullRequestsListLoadState: Sendable, Equatable {
 
 public extension PrCheckConclusion {
     /// Clean human-readable label for CI check conclusions (never raw camelCase strings like `Timedout`).
-    var displayLabel: String {
+    var displayLabel: String { displayLabel(GoatL10n.activeLocale) }
+
+    func displayLabel(_ locale: Locale) -> String {
         switch self {
-        case .success: return "Passed"
-        case .failure: return "Failed"
-        case .neutral: return "Neutral"
-        case .cancelled: return "Cancelled"
-        case .timedOut: return "Timed out"
-        case .skipped: return "Skipped"
-        case .actionRequired: return "Action required"
-        case .pending: return "Pending"
+        case .success: return GoatL10n.sourceText("Passed", locale: locale)
+        case .failure: return GoatL10n.sourceText("Failed", locale: locale)
+        case .neutral: return GoatL10n.sourceText("Neutral", locale: locale)
+        case .cancelled: return GoatL10n.sourceText("Cancelled", locale: locale)
+        case .timedOut: return GoatL10n.sourceText("Timed out", locale: locale)
+        case .skipped: return GoatL10n.sourceText("Skipped", locale: locale)
+        case .actionRequired: return GoatL10n.sourceText("Action required", locale: locale)
+        case .pending: return GoatL10n.sourceText("Pending", locale: locale)
         }
     }
 }
@@ -33,39 +35,43 @@ public enum PullRequestListEmptyReason: Sendable, Equatable {
     case noSearchResults
     case noMatchingPullRequests
 
-    public var title: String {
+    public var title: String { title(GoatL10n.activeLocale) }
+
+    func title(_ locale: Locale) -> String {
         switch self {
         case .error:
-            return "Couldn't load pull requests"
+            return GoatL10n.sourceText("Couldn't load pull requests", locale: locale)
         case .connectEnvironment:
-            return "Connect an environment"
+            return GoatL10n.sourceText("Connect an environment", locale: locale)
         case .environmentOffline:
-            return "Environment offline"
+            return GoatL10n.sourceText("Environment offline", locale: locale)
         case .unavailableForProject:
-            return "Pull requests are unavailable for this project."
+            return GoatL10n.sourceText("Pull requests are unavailable for this project.", locale: locale)
         case .noRepositories:
-            return "No repositories found"
+            return GoatL10n.sourceText("No repositories found", locale: locale)
         case .noSearchResults:
-            return "No results"
+            return GoatL10n.sourceText("No results", locale: locale)
         case .noMatchingPullRequests:
-            return "No matching pull requests"
+            return GoatL10n.sourceText("No matching pull requests", locale: locale)
         }
     }
 
-    public var detail: String {
+    public var detail: String { detail(GoatL10n.activeLocale) }
+
+    func detail(_ locale: Locale) -> String {
         switch self {
         case .error(let message):
             return message
         case .connectEnvironment:
-            return "Add an environment in Settings to browse its pull requests."
+            return GoatL10n.sourceText("Add an environment in Settings to browse its pull requests.", locale: locale)
         case .environmentOffline:
-            return "Reconnect to load pull requests that aren't saved on this device."
+            return GoatL10n.sourceText("Reconnect to load pull requests that aren't saved on this device.", locale: locale)
         case .unavailableForProject:
-            return "No supported Git remote found for this project."
+            return GoatL10n.sourceText("No supported Git remote found for this project.", locale: locale)
         case .noRepositories:
-            return "None of the selected environments' projects have a supported Git repository."
+            return GoatL10n.sourceText("None of the selected environments' projects have a supported Git repository.", locale: locale)
         case .noSearchResults, .noMatchingPullRequests:
-            return "Pull requests from the selected environments' projects appear here."
+            return GoatL10n.sourceText("Pull requests from the selected environments' projects appear here.", locale: locale)
         }
     }
 
@@ -128,11 +134,11 @@ public struct PendingPullRequestListConfirmation: Identifiable, Sendable, Equata
         case .reopen:
             return PullRequestListFormatting.reopenLabel(for: entry)
         case .ready:
-            return "Mark ready for review"
+            return GoatL10n.sourceText("Mark ready for review")
         case .draft:
-            return "Convert to draft"
+            return GoatL10n.sourceText("Convert to draft")
         default:
-            return "Update"
+            return GoatL10n.sourceText("Update")
         }
     }
 
@@ -189,11 +195,11 @@ public enum PullRequestSavedViewNameError: Sendable, Equatable {
     public var message: String {
         switch self {
         case .empty:
-            return "Enter a name for this view."
+            return GoatL10n.sourceText("Enter a name for this view.")
         case .tooLong:
-            return "Use 80 characters or fewer."
+            return GoatL10n.sourceText("Use 80 characters or fewer.")
         case .duplicate:
-            return "A view with this name already exists."
+            return GoatL10n.sourceText("A view with this name already exists.")
         }
     }
 }
@@ -201,25 +207,25 @@ public enum PullRequestSavedViewNameError: Sendable, Equatable {
 public enum PullRequestListFormatting {
     public static func openLabel(for entry: PullRequestListEntry) -> String {
         entry.changeRequestSingular.lowercased() == "merge request"
-            ? "Open merge request"
-            : "Open pull request"
+            ? GoatL10n.sourceText("Open merge request")
+            : GoatL10n.sourceText("Open pull request")
     }
 
     public static func closeLabel(for entry: PullRequestListEntry) -> String {
         entry.changeRequestSingular.lowercased() == "merge request"
-            ? "Close merge request"
-            : "Close pull request"
+            ? GoatL10n.sourceText("Close merge request")
+            : GoatL10n.sourceText("Close pull request")
     }
 
     public static func reopenLabel(for entry: PullRequestListEntry) -> String {
         entry.changeRequestSingular.lowercased() == "merge request"
-            ? "Reopen merge request"
-            : "Reopen pull request"
+            ? GoatL10n.sourceText("Reopen merge request")
+            : GoatL10n.sourceText("Reopen pull request")
     }
 
     public static func openOnProviderLabel(for entry: PullRequestListEntry) -> String {
         let trimmed = entry.providerName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "Open in browser" : "Open on \(trimmed)"
+        return trimmed.isEmpty ? GoatL10n.sourceText("Open in browser") : GoatL10n.sourceText("Open on \(trimmed)")
     }
 
     public static func distinctIgnoringCase(_ values: [String]) -> [String] {
@@ -248,5 +254,17 @@ public enum PullRequestListFormatting {
             $0.id != excludingID && $0.name.caseInsensitiveCompare(trimmed) == .orderedSame
         }
         return duplicate ? .duplicate : nil
+    }
+}
+
+extension PrState {
+    /// The status word a row speaks.
+    var localizedWord: String {
+        switch self {
+        case .open: GoatL10n.string(.prStatusOpen)
+        case .draft: GoatL10n.string(.prStatusDraft)
+        case .merged: GoatL10n.string(.prStatusMerged)
+        case .closed: GoatL10n.string(.prStatusClosed)
+        }
     }
 }
