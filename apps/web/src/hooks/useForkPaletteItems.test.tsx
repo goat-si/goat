@@ -18,7 +18,7 @@ import {
   installPalettePort,
   type PaletteBotEntry,
 } from "../palette/palettePort.ts";
-import { useForkPaletteItems } from "./useForkPaletteItems.tsx";
+import { useForkPaletteItems } from "../palette/useForkPaletteItems.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

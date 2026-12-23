@@ -23,6 +23,7 @@ import si.goat.mobile.core.ffi.NativeClientBridge
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.push.LiveFcmPushController
+import si.goat.mobile.core.push.SealedPushProvisioner
 import si.goat.mobile.core.push.LivePushGateway
 import si.goat.mobile.core.push.PenRelayPushGateway
 import si.goat.mobile.core.storage.HostStorageFailure
@@ -61,6 +62,7 @@ internal class LiveGoatCoreClientHostConnector(
     private val isVisible: () -> Boolean,
     private val onPushStateSynced: (Boolean) -> Unit,
     private val clockMs: () -> Long,
+    private val sealedPush: SealedPushProvisioner? = null,
 ) {
     /** Machines restored from the RN app whose migrated key is unusable, with the message to show. */
     private val phoneKeyProblems = ConcurrentHashMap<String, String>()
@@ -261,6 +263,7 @@ internal class LiveGoatCoreClientHostConnector(
         disconnectHost(hostId)
         val nodeIds = runtime.frames.localNodeIdToEnvironmentIdSnapshot() // Without the computer its node id has no meaning any more.
         pushController.clearEnvironment(hostId)
+        sealedPush?.forget(hostId)
         onPushStateSynced(pushController.pushRegistrationState.value.registered)
         val pairing = pairingControllerProvider()
         try {
@@ -297,6 +300,7 @@ internal class LiveGoatCoreClientHostConnector(
         if (!runtime.reconnect.isRevoked(hostId)) return // Paired again in the meantime.
         val nodeIds = runtime.frames.localNodeIdToEnvironmentIdSnapshot()
         pushController.clearEnvironment(hostId)
+        sealedPush?.forget(hostId)
         onPushStateSynced(pushController.pushRegistrationState.value.registered)
         clearLocalCopies(hostId, nodeIds)
         // The list shown at the next launch is saved for all computers together. The computers that are left fill it again.
@@ -558,6 +562,21 @@ internal class LiveGoatCoreClientHostConnector(
             clockMs = clockMs,
         )
 
+        private fun requestPushSealKey(
+            runtime: LiveGoatCoreClientRuntime, sealedPush: SealedPushProvisioner?, envId: String, accountId: String, deviceId: String,
+        ) {
+            if (sealedPush == null || !runtime.frames.hostSupportsCapability(envId, SealedPushProvisioner.CAPABILITY)) return
+            val socketId = runtime.attachedSockets[envId]?.socketId ?: return
+            val frame = sealedPush.begin(socketId, envId, accountId, deviceId) ?: return
+            runCatching { runtime.bridge.sendRawTextFrame(socketId, frame) }.onFailure { sealedPush.retract(envId) }
+        }
+
+        /** Answers a push_seal_key frame with the confirmation it needs. */
+        fun onPushSealKey(runtime: LiveGoatCoreClientRuntime, sealedPush: SealedPushProvisioner, envId: String, socketId: String, raw: String) {
+            val confirmation = sealedPush.receive(socketId, envId, raw) ?: return
+            runCatching { runtime.bridge.sendRawTextFrame(socketId, confirmation) }.onFailure { sealedPush.retract(envId) }
+        }
+
         fun createPushController(
             bridge: NativeClientBridge,
             runtime: LiveGoatCoreClientRuntime,
@@ -565,6 +584,7 @@ internal class LiveGoatCoreClientHostConnector(
             cloudAuthController: LiveCloudAuthAndQrController,
             pushGatewayOverride: LivePushGateway?,
             ioDispatcher: CoroutineDispatcher,
+            sealedPush: SealedPushProvisioner?,
             onPushRegisteredChanged: (Boolean) -> Unit,
         ): LiveFcmPushController = LiveFcmPushController(
             gateway = pushGatewayOverride ?: PenRelayPushGateway(bridge, ioDispatcher),
@@ -589,6 +609,7 @@ internal class LiveGoatCoreClientHostConnector(
                 onPushRegisteredChanged(nextState.registered)
                 runtime.reportPresenceForAll()
             },
+            onRegistered = { envId, accountId, deviceId -> requestPushSealKey(runtime, sealedPush, envId, accountId, deviceId) },
         )
     }
 }

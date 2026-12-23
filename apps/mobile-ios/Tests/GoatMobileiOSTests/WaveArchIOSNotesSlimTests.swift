@@ -315,7 +315,7 @@ final class WaveArchIOSNotesSlimTests: XCTestCase {
 
     func testGoatL10nKeysDefaultsLocaleResolutionAndKoreanTypography() {
         XCTAssertEqual(GoatSupportedLocale.allCases.count, 9)
-        XCTAssertEqual(GoatL10nKey.allCases.count, 378)
+        XCTAssertEqual(GoatL10nKey.allCases.count, 379)
 
         for key in GoatL10nKey.allCases {
             let trimmed = key.defaultValue.trimmingCharacters(in: .whitespacesAndNewlines)

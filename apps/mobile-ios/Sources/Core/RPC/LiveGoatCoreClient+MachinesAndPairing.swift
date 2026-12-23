@@ -104,6 +104,7 @@ extension LiveGoatCoreClient {
             bridge.closeManagedSocket(socketID: oldSocket, reason: "removed")
         }
         clearLoadedData(environmentID: id)
+        sealedPush.forget(pairedAs: id)
         await GoatClientCacheStorage.live.removeMachineFiles(environmentID: id)
         await clearCachedArtifacts(machineID: id)
         BotRosterDiskCache.shared.removeMachine(id)

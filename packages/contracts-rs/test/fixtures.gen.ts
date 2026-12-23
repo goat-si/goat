@@ -4072,6 +4072,22 @@ export const client_frame__purge_delete_receipt = {
   "type": "purge_delete_receipt"
 } satisfies ClientFrame;
 
+export const client_frame__push_seal_key = {
+  "accountId": "acct_1",
+  "deviceId": "paired-0123",
+  "knownKid": "AAECAwQFBgcICQoLDA0ODw",
+  "reqId": "req_1",
+  "type": "push_seal_key"
+} satisfies ClientFrame;
+
+export const client_frame__push_seal_key_disable = {
+  "accountId": "acct_1",
+  "deviceId": "paired-0123",
+  "disable": true,
+  "reqId": "req_2",
+  "type": "push_seal_key"
+} satisfies ClientFrame;
+
 export const client_frame__query_usage = {
   "refresh": true,
   "reqId": "req-usage-1",
@@ -10042,6 +10058,29 @@ export const host_frame__pull_request_refreshes = {
   "epoch": 7,
   "subId": "s1",
   "type": "pull_request_refreshes"
+} satisfies HostFrame;
+
+export const host_frame__push_seal_key = {
+  "accountId": "acct_1",
+  "confirmed": false,
+  "deviceId": "paired-0123",
+  "environmentId": "env_1",
+  "keyEpoch": 1,
+  "kid": "AAECAwQFBgcICQoLDA0ODw",
+  "pushSealKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "reqId": "req_1",
+  "type": "push_seal_key"
+} satisfies HostFrame;
+
+export const host_frame__push_seal_key_confirmed = {
+  "accountId": "acct_1",
+  "confirmed": true,
+  "deviceId": "paired-0123",
+  "environmentId": "env_1",
+  "keyEpoch": 1,
+  "kid": "AAECAwQFBgcICQoLDA0ODw",
+  "reqId": "req_1",
+  "type": "push_seal_key"
 } satisfies HostFrame;
 
 export const host_frame__screen_browser_policy = {
