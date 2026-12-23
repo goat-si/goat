@@ -20,6 +20,9 @@ use crate::catalog::find_catalog_entry;
 /// One thread id per line, append only, below the host data directory.
 const FILE_NAME: &str = "connector-private-output-threads.log";
 
+/// Upper bound on directed propagation edges buffered while the mark file is unreadable.
+pub(crate) const MAX_PENDING_EDGES: usize = 4_096;
+
 /// Requests whose answer never holds the person's content. Anything else counts as content, so a
 /// method this list does not know is treated as private.
 const CONTENT_FREE_METHODS: [&str; 5] = [
@@ -129,9 +132,47 @@ struct Marks {
     loaded: bool,
     /// The file is there and could not be read on the last attempt: fail closed and retry later.
     unreadable: bool,
+    /// Pending-edge buffer reached `MAX_PENDING_EDGES` during an unreadable window: fail closed
+    /// until restart rather than silently dropping taint propagation edges.
+    pending_overflow: bool,
     threads: BTreeSet<String>,
     /// Marks the file does not hold yet, written again with the next one.
     unsaved: BTreeSet<String>,
+    /// Directed `(from, to)` propagation edges observed while the mark file was unreadable.
+    /// Replayed transitively once the file becomes readable again.
+    pending_edges: BTreeSet<(String, String)>,
+}
+
+impl Marks {
+    fn is_unreadable(&self) -> bool {
+        self.unreadable || self.pending_overflow
+    }
+
+    fn resolve_pending_edges(&mut self) {
+        if self.pending_edges.is_empty() {
+            return;
+        }
+        let edges = std::mem::take(&mut self.pending_edges);
+        if self.threads.is_empty() {
+            return;
+        }
+        let mut outgoing: std::collections::HashMap<String, Vec<String>> = Default::default();
+        for (from, to) in edges {
+            outgoing.entry(from).or_default().push(to);
+        }
+        let mut open: Vec<String> = self.threads.iter().cloned().collect();
+        while let Some(current) = open.pop() {
+            for next in outgoing.remove(&current).unwrap_or_default() {
+                if !next.is_empty()
+                    && !next.contains(['\n', '\r'])
+                    && self.threads.insert(next.clone())
+                {
+                    self.unsaved.insert(next.clone());
+                    open.push(next);
+                }
+            }
+        }
+    }
 }
 
 /// The marked threads of one host, read from disk on first use.
@@ -153,6 +194,7 @@ impl PrivateOutputThreads {
                     );
                     marks.loaded = true;
                     marks.unreadable = false;
+                    marks.resolve_pending_edges();
                     if !marks.unsaved.is_empty() && append(&path, &marks.unsaved).is_ok() {
                         marks.unsaved.clear();
                     }
@@ -160,6 +202,7 @@ impl PrivateOutputThreads {
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                     marks.loaded = true;
                     marks.unreadable = false;
+                    marks.resolve_pending_edges();
                     if !marks.unsaved.is_empty() && append(&path, &marks.unsaved).is_ok() {
                         marks.unsaved.clear();
                     }
@@ -220,18 +263,76 @@ impl ConnectorService {
         });
     }
 
+    /// Records directed `(from, to)` propagation edges observed while the mark file was
+    /// unreadable. Replays transitively as soon as the mark file becomes readable (including
+    /// immediately if it recovered on this call), bounded by `MAX_PENDING_EDGES`.
+    pub fn record_pending_private_output_edges<'a>(
+        &self,
+        edges: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) {
+        self.provenance
+            .private_output
+            .with(self.data_dir(), |marks, path| {
+                let mut added = false;
+                for (from, to) in edges {
+                    if from.is_empty()
+                        || to.is_empty()
+                        || from == to
+                        || from.contains(['\n', '\r'])
+                        || to.contains(['\n', '\r'])
+                    {
+                        continue;
+                    }
+                    let edge = (from.to_owned(), to.to_owned());
+                    if marks.pending_edges.contains(&edge) {
+                        continue;
+                    }
+                    if marks.pending_edges.len() >= MAX_PENDING_EDGES {
+                        if !marks.pending_overflow {
+                            tracing::warn!(
+                                limit = MAX_PENDING_EDGES,
+                                "private connector output pending-edge buffer full while mark file unreadable; failing closed"
+                            );
+                            marks.pending_overflow = true;
+                        }
+                        break;
+                    }
+                    marks.pending_edges.insert(edge);
+                    added = true;
+                }
+                if marks.loaded && added {
+                    marks.resolve_pending_edges();
+                    if !marks.unsaved.is_empty() && append(path, &marks.unsaved).is_ok() {
+                        marks.unsaved.clear();
+                    }
+                }
+            });
+    }
+
     /// Whether this thread is marked. True for every thread when the marks cannot be read.
     pub fn has_private_output(&self, thread: &str) -> bool {
         self.provenance
             .private_output
             .with(self.data_dir(), |marks, _| {
-                marks.unreadable || marks.threads.contains(thread)
+                marks.is_unreadable() || marks.threads.contains(thread)
             })
     }
 
     /// Whether `value` holds the id of a marked thread other than `except`. Tools name a thread next
     /// to what they return of it, so a result that names a marked one may repeat its content.
     pub fn names_private_output(&self, value: &Value, except: &str) -> bool {
+        self.linked_names_private_output_status(value, except, Vec::new)
+            .is_confirmed_mark()
+    }
+
+    /// Whether `value` names a thread (other than `except`) that is directly marked or linked to a
+    /// marked thread over `links`, keeping confirmed marks distinct from an unreadable mark file.
+    pub fn linked_names_private_output_status(
+        &self,
+        value: &Value,
+        except: &str,
+        links: impl FnOnce() -> Vec<(String, String)>,
+    ) -> PrivateOutputStatus {
         fn holds(value: &Value, marked: &BTreeSet<String>, except: &str) -> bool {
             match value {
                 Value::String(text) => text != except && marked.contains(text),
@@ -240,11 +341,40 @@ impl ConnectorService {
                 _ => false,
             }
         }
-        self.provenance
-            .private_output
-            .with(self.data_dir(), |marks, _| {
-                !marks.threads.is_empty() && holds(value, &marks.threads, except)
-            })
+        let (unreadable, marked) =
+            self.provenance
+                .private_output
+                .with(self.data_dir(), |marks, _| {
+                    let snapshot = (!marks.threads.is_empty()).then(|| marks.threads.clone());
+                    (marks.is_unreadable(), snapshot)
+                });
+        if let Some(marked) = marked {
+            if holds(value, &marked, except) {
+                return PrivateOutputStatus::Marked;
+            }
+            let mut near: std::collections::HashMap<String, Vec<String>> = Default::default();
+            for (a, b) in links() {
+                near.entry(a.clone()).or_default().push(b.clone());
+                near.entry(b).or_default().push(a);
+            }
+            let mut reachable = marked.clone();
+            let mut open: Vec<String> = marked.into_iter().collect();
+            while let Some(current) = open.pop() {
+                for next in near.remove(&current).unwrap_or_default() {
+                    if reachable.insert(next.clone()) {
+                        open.push(next);
+                    }
+                }
+            }
+            if holds(value, &reachable, except) {
+                return PrivateOutputStatus::Marked;
+            }
+        }
+        if unreadable {
+            PrivateOutputStatus::Unreadable
+        } else {
+            PrivateOutputStatus::Clean
+        }
     }
 
     /// Whether `thread` or any thread linked to it, over any number of links, is marked, keeping
@@ -265,7 +395,7 @@ impl ConnectorService {
                     } else {
                         Some(marks.threads.clone())
                     };
-                    (direct, marks.unreadable, snapshot)
+                    (direct, marks.is_unreadable(), snapshot)
                 });
         if direct {
             return PrivateOutputStatus::Marked;

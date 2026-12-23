@@ -241,3 +241,108 @@ fn transient_unreadable_marks_retry_and_distinguish_confirmed_marks() {
     assert!(reopened.has_private_output("thr-disk"));
     assert!(!reopened.has_private_output("thr-plain"));
 }
+
+#[test]
+fn linked_names_private_output_follows_card_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = ConnectorService::open(dir.path()).unwrap();
+    svc.mark_private_output(["thr-parent"]);
+
+    let links = || {
+        vec![
+            ("thr-child".into(), "thr-parent".into()),
+            ("thr-side".into(), "thr-parent".into()),
+        ]
+    };
+    let child_status = json!({"threadId": "thr-child", "lastExcerpt": "secret"});
+    let side_list = json!({"threads": [{"threadId": "thr-side", "lastAnsweredLine": "secret"}]});
+    let unrelated = json!({"threadId": "thr-other", "lastExcerpt": "plain"});
+
+    assert_eq!(
+        svc.linked_names_private_output_status(&child_status, "thr-reader", links),
+        PrivateOutputStatus::Marked
+    );
+    assert_eq!(
+        svc.linked_names_private_output_status(&side_list, "thr-reader", links),
+        PrivateOutputStatus::Marked
+    );
+    // Reading one's own id does not self-mark via `except`.
+    assert_eq!(
+        svc.linked_names_private_output_status(&child_status, "thr-child", links),
+        PrivateOutputStatus::Clean
+    );
+    assert_eq!(
+        svc.linked_names_private_output_status(&unrelated, "thr-reader", links),
+        PrivateOutputStatus::Clean
+    );
+}
+
+#[test]
+fn pending_edges_during_unreadable_replay_transitively_and_enforce_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    fs::create_dir(&path).unwrap();
+    let svc = ConnectorService::open(dir.path()).unwrap();
+
+    // Record a transitive chain `thr-disk -> thr-a -> thr-b` and an unrelated edge `thr-x -> thr-y`.
+    svc.record_pending_private_output_edges([
+        ("thr-disk", "thr-a"),
+        ("thr-a", "thr-b"),
+        ("thr-x", "thr-y"),
+    ]);
+
+    // Recover the mark file containing only `thr-disk`.
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, "thr-disk\n").unwrap();
+
+    assert_eq!(
+        svc.linked_private_output_status("thr-b", Vec::new),
+        PrivateOutputStatus::Marked
+    );
+    assert!(svc.has_private_output("thr-a"));
+    assert!(svc.has_private_output("thr-b"));
+    assert!(!svc.has_private_output("thr-x"));
+    assert!(!svc.has_private_output("thr-y"));
+
+    // Propagated marks are flushed to disk so they survive restart.
+    let reopened = ConnectorService::open(dir.path()).unwrap();
+    assert!(reopened.has_private_output("thr-a"));
+    assert!(reopened.has_private_output("thr-b"));
+    assert!(!reopened.has_private_output("thr-y"));
+
+    // Bound check: exceeding MAX_PENDING_EDGES caps the buffer and fails closed instead of leaking.
+    let cap_dir = tempfile::tempdir().unwrap();
+    let cap_path = cap_dir.path().join(FILE_NAME);
+    fs::create_dir(&cap_path).unwrap();
+    let cap_svc = ConnectorService::open(cap_dir.path()).unwrap();
+    let edges: Vec<(String, String)> = (0..=MAX_PENDING_EDGES + 5)
+        .map(|i| (format!("src-{i}"), format!("dst-{i}")))
+        .collect();
+    cap_svc
+        .record_pending_private_output_edges(edges.iter().map(|(a, b)| (a.as_str(), b.as_str())));
+    let buffered = cap_svc
+        .provenance
+        .private_output
+        .0
+        .lock()
+        .unwrap()
+        .pending_edges
+        .len();
+    assert_eq!(buffered, MAX_PENDING_EDGES);
+
+    fs::remove_dir(&cap_path).unwrap();
+    fs::write(&cap_path, "src-0\n").unwrap();
+    // Buffered edge src-0 -> dst-0 still propagates and persists, while overflow stays fail-closed
+    // on memory extraction without writing false marks for unrelated threads.
+    assert_eq!(
+        cap_svc.linked_private_output_status("dst-0", Vec::new),
+        PrivateOutputStatus::Marked
+    );
+    assert_eq!(
+        cap_svc.linked_private_output_status("unrelated", Vec::new),
+        PrivateOutputStatus::Unreadable
+    );
+    let cap_reopened = ConnectorService::open(cap_dir.path()).unwrap();
+    assert!(cap_reopened.has_private_output("dst-0"));
+    assert!(!cap_reopened.has_private_output("unrelated"));
+}

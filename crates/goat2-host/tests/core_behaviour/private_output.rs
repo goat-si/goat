@@ -516,3 +516,346 @@ async fn transient_unreadable_mark_file_skips_memory_without_polluting_clean_thr
         "after mark file recovery, ordinary threads must resume normal memory extraction"
     );
 }
+
+#[tokio::test]
+async fn child_and_side_chat_first_turn_status_and_list_reads_mark_reader() {
+    let keep = tempfile::tempdir().unwrap();
+    let t = open_at(keep.path(), None, FakeEngine::new(manual()), 1).await;
+
+    // Parent reads private Google Workspace output, then finishes so only child/side remain running.
+    let parent = start_user_thread(&t, "parent-read", Some("Check calendar.")).await;
+    eventually("parent running", || running(&t, &parent)).await;
+    use_tool(&t, &parent, CALENDAR).await;
+    assert!(marked(&t, &parent));
+
+    // Spawn child thread from marked parent (stays on first turn; not directly marked yet).
+    let me = caller(&t, &parent).await;
+    let started = t
+        .host
+        .mcp()
+        .thread_start(
+            &me,
+            ThreadStartMcpInput {
+                capabilities: None,
+                interaction_mode: None,
+                task: "summarize Falcon review for child".into(),
+                ..thread_start_input("")
+            },
+        )
+        .await;
+    let child = child_id(&started);
+    eventually("child running", || running(&t, &child)).await;
+
+    // Spawn side chat from marked parent (stays on first turn; not directly marked yet).
+    let side_reply = t
+        .host
+        .command(
+            serde_json::from_value(serde_json::json!({
+                "type": "start_thread",
+                "reqId": "side-read-1",
+                "clientRequestId": "side-read-1",
+                "kind": "user",
+                "sideChatOf": parent,
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let side = side_reply.thread_id.unwrap();
+    send(
+        &t,
+        &side,
+        "side-read-in-1",
+        "Summarize Falcon review in side chat",
+        InputMode::Followup,
+    )
+    .await;
+    eventually("side running", || running(&t, &side)).await;
+
+    // Finish parent so `thread.list({ status: "running" })` excludes parent and only sees side.
+    t.fake.finish_turn(&parent, "Parent done.");
+    eventually("parent idle", || !running(&t, &parent)).await;
+    assert!(
+        !marked(&t, &child),
+        "child is not directly marked on first turn"
+    );
+    assert!(
+        !marked(&t, &side),
+        "side chat is not directly marked on first turn"
+    );
+
+    // (1) Unrelated thread reads child via `thread.status`.
+    let reader_child =
+        start_user_thread(&t, "reader-child-status", Some("Always use metric units.")).await;
+    eventually("reader_child running", || running(&t, &reader_child)).await;
+    let status_child = goat_call(
+        &t,
+        &reader_child,
+        "thread.status",
+        serde_json::json!({ "threadId": child }),
+    )
+    .await;
+    assert!(
+        matches!(status_child, SurfaceResult::Ok { .. }),
+        "{status_child:?}"
+    );
+    assert!(
+        marked(&t, &reader_child),
+        "thread.status on linked child must mark the reader"
+    );
+    finish(
+        &t,
+        keep.path(),
+        &reader_child,
+        "We decided on EVENT_CANARY_STATUS_CHILD.",
+        "metric units",
+    )
+    .await;
+    assert!(
+        !memory(keep.path()).contains("EVENT_CANARY_STATUS_CHILD"),
+        "thread.status on linked child must not leak EVENT_CANARY_STATUS_CHILD to memory"
+    );
+
+    // (2) Unrelated thread reads side chat via `thread.status`.
+    let reader_side =
+        start_user_thread(&t, "reader-side-status", Some("Always use ISO dates.")).await;
+    eventually("reader_side running", || running(&t, &reader_side)).await;
+    let status_side = goat_call(
+        &t,
+        &reader_side,
+        "thread.status",
+        serde_json::json!({ "threadId": side }),
+    )
+    .await;
+    assert!(
+        matches!(status_side, SurfaceResult::Ok { .. }),
+        "{status_side:?}"
+    );
+    assert!(
+        marked(&t, &reader_side),
+        "thread.status on linked side chat must mark the reader"
+    );
+    finish(
+        &t,
+        keep.path(),
+        &reader_side,
+        "We decided on EVENT_CANARY_STATUS_SIDE.",
+        "ISO dates",
+    )
+    .await;
+    assert!(
+        !memory(keep.path()).contains("EVENT_CANARY_STATUS_SIDE"),
+        "thread.status on linked side chat must not leak EVENT_CANARY_STATUS_SIDE to memory"
+    );
+
+    // (3) Unrelated thread reads side chat via `thread.list` (parent is idle, so only side appears).
+    let reader_list =
+        start_user_thread(&t, "reader-side-list", Some("Always use plain headings.")).await;
+    eventually("reader_list running", || running(&t, &reader_list)).await;
+    let listed = goat_call(
+        &t,
+        &reader_list,
+        "thread.list",
+        serde_json::json!({ "allProjects": true, "status": "running" }),
+    )
+    .await;
+    let list_json = match &listed {
+        SurfaceResult::Ok { value, .. } => value.to_string(),
+        other => panic!("thread.list failed: {other:?}"),
+    };
+    assert!(
+        list_json.contains(side.as_str()),
+        "thread.list must include running side chat: {list_json}"
+    );
+    assert!(
+        !list_json.contains(parent.as_str()),
+        "thread.list must exclude idle parent so match proves linked side-chat detection: {list_json}"
+    );
+    assert!(
+        marked(&t, &reader_list),
+        "thread.list returning linked side chat must mark the reader"
+    );
+    finish(
+        &t,
+        keep.path(),
+        &reader_list,
+        "We decided on EVENT_CANARY_LIST_SIDE.",
+        "plain headings",
+    )
+    .await;
+    assert!(
+        !memory(keep.path()).contains("EVENT_CANARY_LIST_SIDE"),
+        "thread.list returning linked side chat must not leak EVENT_CANARY_LIST_SIDE to memory"
+    );
+}
+
+#[test]
+fn unreadable_mark_file_propagates_send_and_read_edges_after_recovery() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    // Generation 1: mark `source` on disk via Google Calendar.
+    let source = first_generation(path.clone(), move |t| {
+        Box::pin(async move {
+            let id = start_user_thread(&t, "disk-source", None).await;
+            send(&t, &id, "first", "Check calendar", InputMode::Followup).await;
+            eventually("source running", || running(&t, &id)).await;
+            use_tool(&t, &id, CALENDAR).await;
+            t.fake.finish_turn(&id, "Falcon review at 3pm.");
+            eventually("source idle", || count(&t, &id, "run.finished") == 1).await;
+            id
+        })
+    });
+
+    // Temporarily stash the mark file and place a directory there so generation 2 starts unreadable.
+    let mark_path = path.join("connector-private-output-threads.log");
+    let backup_path = path.join("connector-private-output-threads.log.bak");
+    std::fs::rename(&mark_path, &backup_path).unwrap();
+    std::fs::create_dir(&mark_path).unwrap();
+
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(async move {
+            let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+
+            // Start source, mid, target, reader, and an unrelated clean thread while unreadable.
+            follow_up(&t, &source, "src-2", "Forward Falcon review").await;
+
+            let mid = start_user_thread(&t, "mid", Some("Always use concise notes.")).await;
+            eventually("mid running", || running(&t, &mid)).await;
+            t.fake.finish_turn(&mid, "Ready.");
+            eventually("mid idle", || !running(&t, &mid)).await;
+
+            let target = start_user_thread(&t, "target", Some("Always use bullet lists.")).await;
+            eventually("target running", || running(&t, &target)).await;
+            t.fake.finish_turn(&target, "Ready.");
+            eventually("target idle", || !running(&t, &target)).await;
+
+            let reader = start_user_thread(&t, "reader", Some("Always use short tables.")).await;
+            eventually("reader running", || running(&t, &reader)).await;
+
+            let clean = start_user_thread(&t, "clean", Some("Always use SI units.")).await;
+            eventually("clean running", || running(&t, &clean)).await;
+            t.fake.finish_turn(&clean, "Unrelated.");
+            eventually("clean idle", || !running(&t, &clean)).await;
+
+            // Transitive sends while unreadable: source -> mid -> target.
+            let sent1 = goat_call(
+                &t,
+                &source,
+                "thread.send",
+                serde_json::json!({
+                    "threadId": mid,
+                    "text": "Falcon review",
+                    "clientRequestId": "u-send-1",
+                }),
+            )
+            .await;
+            assert!(matches!(sent1, SurfaceResult::Ok { .. }), "{sent1:?}");
+            eventually("mid running again", || running(&t, &mid)).await;
+
+            let sent2 = goat_call(
+                &t,
+                &mid,
+                "thread.send",
+                serde_json::json!({
+                    "threadId": target,
+                    "text": "Relay Falcon review",
+                    "clientRequestId": "u-send-2",
+                }),
+            )
+            .await;
+            assert!(matches!(sent2, SurfaceResult::Ok { .. }), "{sent2:?}");
+            eventually("target running again", || running(&t, &target)).await;
+
+            // Read while unreadable: reader calls `thread.status` on `source`.
+            let read_status = goat_call(
+                &t,
+                &reader,
+                "thread.status",
+                serde_json::json!({ "threadId": source }),
+            )
+            .await;
+            assert!(
+                matches!(read_status, SurfaceResult::Ok { .. }),
+                "{read_status:?}"
+            );
+
+            // Finish in-flight turns while still unreadable.
+            t.fake.finish_turn(&source, "Forwarded.");
+            t.fake.finish_turn(&mid, "Relayed.");
+            t.fake.finish_turn(&target, "Received.");
+            t.fake.finish_turn(&reader, "Noted.");
+            eventually("all idle", || {
+                !running(&t, &source)
+                    && !running(&t, &mid)
+                    && !running(&t, &target)
+                    && !running(&t, &reader)
+            })
+            .await;
+
+            // Recover the mark file (restore original disk marks containing `source`).
+            std::fs::remove_dir(&mark_path).unwrap();
+            std::fs::rename(&backup_path, &mark_path).unwrap();
+
+            assert!(marked(&t, &source), "disk mark must load on recovery");
+            assert!(
+                marked(&t, &mid),
+                "pending edge source -> mid must propagate on recovery"
+            );
+            assert!(
+                marked(&t, &target),
+                "transitive pending edge source -> mid -> target must propagate on recovery"
+            );
+            assert!(
+                marked(&t, &reader),
+                "pending read edge source -> reader must propagate on recovery"
+            );
+            assert!(
+                !marked(&t, &clean),
+                "unrelated clean thread must remain unmarked after recovery"
+            );
+
+            // Verify memory extraction after recovery: target & reader stay blocked; clean extracts.
+            follow_up(&t, &target, "target-after", "Always use short bullets.").await;
+            finish(
+                &t,
+                &path,
+                &target,
+                "We decided on EVENT_CANARY_RECOVERED_SEND.",
+                "short bullets",
+            )
+            .await;
+            assert!(
+                !memory(&path).contains("EVENT_CANARY_RECOVERED_SEND"),
+                "recovered send target must not leak to episodic memory"
+            );
+
+            follow_up(&t, &reader, "reader-after", "Always use crisp tables.").await;
+            finish(
+                &t,
+                &path,
+                &reader,
+                "We decided on EVENT_CANARY_RECOVERED_READ.",
+                "crisp tables",
+            )
+            .await;
+            assert!(
+                !memory(&path).contains("EVENT_CANARY_RECOVERED_READ"),
+                "recovered status reader must not leak to episodic memory"
+            );
+
+            follow_up(&t, &clean, "clean-after", "Always use plain prose.").await;
+            finish(
+                &t,
+                &path,
+                &clean,
+                "We decided on ORDINARY_AFTER_RECOVERY.",
+                "plain prose",
+            )
+            .await;
+            assert!(
+                memory(&path).contains("ORDINARY_AFTER_RECOVERY"),
+                "clean thread must still extract memory after recovery"
+            );
+        });
+}
