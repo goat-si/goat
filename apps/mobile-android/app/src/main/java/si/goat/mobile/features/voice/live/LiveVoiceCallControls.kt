@@ -203,7 +203,7 @@ internal fun LiveVoiceErrorCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
         ) {
             Text(
-                text = if (error.needsWebRtc) stringResource(R.string.b24_voice_needs_webrtc) else liveVoiceStrings().error(error),
+                text = if (error.needsWebRtc) stringResource(R.string.b25_voice_needs_webview) else liveVoiceStrings().error(error),
                 style = LiveVoiceV2OverlayTokens.ErrorBodyStyle,
                 color = colors.danger,
                 modifier = (if (micDenied || error.needsWebRtc) Modifier.fillMaxWidth() else Modifier.weight(1f)).align(Alignment.CenterVertically),

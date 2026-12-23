@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.ui.text.TextRange
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -96,6 +97,7 @@ internal fun ThreadBranchEditContent(
                 title = stringResource(R.string.b23_branch_restore_files), checked = edit.restoresFiles, onCheckedChange = onRestoresFiles,
                 subtitle = planText(edit), enabled = !isSending,
             )
+            (edit.plan as? ThreadBranchFilePlan.Ready)?.takeIf { edit.restoresFiles && it.files.isNotEmpty() }?.let { ThreadRestoreFileList(it.files) }
         }
         Column(Modifier.padding(horizontal = GoatLayout.ScreenHorizontalPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val refused = (edit.plan as? ThreadBranchFilePlan.Refused)?.let { stringResource(R.string.b23_branch_plan_refused, it.message) }
@@ -139,8 +141,10 @@ private fun BranchDraftField(draft: TextFieldValue, enabled: Boolean, onDraft: (
     val focus = remember { FocusRequester() }
     val label = stringResource(R.string.b23_branch_placeholder)
     LaunchedEffect(focus) { focus.requestFocus() }
+    val parts = remember(draft.text) { ThreadMentionDraft.of(draft.text) }
+    if (parts.hasChips) ThreadMentionChipRow(parts, enabled = enabled, onChange = { onDraft(TextFieldValue(it, TextRange(parts.body.length))) })
     BasicTextField(
-        value = draft, onValueChange = onDraft, enabled = enabled,
+        value = parts.shownIn(draft), onValueChange = { onDraft(parts.withBody(it)) }, enabled = enabled,
         textStyle = GoatType.Body.copy(color = colors.foreground), cursorBrush = SolidColor(colors.foreground),
         visualTransformation = rememberMentionLabels(),
         modifier = Modifier
@@ -153,7 +157,7 @@ private fun BranchDraftField(draft: TextFieldValue, enabled: Boolean, onDraft: (
             .focusRequester(focus),
         decorationBox = { field ->
             Box {
-                if (draft.text.isEmpty()) Text(label, style = GoatType.Body, color = colors.foregroundMuted)
+                if (parts.body.isEmpty()) Text(label, style = GoatType.Body, color = colors.foregroundMuted)
                 field()
             }
         },

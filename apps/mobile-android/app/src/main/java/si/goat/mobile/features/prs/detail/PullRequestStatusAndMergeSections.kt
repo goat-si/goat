@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.detail
 
+import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,6 +82,7 @@ internal fun PullRequestCardRow(
     showDivider: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     val tint = when {
         destructive -> colors.danger
@@ -94,7 +96,7 @@ internal fun PullRequestCardRow(
                 .heightIn(min = 48.dp)
                 .semantics(mergeDescendants = true) {
                     if (accessibilityLabel != null) contentDescription = accessibilityLabel
-                    if (expanded != null) stateDescription = if (expanded) "Expanded" else "Collapsed"
+                    if (expanded != null) stateDescription = if (expanded) tr("Expanded") else tr("Collapsed")
                 }
                 .then(
                     if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick)
@@ -172,6 +174,7 @@ internal fun PullRequestChecksRow(
     forgeActions: Set<PullRequestForgeActionKind> = emptySet(),
     onForgeAction: (PullRequestForgeActionKind) -> Unit = {},
 ) {
+    val tr = pullRequestTranslator()
     var expanded by remember { mutableStateOf(false) }
     val summary = PullRequestStatus.checksSummary(pr.checks)
     val sortedChecks = remember(pr.checks) {
@@ -182,11 +185,11 @@ internal fun PullRequestChecksRow(
 
     Column(Modifier.fillMaxWidth()) {
         PullRequestCardRow(
-            title = summary.title,
+            title = tr(summary.title),
             icon = statusGlyphIcon(summary.glyph),
             iconTint = statusToneColor(summary.tone),
-            value = summary.count,
-            accessibilityLabel = "Checks, ${summary.label}",
+            value = summary.count?.let(tr),
+            accessibilityLabel = tr("Checks, ${summary.label}"),
             expanded = expanded,
             onClick = { expanded = !expanded },
         )
@@ -196,16 +199,16 @@ internal fun PullRequestChecksRow(
                     PullRequestAgentInlineRow(
                         state = state,
                         task = PullRequestAgentTask.FEEDBACK,
-                        title = "Fix failing checks",
+                        title = tr("Fix failing checks"),
                         onSelectAgentEvent = onSelectAgentEvent,
                     )
                 }
                 if (canApproveWorkflows) {
                     val count = pr.workflowApprovalsRequired ?: 0
                     PullRequestCardRow(
-                        title = "Approve workflows",
+                        title = tr("Approve workflows"),
                         icon = Icons.Rounded.Check,
-                        detail = "$count waiting for approval",
+                        detail = tr("$count waiting for approval"),
                         onClick = onApproveWorkflows,
                     )
                 }
@@ -216,21 +219,21 @@ internal fun PullRequestChecksRow(
                         title = check.name,
                         icon = statusGlyphIcon(checkLabel.glyph),
                         iconTint = statusToneColor(checkLabel.tone),
-                        value = checkLabel.label,
+                        value = tr(checkLabel.label),
                         detail = check.description,
                         onClick = check.url?.let { url -> { onOpenUrl(url) } },
                     )
                 }
                 if (sortedChecks.isEmpty()) {
                     Text(
-                        text = "No checks reported.",
+                        text = tr("No checks reported."),
                         style = MaterialTheme.typography.bodySmall,
                         color = GoatTheme.colors.foregroundMuted,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     )
                 }
                 PullRequestCardRow(
-                    title = "Open checks on provider",
+                    title = tr("Open checks on provider"),
                     icon = Icons.AutoMirrored.Rounded.OpenInNew,
                     onClick = { onOpenUrl(PullRequestActionsLogic.checksUrl(pr.provider, pr.url)) },
                 )
@@ -252,6 +255,7 @@ internal fun PullRequestReviewersRow(
     onOpenReviewers: () -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     var expanded by remember { mutableStateOf(false) }
     val summary = remember(pr.reviewers, activity) { PullRequestStatus.reviewSummary(pr.reviewers, activity) }
@@ -264,10 +268,10 @@ internal fun PullRequestReviewersRow(
 
     Column(Modifier.fillMaxWidth()) {
         PullRequestCardRow(
-            title = summary.title,
+            title = tr(summary.title),
             icon = statusGlyphIcon(summary.glyph),
             iconTint = statusToneColor(summary.tone),
-            value = summary.count,
+            value = summary.count?.let(tr),
             expanded = expanded,
             onClick = { expanded = !expanded },
         )
@@ -295,7 +299,7 @@ internal fun PullRequestReviewersRow(
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
                             .semantics(mergeDescendants = true) {
-                                contentDescription = "$reviewerName, $stateLabel"
+                                contentDescription = "$reviewerName, ${tr(stateLabel)}"
                             }
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -313,7 +317,7 @@ internal fun PullRequestReviewersRow(
                         )
                         if (entry.outdated) {
                             Text(
-                                text = "Outdated",
+                                text = tr("Outdated"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.foregroundMuted,
                             )
@@ -328,7 +332,7 @@ internal fun PullRequestReviewersRow(
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
                                 .semantics(mergeDescendants = true) {
-                                    contentDescription = "${reviewer.login}, Review requested"
+                                    contentDescription = tr("${reviewer.login}, Review requested")
                                 }
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -348,13 +352,13 @@ internal fun PullRequestReviewersRow(
                     }
                 if (canRequest) {
                     PullRequestCardRow(
-                        title = "Request review",
+                        title = tr("Request review"),
                         icon = Icons.Rounded.PersonAdd,
                         onClick = onOpenReviewers,
                     )
                 } else {
                     PullRequestCardRow(
-                        title = "View reviewers on provider",
+                        title = tr("View reviewers on provider"),
                         icon = Icons.AutoMirrored.Rounded.OpenInNew,
                         onClick = { onOpenUrl(pr.url) },
                     )
@@ -375,6 +379,7 @@ internal fun PullRequestBranchRow(
     onUpdateBranch: (PullRequestUpdateMethod) -> Unit,
     onSelectAgentEvent: (String) -> Unit,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     val methods = if (state.isActionAvailable(PullRequestAction.UPDATE_BRANCH)) {
         PullRequestActionsLogic.allowedUpdateMethods(pr)
@@ -390,9 +395,9 @@ internal fun PullRequestBranchRow(
     val clean = pr.mergeability == PullRequestMergeability.MERGEABLE
     val conflicting = pr.mergeability == PullRequestMergeability.CONFLICTING
     val title = when {
-        conflicting -> "Conflicts with ${pr.baseBranch}"
-        clean -> "No conflicts with ${pr.baseBranch}"
-        else -> "Branch"
+        conflicting -> tr("Conflicts with ${pr.baseBranch}")
+        clean -> tr("No conflicts with ${pr.baseBranch}")
+        else -> tr("Branch")
     }
     val value = if (conflicting || (clean && pr.baseComparison != PullRequestBaseComparison.BEHIND && !state.actionBusy)) {
         null
@@ -417,18 +422,18 @@ internal fun PullRequestBranchRow(
                 clean -> colors.statusOnline
                 else -> colors.foregroundMuted
             },
-            value = value,
+            value = value?.let(tr),
             hasMenu = hasMenu,
-            accessibilityLabel = "Branch, $summary",
+            accessibilityLabel = tr("Branch, $summary"),
             onClick = if (hasMenu) ({ menuOpen = true }) else null,
         )
         if (hasMenu) {
             val items = buildList {
                 if (canResolve) {
-                    add(PullRequestMenuItem(id = PullRequestAgentTask.CONFLICTS.wire, title = "Resolve conflicts"))
+                    add(PullRequestMenuItem(id = PullRequestAgentTask.CONFLICTS.wire, title = tr("Resolve conflicts")))
                 }
                 methods.forEach { method ->
-                    add(PullRequestMenuItem(id = "update:${method.wire}", title = "Update with ${method.wire}"))
+                    add(PullRequestMenuItem(id = "update:${method.wire}", title = tr(if (method == PullRequestUpdateMethod.REBASE) "Update with rebase" else "Update with merge")))
                 }
             }
             PullRequestMenu(

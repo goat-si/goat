@@ -18,85 +18,12 @@ pub(super) fn page_request(
 ) -> Result<ScreenTabRequest, (Value, bool)> {
     Ok(match method {
         TabMethod::Screenshot => {
-            let region = match args.get("region") {
-                None => None,
-                Some(v) => {
-                    let Some(obj) = v.as_object() else {
-                        return Err((
-                            invalid_arg(
-                                "region must be an object with x, y, width, and height; nothing was sent.",
-                                "Pass region: { x, y, width, height } with positive width and height.",
-                            ),
-                            false,
-                        ));
-                    };
-                    let (Ok(Some(x)), Ok(Some(y)), Ok(Some(width)), Ok(Some(height))) = (
-                        parse_u32_opt(obj.get("x")),
-                        parse_u32_opt(obj.get("y")),
-                        parse_u32_opt(obj.get("width")),
-                        parse_u32_opt(obj.get("height")),
-                    ) else {
-                        return Err((
-                            invalid_arg(
-                                "region requires non-negative integer x, y and positive integer width, height; nothing was sent.",
-                                "Pass region: { x, y, width, height } with x >= 0, y >= 0, width > 0, and height > 0.",
-                            ),
-                            false,
-                        ));
-                    };
-                    if width == 0 || height == 0 {
-                        return Err((
-                            invalid_arg(
-                                "region width and height must be positive; nothing was sent.",
-                                "Pass region: { x, y, width, height } with width > 0 and height > 0.",
-                            ),
-                            false,
-                        ));
-                    }
-                    Some(ScreenTabScreenshotRegion {
-                        x,
-                        y,
-                        width,
-                        height,
-                    })
-                }
-            };
-            let format = match args.get("format") {
-                None => None,
-                Some(v) => match v.as_str() {
-                    Some("png") => Some(ScreenTabImageFormat::Png),
-                    Some("jpeg") => Some(ScreenTabImageFormat::Jpeg),
-                    _ => {
-                        return Err((
-                            invalid_arg(
-                                "format must be \"png\" or \"jpeg\"; nothing was sent.",
-                                "Omit format or pass \"png\" or \"jpeg\".",
-                            ),
-                            false,
-                        ));
-                    }
-                },
-            };
-            let quality = match args.get("quality") {
-                None => None,
-                Some(v) => match v.as_u64().filter(|n| (1..=100).contains(n)) {
-                    Some(q) => Some(q as u8),
-                    None => {
-                        return Err((
-                            invalid_arg(
-                                "quality must be an integer from 1 to 100; nothing was sent.",
-                                "Pass quality between 1 and 100.",
-                            ),
-                            false,
-                        ));
-                    }
-                },
-            };
+            let shot = parse_shot(args).map_err(|refusal| (refusal, false))?;
             ScreenTabRequest::Screenshot {
                 tab_ref: tab_ref.clone(),
-                region,
-                format,
-                quality,
+                region: shot.region,
+                format: shot.format,
+                quality: shot.quality,
             }
         }
         TabMethod::Claim => ScreenTabRequest::Claim {
@@ -415,7 +342,10 @@ pub(super) fn page_request(
                     ScreenTabRequest::Emulate { emulation, .. } if emulation.is_reset() => {
                         note_reset(tabs, tab_ref)
                     }
-                    _ => note_emulated(tabs, tab_ref),
+                    ScreenTabRequest::Emulate { emulation, .. } => {
+                        note_emulated(tabs, tab_ref, emulation)
+                    }
+                    _ => {}
                 }
                 request
             }

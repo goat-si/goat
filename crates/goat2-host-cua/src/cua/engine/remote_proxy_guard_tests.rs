@@ -1,4 +1,3 @@
-use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -7,11 +6,7 @@ use serde_json::json;
 
 use super::*;
 use crate::cua::approvals::AppAnswer;
-use crate::cua::desktop::bound::BoundWindow;
-use crate::cua::desktop::frames::Rect;
-use crate::cua::desktop::target_points::ScreenshotBasis;
-use crate::cua::driver::image_size;
-use crate::screen::app_port::{AppBinding, AppCallCtx, AppEngine, AppImage, AppLimits, AppMethod};
+use crate::screen::app_port::{AppBinding, AppCallCtx, AppEngine, AppLimits, AppMethod};
 
 #[derive(Default)]
 struct DummyDesk;
@@ -24,30 +19,6 @@ impl ApprovalDesk for DummyDesk {
     async fn answer(&self, _thread: &ThreadId, _run: &RunId, _app: &str) -> Option<AppAnswer> {
         None
     }
-}
-
-fn make_png(width: u32, height: u32) -> Vec<u8> {
-    let mut img = image::RgbImage::new(width, height);
-    for (x, y, px) in img.enumerate_pixels_mut() {
-        *px = image::Rgb([(x % 251) as u8, (y % 251) as u8, ((x + y) % 251) as u8]);
-    }
-    let mut buf = Vec::new();
-    image::DynamicImage::ImageRgb8(img)
-        .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
-        .unwrap();
-    buf
-}
-
-fn make_jpeg(width: u32, height: u32) -> Vec<u8> {
-    let mut img = image::RgbImage::new(width, height);
-    for (x, y, px) in img.enumerate_pixels_mut() {
-        *px = image::Rgb([(x % 239) as u8, (y % 239) as u8, 128]);
-    }
-    let mut buf = Vec::new();
-    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(Cursor::new(&mut buf), 85);
-    enc.encode(img.as_raw(), width, height, image::ExtendedColorType::Rgb8)
-        .unwrap();
-    buf
 }
 
 fn remote_ctx(thread: &str, run: &str, pid: i64, target_id: &str) -> AppCallCtx {
@@ -296,79 +267,4 @@ async fn remote_caller_blocks_admin_apps_and_enforces_explicit_approval_and_revo
         .await
         .unwrap_err();
     assert_eq!(after_stop.code(), "remote_approval_required");
-}
-
-#[test]
-fn cap_screenshot_jpeg_caps_landscape_and_portrait_and_transcodes_png_and_updates_basis() {
-    // 1. Oversized landscape PNG (2400x1200) -> 1568x784 JPEG.
-    let land_png = AppImage {
-        image_ref: "img-land".into(),
-        mime_type: "image/png",
-        bytes: make_png(2400, 1200),
-    };
-    let capped_land = cap_screenshot_jpeg(land_png, REMOTE_SCREENSHOT_MAX_EDGE);
-    assert_eq!(capped_land.mime_type, "image/jpeg");
-    assert_eq!(image_size(&capped_land.bytes), Some((1568, 784)));
-
-    // 2. Oversized portrait JPEG (1000x2000) -> 784x1568 JPEG.
-    let port_jpeg = AppImage {
-        image_ref: "img-port".into(),
-        mime_type: "image/jpeg",
-        bytes: make_jpeg(1000, 2000),
-    };
-    let capped_port = cap_screenshot_jpeg(port_jpeg, REMOTE_SCREENSHOT_MAX_EDGE);
-    assert_eq!(capped_port.mime_type, "image/jpeg");
-    assert_eq!(image_size(&capped_port.bytes), Some((784, 1568)));
-
-    // 3. Small PNG (320x200) -> transcoded to JPEG at 320x200.
-    let small_png = AppImage {
-        image_ref: "img-small".into(),
-        mime_type: "image/png",
-        bytes: make_png(320, 200),
-    };
-    let capped_small = cap_screenshot_jpeg(small_png, REMOTE_SCREENSHOT_MAX_EDGE);
-    assert_eq!(capped_small.mime_type, "image/jpeg");
-    assert_eq!(image_size(&capped_small.bytes), Some((320, 200)));
-
-    // 4. apply_remote_screenshot_cap scales ScreenshotBasis and reply metadata consistently.
-    let mut bound = BoundWindow::new(json!({"id": "t1"}), 42, 7, "com.apple.TextEdit".into());
-    let basis = ScreenshotBasis {
-        region_id: "r1".into(),
-        basis: Rect {
-            x: 0.0,
-            y: 0.0,
-            w: 1200.0,
-            h: 600.0,
-        },
-        pixel_width: 2400.0,
-        pixel_height: 1200.0,
-        scale: 2.0,
-        capture_id: None,
-        point_basis: None,
-        point_basis_missing: None,
-    };
-    bound.screenshots.insert("r1".into(), basis.clone());
-    bound.latest_screenshot = Some(basis);
-    let mut value = json!({
-        "mimeType": "image/png",
-        "pixelWidth": 2400,
-        "pixelHeight": 1200,
-        "scale": 2.0,
-        "pointsPerPixel": {"x": 0.5, "y": 0.5}
-    });
-    let big = AppImage {
-        image_ref: "img-basis".into(),
-        mime_type: "image/png",
-        bytes: make_png(2400, 1200),
-    };
-    let out = apply_remote_screenshot_cap(Some(&mut bound), &mut value, big);
-    assert_eq!(out.mime_type, "image/jpeg");
-    let updated = bound.latest_screenshot.as_ref().unwrap();
-    assert_eq!(updated.pixel_width, 1568.0);
-    assert_eq!(updated.pixel_height, 784.0);
-    assert!((updated.scale - (1568.0 / 1200.0)).abs() < 1e-6);
-    assert_eq!(bound.screenshots["r1"].pixel_width, 1568.0);
-    assert_eq!(value["mimeType"], "image/jpeg");
-    assert_eq!(value["pixelWidth"], 1568);
-    assert_eq!(value["pixelHeight"], 784);
 }

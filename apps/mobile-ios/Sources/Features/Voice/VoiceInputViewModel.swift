@@ -25,7 +25,8 @@ public final class VoiceInputViewModel {
     private let availabilityOverride: Bool
     private let microphoneBlocker: @MainActor (VoiceInputViewModel) -> String?
 
-    public private(set) var state: VoiceInputState
+    public private(set) var state: VoiceInputState { didSet { awake.set(state.blocksSubmission) } }
+    @ObservationIgnored private let awake: VoiceScreenAwake.Hold
     public private(set) var audioLevels: [Double]
     public private(set) var elapsedSeconds: Int
     public private(set) var activeRecordingSessionID: UUID?
@@ -54,8 +55,10 @@ public final class VoiceInputViewModel {
         initialState: VoiceInputState = .idle,
         initialAudioLevels: [Double]? = nil,
         initialElapsedSeconds: Int = 0,
-        microphoneBlocker: @escaping @MainActor (VoiceInputViewModel) -> String? = { GlobalVoiceInputStore.microphoneBlocker(for: $0) }
+        microphoneBlocker: @escaping @MainActor (VoiceInputViewModel) -> String? = { GlobalVoiceInputStore.microphoneBlocker(for: $0) },
+        screenAwake: VoiceScreenAwake? = nil
     ) {
+        self.awake = VoiceScreenAwake.Hold(screenAwake ?? .shared)
         self.microphoneBlocker = microphoneBlocker
         self.permissionAuthorizer = permissionAuthorizer
         self.recorder = recorder

@@ -246,7 +246,7 @@ function applyPatch(payload){
   lastSeq=seq;
   var isFinal=payload.isFinal===true;
   var rawHtml=typeof payload.html==="string"?payload.html:"";
-  if(rawHtml.length>MAX_BYTES){
+  if(!isFinal&&rawHtml.length>MAX_BYTES){
     rawHtml=rawHtml.slice(0,MAX_BYTES);
   }
   var safeHtml=trimUnclosedTail(rawHtml,isFinal);

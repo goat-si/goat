@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b25_cell_blocked">Заблокированный вызов</string>
+    <string name="b25_cell_blocked_at">Заблокированный вызов, строка %1$d</string>
+    <string name="b25_cell_arguments">Аргументы</string>
+    <string name="b25_cell_done">Уже выполнено</string>
+    <string name="b25_clear_relayed">/clear здесь недоступна: этот тред находится на компьютере, подключённом через другой.</string>
+    <string name="b25_mention_remove">Убрать %1$s</string>
+    <string name="b25_model_switch_waits">%1$s начнёт работу, когда завершится этот ход.</string>
+    <string name="b25_model_switch_now">Переключить сейчас</string>
+    <string name="b25_model_switch_cancel">Оставить текущую модель</string>
+    <string name="b25_open_browser">Открыть браузер</string>
+    <string name="b25_exit_code">Код выхода %1$d</string>
+    <string name="b25_work_locally_file">Не удалось прочитать %1$s, поэтому ничего не перенесено.</string>
+    <string name="b25_work_locally_failed">Не удалось запустить тред в папке проекта.</string>
+    <string name="b25_restore_created">Новый</string>
+    <string name="b25_restore_modified">Изменён</string>
+    <string name="b25_restore_deleted">Удалён</string>
+    <string name="b25_restore_outside">Изменён вне GOAT. Эти правки будут потеряны.</string>
+    <string name="b25_drop_refused">Не удалось добавить: %1$s</string>
+    <string name="b25_localhost_elsewhere">%1$s работает на компьютере %2$s и недоступен с этого телефона. Откройте его на том компьютере.</string>
+    <string name="b25_work_locally_started">Этот тред уже начал работу, поэтому его сообщения остаются здесь.</string>
+    <string name="b25_work_locally_maybe">Возможно, работа уже началась в новом треде. Сначала проверьте список тредов. Чтобы всё равно запустить, снова нажмите «Work locally».</string>
+    <plurals name="b25_restore_more">
+        <item quantity="one">Ещё %d файл</item>
+        <item quantity="few">Ещё %d файла</item>
+        <item quantity="many">Ещё %d файлов</item>
+        <item quantity="other">Ещё %d файла</item>
+    </plurals>
+</resources>

@@ -86,7 +86,7 @@ extension LiveGoatCoreClient {
             supportsAvatarUpload: true,
             supportsColor: true,
             supportsInstructions: true,
-            supportsTools: true,
+            supportsTools: frames.botSettings.botWork.keepsBotTools(environmentID: envID),
             imageModels: imageModels,
             bots: bots
         )
@@ -546,19 +546,22 @@ extension LiveGoatCoreClient {
         BotFaceContractBridge.validateHostAvatarPath(raw)
     }
 
-    private static func parseSettingsBotProfile(_ obj: [String: Any]) -> SettingsBotProfile? {
+    static func parseSettingsBotProfile(_ obj: [String: Any]) -> SettingsBotProfile? {
         guard let id = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["botId"]) else { return nil }
         let name = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["name"]) ?? id
         let role = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["role"])?.lowercased() ?? "member"
         let isMain = role == "main" || id == "goat" || id == "main"
         let archived = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["archivedAt"]) != nil
         let face = obj["face"] as? [String: Any]
-        let tools = (obj["tools"] as? [String: Any]).map { toolsObj -> SettingsBotTools in
-            SettingsBotTools(
-                mcpServers: parseToolSelection(toolsObj["mcpServers"]),
+        let tools: SettingsBotTools? = (obj["tools"] as? [String: Any]).map { toolsObj -> SettingsBotTools in
+            guard Set(toolsObj.keys).isSubset(of: ["mcpServers", "skills"]) else {
+                return SettingsBotTools(mcpServers: .unknown, skills: .unknown)
+            }
+            return SettingsBotTools(
+                mcpServers: parseToolSelection(toolsObj["mcpServers"], allowExcept: false),
                 skills: parseToolSelection(toolsObj["skills"])
             )
-        }
+        } ?? (obj["tools"] == nil || obj["tools"] is NSNull ? nil : SettingsBotTools(mcpServers: .unknown, skills: .unknown))
         return SettingsBotProfile(
             id: id,
             name: name,
@@ -578,15 +581,15 @@ extension LiveGoatCoreClient {
         )
     }
 
-    private static func parseToolSelection(_ raw: Any?) -> SettingsBotToolSelection {
+    static func parseToolSelection(_ raw: Any?, allowExcept: Bool = true) -> SettingsBotToolSelection {
         if let str = raw as? String, str == "all" { return .all }
-        if let arr = raw as? [Any] {
-            return .names(arr.compactMap { $0 as? String })
+        if let arr = raw as? [String] {
+            return .names(arr)
         }
-        if let dict = raw as? [String: Any], let names = dict["names"] as? [Any] {
-            return .names(names.compactMap { $0 as? String })
+        if allowExcept, let dict = raw as? [String: Any], dict.count == 1, let names = dict["except"] as? [String] {
+            return .except(names)
         }
-        return .all
+        return .unknown
     }
 }
 

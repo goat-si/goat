@@ -16,7 +16,7 @@ import {
   summarizeToolGroup,
   toolGroupAction,
   toolGroupSummaryKind,
-} from "@goat2/client-runtime/work-log/presentation";
+} from "@goat2/client/runtime/work-log/presentation";
 import { isCompactionCommandMessage, type MessageId, type RunId } from "@goat2/contracts";
 import { claudeResumeCompactionAge } from "@goat2/client/claude-compaction";
 import {

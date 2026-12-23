@@ -389,40 +389,25 @@ internal fun GoatBotUserBubble(
                 GoatBotUserAttachments(entry.attachments, Modifier.widthIn(max = bubbleMaxWidth))
             }
             if (shownText.isNotBlank()) {
-                Text(
-                    text = shownText,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = colors.foreground,
+                GoatBotUserBubbleText(
+                    text = entry.text,
+                    plainText = shownText,
                     modifier = Modifier
                         .widthIn(max = bubbleMaxWidth)
                         .clip(RoundedCornerShape(18.dp))
-                        .background(colors.groupedCard, RoundedCornerShape(18.dp))
-                        .then(
-                            if (messageActions.isNotEmpty()) {
-                                Modifier.pointerInput(entry.id, entry.text, messageActions) {
-                                    detectTapGestures(
-                                        onLongPress = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            actionSheetOpen = true
-                                        },
-                                    )
-                                }
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .padding(horizontal = 14.dp, vertical = 9.dp)
-                        .semantics {
-                            contentDescription = "You: " + shownText
-                            if (messageActions.isNotEmpty()) {
-                                customActions = messageActions.map { act ->
-                                    CustomAccessibilityAction(act.label) {
-                                        performAction(act)
-                                        true
-                                    }
-                                }
-                            }
-                        },
+                        .background(colors.groupedCard, RoundedCornerShape(18.dp)),
+                    menuActions = messageActions.map { act ->
+                        CustomAccessibilityAction(act.label) {
+                            performAction(act)
+                            true
+                        }
+                    },
+                    onLongPress = if (messageActions.isEmpty()) null else {
+                        {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            actionSheetOpen = true
+                        }
+                    },
                 )
             }
             if (showReceipt && entry.delivery != GoatBotDelivery.FAILED) {

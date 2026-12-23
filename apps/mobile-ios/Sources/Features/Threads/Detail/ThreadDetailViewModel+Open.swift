@@ -172,6 +172,8 @@ extension ThreadDetailViewModel {
 
     /// The screen shows saved messages that no page from the machine confirmed yet.
     var needsFirstPage: Bool { opening.client != nil && !opening.isFromHost && !opening.isHolding }
+    /// Messages from the machine are on screen, so a screen that shows this thread again refreshes them itself.
+    var holdsNewestPage: Bool { isDetailLoaded && !needsFirstPage }
 
     /// Saved messages are on screen while the machine is asked for the newest ones.
     var awaitsFirstPage: Bool { opening.client != nil && !opening.isFromHost && opening.isRequesting }
@@ -192,6 +194,7 @@ extension ThreadDetailViewModel {
         let wasOffline = opening.link == .offline
         let status = opener.threadSocketStatus(threadID: threadID, machineID: machineID)
         opening.noteSocket(status)
+        clearOlderHistoryErrorOnNewSocket()
         // A connection that came back brings the messages up to date, also when nothing else announces the thread.
         if wasOffline, case .up = status, isDetailLoaded { requestLiveRefresh(debounceMs: 150) }
     }

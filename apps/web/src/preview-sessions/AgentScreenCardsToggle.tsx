@@ -5,6 +5,7 @@ import { ListIcon, PresentationIcon, SquareIcon } from "../components/solar/inde
 import { toastManager } from "../components/ui/toast";
 import { useWebT } from "../i18n/index.ts";
 import { useComputerUseSessions } from "./useComputerUseSessions.ts";
+import { isSessionDeviceGone } from "./deviceSessionPresence.ts";
 import { isPreviewStackShown, usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import {
   devicePause,
@@ -92,7 +93,7 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
   >();
   for (const session of remoteView ? [] : allDeviceSessions) {
     const key = `${session.hostId}:${session.deviceId}`;
-    if (activeDeviceTargets.has(key)) continue;
+    if (activeDeviceTargets.has(key) || isSessionDeviceGone(devices, session)) continue;
     const device = devices.devices.find((item) => item.hostId === session.hostId && item.id === session.deviceId);
     if (device && readDevicePhysicalMeta(device).paused === true) continue;
     activeDeviceTargets.set(key, {

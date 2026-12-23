@@ -58,6 +58,8 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import si.goat.mobile.features.bots.LocalMarkdownClient
+import androidx.compose.runtime.CompositionLocalProvider
 
 /** RN features/workspace/InboxTabScreen.tsx:329-392, 812-1330. */
 @Composable
@@ -67,6 +69,15 @@ fun InboxScreen(
     onOpenThread: (String) -> Unit,
     viewModel: InboxViewModel? = null,
     modifier: Modifier = Modifier,
+) = CompositionLocalProvider(LocalMarkdownClient provides coreClient) { InboxContent(coreClient, onOpenPairing, onOpenThread, viewModel, modifier) }
+
+@Composable
+private fun InboxContent(
+    coreClient: GoatCoreClient,
+    onOpenPairing: () -> Unit,
+    onOpenThread: (String) -> Unit,
+    viewModel: InboxViewModel?,
+    modifier: Modifier,
 ) {
     val fleet = rememberFleetSelectionStore()
     val fleetState by fleet.stateFlow.collectAsStateWithLifecycle()
@@ -106,10 +117,12 @@ fun InboxScreen(
     val emptyQueue = remember { mutableStateOf(InboxQueueSnapshot()) }
     val rawQueue by (client?.inboxQueue?.collectAsStateWithLifecycle() ?: emptyQueue)
     // S3-02 + #6417: Exclude stale items from offline/connecting/auth-expired hosts and deduplicate fleet fan-in.
-    val queue = remember(rawQueue, workspace.hosts) {
+    val awaitsFirst = rememberInboxAwaitsFirstAnswer(coreClient, workspace.connectionState)
+    val queue = remember(rawQueue, workspace.hosts, awaitsFirst) {
         val liveItems = inboxLiveQueueItems(rawQueue.items, workspace.hosts)
         rawQueue.copy(
             items = InboxFleetFanInDedup.deduplicateQueueItems(liveItems),
+            isLoading = rawQueue.isLoading || (awaitsFirst && liveItems.isEmpty()),
             checkingItem = rawQueue.checkingItem?.let { item -> inboxLiveQueueItems(listOf(item), workspace.hosts).firstOrNull() },
         )
     }

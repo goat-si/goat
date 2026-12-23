@@ -57,7 +57,7 @@ Therefore:
        - Privileged person-only mutations (`SendDraft`, `UpdateDiscordToken`) → `PhoneFramePolicy::Scope("settings:write")` (owner-paired device with settings authority only).
        - `ClientFrame::UpdateSettings { proactive_bot: Some(_), .. }` → `PhoneFramePolicy::Scope("settings:write")` (exhaustively destructured in `phone_policy.rs`).
    - **Never reachable by agents or remote peers**:
-     - Zero MCP tools expose `proactive_send_draft`, `proactive_update_discord_token`, or `proactiveBot` writes (`proactiveBot` is classified **`person`** in both `SETTINGS_ACCESS` and Rust `PERSON_ONLY_KEYS`).
+     - (Amended in 3.8 for `proactiveBot` writes.) Zero MCP tools expose `proactive_send_draft`, `proactive_update_discord_token`, or `proactiveBot` writes (`proactiveBot` is classified **`person`** in both `SETTINGS_ACCESS` and Rust `PERSON_ONLY_KEYS`).
      - Peer RPC router (`goat2-host-peer`) never routes `ClientFrame::ProactiveAction`.
 2. **Pre-Send Server Re-Verification, Approval Nonce & Payload Binding (`ProactiveAction::SendDraft`)**:
    - The host WS auth token is scrubbed from every agent/engine child environment (`scrub_host_runtime_env`), peer RPC (`goat2-host-peer`) and MCP (`goat2-host-mcp`) never route `ProactiveAction`, and paired-phone connections require `PhoneFramePolicy::Scope("settings:write")`.
@@ -192,6 +192,21 @@ WAL mode, `synchronous = FULL`, `auto_vacuum = INCREMENTAL`, `foreign_keys = ON`
   - **Web/Desktop**: `ProactiveBriefingCard` (above composer in `BotChat.tsx`) + `ProactiveDraftModal` (editable human confirmation computing `approvedTextSha256`) + `BotInspector.tsx` `Activity` section + `ProactiveBotCard` in `BotsChannelsSettingsPage.tsx` (`720px` single-column stack) + fake-host scenes.
   - **Mobile**: `MobileProactiveBriefingCard` (top slot in `GoatBotScreen.tsx`, `min-h-[44px]` targets, editable draft sheet) + `MobileProactiveBotSection` in `SettingsGoatBotRouteScreen.tsx` + zero React Compiler bailouts (`reactCompilerCoverage.test.ts`) + zero `colorClassCoverage.test.ts` violations.
   - **9-Locale i18n**: Synced across `en`, `de`, `es`, `fr`, `ja`, `ko`, `pt-BR`, `ru`, `zh` in both Web (`pnpm check:i18n`) and Mobile (`catalogs.test.ts` with Korean `프로바이더`/`분기` terminology and zero em-dashes).
+
+### 3.8 Amendment 2026-12-23: the main bot manages its channels
+
+This replaces what the sections above say about who can change the watched channels and which connections are read. Details,
+threat model and proofs are in [the channel management devlog](./devlog/2026-12-23-proactive-channel-management.md).
+
+- **Who can change them (3.2).** `proactiveBot` stays person-only in `SETTINGS_ACCESS` and `environment.settings_update` still refuses it.
+  One MCP tool, `bot.proactive_update`, writes to it for the person: only in the main bot's own chat, in a run made entirely of the
+  person's own unedited messages, checked again right before saving. It adds, removes, mutes and unmutes Slack and Discord channels.
+  Sending drafts and the Discord token stay out of reach of every tool.
+- **First channels.** When Slack or Discord is connected and nobody has chosen channels, the host picks up to 5 public channels the bot
+  can already read, without a model, and says so in one chat message.
+- **Which connections are read (3.4, source C).** Each channel is read through the connected account it was added on. The Discord token
+  of Settings is one connection among them.
+- **Unchanged.** Watching never allows posting. A draft reply still needs a person's click, nonce and text hash.
 
 ---
 

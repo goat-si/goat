@@ -123,6 +123,14 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
                     )
                 }
             } else {
+                if (roster.entries.size >= BOT_SEARCH_MIN_BOTS || state.query.isNotEmpty()) {
+                    item(key = "search", contentType = "search") {
+                        BotsSearchField(state.query, { state.query = it }, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                    }
+                }
+                if (state.query.isNotBlank() && sections.unpinned.isEmpty()) {
+                    item(key = "search-none", contentType = "notice") { BotsNoMatches(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) }
+                }
                 botsRosterItems(
                     sections = sections,
                     computer = roster.computerLabel ?: computerFallback,

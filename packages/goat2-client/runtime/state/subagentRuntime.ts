@@ -81,10 +81,6 @@ export function isTerminalSubagentStatus(status: RuntimeSubagentStatus): boolean
   return TERMINAL_STATUSES.has(status);
 }
 
-export function isActiveSubagentStatus(status: RuntimeSubagentStatus): boolean {
-  return isOrchestrationV2WorkActive(status);
-}
-
 export function isLiveSubagentTurnItem(item: OrchestrationV2TurnItem): boolean {
   return item.type === "subagent" && isOrchestrationV2WorkActive(item.status);
 }

@@ -1,0 +1,744 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Beta .25: files, Git, issues, pull requests and Media Studio. -->
+<resources>
+    <string name="b25_media_relayed">Pair directly with %1$s to change its keys or saved items, or to make edits and videos.</string>
+    <string name="b25_save">Save</string>
+    <string name="b25_go">Go</string>
+    <string name="b25_open_in_browser">Open in browser</string>
+    <string name="b25_files_edit">Edit</string>
+    <string name="b25_files_find">Find in file</string>
+    <string name="b25_files_go_to_line">Go to line</string>
+    <string name="b25_files_line_number">Line number</string>
+    <string name="b25_files_no_matches">No matches</string>
+    <string name="b25_files_previous_match">Previous match</string>
+    <string name="b25_files_next_match">Next match</string>
+    <string name="b25_files_close_find">Close find</string>
+    <string name="b25_files_close_editor">Close editor</string>
+    <string name="b25_files_unsaved">Unsaved changes</string>
+    <string name="b25_files_contents_of">Contents of %1$s</string>
+    <string name="b25_files_discard_title">Discard changes?</string>
+    <string name="b25_files_discard_message">Your changes to this file are not saved.</string>
+    <string name="b25_files_discard">Discard</string>
+    <string name="b25_files_keep_editing">Keep editing</string>
+    <string name="b25_files_changed_title">This file changed on the computer</string>
+    <string name="b25_files_changed_message">Overwrite it with your text, or discard your text and use the version on the computer.</string>
+    <string name="b25_files_changed_locked">It can no longer be edited here. Copy your text before you close the editor.</string>
+    <string name="b25_files_overwrite">Overwrite</string>
+    <string name="b25_files_use_latest">Use the computer’s version</string>
+    <string name="b25_files_deleted_title">This file was deleted on the computer</string>
+    <string name="b25_files_deleted_message">Create it again with your text, or keep editing.</string>
+    <string name="b25_files_create_again">Create again</string>
+    <string name="b25_git_search_branches">Search branches</string>
+    <string name="b25_git_no_matching_branches">No matching branches</string>
+    <string name="b25_git_remote_branches">Remote branches</string>
+    <string name="b25_git_no_remote_branches">No other remote branches</string>
+    <string name="b25_git_branch_remote">Only on the remote. Checking it out makes a local branch.</string>
+    <string name="b25_git_pr_title">Title</string>
+    <string name="b25_git_pr_description">Description</string>
+    <string name="b25_git_pr_base">Base branch</string>
+    <string name="b25_git_pr_generated">Written for you if empty</string>
+    <string name="b25_git_pr_base_default">Default branch</string>
+    <string name="b25_git_pr_draft">Create as draft</string>
+    <string name="b25_git_pr_create">Push and create</string>
+    <string name="b25_git_publish">Publish to GitHub</string>
+    <string name="b25_git_publish_hint">Create a GitHub repository and push this folder to it.</string>
+    <string name="b25_git_publish_unfinished">Publishing stopped half way. Resume it.</string>
+    <string name="b25_git_publish_checking">Checking the GitHub account…</string>
+    <string name="b25_git_publish_sign_in">This computer is not signed in to GitHub. Sign in there first.</string>
+    <string name="b25_git_publish_account">GitHub account %1$s</string>
+    <string name="b25_git_publish_repository">Repository</string>
+    <string name="b25_git_publish_private">Private repository</string>
+    <string name="b25_git_publish_action">Publish</string>
+    <string name="b25_git_publishing">Publishing…</string>
+    <string name="b25_git_publish_resume">Resume publishing</string>
+    <string name="b25_git_published">Repository published</string>
+    <string name="b25_git_published_no_commit">There is no commit to push yet. Commit, then push.</string>
+    <string-array name="b25_pr_source" translatable="false">
+        <item>\u0020approved</item>
+        <item>\u0020commented</item>
+        <item>\u0020requested changes</item>
+        <item>\u0020started a discussion</item>
+        <item>#{0} · Offline</item>
+        <item>1 changed file</item>
+        <item>1 file</item>
+        <item>1 stop</item>
+        <item>1 test file hidden</item>
+        <item>1 visible file</item>
+        <item>A contract to check</item>
+        <item>A product call</item>
+        <item>A risk to judge</item>
+        <item>A tradeoff to weigh</item>
+        <item>Action required</item>
+        <item>Activity</item>
+        <item>Activity isn\'t available on this host.</item>
+        <item>Activity type, {0*}</item>
+        <item>Add a reaction</item>
+        <item>Add comment</item>
+        <item>Add labels</item>
+        <item>Add the commits as they are. Needs the branch to contain the base.</item>
+        <item>Add the commits without a merge commit.</item>
+        <item>Address feedback</item>
+        <item>All activity</item>
+        <item>All checks passed</item>
+        <item>Allow edits from maintainers</item>
+        <item>Allow this merge request\'s workflows to run? Review the workflow changes first.</item>
+        <item>Allow this pull request\'s workflows to run? Review the workflow changes first.</item>
+        <item>An accessibility call</item>
+        <item>An agent is reading the change and writing the tour. You can leave and come back when it\'s ready.</item>
+        <item>Approve workflows</item>
+        <item>Approved</item>
+        <item>Approved before the latest commit</item>
+        <item>Approved by {0}</item>
+        <item>Archived thread</item>
+        <item>Ask a question</item>
+        <item>Attachments</item>
+        <item>Auto-merge pending</item>
+        <item>Auto-merge pending ({0*})</item>
+        <item>Awaiting review</item>
+        <item>Base: {0}. Open a layer to review it or merge the stack through that layer.</item>
+        <item>Bot comments</item>
+        <item>Branch</item>
+        <item>Branch, {0*}</item>
+        <item>Cancelled</item>
+        <item>Changed files</item>
+        <item>Changes requested</item>
+        <item>Checked</item>
+        <item>Checking for a saved guide…</item>
+        <item>Checking stack membership…</item>
+        <item>Checking stack…</item>
+        <item>Checks completed</item>
+        <item>Checks need attention</item>
+        <item>Checks running</item>
+        <item>Checks, {0*}</item>
+        <item>Close merge request</item>
+        <item>Close pull request</item>
+        <item>Close this merge request without merging its changes?</item>
+        <item>Close this pull request without merging its changes?</item>
+        <item>Closed</item>
+        <item>Code</item>
+        <item>Collapse description</item>
+        <item>Collapsed</item>
+        <item>Combine the commits into one commit.</item>
+        <item>Commented</item>
+        <item>Comments</item>
+        <item>Commits</item>
+        <item>Conflicts with {0}</item>
+        <item>Context</item>
+        <item>Continue thread</item>
+        <item>Convert to draft</item>
+        <item>Copy base branch {0}</item>
+        <item>Copy head branch {0}</item>
+        <item>Copy link</item>
+        <item>Could not refresh guide</item>
+        <item>Could not save maintainer access</item>
+        <item>Could not save the description</item>
+        <item>Could not start the review guide.</item>
+        <item>Could not write guide</item>
+        <item>Couldn\'t check stack membership. Refresh before merging.</item>
+        <item>Couldn\'t complete the merge action</item>
+        <item>Couldn\'t load this merge request</item>
+        <item>Couldn\'t load this pull request</item>
+        <item>Couldn\'t open a thread</item>
+        <item>Couldn\'t save the reaction</item>
+        <item>Couldn\'t update this merge request</item>
+        <item>Couldn\'t update this pull request</item>
+        <item>Create a merge commit</item>
+        <item>Create revert merge request</item>
+        <item>Create revert pull request</item>
+        <item>Current</item>
+        <item>Delete branch</item>
+        <item>Delete {0} from {1}? Local branches and worktrees are not changed.</item>
+        <item>Deleting…</item>
+        <item>Description</item>
+        <item>Disable auto-merge</item>
+        <item>Disable auto-merge?</item>
+        <item>Discussion</item>
+        <item>Discussion reply</item>
+        <item>Docs</item>
+        <item>Draft</item>
+        <item>Edit</item>
+        <item>Edit comment</item>
+        <item>Edit description</item>
+        <item>Edit labels</item>
+        <item>Edit title</item>
+        <item>Enable auto-merge</item>
+        <item>Enable auto-merge?</item>
+        <item>End of guide</item>
+        <item>Excerpts are hidden until the guide is rewritten for the current head.</item>
+        <item>Expand description</item>
+        <item>Expanded</item>
+        <item>Explain this MR</item>
+        <item>Explain this PR</item>
+        <item>Failed</item>
+        <item>Fast-forward merge</item>
+        <item>Filter activity, {0} hidden</item>
+        <item>Filter review files</item>
+        <item>Finish review</item>
+        <item>Finish tour</item>
+        <item>Fix failing checks</item>
+        <item>Generated</item>
+        <item>Get a tour of the change, with code excerpts and notes on what needs a closer look.</item>
+        <item>Guide</item>
+        <item>Guide options</item>
+        <item>Has conflicts</item>
+        <item>Hide test files</item>
+        <item>Keep the commits and add a merge commit.</item>
+        <item>Load more files</item>
+        <item>Load more replies</item>
+        <item>Loading changed files</item>
+        <item>Loading guide…</item>
+        <item>Loading pull request details</item>
+        <item>Loading stop…</item>
+        <item>Loading {0}…</item>
+        <item>Loading…</item>
+        <item>MR agent actions</item>
+        <item>Maintainers can push to this branch. If your fork has workflows, this can also give access to its secrets.</item>
+        <item>Mark every layer being merged ready for review.</item>
+        <item>Mark ready for review</item>
+        <item>Mark this draft ready for review before merging.</item>
+        <item>Merge</item>
+        <item>Merge #{0} into {1} using {2*}.</item>
+        <item>Merge #{0} using {1*} when its requirements are met. This may happen immediately.</item>
+        <item>Merge merge request</item>
+        <item>Merge options</item>
+        <item>Merge pull request</item>
+        <item>Merge request status, {0*}</item>
+        <item>Merge unavailable</item>
+        <item>Merge {0} into {1} using {2*}. Layers above #{3} stay open.</item>
+        <item>Merge {0} stack layers?</item>
+        <item>Merged</item>
+        <item>Mocks</item>
+        <item>More actions</item>
+        <item>More activity is available on the provider.</item>
+        <item>Neutral</item>
+        <item>New changes since this guide</item>
+        <item>Newest</item>
+        <item>Newest first</item>
+        <item>Next stop</item>
+        <item>Next · {0} of {1}</item>
+        <item>No activity matches these filters.</item>
+        <item>No checks reported</item>
+        <item>No checks reported.</item>
+        <item>No conflicts</item>
+        <item>No conflicts with {0}</item>
+        <item>No description provided.</item>
+        <item>No non-test files loaded yet</item>
+        <item>No text changes available.</item>
+        <item>None assigned</item>
+        <item>Not reported</item>
+        <item>Notes on this stop</item>
+        <item>Oldest</item>
+        <item>Oldest first</item>
+        <item>Only test files changed</item>
+        <item>Open</item>
+        <item>Open a new merge request that reverses these changes?</item>
+        <item>Open a new pull request that reverses these changes?</item>
+        <item>Open attachment {0}</item>
+        <item>Open checks on provider</item>
+        <item>Open on {0*}</item>
+        <item>Open resolved discussion in {0*}</item>
+        <item>Open unresolved discussion in {0*}</item>
+        <item>Open {0} at line {1} in full diff</item>
+        <item>Outdated</item>
+        <item>Overview</item>
+        <item>PR agent actions</item>
+        <item>Passed</item>
+        <item>Pending</item>
+        <item>Posting…</item>
+        <item>Pull request status, {0*}</item>
+        <item>Questions to consider</item>
+        <item>Read-only connection</item>
+        <item>Rebase</item>
+        <item>Rebase and merge</item>
+        <item>Reconnect or ask someone with write access to retry.</item>
+        <item>Reconnect to delete this branch.</item>
+        <item>Reconnect to merge</item>
+        <item>Reconnect to merge.</item>
+        <item>Refresh the stack before merging.</item>
+        <item>Refresh the stack to load its latest revisions before merging.</item>
+        <item>Renamed from {0}</item>
+        <item>Reopen merge request</item>
+        <item>Reopen pull request</item>
+        <item>Reopen the closed layers before merging this stack.</item>
+        <item>Reopen this merge request before merging.</item>
+        <item>Reopen this merge request?</item>
+        <item>Reopen this pull request before merging.</item>
+        <item>Reopen this pull request?</item>
+        <item>Reply</item>
+        <item>Reply posted.</item>
+        <item>Reply…</item>
+        <item>Repository root</item>
+        <item>Request a review</item>
+        <item>Request review</item>
+        <item>Resolve</item>
+        <item>Resolve conflicts</item>
+        <item>Resolve conflicts to merge</item>
+        <item>Resolve the branch conflicts before merging.</item>
+        <item>Resolved</item>
+        <item>Resolved or dismissed</item>
+        <item>Retry loading files</item>
+        <item>Retry stack lookup</item>
+        <item>Review guide</item>
+        <item>Review guides are disabled for this server.</item>
+        <item>Reviews</item>
+        <item>Reviews approved</item>
+        <item>Rewrite guide</item>
+        <item>Rewriting guide</item>
+        <item>Rewriting…</item>
+        <item>Saving…</item>
+        <item>Settled thread</item>
+        <item>Settled: {0}</item>
+        <item>Share…</item>
+        <item>Show less</item>
+        <item>Show more</item>
+        <item>Show test files</item>
+        <item>Skipped</item>
+        <item>Squash</item>
+        <item>Squash and merge</item>
+        <item>Stack</item>
+        <item>Stack, {0} of {1}</item>
+        <item>Stack, {0} of {1}, showing saved stack</item>
+        <item>Start a new thread</item>
+        <item>Start tour</item>
+        <item>Started {0}</item>
+        <item>Starting work from this MR requires source control write access.</item>
+        <item>Starting work from this PR requires source control write access.</item>
+        <item>Stop the provider from automatically merging this merge request.</item>
+        <item>Stop the provider from automatically merging this pull request.</item>
+        <item>Stop {0}</item>
+        <item>Stop {0}: {1}</item>
+        <item>Submit review</item>
+        <item>Submit review · {0}</item>
+        <item>Test files are hidden from this review.</item>
+        <item>Test files included</item>
+        <item>Tests</item>
+        <item>The provider could not complete this action.</item>
+        <item>There are no open layers to merge through this merge request.</item>
+        <item>There are no open layers to merge through this pull request.</item>
+        <item>This discussion is no longer available.</item>
+        <item>This environment can display stacks but cannot merge them.</item>
+        <item>This environment connection is read-only.</item>
+        <item>This guide was rewritten. Go back to start the new tour.</item>
+        <item>This merge request has been merged.</item>
+        <item>This merge request is no longer in the stack. Refresh it.</item>
+        <item>This provider does not support merging here.</item>
+        <item>This provider\'s stacks can\'t be merged from here. Merge the lowest open layer first.</item>
+        <item>This pull request has been merged.</item>
+        <item>This pull request is no longer in the stack. Refresh it.</item>
+        <item>This repository has no available merge methods.</item>
+        <item>Try again</item>
+        <item>Try again in a moment.</item>
+        <item>Try again.</item>
+        <item>Unavailable</item>
+        <item>Unchecked</item>
+        <item>Unknown author</item>
+        <item>Unknown reviewer</item>
+        <item>Unresolve</item>
+        <item>Unresolved</item>
+        <item>Up to date</item>
+        <item>Update branch</item>
+        <item>Update with merge</item>
+        <item>Update with rebase</item>
+        <item>Updated {0} ago</item>
+        <item>Updating…</item>
+        <item>View commit {0}, {1}</item>
+        <item>View diff for {0}, {1} additions, {2} deletions</item>
+        <item>View diff for {0}, {1} additions, {2} deletions, viewed</item>
+        <item>View file diff</item>
+        <item>View reviewers on provider</item>
+        <item>Watch MR</item>
+        <item>Watch PR</item>
+        <item>Word wrap</item>
+        <item>Work on MR</item>
+        <item>Work on PR</item>
+        <item>Working…</item>
+        <item>Write guide</item>
+        <item>Writing a guide requires a connection and write access.</item>
+        <item>Writing guide…</item>
+        <item>You</item>
+        <item>You can keep reading this guide while the agent writes the update.</item>
+        <item>You can read the previous guide, or rewrite it for the latest changes.</item>
+        <item>Your account cannot merge this merge request.</item>
+        <item>Your account cannot merge this pull request.</item>
+        <item>behind {0}</item>
+        <item>merge request</item>
+        <item>source control</item>
+        <item>the overview</item>
+        <item>through 1 file</item>
+        <item>through {0} files</item>
+        <item>thumbs down</item>
+        <item>thumbs up</item>
+        <item>{0} and {1}</item>
+        <item>{0} approved</item>
+        <item>{0} awaiting action</item>
+        <item>{0} behind {1}</item>
+        <item>{0} changed files</item>
+        <item>{0} check failing</item>
+        <item>{0} checks failing</item>
+        <item>{0} completed</item>
+        <item>{0} files</item>
+        <item>{0} hidden</item>
+        <item>{0} need attention</item>
+        <item>{0} needs attention</item>
+        <item>{0} of {1}</item>
+        <item>{0} of {1} passed</item>
+        <item>{0} pending</item>
+        <item>{0} reacted with {1*} emoji</item>
+        <item>{0} reviewer</item>
+        <item>{0} reviewers</item>
+        <item>{0*} stack ({1})</item>
+        <item>{0} stops</item>
+        <item>{0} test files hidden</item>
+        <item>{0} viewed</item>
+        <item>{0} visible files</item>
+        <item>{0} waiting for approval</item>
+        <item>{0*} · auto-merge off</item>
+        <item>{0*} · auto-merge on</item>
+        <item>{0}, Review requested</item>
+        <item>{0}:{1}–{2} is not in the loaded diff.</item>
+    </string-array>
+    <string-array name="b25_pr_text">
+        <item>\u0020approved</item>
+        <item>\u0020commented</item>
+        <item>\u0020requested changes</item>
+        <item>\u0020started a discussion</item>
+        <item>#{0} · Offline</item>
+        <item>1 changed file</item>
+        <item>1 file</item>
+        <item>1 stop</item>
+        <item>1 test file hidden</item>
+        <item>1 visible file</item>
+        <item>A contract to check</item>
+        <item>A product call</item>
+        <item>A risk to judge</item>
+        <item>A tradeoff to weigh</item>
+        <item>Action required</item>
+        <item>Activity</item>
+        <item>Activity isn\'t available on this host.</item>
+        <item>Activity type, {0}</item>
+        <item>Add a reaction</item>
+        <item>Add comment</item>
+        <item>Add labels</item>
+        <item>Add the commits as they are. Needs the branch to contain the base.</item>
+        <item>Add the commits without a merge commit.</item>
+        <item>Address feedback</item>
+        <item>All activity</item>
+        <item>All checks passed</item>
+        <item>Allow edits from maintainers</item>
+        <item>Allow this merge request\'s workflows to run? Review the workflow changes first.</item>
+        <item>Allow this pull request\'s workflows to run? Review the workflow changes first.</item>
+        <item>An accessibility call</item>
+        <item>An agent is reading the change and writing the tour. You can leave and come back when it\'s ready.</item>
+        <item>Approve workflows</item>
+        <item>Approved</item>
+        <item>Approved before the latest commit</item>
+        <item>Approved by {0}</item>
+        <item>Archived thread</item>
+        <item>Ask a question</item>
+        <item>Attachments</item>
+        <item>Auto-merge pending</item>
+        <item>Auto-merge pending ({0})</item>
+        <item>Awaiting review</item>
+        <item>Base: {0}. Open a layer to review it or merge the stack through that layer.</item>
+        <item>Bot comments</item>
+        <item>Branch</item>
+        <item>Branch, {0}</item>
+        <item>Cancelled</item>
+        <item>Changed files</item>
+        <item>Changes requested</item>
+        <item>Checked</item>
+        <item>Checking for a saved guide…</item>
+        <item>Checking stack membership…</item>
+        <item>Checking stack…</item>
+        <item>Checks completed</item>
+        <item>Checks need attention</item>
+        <item>Checks running</item>
+        <item>Checks, {0}</item>
+        <item>Close merge request</item>
+        <item>Close pull request</item>
+        <item>Close this merge request without merging its changes?</item>
+        <item>Close this pull request without merging its changes?</item>
+        <item>Closed</item>
+        <item>Code</item>
+        <item>Collapse description</item>
+        <item>Collapsed</item>
+        <item>Combine the commits into one commit.</item>
+        <item>Commented</item>
+        <item>Comments</item>
+        <item>Commits</item>
+        <item>Conflicts with {0}</item>
+        <item>Context</item>
+        <item>Continue thread</item>
+        <item>Convert to draft</item>
+        <item>Copy base branch {0}</item>
+        <item>Copy head branch {0}</item>
+        <item>Copy link</item>
+        <item>Could not refresh guide</item>
+        <item>Could not save maintainer access</item>
+        <item>Could not save the description</item>
+        <item>Could not start the review guide.</item>
+        <item>Could not write guide</item>
+        <item>Couldn\'t check stack membership. Refresh before merging.</item>
+        <item>Couldn\'t complete the merge action</item>
+        <item>Couldn\'t load this merge request</item>
+        <item>Couldn\'t load this pull request</item>
+        <item>Couldn\'t open a thread</item>
+        <item>Couldn\'t save the reaction</item>
+        <item>Couldn\'t update this merge request</item>
+        <item>Couldn\'t update this pull request</item>
+        <item>Create a merge commit</item>
+        <item>Create revert merge request</item>
+        <item>Create revert pull request</item>
+        <item>Current</item>
+        <item>Delete branch</item>
+        <item>Delete {0} from {1}? Local branches and worktrees are not changed.</item>
+        <item>Deleting…</item>
+        <item>Description</item>
+        <item>Disable auto-merge</item>
+        <item>Disable auto-merge?</item>
+        <item>Discussion</item>
+        <item>Discussion reply</item>
+        <item>Docs</item>
+        <item>Draft</item>
+        <item>Edit</item>
+        <item>Edit comment</item>
+        <item>Edit description</item>
+        <item>Edit labels</item>
+        <item>Edit title</item>
+        <item>Enable auto-merge</item>
+        <item>Enable auto-merge?</item>
+        <item>End of guide</item>
+        <item>Excerpts are hidden until the guide is rewritten for the current head.</item>
+        <item>Expand description</item>
+        <item>Expanded</item>
+        <item>Explain this MR</item>
+        <item>Explain this PR</item>
+        <item>Failed</item>
+        <item>Fast-forward merge</item>
+        <item>Filter activity, {0} hidden</item>
+        <item>Filter review files</item>
+        <item>Finish review</item>
+        <item>Finish tour</item>
+        <item>Fix failing checks</item>
+        <item>Generated</item>
+        <item>Get a tour of the change, with code excerpts and notes on what needs a closer look.</item>
+        <item>Guide</item>
+        <item>Guide options</item>
+        <item>Has conflicts</item>
+        <item>Hide test files</item>
+        <item>Keep the commits and add a merge commit.</item>
+        <item>Load more files</item>
+        <item>Load more replies</item>
+        <item>Loading changed files</item>
+        <item>Loading guide…</item>
+        <item>Loading pull request details</item>
+        <item>Loading stop…</item>
+        <item>Loading {0}…</item>
+        <item>Loading…</item>
+        <item>MR agent actions</item>
+        <item>Maintainers can push to this branch. If your fork has workflows, this can also give access to its secrets.</item>
+        <item>Mark every layer being merged ready for review.</item>
+        <item>Mark ready for review</item>
+        <item>Mark this draft ready for review before merging.</item>
+        <item>Merge</item>
+        <item>Merge #{0} into {1} using {2}.</item>
+        <item>Merge #{0} using {1} when its requirements are met. This may happen immediately.</item>
+        <item>Merge merge request</item>
+        <item>Merge options</item>
+        <item>Merge pull request</item>
+        <item>Merge request status, {0}</item>
+        <item>Merge unavailable</item>
+        <item>Merge {0} into {1} using {2}. Layers above #{3} stay open.</item>
+        <item>Merge {0} stack layers?</item>
+        <item>Merged</item>
+        <item>Mocks</item>
+        <item>More actions</item>
+        <item>More activity is available on the provider.</item>
+        <item>Neutral</item>
+        <item>New changes since this guide</item>
+        <item>Newest</item>
+        <item>Newest first</item>
+        <item>Next stop</item>
+        <item>Next · {0} of {1}</item>
+        <item>No activity matches these filters.</item>
+        <item>No checks reported</item>
+        <item>No checks reported.</item>
+        <item>No conflicts</item>
+        <item>No conflicts with {0}</item>
+        <item>No description provided.</item>
+        <item>No non-test files loaded yet</item>
+        <item>No text changes available.</item>
+        <item>None assigned</item>
+        <item>Not reported</item>
+        <item>Notes on this stop</item>
+        <item>Oldest</item>
+        <item>Oldest first</item>
+        <item>Only test files changed</item>
+        <item>Open</item>
+        <item>Open a new merge request that reverses these changes?</item>
+        <item>Open a new pull request that reverses these changes?</item>
+        <item>Open attachment {0}</item>
+        <item>Open checks on provider</item>
+        <item>Open on {0}</item>
+        <item>Open resolved discussion in {0}</item>
+        <item>Open unresolved discussion in {0}</item>
+        <item>Open {0} at line {1} in full diff</item>
+        <item>Outdated</item>
+        <item>Overview</item>
+        <item>PR agent actions</item>
+        <item>Passed</item>
+        <item>Pending</item>
+        <item>Posting…</item>
+        <item>Pull request status, {0}</item>
+        <item>Questions to consider</item>
+        <item>Read-only connection</item>
+        <item>Rebase</item>
+        <item>Rebase and merge</item>
+        <item>Reconnect or ask someone with write access to retry.</item>
+        <item>Reconnect to delete this branch.</item>
+        <item>Reconnect to merge</item>
+        <item>Reconnect to merge.</item>
+        <item>Refresh the stack before merging.</item>
+        <item>Refresh the stack to load its latest revisions before merging.</item>
+        <item>Renamed from {0}</item>
+        <item>Reopen merge request</item>
+        <item>Reopen pull request</item>
+        <item>Reopen the closed layers before merging this stack.</item>
+        <item>Reopen this merge request before merging.</item>
+        <item>Reopen this merge request?</item>
+        <item>Reopen this pull request before merging.</item>
+        <item>Reopen this pull request?</item>
+        <item>Reply</item>
+        <item>Reply posted.</item>
+        <item>Reply…</item>
+        <item>Repository root</item>
+        <item>Request a review</item>
+        <item>Request review</item>
+        <item>Resolve</item>
+        <item>Resolve conflicts</item>
+        <item>Resolve conflicts to merge</item>
+        <item>Resolve the branch conflicts before merging.</item>
+        <item>Resolved</item>
+        <item>Resolved or dismissed</item>
+        <item>Retry loading files</item>
+        <item>Retry stack lookup</item>
+        <item>Review guide</item>
+        <item>Review guides are disabled for this server.</item>
+        <item>Reviews</item>
+        <item>Reviews approved</item>
+        <item>Rewrite guide</item>
+        <item>Rewriting guide</item>
+        <item>Rewriting…</item>
+        <item>Saving…</item>
+        <item>Settled thread</item>
+        <item>Settled: {0}</item>
+        <item>Share…</item>
+        <item>Show less</item>
+        <item>Show more</item>
+        <item>Show test files</item>
+        <item>Skipped</item>
+        <item>Squash</item>
+        <item>Squash and merge</item>
+        <item>Stack</item>
+        <item>Stack, {0} of {1}</item>
+        <item>Stack, {0} of {1}, showing saved stack</item>
+        <item>Start a new thread</item>
+        <item>Start tour</item>
+        <item>Started {0}</item>
+        <item>Starting work from this MR requires source control write access.</item>
+        <item>Starting work from this PR requires source control write access.</item>
+        <item>Stop the provider from automatically merging this merge request.</item>
+        <item>Stop the provider from automatically merging this pull request.</item>
+        <item>Stop {0}</item>
+        <item>Stop {0}: {1}</item>
+        <item>Submit review</item>
+        <item>Submit review · {0}</item>
+        <item>Test files are hidden from this review.</item>
+        <item>Test files included</item>
+        <item>Tests</item>
+        <item>The provider could not complete this action.</item>
+        <item>There are no open layers to merge through this merge request.</item>
+        <item>There are no open layers to merge through this pull request.</item>
+        <item>This discussion is no longer available.</item>
+        <item>This environment can display stacks but cannot merge them.</item>
+        <item>This environment connection is read-only.</item>
+        <item>This guide was rewritten. Go back to start the new tour.</item>
+        <item>This merge request has been merged.</item>
+        <item>This merge request is no longer in the stack. Refresh it.</item>
+        <item>This provider does not support merging here.</item>
+        <item>This provider\'s stacks can\'t be merged from here. Merge the lowest open layer first.</item>
+        <item>This pull request has been merged.</item>
+        <item>This pull request is no longer in the stack. Refresh it.</item>
+        <item>This repository has no available merge methods.</item>
+        <item>Try again</item>
+        <item>Try again in a moment.</item>
+        <item>Try again.</item>
+        <item>Unavailable</item>
+        <item>Unchecked</item>
+        <item>Unknown author</item>
+        <item>Unknown reviewer</item>
+        <item>Unresolve</item>
+        <item>Unresolved</item>
+        <item>Up to date</item>
+        <item>Update branch</item>
+        <item>Update with merge</item>
+        <item>Update with rebase</item>
+        <item>Updated {0} ago</item>
+        <item>Updating…</item>
+        <item>View commit {0}, {1}</item>
+        <item>View diff for {0}, {1} additions, {2} deletions</item>
+        <item>View diff for {0}, {1} additions, {2} deletions, viewed</item>
+        <item>View file diff</item>
+        <item>View reviewers on provider</item>
+        <item>Watch MR</item>
+        <item>Watch PR</item>
+        <item>Word wrap</item>
+        <item>Work on MR</item>
+        <item>Work on PR</item>
+        <item>Working…</item>
+        <item>Write guide</item>
+        <item>Writing a guide requires a connection and write access.</item>
+        <item>Writing guide…</item>
+        <item>You</item>
+        <item>You can keep reading this guide while the agent writes the update.</item>
+        <item>You can read the previous guide, or rewrite it for the latest changes.</item>
+        <item>Your account cannot merge this merge request.</item>
+        <item>Your account cannot merge this pull request.</item>
+        <item>behind {0}</item>
+        <item>merge request</item>
+        <item>source control</item>
+        <item>the overview</item>
+        <item>through 1 file</item>
+        <item>through {0} files</item>
+        <item>thumbs down</item>
+        <item>thumbs up</item>
+        <item>{0} and {1}</item>
+        <item>{0} approved</item>
+        <item>{0} awaiting action</item>
+        <item>{0} behind {1}</item>
+        <item>{0} changed files</item>
+        <item>{0} check failing</item>
+        <item>{0} checks failing</item>
+        <item>{0} completed</item>
+        <item>{0} files</item>
+        <item>{0} hidden</item>
+        <item>{0} need attention</item>
+        <item>{0} needs attention</item>
+        <item>{0} of {1}</item>
+        <item>{0} of {1} passed</item>
+        <item>{0} pending</item>
+        <item>{0} reacted with {1} emoji</item>
+        <item>{0} reviewer</item>
+        <item>{0} reviewers</item>
+        <item>{0} stack ({1})</item>
+        <item>{0} stops</item>
+        <item>{0} test files hidden</item>
+        <item>{0} viewed</item>
+        <item>{0} visible files</item>
+        <item>{0} waiting for approval</item>
+        <item>{0} · auto-merge off</item>
+        <item>{0} · auto-merge on</item>
+        <item>{0}, Review requested</item>
+        <item>{0}:{1}–{2} is not in the loaded diff.</item>
+    </string-array>
+</resources>

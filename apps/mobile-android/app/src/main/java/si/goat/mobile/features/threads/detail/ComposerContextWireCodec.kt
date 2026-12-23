@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.threads.composer.ComposerInlineTokens
 import java.net.URLDecoder
 import java.net.URLEncoder
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -118,7 +119,8 @@ object ComposerContextWireCodec {
         rawThreadId: String,
         remoteHostNodeId: String? = null,
     ): String {
-        val label = escapeReadableLabel(title.ifBlank { rawThreadId })
+        // A backtick would make the link look like code, and the reference would be lost. Every reader takes 200 characters.
+        val label = escapeReadableLabel(title.ifBlank { rawThreadId }.replace('`', '\'').trim().take(MAX_CONTEXT_LABEL_CHARS))
         val safeId = encodeUriSegment(rawThreadId.trim())
         val host = remoteHostNodeId?.trim()?.takeIf { it.isNotEmpty() }
         return if (host != null) {
@@ -199,9 +201,11 @@ object ComposerContextWireCodec {
             ordered.add(sanitized)
         }
 
-        val nonCodeSegments = collectOutsideCodeSegments(text)
-        for (segment in nonCodeSegments) {
-            for (match in APP_LINK_REGEX.findAll(segment)) {
+        // A link quoted as code is an example. One whose own title holds a code span still refers to its thread.
+        val code = ComposerInlineTokens.codeRanges(text)
+        fun isExample(match: MatchResult) = code.any { (from, to) -> from <= match.range.first && match.range.last < to }
+        run {
+            for (match in APP_LINK_REGEX.findAll(text).filterNot(::isExample)) {
                 val label = unescapeReadableLabel(match.groupValues[1])
                 val bundleId = decodeUriSegment(match.groupValues[2]).trim()
                 if (bundleId.isEmpty()) continue
@@ -213,7 +217,7 @@ object ComposerContextWireCodec {
                 )
                 addIfValid(record, "app:$bundleId")
             }
-            for (match in THREAD_LINK_REGEX.findAll(segment)) {
+            for (match in THREAD_LINK_REGEX.findAll(text).filterNot(::isExample)) {
                 val label = unescapeReadableLabel(match.groupValues[1])
                 val rawTarget = match.groupValues[2]
                 val colon = rawTarget.indexOf(':')
@@ -244,6 +248,7 @@ object ComposerContextWireCodec {
             }
         }
 
+        val nonCodeSegments = if (passthroughRecords.isEmpty()) emptyList() else collectOutsideCodeSegments(text)
         for (extra in passthroughRecords) {
             val key = when (extra) {
                 is ComposerContextWireRecord.Tab -> "tab:${extra.tabId}"

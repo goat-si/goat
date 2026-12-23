@@ -24,8 +24,11 @@ type Done = { ok: true; verdict: "confirmed" | "unverifiable" | "suspected_noop"
 type ReadTime = { ms?: number; phases?: { driverMs: number; parseMs: number; renderMs: number; bridgeMs: number } };
 // Observation targetRef, targetGeneration, surfaceGeneration and phases are readable but non-enumerable (lost in spread, JSON and screen.values copies); screen.debug = true makes them enumerable and adds phases.hops to app reads when proxy timing is available.
 // ReadTime (observe, screenshot): host time of the read (driver call or a tab's browser snapshot; tree parsing; rendering; the rest); absent if it would not fit the reply.
-type Shot = { imageRef: string; pixelWidth: number; pixelHeight: number; omitted?: boolean; [k: string]: unknown };
+type Shot = { imageRef: string; pixelWidth: number; pixelHeight: number; sourceWidth?: number; sourceHeight?: number; scale?: number; crop?: Rect; hash?: string; unchanged?: string; omitted?: boolean; [k: string]: unknown };
+type Rect = { x: number; y: number; width: number; height: number }; type ShotOptions = { scale?: number; crop?: Rect; detail?: "auto" | "high"; format?: "png" | "jpeg"; quality?: number; dedupe?: boolean };
 // The picture returns as an image beside the cell's JSON under its imageRef; [x, y] count its pixels from the top-left. omitted: over the cell's image limit.
+// ShotOptions: scale 0.1-2 (delivered pixels per CSS pixel or window point); crop in CSS viewport pixels or window points; long edge 1280, or 2048 with detail "high"; dedupe: a picture you already have comes back as unchanged, without bytes.
+// [x, y] is a pixel of the latest picture as delivered, scaled or cropped too: never convert it. sourceWidth/sourceHeight: the captured pixels it shows.
 // A key (option, query or tab condition) a method below does not take is refused unsent (invalid_argument), naming those it takes.
 // Diagnostic value: observed evidence and window reports when available.
 // confirmed: the effect is proven. unverifiable: sent, its effect unproven and maybe already done,
@@ -55,8 +58,8 @@ interface Observation extends ReadTime { ref(n: number): ElementHandle; effect?:
 interface TargetBase { kind: "app" | "tab"; identity: string; environment: string; generation: number;
   owner?: string; // tabs: agent, unclaimed or human; profile and privacy too when the host knows them
   capabilities: string[]; note?: string; // note: GOAT's own notes for this app or site
-  observe(o?: { diff?: boolean; screenshot?: boolean; interactiveOnly?: boolean }): Promise<Observation>; // a diff after the first; app numbers from the latest full read stay valid until rows are added, removed or renumbered, then apply diffs and use the latest observation, or diff: false for the whole tree
-  screenshot(): Promise<ReadTime & Shot>; // tabs: the image of observe({ screenshot: true }), no options; element numbers then need a new observe()
+  observe(o?: { diff?: boolean; screenshot?: boolean | ShotOptions; interactiveOnly?: boolean }): Promise<Observation>; // a diff after the first; app numbers from the latest full read stay valid until rows are added, removed or renumbered, then apply diffs and use the latest observation, or diff: false for the whole tree
+  screenshot(o?: ShotOptions): Promise<ReadTime & Shot>; // tabs: element numbers then need a new observe()
   click(t: Target, o?: { button?: "right"; count?: number; send?: boolean; timeoutMs?: number; checked?: boolean; action?: "press" | "show_menu" | "pick" | "confirm" | "cancel" | "open" | "show_alternate_ui" | "show_default_ui" | string; modifiers?: ("cmd" | "shift" | "alt" | "ctrl")[]; verify?: boolean }): Promise<Done>; // tabs: count 1, 2 or 3; tabs only: timeoutMs waits for the target (5 s), checked sets a checkbox, radio or switch, clicking only when it differs; apps only: action. Tab verify adds diagnostics without extra reads. App verify: true reads the window list before and after the input, beside a read of the acted element when a unique label with text or selection names it; with no new window it relists up to 3 more times, 100 ms apart (4 for one that opens or closes a window). Element changes are evidence only; a window proven opened or closed confirms. A suspected_noop right after a whole observe gets one more window read whose changed rows confirm it (never a close); that read replaces earlier numbers
   type(text: string, t?: Target, o?: { send?: boolean; verify?: boolean }): Promise<Done>; // verify: as on click
   press(key: string, t?: Target, o?: { send?: boolean; verify?: boolean; holdMs?: number; delivery_mode?: "foreground" }): Promise<Done>; // "Enter", "cmd+a"; apps focus the target, tabs click it first; apps only: holdMs 0..30000 (driver support), foreground after a non-menu backgroundUnavailable refusal, not with send
@@ -139,6 +142,7 @@ export const screenTargetApi = (surfaces: {
     "declare const screen: {",
     ...(app ? [SCREEN_APP] : []),
     ...(tab ? [SCREEN_TAB] : []),
+    "  contactSheet(shots: Shot[] | { shot: Shot; label?: string }[] | Record<string, Shot>, o?: { columns?: number; cellWidth?: number; maxWidth?: number }): Promise<Shot>; // up to 16 screenshots of this cell as one labeled picture (width 1280, at most 2048); return it alone to compare states or widths. Its pixels cannot be clicked",
     "  discover(): Promise<{ apps: unknown; windows: unknown; tabs: unknown; unavailable: object }>; // app and window rows another thread now uses carry inUse: true and holderThreadId (it may have just finished); holdersUnknown: true: some rows were not checked",
     "  state: object; // state values survive later turns until reset; targets survive cells of one turn, but targets must be bound again each turn; rebinding the same unmoved window returns the same target within a turn. A refused stale target names why and the call to bind it again.",
     "  debug: boolean; // initially false",

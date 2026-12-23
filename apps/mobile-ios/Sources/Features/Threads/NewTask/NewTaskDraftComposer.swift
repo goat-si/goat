@@ -280,11 +280,11 @@ struct NewTaskDraftComposer: View {
         return VoiceDraftEndpoint(
             read: {
                 let cursor = store.isShown(owner) ? composerCursor : (viewModel.composerText as NSString).length
-                return VoiceDraftSnapshot(ownerKey: owner, text: viewModel.composerText, selectionStart: cursor, selectionEnd: cursor, revision: 0)
+                return NewTaskDictationCaret.snapshot(owner: owner, text: viewModel.composerText, cursorUTF16: cursor)
             },
             commit: { text, cursor in
                 guard store.isShown(owner) else { return viewModel.composerText = text }
-                commitTranscript(text, cursor)
+                commitTranscript(text, NewTaskDictationCaret.utf16Offset(in: text, afterCharacters: cursor))
             }
         )
     }

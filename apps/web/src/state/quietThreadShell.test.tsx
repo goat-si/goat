@@ -17,7 +17,7 @@ import { TimelineRowCtx, type TimelineRowSharedState } from "../components/chat/
 import { deriveMessagesTimelineRows, type MessagesTimelineRow } from "../components/chat/MessagesTimeline.logic.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../session-logic.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { projectGoat2Thread } from "../timeline/projectThread.ts";
+import { projectGoat2Thread } from "../timeline/testing/projectGoat2Thread.ts";
 import { readThreadShell, useQuietThreadShell } from "./entities.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;

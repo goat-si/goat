@@ -36,6 +36,7 @@ public final class SettingsMachineDetailViewModel {
     @ObservationIgnored private let onSetAsHub: (@MainActor (String) async throws -> Void)?
     @ObservationIgnored private let memoryReachable: Bool
     @ObservationIgnored private let overridesStore: SettingsMachineDeviceOverridesStore?
+    @ObservationIgnored private let versionService: (any SettingsMachineVersionReading)?
     public let skillsModel: SettingsSkillsModel?
     private var loaded = false
     private var records: [SettingsMachineRecord] = []
@@ -52,7 +53,8 @@ public final class SettingsMachineDetailViewModel {
         scope: SettingsScopeStore? = nil,
         scopeMachines: @escaping @MainActor () -> [SettingsMachineRecord] = { [] },
         overridesStore: SettingsMachineDeviceOverridesStore? = nil,
-        skillsService: (any SettingsSkillsServing)? = nil
+        skillsService: (any SettingsSkillsServing)? = nil,
+        versionService: (any SettingsMachineVersionReading)? = nil
     ) {
         self.environmentID = environmentID
         self.client = client
@@ -62,6 +64,7 @@ public final class SettingsMachineDetailViewModel {
         self.onSetAsHub = onSetAsHub
         self.memoryReachable = memoryReachable
         self.providerClient = providerClient
+        self.versionService = versionService ?? providerClient.map(LiveSettingsMachineVersion.init)
         self.scope = scope
         self.scopeMachines = scopeMachines
         self.overridesStore = overridesStore
@@ -101,6 +104,20 @@ public final class SettingsMachineDetailViewModel {
             actionError = SettingsHostErrorText.message(error)
             return
         }
+        async let version: Void = loadGoatVersion(generation)
+        await loadProviders(generation)
+        await version
+    }
+
+    /// Without an answer the row stays out.
+    private func loadGoatVersion(_ generation: Int) async {
+        guard isMachineOnline, showsDirectConnection, let versionService else { return }
+        let version = try? await versionService.goatVersion(environmentID: environmentID)
+        guard generation == loadGeneration, !Task.isCancelled else { return }
+        loadedVersion = version
+    }
+
+    private func loadProviders(_ generation: Int) async {
         guard machine?.isOnline == true, providerConnected, let providerClient else { return }
         do {
             let environment = try await providerClient.loadProviderAccounts(environmentID: environmentID)
@@ -134,7 +151,21 @@ public final class SettingsMachineDetailViewModel {
     public var isMissing: Bool { loaded && machine == nil }
     public var missingCopy: String { SettingsMachineCopy.missing }
     public var title: String { machine?.label ?? SettingsRouteName.settingsEnvironmentDetail.title }
-    public var showsGoatVersion: Bool { false }
+    private var loadedVersion: String?
+    /// Only a paired computer answers this phone about itself.
+    public var goatVersion: String? { isMachineOnline && showsDirectConnection ? loadedVersion : nil }
+    public var showsGoatVersion: Bool { goatVersion != nil }
+
+    private var worktreeClient: (any GoatWorktreeInventoryClientProtocol)? { providerClient as? any GoatWorktreeInventoryClientProtocol }
+    public var showsWorktrees: Bool { isMachineOnline && showsDirectConnection && worktreeClient != nil }
+
+    /// Every worktree of this computer (DevTools/Worktrees).
+    public func makeWorktreeInventory() -> WorktreeInventoryViewModel? {
+        guard showsWorktrees, let worktreeClient else { return nil }
+        return WorktreeInventoryViewModel(
+            client: worktreeClient, environmentID: environmentID, removalClient: providerClient as? any GoatWorktreeRemovalClientProtocol
+        )
+    }
     public var showsProviders: Bool { !providerSignInActions.isEmpty }
     public var showsProviderSection: Bool { showsProviders || !providerStatusRows.isEmpty }
     /// The host refuses this through a relay, and only a paired machine has direct-connection details.

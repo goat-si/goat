@@ -1,4 +1,3 @@
-// Parity-Pair: packages/goat2-client/runtime/state/gitActions.ts
 //! Which pull request and git actions a person can take now, and why the others are blocked.
 //!
 //! Pull request rules are ported from `apps/mobile/src/features/pull-requests/pullRequestActions.ts`

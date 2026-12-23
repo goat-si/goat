@@ -141,6 +141,8 @@ public struct ThreadInlineApprovalCard: Sendable, Equatable, Hashable {
     public let supportsFeedback: Bool
     /// A code cell approval allows this exact call only (RN `singleCallApprovalOptions`, `threadProjection.ts:249-262`).
     public let singleCallOnly: Bool
+    /// The call inside a script that waits, when a script asks.
+    var codeCell: ThreadCodeCellApproval?
 
     public init(
         decisionID: String,
@@ -166,11 +168,13 @@ public struct ThreadInlineApprovalCard: Sendable, Equatable, Hashable {
 
     /// A copy settled with `label`, keeping what the host offered.
     public func resolved(_ label: String) -> ThreadInlineApprovalCard {
-        ThreadInlineApprovalCard(
+        var card = ThreadInlineApprovalCard(
             decisionID: decisionID, title: title, summary: summary, requiresBiometricApproval: requiresBiometricApproval,
             resolutionLabel: label, options: options, canRespond: canRespond, supportsFeedback: supportsFeedback,
             singleCallOnly: singleCallOnly
         )
+        card.codeCell = codeCell
+        return card
     }
 }
 
@@ -415,8 +419,8 @@ public enum ThreadMessageLocalTime: Sendable, Equatable, Hashable {
 
     public var label: String {
         switch self {
-        case .sending: "Sending…"
-        case .now: "Now"
+        case .sending: ThreadDetailCopy.sending()
+        case .now: ThreadDetailCopy.now()
         case .queued(let entry): QueuedMessagePresentation.statusLabel(for: entry, acknowledged: false)
         }
     }

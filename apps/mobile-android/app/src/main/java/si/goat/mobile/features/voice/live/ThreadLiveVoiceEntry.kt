@@ -48,6 +48,10 @@ interface LiveVoiceSessionController {
     fun selectByokProvider(provider: LiveVoiceByokProvider)
     fun saveByokKey(provider: LiveVoiceByokProvider, key: String)
     fun removeByokKey(provider: LiveVoiceByokProvider)
+
+    /** The person left the app or locked the phone. The call stays and its microphone rests. */
+    fun onBackground() = Unit
+    fun onForeground() = Unit
     fun dispose() = Unit
 }
 
@@ -136,58 +140,6 @@ internal class HostLiveVoiceHttpTransport(
     }
 }
 
-internal fun resolveLiveVoiceV2Offer(byokProvider: LiveVoiceByokProvider): LiveV2Offer = when (byokProvider) {
-    LiveVoiceByokProvider.GEMINI -> LiveV2Offer.GeminiPcm(
-        format = LiveV2AudioFormat.PCM16,
-        sampleRateHz = LIVE_VOICE_DEFAULT_CAPTURE_SAMPLE_RATE_HZ,
-    )
-    LiveVoiceByokProvider.GROK -> LiveV2Offer.XaiPcm(
-        format = LiveV2AudioFormat.PCM16,
-        sampleRateHz = LIVE_VOICE_DEFAULT_CAPTURE_SAMPLE_RATE_HZ,
-    )
-    else -> LiveV2Offer.LocalStt(
-        format = LiveV2AudioFormat.PCM16,
-        sampleRateHz = LIVE_VOICE_DEFAULT_CAPTURE_SAMPLE_RATE_HZ,
-    )
-}
-
-/**
- * Negotiates [preferred] against the host's advertised [capabilities.transports] so a default
- * `LocalStt` offer cleanly selects `gemini_pcm` or `xai_pcm` on hosts that only expose realtime
- * PCM transports, and fails closed (`null`) if no supported transport matches.
- */
-internal fun negotiateLiveVoiceV2Offer(
-    preferred: LiveV2Offer,
-    capabilities: LiveV2Capabilities,
-): LiveV2Offer? {
-    val supported = capabilities.transports
-    val preferredKind = when (preferred) {
-        is LiveV2Offer.CodexWebrtc -> LiveV2Transport.CODEX_WEBRTC
-        is LiveV2Offer.OpenaiWebrtc -> LiveV2Transport.OPENAI_WEBRTC
-        is LiveV2Offer.GeminiPcm -> LiveV2Transport.GEMINI_PCM
-        is LiveV2Offer.XaiPcm -> LiveV2Transport.XAI_PCM
-        is LiveV2Offer.LocalStt -> LiveV2Transport.LOCAL_STT
-    }
-    if (preferredKind in supported) return preferred
-    // WebRTC offers carry SDP and cannot be silently downgraded to PCM without caller intent.
-    if (preferred is LiveV2Offer.CodexWebrtc || preferred is LiveV2Offer.OpenaiWebrtc) return null
-    return when {
-        LiveV2Transport.GEMINI_PCM in supported -> LiveV2Offer.GeminiPcm(
-            format = LiveV2AudioFormat.PCM16,
-            sampleRateHz = LIVE_VOICE_DEFAULT_CAPTURE_SAMPLE_RATE_HZ,
-        )
-        LiveV2Transport.XAI_PCM in supported -> LiveV2Offer.XaiPcm(
-            format = LiveV2AudioFormat.PCM16,
-            sampleRateHz = LIVE_VOICE_DEFAULT_CAPTURE_SAMPLE_RATE_HZ,
-        )
-        LiveV2Transport.LOCAL_STT in supported -> LiveV2Offer.LocalStt(
-            format = LiveV2AudioFormat.PCM16,
-            sampleRateHz = LIVE_VOICE_DEFAULT_CAPTURE_SAMPLE_RATE_HZ,
-        )
-        else -> null
-    }
-}
-
 /**
  * Production [LiveVoiceSessionController] backed by [LiveVoiceV2StateHolder], [LiveVoiceV2WireClient],
  * [VoiceWsTransport], [AndroidLiveVoiceAudioEngine], and [LiveVoiceV2ByokStore].
@@ -204,7 +156,7 @@ internal class HostBackedLiveVoiceSessionController(
     override fun start() {
         stateHolder.start(
             targetRef = targetRef,
-            offer = resolveLiveVoiceV2Offer(byokStore.state.value.selectedProvider),
+            preferred = chosenLiveVoiceTransport(byokStore.state.value),
         )
     }
 
@@ -214,7 +166,8 @@ internal class HostBackedLiveVoiceSessionController(
 
     override fun bargeIn() = stateHolder.bargeIn()
 
-    override fun retry() = stateHolder.retry()
+    /** The person may have picked another voice service on the error card. */
+    override fun retry() = stateHolder.retry(chosenLiveVoiceTransport(byokStore.state.value))
 
     override fun selectByokProvider(provider: LiveVoiceByokProvider) = byokStore.selectProvider(provider)
 
@@ -225,6 +178,10 @@ internal class HostBackedLiveVoiceSessionController(
     override fun removeByokKey(provider: LiveVoiceByokProvider) {
         scope.launch { byokStore.removeKeyFromHostVault(wireClient, provider) }
     }
+
+    override fun onBackground() = stateHolder.onBackgrounded()
+
+    override fun onForeground() = stateHolder.onForegrounded()
 
     override fun dispose() = stateHolder.dispose()
 }

@@ -81,6 +81,12 @@ fn key_lists_match_the_structs() {
         status: Some(CompactToolStatus::RolledBack),
         host: Some("cc-02".into()),
         peer_node_id: Some("p".into()),
+        message_id: Some("in_1".into()),
+        title: Some("Release".into()),
+        thread_kind: Some(ThreadKind::Bot),
+        bot_id: Some("bot_1".into()),
+        bot_name: Some("GOAT".into()),
+        message_preview: Some("Ship it".into()),
         extra: BTreeMap::new(),
     };
     let settle = ToolOutputSettle {
@@ -195,4 +201,38 @@ fn key_lists_match_the_structs() {
         ..entry
     }]);
     assert!(!compact_tool_output_is_writable(&odd));
+}
+
+/// Lines from before the `thread.send` labels read and write unchanged, and labels round-trip.
+#[test]
+fn send_labels_are_additive_on_a_thread_row() {
+    let old = serde_json::json!({ "threadId": "t", "host": "cc-02" });
+    let read: CompactThreadEntry = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!((&read.title, &read.thread_kind), (&None, &None));
+    assert_eq!(serde_json::to_value(&read).unwrap(), old);
+
+    let new = serde_json::json!({
+        "threadId": "t", "messageId": "in_1", "title": "배포", "threadKind": "bot",
+        "botId": "bot_1", "botName": "GOAT", "messagePreview": "Ship it 🐐"
+    });
+    let read: CompactThreadEntry = serde_json::from_value(new.clone()).unwrap();
+    assert_eq!(read.thread_kind, Some(ThreadKind::Bot));
+    assert!(read.extra.is_empty());
+    assert_eq!(serde_json::to_value(&read).unwrap(), new);
+    let null = serde_json::json!({ "threadId": "t", "botId": null });
+    assert!(serde_json::from_value::<CompactThreadEntry>(null).is_err());
+}
+
+/// Over the byte bound the labels go and the thread stays.
+#[test]
+fn an_oversized_row_loses_its_labels_first() {
+    let mut meta: CompactToolOutput = serde_json::from_value(serde_json::json!({
+        "threads": [{ "threadId": "t", "messagePreview": "x".repeat(COMPACT_TOOL_OUTPUT_MAX_BYTES) }]
+    }))
+    .unwrap();
+    fit_compact_tool_output(&mut meta);
+    assert!(compact_tool_output_is_writable(&meta));
+    let row = &meta.threads.as_ref().unwrap()[0];
+    assert_eq!(row.thread_id.as_deref(), Some("t"));
+    assert_eq!(row.message_preview, None);
 }

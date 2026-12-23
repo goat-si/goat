@@ -157,6 +157,24 @@ internal fun SettingsAppearanceScreen(
             }
         }
 
+        item(key = "accessibility-colors") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                AppearanceSectionHeading(SettingsAppearanceModel.SECTION_ACCESSIBILITY)
+                Surface(color = colors.card, shape = RoundedCornerShape(GoatRadius.InsetSection), modifier = Modifier.fillMaxWidth()) {
+                    Column {
+                        AppearanceToggleRow(
+                            label = stringResource(R.string.b25_look_contrast),
+                            subtitle = SettingsAppearanceModel.HIGH_CONTRAST_DETAIL,
+                            checked = prefs.highContrast,
+                            onCheckedChange = { viewModel.apply(SettingsMutation.Toggle(SettingsControlIds.APPEARANCE_HIGH_CONTRAST, it)) },
+                        )
+                        HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
+                        DiffColorsRow(prefs.diffColors) { viewModel.apply(SettingsMutation.Choose(SettingsControlIds.APPEARANCE_DIFF_COLORS, it.ordinal)) }
+                    }
+                }
+            }
+        }
+
         item(key = "text-appearance") {
             val textPt = prefs.textSizePt.coerceIn(
                 SettingsAppearanceModel.TEXT_SIZE_RANGE.first,

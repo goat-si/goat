@@ -192,7 +192,12 @@ class M3IntAndroidRound5Session2FixesTest {
         val threadFlow = client.observeThread("env-demo::thr-r2")
         runCurrent()
 
-        // Epoch 1 streaming starts, then host drops (4404) -> isStreaming must clear immediately.
+        // Epoch 1 streaming starts, then host drops (4404). The turn goes on over there, so only the connection is shown as gone.
+        bridge.emitInboundFrame(
+            environmentId = "env-demo",
+            socketId = "pen-env-demo-1",
+            rawJson = """{"type":"thread_event","threadId":"thr-r2","line":{"v":1,"seq":4,"at":"2026-12-19T12:00:30Z","type":"run.started","runId":"run-e1"}}""",
+        )
         bridge.emitChange(
             NativeClientChange(
                 kind = NativeChangeKind.VISIBLE_THREAD_DELTA,
@@ -219,7 +224,8 @@ class M3IntAndroidRound5Session2FixesTest {
             ),
         )
         runCurrent()
-        assertFalse("Disconnect must clear stale isStreaming flag", threadFlow.value!!.isStreaming)
+        assertTrue("A lost connection says nothing about the turn", threadFlow.value!!.isStreaming)
+        assertTrue(threadFlow.value!!.isOffline)
 
         // Epoch 2 reconnects.
         advanceTimeBy(1_050L)
@@ -265,7 +271,12 @@ class M3IntAndroidRound5Session2FixesTest {
         runCurrent()
         assertFalse("run.finished on epoch 2 must clear isStreaming", threadFlow.value!!.isStreaming)
 
-        // Blank isFinal delta (with empty delta buffer + empty activeMarkdown) also clears isStreaming.
+        // A blank isFinal delta (with empty delta buffer + empty activeMarkdown) ends its text. The turn that wrote it goes on.
+        bridge.emitInboundFrame(
+            environmentId = "env-demo",
+            socketId = epoch2SocketId,
+            rawJson = """{"type":"thread_event","threadId":"thr-r2","line":{"v":1,"seq":12,"at":"2026-12-19T12:01:03Z","type":"run.started","runId":"run-e3"}}""",
+        )
         bridge.emitChange(
             NativeClientChange(
                 kind = NativeChangeKind.VISIBLE_THREAD_DELTA,
@@ -292,7 +303,7 @@ class M3IntAndroidRound5Session2FixesTest {
             ),
         )
         runCurrent()
-        assertFalse("isFinal with empty markdown must clear isStreaming", threadFlow.value!!.isStreaming)
+        assertTrue("The end of one text is not the end of the turn", threadFlow.value!!.isStreaming)
 
         // Idle card_changed clears stale isStreaming.
         bridge.emitChange(

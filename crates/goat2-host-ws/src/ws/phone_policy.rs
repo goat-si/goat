@@ -600,6 +600,14 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             notifications,
             proactive_bot,
             allowed_model_providers,
+            driver_default_accounts,
+            provider_account_order,
+            paused_accounts,
+            automatic_account_switching,
+            exclude_api_keys_from_auto_switch,
+            codex_allow_extra_credits,
+            running_session_switch_policy,
+            claude_oauth_usage_checks,
             storage_cleanup,
             worktree_cleanup,
             snooze_presets,
@@ -722,7 +730,15 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && provider_order.is_none()
                 && remote_live_access.is_none()
                 && pull_request_watch_policy.is_none()
-                && allowed_model_providers.is_none();
+                && allowed_model_providers.is_none()
+                && driver_default_accounts.is_none()
+                && provider_account_order.is_none()
+                && paused_accounts.is_none()
+                && automatic_account_switching.is_none()
+                && exclude_api_keys_from_auto_switch.is_none()
+                && codex_allow_extra_credits.is_none()
+                && running_session_switch_policy.is_none()
+                && claude_oauth_usage_checks.is_none();
             if has_phone_patch && only_phone_fields {
                 PhoneFramePolicy::Scope("settings:write")
             } else {

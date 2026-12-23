@@ -76,6 +76,7 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
             state.pool = brain
             state.machines = parityMachines(environmentID: host)
         }
+        if isMain, chatID == target.sessionThreadID { state.briefing = pushedBriefing(environmentID: host, rawBotID: target.rawBotID) }
         state.canEditMember = !isMain && target.remoteMachine == nil
             && frames.botSettings.snapshot(for: host).canOperate(connected: true)
         state.childApprovals = childApprovals(chatID: chatID, target: target)

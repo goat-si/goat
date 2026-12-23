@@ -17,16 +17,16 @@ public struct PullRequestGuideNoticeModel: Sendable, Equatable {
         func make(_ kind: PullRequestGuideNoticeKind, _ title: String, _ desc: String, _ action: String, started: String? = nil) -> Self {
             .init(kind: kind, title: title, description: desc, action: action, startedLabel: started, hasGuide: hasGuide, canWrite: canWrite)
         }
-        let writingDesc = hasGuide ? "You can keep reading this guide while the agent writes the update." : "An agent is reading the change and writing the tour. You can leave and come back when it\u{2019}s ready."
-        let writingAction = hasGuide ? "Rewriting\u{2026}" : "Writing guide\u{2026}"
-        if case .running(let started) = envelope?.runState { return make(.writing, "Rewriting guide", writingDesc, writingAction, started: started) }
-        if isBusy && envelope != nil { return make(.writing, "Rewriting guide", writingDesc, writingAction) }
-        if case .failed(let failedSha, let detail) = envelope?.runState, failedSha == envelope?.currentHeadSha { return make(.failed, "Could not write guide", detail, "Try again") }
-        if let errorMessage, !errorMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return make(.unavailable, "Could not refresh guide", errorMessage, "Try again") }
-        if envelope == nil { return make(.loading, "Review guide", "Checking for a saved guide\u{2026}", "Loading guide\u{2026}") }
-        if isStale { return make(.stale, "New changes since this guide", "You can read the previous guide, or rewrite it for the latest changes.", "Rewrite guide") }
-        if hasGuide { return make(.ready, "Review guide", "", "") }
-        return make(.empty, "Review guide", "Get a tour of the change, with code excerpts and notes on what needs a closer look.", "Write guide")
+        let writingDesc = hasGuide ? ForgeText.guideRewritingBody.string() : ForgeText.guideWritingBody.string()
+        let writingAction = hasGuide ? ForgeText.guideRewritingAction.string() : ForgeText.guideWritingAction.string()
+        if case .running(let started) = envelope?.runState { return make(.writing, ForgeText.guideRewriting.string(), writingDesc, writingAction, started: started) }
+        if isBusy && envelope != nil { return make(.writing, ForgeText.guideRewriting.string(), writingDesc, writingAction) }
+        if case .failed(let failedSha, let detail) = envelope?.runState, failedSha == envelope?.currentHeadSha { return make(.failed, ForgeText.guideWriteFailed.string(), detail, ForgeText.guideTryAgain.string()) }
+        if let errorMessage, !errorMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return make(.unavailable, ForgeText.guideRefreshFailed.string(), errorMessage, ForgeText.guideTryAgain.string()) }
+        if envelope == nil { return make(.loading, ForgeText.guideTitle.string(), ForgeText.guideChecking.string(), ForgeText.guideLoading.string()) }
+        if isStale { return make(.stale, ForgeText.guideStale.string(), ForgeText.guideStaleBody.string(), ForgeText.guideRewrite.string()) }
+        if hasGuide { return make(.ready, ForgeText.guideTitle.string(), "", "") }
+        return make(.empty, ForgeText.guideTitle.string(), ForgeText.guideEmptyBody.string(), ForgeText.guideWrite.string())
     }
 }
 
@@ -53,7 +53,7 @@ private struct PullRequestGuideNoticeCard: View {
                     Image(systemName: isFailed ? "exclamationmark.circle" : (isBusy ? "clock" : "list.number"))
                         .font(.system(size: 18, weight: .medium))
                         .foregroundStyle(isFailed ? palette.danger.color : palette.iconMuted.color)
-                    Text(notice.hasGuide ? notice.title : "Review guide")
+                    Text(notice.hasGuide ? notice.title : ForgeText.guideTitle.string())
                         .font(GoatTokens.Typography.sectionTitle).foregroundStyle(palette.foreground.color)
                 }
                 Text(notice.description)
@@ -65,13 +65,13 @@ private struct PullRequestGuideNoticeCard: View {
                         if notice.hasGuide { GoatSecondaryButton(notice.action, isDisabled: isBusy) { triggerAction() } }
                         else { GoatPrimaryButton(notice.action, isDisabled: isBusy) { triggerAction() } }
                     } else {
-                        Text(notice.kind == .failed ? "Reconnect or ask someone with write access to retry." : "Writing a guide requires a connection and write access.")
+                        Text(notice.kind == .failed ? ForgeText.guideFailedNoAccess.string() : ForgeText.guideNeedsAccess.string())
                             .font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
                     if notice.kind == .writing, let started = notice.startedLabel, !started.isEmpty {
-                        Text("Started \(started)").font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
+                        Text(ForgeText.guideStarted.format(GoatL10n.activeLocale, "\(started)")).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
                     }
                 }
             }
@@ -123,7 +123,7 @@ public struct PullRequestGuideTabContentView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if envelope?.enabled == false {
-                Text("Review guides are disabled for this server.")
+                Text(ForgeText.guideDisabled.string())
                     .font(GoatTokens.Typography.body).foregroundStyle(palette.foregroundMuted.color)
             } else {
                 PullRequestGuideNoticeCard(notice: notice, onRefresh: onRefresh, onGenerate: onGenerate)
@@ -147,11 +147,11 @@ public struct PullRequestGuideTabContentView: View {
                 Spacer(minLength: 8)
                 Menu {
                     Button { coordinator.preferences.toggleCodeWordBreak() } label: {
-                        Label("Word wrap", systemImage: coordinator.preferences.codeWordBreak ? "checkmark" : "text.alignleft")
+                        Label(ForgeText.wordWrap.string(), systemImage: coordinator.preferences.codeWordBreak ? "checkmark" : "text.alignleft")
                     }
                     if canRewriteFromMenu {
                         Button { Task { await onGenerate() } } label: {
-                            Label("Rewrite guide", systemImage: "arrow.clockwise")
+                            Label(ForgeText.guideRewrite.string(), systemImage: "arrow.clockwise")
                         }
                     }
                 } label: {
@@ -159,7 +159,7 @@ public struct PullRequestGuideTabContentView: View {
                         .font(.system(size: GoatTokens.Layout.headerIconSize, weight: .semibold))
                         .foregroundStyle(palette.iconMuted.color).goatMinTouchTarget()
                 }
-                .accessibilityLabel("Guide options")
+                .accessibilityLabel(ForgeText.guideOptions.string())
             }
 
             if let intro = guide.stops.first?.summary, !intro.isEmpty {
@@ -174,14 +174,14 @@ public struct PullRequestGuideTabContentView: View {
             }
 
             if !guide.stops.isEmpty {
-                HStack { Spacer(minLength: 0); GoatSecondaryButton("Start tour", systemImage: "arrow.right") { openStop(guide: guide, position: 0) } }
+                HStack { Spacer(minLength: 0); GoatSecondaryButton(ForgeText.guideStartTour.string(), systemImage: "arrow.right") { openStop(guide: guide, position: 0) } }
             }
         }
     }
 
     private func timelineStopRow(guide: PullRequestReviewGuide, stop: PullRequestGuideStop, position: Int, isLast: Bool) -> some View {
         let paths = guideStopPaths(stop)
-        let firstName = paths.first.map(PullRequestFilterRules.fileBasename) ?? "Context"
+        let firstName = paths.first.map(PullRequestFilterRules.fileBasename) ?? ForgeText.guideContext.string()
         let subtitle = paths.count > 1 ? "\(firstName) +\(paths.count - 1)" : firstName
 
         return Button { openStop(guide: guide, position: position) } label: {
@@ -210,7 +210,7 @@ public struct PullRequestGuideTabContentView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Stop \(position + 1): \(stop.title)")
+        .accessibilityLabel(ForgeText.guideStopNamed.format(GoatL10n.activeLocale, "\(position + 1)", stop.title))
     }
 
     private func openStop(guide: PullRequestReviewGuide, position: Int) {
@@ -267,9 +267,9 @@ public struct PullRequestGuideStopContentView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             if envelope?.enabled == false {
-                Text("Review guides are disabled for this server.").font(GoatTokens.Typography.body).foregroundStyle(palette.foregroundMuted.color)
+                Text(ForgeText.guideDisabled.string()).font(GoatTokens.Typography.body).foregroundStyle(palette.foregroundMuted.color)
             } else if changedGuide {
-                Text("This guide was rewritten. Go back to start the new tour.").font(GoatTokens.Typography.body).foregroundStyle(palette.foregroundMuted.color)
+                Text(ForgeText.guideRewritten.string()).font(GoatTokens.Typography.body).foregroundStyle(palette.foregroundMuted.color)
             } else if let stop = currentStop, let guide {
                 PullRequestGuideNoticeCard(notice: notice, onRefresh: onRefreshGuide, onGenerate: onGenerateGuide)
                 Text(stop.title).font(.system(size: 22, weight: .semibold)).foregroundStyle(palette.foreground.color).fixedSize(horizontal: false, vertical: true)
@@ -279,7 +279,7 @@ public struct PullRequestGuideStopContentView: View {
                 }
                 if let attention = stop.attention { attentionCard(attention) }
                 if isStale {
-                    Text("Excerpts are hidden until the guide is rewritten for the current head.")
+                    Text(ForgeText.guideExcerptsHidden.string())
                         .font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
                 } else {
                     ForEach(stop.excerpts) { excerptCard($0) }
@@ -292,7 +292,7 @@ public struct PullRequestGuideStopContentView: View {
                 if !stop.questions.isEmpty { questionsSection(stop.questions) }
                 advanceFooter(guide: guide)
             } else {
-                Text(errorMessage ?? "Loading stop\u{2026}").font(GoatTokens.Typography.body).foregroundStyle(palette.foregroundMuted.color)
+                Text(errorMessage ?? ForgeText.guideLoadingStop.string()).font(GoatTokens.Typography.body).foregroundStyle(palette.foregroundMuted.color)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -341,8 +341,8 @@ public struct PullRequestGuideStopContentView: View {
                     .buttonStyle(.plain)
                 } else {
                     let fallbackMessage = isLoadingDiff
-                        ? "Loading \(excerpt.path)\u{2026}"
-                        : "\(excerpt.path):\(PullRequestNumberFormatting.lineRange(start: excerpt.start, end: excerpt.end)) is not in the loaded diff."
+                        ? ForgeText.loadingNamed.format(GoatL10n.activeLocale, excerpt.path)
+                        : ForgeText.excerptMissing.format(GoatL10n.activeLocale, "\(excerpt.path):\(PullRequestNumberFormatting.lineRange(start: excerpt.start, end: excerpt.end))")
                     Text(fallbackMessage)
                         .font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).padding(12)
                 }
@@ -385,7 +385,7 @@ public struct PullRequestGuideStopContentView: View {
 
     private func notesSection(_ notes: [PullRequestGuideNote]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Notes on this stop").font(GoatTokens.Typography.sectionTitle).foregroundStyle(palette.foreground.color)
+            Text(ForgeText.guideNotes.string()).font(GoatTokens.Typography.sectionTitle).foregroundStyle(palette.foreground.color)
             ForEach(Array(notes.enumerated()), id: \.offset) { index, note in
                 let letter = UnicodeScalar(65 + (index % 26)).map(String.init) ?? "\(index + 1)"
                 HStack(alignment: .top, spacing: 12) {
@@ -406,7 +406,7 @@ public struct PullRequestGuideStopContentView: View {
 
     private func filesSection(_ files: [PullRequestGuideFileRef]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Files").font(GoatTokens.Typography.sectionTitle).foregroundStyle(palette.foreground.color)
+            Text(ForgeText.guideFiles.string()).font(GoatTokens.Typography.sectionTitle).foregroundStyle(palette.foreground.color)
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(files.enumerated()), id: \.element.id) { index, file in
                     if index > 0 { Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth) }
@@ -433,7 +433,7 @@ public struct PullRequestGuideStopContentView: View {
 
     private func questionsSection(_ questions: [String]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Questions to consider").font(GoatTokens.Typography.sectionTitle).foregroundStyle(palette.foreground.color)
+            Text(ForgeText.guideQuestions.string()).font(GoatTokens.Typography.sectionTitle).foregroundStyle(palette.foreground.color)
             ForEach(Array(questions.enumerated()), id: \.offset) { _, question in
                 HStack(alignment: .top, spacing: 8) {
                     Text("\u{2022}").font(GoatTokens.Typography.body).foregroundStyle(palette.foregroundMuted.color)
@@ -445,8 +445,8 @@ public struct PullRequestGuideStopContentView: View {
 
     private func advanceFooter(guide: PullRequestReviewGuide) -> some View {
         let hasNext = clampedPosition < guide.stops.count - 1
-        let eyebrow = hasNext ? "Next \u{00B7} \(clampedPosition + 2) of \(guide.stops.count)" : "End of guide"
-        let title = hasNext ? guide.stops[clampedPosition + 1].title : (canReview ? "Finish review" : "Finish tour")
+        let eyebrow = hasNext ? ForgeText.guideNextOf.format(GoatL10n.activeLocale, "\(clampedPosition + 2)", "\(guide.stops.count)") : ForgeText.guideEnd.string()
+        let title = hasNext ? guide.stops[clampedPosition + 1].title : (canReview ? ForgeText.guideFinishReview.string() : ForgeText.guideFinishTour.string())
         return VStack(spacing: 0) {
             Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth).padding(.bottom, 16)
             Button { onAdvance?() } label: {
@@ -463,7 +463,7 @@ public struct PullRequestGuideStopContentView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(hasNext ? "Next stop" : (canReview ? "Finish review" : "Finish tour"))
+            .accessibilityLabel(hasNext ? ForgeText.guideNextStop.string() : (canReview ? ForgeText.guideFinishReview.string() : ForgeText.guideFinishTour.string()))
         }
         .padding(.top, 8)
     }
@@ -488,7 +488,7 @@ public struct PullRequestGuideStopScreenView: View {
 
     private var navTitle: String {
         let total = envelope?.guide.map { "\($0.stops.count)" } ?? "\u{2026}"
-        return "Stop \(params.position + 1) of \(total)"
+        return ForgeText.guideStopOf.format(GoatL10n.activeLocale, "\(params.position + 1)", total)
     }
 
     private var canReview: Bool {
@@ -523,12 +523,12 @@ public struct PullRequestGuideStopScreenView: View {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button { coordinator.preferences.toggleCodeWordBreak() } label: {
-                        Label("Word wrap", systemImage: coordinator.preferences.codeWordBreak ? "checkmark" : "text.alignleft")
+                        Label(ForgeText.wordWrap.string(), systemImage: coordinator.preferences.codeWordBreak ? "checkmark" : "text.alignleft")
                     }
                 } label: {
                     Image(systemName: "ellipsis").font(.system(size: GoatTokens.Layout.headerIconSize, weight: .semibold)).foregroundStyle(palette.icon.color).goatMinTouchTarget()
                 }
-                .accessibilityLabel("Guide options")
+                .accessibilityLabel(ForgeText.guideOptions.string())
             }
         }
         .task { await loadAll() }
@@ -542,7 +542,7 @@ public struct PullRequestGuideStopScreenView: View {
             envelope = try await guideTask
             detail = try? await detailTask
         } catch {
-            errorMessage = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: "Could not load review guide.")
+            errorMessage = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: ForgeText.failedGuide.string())
             return
         }
         guard envelope?.enabled == true else { return }
@@ -564,13 +564,13 @@ public struct PullRequestGuideStopScreenView: View {
                 cursor = page.nextCursor
             }
         } catch {
-            diffError = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: "Could not load diff excerpts.")
+            diffError = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: ForgeText.guideExcerptsFailed.string())
         }
     }
 
     private func generateGuide() async {
         do { envelope = try await coordinator.client.generatePullRequestReviewGuide(target: params.target) }
-        catch { errorMessage = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: "Could not generate review guide.") }
+        catch { errorMessage = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: ForgeText.failedGenerateGuide.string()) }
     }
 
     private func advanceTour() {

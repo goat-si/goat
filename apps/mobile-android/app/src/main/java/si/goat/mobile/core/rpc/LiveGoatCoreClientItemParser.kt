@@ -1,5 +1,7 @@
 package si.goat.mobile.core.rpc
 
+import si.goat.mobile.features.threads.detail.ThreadScheduledInputs
+import si.goat.mobile.features.threads.detail.ThreadItemFactsStore
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectWave19RoutingAndDeliveryUniFfi
@@ -89,6 +91,8 @@ internal object LiveGoatCoreClientItemParser {
         val bodyType = item.optNonNullString("type").lowercase()
         val durationLabel = resolveDurationLabel(item, runId, tsMs, runStartMsById)
         val itemSeq = seq.takeIf { it > 0L }
+        // Without an id of its own the item only has a number, which other threads use as well.
+        if (item.optNonNullString("id").isNotBlank()) ThreadItemFactsStore.record(id, item)
         val parsed = when (bodyType) {
             "user_message" -> parseUserMessageItem(item, id, timestampLabel, runId, tsMs, inputHumanByInputId, readAtMsByInputId, runStartMsById)
             "assistant_message" -> {
@@ -460,7 +464,7 @@ internal object LiveGoatCoreClientItemParser {
                     ThreadRemoteReportsParser.parse(rawBodyCheck) != null ||
                     ThreadInternalDeliveryClassifier.classify(rawBodyCheck, isSystemRole = true) != null
                 )
-            if (!isDelivery) return null
+            if (!isDelivery) return if (ThreadScheduledInputs.isScheduled(obj)) scheduledPrompt(obj, id, timestampLabel, runId, tsMs, itemSeq, readAtMsByInputId) else null
         }
         val kind = when {
             nonHumanInput -> ThreadMessageKind.SYSTEM
@@ -554,6 +558,20 @@ internal object LiveGoatCoreClientItemParser {
                 if (label.isNotEmpty()) add(label)
             }
         }
+
+    /** The computer logs what a schedule sends as its own input and names no task, only the firing. */
+    private fun scheduledPrompt(
+        obj: JSONObject, id: String, timestampLabel: String, runId: String?, tsMs: Long?, itemSeq: Long?, readAtMsByInputId: Map<String, Long>,
+    ): ThreadFeedItem? {
+        val text = obj.optNonNullString("text").trim()
+        val files = obj.messageAttachments()
+        if (text.isEmpty() && files.isEmpty()) return null
+        return ThreadFeedItem(
+            id = id, kind = ThreadMessageKind.USER, authorLabel = AUTOMATION_AUTHOR_LABEL, body = text, timestampLabel = timestampLabel,
+            attachments = files, runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,
+            readAtEpochMs = resolveUserReadAtMs(obj, id, id, runId, readAtMsByInputId, emptyMap()),
+        )
+    }
 
     private fun resolveDurationLabel(item: JSONObject, runId: String?, tsMs: Long?, runStartMsById: Map<String, Long>): String {
         val explicitMs = item.optLong("durationMs", -1L)

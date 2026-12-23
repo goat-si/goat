@@ -555,6 +555,8 @@ fn context_serializer_fixes_phone_uri_validates_records_and_roundtrips_envelope(
             browser_instance_id: None,
             machine_node_id: Some("mac-studio".to_owned()),
             machine_name: Some("Mac Studio".to_owned()),
+            bot_id: None,
+            bot_name: None,
             always_attach: false,
         },
         ComposerContextRecordInput {
@@ -568,6 +570,8 @@ fn context_serializer_fixes_phone_uri_validates_records_and_roundtrips_envelope(
             browser_instance_id: None,
             machine_node_id: None,
             machine_name: None,
+            bot_id: None,
+            bot_name: None,
             always_attach: false,
         },
         ComposerContextRecordInput {
@@ -581,6 +585,8 @@ fn context_serializer_fixes_phone_uri_validates_records_and_roundtrips_envelope(
             browser_instance_id: None,
             machine_node_id: None,
             machine_name: None,
+            bot_id: None,
+            bot_name: None,
             always_attach: true,
         },
     ];
@@ -793,6 +799,8 @@ fn cgate_r1_regressions_p0_p1_p2_all_covered() {
         browser_instance_id: None,
         machine_node_id: None,
         machine_name: None,
+        bot_id: None,
+        bot_name: None,
         always_attach: true,
     };
     let send_in = prepare_composer_message_for_send(
@@ -873,6 +881,8 @@ fn cgate_r1_regressions_p0_p1_p2_all_covered() {
             browser_instance_id: None,
             machine_node_id: None,
             machine_name: None,
+            bot_id: None,
+            bot_name: None,
             always_attach: false,
         }],
         ComposerSendSerializeOptions::default(),

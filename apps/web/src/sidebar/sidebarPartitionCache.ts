@@ -1,15 +1,15 @@
 // GOAT 2 seam: memoized shell derivation, launch-group ordering, and incremental sort-signature caching
 // for ThreadSidebarList. Keeps 300+ card / 40+ child sidebars from re-folding or re-sorting on unrelated
 // UI state changes (activeThreadId, fold/group toggles) or streaming updates that do not change sort keys.
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { isSideChatThread } from "@goat2/contracts";
 import type { SidebarThreadSortOrder } from "@goat2/contracts/settings";
-import { liftedPriorityRank, summarizeLaunchGroup } from "@goat2/client-runtime/state/launch-fold";
+import { liftedPriorityRank, summarizeLaunchGroup } from "@goat2/client/runtime/state/launchFold";
 import {
   holdThreadPriorityRank,
   resolveThreadListSection,
   type ThreadPriorityRank,
-} from "@goat2/client-runtime/state/thread-list-priority";
+} from "@goat2/client/runtime/state/threadListPriority";
 import { sortPinnedThreadsByOrderKey, threadLastPromptAt } from "@goat2/client/thread-sort";
 import { cardSnoozed } from "../host/cardSnooze.ts";
 import {

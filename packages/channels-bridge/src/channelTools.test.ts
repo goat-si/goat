@@ -245,6 +245,39 @@ describe("managed Discord tools", () => {
     ]);
   });
 
+  it("names only the channels everyone in the server sees, and nothing about roles", async () => {
+    const { calls, reply, ok } = await fixture("discord");
+    const view = "1024";
+    const at = (id: string, overwrites?: unknown) => ({
+      ...channel,
+      id,
+      ...(overwrites === undefined ? {} : { permission_overwrites: overwrites }),
+    });
+    const everyone = (allow: string, deny: string) => [{ id: "42", type: 0, allow, deny }];
+    const channels = [
+      at("61", []),
+      at("62", everyone("0", view)),
+      at("63", everyone(view, "0")),
+      at("64", [{ id: "77", type: 0, allow: view, deny: "0" }]),
+      at("65"),
+    ];
+    const guild = (permissions?: string) => ({
+      id: "42",
+      roles: [{ id: "77", permissions: "8" }, { id: "42", permissions }],
+    });
+    for (const [permissions, ids] of [
+      [view, ["61", "63", "64"]],
+      ["0", ["63"]],
+      ["8", ["61", "62", "63", "64", "65"]],
+      ["not a number", []],
+      [undefined, []],
+    ] as const) {
+      reply(guild(permissions), channels);
+      expect(await ok("public_channels")).toEqual({ ids });
+    }
+    expect(calls.slice(0, 2).map((c) => c.path)).toEqual(["guilds/42", "guilds/42/channels"]);
+  });
+
   it("uses a fresh channel lookup for every operation and drops nested message data", async () => {
     const { calls, reply, responses, ok } = await fixture("discord");
     const input = { channelId: "55" };

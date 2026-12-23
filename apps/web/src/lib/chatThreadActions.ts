@@ -1,5 +1,5 @@
 import { scopeProjectRef } from "@goat2/client/scoped-refs";
-import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import type { EnvironmentId, ModelSelection, ProjectId, ScopedProjectRef } from "@goat2/contracts";
 import type { ProjectSettingSource } from "@goat2/shared/projectSettings";
 import type { ComposerThreadDraftState, DraftThreadEnvMode } from "../composerDraftStore";

@@ -189,6 +189,9 @@ fun TerminalScreenHeader(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val optionsLabel = stringResource(R.string.b25_a4_options)
+    val menuLabel = stringResource(R.string.b25_a4_menu)
+    val browseLabel = stringResource(if (browseMode) R.string.b25_a4_resume_typing else R.string.b25_a4_browse)
     var optionsMenuExpanded by remember { mutableStateOf(false) }
 
     Row(
@@ -241,8 +244,8 @@ fun TerminalScreenHeader(
                             .clip(CircleShape)
                             .clickable(role = Role.Button) { optionsMenuExpanded = true }
                             .semantics {
-                                contentDescription = "Terminal options"
-                                stateDescription = "Menu"
+                                contentDescription = optionsLabel
+                                stateDescription = menuLabel
                             },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -257,7 +260,7 @@ fun TerminalScreenHeader(
                         expanded = optionsMenuExpanded,
                         onDismissRequest = { optionsMenuExpanded = false },
                         items = optionsMenuItems,
-                        title = "Terminal options",
+                        title = optionsLabel,
                     )
                 }
 
@@ -273,7 +276,7 @@ fun TerminalScreenHeader(
                             onClick = onToggleBrowseMode,
                         )
                         .semantics {
-                            contentDescription = if (browseMode) "Resume typing" else "Browse mode"
+                            contentDescription = browseLabel
                             selected = browseMode
                         },
                     contentAlignment = Alignment.Center,
@@ -312,7 +315,7 @@ fun TerminalSessionTabsBar(
             val selected = session.sessionId == activeSessionId
             val dotColor = terminalSessionStatusDotColor(session.status, selected, colors)
             val tabDescription = if (dotColor != null) {
-                "${session.metadata.title}, ${session.status.label}"
+                stringResource(R.string.b25_a4_session_status, session.metadata.title, stringResource(session.status.labelRes))
             } else {
                 session.metadata.title
             }
@@ -379,6 +382,7 @@ fun TerminalViewportCard(
     onViewportResized: ((cols: Int, rows: Int) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    val jumpLabel = stringResource(R.string.b25_a4_jump_latest)
     val density = LocalDensity.current
     val isDarkCanvas = colors.isDark
     val canvasBackground = if (isDarkCanvas) colors.terminalCanvas else colors.screen
@@ -544,7 +548,7 @@ fun TerminalViewportCard(
                     .align(Alignment.BottomEnd)
                     .padding(12.dp)
                     .heightIn(min = GoatTokens.MinTouchTarget)
-                    .semantics { contentDescription = "Jump to latest terminal output" },
+                    .semantics { contentDescription = jumpLabel },
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -558,7 +562,7 @@ fun TerminalViewportCard(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = "Bottom",
+                        text = stringResource(R.string.b25_a4_bottom),
                         style = MaterialTheme.typography.labelMedium,
                         color = jumpContent,
                     )
@@ -665,13 +669,13 @@ fun TerminalBrowseModeBar(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Browse mode",
+                    text = stringResource(R.string.b25_a4_browse),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.foreground,
                     maxLines = 1,
                 )
                 Text(
-                    text = "Scroll and inspect without typing",
+                    text = stringResource(R.string.b25_a4_browse_detail),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                     maxLines = 1,
@@ -680,7 +684,7 @@ fun TerminalBrowseModeBar(
             }
             if (onAttachOutput != null) {
                 TextButton(onClick = onAttachOutput, modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget)) {
-                    Text(TerminalStrings.attach, style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                    Text(stringResource(R.string.b25_a4_attach), style = MaterialTheme.typography.labelLarge, color = colors.foreground)
                 }
             }
             Button(
@@ -692,30 +696,11 @@ fun TerminalBrowseModeBar(
                 ),
                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
             ) {
-                Text("Type", style = MaterialTheme.typography.labelLarge)
+                Text(stringResource(R.string.b25_a4_type), style = MaterialTheme.typography.labelLarge)
             }
         }
     }
 }
-
-data class TerminalLink(val start: Int, val end: Int, val url: String)
-
-private val TERMINAL_LINK = Regex("""https?://[^\s<>"'`│┃║]+""", RegexOption.IGNORE_CASE)
-
-/** Web links in one line of plain terminal text. Closing punctuation of the sentence around a link is not part of it. */
-fun findTerminalLinks(text: String): List<TerminalLink> =
-    TERMINAL_LINK.findAll(text).mapNotNull { match ->
-        var url = match.value
-        while (url.isNotEmpty()) {
-            val last = url.last()
-            val opener = when (last) { ')' -> '('; ']' -> '['; '}' -> '{'; else -> null }
-            val trims = last in ".,;:!?" || (opener != null && url.count { it == last } > url.count { it == opener })
-            if (!trims) break
-            url = url.dropLast(1)
-        }
-        if (url.substringAfter("://", "").isEmpty()) null
-        else TerminalLink(match.range.first, match.range.first + url.length, url)
-    }.toList()
 
 /** RN shouldShowFitTerminalPill (terminalUiState.ts:57): the shared grid differs from what fits this phone. */
 fun shouldShowTerminalFitPill(session: TerminalSessionItem?, localGrid: TerminalDimensions?, resizePending: Boolean): Boolean =
@@ -756,9 +741,9 @@ internal fun TerminalConnectionBanner(
             Icon(if (ended) Icons.Outlined.Terminal else Icons.Rounded.WifiOff, contentDescription = null, tint = if (ended) colors.icon else colors.warning)
             Text(
                 text = when {
-                    !ended -> TerminalStrings.dropped
-                    (session.exitCode ?: 0) != 0 -> TerminalStrings.exitedWithCode(session.exitCode ?: 0)
-                    else -> TerminalStrings.exited
+                    !ended -> stringResource(R.string.b25_a4_dropped)
+                    (session.exitCode ?: 0) != 0 -> stringResource(R.string.b25_a4_exited_code, session.exitCode ?: 0)
+                    else -> stringResource(R.string.b25_a4_exited)
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foreground,
@@ -773,8 +758,8 @@ internal fun TerminalConnectionBanner(
             ) {
                 Text(
                     when {
-                        restarting -> TerminalStrings.restarting
-                        ended -> TerminalStrings.restart
+                        restarting -> stringResource(R.string.b25_a4_restarting)
+                        ended -> stringResource(R.string.b25_a4_restart)
                         reconnecting -> stringResource(R.string.threads_status_reconnecting)
                         else -> stringResource(R.string.machines_reconnect)
                     },

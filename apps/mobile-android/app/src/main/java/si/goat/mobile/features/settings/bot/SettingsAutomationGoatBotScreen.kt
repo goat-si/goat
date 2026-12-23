@@ -82,6 +82,8 @@ internal fun SettingsGoatBotScreen(
     var modelPickerOpen by remember { mutableStateOf(false) }
     var backupPickerOpen by remember { mutableStateOf(false) }
 
+    val cacheBot = rememberCacheWarmthBot(live, homeId)
+    val knowsBackups = live == null || homeId == null || rememberKnowsBackupModels(live, homeId)
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (!supported) {
             item {
@@ -292,6 +294,11 @@ internal fun SettingsGoatBotScreen(
                         )
                     }
                 }
+                if (live != null && homeId != null && cacheBot != null) {
+                    item(key = "cache-warmth") {
+                        BotCacheWarmthSection(live, homeId, cacheBot, homeConnected && prefs.canEditModel && !state.isMutating)
+                    }
+                }
                 item {
                     val alertsEnabled = SettingsGoatBotLogic.canChangeAlerts(snapshot) && !state.isMutating
                     AutomationInsetSection(title = "Bot alerts", footer = BOT_ALERTS_FOOTER) {
@@ -374,8 +381,8 @@ internal fun SettingsGoatBotScreen(
                     }
                 }
                 item {
-                    val backupAllowed = homeConnected && prefs.canEditModel && prefs.backupModelsSupported && !state.isMutating
-                    val full = allowedBackups.size >= prefs.backupLimit
+                    val backupAllowed = homeConnected && prefs.canEditModel && prefs.backupModelsSupported && !state.isMutating && knowsBackups
+                    val full = allowedBackups.size >= BOT_BACKUP_MODELS_MAX
                     val openChoices = SettingsGoatBotLogic.availableBackupChoices(prefs)
                     val backupFooter = if (prefs.backupModelsSupported) {
                         "Models $botName may use, in this order, when its own model can't run. Each reply says which model answered."
@@ -410,7 +417,7 @@ internal fun SettingsGoatBotScreen(
                             AutomationValueRow(
                                 label = "Add a backup model",
                                 value = when {
-                                    full -> stringResource(R.string.b23_bot_backup_limit, prefs.backupLimit.toString())
+                                    full -> stringResource(R.string.b23_bot_backup_limit, BOT_BACKUP_MODELS_MAX.toString())
                                     backupPickerOpen -> "Hide"
                                     else -> null
                                 },

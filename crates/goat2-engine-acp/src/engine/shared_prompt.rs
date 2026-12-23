@@ -478,6 +478,7 @@ impl Shared {
                     if let Some(msg) = sign_in_message.clone() {
                         shared.auth_required(None, Some(msg));
                     }
+                    let refused_sign_in = sign_in_message.is_some();
                     let formatted = sign_in_message
                         .or_else(|| {
                             shared
@@ -500,6 +501,15 @@ impl Shared {
                     let usage_limit = shared
                         .flavor
                         .prompt_usage_limit(&prompt_error, &shared.extra_secrets);
+                    if let Some(signal) = crate::usage_limit::prompt_account_signal(
+                        shared.flavor.driver(),
+                        &prompt_error,
+                        refused_sign_in,
+                        usage_limit.as_ref(),
+                        goat2_engine_api::now_ms(),
+                    ) {
+                        emit(&shared, EngineEvent::AccountSignal { signal });
+                    }
                     // v1 `restartRuntimeAfterPromptError` (adapter.ts:6982-6989).
                     let restart = shared.flavor.restart_after_prompt_error(&prompt_error);
                     let retire = shared

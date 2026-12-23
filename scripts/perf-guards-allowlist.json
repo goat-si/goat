@@ -160,21 +160,6 @@
         "file": "apps/web/src/ui-state/shortcuts.ts",
         "site": "apps/web/src/ui-state/shortcuts.ts#sort:deriveSidebarThreadIds:sort#4",
         "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
-      },
-      {
-        "file": "packages/client-runtime/src/goatBot/activitySteps.ts",
-        "site": "packages/client-runtime/src/goatBot/activitySteps.ts#sort:activityLine:sort#1",
-        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
-      },
-      {
-        "file": "packages/client-runtime/src/goatBot/activitySteps.ts",
-        "site": "packages/client-runtime/src/goatBot/activitySteps.ts#sort:goatBotSourceSteps:sort#1",
-        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
-      },
-      {
-        "file": "packages/client-runtime/src/state/pullRequestActionCache.ts",
-        "site": "packages/client-runtime/src/state/pullRequestActionCache.ts#sort:patchPullRequestListEntries:sort#1",
-        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
       }
     ],
     "sync-callback-cards-scan": [
@@ -249,7 +234,6 @@
         "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (subscribe))"
       }
     ],
-    "uniffi-strong-self-listener": [],
-    "rpc-protocol-racefirst-pull": []
+    "uniffi-strong-self-listener": []
   }
 }

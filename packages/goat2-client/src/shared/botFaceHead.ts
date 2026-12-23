@@ -42,15 +42,6 @@ export function goatBotFaceSpoken(state: GoatBotFaceState, waitingCount: number)
  */
 export const GOAT_BOT_HEAD_VIEWBOX = "2 2 20 20";
 
-/** Face, ears and horns as one filled shape; every subpath runs clockwise so they merge. */
-export const GOAT_BOT_HEAD_PATH = [
-  "M5.5 13 a6.5 7.1 0 1 1 13 0 a6.5 7.1 0 1 1 -13 0 Z",
-  "M6.2 10.4 C5.7 11.2 4.9 12.1 4 12.4 C3.5 12.55 2.95 12.4 2.75 11.9 C2.55 11.4 2.75 10.6 3.1 10 C3.7 9 4.9 8.1 6 7.6 C6.8 7.25 7.6 7.05 8.6 7.1 Z",
-  "M15.4 7.1 C16.4 7.05 17.2 7.25 18 7.6 C19.1 8.1 20.3 9 20.9 10 C21.25 10.6 21.45 11.4 21.25 11.9 C21.05 12.4 20.5 12.55 20 12.4 C19.1 12.1 18.3 11.2 17.8 10.4 Z",
-  "M8.3 7.8 C8.1 6.2 8.3 4.7 9 3.6 C9.8 4.5 10.5 5.6 10.9 6.9 Z",
-  "M13.1 6.9 C13.5 5.6 14.2 4.5 15 3.6 C15.7 4.7 15.9 6.2 15.7 7.8 Z",
-].join(" ");
-
 /**
  * Single closed union contour merging the dome, left/right ears, and left/right horns into one
  * continuous clockwise outer silhouette on viewBox="2 2 20 20" (zero internal seams, 0px stroke).

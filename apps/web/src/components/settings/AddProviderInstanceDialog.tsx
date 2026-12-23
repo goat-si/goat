@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import { deriveInstanceId } from "@goat2/client-runtime/provider-instance-ids";
+import { deriveInstanceId } from "@goat2/client/provider-instance-ids";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ACP_LOCAL_PRESETS } from "@goat2/client/provider-meta";
 

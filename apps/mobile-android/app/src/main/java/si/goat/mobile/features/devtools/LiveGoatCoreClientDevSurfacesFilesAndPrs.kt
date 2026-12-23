@@ -17,6 +17,7 @@ import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces.Companion.
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces.Companion.METHOD_WORKSPACE_READ_FILE
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces.Companion.METHOD_WORKSPACE_SEARCH_ENTRIES
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces.Companion.normalizeWorkspaceDirectoryPath
+import si.goat.mobile.features.devtools.files.WorkspaceFilePaths
 
 /**
  * Cohesive Files Browser & Pull Request RPC operations backing [LiveGoatCoreClientDevSurfaces].
@@ -59,7 +60,7 @@ internal class LiveGoatCoreClientDevSurfacesFilesAndPrs(
         val ctx = owner.resolveWorkspaceContext(threadId, environmentId, projectId, explicitCwd, machineId)
         val params = JSONObject().apply {
             put("cwd", ctx.cwd)
-            put("relativePath", path.trimStart('/'))
+            put("relativePath", WorkspaceFilePaths.inWorkspace(path, ctx.cwd))
             ctx.rawTid?.let { put("threadId", it) }
             ctx.machineRef?.let { put("machine", it) }
         }

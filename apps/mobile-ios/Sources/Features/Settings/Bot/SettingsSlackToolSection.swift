@@ -9,22 +9,27 @@ struct SettingsSlackToolSection: View {
     let saved: SettingsSlackToolOptIns
     let hasUserToken: Bool?
     let isSaving: Bool
+    let connectionID: String?
     /// Inside a connection's own card the tools are one more part of it, so they draw no card of their own.
     var isNested = false
     let operation: (SettingsSlackToolOptIns) -> SettingsBotChannelOperation
     @State private var draft: SettingsSlackToolOptIns
-    @State private var channel = ""
+    @State private var showChannelPicker = false
+    @State private var channelOptions: [SettingsBotChannelScopeOption] = []
+    @State private var channelLoadState: SettingsChannelRoutingLoadState = .idle
     @State private var validation: String?
     @State private var showManifest = false
 
     init(
         model: SettingsBotChannelsModel, saved: SettingsSlackToolOptIns, hasUserToken: Bool?, isSaving: Bool,
+        connectionID: String? = nil,
         isNested: Bool = false, operation: @escaping (SettingsSlackToolOptIns) -> SettingsBotChannelOperation
     ) {
         self.model = model
         self.saved = saved
         self.hasUserToken = hasUserToken
         self.isSaving = isSaving
+        self.connectionID = connectionID
         self.isNested = isNested
         self.operation = operation
         _draft = State(initialValue: saved)
@@ -53,7 +58,13 @@ struct SettingsSlackToolSection: View {
                     }
                     ForEach(draft.historyChannelIDs, id: \.self) { id in
                         HStack {
-                            Text(id).font(.caption.monospaced())
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(channelOptions.first(where: { $0.id == id })?.name ?? id)
+                                    .font(.caption)
+                                if channelOptions.contains(where: { $0.id == id }) {
+                                    Text(id).font(.caption.monospaced()).foregroundStyle(palette.foregroundMuted.color)
+                                }
+                            }
                             Spacer()
                             Button {
                                 draft.historyChannelIDs.removeAll { $0 == id }
@@ -63,24 +74,14 @@ struct SettingsSlackToolSection: View {
                         }
                         .buttonStyle(.settingsRowAction)
                     }
-                    HStack(spacing: 8) {
-                        TextField(t("Channel ID"), text: $channel)
-                            .settingsBorderedInput()
-                        Button {
-                            let id = channel.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-                            guard SettingsSlackManifest.isValidChannelID(id) else {
-                                validation = "Use a Slack channel ID that starts with C or G."
-                                return
-                            }
-                            if !draft.historyChannelIDs.contains(id) { draft.historyChannelIDs.append(id) }
-                            channel = ""
-                            validation = nil
-                        } label: {
-                            SettingsOutlinedPillLabel(title: t("Add"), compact: true)
-                        }
-                        .disabled(channel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button {
+                        showChannelPicker = true
+                        loadChannelOptions()
+                    } label: {
+                        SettingsOutlinedPillLabel(title: SettingsChannelRoutingL10n.channelPickerTitle(locale), compact: false)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .buttonStyle(.settingsRowAction)
+                    .accessibilityLabel(SettingsChannelRoutingL10n.channelPickerTitle(locale))
                 }
                 if let validation {
                     Text(t(validation)).font(.caption).foregroundStyle(palette.danger.color)
@@ -125,6 +126,44 @@ struct SettingsSlackToolSection: View {
             }
         }
         .onChange(of: saved) { _, saved in draft = saved }
+        .sheet(isPresented: $showChannelPicker) {
+            SettingsChannelRoutingPickerSheet(
+                kind: .channel,
+                channels: channelOptions,
+                state: channelLoadState,
+                retry: loadChannelOptions,
+                onSelect: { id, _ in addHistoryChannel(id) },
+                onTypedID: { id in addHistoryChannel(id) }
+            )
+        }
+    }
+
+    private func addHistoryChannel(_ rawID: String) {
+        let id = SettingsChannelRoutingSelection.typedID(rawID, platform: .slack) ?? ""
+        guard SettingsSlackManifest.isValidChannelID(id) else {
+            validation = "Use a Slack channel ID that starts with C or G."
+            return
+        }
+        if !draft.historyChannelIDs.contains(id) { draft.historyChannelIDs.append(id) }
+        validation = nil
+        showChannelPicker = false
+    }
+
+    private func loadChannelOptions() {
+        // An older computer has no connection to list channels from. The typed ID is the way there.
+        guard let connectionID else {
+            channelLoadState = .loaded
+            return
+        }
+        channelLoadState = .loading
+        Task {
+            do {
+                channelOptions = try await model.loadChannelScopes(platform: .slack, connectionID: connectionID)
+                channelLoadState = .loaded
+            } catch {
+                channelLoadState = .failed
+            }
+        }
     }
 }
 

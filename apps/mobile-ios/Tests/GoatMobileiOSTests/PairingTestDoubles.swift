@@ -118,7 +118,8 @@ final class SpyPenPairingService: PenPairingService {
         cancelLog.append("discard")
     }
     func identified() async throws -> PenIdentityOutcome? { .completed }
-    func pairedMachines() async throws -> [PenPairedMachine] { [] }
+    var paired: [PenPairedMachine] = []
+    func pairedMachines() async throws -> [PenPairedMachine] { paired }
     func pendingNodeIds() async -> [String] { [] }
     func recoverMachineIdentities() async throws {}
 

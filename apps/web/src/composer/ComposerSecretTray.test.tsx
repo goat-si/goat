@@ -81,6 +81,12 @@ function mountTray(initial = "") {
   act(() => root.render(<Harness />));
 }
 
+/** The dialog's code loads the first time it opens. */
+async function openDialog() {
+  act(() => openAddSecretDialog(SCOPE));
+  await act(() => vi.dynamicImportSettled());
+}
+
 function paste(text: string) {
   const result = extractIsolatedSecrets({
     text,
@@ -213,7 +219,7 @@ describe("filling the card on screen", () => {
 describe("Add secret dialog", () => {
   it("reads NAME=value from one paste and puts only the name in the message", async () => {
     mountTray("Use ");
-    act(() => openAddSecretDialog(SCOPE));
+    await openDialog();
     const [value, name] = document.querySelectorAll<HTMLInputElement>("[data-add-secret-dialog] input");
     expect(value!.type).toBe("password");
     type(value!, "STRIPE_KEY=plain-value-1234");
@@ -229,7 +235,7 @@ describe("Add secret dialog", () => {
 
   it("keeps a 1Password reference as a reference, with no save to vault action", async () => {
     mountTray();
-    act(() => openAddSecretDialog(SCOPE));
+    await openDialog();
     const [value, name] = document.querySelectorAll<HTMLInputElement>("[data-add-secret-dialog] input");
     type(value!, "op://Work/Deploy/token");
     type(name!, "DEPLOY_TOKEN");
@@ -241,7 +247,7 @@ describe("Add secret dialog", () => {
 
   it("keeps a Base64 secret whole and leaves the name to the person", async () => {
     mountTray();
-    act(() => openAddSecretDialog(SCOPE));
+    await openDialog();
     const [value, name] = document.querySelectorAll<HTMLInputElement>("[data-add-secret-dialog] input");
     type(value!, "QWxhZGRpbjpvcGVuIHNlc2FtZQ==");
     expect(name!.value).toBe("");

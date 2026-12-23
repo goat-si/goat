@@ -198,7 +198,7 @@ async function resolveTargetPoint(
   preResolvedNode?: { readonly backendNodeId: number; readonly frameId?: string },
   beforeScroll?: (point: { readonly x: number; readonly y: number; readonly backendNodeId: number; readonly frameId?: string }) => Promise<ScreenTabOutcome | null>,
 ): Promise<{ readonly x: number; readonly y: number; readonly backendNodeId?: number; readonly frameId?: string } | ScreenTabOutcome> {
-  if (target.kind === "point") return toCssPoint(port, tabRef, target.point);
+  if (target.kind === "point") return toCssPoint(port, tabRef, target.point) ?? refused("stale_reference");
   const node = preResolvedNode ?? (await resolveTargetNode(port, tabRef, target));
   if ("kind" in node) return state.effectStarted ? { kind: "unknown", reason: "lost_channel" } : node;
   const nodeTarget = {
@@ -748,7 +748,8 @@ export async function serveExtendedTabOp(input: {
       const outcome = await withLease(port, tabRef, async (lease) => {
         let waypoints: Array<{ readonly x: number; readonly y: number }>;
         if (explicitPath) {
-          const scaled = explicitPath.map((pt) => toCssPoint(port, tabRef, pt));
+          const scaled = explicitPath.flatMap((pt) => toCssPoint(port, tabRef, pt) ?? []);
+          if (scaled.length !== explicitPath.length) return refused("stale_reference");
           waypoints = scaled.length === 2 && scaled[0] && scaled[1] ? interpolateDragSegment(scaled[0], scaled[1], requestedSteps) : scaled;
         } else {
           const start = await resolveTargetPoint(port, lease, tabRef, from as ScreenTabTarget, stepRequestId(id, "f0"), steps);

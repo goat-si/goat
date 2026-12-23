@@ -92,13 +92,6 @@
         "@goat2/shared"
       ]
     },
-    "@goat2/client-runtime": {
-      "layer": "L1-lifted",
-      "same_layer_deps": [
-        "@goat2/shared",
-        "@goat2/usage-model"
-      ]
-    },
     "@goat2/provider-icons": {
       "layer": "L2-leaf"
     },

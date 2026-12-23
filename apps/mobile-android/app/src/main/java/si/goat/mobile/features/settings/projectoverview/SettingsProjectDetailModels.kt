@@ -100,6 +100,12 @@ internal data class ProjectDetails(
     val scripts: List<ProjectScriptItem> = emptyList(),
     val members: List<ProjectMemberFolder> = emptyList(),
     val secretNames: List<String> = emptyList(),
+    /** Null lets the computer choose. */
+    val defaultModel: ProjectModel? = null,
+    val workspaceMode: ProjectWorkspaceMode? = null,
+    /** A mode this app does not know, shown as the computer wrote it. */
+    val unknownWorkspaceMode: String? = null,
+    val autoPull: Boolean = false,
 ) {
     val allSecretNames: List<String> get() = (secretNames + members.flatMap { it.secretNames }).distinct()
 }
@@ -128,6 +134,12 @@ internal object ProjectDetailsCodec {
             scripts = json.optJSONArray("scripts")?.objects().orEmpty().mapNotNull { parseScript(it) },
             members = json.optJSONArray("memberRoots")?.objects().orEmpty().mapNotNull(::parseMember),
             secretNames = secretNames(json.optJSONObject("secrets")),
+            defaultModel = json.optJSONObject("defaultModelSelection")?.let { chosen ->
+                chosen.text("model")?.let { model -> ProjectModel(chosen.text("instanceId").orEmpty(), model) }
+            },
+            workspaceMode = ProjectWorkspaceMode.entries.firstOrNull { it.wire == json.text("defaultThreadEnvMode") },
+            unknownWorkspaceMode = json.text("defaultThreadEnvMode")?.takeIf { wire -> ProjectWorkspaceMode.entries.none { it.wire == wire } },
+            autoPull = json.optBoolean("autoPull", false),
         )
     }
 

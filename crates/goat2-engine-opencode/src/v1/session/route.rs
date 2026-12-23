@@ -22,7 +22,7 @@ use super::{
 use crate::{
     common::{
         failures::{
-            FailureCategory, FailureSignal, extract_reset_at_from_text,
+            FailureCategory, FailureSignal, account_signal, extract_reset_at_from_text,
             extract_reset_at_from_value, failure_category, safe_failure,
         },
         items::error_item_with_reset_at,
@@ -699,6 +699,11 @@ impl Inner {
                 &message,
                 turn.usage_limit_reset_at.as_deref(),
             );
+            if let Some(signal) =
+                account_signal(category, status, turn.usage_limit_reset_at.as_deref())
+            {
+                self.sink.account_signal(signal);
+            }
         }
     }
 
@@ -732,13 +737,13 @@ impl Inner {
         .flatten()
         .collect::<Vec<_>>()
         .join("\n");
-        let classified = failure_category(&FailureSignal {
+        let category = failure_category(&FailureSignal {
             status,
             name,
             kind,
             text: (!combined.is_empty()).then_some(combined.as_str()),
-        })
-        .map(|category| safe_failure("OpenCode", category));
+        });
+        let classified = category.map(|category| safe_failure("OpenCode", category));
         let provider_auth = name == Some("ProviderAuthError");
         let auth = provider_auth || classified.as_ref().is_some_and(|(_, _, auth)| *auth);
         if auth {
@@ -768,6 +773,9 @@ impl Inner {
         } else {
             None
         };
+        if let Some(signal) = account_signal(category, error, reset_at.as_deref()) {
+            self.sink.account_signal(signal);
+        }
         let id = format!("{}:error", turn.id);
         let now = self.sink.now();
         let value = error_item_with_reset_at(

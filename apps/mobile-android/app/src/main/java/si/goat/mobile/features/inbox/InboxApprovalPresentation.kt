@@ -15,8 +15,11 @@ fun inboxFocusApprovalOptions(item: InboxQueueItem): List<InboxApprovalOption> {
             listOf(InboxApprovalOption("accept", "Resume"), InboxApprovalOption("decline", "Keep paused"))
         app == "Computer use permission" || computer && permission.containsMatchIn(text) ->
             listOf(InboxApprovalOption("accept", "Check again"), InboxApprovalOption("cancel", "Not now"))
-        app.startsWith("Computer use") || computer || single.containsMatchIn(text) ->
-            listOf(InboxApprovalOption("accept", "Allow once"), InboxApprovalOption("decline", "Decline"))
+        single.containsMatchIn(text) -> listOf(InboxApprovalOption("accept", "Allow once"), InboxApprovalOption("decline", "Decline"))
+        app.startsWith("Computer use") || computer -> listOf(
+            InboxApprovalOption("accept", "Allow once"), InboxApprovalOption("acceptForSession", "Always allow this session"),
+            InboxApprovalOption("decline", "Decline"),
+        )
         else -> item.groupedApprovalOptions.ifEmpty {
             listOf(InboxApprovalOption("accept", "Allow once"), InboxApprovalOption("acceptForSession", "Allow session"), InboxApprovalOption("decline", "Decline"))
         }

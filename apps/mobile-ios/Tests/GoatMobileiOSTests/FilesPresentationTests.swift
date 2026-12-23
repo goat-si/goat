@@ -222,7 +222,7 @@ final class FilesPresentationTests: XCTestCase {
         XCTAssertEqual(model.actions, [.preview, .source, .copyPath])
         model.mode = .source
         model.state = .content(GoatFileContent(contents: "hello", truncated: false))
-        XCTAssertEqual(model.actions, [.preview, .source, .wordWrap, .selectText, .copyPath, .copyContents])
+        XCTAssertEqual(model.actions, [.preview, .source, .find, .goToLine, .wordWrap, .selectText, .copyPath, .copyContents])
         model.state = .content(GoatFileContent(contents: "hello", truncated: true))
         XCTAssertEqual(model.actions.last, .copyPreview)
         let image = FileScreenViewModel(scope: .thread(nil), client: PreviewGoatCoreClient(), path: "a.png", line: nil)

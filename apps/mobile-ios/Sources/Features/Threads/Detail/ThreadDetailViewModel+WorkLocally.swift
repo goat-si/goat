@@ -18,13 +18,14 @@ extension ThreadDetailViewModel {
         let queued = detail.hostQueuedInputs
         let queuedIDs = Set(queued.map(\.inputID))
         let parts = detail.messages.filter { $0.role == .user && $0.localTime == nil && !queuedIDs.contains($0.id) }
-            .map { (id: $0.id, text: $0.body, attachments: $0.attachments) }
-            + queued.filter(\.isFromPerson).map { (id: $0.inputID, text: $0.text, attachments: $0.attachments) }
+            .map { (id: $0.id, text: ThreadUserMessageText.draft($0.body), attachments: $0.attachments) }
+            + queued.filter(\.isFromPerson).map { (id: $0.inputID, text: ThreadUserMessageText.draft($0.text), attachments: $0.attachments) }
         let text = parts.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n\n")
         let attachments = parts.flatMap(\.attachments)
         guard !text.isEmpty || !attachments.isEmpty else { return nil }
         return WaitingMessages(
-            inputIDs: parts.map(\.id), text: text, attachments: attachments, title: detail.summary.title,
+            // One instruction block at the end, whatever the messages held, or the bubble shows them raw.
+            inputIDs: parts.map(\.id), text: ComposerContextSerializer.prepareForSend(text: text).text, attachments: attachments, title: detail.summary.title,
             projectID: detail.summary.projectID, projectRoot: detail.summary.projectWorkspaceRoot
         )
     }

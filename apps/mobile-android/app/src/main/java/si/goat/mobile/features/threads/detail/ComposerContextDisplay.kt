@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.threads.composer.ComposerReviewComments
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 
 /**
@@ -35,9 +36,12 @@ internal object ComposerContextDisplay {
     /** Plain text for copying, sharing, searching and one-line previews: "@Browser" where the mention stands. */
     fun forCopy(text: String): String = ComposerMentionLinks.plain(forDisplay(text))
 
+    /** [forCopy] of only what the person wrote: no standing instructions, and review comments as words. */
+    fun forReading(text: String): String = forCopy(ComposerReviewComments.plain(StandingInstructionsParser.split(text).text))
+
     /** The text the composer edits. Sending it again adds the block again. */
     fun forDraft(text: String): String {
-        val shown = forDisplay(text)
+        val shown = forDisplay(StandingInstructionsParser.split(text).text)
         if ("](goat-context://v1/" !in shown) return shown
         return ComposerContextWireCodec.replaceOutsideCode(shown) { segment ->
             CAPABILITY_LINK.replace(segment) { CAPABILITIES.getValue(it.groupValues[1]).draftLink }

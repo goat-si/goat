@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Beta .25 lane X1: which voice service a call uses, and the Agent Activity widget in the widget picker. -->
+    <string name="b25_voice_automatic">자동</string>
+    <string name="b25_voice_computer_speech">컴퓨터의 음성 인식</string>
+    <string name="b25_voice_needs_webview">이 컴퓨터의 라이브 음성은 ChatGPT 로그인이나 OpenAI 키를 써요. 이 통화에는 WebRTC가 필요한데 이 휴대폰의 Android 시스템 WebView에는 없어요. Android 시스템 WebView를 업데이트하거나, 컴퓨터에서 Gemini, Grok 또는 로컬 음성을 설정하세요.</string>
+    <string name="b25_widget_agent_activity_description">에이전트가 하고 있는 일과 내 확인을 기다리는 일을 보여줘요.</string>
+</resources>

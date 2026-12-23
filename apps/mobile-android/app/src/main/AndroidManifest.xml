@@ -195,7 +195,7 @@
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/subscription_usage_widget_info" />
+                android:resource="@xml/agent_activity_widget_info" />
         </receiver>
 
         <!-- U-P0-14: Bounded periodic background sync JobService (no extra Gradle deps). -->

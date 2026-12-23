@@ -1,0 +1,349 @@
+//! Screenshot pixels against a real headless browser: each case finds a colored target in the bytes
+//! of the delivered picture, acts on that very pixel through the cell's own API, and reads from the
+//! page what received the event and where.
+
+use crate::direct_cdp::test_support::{Server, html, port_or_skip};
+use crate::screen::app_port::AppImage;
+use crate::screen::child::CellRequest;
+use crate::screen::headless_browser::{FallbackTabPort, HeadlessBrowser, HeadlessBrowserConfig};
+use crate::screen::relay::{TabPort, TabRelay};
+use crate::screen::supervisor::Supervisor;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+/// Three 18 px targets, on a busy background with ?busy. The green one is a scroll box: only a scroll that lands
+/// inside its 18 px moves it.
+const PAGE: &str = r##"<!doctype html><html><body style="margin:0;overflow:hidden;background:#fff">
+<canvas id="noise" style="position:absolute;left:0;top:0"></canvas>
+<style>.t{position:absolute;width:18px;height:18px;padding:0;border:0}</style>
+<button id="a" class="t" style="left:611px;top:433px;background:#f00"></button>
+<button id="b" class="t" style="left:811px;top:553px;background:#00f"></button>
+<div id="c" style="position:absolute;left:721px;top:421px;width:18px;height:18px;overflow:auto;scrollbar-width:none">
+  <div style="height:900px;background:#0f0"></div></div>
+<script>
+const n = document.getElementById('noise'), busy = location.search === '?busy';
+n.width = busy ? innerWidth : 1; n.height = busy ? innerHeight : 1;
+const g = n.getContext('2d'), d = g.createImageData(n.width, n.height); let s = 7;
+for (let i = 0; i < d.data.length; i += 4) { s = (s * 1103515245 + 12345) >>> 0; const v = 150 + (s >>> 16) % 60;
+  d.data[i] = v; d.data[i + 1] = v; d.data[i + 2] = v; d.data[i + 3] = 255; }
+g.putImageData(d, 0, 0);
+window.log = [];
+for (const kind of ['mousedown', 'mouseup', 'click'])
+  addEventListener(kind, (e) => { const at = document.elementFromPoint(e.clientX, e.clientY);
+    log.push([kind, at && at.id, e.clientX, e.clientY]); }, true);
+</script></body></html>"##;
+
+const RED: [u8; 3] = [255, 0, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
+const GREEN: [u8; 3] = [0, 255, 0];
+
+struct Rig {
+    port: Arc<FallbackTabPort>,
+    supervisor: Supervisor,
+    url: String,
+    turn: std::sync::atomic::AtomicUsize,
+}
+
+impl Rig {
+    async fn start() -> Option<Self> {
+        port_or_skip()?;
+        let data = std::env::temp_dir().join("goat2-shot-browser-test");
+        let config = HeadlessBrowserConfig::from_vars(None, None, None, &data)?;
+        let relay = TabRelay::new().disabled();
+        relay.set_environment("env".to_owned());
+        let port = Arc::new(FallbackTabPort::new(
+            Arc::new(relay),
+            Some(Arc::new(HeadlessBrowser::new(config))),
+        ));
+        let server = Server::start(html(PAGE)).await;
+        let supervisor =
+            Supervisor::with_app_engine(crate::screen::test_support::ensure_helper(), None)
+                .with_tab_port(Some(port.clone() as Arc<dyn TabPort>))
+                .with_browser_policy(Arc::new(
+                    crate::screen::browser_policy::AllowAllBrowserPolicy,
+                ));
+        Some(Self {
+            port,
+            supervisor,
+            url: server.url("/"),
+            turn: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    /// Runs one cell on a fresh page with this viewport and returns its value and its pictures.
+    async fn cell(&self, view: (u32, u32, u32, bool), body: &str) -> (Value, Vec<AppImage>) {
+        let turn = self.turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.cell_in(&format!("turn-{turn}"), view, body).await
+    }
+
+    /// [Self::cell] in a named turn; its pictures count as seen by the agent.
+    async fn cell_in(
+        &self,
+        turn: &str,
+        view: (u32, u32, u32, bool),
+        body: &str,
+    ) -> (Value, Vec<AppImage>) {
+        let cell = self.turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let code = format!(
+            "const t = await screen.openTab({{ url: '{}{}' }}); \
+             await t.emulate({{ viewport: {{ width: {}, height: {}, deviceScaleFactor: {} }} }}); \
+             await t.reload(); await t.waitFor({{ load: 'load' }}); \
+             const log = async () => JSON.parse(await t.evaluate('JSON.stringify(window.log)')); \
+             const run = async () => {{ {body} }}; const out = await run(); await t.close(); return out;",
+            self.url,
+            if view.3 { "?busy" } else { "" },
+            view.0,
+            view.1,
+            view.2
+        );
+        let ticket = self.supervisor.admit("t").unwrap();
+        let images = ticket.images();
+        let attached = ticket.attached_recorder();
+        let request = CellRequest {
+            brain_deadline: None,
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
+            run_id: "run",
+            turn_id: turn,
+            cell_id: &format!("cell-{cell}"),
+            code: &code,
+            reset: true,
+            limits: json!({}),
+            wall_ms: 60_000,
+            mode: crate::screen::goat_port::CellMode::Screen,
+            code_ctx: None,
+        };
+        let result = self.supervisor.run(ticket, request).await.unwrap();
+        assert_eq!(result.frame["status"], "completed", "{}", result.frame);
+        let held = std::mem::take(&mut *images.lock().unwrap());
+        attached(&held);
+        (result.frame["value"].clone(), held)
+    }
+}
+
+/// The middle of a color in the delivered picture.
+fn middle(image: &AppImage, color: [u8; 3]) -> (f64, f64) {
+    let pixels = image::load_from_memory(&image.bytes).unwrap().to_rgb8();
+    let (mut n, mut x, mut y) = (0.0, 0.0, 0.0);
+    for (px, py, pixel) in pixels.enumerate_pixels() {
+        if pixel.0.iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 70) {
+            n += 1.0;
+            x += f64::from(px) + 0.5;
+            y += f64::from(py) + 0.5;
+        }
+    }
+    assert!(n > 8.0, "the target is not in the picture ({n} pixels)");
+    ((x / n).floor(), (y / n).floor())
+}
+
+fn near(event: &Value, id: &str, css: (f64, f64), slack: f64) {
+    let (x, y) = (event[2].as_f64().unwrap(), event[3].as_f64().unwrap());
+    assert_eq!(event[1], id, "{event}");
+    assert!(
+        (x - css.0).abs() <= slack && (y - css.1).abs() <= slack,
+        "{event} should be within {slack} of {css:?}"
+    );
+}
+
+/// The options of one screenshot, the viewports it is taken on, and whether it must be a JPEG.
+const SHOTS: [(&str, &str); 6] = [
+    ("whole", "{}"),
+    ("high detail", "{ detail: 'high' }"),
+    ("scale", "{ scale: 0.5 }"),
+    (
+        "crop",
+        "{ crop: { x: 560, y: 380, width: 320, height: 240 } }",
+    ),
+    (
+        "uneven crop",
+        "{ crop: { x: 557.5, y: 383.25, width: 331, height: 217 } }",
+    ),
+    (
+        "crop and scale",
+        "{ crop: { x: 560, y: 380, width: 320, height: 240 }, scale: 0.5 }",
+    ),
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pixels_of_every_delivered_picture_click_drag_and_scroll_the_right_element() {
+    let Some(rig) = Rig::start().await else {
+        return;
+    };
+    let (a, b) = ((620.0, 442.0), (820.0, 562.0));
+    for (view, shots) in [
+        // Under the limit at 1x, over it at 1x, over it at 2x, and too busy for a PNG reply.
+        ((840, 580, 1, false), &SHOTS[..1]),
+        ((1440, 600, 1, false), &SHOTS[..]),
+        ((840, 580, 2, false), &SHOTS[..]),
+        ((1440, 900, 2, true), &SHOTS[..1]),
+    ] {
+        for (name, options) in shots {
+            let (meta, images) = rig
+                .cell(view, &format!("return await t.screenshot({options});"))
+                .await;
+            let image = images.last().expect("a picture");
+            let (red, blue, green) = (
+                middle(image, RED),
+                middle(image, BLUE),
+                middle(image, GREEN),
+            );
+            let long = meta["pixelWidth"]
+                .as_u64()
+                .unwrap()
+                .max(meta["pixelHeight"].as_u64().unwrap());
+            assert!(
+                long <= if *name == "high detail" { 2048 } else { 1280 },
+                "{name} {view:?}: {meta}"
+            );
+            if view.3 {
+                assert_eq!(meta["mimeType"], "image/jpeg", "{name}: {meta}");
+            }
+            // The published numbers describe the same mapping the host uses.
+            let per = meta["pointsPerPixel"]["x"].as_f64().unwrap();
+            let start = meta["crop"]["x"].as_f64().unwrap_or(0.0);
+            assert!(
+                (start + red.0 * per - a.0).abs() <= per + 1.0,
+                "{name} {view:?}: {meta}"
+            );
+            let slack = per + 1.0;
+            let body = format!(
+                "const shoot = () => t.screenshot({options}); \
+                 await shoot(); await t.click([{}, {}]); await t.click([{}, {}]); \
+                 await t.drag([{}, {}], [{}, {}]); \
+                 await shoot(); await t.scroll([{}, {}], 'down', 1); \
+                 await shoot(); await t.hover([{}, {}]); \
+                 await t.click({{ x: 620, y: 442 }}); \
+                 const top = await t.evaluate(\"document.getElementById('c').scrollTop\"); \
+                 return {{ log: await log(), top }};",
+                red.0,
+                red.1,
+                blue.0,
+                blue.1,
+                red.0,
+                red.1,
+                blue.0,
+                blue.1,
+                green.0,
+                green.1,
+                blue.0,
+                blue.1,
+            );
+            let (out, _) = rig.cell(view, &body).await;
+            let log = out["log"].as_array().unwrap();
+            let kinds: Vec<&str> = log.iter().map(|e| e[0].as_str().unwrap()).collect();
+            let of = |kind: &str| log.iter().filter(|e| e[0] == kind).collect::<Vec<_>>();
+            let context = format!("{name} {view:?}: {kinds:?}");
+            let clicks = of("click");
+            assert!(clicks.len() >= 3, "{context}");
+            near(clicks[0], "a", a, slack);
+            near(clicks[1], "b", b, slack);
+            near(clicks[clicks.len() - 1], "a", a, 0.0);
+            near(of("mousedown")[2], "a", a, slack);
+            near(of("mouseup")[2], "b", b, slack);
+            assert!(out["top"].as_f64().unwrap() > 0.0, "{context}");
+        }
+    }
+    rig.port.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn element_handles_logical_points_and_older_pictures_keep_working() {
+    let Some(rig) = Rig::start().await else {
+        return;
+    };
+    for dpr in [1, 2] {
+        let view = (1440, 600, dpr, false);
+        let (_, images) = rig.cell(view, "return await t.screenshot();").await;
+        let red = middle(images.last().unwrap(), RED);
+        let body = format!(
+            "const obs = await t.observe({{ screenshot: {{ scale: 0.5 }} }}); \
+             const button = obs.text.split('\\n').findIndex((l) => l.includes('button')) + 1; \
+             await t.click(obs.ref(button)); \
+             const whole = await t.screenshot(); \
+             const other = await screen.tab((await screen.listTabs()).tabs.find((e) => e.url.startsWith('http://127.0.0.1'))); \
+             await other.screenshot({{ crop: {{ x: 0, y: 0, width: 200, height: 100 }} }}); \
+             await t.click([{}, {}]); \
+             const refused = async (send) => {{ try {{ await send(); return 'sent'; }} catch (e) {{ return [e.code, e.nothingSent]; }} }}; \
+             const outside = await refused(() => t.click([{}, 5])); \
+             const batch = await refused(() => t.batch([{{ method: 'click', target: {{ x: 820, y: 562 }} }}, \
+               {{ method: 'click', target: [99999, 5] }}])); \
+             const before = (await log()).filter((e) => e[0] === 'click'); \
+             await t.reload(); await t.waitFor({{ load: 'load' }}); \
+             const moved = await refused(() => t.click([{}, {}])); \
+             return {{ before, outside, batch, moved, after: await log() }};",
+            red.0, red.1, 5000, red.0, red.1,
+        );
+        let (out, _) = rig.cell(view, &body).await;
+        let clicks = out["before"].as_array().unwrap();
+        assert_eq!(clicks.len(), 2, "the refused points sent nothing: {out}");
+        near(&clicks[0], "a", (620.0, 442.0), 1.0);
+        near(&clicks[1], "a", (620.0, 442.0), 3.0);
+        assert_eq!(out["outside"], json!(["invalid_argument", true]));
+        assert_eq!(out["batch"], json!(["invalid_argument", true]));
+        assert_eq!(out["moved"], json!(["stale_reference", true]));
+        assert_eq!(out["after"], json!([]));
+    }
+    rig.port.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_viewports_share_a_sheet_and_a_repeated_picture_is_left_out() {
+    let Some(rig) = Rig::start().await else {
+        return;
+    };
+    let (out, images) = rig
+        .cell(
+            (1280, 800, 1, false),
+            "const wide = await t.screenshot({ scale: 0.5 }); \
+             await t.emulate({ viewport: { width: 900, height: 700 } }); \
+             const narrow = await t.screenshot(); \
+             return await screen.contactSheet({ wide, narrow })",
+        )
+        .await;
+    assert_eq!(images.len(), 3);
+    let sheet = images.last().unwrap();
+    assert_eq!(out["imageRef"], sheet.image_ref.as_str());
+    let pixels = image::load_from_memory(&sheet.bytes).unwrap().to_rgb8();
+    for (at, color) in [(0, RED), (1, BLUE)] {
+        let cell = &out["cells"][at];
+        let n = |key: &str| cell[key].as_u64().unwrap() as u32;
+        let found = (n("y")..n("y") + n("height"))
+            .flat_map(|y| (n("x")..n("x") + n("width")).map(move |x| (x, y)))
+            .filter(|(x, y)| {
+                let pixel = pixels.get_pixel(*x, *y).0;
+                pixel.iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 90)
+            })
+            .count();
+        assert!(found > 4, "{cell}: {found}");
+    }
+
+    let view = (1280, 800, 1, false);
+    let look = "return await t.screenshot({ dedupe: true })";
+    let (first, images) = rig.cell_in("one-turn", view, look).await;
+    assert!(
+        first["imageRef"].is_string() && images.len() == 1,
+        "{first}"
+    );
+    let (second, images) = rig
+        .cell_in(
+            "one-turn",
+            view,
+            "const shot = await t.screenshot({ dedupe: true }); await t.click([620, 442]); \
+             return { shot, log: await log() }",
+        )
+        .await;
+    let hash = first["hash"].as_str().unwrap();
+    assert_eq!(
+        second["shot"],
+        json!({"unchanged": format!("unchanged (hash={hash})")})
+    );
+    assert!(images.is_empty());
+    near(&second["log"][2], "a", (620.0, 442.0), 1.0);
+    // Another turn starts with nothing seen.
+    let (third, images) = rig.cell(view, look).await;
+    assert!(
+        third["imageRef"].is_string() && images.len() == 1,
+        "{third}"
+    );
+    rig.port.shutdown().await;
+}

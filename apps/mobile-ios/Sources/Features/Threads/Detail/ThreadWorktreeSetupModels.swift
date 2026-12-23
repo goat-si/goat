@@ -351,6 +351,14 @@ public enum WorktreeSetupLogic {
         return live
     }
 
+    /// The first setup starts with the message that opened the thread. A repeated one has no time in the log.
+    private static func firstSetupStart(_ detail: ThreadDetailSnapshot) -> Date? {
+        let failedBefore = (detail.feed?.entries ?? []).contains { entry in
+            if case .activity(let activity) = entry { activity.extras?.preparation != nil } else { false }
+        }
+        return failedBefore ? nil : detail.messages.first { $0.role == .user }?.createdAt
+    }
+
     /// Derives a `WorktreeSetupSnapshot` from a loaded `ThreadDetailSnapshot` when the run is `.preparing`
     /// or a `workspace_preparation` item has been projected into the feed.
     public static func deriveSnapshot(from detail: ThreadDetailSnapshot) -> WorktreeSetupSnapshot? {
@@ -369,7 +377,7 @@ public enum WorktreeSetupLogic {
             return WorktreeSetupSnapshot(
                 threadID: threadID,
                 phase: .running,
-                startedAt: latestRun?.startedAt ?? detail.feed?.activeWorkStartedAt,
+                startedAt: latestRun?.startedAt ?? detail.feed?.activeWorkStartedAt ?? firstSetupStart(detail),
                 endedAt: nil,
                 branch: nil,
                 baseRef: nil,
@@ -488,6 +496,7 @@ public enum WorktreeSetupLogic {
     }
 
     private static func isWorkspacePreparationActivity(_ activity: ThreadFeedActivity) -> Bool {
+        if activity.extras?.preparation != nil { return true }
         let idLower = activity.id.lowercased()
         if idLower.contains("workspace_preparation") || idLower.contains("worktree_setup") || idLower.contains("worktree-setup") {
             return true

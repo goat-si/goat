@@ -162,6 +162,7 @@ internal fun GoatDestinationRegistry.registerThreadAgentsForClient(coreClient: G
         }
         val resources = LocalContext.current.resources
         var stopError by remember(agentsRoute.ref) { mutableStateOf<String?>(null) }
+        var openedAgentId by remember(agentsRoute.ref) { mutableStateOf<String?>(null) }
         Column(modifier = Modifier.fillMaxWidth()) {
             ThreadSheetActionHelper.BlockerBanner(errorMessage = stopError, onDismiss = { stopError = null })
             ThreadAgentsSheetContent(
@@ -187,6 +188,7 @@ internal fun GoatDestinationRegistry.registerThreadAgentsForClient(coreClient: G
                         ),
                     )
                 },
+                transcriptFor = { entry -> if (entry.asTranscriptAgent() == null) null else ({ openedAgentId = entry.id }) },
                 onStopSubagent = { entry ->
                     if (!canStopAgentSheetEntry(entry)) return@ThreadAgentsSheetContent
                     nativeStopTarget(entry)?.let { native ->
@@ -203,6 +205,14 @@ internal fun GoatDestinationRegistry.registerThreadAgentsForClient(coreClient: G
                         if (!ok && msg != null) stopError = msg
                     }
                 },
+            )
+        }
+        sections.allEntries.firstOrNull { it.id == openedAgentId }?.asTranscriptAgent()?.let { agent ->
+            val reader = remember(coreClient, key) { ThreadControlCoordinator(key, agentsRoute.ref.environmentId, coreClient, scope) {} }
+            ThreadSubagentTranscriptSheet(
+                agent,
+                fetch = { itemId, runId, onFailed, onLoaded -> reader.fetchTurnItem(itemId, runId, onError = onFailed, onLoaded = onLoaded) },
+                onClose = { openedAgentId = null },
             )
         }
     }

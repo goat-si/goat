@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-bot-face/src/state.rs
 // Precedence and hold adapted from threebot web/src/lib/avatarActivity.ts (MIT, Copyright (c) 2026 Threebot contributors).
 import type { OrchestrationV2ProjectedTurnItem, OrchestrationV2ThreadShell } from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";

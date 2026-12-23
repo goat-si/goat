@@ -2,13 +2,15 @@
 //! notification service extension must stay small) and Kotlin; this one is the reference the shared vectors and the
 //! host's tests hold them to.
 
+use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::AeadInOut};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use goat2_contracts::sealed_push::{
     MAX_SEALED_PUSH_PLAINTEXT_BYTES, SEALED_PUSH_TAG_BYTES, SEALED_PUSH_VERSION,
     SealedPushEnvelope, SealedPushPayload, associated_data, collapse_token, content_key_info,
     hkdf_salt, key_id, nonce_info,
 };
-use ring::{aead, hkdf};
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -43,11 +45,29 @@ impl std::fmt::Debug for PushSealKey {
     }
 }
 
-struct Len(usize);
-impl hkdf::KeyType for Len {
-    fn len(&self) -> usize {
-        self.0
+/// HMAC-SHA256 of `parts` joined.
+fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> Result<Zeroizing<[u8; 32]>, OpenError> {
+    let mut mac =
+        <Hmac<Sha256> as Mac>::new_from_slice(key).map_err(|_| OpenError::Authentication)?;
+    for part in parts {
+        mac.update(part);
     }
+    Ok(Zeroizing::new(mac.finalize().into_bytes().into()))
+}
+
+/// HKDF-SHA256 (RFC 5869) for an output of at most one hash, which is all a seal needs. Not `ring`: its assembly
+/// keeps the linker from dropping dead code in the Apple archive (`check-apple-deps.sh`).
+fn hkdf_sha256<const N: usize>(
+    salt: &[u8],
+    root: &[u8],
+    info: &[u8],
+) -> Result<Zeroizing<[u8; N]>, OpenError> {
+    const { assert!(N <= 32) };
+    let prk = hmac_sha256(salt, &[root])?;
+    let block = hmac_sha256(&prk[..], &[info, &[1]])?;
+    let mut out = Zeroizing::new([0u8; N]);
+    out.copy_from_slice(&block[..N]);
+    Ok(out)
 }
 
 impl PushSealKey {
@@ -89,16 +109,8 @@ impl PushSealKey {
             return Err(OpenError::Envelope);
         }
         let salt = hkdf_salt(&self.account_id, &self.device_id);
-        let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, &salt).extract(&self.root[..]);
-        let mut key = Zeroizing::new([0u8; 32]);
-        let mut nonce = [0u8; 12];
-        prk.expand(&[&content_key_info(e.ep, e.seq)], Len(32))
-            .and_then(|okm| okm.fill(&mut key[..]))
-            .and_then(|()| {
-                prk.expand(&[&nonce_info(e.ep, e.seq)], Len(12))?
-                    .fill(&mut nonce)
-            })
-            .map_err(|_| OpenError::Authentication)?;
+        let key = hkdf_sha256::<32>(&salt, &self.root[..], &content_key_info(e.ep, e.seq))?;
+        let nonce = hkdf_sha256::<12>(&salt, &self.root[..], &nonce_info(e.ep, e.seq))?;
         let aad = associated_data(
             &self.account_id,
             &self.device_id,
@@ -107,17 +119,9 @@ impl PushSealKey {
             e.op,
             &e.collapse_token,
         );
-        let key = aead::UnboundKey::new(&aead::AES_256_GCM, &key[..])
+        Aes256Gcm::new((&*key).into())
+            .decrypt_in_place(&Nonce::from(*nonce), &aad, &mut *data)
             .map_err(|_| OpenError::Authentication)?;
-        let len = aead::LessSafeKey::new(key)
-            .open_in_place(
-                aead::Nonce::assume_unique_for_key(nonce),
-                aead::Aad::from(aad),
-                &mut data[..],
-            )
-            .map_err(|_| OpenError::Authentication)?
-            .len();
-        data.truncate(len);
         Ok(data)
     }
 
