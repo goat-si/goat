@@ -1,8 +1,6 @@
 // The pure half of the scheduled task webhook form: draft rows and their comparison. Parsing the rows (the server's
 // filter schema) and the delivery age limit stay in packages/client-runtime/src/scheduledTaskWebhook.ts.
 
-export const DEFAULT_WEBHOOK_PROMPT = "Handle this webhook:\n{{body}}";
-
 /** The filter operators a webhook schedule accepts (the server's ScheduledTaskWebhookFilter union). */
 export type WebhookFilterOp = "equals" | "notEquals" | "startsWith" | "in" | "exists";
 
@@ -64,24 +62,4 @@ export function webhookFilterDrafts(
     value:
       filter.op === "exists" ? "" : filter.op === "in" ? filter.value.join(", ") : filter.value,
   }));
-}
-
-/**
- * Whether a form's filter rows differ from the ones it opened with. A save
- * leaves `filters` out unless they did, so editing only the title can't
- * overwrite filters another device changed in the meantime.
- */
-export function webhookFilterDraftsChanged(
-  saved: ReadonlyArray<WebhookFilterDraft>,
-  current: ReadonlyArray<WebhookFilterDraft>,
-): boolean {
-  return (
-    saved.length !== current.length ||
-    saved.some(
-      (filter, index) =>
-        filter.path !== current[index]?.path ||
-        filter.op !== current[index]?.op ||
-        (filter.op !== "exists" && filter.value !== current[index]?.value),
-    )
-  );
 }

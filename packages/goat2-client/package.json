@@ -264,10 +264,6 @@
       "types": "./src/shared/delimitedPreview.ts",
       "import": "./src/shared/delimitedPreview.ts"
     },
-    "./brand-channels": {
-      "types": "./src/shared/brandChannels.ts",
-      "import": "./src/shared/brandChannels.ts"
-    },
     "./diff-cut-lines": {
       "types": "./src/shared/diffCutLines.ts",
       "import": "./src/shared/diffCutLines.ts"
@@ -279,10 +275,6 @@
     "./project-favicon": {
       "types": "./src/shared/projectFavicon.ts",
       "import": "./src/shared/projectFavicon.ts"
-    },
-    "./speech-recommendation": {
-      "types": "./src/shared/speechRecommendation.ts",
-      "import": "./src/shared/speechRecommendation.ts"
     },
     "./string": {
       "types": "./src/shared/String.ts",
@@ -460,10 +452,6 @@
       "types": "./src/shared/semver.ts",
       "import": "./src/shared/semver.ts"
     },
-    "./release-resource": {
-      "types": "./src/shared/releaseResource.ts",
-      "import": "./src/shared/releaseResource.ts"
-    },
     "./array": {
       "types": "./src/shared/Array.ts",
       "import": "./src/shared/Array.ts"
@@ -532,10 +520,6 @@
       "types": "./src/shared/scheduledTaskRun.ts",
       "import": "./src/shared/scheduledTaskRun.ts"
     },
-    "./scheduled-task-worktree": {
-      "types": "./src/shared/scheduledTaskWorktree.ts",
-      "import": "./src/shared/scheduledTaskWorktree.ts"
-    },
     "./scheduled-task-time-zone": {
       "types": "./src/shared/scheduledTaskTimeZone.ts",
       "import": "./src/shared/scheduledTaskTimeZone.ts"
@@ -552,17 +536,9 @@
       "types": "./src/shared/modelSearch.ts",
       "import": "./src/shared/modelSearch.ts"
     },
-    "./composer-model-mentions": {
-      "types": "./src/shared/composerModelMentions.ts",
-      "import": "./src/shared/composerModelMentions.ts"
-    },
     "./provider-instance-ids": {
       "types": "./src/shared/providerInstanceIds.ts",
       "import": "./src/shared/providerInstanceIds.ts"
-    },
-    "./pull-request-checks": {
-      "types": "./src/shared/pullRequestChecks.ts",
-      "import": "./src/shared/pullRequestChecks.ts"
     },
     "./pull-request-reply": {
       "types": "./src/shared/pullRequestReply.ts",
@@ -588,10 +564,6 @@
       "types": "./src/shared/pullRequestQuery.ts",
       "import": "./src/shared/pullRequestQuery.ts"
     },
-    "./pull-request-saved-views": {
-      "types": "./src/shared/pullRequestSavedViews.ts",
-      "import": "./src/shared/pullRequestSavedViews.ts"
-    },
     "./diff-file-order": {
       "types": "./src/shared/diffFileOrder.ts",
       "import": "./src/shared/diffFileOrder.ts"
@@ -599,10 +571,6 @@
     "./review-guide-tour": {
       "types": "./src/shared/reviewGuideTour.ts",
       "import": "./src/shared/reviewGuideTour.ts"
-    },
-    "./git-patch-path": {
-      "types": "./src/shared/gitPatchPath.ts",
-      "import": "./src/shared/gitPatchPath.ts"
     },
     "./provider-update-required-models": {
       "types": "./src/shared/providerUpdateRequiredModels.ts",
@@ -715,10 +683,6 @@
     "./bot-notify-dedup": {
       "types": "./src/botNotifyDedup.ts",
       "import": "./src/botNotifyDedup.ts"
-    },
-    "./goat-bot-row-time": {
-      "types": "./src/shared/goatBotRowTime.ts",
-      "import": "./src/shared/goatBotRowTime.ts"
     },
     "./goat-tool-summary": {
       "types": "./src/shared/goatToolSummary.ts",

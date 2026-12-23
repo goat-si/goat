@@ -5,9 +5,6 @@ import { createOwnedFlags } from "../capability.ts";
 // send the phone to the GOAT 1 config route, which can claim generation is ready on a host that cannot answer; a late
 // event from the closed session cannot flip it back to ready.
 const flags = createOwnedFlags<boolean>({ notifyClaim: "always", release: { keep: false } });
-export const watchGitTextGeneration = (listener: () => void) => flags.subscribe(listener);
-export const gitTextGenerationStatus = (environmentId: string | null): boolean | null =>
-  environmentId === null ? null : flags.read(environmentId) ?? null;
 export function beginGitTextGeneration(environmentId: string, owner: object): void {
   flags.claim(environmentId, owner, false);
 }
