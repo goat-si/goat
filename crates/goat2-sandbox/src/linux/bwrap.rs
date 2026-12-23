@@ -825,3 +825,64 @@ pub fn build_bwrap_plan_for_homes_with_options(
 #[cfg(test)]
 #[path = "bwrap_tests.rs"]
 mod tests;
+
+/// The Bubblewrap arguments that hide and show the same paths as the launcher does for a Vault fence plan.
+/// Everything else stays as it is outside.
+///
+/// Bubblewrap has no Landlock, so on its own this neither blocks the host's port nor keeps the program from
+/// looking into other processes. It is not a replacement for the launcher.
+pub fn build_vault_fence_bwrap_args(
+    plan: &crate::vault_fence::FencePlan,
+    seccomp_fd: i32,
+    working_dir: &Path,
+) -> Vec<OsString> {
+    use crate::vault_fence::FenceMount;
+
+    let mut args: Vec<OsString> = Vec::new();
+    let mut push = |parts: &[&OsStr]| args.extend(parts.iter().map(|part| part.to_os_string()));
+    let root = OsStr::new("/");
+    push(&[OsStr::new("--dev-bind"), root, root]);
+    let mut covers: Vec<&Path> = Vec::new();
+    for step in &plan.mounts {
+        match step {
+            FenceMount::Cover { path }
+            | FenceMount::Hide {
+                path,
+                directory: true,
+            } => {
+                push(&[OsStr::new("--tmpfs"), path.as_os_str()]);
+                covers.push(path);
+            }
+            FenceMount::Show {
+                path, read_only, ..
+            } => {
+                let bind = if *read_only { "--ro-bind" } else { "--bind" };
+                push(&[OsStr::new(bind), path.as_os_str(), path.as_os_str()]);
+            }
+            FenceMount::Link { path, target } => {
+                push(&[
+                    OsStr::new("--symlink"),
+                    target.as_os_str(),
+                    path.as_os_str(),
+                ]);
+            }
+            FenceMount::Hide {
+                path,
+                directory: false,
+            } => {
+                push(&[
+                    OsStr::new("--ro-bind"),
+                    OsStr::new("/dev/null"),
+                    path.as_os_str(),
+                ]);
+            }
+        }
+    }
+    for path in covers {
+        push(&[OsStr::new("--remount-ro"), path.as_os_str()]);
+    }
+    push(&[OsStr::new("--chdir"), working_dir.as_os_str()]);
+    let seccomp_fd = seccomp_fd.to_string();
+    push(&[OsStr::new("--seccomp"), OsStr::new(&seccomp_fd)]);
+    args
+}

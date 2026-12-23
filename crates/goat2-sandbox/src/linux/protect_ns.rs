@@ -77,22 +77,37 @@ fn dangling(path: &Path) -> SandboxError {
 fn enter_private_mount_namespace() -> Result<(), SandboxError> {
     // SAFETY: plain syscalls without pointers; the launcher has one thread.
     if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
-        // SAFETY: infallible queries.
-        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
-        // SAFETY: as above.
-        if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) } != 0 {
-            let err = io::Error::last_os_error();
-            return Err(failed(format!("no user namespace ({err}): {NO_NAMESPACE}")));
-        }
-        for (file, text) in [
-            ("/proc/self/setgroups", "deny".to_owned()),
-            ("/proc/self/uid_map", format!("{uid} {uid} 1")),
-            ("/proc/self/gid_map", format!("{gid} {gid} 1")),
-        ] {
-            std::fs::write(file, text)
-                .map_err(|err| failed(format!("{file} ({err}): {NO_NAMESPACE}")))?;
-        }
+        enter_user_and_mount_namespace().map_err(no_namespace)?;
     }
+    make_mounts_private().map_err(no_namespace)
+}
+
+fn no_namespace(what: String) -> SandboxError {
+    failed(format!("{what}: {NO_NAMESPACE}"))
+}
+
+/// A new user namespace that maps this user to itself, and a mount namespace that belongs to it. The error
+/// names the step the kernel refused.
+pub(crate) fn enter_user_and_mount_namespace() -> Result<(), String> {
+    // SAFETY: infallible queries.
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    // SAFETY: a plain syscall without pointers; the launcher has one thread.
+    if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) } != 0 {
+        let err = io::Error::last_os_error();
+        return Err(format!("no user namespace ({err})"));
+    }
+    for (file, text) in [
+        ("/proc/self/setgroups", "deny".to_owned()),
+        ("/proc/self/uid_map", format!("{uid} {uid} 1")),
+        ("/proc/self/gid_map", format!("{gid} {gid} 1")),
+    ] {
+        std::fs::write(file, text).map_err(|err| format!("{file} ({err})"))?;
+    }
+    Ok(())
+}
+
+/// Mounts made here from now on stay in this namespace.
+pub(crate) fn make_mounts_private() -> Result<(), String> {
     // SAFETY: constant NUL-terminated strings; the other pointers may be null for this call.
     let rc = unsafe {
         libc::mount(
@@ -105,13 +120,13 @@ fn enter_private_mount_namespace() -> Result<(), SandboxError> {
     };
     if rc != 0 {
         let err = io::Error::last_os_error();
-        return Err(failed(format!("private mounts ({err}): {NO_NAMESPACE}")));
+        return Err(format!("private mounts ({err})"));
     }
     Ok(())
 }
 
 /// The descriptor of `path` itself, opened without following a link anywhere on the way.
-fn open_entry(path: &Path, is_link: bool) -> Result<OwnedFd, SandboxError> {
+pub(crate) fn open_entry(path: &Path, is_link: bool) -> Result<OwnedFd, SandboxError> {
     let (parent, name) = parent_and_name(path)?;
     // SAFETY: `parent` is open and `name` is NUL-terminated.
     let fd = unsafe {
@@ -154,16 +169,41 @@ fn c_name(name: &OsStr) -> Result<CString, SandboxError> {
 
 /// Mount `path` over itself, read-only or only to hold its place.
 fn mount_over_itself(path: &Path, is_link: bool, read_only: bool) -> Result<(), SandboxError> {
-    const EMPTY: &CStr = c"";
     let target = open_entry(path, is_link)?;
+    let tree = copy_mount(&target, path)?;
+    if read_only {
+        make_read_only(&tree, true, path)?;
+    }
+    attach_mount(&tree, &target, path)?;
+    if read_only {
+        // Look again through the path, the way the program will.
+        let seen = open_entry(path, is_link)?;
+        // SAFETY: an all-zero `statvfs` is valid and the kernel fills it in.
+        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `seen` is open and `stat` is writable.
+        if unsafe { libc::fstatvfs(seen.as_raw_fd(), &mut stat) } != 0 {
+            return Err(os_failed("cannot verify", path));
+        }
+        if stat.f_flag & libc::ST_RDONLY == 0 {
+            return Err(failed(format!("{path:?} is still writable")));
+        }
+    }
+    Ok(())
+}
+
+const EMPTY: &CStr = c"";
+
+/// A detached copy of what is mounted at `source` and below. `source` must have been opened in this
+/// mount namespace. `path` is only for messages, here and below.
+pub(crate) fn copy_mount(source: &OwnedFd, path: &Path) -> Result<OwnedFd, SandboxError> {
     let tree_flags = libc::OPEN_TREE_CLONE as libc::c_long
         | libc::OPEN_TREE_CLOEXEC as libc::c_long
         | (libc::AT_EMPTY_PATH | libc::AT_RECURSIVE) as libc::c_long;
-    // SAFETY: `target` is open and the path is an empty NUL-terminated string.
+    // SAFETY: `source` is open and the path is an empty NUL-terminated string.
     let tree = unsafe {
         libc::syscall(
             libc::SYS_open_tree,
-            target.as_raw_fd(),
+            source.as_raw_fd(),
             EMPTY.as_ptr(),
             tree_flags,
         )
@@ -172,29 +212,45 @@ fn mount_over_itself(path: &Path, is_link: bool, read_only: bool) -> Result<(), 
         return Err(os_failed("cannot copy the mount of", path));
     }
     // SAFETY: a new descriptor this function owns.
-    let tree = unsafe { OwnedFd::from_raw_fd(tree as RawFd) };
-    if read_only {
-        let attr = libc::mount_attr {
-            attr_set: libc::MOUNT_ATTR_RDONLY,
-            attr_clr: 0,
-            propagation: 0,
-            userns_fd: 0,
-        };
-        // SAFETY: `tree` is open and `attr` is a complete `mount_attr` of the size given.
-        let rc = unsafe {
-            libc::syscall(
-                libc::SYS_mount_setattr,
-                tree.as_raw_fd(),
-                EMPTY.as_ptr(),
-                (libc::AT_EMPTY_PATH | libc::AT_RECURSIVE) as libc::c_long,
-                &attr as *const libc::mount_attr,
-                std::mem::size_of::<libc::mount_attr>(),
-            )
-        };
-        if rc != 0 {
-            return Err(os_failed("cannot make read-only", path));
-        }
+    Ok(unsafe { OwnedFd::from_raw_fd(tree as RawFd) })
+}
+
+/// Make the mount whose root is `mount` read-only, with every mount below it if `recursive`.
+pub(crate) fn make_read_only(
+    mount: &OwnedFd,
+    recursive: bool,
+    path: &Path,
+) -> Result<(), SandboxError> {
+    let attr = libc::mount_attr {
+        attr_set: libc::MOUNT_ATTR_RDONLY,
+        attr_clr: 0,
+        propagation: 0,
+        userns_fd: 0,
+    };
+    let depth = if recursive { libc::AT_RECURSIVE } else { 0 };
+    // SAFETY: `mount` is open and `attr` is a complete `mount_attr` of the size given.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_mount_setattr,
+            mount.as_raw_fd(),
+            EMPTY.as_ptr(),
+            (libc::AT_EMPTY_PATH | depth) as libc::c_long,
+            &attr as *const libc::mount_attr,
+            std::mem::size_of::<libc::mount_attr>(),
+        )
+    };
+    if rc != 0 {
+        return Err(os_failed("cannot make read-only", path));
     }
+    Ok(())
+}
+
+/// Put the detached mount `tree` over `target`.
+pub(crate) fn attach_mount(
+    tree: &OwnedFd,
+    target: &OwnedFd,
+    path: &Path,
+) -> Result<(), SandboxError> {
     let move_flags =
         (libc::MOVE_MOUNT_F_EMPTY_PATH | libc::MOVE_MOUNT_T_EMPTY_PATH) as libc::c_long;
     // SAFETY: both descriptors are open and both paths are empty NUL-terminated strings.
@@ -210,19 +266,6 @@ fn mount_over_itself(path: &Path, is_link: bool, read_only: bool) -> Result<(), 
     };
     if rc != 0 {
         return Err(os_failed("cannot mount over", path));
-    }
-    if read_only {
-        // Look again through the path, the way the program will.
-        let seen = open_entry(path, is_link)?;
-        // SAFETY: an all-zero `statvfs` is valid and the kernel fills it in.
-        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-        // SAFETY: `seen` is open and `stat` is writable.
-        if unsafe { libc::fstatvfs(seen.as_raw_fd(), &mut stat) } != 0 {
-            return Err(os_failed("cannot verify", path));
-        }
-        if stat.f_flag & libc::ST_RDONLY == 0 {
-            return Err(failed(format!("{path:?} is still writable")));
-        }
     }
     Ok(())
 }
@@ -335,7 +378,7 @@ fn create_common_dir_file(parent: &OwnedFd, name: &CStr) -> io::Result<()> {
 }
 
 /// Give up CAP_SYS_ADMIN for good, including across exec as uid 0.
-fn drop_mount_privilege() -> Result<(), SandboxError> {
+pub(crate) fn drop_mount_privilege() -> Result<(), SandboxError> {
     let zero: libc::c_ulong = 0;
     // SAFETY: prctl with integer arguments only.
     let rc = unsafe {
