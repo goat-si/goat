@@ -273,6 +273,10 @@ struct GoatBotHomeFilesView: View {
 
 /// Inline preview sheet for a Bot Home file (real text/code/markdown/image preview + size & type metadata).
 struct GoatBotFilePreviewSheet: View {
+    #if canImport(UIKit)
+    @Environment(\.displayScale) private var displayScale
+    @State private var imageWidth: CGFloat = 0
+    #endif
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     let state: GoatBotPresentedFilePreview
@@ -382,16 +386,22 @@ struct GoatBotFilePreviewSheet: View {
             }
         case .image(let data, _):
             #if canImport(UIKit)
-            if let image = UIImage(data: data) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            } else {
-                Text(BotL10n.chatFileImageDecodeFailed(effectiveLocale))
-                    .font(.subheadline)
-                    .foregroundStyle(palette.foregroundMuted.color)
+            Group {
+                if imageWidth > 0 {
+                    GoatOffMainImage(data: data, size: .fitting(width: Int((imageWidth * displayScale).rounded(.up)))) { image in
+                        image
+                            .resizable()
+                            .scaledToFit()
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    } failed: {
+                        Text(BotL10n.chatFileImageDecodeFailed(effectiveLocale))
+                            .font(.subheadline)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
+                }
             }
+            .frame(maxWidth: .infinity)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: { imageWidth = $0 })
             #else
             Text(BotL10n.chatFileImagePreview(data.count, effectiveLocale))
                 .font(.subheadline)
