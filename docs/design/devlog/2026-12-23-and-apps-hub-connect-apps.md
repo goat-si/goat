@@ -68,4 +68,40 @@ The `cxc` command is not installed on this machine, so there is no FSM ledger. T
 - A: checked against the host code before building. Slots `crates/goat2-host-mcp/src/oauth/flow.rs`, install record
   `crates/goat2-host-connectors/src/service_approvals.rs`, sign-out `crates/goat2-host-connectors/src/lib.rs`, phone routes
   `crates/goat2-host-ws/src/connectors_http.rs`.
-- B, C, D: below.
+- B, C, D: see Result.
+
+## Result
+
+- Red first: on the old page both cases of `ConnectorsPageGoogleClientTest` failed, because it offered the free text "Set secret" slot.
+- Full `:app:testPreviewDebugUnitTest` with JDK 17 at `6829710667`: 4649 tests, 0 failed, 13 skipped. The isolated Compose task it runs with: 678 tests, 0 failed, 1 skipped. The skipped ones are not from this lane.
+- Android ratchets 0/0. `check-discipline` against the base: 0 findings.
+- Independent review (`anthropic/claude-opus-5-6`, high). Round 1 at `f054b0acb5`: 2 P0 and 5 P1, all fixed with a test each. Round 2 at `fa7b6238d0`: PASS, 0 P0/P1. Its
+  three P2 and two of its P3 were fixed afterwards in `6829710667`, which no reviewer has read.
+
+### Header, measured
+
+Touch targets are 48 dp, nothing overlaps, and every button stays on screen at 360 and 412 dp for font scales 1.0, 1.3, 1.5 and 2.0.
+
+| Width | Font scale | `20/21` | "Mac Studio" | Long Korean name |
+|---|---|---|---|---|
+| 360 dp | 1.0 | 37.5 dp, whole | 71.5 dp, whole | 74 dp, shortened |
+| 360 dp | 1.5 | 58.5 dp, whole | 74 dp, shortened | 74 dp, shortened |
+| 412 dp | 1.0 | 37.5 dp, whole | 71.5 dp, whole | 126 dp, shortened |
+| 412 dp | 1.5 | 58.5 dp, whole | 112 dp, whole | 126 dp, shortened |
+
+The count is whole at 2.0 too (70.5 dp). A shortened name ends in an ellipsis and is spoken in full.
+
+### Known limits
+
+- A blank client secret is saved as a space before the new ID. If the ID is then refused, the old ID has lost its secret.
+- With several signed-out accounts and no return from the browser, "Connecting" stays until the person cancels or pastes the address.
+- The question names the AI of the main bot. Another bot on the same computer can use another AI, which only the computer can check.
+- A channel opens its Settings page, which chooses its own computer.
+- On a real phone the sign-in still ends on an address of the computer until the hosted callback exists. The app page explains the paste step.
+
+### NOT RUN
+
+- NOT RUN: an emulator or a phone, a real sign-in with Google or any other provider, TalkBack, a real Korean keyboard.
+- NOT RUN: the consent and paid key routes against a real host. They are not on this base, so the tests use the agreed contract with a fake computer.
+- NOT RUN: a check of the eight translations by native speakers.
+- NOT RUN: a check of xAI's help page, which refuses scripted requests (HTTP 403). `https://trygoat.ai/privacy` answered 404 and `/privacy-policy` 200 on 2026-12-23.
