@@ -50,7 +50,39 @@ final class Build26ComposerTokenTests: XCTestCase {
         vm.composerText = "Again"
         vm.removeComposerChip(try XCTUnwrap(ComposerReviewComments.chips(in: vm.draftText).first))
         XCTAssertEqual(vm.draftText, "Again")
-        XCTAssertTrue(ComposerReviewComments.chips(in: "```\n\(Self.comment)\n```").isEmpty)
+        XCTAssertTrue(ComposerReviewComments.chips(in: "````\n\(Self.comment)\n````").isEmpty)
+    }
+
+    /// Two comments from the diff screen and nothing typed: they share the blank line between them.
+    func testTwoReviewCommentsWithoutTextAreTwoChips() throws {
+        let second = Self.comment.replacingOccurrences(of: "Rename this", with: "And this")
+        let vm = composer(Self.comment + "\n\n" + second)
+        XCTAssertEqual(vm.composerText, "")
+        XCTAssertEqual(ComposerReviewComments.chips(in: vm.draftText).count, 2)
+        vm.composerText = "Both"
+        XCTAssertEqual(vm.draftText, "Both\n\n" + Self.comment + "\n\n" + second)
+        vm.composerText = ""
+        vm.removeComposerChip(try XCTUnwrap(ComposerReviewComments.chips(in: vm.draftText).first))
+        XCTAssertEqual(vm.draftText, second)
+        XCTAssertFalse(ThreadUserMessageText.display(Self.comment + "\n\n" + second).contains("review_comment"))
+    }
+
+    /// The diff inside a comment ends with a fence, which closes one the person just opened.
+    func testTypingACodeFenceKeepsTheReviewComment() {
+        let vm = composer("Use\n\n" + Self.comment)
+        for text in ["Use ```", "Use\n```", "Use\n```\nlet a", "Use\n```\nlet a\n```"] {
+            vm.composerText = text
+            XCTAssertEqual(vm.composerText, text)
+            XCTAssertEqual(ComposerReviewComments.chips(in: vm.draftText).count, 1, text)
+            XCTAssertEqual(vm.draftText, text + "\n\n" + Self.comment)
+        }
+    }
+
+    func testAPastedReviewCommentIsThereOnce() {
+        let vm = composer("")
+        // The editor holds the raw paste until its text is replaced, so more keys can come with it.
+        for text in [Self.comment, Self.comment + " a", Self.comment + " ab"] { vm.composerText = text }
+        XCTAssertEqual(vm.draftText.components(separatedBy: "<review_comment").count, 2, vm.draftText)
     }
 
     func testSentReviewCommentsShowNoTags() {

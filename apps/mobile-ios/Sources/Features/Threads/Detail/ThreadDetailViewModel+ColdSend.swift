@@ -26,7 +26,10 @@ extension ThreadDetailViewModel {
         }
         // These need the thread itself.
         guard ComposerSideChatCommand.parse(rawDraft) == nil,
-              resolveTypedSlashIntercept(text: rawDraft, attachmentCount: attachments.count) == nil else { return false }
+              resolveTypedSlashIntercept(text: rawDraft, attachmentCount: attachments.count) == nil else {
+            sendErrorMessage = "Cannot send while thread is not loaded."
+            return false
+        }
         guard await enqueueSnapshotToOutbox(rawDraft: rawDraft, trimmed: trimmed, attachments: attachments) else { return false }
         if case .up? = opening.client?.threadSocketStatus(threadID: threadID, machineID: machineID) { return true }
         sendErrorMessage = ThreadDetailCopy.queuedOffline(openMachineName)

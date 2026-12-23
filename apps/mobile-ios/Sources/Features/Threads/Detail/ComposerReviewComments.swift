@@ -9,13 +9,17 @@ enum ComposerReviewComments {
     private static func ranges(in text: String) -> [(block: NSRange, whole: NSRange)] {
         guard text.contains("<review_comment"), let block else { return [] }
         let source = text as NSString, code = ComposerContextSerializer.closedCodeRanges(in: text)
+        // Two comments share the line between them.
+        var taken = 0
         return block.matches(in: text, range: NSRange(location: 0, length: source.length)).compactMap { match in
             let range = match.range
-            guard !code.contains(where: { $0.start <= range.location && range.location < $0.end }) else { return nil }
+            // Only a whole comment is code. The fence inside a comment closes one the person just opened before it.
+            guard !code.contains(where: { $0.start <= range.location && NSMaxRange(range) <= $0.end }) else { return nil }
             var start = range.location, end = NSMaxRange(range)
-            while start > 0, range.location - start < 2, source.character(at: start - 1) == 0x0A { start -= 1 }
+            while start > taken, range.location - start < 2, source.character(at: start - 1) == 0x0A { start -= 1 }
             // A comment in front of the text leaves no empty lines behind.
             if start == 0 { while end < source.length, end - NSMaxRange(range) < 2, source.character(at: end) == 0x0A { end += 1 } }
+            taken = end
             return (range, NSRange(location: start, length: end - start))
         }
     }

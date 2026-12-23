@@ -82,6 +82,18 @@ final class Build26ThreadHistoryTests: XCTestCase {
         XCTAssertTrue(reads.allSatisfy { $0 >= 60_000 }, "\(reads)")
     }
 
+    /// The background fill and the screen's own can ask for the same lines. The second answer changes nothing.
+    func testTheSameOlderPageTwiceKeepsTheWayToOlderMessages() {
+        let store = ThreadHistoryPageStore()
+        _ = store.mergeLatestPageParsed(scopedThreadID: "t", pageJSON: SlowNetHost.page(SlowNetHost.messages(171...200), hasMore: true))
+        let older = SlowNetHost.page(SlowNetHost.messages(101...170), hasMore: true)
+        for _ in 0..<2 {
+            let merged = store.prependOlderPageParsed(scopedThreadID: "t", requestedBeforeSeq: 171, olderPageJSON: older)
+            XCTAssertTrue(merged.page.hasMore)
+            XCTAssertEqual(merged.page.oldestSeq, 101)
+        }
+    }
+
     /// The card says a question waits and the first page does not hold it. The page shows, and the older lines follow.
     func testAStalledFillDoesNotHoldTheFirstPage() async throws {
         let host = try await SlowNetHost()

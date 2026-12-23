@@ -33,7 +33,8 @@ struct ComposerMentionText {
         links.merge(before) { _, newer in newer }
         let text = Self.expand(shown, links: links)
         links.merge(Self.collapse(text, known: links, inEditor: true).links) { _, newer in newer }
-        let draft = ComposerReviewComments.join(text, comments)
+        // The editor can still hold a comment that was just pasted.
+        let draft = ComposerReviewComments.join(text, comments.filter { !text.contains($0) })
         if draft.isEmpty { links = [:] }
         written = draft
         return draft
