@@ -40,4 +40,3 @@ Earlier retired ids: `machines`, `routines`, `settings-section`, `thread-details
 
 | Surface | State | Notes |
 |---|---|---|
-| `apps/mobile` design parity | `planned` (Phase 2) | Frozen during Phase 1 Desktop; adopts root `DESIGN.md` §10.2 tokens and 4-group/10-page Settings IA with `GOAT Dev iPhone` before/after simulator captures |

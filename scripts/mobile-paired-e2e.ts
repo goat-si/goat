@@ -380,7 +380,7 @@ export type LinkTarget =
   | { readonly kind: "settings" }
   | { readonly kind: "route"; readonly path: string };
 
-/** A link into the Dev app (apps/mobile/src/Stack.tsx linking paths). */
+/** A link into a phone app that registers the Dev scheme (the native Dev cutover builds). */
 export function deepLink(scheme: string, target: LinkTarget): string {
   switch (target.kind) {
     case "thread":

@@ -12,7 +12,7 @@ import { windowsReadonlySyncFindings, windowsSplitPathsFindings } from "./ratche
 import {
   CODE_FILE_PATTERN, DECLARATION_FILE_PATTERN, MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
   isBudgetedFile, isProductionApp, isProductionRust, isTestCode, isWebCode,
-  analyzeMobileSource, rustModuleDeclarations, rustTestOnlyFiles, rustTestSourceModules,
+  rustModuleDeclarations, rustTestOnlyFiles, rustTestSourceModules,
   normalizeRepoPath, scriptKindFor, spreadsLiteralTitle, staleAllowlistFindings,
 } from "./ratchet-source.ts";
 import { analyzeOsSideEffects, isOsSideEffectSource } from "./os-side-effects.ts";
@@ -22,10 +22,9 @@ import { measureHostFacadeLines } from "./ratchet-host-facade.ts";
 import { measurePartHotW4, PART_HOT_W4_DESCRIPTIONS, PART_HOT_W4_RATCHET_IDS } from "./ratchet-part-hot-w4.ts";
 import { LIFTED_WEB_FILES } from "./web-lift-manifest.ts";
 import { CLIENT_CORE_DESCRIPTIONS, CLIENT_CORE_RATCHET_IDS, measureClientCoreRatchets } from "./ratchet-client-core.ts";
-import { HOT_MAP_CONTEXT_READERS, MOBILE_LAZY_IMPORTS, PERF_SAFETY_DESCRIPTIONS, PERF_SAFETY_RATCHET_IDS, hotMapContextReaderStaleFindings, measureLiftedPerfSafety, mobileLazyImportStaleFindings, perfSafetyFindings } from "./ratchet-perf-safety.ts";
+import { HOT_MAP_CONTEXT_READERS, PERF_SAFETY_DESCRIPTIONS, PERF_SAFETY_RATCHET_IDS, hotMapContextReaderStaleFindings, measureLiftedPerfSafety, perfSafetyFindings } from "./ratchet-perf-safety.ts";
 import { LATTICE_DESCRIPTIONS, LATTICE_RATCHET_IDS, measureLatticeRatchets } from "./ratchet-lattice.ts";
 import { FEATURE_DESCRIPTIONS, FEATURE_RATCHET_IDS, measureFeatureRatchets } from "./ratchet-features.ts";
-import { ANDROID_EXPOVIEW_DESCRIPTION, ANDROID_EXPOVIEW_RATCHET_ID, measureAndroidExpoViewRatchet } from "./ratchet-android-expoview.ts";
 import { NATIVE_MOBILE_DESCRIPTIONS, NATIVE_MOBILE_RATCHET_IDS, measureNativeMobileRatchets } from "./ratchet-native-mobile.ts";
 import { RECESSED_PRECISION_DESCRIPTION, RECESSED_PRECISION_RATCHET_ID, measureRecessedPrecisionRatchet } from "./ratchet-recessed-precision.ts";
 import { REGEX_LINEAR_ALLOW_DESCRIPTION, REGEX_LINEAR_ALLOW_RATCHET_ID, measureRegexLinearAllowComments } from "./regex-linear-scan.ts";
@@ -40,7 +39,6 @@ export const RATCHET_IDS = [
   "rust-production-unwrap-expect",
   "unwired-stub-placeholders",
   "file-lines-over-1000",
-  "mobile-file-lines-over-1000",
   "non-null-assertions",
   "casts-to-any",
   "react-effect-hooks",
@@ -69,7 +67,6 @@ export const RATCHET_IDS = [
   ...PERF_SAFETY_RATCHET_IDS,
   ...LATTICE_RATCHET_IDS,
   ...FEATURE_RATCHET_IDS,
-  ANDROID_EXPOVIEW_RATCHET_ID,
   ...NATIVE_MOBILE_RATCHET_IDS,
   RECESSED_PRECISION_RATCHET_ID,
   REGEX_LINEAR_ALLOW_RATCHET_ID,
@@ -113,8 +110,6 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
     ".unwrap() and .expect( calls in production Rust under crates/*/src: test files, #[cfg(test)] code and modules, comments and strings excluded (scripts/lib/ratchet-source.ts)",
   "unwired-stub-placeholders": "Unwired placeholder text and null snapshots",
   "file-lines-over-1000": "Authored TS/JS files exceeding 1000 lines (goat/code-budget)",
-  "mobile-file-lines-over-1000":
-    "Production TS/JS files in apps/mobile/src exceeding 1000 lines (tests, .d.ts and generated files excluded): the count only goes down",
   "non-null-assertions": "Non-null assertions (x!) outside tests (goat/code-budget)",
   "casts-to-any": "Casts to any (x as any / <any>x) across authored files (goat/code-budget)",
   "react-effect-hooks": "Unjustified React effect hooks in apps/web (goat/react-effect-budget)",
@@ -151,7 +146,6 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
   ...PERF_SAFETY_DESCRIPTIONS,
   ...LATTICE_DESCRIPTIONS,
   ...FEATURE_DESCRIPTIONS,
-  [ANDROID_EXPOVIEW_RATCHET_ID]: ANDROID_EXPOVIEW_DESCRIPTION,
   ...NATIVE_MOBILE_DESCRIPTIONS,
   [RECESSED_PRECISION_RATCHET_ID]: RECESSED_PRECISION_DESCRIPTION,
   [REGEX_LINEAR_ALLOW_RATCHET_ID]: REGEX_LINEAR_ALLOW_DESCRIPTION,
@@ -664,7 +658,6 @@ export function measureRepoRatchets(
     const findings = file.endsWith(".rs") ? analyzeRustSource(file, text) : file.endsWith(".go") ? [] : [
       ...(isBudgetedFile(file) ? analyzeSource(file, text) : []),
       ...analyzePlaceholderSource(file, text),
-      ...analyzeMobileSource(file, text),
     ];
     findings.push(...windowsSpawnFindings(file, text));
     if (file.endsWith(".rs")) {
@@ -677,12 +670,10 @@ export function measureRepoRatchets(
   }
   const testOnlyRust = rustTestOnlyFiles(new Map([...rustModules, ...rustTestSourceModules(repoRoot)]));
   byRatchet["rust-production-unwrap-expect"] = byRatchet["rust-production-unwrap-expect"].filter((f) => !testOnlyRust.has(f.file));
-  byRatchet[ANDROID_EXPOVIEW_RATCHET_ID].push(...measureAndroidExpoViewRatchet(repoRoot));
   byRatchet[RECESSED_PRECISION_RATCHET_ID].push(...measureRecessedPrecisionRatchet(repoRoot));
   byRatchet[REGEX_LINEAR_ALLOW_RATCHET_ID].push(...measureRegexLinearAllowComments(repoRoot));
   for (const finding of measureLiftedPerfSafety(repoRoot, files)) byRatchet[finding.ratchet].push(finding);
   byRatchet["raw-engine-cwd-reads"].push(...measureRawEngineCwdReads(repoRoot));
-  byRatchet["mobile-unsafe-dynamic-imports"].push(...mobileLazyImportStaleFindings(MOBILE_LAZY_IMPORTS, (file) => (NodeFS.existsSync(NodePath.join(repoRoot, file)) ? NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8") : undefined)));
   byRatchet["hot-map-subscriptions"].push(...hotMapContextReaderStaleFindings(HOT_MAP_CONTEXT_READERS, (file) => (NodeFS.existsSync(NodePath.join(repoRoot, file)) ? NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8") : undefined)));
   byRatchet["production-pre-exec"].push(...staleAllowlistFindings(repoRoot));
   byRatchet["goat2-host-src-lines"].push(...measureHostFacadeLines(repoRoot));

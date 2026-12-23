@@ -3,7 +3,7 @@
 //
 // Oxlint gives a rule the platform path of the linted file (backslashes on Windows) and the directory the lint runs
 // from. The rules compare a forward-slash path relative to that directory, so a rule behaves the same on Windows and
-// POSIX, and a scoped rule ("apps/mobile/src/") never matches a folder above the repository.
+// POSIX, and a scoped rule ("apps/web/src/") never matches a folder above the repository.
 
 /** @typedef {import("@oxlint/plugins").Context} RuleContext */
 
@@ -38,8 +38,8 @@ export function lintedPath(context) {
 
 /**
  * Whether a forward-slash path lies under one of the directory prefixes (repository-relative, such as
- * "apps/mobile/src/"). A prefix matches at the start of the path or right after a "/", so it also matches a file
- * outside the lint's directory, but never "otherapps/mobile/src/".
+ * "apps/web/src/"). A prefix matches at the start of the path or right after a "/", so it also matches a file
+ * outside the lint's directory, but never "otherapps/web/src/".
  * @param {string} path @param {readonly string[]} prefixes
  */
 export function isUnderPrefix(path, prefixes) {

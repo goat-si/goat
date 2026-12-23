@@ -3779,4 +3779,26 @@ mod recovery_tests {
             .expect("close code channel");
         assert_eq!(code, Some(close_code::TIMEOUT));
     }
+
+    #[test]
+    fn granted_vt_frames_are_acknowledged_once_per_window() {
+        let mut neg = SocketNegotiationState::default();
+        neg.record_schema_binary_offer("req".into()).expect("offer");
+        neg.observe_text_grant(
+            r#"{"type":"transport_negotiated","reqId":"req","granted":["codec/schema-binary-v1","flow/credit-window-v1"]}"#,
+        );
+        assert!(neg.schema_binary_granted());
+        let mut acks = Vec::new();
+        for seq in 0..8 {
+            let bytes =
+                encode_sb(&SbFrame::data(StreamId::VtDelta, seq, "{}"), false).expect("frame");
+            let (outcome, ack) =
+                neg.decode_inbound_binary("s", false, &bytes, &PassThroughBinaryProcessor);
+            assert!(matches!(outcome, InboundBinaryOutcome::DecodedText(text) if text == "{}"));
+            if let Some(ack) = ack {
+                acks.push(decode_sb(&ack, DecodeLimits::new(false)).expect("ack").seq);
+            }
+        }
+        assert_eq!(acks, [3, 7]);
+    }
 }

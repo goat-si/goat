@@ -42,19 +42,15 @@ const FIXTURES = {
     "  return acc;",
     "}",
   ],
-  "apps/mobile/src/features/live/liveSocket.ts": [
-    "export function open(url, value) {",
-    "  const copy = structuredClone(value);",
-    "  return [new WebSocket(url), copy];",
-    "}",
-  ],
+  "apps/web/src/features/live/liveSocket.ts": ["export const open = (url) => new WebSocket(url);"],
+  "packages/goat2-client/src/copy.ts": ["export const copy = (value) => structuredClone(value);"],
   "crates/goat2-engine-sdk/src/pi/extraTools.ts": [
     "export function register(pi) {",
     "  pi.registerTool({ name: \"goat_custom\", parameters: {}, async execute() { return {}; } });",
     "}",
   ],
-  "apps/mobile/src/features/live/clean.ts": ["export const sum = (a, b) => a + b;"],
-  "apps/mobile/src/features/live/liveSocket.test.ts": ["export const socket = new WebSocket(\"ws://127.0.0.1\");"],
+  "apps/web/src/features/live/clean.ts": ["export const sum = (a, b) => a + b;"],
+  "apps/web/src/features/live/liveSocket.test.ts": ["export const socket = new WebSocket(\"ws://127.0.0.1\");"],
   "apps/web/src/threads/ThreadSearch.tsx": [
     "export function ThreadSearch() {",
     "  return <Input onKeyDown={(e) => { if (e.key === \"Enter\") search(); }} />;",
@@ -68,8 +64,8 @@ const EXPECTED = [
   "apps/web/src/threads/ThreadRow.tsx no-inline-schema-compile",
   "apps/web/src/threads/ThreadRow.tsx ime-enter-guard",
   "apps/desktop/src/streams/collect.ts no-quadratic-buffer-concat",
-  "apps/mobile/src/features/live/liveSocket.ts no-raw-host-wire-bypass",
-  "apps/mobile/src/features/live/liveSocket.ts no-hermes-unsupported-apis",
+  "apps/web/src/features/live/liveSocket.ts no-raw-host-wire-bypass",
+  "packages/goat2-client/src/copy.ts no-hermes-unsupported-apis",
   "crates/goat2-engine-sdk/src/pi/extraTools.ts no-unregistered-mcp-tool",
 ].sort();
 
