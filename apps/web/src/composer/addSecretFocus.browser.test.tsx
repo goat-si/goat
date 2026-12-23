@@ -30,19 +30,23 @@ afterEach(() => {
   __resetComposerDraftStoreForTests({ clearStorage: true });
 });
 
-it("takes focus out of the message while the dialog loads and gives it back on close", async () => {
+const editor = () => document.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
+const dialog = () => document.querySelector("[data-add-secret-dialog]");
+async function openFromMenu() {
   setWebLocaleForTest("en");
   const card = makeBotCard("t-main");
   const { client } = connectedClient(card);
   const mounted = mountWithHost(client, createElement(BotChat, { bot: botRow(card), onOpenTask: vi.fn(), onOpenWork: vi.fn() }));
   unmount = mounted.unmount;
-  const editor = () => document.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
-  const dialog = () => document.querySelector("[data-add-secret-dialog]");
   await expect.poll(editor).not.toBeNull();
   editor().focus();
   await userEvent.keyboard("/secret");
   await expect.poll(() => document.querySelector('[data-composer-item-id][data-highlighted="true"], [data-highlighted="true"]')?.textContent?.toLowerCase()).toContain("secret");
   await userEvent.keyboard("{Enter}");
+}
+
+it("takes focus out of the message while the dialog loads and gives it back on close", async () => {
+  await openFromMenu();
   await expect.poll(() => editor().contains(document.activeElement)).toBe(false);
   await userEvent.keyboard("hunter2");
   expect(dialog()).toBeNull();
@@ -53,4 +57,16 @@ it("takes focus out of the message while the dialog loads and gives it back on c
   await userEvent.keyboard("{Escape}");
   await expect.poll(dialog).toBeNull();
   await expect.poll(() => editor().contains(document.activeElement)).toBe(true);
+});
+
+it("closes after the composer it was opened from is gone", async () => {
+  load.open();
+  await openFromMenu();
+  await expect.poll(dialog, { timeout: 15_000 }).not.toBeNull();
+  const old = editor() as HTMLElement & { editor?: { isDestroyed: boolean } };
+  const instance = old.editor!;
+  unmount();
+  unmount = () => {};
+  await expect.poll(() => instance.isDestroyed).toBe(true);
+  expect(() => closeAddSecretDialog()).not.toThrow();
 });

@@ -707,7 +707,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           const view = editor && !editor.isDestroyed && editor.view.hasFocus() ? editor.view : null;
           // The dialog's code may still be loading: a key pasted meanwhile must not land in the message.
           view?.dom.blur();
-          openAddSecretDialog(callbacksRef.current.secretScopeKey, view === null ? null : () => editor?.commands.focus());
+          openAddSecretDialog(callbacksRef.current.secretScopeKey, view === null ? null : () => { if (editor && !editor.isDestroyed) editor.commands.focus(); });
         },
         insertChips: (chips: ReadonlyArray<ComposerChipInsertion>) => {
           if (chips.length === 0) return;
