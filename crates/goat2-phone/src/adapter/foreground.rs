@@ -5,7 +5,7 @@ use super::home_escape::{
     FailedRead, ForegroundUnread, escape_eligible_error, foreground_unread_refusal,
     is_accessibility_busy, is_unreadable_foreground_code,
 };
-use super::live_evidence::{curtain_is_unreadable_tree, reports_curtain};
+use super::live_evidence::{LiveEvidence, curtain_is_unreadable_tree, reports_curtain};
 use super::*;
 use crate::guards::{
     detail_has_attested_surface_metadata, detect_sensitive_surface_leak,
@@ -329,6 +329,12 @@ impl Goat2PhoneAdapter {
                     ) {
                         return Err(refused(leak.code, leak.reason));
                     }
+                    if crate::ios_diagnostics::reports_ddi_not_mounted(&probe_raw) {
+                        return Err(refused(
+                            crate::ios_diagnostics::DDI_NOT_MOUNTED_CODE,
+                            crate::ios_diagnostics::DDI_NOT_MOUNTED_REASON,
+                        ));
+                    }
                     if probe.privacy_curtain_active {
                         if allow_unlocked_home_escape
                             && curtain_is_unreadable_tree(&probe_raw)
@@ -489,6 +495,11 @@ impl Goat2PhoneAdapter {
                     // Transient accessibility busy on lightweight probe: fall through to one
                     // bounded `observe_background` verification below.
                 }
+                Err(PhoneError::PolicyDenied { code, reason })
+                    if crate::ios_diagnostics::is_ddi_not_mounted_code(&code) =>
+                {
+                    return Err(refused(&code, &reason));
+                }
                 Err(err) => {
                     let unread =
                         ForegroundUnread::classify(None, Some(&err), probe_started.elapsed());
@@ -598,6 +609,11 @@ impl Goat2PhoneAdapter {
                     }
                     return Err(refused(&code, &reason));
                 }
+                Err(PhoneError::PolicyDenied { code, reason })
+                    if crate::ios_diagnostics::is_ddi_not_mounted_code(&code) =>
+                {
+                    return Err(refused(&code, &reason));
+                }
                 Err(err) => {
                     let unread =
                         ForegroundUnread::classify(None, Some(&err), observe_started.elapsed());
@@ -659,6 +675,11 @@ impl Goat2PhoneAdapter {
                     )
                     .await;
             }
+            // Every app the frame named is remembered, as the escape above does, so a later read that
+            // names none still refuses to leave a denied one.
+            let bundles = LiveEvidence::from_payload(&fresh_obs.detail).bundles;
+            self.remember_denied_bundle(device_id, method, &bundles)
+                .await;
             return Err(refused(leak.code, leak.reason));
         }
         let mut fresh_guard = parse_cached_observation(&fresh_obs);

@@ -331,6 +331,11 @@ impl SidecarTransport {
         self.peer.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Advances whenever the daemon behind the socket stops, restarts or changes.
+    pub(crate) fn daemon_generation(&self) -> u64 {
+        self.daemon_generation.load(Ordering::SeqCst)
+    }
+
     fn bump_daemon_generation(&self) {
         let mut peer = self.peer_state();
         *peer = PeerState::default();

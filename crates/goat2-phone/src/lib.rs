@@ -12,6 +12,7 @@ mod adapter_helpers;
 #[cfg(all(test, unix))]
 mod adapter_input_tests;
 pub mod adb_addr;
+pub mod app_catalog;
 mod batch;
 pub mod chunked_typing;
 mod cover;
@@ -45,6 +46,8 @@ pub mod sidecar;
 pub mod sidecar_failure;
 #[cfg(test)]
 mod sidecar_tests;
+#[cfg(all(test, unix))]
+mod surface_cause_tests;
 mod swipe;
 #[cfg(test)]
 mod tests;
@@ -83,8 +86,9 @@ pub use guards::{
 };
 pub use input_budget::{InputBudget, scope_input_budget};
 pub use ios_diagnostics::{
-    DEVELOPER_MODE_DISABLED_CODE, DEVELOPER_MODE_REMEDIATION, is_developer_mode_disabled_code,
-    is_developer_mode_disabled_error, is_developer_mode_disabled_text, parse_developer_mode_value,
+    DDI_NOT_MOUNTED_CODE, DEVELOPER_MODE_DISABLED_CODE, DEVELOPER_MODE_REMEDIATION,
+    is_ddi_not_mounted_code, is_developer_mode_disabled_code, is_developer_mode_disabled_error,
+    is_developer_mode_disabled_text, parse_developer_mode_value,
 };
 pub use pin::{
     ANDROID_DEX, ArchiveDescriptor, DARWIN_ARM64, LINUX_ARM64, LINUX_X86_64,

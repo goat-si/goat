@@ -1,6 +1,7 @@
 //! Device state, observations and safety checks.
 
 use super::*;
+use crate::guards::detail_has_attested_surface_metadata as detail_attested;
 
 impl Goat2PhoneAdapter {
     /// Returns `true` when global emergency stop / global privacy curtain is active.
@@ -783,6 +784,7 @@ impl Goat2PhoneAdapter {
 
         let mut attempt = 0usize;
         let mut transport_retries = 0usize;
+        let mut cold_retries = 0usize;
         loop {
             if attempt > 0 {
                 let pre_retry = self.privacy_curtain.snapshot(device_id);
@@ -812,7 +814,12 @@ impl Goat2PhoneAdapter {
             if retry_transport {
                 transport_retries += 1;
             } else if !self.should_retry_sidecar_observe(device_id, &current).await {
-                return (current, capture_started_gen);
+                if cold_retries >= cold_start::COLD_START_MAX_RETRIES
+                    || !self.is_cold_unattested_frame(device_id, &current).await
+                {
+                    return (current, capture_started_gen);
+                }
+                cold_retries += 1;
             }
             attempt += 1;
             tokio::time::sleep(retry_delay).await;
@@ -883,14 +890,16 @@ impl Goat2PhoneAdapter {
                     detail: json!({
                         "method": "phone.observe",
                         "reason": leak.reason,
-                        "privacyCurtainActive": true,
+                        "privacyCurtainActive": leak.code != crate::ios_diagnostics::DDI_NOT_MOUNTED_CODE,
                         "elements": [],
                     }),
                 };
             }
+            if use_sidecar && detail_attested(&receipt.detail) {
+                self.note_surface_attested(&device_id);
+            }
             let mut guard = parse_cached_observation(&receipt);
-            guard.surface_screened =
-                crate::guards::detail_has_attested_surface_metadata(&receipt.detail);
+            guard.surface_screened = detail_attested(&receipt.detail);
             let fg_bundle = guard.foreground_bundle.clone();
             self.record_observed_snapshot(&device_id, guard, capture_started_gen);
             let platform = self.resolve_device_platform(&device_id).await;
