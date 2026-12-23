@@ -126,6 +126,9 @@ public final class NewTaskDraftStore: @unchecked Sendable {
         self.fileURL = fileURL; self.scheduler = scheduler; self.now = now
         do { if let shape = try Self.readShape(fileURL) { apply(shape) } }
         catch { failedHydration = true; self.error = "New task drafts could not be read: \(error.localizedDescription)" }
+        // An earlier build may have written a key. Saving once takes it out of the file.
+        let texts = drafts.values.flatMap { [$0.text, $0.pendingSubmission?.submittedText ?? ""] }
+        if texts.contains(where: { ComposerSecretScanner.redactedForStorage($0) != $0 }) { schedule() }
     }
 
     private static func readShape(_ url: URL) throws -> FileShape? {

@@ -97,7 +97,8 @@ final class ComposerSecretScannerTests: XCTestCase {
 
     func testOrdinaryWordsStayInSavedDrafts() {
         for text in ["npm_config_registry", "hf_transformers", "pypi-publish", "sk-loading", "pypi-server2", "Compare xai-grok-4",
-                     "xai-grok-4-fast-reasoning", "http://localhost:8080", "http://localhost:PORT", "https://a.com:443/x"] {
+                     "xai-grok-4-fast-reasoning", "http://localhost:8080", "http://localhost:PORT", "http://localhost:3000이야",
+                     "http://localhost:18789.", "http://localhost:포트번호예요", "https://a.com:443/x"] {
             XCTAssertEqual(ComposerSecretScanner.redactedForStorage(text), text)
             XCTAssertFalse(ComposerSecretScanner.containsSecret(text), text)
         }

@@ -25,6 +25,8 @@ struct ThreadPendingQuestionCard: View {
     var tapTargets: ThreadQuestionCardTapTargets? = nil
     /// A tap on the card that nothing on it takes.
     var onCloseKeyboard: () -> Void = {}
+    /// Where the card is shown. A child's question can be on two screens at once, each with its own typed answer.
+    var place = "thread"
     @FocusState private var focusedQuestionID: String?
     @State private var ownTapTargets = ThreadQuestionCardTapTargets()
 
@@ -187,7 +189,7 @@ struct ThreadPendingQuestionCard: View {
         ))
     }
 
-    private var secretScope: String { SecretAnswerText.scope(request.decisionID, in: "thread") }
+    private var secretScope: String { SecretAnswerText.scope(request.decisionID, in: place) }
 
     private func submit(_ answers: [String: ThreadUserInputAnswer]) {
         if SecretAnswerText.allows(answers, in: secretScope) { onSubmit(answers) }

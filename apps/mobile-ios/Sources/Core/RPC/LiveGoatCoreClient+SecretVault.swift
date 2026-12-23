@@ -39,6 +39,8 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
         let paired = lock.withLock { pairedMachines[hubID]?.displayName }
         let hub = viaHub ? paired : nil, directName = viaHub ? nil : paired
         let pin = SecretRoutePin(environmentID: environmentID, nodeID: target.remoteMachineNodeID, socketID: secretSocketID(environmentID))
+        // Without a live connection there is nothing to check, and the call could take another way.
+        guard pin.socketID != nil else { throw GoatCoreError.environmentOffline(environmentID: environmentID) }
         var payload: [String: Any] = ["threadId": target.wireThreadID, "requestId": requestID]
         if let machine { payload["machine"] = machine }
         let params = LiveGoatCoreClientProjections.encodeJSON(payload)

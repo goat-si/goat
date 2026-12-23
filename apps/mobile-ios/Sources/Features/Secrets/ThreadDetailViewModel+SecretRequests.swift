@@ -20,7 +20,9 @@ extension ThreadDetailViewModel {
 
     func secretMachineName(_ requestID: String) -> String {
         if let paired = SecretRouteStore.shared.machineName(secretRouteKey(requestID)) { return paired }
-        if case .loaded(let detail) = loadState { return detail.summary.machineName }
+        // Until a check succeeds, the only name is the label the host gave itself.
+        let isUnchecked = [nil, .checking, .failed].contains(SecretRouteStore.shared.state(secretRouteKey(requestID)))
+        if !isUnchecked, case .loaded(let detail) = loadState { return detail.summary.machineName }
         return SecretVaultL10n.pick("이 컴퓨터", "this computer")
     }
 

@@ -327,8 +327,10 @@ enum ComposerSecretScanner {
         let end = run(bytes, user + 1, isPart)
         // Variables and placeholders are not passwords.
         guard end > user + 1, !"$<%*".utf8.contains(bytes[user + 1]) else { return nil }
-        // Still being typed: the text ends before the host. Digits alone are a port.
-        let isCut = unfinished && end + 1 >= bytes.count && end - user > unfinishedMinimum && !bytes[(user + 1)..<end].allSatisfy(isDigit)
+        // Still being typed: the text ends before the host. Up to five digits are a port, also with a full stop or Hangul after them.
+        let digits = run(bytes, user + 1, limit: end, isDigit)
+        let isPort = digits > user + 1 && digits - user <= 6 && (digits == end || ".!:*~".utf8.contains(bytes[digits]))
+        let isCut = unfinished && end + 1 >= bytes.count && end - user > unfinishedMinimum && !isPort && bytes[(user + 1)..<end].allSatisfy { $0 < 128 }
         guard isCut || (end + 1 < bytes.count && bytes[end] == UInt8(ascii: "@")
             && (isWord(bytes[end + 1]) || ".[-".utf8.contains(bytes[end + 1]))) else { return nil }
         return Found(id: "url-userinfo", name: "URL_PASSWORD", start: user + 1, end: end)

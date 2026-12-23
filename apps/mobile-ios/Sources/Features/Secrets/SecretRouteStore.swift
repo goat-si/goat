@@ -111,9 +111,22 @@ final class SecretRouteStore {
         } catch {
             next = .failed
         }
+        // The request's own report can only make this stricter. Behind a hub, "sealed" is what every report says, and the hub
+        // lock already covers it.
+        if let own = details?.route, next != .failed {
+            var isBehindHub = false
+            if case .hubUnconfirmed = next { isBehindHub = true }
+            let locks = [.unverified, .directUnpinnedSas].contains(own.tier) || (own.tier == .hubForwardedSealed && !isBehindHub)
+            if locks || (own.tier == .hubWebRelayed && !isBehindHub && !next.locksInput) {
+                let strict = SecretIntake(route: own, allowsPhoneVaultSave: false, fileTtlSeconds: details?.fileTtlSeconds)
+                next = .reported(SecretIntakeCapability.deliverable(strict))
+            }
+        }
         // The machine on the other end says that a machine in between can read the value. That needs a yes on any connection.
         if case .reported(let intake) = next, intake.route.tier == .hubWebRelayed {
-            next = .hubUnconfirmed(hub: nil, id: "reported", trusted: trustedHubs.contains("\(key)\nreported"))
+            // The name it gives only tells two such reports apart. It is not shown.
+            let id = "reported \(intake.route.hubName ?? "")"
+            next = .hubUnconfirmed(hub: nil, id: id, trusted: trustedHubs.contains("\(key)\n\(id)"))
         }
         // Typed on a phone, a value always travels. "Only on this device" is not a claim this screen may repeat.
         if case .reported(let intake) = next, intake.route.tier == .local { next = .notReported }

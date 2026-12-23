@@ -115,6 +115,77 @@ final class SecretWaysOutTests: XCTestCase {
         state.dismissWarning(scope)
     }
 
+    func testTheInboxAsksBeforeATypedAnswerCarriesAKey() async {
+        let id = "ask-\(UUID().uuidString)", scope = SecretAnswerText.scope(id, in: "inbox")
+        let item = InboxDecisionItem(
+            id: id, threadID: "t", kind: .userInput, title: "Pick", summary: "", requiresBiometricApproval: false, machineID: "m",
+            questions: [InboxQuestion(id: "q", question: "Which?", options: [InboxQuestionOption(label: "A")], allowsCustomAnswer: true)]
+        )
+        var answers = 0
+        let routes = InboxRoutes(
+            openDecisionInbox: nil, openMachines: nil, openAddEnvironment: nil, openThread: { _, _ in }, machineFilterID: { nil },
+            answerUserInput: { _, _ in answers += 1 }, answerSecretRequest: nil, respondHandoff: nil
+        )
+        let model = InboxViewModel()
+        model.setCustomAnswer(itemID: id, question: item.questions[0], text: "키는 \(key)")
+        let first = await model.submitAnswers(item: item, routes: routes)
+        XCTAssertFalse(first)
+        XCTAssertEqual(answers, 0)
+        XCTAssertEqual(state.warning(in: scope), .found)
+        state.approve("키는 \(key)", in: scope)
+        let second = await model.submitAnswers(item: item, routes: routes)
+        XCTAssertTrue(second)
+        XCTAssertEqual(answers, 1)
+    }
+
+    func testABotQuestionAsksBeforeATypedAnswerCarriesAKey() async {
+        let model = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        let question = ThreadUserInputQuestion(
+            id: "q", header: "", question: "Which key?", options: [], multiSelect: false, allowCustomAnswer: true, required: true
+        )
+        let request = GoatBotQuestionRequest(
+            requestID: "req-key", kind: .question, questions: [question], dismissible: true, canRespond: true, canOperate: true
+        )
+        model.questions = [request]
+        model.setQuestionCustomAnswer(requestID: "req-key", questionID: "q", text: "키는 \(key)")
+        await model.submitQuestion(request)
+        XCTAssertEqual(state.warning(in: model.questionSecretScope("req-key")), .found)
+        XCTAssertNil(model.questionErrors["req-key"], "the bot's machine was not called")
+        XCTAssertEqual(model.questions.count, 1)
+        model.hideKeysInQuestion("req-key")
+        XCTAssertEqual(model.questionDrafts["req-key"]?["q"]?.customAnswer, "키는 API_KEY")
+        state.dismissWarning(model.questionSecretScope("req-key"))
+    }
+
+    func testPlanFeedbackAndCardsNeverCarryAKeyUnasked() async {
+        let model = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: nil, client: PreviewGoatCoreClient(), draftStore: nil)
+        await model.load()
+        let count = model.messages.count
+        let card = await model.sendCardPrompt("키는 \(key)")
+        XCTAssertFalse(card)
+        XCTAssertNotNil(model.sendErrorMessage)
+        XCTAssertFalse(model.sendErrorMessage?.contains(key) ?? true)
+        let plan = ThreadProposedPlanCard(planID: "plan-\(UUID().uuidString)", title: "Plan", markdown: "x")
+        let revised = await model.rejectOrReviseProposedPlan(plan, feedback: "키는 \(key)")
+        XCTAssertFalse(revised)
+        XCTAssertEqual(state.warning(in: SecretAnswerText.scope(plan.planID, in: "plan")), .found)
+        XCTAssertEqual(model.messages.count, count)
+        state.dismissWarning(SecretAnswerText.scope(plan.planID, in: "plan"))
+    }
+
+    func testAnOldNewTaskDraftIsCleanedWithoutAnEdit() throws {
+        let url = directory.appendingPathComponent("tasks.json")
+        func store() -> NewTaskDraftStore { NewTaskDraftStore(fileURL: url, scheduler: { _, work in work() }) }
+        let first = store()
+        first.update("d") { $0.text = "MARKER" }
+        try first.flushNow()
+        let written = try String(contentsOf: url, encoding: .utf8)
+        try written.replacingOccurrences(of: "MARKER", with: "키는 \(key)").write(to: url, atomically: true, encoding: .utf8)
+        _ = store()
+        XCTAssertFalse(files().contains(key))
+        XCTAssertTrue(files().contains("키는 API_KEY"))
+    }
+
     func testANotificationReplyNeverCarriesAKey() async {
         let client = PreviewGoatCoreClient()
         let outcome = await InteractiveNotificationActionCoordinator.handleAction(
@@ -123,6 +194,8 @@ final class SecretWaysOutTests: XCTestCase {
         )
         guard case .rejected(let reason) = outcome else { return XCTFail("\(outcome)") }
         XCTAssertFalse(reason.contains(key))
+        XCTAssertTrue(InteractiveNotificationActionCoordinator.keyRefusals.remove("thr-ios-scaffold"), "the follow-up says why")
+        XCTAssertFalse(InteractiveNotificationActionCoordinator.keyRefusals.remove("thr-ios-scaffold"))
     }
 
     func testAnAnswerNeverMovesToAnotherConnection() async throws {

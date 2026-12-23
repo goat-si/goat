@@ -48,7 +48,7 @@ value goes, and keeps a key pasted into a message out of the conversation. This 
   list or the offer. A changed id is refused. Until then the app reads only canonicalOrigin from an offer.
 - VITE_ and NEXT_PUBLIC_ variables are public by design and are never treated as keys, even with a private key inside.
 - The new task screen, the bot chat, Edit message and typed answers to a question ask the same two questions before a key goes out as text. They have no
-  chips, so there the key can only be taken out. No draft file holds a key.
+  chips, so there the key can only be taken out. Draft files keep the key's name in its place.
 - Fields for keys leave the content type unset. Only sign-in and one-time code fields name one.
 
 ## Verification
@@ -60,6 +60,12 @@ value goes, and keeps a key pasted into a message out of the conversation. This 
 - The second review (Claude Opus 5.6, commit 0ba2be50e3) found no P0 or P1. Its five P2s are fixed with tests: a submitted
   task's file copy, a hub that says it can read the value, a corrected key after a save, a review comment that replaced a typed
   key, and typed answers. A key in a notification reply is refused, because a notification cannot ask first. All eight
-  P3s are fixed too. These last fixes were not reviewed again.
+  P3s are fixed too.
+- The third review (Claude Opus 5.6, 0ba2be50e3 to 2acfeab86a) found no P0 or P1. Its four P2s and six P3s are fixed, except that
+  the resend after a warning and the pager have no test of their own. A search for other senders found two more: feedback on a
+  proposed plan now asks first, and an agent's card refuses a key. These last fixes were not reviewed again.
+- Not covered, because the text does not go to an agent as a message or belongs to another lane: pull request and issue
+  comments, notes, bot setup, scheduled tasks and the typed reply of a live voice call. A new task draft that could not be
+  read is kept as it is, so it may still hold a key.
 - A test for a message with only a chip was added after the Android review: the button showed Stop during a run.
 - Results, reviews and checks that were not run are in the pull request.

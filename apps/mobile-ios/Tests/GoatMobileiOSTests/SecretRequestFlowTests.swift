@@ -275,6 +275,24 @@ final class SecretRequestFlowTests: XCTestCase {
             let fromRequest = await store.check(key, details: SecretVaultDetails(route: intake.route)) { .notReported }
             XCTAssertTrue(fromRequest.locksInput, key)
         }
+        let direct = SecretIntakeReply.intake(SecretIntake(route: SecretRouteTrust(tier: .directEncrypted), allowsPhoneVaultSave: true, fileTtlSeconds: nil))
+        for (tier, reply, isLocked) in [
+            (SecretRouteTrustTier.hubForwardedSealed, direct, true), (.unverified, direct, true), (.directUnpinnedSas, direct, true),
+            (.hubWebRelayed, direct, true), (.penRelaySealed, direct, false), (.unverified, .hubUnconfirmed(hub: "office", id: "a"), true),
+        ] {
+            store.trustHub("m")
+            let mixed = await store.check("m", details: SecretVaultDetails(route: SecretRouteTrust(tier: tier))) { reply }
+            XCTAssertEqual(mixed.locksInput, isLocked, "the request itself says \(tier)")
+            store.forget("m")
+        }
+        func relayed(_ hub: String) -> SecretIntakeReply {
+            .intake(SecretIntake(route: SecretRouteTrust(tier: .hubWebRelayed, hubName: hub), allowsPhoneVaultSave: false, fileTtlSeconds: nil))
+        }
+        _ = await store.check("n", details: nil) { relayed("A") }
+        store.trustHub("n")
+        let sameHub = await store.check("n", details: nil) { relayed("A") }, otherHub = await store.check("n", details: nil) { relayed("B") }
+        XCTAssertFalse(sameHub.locksInput)
+        XCTAssertTrue(otherHub.locksInput)
         store.trustHub("s2")
         XCTAssertEqual(store.state("s2")?.locksInput, false)
         let local = await store.check("l", details: nil) {
