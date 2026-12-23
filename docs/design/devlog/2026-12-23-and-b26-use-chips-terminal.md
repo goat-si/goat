@@ -62,11 +62,15 @@ Android only. No host, contract, iOS or React Native change.
 
 ## Verification
 
-- **Full suite**, JDK 17, `:app:testPreviewDebugUnitTest -Pkotlin.compiler.execution.strategy=in-process` at 67ae28cede: exit 0.
-  4154 tests in the shared JVM (13 skipped) and 658 in the isolated Compose task (1 skipped), no failures.
+- **Full suite**, JDK 17, `:app:testPreviewDebugUnitTest -Pkotlin.compiler.execution.strategy=in-process` at 6871aa4c82: exit 0.
+  4157 tests in the shared JVM (13 skipped) and 658 in the isolated Compose task (1 skipped), no failures. After it, bba08f0213 only
+  put one assertion back into the pairing sheet test. That class and the new tests ran again, exit 0.
+- **A test that failed now and then.** `pairDetentSheetRendersFormAndPrimaryActionButtonInsideVisibleBounds` failed in 3 of 4 complete runs of
+  the shared JVM here, and in single runs of Beta .24 A7 and Beta .25 A9. It passes alone. It used Compose's shared frame clock, and has
+  its own now, with the same assertions. `Beta22MediaDecodingGalleryTest.aGifPlaysInTheFeedAndInTheViewer` failed in one run and passed in the others.
 - **Red first.** Most of the code was written before its tests. So the old behaviour was put back item by item, and the new tests ran
   against it: 40 of 63 failed, plus the chip, cache and missing route tests in an earlier round. The rest are guards or older tests.
-  The three fixes after review round 2 also failed before their fix.
+  The three fixes after review round 2 and the wording of device problems also failed before their fix.
 - `check-native-mobile-ratchets.ts --android`: pass, no production file of 800 lines or more. `check-discipline.ts`: 0 findings.
 - **Older tests changed on purpose.** App event tasks are listed now, the chip label is 14 sp, the device notice and the close question use
   localized strings, a stop button needs a running step, and the icon of an empty view is always muted.
@@ -79,8 +83,11 @@ Independent review by `anthropic/claude-opus-5-6` at high effort, read only, two
 
 - Round 1 at 7e82319562: 0 P0, 1 P1, 5 P2, 4 P3. The P1 was a device picture that never started when the first list failed.
 - Round 2 at cdabe75005: 0 P0, 0 P1, 2 P2, 1 P3, ready. These three are fixed in e24248ae33.
-- 67ae28cede came after the review. It keeps to the terminals already on screen after a close, and brings two tests in line. It was not
-  reviewed again.
+- Later commits were not reviewed again:
+  - 67ae28cede keeps to the terminals already on screen after a close.
+  - 27078d2095 words device problems in the person's language. A last check against the brief found English there, and in the history of
+    computer use.
+  - The rest changes tests only.
 
 ## Open
 
