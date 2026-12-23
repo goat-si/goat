@@ -1,0 +1,202 @@
+//! Who may set up, change and delete a routine that a webhook or an app event starts.
+
+use goat2_contracts::{BotId, RuntimeMode, ThreadId, ThreadKind};
+use serde_json::{Value, json};
+
+use crate::HostMcp as _;
+use crate::api::{Caller, McpHost, SurfaceResult};
+use crate::core::Host;
+use crate::core::bot_work_kind_tests::{active, make_host, person_says, wait_for_active_caller};
+use crate::scheduled_tasks::{CreateTaskRequest, StoredSchedule};
+
+fn hook() -> Value {
+    json!({ "type": "webhook" })
+}
+
+fn slack_event() -> Value {
+    json!({ "type": "app_event", "provider": "slack", "connectionId": "team-a", "eventType": "message" })
+}
+
+/// `ok`, or the reason of the refusal.
+fn outcome(result: &SurfaceResult) -> String {
+    let value = serde_json::to_value(result).unwrap();
+    let reason = value["error"]["reason"].as_str();
+    reason
+        .unwrap_or(if result.is_ok() { "ok" } else { "other" })
+        .to_owned()
+}
+
+async fn create(host: &Host, me: &Caller, schedule: Value) -> SurfaceResult {
+    let args = json!({ "prompt": "Look at {{body.action}}", "schedule": schedule });
+    let args = serde_json::from_value(args).unwrap();
+    host.mcp().schedule_create(me, args).await
+}
+
+async fn update(host: &Host, me: &Caller, id: &str, change: Value) -> SurfaceResult {
+    let mut args = json!({ "scheduledTaskId": id });
+    for (key, value) in change.as_object().unwrap() {
+        args[key] = value.clone();
+    }
+    let args = serde_json::from_value(args).unwrap();
+    host.mcp().schedule_update(me, args).await
+}
+
+async fn delete(host: &Host, me: &Caller, id: &str) -> SurfaceResult {
+    let args = serde_json::from_value(json!({ "scheduledTaskId": id })).unwrap();
+    host.mcp().schedule_delete(me, args).await
+}
+
+/// A routine the person made in Settings, in the project the callers are in.
+fn settings_made(host: &Host, schedule: Value) -> String {
+    let schedule: StoredSchedule = serde_json::from_value(schedule).unwrap();
+    host.scheduled_tasks()
+        .create_task(CreateTaskRequest {
+            project_id: "default".into(),
+            title: "made in Settings".into(),
+            prompt: "Look at it".into(),
+            schedule,
+            ..Default::default()
+        })
+        .unwrap()
+        .scheduled_task_id
+}
+
+/// A thread the person works in, at full access.
+fn coding_thread(host: &Host, dir: &std::path::Path) -> Caller {
+    use crate::core::commands::{NewThread, create_thread, engine_config};
+    let model = goat2_contracts::ModelSelection {
+        instance_id: "codex".into(),
+        model: "m".into(),
+        options: None,
+    };
+    let engine = engine_config(&model, RuntimeMode::FullAccess, dir.display().to_string());
+    let card = create_thread(
+        host,
+        Some(ThreadId::new("thr_code")),
+        NewThread {
+            kind: ThreadKind::User,
+            title: "code".into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            bot_work_kind: None,
+            side_chat_of: None,
+            engine,
+            project_id: None,
+        },
+    )
+    .unwrap();
+    active(host, &card.id, ThreadKind::User)
+}
+
+#[tokio::test]
+async fn a_coding_thread_keeps_its_timers_and_cannot_touch_an_event_routine() {
+    let (host, dir) = make_host().await;
+    let me = coding_thread(&host, dir.path());
+    let refused = "not_main_bot";
+
+    for schedule in [hook(), slack_event()] {
+        assert_eq!(outcome(&create(&host, &me, schedule).await), refused);
+    }
+    let timer = create(
+        &host,
+        &me,
+        json!({ "type": "interval", "everyMs": 3_600_000 }),
+    )
+    .await;
+    assert!(timer.is_ok(), "{timer:?}");
+    let timer = serde_json::to_value(&timer).unwrap()["value"]["scheduledTaskId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        outcome(&update(&host, &me, &timer, json!({ "enabled": false })).await),
+        "ok"
+    );
+    // A timer cannot be turned into a webhook either.
+    let turned = update(&host, &me, &timer, json!({ "schedule": hook() })).await;
+    assert_eq!(outcome(&turned), refused);
+
+    for made in [
+        hook(),
+        json!({ "type": "app_event", "provider": "slack", "connectionId": "team-a", "eventType": "message", "config": {}, "sameConversation": false }),
+    ] {
+        let id = settings_made(&host, made);
+        let before = host.scheduled_tasks().get_task(&id).unwrap();
+        for change in [
+            json!({ "enabled": false }),
+            json!({ "prompt": "do something else" }),
+            json!({ "expiresAt": "2099-01-01T00:00:00Z" }),
+            json!({ "schedule": { "type": "interval", "everyMs": 3_600_000 } }),
+        ] {
+            let result = update(&host, &me, &id, change.clone()).await;
+            assert_eq!(outcome(&result), refused, "{change}");
+        }
+        assert_eq!(outcome(&delete(&host, &me, &id).await), refused);
+        assert_eq!(host.scheduled_tasks().get_task(&id).unwrap(), before);
+
+        // Another machine, judged by the stored kind as well.
+        for (path, args) in [
+            (
+                "schedule.update",
+                json!({ "scheduledTaskId": id, "enabled": false }),
+            ),
+            ("schedule.delete", json!({ "scheduledTaskId": id })),
+        ] {
+            let result = host
+                .peer_schedule_write(path, args, RuntimeMode::FullAccess)
+                .await;
+            assert_eq!(outcome(&result), "not_allowed", "{path}");
+        }
+        assert_eq!(host.scheduled_tasks().get_task(&id).unwrap(), before);
+    }
+    assert_eq!(outcome(&delete(&host, &me, &timer).await), "ok");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_main_bot_sets_up_a_webhook_when_the_person_asks_and_never_sees_its_address() {
+    let (host, _dir) = make_host().await;
+    let chat = host.bot(&BotId::from("goat")).unwrap().session_thread_id;
+    person_says(&host, &chat, "one", "run this when my site calls a webhook").await;
+    let me = wait_for_active_caller(&host, &chat, ThreadKind::Bot).await;
+
+    let inline = json!({ "type": "webhook", "signature": { "header": "x-sig", "secret": "a-signing-secret-0123" } });
+    assert_eq!(
+        outcome(&create(&host, &me, inline).await),
+        "inline_secret_refused"
+    );
+    let unknown = create(&host, &me, slack_event()).await;
+    assert_eq!(outcome(&unknown), "connection_not_found");
+
+    let made = create(&host, &me, hook()).await;
+    assert!(made.is_ok(), "{made:?}");
+    let made = serde_json::to_value(&made).unwrap();
+    assert!(made["value"]["next"].as_str().unwrap().contains("Settings"));
+    let id = made["value"]["scheduledTaskId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let token = host
+        .scheduled_tasks()
+        .get_task(&id)
+        .unwrap()
+        .unwrap()
+        .webhook_token
+        .unwrap();
+
+    let args = || serde_json::from_value(json!({})).unwrap();
+    let listed = serde_json::to_value(host.mcp().schedule_list(&me, args()).await).unwrap();
+    assert!(listed["value"]["appEventConnections"].is_array());
+    let changed = update(&host, &me, &id, json!({ "title": "Site calls" })).await;
+    assert!(changed.is_ok(), "{changed:?}");
+    for shown in [made, listed, serde_json::to_value(&changed).unwrap()] {
+        let text = shown.to_string();
+        assert!(
+            !text.contains(&token) && !text.contains("/v1/hooks/"),
+            "{text}"
+        );
+    }
+    assert_eq!(outcome(&delete(&host, &me, &id).await), "ok");
+    host.shutdown().await;
+}

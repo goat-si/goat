@@ -9,8 +9,8 @@ export function PopOutThreadButton({ card }: { readonly card: { readonly id: str
   const t = useWebT();
   const label = t("popout.menu.popOut");
   return (
-    <HintTooltip label={label}>
-      <button type="button" className="goat2-btn goat2-btn--icon" data-thread-pop-out="" aria-label={label} onClick={() => void popOutThread(threadPopoutRefOf(card))}>
+    <HintTooltip label={label} side="bottom">
+      <button type="button" className="goat2-chrome-btn" data-thread-pop-out="" aria-label={label} onClick={() => void popOutThread(threadPopoutRefOf(card))}>
         <ExternalLinkIcon aria-hidden="true" size={16} />
       </button>
     </HintTooltip>

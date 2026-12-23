@@ -57,6 +57,21 @@ it("wakes on time while agents and machines arrive", () => {
   expect(state()).toBe("idle");
 });
 
+it.each([-3_600_000, 3_600_000])("keeps its time when the system clock is set by %i ms", (jump) => {
+  show({ stage: 0 });
+  vi.setSystemTime(Date.now() + jump);
+  pass(799);
+  expect(state()).toBe("sleeping");
+  pass(1);
+  expect(state()).toBe("idle");
+  show({ stage: 4 });
+  vi.setSystemTime(Date.now() + jump);
+  pass(3999);
+  expect(state()).toBe("finished");
+  pass(1);
+  expect(state()).toBe("idle");
+});
+
 it("drops the greeting's hop when the person is faster", () => {
   show({ stage: 0 });
   pass(900);
@@ -95,6 +110,9 @@ it("hops for a machine that joins and nods for an agent that connects, not for o
   did();
   show({ stage: 2, machines: 2 });
   expect(did()).toEqual(["hop"]);
+  show({ stage: 2, machines: 1 });
+  show({ stage: 2, machines: 2 });
+  expect(did(), "the same machine is back").toEqual([]);
   show({ stage: 3, machines: 2, agents: null });
   pass(500);
   did();

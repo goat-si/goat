@@ -7,6 +7,7 @@ import { useWebT } from "../../i18n/index.ts";
 import type { TailscaleOffKey } from "../../identity/tailscaleReach.ts";
 import { isWindowsPlatform } from "../../lib/utils.ts";
 import { Button, INK, MUTED, FAINT, text } from "../../providers/ui.tsx";
+import { InviteCopyFailed, useInviteCopy } from "./AddMachinePenTab.tsx";
 import { ChevronIcon, CopyIcon, LaptopIcon, SearchIcon } from "./icons.tsx";
 import {
   OS_LABEL,
@@ -43,20 +44,11 @@ export interface AddMachineTailscaleTabProps {
 
 const SEARCH_THRESHOLD = 6;
 
-async function copyText(value: string): Promise<boolean> {
-  try {
-    await globalThis.navigator?.clipboard?.writeText(value);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export function AddMachineTailscaleTab(props: AddMachineTailscaleTabProps) {
   const webT = useWebT();
   const [query, setQuery] = useState("");
   const [linkedExpanded, setLinkedExpanded] = useState<boolean | null>(null);
-  const [copiedField, setCopiedField] = useState<"token" | "command" | null>(null);
+  const inviteCopy = useInviteCopy();
 
   const linkedByAddress = resolveLinkedMembers(props.peers, props.fleet, props.canCreateInvite);
   const rows: ReadonlyArray<{ readonly peer: TailnetPeer; readonly member: AddMachineFleetMember | null }> =
@@ -112,20 +104,17 @@ export function AddMachineTailscaleTab(props: AddMachineTailscaleTabProps) {
               <Button
                 onClick={() => {
                   const token = props.invite?.token;
-                  if (token) {
-                    void copyText(token).then((ok) => {
-                      if (ok) setCopiedField("token");
-                    });
-                  }
+                  if (token) inviteCopy.copy("token", token);
                 }}
               >
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
                   <CopyIcon />
-                  {copiedField === "token" ? webT("fleet.add.copied") : webT("fleet.add.copy")}
+                  {inviteCopy.stateOf("token", props.invite.token) === "copied" ? webT("fleet.add.copied") : webT("fleet.add.copy")}
                 </span>
               </Button>
             </div>
             <code className="add-machine-code-plate">{props.invite.token}</code>
+            {inviteCopy.stateOf("token", props.invite.token) === "failed" ? <InviteCopyFailed field="token" /> : null}
 
             {command ? (
               <>
@@ -133,20 +122,15 @@ export function AddMachineTailscaleTab(props: AddMachineTailscaleTabProps) {
                   <span style={text(12, MUTED, 500)}>
                     {isWindows ? webT("fleet.add.pen.osWindows") : webT("fleet.add.pen.osUnix")}
                   </span>
-                  <Button
-                    onClick={() => {
-                      void copyText(command).then((ok) => {
-                        if (ok) setCopiedField("command");
-                      });
-                    }}
-                  >
+                  <Button onClick={() => inviteCopy.copy("command", command)}>
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
                       <CopyIcon />
-                      {copiedField === "command" ? webT("fleet.add.copied") : webT("fleet.add.copyCommand")}
+                      {inviteCopy.stateOf("command", command) === "copied" ? webT("fleet.add.copied") : webT("fleet.add.copyCommand")}
                     </span>
                   </Button>
                 </div>
                 <code className="add-machine-code-plate">{command}</code>
+                {inviteCopy.stateOf("command", command) === "failed" ? <InviteCopyFailed field="command" /> : null}
               </>
             ) : null}
           </div>
@@ -288,7 +272,11 @@ export function AddMachineTailscaleTab(props: AddMachineTailscaleTabProps) {
                     className="add-machine-peer-row"
                     data-add-machine-tailnet-peer={peer.address}
                     disabled={props.busy}
-                    onClick={() => props.onSelectUnlinkedPeer(peer)}
+                    onClick={() => {
+                      // Computers share one invite: this one must not show the last one's copy result.
+                      inviteCopy.reset();
+                      props.onSelectUnlinkedPeer(peer);
+                    }}
                   >
                     <span className="add-machine-peer-main">
                       <LaptopIcon className="add-machine-peer-icon" />

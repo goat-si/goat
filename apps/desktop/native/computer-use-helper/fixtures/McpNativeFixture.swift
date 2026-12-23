@@ -3,11 +3,12 @@ import Foundation
 // The production AX adapter is deliberately absent from this executable. Any accidental
 // default-runtime use must fail rather than inspect the host or request TCC permission.
 enum SettleWatchEvent {
-  case ready([String]), received, changed, ignored, destroyed, unsupported(String)
+  case ready([String]), received, changed, resized, ignored, destroyed, unsupported(String)
 }
 protocol SettleWatch: AnyObject {
   func start(_ emit: @escaping (SettleWatchEvent) -> Void)
   func check(_ ready: @escaping (Bool) -> Void)
+  func pageLoading(_ reply: @escaping (Bool) -> Void)
   func cancel()
 }
 func makeWindowSettleWatch(pid: Int32, windowID: UInt32, permitted: @escaping () -> Bool) -> SettleWatch {
@@ -65,6 +66,7 @@ private final class FakeWatch: SettleWatch {
   var cancelled = false
   var holdChecks = false
   var allowed = true
+  var loading = false
   private var checks: [(Bool) -> Void] = []
   var emit: ((SettleWatchEvent) -> Void)?
   func start(_ emit: @escaping (SettleWatchEvent) -> Void) { started = true; self.emit = emit }
@@ -73,6 +75,7 @@ private final class FakeWatch: SettleWatch {
     if holdChecks { checks.append(ready) }
     else { ready(allowed && !cancelled) }
   }
+  func pageLoading(_ reply: @escaping (Bool) -> Void) { reply(loading) }
   func completeChecks(_ allowed: Bool) {
     let pending = checks
     checks.removeAll()
@@ -574,6 +577,8 @@ private func arguments() throws {
     ["timeout_ms": true], ["timeout_ms": 99], ["timeout_ms": 30001],
     ["quiet_ms": 201, "timeout_ms": 200], ["session": ""], ["session": "   "],
     ["session": String(repeating: "a", count: 129)], ["since": "opaque"],
+    ["noisy_ceiling_ms": true], ["noisy_ceiling_ms": 99], ["noisy_ceiling_ms": 30001], ["noisy_ceiling_ms": "600"],
+    ["page_load_timeout_ms": true], ["page_load_timeout_ms": -1], ["page_load_timeout_ms": 30001],
   ]
   for changes in invalid {
     let h = Harness()
@@ -609,6 +614,49 @@ private func arguments() throws {
   defaultDeadline.ready(); try defaultDeadline.reply(0); try defaultDeadline.clock.advance(4999)
   try require(defaultDeadline.provider.frames.isEmpty, "Default deadline cannot expire before 5000ms")
   try defaultDeadline.clock.advance(5000); try defaultDeadline.expectOutcome("pending", unavailable: true)
+}
+
+private func noisyCeiling() throws {
+  let h = Harness()
+  try h.call("noisy", "wait_for_window_settle",
+    ["pid": 41, "window_id": 73, "quiet_ms": 80, "timeout_ms": 1000, "noisy_ceiling_ms": 300])
+  h.ready(); try h.reply(0)
+  for at in stride(from: Int64(40), through: 320, by: 40) {
+    try h.clock.advance(at); h.watch.send(.received); h.watch.send(at == 40 ? .resized : .changed)
+  }
+  try require(h.driver.frames.count == 1, "No final read before the ceiling")
+  try h.clock.advance(340)
+  try require(h.driver.frames.count == 2, "The ceiling must start the final read")
+  try h.reply(1)
+  try h.expectOutcome("settled", unavailable: false)
+  let settle = object(try h.detail()["settle"])
+  try require(settle["reason"] as? String == "noisy_ceiling" && settle["page_loading"] == nil, "Wrong ceiling reason: \(settle)")
+  let next = h.driver.frames.count
+  try h.call("after", "click")
+  try require(h.driver.frames.count == next + 1, "A ceiling settle must not leave a recovery fence")
+
+  let loading = Harness()
+  loading.watch.loading = true
+  try loading.call("loading", "wait_for_window_settle",
+    ["pid": 41, "window_id": 73, "quiet_ms": 80, "timeout_ms": 1000, "page_load_timeout_ms": 1000])
+  loading.ready(); try loading.reply(0); try loading.clock.advance(1000)
+  try loading.expectOutcome("pending", unavailable: false)
+  try require(object(try loading.detail()["settle"])["page_loading"] as? Bool == true, "A loading page must be reported")
+}
+
+/// Some windows only ever give a degraded tree. One exact read must be enough to act again.
+private func degradedRecovery() throws {
+  let h = Harness()
+  try h.call(); h.ready(); try h.reply(0, degraded: true); try h.clock.advance(200)
+  try h.reply(1, degraded: true)
+  try h.expectOutcome("unsupported", unavailable: true)
+  try h.call("early", "click"); try h.expectCode("fresh_observation_required", 1)
+  let read = h.driver.frames.count
+  try h.call("recover", "get_window_state", ["pid": 41, "window_id": 73])
+  try h.reply(read, degraded: true)
+  let action = h.driver.frames.count
+  try h.call("late", "click")
+  try require(h.driver.frames.count == action + 1, "A degraded exact read must clear the fence")
 }
 
 private func collisions() throws {
@@ -732,6 +780,8 @@ private struct McpNativeFixture {
       case "unsupported": try unsupported()
       case "admission": try admission()
       case "arguments": try arguments()
+      case "noisy-ceiling": try noisyCeiling()
+      case "degraded-recovery": try degradedRecovery()
       case "collisions": try collisions()
       case "opaque": try opaqueTraffic()
       case "numeric-identity": try numericIdentity()

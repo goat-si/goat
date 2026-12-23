@@ -409,7 +409,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
                     data-tone="compact"
                     data-proactive-source={item.sourceKind}
                   >
-                    {tr(proactiveSourceLabelKey(item.sourceKind))}
+                    {tr(item.watch?.kind === "web" ? "botHome.proactive.source.web" : proactiveSourceLabelKey(item.sourceKind))}
                   </span>
                   <span
                     style={{

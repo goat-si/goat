@@ -621,8 +621,8 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                           <Button
                             aria-label={t("rightPanel.addSurface")}
                             aria-keyshortcuts={newSurfaceShortcut ?? undefined}
-                            className="shrink-0"
-                            size="icon"
+                            className="size-7 shrink-0 rounded-[var(--chrome-radius-btn)] focus-visible:ring-[var(--goat2-focus-ring)] sm:size-7"
+                            size="icon-sm"
                             variant="ghost-muted"
                           />
                         }

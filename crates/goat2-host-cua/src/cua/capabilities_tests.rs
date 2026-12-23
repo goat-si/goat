@@ -344,11 +344,19 @@ fn auto_settle_and_scroll_calibration_gate_on_negotiated_capabilities() {
     let opts = Some(WindowSettleOptions {
         quiet_ms: 150,
         timeout_ms: 1000,
+        noisy_ceiling_ms: 600,
     });
     assert!(!should_prefer_native_auto_settle(&default_caps, opts));
 
     let negotiated = DriverCapabilities::negotiate("0.79.2-goat.1", &full_v0792_advertised_map());
     assert!(should_prefer_native_auto_settle(&negotiated, opts));
+    assert!(!negotiated.native_settle_noisy_ceiling);
+    let mut tools = full_v0792_advertised_map();
+    tools
+        .get_mut(WAIT_FOR_WINDOW_SETTLE_TOOL)
+        .unwrap()
+        .insert("noisy_ceiling_ms".into());
+    assert!(DriverCapabilities::negotiate("0.79.2-goat.1", &tools).native_settle_noisy_ceiling);
     assert!(!should_prefer_native_auto_settle(&negotiated, None));
 
     // Unsupported driver strips calibration flags rather than injecting unknown fields.

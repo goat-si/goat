@@ -698,19 +698,25 @@ function isDesktopPasskeyStatePayload(value: unknown): value is DesktopPasskeySt
 
 // Perf-R1 idle memory reclaim (window/idleMemoryReclaimWindow.ts), trusted top frame only (never guestPreload.cts):
 // main asks for this page's memory numbers, after clearing Blink's WebCache when told to; the page reports view changes.
+// Before a GC main asks the page to drop its caches ("flush-caches"), answered once the page's listeners are done.
+// "private-bytes" answers this process's private memory for the low-memory log (runtime/lowMemoryWatchdog.ts).
+const memoryFlushListeners = new Set<() => void | Promise<void>>();
 if (hostTrusted) {
   ipcRenderer.on("goat2:renderer-memory-probe", (_event: unknown, request: unknown) => {
     const { id, op } = (typeof request === "object" && request !== null ? request : {}) as { id?: unknown; op?: unknown };
     if (typeof id !== "number") return;
+    const answer = (values: object): void => ipcRenderer.send("goat2:renderer-memory-sample", { id, ...values });
+    if (op === "flush-caches") return void Promise.allSettled([...memoryFlushListeners].map(async (listener) => listener())).then(() => answer({}));
+    if (op === "private-bytes") return void process.getProcessMemoryInfo().then((memory) => answer({ privateBytes: memory.private * 1024 }), () => answer({}));
     try {
       if (op === "clear-web-cache") webFrame.clearCache();
       const heap = process.getHeapStatistics();
       let webCacheReclaimableBytes = 0;
       for (const kind of Object.values(webFrame.getResourceUsage())) webCacheReclaimableBytes += Math.max(0, kind.size - kind.liveSize);
-      ipcRenderer.send("goat2:renderer-memory-sample", { id, heapUsedBytes: heap.usedHeapSize * 1024, heapTotalBytes: heap.totalHeapSize * 1024,
+      answer({ heapUsedBytes: heap.usedHeapSize * 1024, heapTotalBytes: heap.totalHeapSize * 1024,
         blinkAllocatedBytes: process.getBlinkMemoryInfo().allocated * 1024, webCacheReclaimableBytes });
     } catch {
-      ipcRenderer.send("goat2:renderer-memory-sample", { id });
+      answer({});
     }
   });
 }
@@ -745,6 +751,11 @@ if (hostTrusted) {
 }
 const trustedDesktopApi = Object.freeze({
   noteRendererActivity: (kind: string): void => ipcRenderer.send("goat2:renderer-activity", kind),
+  onMemoryFlushRequest: (listener: () => void | Promise<void>): (() => void) => {
+    if (typeof listener !== "function") return () => undefined;
+    memoryFlushListeners.add(listener);
+    return () => void memoryFlushListeners.delete(listener);
+  },
   openPermissionGuide: (pane: string, target?: PermissionGuideTargetInput): Promise<boolean> => {
     if (pane !== "accessibility" && pane !== "screen-recording") return Promise.resolve(false);
     const normalized = normalizePermissionGuideTarget(target);

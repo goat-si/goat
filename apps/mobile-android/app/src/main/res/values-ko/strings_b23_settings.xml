@@ -232,7 +232,7 @@
     <string name="b23_conn_scope_header">봇 커넥터 범위</string>
     <string name="b23_conn_pending_header">소유자 승인 대기</string>
     <string name="b23_conn_installed_header">설치된 커넥터 (%1$s)</string>
-    <string name="b23_conn_none_installed">이 컴퓨터에 설치된 커넥터가 아직 없습니다. GOAT Desktop에서 공식 MCP 또는 Google Workspace 커넥터를 추가하세요.</string>
+    <string name="b23_conn_none_installed">이 컴퓨터에 설치된 커넥터가 아직 없습니다. GOAT Desktop에서 공식 MCP 커넥터를 추가하세요.</string>
     <string name="b23_conn_builtin_header">기본 제공 연동</string>
     <string name="b23_conn_manual_oauth">OAuth 콜백 직접 입력(대체 방법)</string>
     <string name="b23_conn_oauth_state">OAuth state 값</string>

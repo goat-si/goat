@@ -163,6 +163,11 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "Phone device was not found.",
             "Verify the device is connected and re-bind.",
         ),
+        "device_unauthorized" => (
+            "device_unauthorized",
+            "The phone is connected, but it has not allowed USB debugging for this computer; nothing was sent.",
+            "Ask the person to unlock the phone and accept the \"Allow USB debugging\" prompt (or pair Wireless debugging again), then retry screen.phone().",
+        ),
         "invalid_argument" => (
             "invalid_argument",
             "Invalid phone command argument.",

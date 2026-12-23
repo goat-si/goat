@@ -72,6 +72,11 @@ function builtInShortcutRows(sendShortcut: ClientSettings["sendShortcut"]): Read
     { id: "builtin.resetZoom", labelKey: "shortcuts.help.builtin.resetZoom", chords: ["mod+0"] },
     { id: "builtin.reload", labelKey: "shortcuts.help.builtin.reload", chords: ["mod+r"] },
     { id: "builtin.forceReload", labelKey: "shortcuts.help.builtin.forceReload", chords: ["mod+shift+r"] },
+    // Split panes (split/paneChords.ts): the bot home, a thread Space and the Terminals workspace.
+    { id: "builtin.splitThread", labelKey: "shortcuts.help.builtin.splitThread", chords: ["mod+alt+\\"] },
+    { id: "builtin.focusPane", labelKey: "shortcuts.help.builtin.focusPane", chords: ["mod+alt+arrowleft", "mod+alt+arrowright", "mod+alt+arrowup", "mod+alt+arrowdown"] },
+    { id: "builtin.swapPane", labelKey: "shortcuts.help.builtin.swapPane", chords: ["mod+alt+shift+arrowleft", "mod+alt+shift+arrowright", "mod+alt+shift+arrowup", "mod+alt+shift+arrowdown"] },
+    { id: "builtin.equalizePanes", labelKey: "shortcuts.help.builtin.equalizePanes", chords: ["mod+shift+="] },
     // While the Browser panel has focus the same chord hard-reloads its page (ui-state/browserReloadShortcut.ts).
     { id: "builtin.browserHardReload", labelKey: "shortcuts.help.builtin.browserHardReload", chords: ["mod+shift+r"] },
   ];

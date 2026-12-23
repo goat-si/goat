@@ -3,6 +3,7 @@
 import type { FaceMove } from "@goat2/bot-face/engine/still";
 import type { FaceSubject, FaceTarget } from "./faceStage.ts";
 import { type FaceInks, type FaceInput, type FacePicture, faceSheet, type FromFaceWorker, type ToFaceWorker } from "./faceWire.ts";
+import { nextStartSeed } from "./startSeeds.ts";
 
 export { wireTouch } from "./faceTouch.ts";
 
@@ -38,6 +39,7 @@ export class LiveFace {
   /** Told true when the shared worker is gone, and false when only this face cannot be drawn. */
   readonly fail: (wholePage: boolean) => void;
   private readonly id = ++lastId;
+  private readonly seed = nextStartSeed();
   /** Its own worker: a face never wakes a new one to say that it stops. */
   private readonly worker = faceWorker();
   private readonly host: HTMLElement;
@@ -123,13 +125,13 @@ export class LiveFace {
   }
 
   private look(): { readonly picture: FacePicture; readonly inks: FaceInks; readonly sheet: ReturnType<typeof faceSheet> } {
-    const { rig, color, seed, size, state } = this.subject;
+    const { rig, color, size, state } = this.subject;
     const sheet = faceSheet(size, window.devicePixelRatio || 1);
     this.canvas.style.cssText = sheet.style;
     const style = getComputedStyle(this.host);
     const token = (name: string, otherwise: string) => style.getPropertyValue(name).trim() || otherwise;
     return {
-      picture: { rig, color, seed, size, state },
+      picture: { rig, color, seed: this.seed, size, state },
       inks: {
         high: token("--g3d-velvet-hi", "#2B2D32"),
         middle: token("--g3d-velvet-mid", "#121316"),

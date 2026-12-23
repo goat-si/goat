@@ -3,6 +3,7 @@
   "settings.permissions.computerUseLink.description": "Veja o status de compartilhamento do auxiliar, as etapas de solução de problemas e as permissões de apps por conversa.",
   "settings.permissions.computerUseLink.open": "Abrir Uso do computador",
   "settings.permissions.computerUseLink.title": "Auxiliar de uso do computador e apps permitidos",
+  "settings.permissions.copyFailed": "Não foi possível copiar. Selecione o texto e copie você mesmo.",
   "settings.permissions.disabled": "O uso do computador está desativado neste host. Reative em Configurações › Uso do computador.",
   "settings.permissions.grant.granted": "Concedida",
   "settings.permissions.grant.missing": "Não concedida",

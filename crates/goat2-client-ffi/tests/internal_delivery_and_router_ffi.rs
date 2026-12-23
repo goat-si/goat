@@ -87,6 +87,25 @@ fn thread_session_handle_routes_host_frames_and_syncs_replay_gap_backfill() {
         .expect("tracked");
     assert!(state.replay_gap.is_some());
 
+    // A tab list marker says whether the list is complete, that it is not, or nothing.
+    assert_eq!(caught_up.tabs_complete, None);
+    for (field, expected) in [
+        (r#","tabsComplete":true"#, Some(true)),
+        (r#","tabsComplete":false"#, Some(false)),
+        ("", None),
+    ] {
+        let marker = handle
+            .route_host_frame_json(
+                "env-1".into(),
+                format!(
+                    r#"{{"type":"browser_tab_owners_caught_up","subId":"sub-thr-1","threadId":"thr-1"{field}}}"#
+                ),
+            )
+            .expect("browser_tab_owners_caught_up");
+        assert_eq!(marker.kind, FfiHostFrameRouteKind::BrowserTabOwnersCaughtUp);
+        assert_eq!(marker.tabs_complete, expected, "{field}");
+    }
+
     // Begin backfill and apply HistoryBackfill through route_host_frame_json.
     let cmd = handle
         .begin_history_backfill(
