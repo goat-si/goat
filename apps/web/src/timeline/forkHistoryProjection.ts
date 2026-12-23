@@ -6,24 +6,13 @@ import { NO_SUBSCRIBE } from "./timelineHelpers.tsx";
 import { installHistoryAddresses } from "./hostItems.ts";
 import type { InheritedHistory } from "@goat2/contracts-rs";
 import type { Goat2ThreadInput, HistoryAddress, ProjectedThread } from "./projectThread.ts";
+import { cacheLast } from "../lib/cacheLast.ts";
 import { composeGoat2History, qualifyHistoryId, qualifyHistoryMessageId } from "./projectThread.ts";
 import { screenCellImagesByToolItem } from "./screenCellThumbnails.tsx";
 import { cachedToolRowDecorations } from "./toolRowDecorations.ts";
 
 // One cache per mounted timeline. Each stage keeps its own inputs so streamed child text
 // never reprojects the unchanged inherited logs.
-function cacheLast<Args extends unknown[], Result>(compute: (...args: Args) => Result): (...args: Args) => Result {
-  let previous: Args | undefined;
-  let result: Result;
-  return (...args) => {
-    if (!previous || args.some((value, index) => !Object.is(value, previous?.[index]))) {
-      result = compute(...args);
-      previous = args;
-    }
-    return result;
-  };
-}
-
 export function createForkHistoryProjection() {
   const inheritedProjection = cacheLast((segments: InheritedHistory["segments"] | undefined, hasFork: boolean) =>
     segments && hasFork ? composeGoat2History(segments.map((segment) => ({ ...segment, inherited: true }))) : null);

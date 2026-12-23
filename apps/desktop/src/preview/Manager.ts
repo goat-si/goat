@@ -13,7 +13,7 @@ import { createGuestInput } from "./Input.ts";
 import { createAutomationDomHelpers, type SessionLookup } from "./automation/AutomationDomHelpers.ts";
 import { createInPageRunner } from "./automation/AutomationPageWitness.ts";
 import { deadlineClock } from "./automation/AutomationPort.ts";
-import { createAutomationPorts, parseThreadKey } from "./automation/AutomationPorts.ts";
+import { createAutomationPorts, parseThreadKey, type AgentTabRendererReadyResult } from "./automation/AutomationPorts.ts";
 import type { AgentEgressOptions } from "./automation/egressGuard.ts";
 import { syntheticPopupTabState } from "./automation/AutomationPopupBridge.ts";
 import {
@@ -106,6 +106,11 @@ export const createPreviewManager = (
     /** Browser 4.1: registered browser partitions (agent profile readback) and the download records. */
     readonly browserPartitions?: { readonly partitionOf: (session: unknown) => string | undefined; readonly has: (partition: string) => boolean };
     readonly downloads?: () => ReadonlyArray<DesktopPreviewDownloadRecord>;
+    /** #7090: hidden-window bootstrap and renderer readiness gate for agent tab opens. */
+    readonly agentTabHost?: {
+      ensureReady(input: { readonly requestId: string; readonly deadlineAt?: number }): Promise<AgentTabRendererReadyResult>;
+      hasReadyRenderer(): boolean;
+    };
   },
 ) => {
   const egress: AgentEgressOptions = { dnsCheck: true, failClosedOnDnsError: true, ...options?.egress };
@@ -711,10 +716,19 @@ export const createPreviewManager = (
       },
     },
     renderer: {
+      ...(options?.agentTabHost
+        ? (() => {
+            const host = options.agentTabHost;
+            return { ensureReady: (input: { readonly requestId: string; readonly deadlineAt?: number }) => host.ensureReady(input) };
+          })()
+        : {}),
       // false: the deadline had passed, nothing went to the renderer (the port answers refused expired).
+      // "unavailable": no live renderer can receive the open request (the port answers refused unavailable).
       open: ({ deadlineAt, ...request }) => {
         const deadline = rendererDeadline(deadlineAt);
         if (deadline === null) return false;
+        if (options?.agentTabHost && !options.agentTabHost.hasReadyRenderer()) return "unavailable";
+        if (agentTabListeners.size === 0) return "unavailable";
         emitAgentTab({ action: "open", ...request, ...deadline });
         return true;
       },

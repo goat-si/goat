@@ -20,6 +20,7 @@ import {
 
 export const SORT_DATE_PARSE_PREFIXES = [
   "packages/client-runtime/src/",
+  "packages/goat2-client/runtime/",
   "apps/web/src/",
 ] as const;
 
@@ -101,6 +102,7 @@ export const SYNC_CARDS_SCAN_PREFIXES = [
   "apps/web/src/",
   "packages/client-runtime/src/",
   "packages/goat2-client/src/",
+  "packages/goat2-client/runtime/",
 ] as const;
 
 function isCardsExpr(expr: ts.Expression): boolean {

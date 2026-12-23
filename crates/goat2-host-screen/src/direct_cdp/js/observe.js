@@ -39,9 +39,12 @@
   var CARD_CANDIDATE_RE = /(?:^|[^0-9-])([0-9]{4}(?:[ -][0-9]{4}){3}|[0-9]{4}[ -][0-9]{6}[ -][0-9]{4,5}|[0-9]{13,19})(?![0-9]|-[0-9])/g;
   var CARD_ISSUER_RE = /^(?:4|5[1-5]|2[2-7]|3[47]|3[0689]|6[0-9]|9)/;
   var tracker = globalThis.__goat2_sensitive_tracker__ || null;
-  if (tracker && typeof tracker.ensureDocument === "function") {
-    try { tracker.ensureDocument(document); } catch (_) {}
+  function trackDocument(doc) {
+    if (tracker && typeof tracker.ensureDocument === "function") {
+      try { tracker.ensureDocument(doc); } catch (_) {}
+    }
   }
+  trackDocument(document);
   var nativeInputValueGet = (function () {
     try {
       var d = typeof HTMLInputElement !== "undefined" ? Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value") : null;
@@ -118,12 +121,12 @@
   }
 
   function findInRoot(el, id) {
-    var rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : document;
+    var rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : frame.doc;
     if (rootNode && typeof rootNode.getElementById === "function") {
       var inRoot = rootNode.getElementById(id);
       if (inRoot) return inRoot;
     }
-    return typeof document.getElementById === "function" ? document.getElementById(id) : null;
+    return typeof frame.doc.getElementById === "function" ? frame.doc.getElementById(id) : null;
   }
 
   function allLabelTextsForInput(el) {
@@ -152,11 +155,11 @@
       if (labelTexts.length > 0) collected.push(labelTexts.join(" "));
     }
     var elId = el.getAttribute("id");
-    var rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : document;
+    var rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : frame.doc;
     if (elId && rootNode && typeof rootNode.querySelector === "function") {
       try {
         var escapedId = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(elId) : elId.replace(/["\\]/g, "\\$&");
-        var forLabel = rootNode.querySelector('label[for="' + escapedId + '"]') || (rootNode !== document && typeof document.querySelector === "function" ? document.querySelector('label[for="' + escapedId + '"]') : null);
+        var forLabel = rootNode.querySelector('label[for="' + escapedId + '"]') || (rootNode !== frame.doc && typeof frame.doc.querySelector === "function" ? frame.doc.querySelector('label[for="' + escapedId + '"]') : null);
         if (forLabel && forLabel.textContent) {
           var flt = forLabel.textContent.replace(/\s+/g, " ").trim();
           if (flt) collected.push(flt);
@@ -327,15 +330,19 @@
     if (el.getAttribute("aria-modal") === "true") states.push("modal");
     var cur = el.getAttribute("aria-current");
     if (cur && cur !== "false") states.push("active");
-    var rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : document;
-    if (document.activeElement === el || (rootNode && rootNode.activeElement === el)) states.push("focused");
+    var rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : frame.doc;
+    if (frame.doc.activeElement === el || (rootNode && rootNode.activeElement === el)) states.push("focused");
     if (style && style.cursor === "pointer") states.push("pointer");
-    var vw = window.innerWidth || 0;
-    var vh = window.innerHeight || 0;
     if (rect.width === 0 && rect.height === 0) {
       states.push("offscreen");
-    } else if (rect.right <= 0 || rect.bottom <= 0 || rect.left >= vw || rect.top >= vh) {
-      states.push("offscreen");
+    } else {
+      var left = frame.x + rect.left * frame.scaleX;
+      var top = frame.y + rect.top * frame.scaleY;
+      var right = left + rect.width * frame.scaleX;
+      var bottom = top + rect.height * frame.scaleY;
+      if (right <= frame.clip.left || bottom <= frame.clip.top || left >= frame.clip.right || top >= frame.clip.bottom) {
+        states.push("offscreen");
+      }
     }
     return states;
   }
@@ -349,18 +356,75 @@
   function matchesQuery(entry) {
     return qRole === null || String(entry.role || "").toLowerCase().indexOf(qRole) !== -1;
   }
-  var currentFrameId = (opts && typeof opts.frameId === "string" && opts.frameId) ? opts.frameId : "main";
-  var offsetX = (opts && typeof opts.offsetX === "number" && isFinite(opts.offsetX)) ? opts.offsetX : 0;
-  var offsetY = (opts && typeof opts.offsetY === "number" && isFinite(opts.offsetY)) ? opts.offsetY : 0;
+  function numberOpt(value, fallback) {
+    return typeof value === "number" && isFinite(value) ? value : fallback;
+  }
+  var rootFrameId = (opts && typeof opts.frameId === "string" && opts.frameId) ? opts.frameId : "main";
+  var MAX_FRAME_DEPTH = 5;
+  // The document being walked and where its viewport sits in the tab's viewport: a point p of the
+  // document is at (x + p.x * scaleX, y + p.y * scaleY) and shows only inside clip.
+  var frame = {
+    id: rootFrameId,
+    doc: document,
+    win: window,
+    x: numberOpt(opts.offsetX, 0),
+    y: numberOpt(opts.offsetY, 0),
+    scaleX: numberOpt(opts.scale, 1),
+    scaleY: numberOpt(opts.scale, 1),
+    clip: opts.clip || { left: 0, top: 0, right: window.innerWidth || 0, bottom: window.innerHeight || 0 },
+    depth: 0
+  };
+  function tabBounds(rect) {
+    return {
+      x: Math.round(frame.x + rect.left * frame.scaleX),
+      y: Math.round(frame.y + rect.top * frame.scaleY),
+      width: Math.round(rect.width * frame.scaleX),
+      height: Math.round(rect.height * frame.scaleY)
+    };
+  }
+  // The frame inside a same-origin <iframe> element, or null when none of its document can show.
+  function innerFrame(el, style, id, doc, win) {
+    var rect = el.getBoundingClientRect();
+    if (!el.offsetWidth || !el.offsetHeight) return null;
+    var scaleX = rect.width / el.offsetWidth;
+    var scaleY = rect.height / el.offsetHeight;
+    var padLeft = parseFloat(style.paddingLeft) || 0;
+    var padTop = parseFloat(style.paddingTop) || 0;
+    var x = frame.x + (rect.left + (el.clientLeft + padLeft) * scaleX) * frame.scaleX;
+    var y = frame.y + (rect.top + (el.clientTop + padTop) * scaleY) * frame.scaleY;
+    scaleX *= frame.scaleX;
+    scaleY *= frame.scaleY;
+    var width = (el.clientWidth - padLeft - (parseFloat(style.paddingRight) || 0)) * scaleX;
+    var height = (el.clientHeight - padTop - (parseFloat(style.paddingBottom) || 0)) * scaleY;
+    if (!(width >= 1 && height >= 1)) return null;
+    return {
+      id: id,
+      doc: doc,
+      win: win,
+      x: x,
+      y: y,
+      scaleX: scaleX,
+      scaleY: scaleY,
+      clip: {
+        left: Math.max(frame.clip.left, x),
+        top: Math.max(frame.clip.top, y),
+        right: Math.min(frame.clip.right, x + width),
+        bottom: Math.min(frame.clip.bottom, y + height)
+      },
+      depth: frame.depth + 1
+    };
+  }
   var skipInlineIframes = Boolean(opts && opts.skipInlineIframes);
   var elements = [];
   var omittedCap = 0;
   var parentIds = new WeakMap();
-  var frames = [{ frameId: currentFrameId, parentFrameId: null, url: location.href }];
+  var frames = [{ frameId: rootFrameId, parentFrameId: null, url: location.href }];
   var frameIndex = 1;
+  // Frame ids inside a child-frame walk carry that frame's id, so they never repeat the tab's own.
+  var framePrefix = rootFrameId === "main" ? "" : rootFrameId + "/";
   var isPdf =
-    (typeof document.contentType === "string" && /^application\/(?:pdf|pdf)(?:\s*;|$)/i.test(document.contentType.trim())) ||
-    Boolean(document.querySelector('embed[type^="application/pdf" i], object[type^="application/pdf" i], embed[type^="application/pdf" i], object[type^="application/pdf" i]'));
+    (typeof document.contentType === "string" && /^application\/(?:x-)?pdf(?:\s*;|$)/i.test(document.contentType.trim())) ||
+    Boolean(document.querySelector('embed[type^="application/pdf" i], object[type^="application/pdf" i], embed[type^="application/x-pdf" i], object[type^="application/x-pdf" i]'));
 
   var root = document.body || document.documentElement;
   if (root) {
@@ -388,22 +452,17 @@
         var slottedText = (node.nodeValue || "").replace(/\s+/g, " ").trim();
         if (!slottedText) return;
         var textBounds = null;
-        if (typeof document.createRange === "function") {
+        if (typeof frame.doc.createRange === "function") {
           try {
-            var tr = document.createRange();
+            var tr = frame.doc.createRange();
             tr.selectNodeContents(node);
             var trect = tr.getBoundingClientRect();
             if (trect.width < 1 && trect.height < 1) return;
-            textBounds = {
-              x: Math.round(trect.left + offsetX),
-              y: Math.round(trect.top + offsetY),
-              width: Math.round(trect.width),
-              height: Math.round(trect.height)
-            };
+            textBounds = tabBounds(trect);
           } catch (e) {}
         }
         var textEntry = {
-          frameId: currentFrameId,
+          frameId: frame.id,
           backendNodeId: getOrAssignId(node),
           parentBackendNodeId: parentId,
           role: "text",
@@ -434,7 +493,7 @@
         return;
       }
 
-      var style = window.getComputedStyle(current);
+      var style = frame.win.getComputedStyle(current);
       if (!isVisible(current, style)) {
         return;
       }
@@ -453,21 +512,32 @@
         }
         return;
       }
+      var inner = null;
       if (tag === "IFRAME" && !skipInlineIframes) {
-        var fid = "frame-" + frameIndex;
+        var fid = framePrefix + "frame-" + frameIndex;
         frameIndex += 1;
-        var src = current.getAttribute("src") || "";
-        var sameOrigin = false;
+        var innerDoc = null;
+        var innerWin = null;
+        var innerUrl = "";
         try {
-          sameOrigin = Boolean(current.contentDocument);
+          innerDoc = current.contentDocument;
+          innerWin = innerDoc && innerDoc.defaultView;
+          innerUrl = innerWin ? innerWin.location.href : "";
         } catch (e) {
-          sameOrigin = false;
+          innerDoc = null;
         }
-        if (sameOrigin) {
-          frames.push({ frameId: fid, parentFrameId: currentFrameId, url: src || "about:blank" });
+        var frameEntry = { frameId: fid, parentFrameId: frame.id };
+        if (!innerDoc) {
+          frameEntry.omitted = "cross_origin";
+          // Lets the host find this entry again when it may read the frame through its own session.
+          frameEntry.ownerBackendNodeId = getOrAssignId(current);
+        } else if (frame.depth >= MAX_FRAME_DEPTH) {
+          frameEntry.omitted = "unresolved";
         } else {
-          frames.push({ frameId: fid, parentFrameId: currentFrameId, omitted: "cross_origin" });
+          frameEntry.url = innerUrl || current.getAttribute("src") || "about:blank";
+          if (innerWin) inner = innerFrame(current, style, fid, innerDoc, innerWin);
         }
+        frames.push(frameEntry);
       }
 
       var role = computeRole(current);
@@ -500,16 +570,11 @@
           parentIds.set(current, backendNodeId);
           var parentBackendNodeId = composedParentId(current, parentId);
           var rect = current.getBoundingClientRect();
-          var bounds = {
-            x: Math.round(rect.left + offsetX),
-            y: Math.round(rect.top + offsetY),
-            width: Math.round(rect.width),
-            height: Math.round(rect.height)
-          };
+          var bounds = tabBounds(rect);
           var states = computeStates(current, rect, style);
 
           var entry = {
-            frameId: currentFrameId,
+            frameId: frame.id,
             backendNodeId: backendNodeId,
             parentBackendNodeId: parentBackendNodeId,
             role: role,
@@ -565,6 +630,20 @@
         }
       }
 
+      if (inner) {
+        var outer = frame;
+        frame = inner;
+        try {
+          trackDocument(inner.doc);
+          walkComposed(inner.doc.body || inner.doc.documentElement, nextParentId, false, 0, false);
+        } catch (e) {
+          // The frame's document went away under the walk: report it as unread, never half read.
+          frameEntry.omitted = "unresolved";
+        } finally {
+          frame = outer;
+        }
+        return;
+      }
       if (hasShadow) {
         walkComposed(current.shadowRoot, nextParentId, nextInField, depth + 1, false);
       } else {

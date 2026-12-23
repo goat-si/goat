@@ -12,13 +12,25 @@ import type { Cookies } from "./pageSecrets.ts";
 import type { ObservationDraft } from "./Observation.ts";
 import type { AxNode, DomSnapshot, FrameTreeNode } from "./ObservationDraftBuilder.ts";
 
+/** Result of ensuring a live renderer window can receive agent-tab open requests (#7090). */
+export type AgentTabRendererReadyResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: "unavailable" | "expired" | "disconnected"; readonly diagnostic: string };
+
 /** Main -> renderer: open or close a thread's agent Browser tab (preview:agent-tab). */
 export interface AgentTabRenderer {
   /**
+   * Ensures a live renderer window with an active agent-tab listener exists (bootstrapping a hidden,
+   * non-focus-stealing window when zero windows are open). Returns a definite refusal reason (nothing sent)
+   * when no renderer can be prepared.
+   */
+  ensureReady?(input: { readonly requestId: string; readonly deadlineAt?: number }): Promise<AgentTabRendererReadyResult>;
+  /**
    * deadlineAt (deadlineClock, P3-S): the renderer must not act past it (Manager.ts stamps it for the renderer).
    * false: the deadline had already passed, so nothing was sent to the renderer (the port answers refused expired).
+   * "unavailable": no live renderer could receive the request, so nothing was sent (the port answers refused unavailable).
    */
-  open(request: { readonly threadKey: string; readonly tabId: string; readonly url: string; readonly profileId?: string; readonly deadlineAt?: number }): boolean | void;
+  open(request: { readonly threadKey: string; readonly tabId: string; readonly url: string; readonly profileId?: string; readonly deadlineAt?: number }): boolean | "unavailable" | void;
   close(request: { readonly threadKey: string; readonly tabId: string; readonly deadlineAt?: number }): boolean | void;
   /** Hosts a hibernated agent tab's guest again (AutomationAgentTabSleep.ts); false as for open. */
   wake?(request: { readonly threadKey: string; readonly tabId: string; readonly deadlineAt?: number }): boolean | void;

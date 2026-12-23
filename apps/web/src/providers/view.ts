@@ -3,7 +3,7 @@
 // without React. Inputs are the approved wire entries (docs/part2/provider-wire.md).
 import type { AcpRegistrySearchAgent, ServerProviderEntry } from "./wire.ts";
 import { CLOUD, DRIVERS, PRESETS, driverLabel } from "./catalogMeta.ts";
-import { webT } from "../i18n/index.ts";
+import { webT, type WebLocale } from "../i18n/index.ts";
 import { deriveAvailableInstanceId, deriveInstanceId } from "@goat2/client/provider-instance-ids";
 
 /** Board colours: green ready, blue needs you, red broken, amber update; grey for off or unknown. */
@@ -193,8 +193,9 @@ export interface CatalogItem {
   recheck?: true;
 }
 
+/** The catalog rows. locale words the badges and notes (the page locale when absent); driver blurbs follow the page. */
 export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: ReadonlyArray<string>,
-  registry: ReadonlyArray<AcpRegistrySearchAgent>, filter: CatalogFilter, query: string, hidden: ReadonlyArray<string> = []): CatalogItem[] {
+  registry: ReadonlyArray<AcpRegistrySearchAgent>, filter: CatalogFilter, query: string, hidden: ReadonlyArray<string> = [], locale?: WebLocale): CatalogItem[] {
   const added = addedProviders(entries, keptOff, hidden);
   const items: CatalogItem[] = [];
   const kinds = new Set<string>();
@@ -208,24 +209,24 @@ export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: Re
     const blurb = meta?.blurb ?? "";
     const installed = installKnown(base) && base.probe.installed && base.probe.cli !== "missing";
     if (mine.length > 0) {
-      items.push({ key: e.driver, name, blurb: mine.length > 1 ? webT("providers.catalog.alreadyAddedAccounts", { count: mine.length }) : webT("providers.catalog.alreadyAdded"),
-        badge: webT("providers.badge.added"), added: true, section: "mac", icon: { driver: e.driver }, action: { kind: "none", reason: "" }, cloud: false, installed: true });
+      items.push({ key: e.driver, name, blurb: mine.length > 1 ? webT("providers.catalog.alreadyAddedAccounts", { count: mine.length }, locale) : webT("providers.catalog.alreadyAdded", undefined, locale),
+        badge: webT("providers.badge.added", undefined, locale), added: true, section: "mac", icon: { driver: e.driver }, action: { kind: "none", reason: "" }, cloud: false, installed: true });
     } else if (isUnserved(base)) {
-      items.push({ key: e.driver, name, blurb, badge: webT("providers.badge.notInBuild"), added: false, section: "more", icon: { driver: e.driver },
+      items.push({ key: e.driver, name, blurb, badge: webT("providers.badge.notInBuild", undefined, locale), added: false, section: "more", icon: { driver: e.driver },
         action: { kind: "none", reason: base.probe.message ?? "" }, cloud: false, installed: false });
     } else if (!installKnown(base)) {
-      items.push({ key: e.driver, name, blurb, badge: webT("providers.badge.notChecked"), added: false, section: "more", icon: { driver: e.driver },
+      items.push({ key: e.driver, name, blurb, badge: webT("providers.badge.notChecked", undefined, locale), added: false, section: "more", icon: { driver: e.driver },
         action: { kind: "enable", instanceId: base.instanceId, driver: e.driver }, cloud: false, installed: false });
     } else if (installed) {
-      items.push({ key: e.driver, name, blurb, badge: webT("providers.badge.installed"), added: false, section: "mac", icon: { driver: e.driver },
+      items.push({ key: e.driver, name, blurb, badge: webT("providers.badge.installed", undefined, locale), added: false, section: "mac", icon: { driver: e.driver },
         action: { kind: "enable", instanceId: base.instanceId, driver: e.driver }, cloud: false, installed: true });
     } else if (base.setup?.canInstall) {
-      items.push({ key: e.driver, name, blurb, badge: webT("providers.badge.oneClick"), added: false, section: "more", icon: { driver: e.driver },
+      items.push({ key: e.driver, name, blurb, badge: webT("providers.badge.oneClick", undefined, locale), added: false, section: "more", icon: { driver: e.driver },
         action: { kind: "install", instanceId: base.instanceId, driver: e.driver }, cloud: false, installed: false, recheck: true });
     } else {
       // How to get it, in the row itself (the disabled Add only carries it as a tooltip).
-      const hint = webT("providers.catalog.installThenRefresh", { name });
-      items.push({ key: e.driver, name, blurb: blurb ? `${blurb} ${hint}` : hint, badge: webT("providers.badge.notInstalled"), added: false, section: "more", icon: { driver: e.driver },
+      const hint = webT("providers.catalog.installThenRefresh", { name }, locale);
+      items.push({ key: e.driver, name, blurb: blurb ? `${blurb} ${hint}` : hint, badge: webT("providers.badge.notInstalled", undefined, locale), added: false, section: "more", icon: { driver: e.driver },
         action: { kind: "none", reason: hint }, cloud: false, installed: false, recheck: true });
     }
   }
@@ -233,19 +234,19 @@ export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: Re
   for (const [driver, meta] of Object.entries(DRIVERS)) {
     if (driver === "acpRegistry" || kinds.has(driver)) continue;
     const name = driverLabel(driver);
-    items.push({ key: driver, name, blurb: meta.blurb, badge: webT("providers.badge.notInBuild"), added: false, section: "more", icon: { driver },
-      action: { kind: "none", reason: webT("providers.catalog.driverMissing", { name }) }, cloud: false, installed: false });
+    items.push({ key: driver, name, blurb: meta.blurb, badge: webT("providers.badge.notInBuild", undefined, locale), added: false, section: "more", icon: { driver },
+      action: { kind: "none", reason: webT("providers.catalog.driverMissing", { name }, locale) }, cloud: false, installed: false });
   }
   for (const p of PRESETS) {
     const have = entries.some((e) => e.driver === "acpRegistry" && e.acpAgentId === p.id && isAdded(e, keptOff, hidden));
-    items.push({ key: `preset:${p.id}`, name: p.label, blurb: have ? webT("providers.catalog.alreadyAdded") : webT("providers.catalog.presetBlurb"),
-      badge: have ? webT("providers.badge.added") : webT("providers.badge.localPreset"), added: have, section: have ? "mac" : "more", icon: { url: p.iconUrl },
+    items.push({ key: `preset:${p.id}`, name: p.label, blurb: have ? webT("providers.catalog.alreadyAdded", undefined, locale) : webT("providers.catalog.presetBlurb", undefined, locale),
+      badge: have ? webT("providers.badge.added", undefined, locale) : webT("providers.badge.localPreset", undefined, locale), added: have, section: have ? "mac" : "more", icon: { url: p.iconUrl },
       action: have ? { kind: "none", reason: "" } : { kind: "localPreset", presetId: p.id, name: p.label, text: p.installHint, docsUrl: p.docsUrl },
       cloud: false, installed: have });
   }
   for (const a of registry) {
     const have = entries.some((e) => e.acpAgentId === a.id && isAdded(e, keptOff, hidden));
-    items.push({ key: `acp:${a.id}`, name: a.name, blurb: a.description, badge: have ? webT("providers.badge.added") : webT("providers.badge.oneClick"), added: have,
+    items.push({ key: `acp:${a.id}`, name: a.name, blurb: a.description, badge: have ? webT("providers.badge.added", undefined, locale) : webT("providers.badge.oneClick", undefined, locale), added: have,
       section: have ? "mac" : "more", icon: a.icon ? { url: a.icon } : { driver: "acpRegistry" },
       action: have ? { kind: "none", reason: "" } : { kind: "registry", agentId: a.id, name: a.name }, cloud: false, installed: have });
   }
@@ -253,8 +254,8 @@ export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: Re
   for (const [driver, c] of Object.entries(CLOUD)) {
     // Counterparts live on their local provider (principle 9) and show under Cloud or when searched for (brief).
     if (!c.platform && filter !== "cloud" && !q) continue;
-    items.push({ key: driver, name: c.label, blurb: c.blurb, badge: webT("providers.badge.cloud"), added: false, section: "more", icon: { driver },
-      action: { kind: "none", reason: webT("providers.cloud.later") }, cloud: true, installed: false });
+    items.push({ key: driver, name: c.label, blurb: c.blurb, badge: webT("providers.badge.cloud", undefined, locale), added: false, section: "more", icon: { driver },
+      action: { kind: "none", reason: webT("providers.cloud.later", undefined, locale) }, cloud: true, installed: false });
   }
   return items.filter((i) => (filter === "all" || (filter === "ready" ? i.installed : i.cloud))
     && (!q || `${i.name} ${i.blurb} ${i.key.replace(/^(?:preset|acp):/, "")}`.toLowerCase().includes(q)))

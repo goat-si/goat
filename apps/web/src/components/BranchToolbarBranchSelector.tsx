@@ -4,7 +4,7 @@ import { sourceControlClients } from "@goat2/client-runtime/source-control-clien
 import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
 import { ComposerContextLabel } from "./ComposerContextLabel";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
-import { resolveThreadCurrentPullRequestLink } from "@goat2/client-runtime/thread-pull-requests";
+import { resolveThreadCurrentPullRequestLink } from "@goat2/client/runtime/threadPullRequests";
 import { useRightPanelStore } from "../rightPanelStore";
 import { scopeProjectRef, scopeThreadRef } from "@goat2/client/scoped-refs";
 import {

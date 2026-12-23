@@ -1250,3 +1250,65 @@ async fn review_r1_regression_shim_does_not_spin_or_replay_non_hello() {
         .expect("join");
     broker.shutdown().await;
 }
+
+/// A corrupt pairing store used to load as empty, and the next pairing then wrote over the only copy.
+#[cfg(unix)]
+#[test]
+fn a_corrupt_pair_store_is_set_aside_before_any_pairing_can_overwrite_it() {
+    use super::auth::{PAIR_STORE_FILENAME, PairKeyStore};
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = short_temp_dir();
+    let mut store = PairKeyStore::load(tmp.path()).expect("empty store");
+    let kept = BridgeSecret::generate();
+    store
+        .insert_verified(VALID_EXT_ID, VALID_INSTANCE_A, kept.clone())
+        .expect("pair");
+    let path = tmp.path().join("chrome-bridge").join(PAIR_STORE_FILENAME);
+    let whole = std::fs::read(&path).expect("store bytes");
+    let backup = |suffix: &str| path.with_file_name(format!("{PAIR_STORE_FILENAME}{suffix}"));
+
+    // An intact store loads without a backup.
+    let store = PairKeyStore::load(tmp.path()).expect("intact");
+    assert_eq!(store.get(VALID_EXT_ID, VALID_INSTANCE_A), Some(kept));
+    assert!(!backup(".corrupt").exists());
+
+    // Cut short, then not even text: each original is kept, neither backup replaces the other.
+    for (bytes, suffix) in [
+        (whole[..whole.len() / 2].to_vec(), ".corrupt"),
+        (vec![0xff, 0xfe, 0x00], ".corrupt.1"),
+    ] {
+        std::fs::write(&path, &bytes).expect("corrupt it");
+        let mut store = PairKeyStore::load(tmp.path()).expect("starts with what is readable");
+        assert!(store.get(VALID_EXT_ID, VALID_INSTANCE_A).is_none());
+        store
+            .insert_verified(VALID_EXT_ID, VALID_INSTANCE_A, BridgeSecret::generate())
+            .expect("pair again");
+        assert_eq!(std::fs::read(backup(suffix)).expect("backup"), bytes);
+        let mode = std::fs::metadata(backup(suffix))
+            .expect("meta")
+            .permissions();
+        assert_eq!(mode.mode() & 0o777, 0o600);
+    }
+
+    // One unreadable key: the readable pairing stays usable and the original is kept too.
+    let mut disk: Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("store")).expect("json");
+    disk["pairs"]["other"] = json!("not a key");
+    std::fs::write(&path, disk.to_string()).expect("damage one");
+    let store = PairKeyStore::load(tmp.path()).expect("partly readable");
+    assert!(store.get(VALID_EXT_ID, VALID_INSTANCE_A).is_some());
+    assert!(backup(".corrupt.2").exists());
+    // Nothing paired since, and the next start still has it.
+    let store = PairKeyStore::load(tmp.path()).expect("written back");
+    assert!(store.get(VALID_EXT_ID, VALID_INSTANCE_A).is_some());
+    assert!(!backup(".corrupt.3").exists());
+
+    // Nowhere left to keep the original: refuse to load, and leave it untouched.
+    for n in 3..16 {
+        std::fs::write(backup(&format!(".corrupt.{n}")), "").expect("fill");
+    }
+    std::fs::write(&path, "{").expect("corrupt it");
+    assert!(PairKeyStore::load(tmp.path()).is_err());
+    assert_eq!(std::fs::read(&path).expect("untouched"), b"{");
+}

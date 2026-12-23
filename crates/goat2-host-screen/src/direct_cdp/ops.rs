@@ -10,7 +10,7 @@ mod ops_screenshot;
 
 pub(crate) use ops_screenshot::{WATCH_START_FN, WATCH_STOP_FN, freeze};
 
-use super::dynamic_secrets::DynamicSecrets;
+use super::dynamic_secrets::{DynamicSecrets, merge};
 use super::outcome::{fits_value_budget, ok_value, refused};
 use super::redact;
 use super::scripts;
@@ -25,6 +25,13 @@ pub(crate) async fn dispatch(
     request: &Map<String, Value>,
     upload_roots: &[PathBuf],
 ) -> Value {
+    if super::oopif::names_foreign_element(handle, request) {
+        return refused(if op == "upload" {
+            "unsupported_oopif_upload"
+        } else {
+            "field_mismatch"
+        });
+    }
     if matches!(
         op,
         "click"
@@ -153,17 +160,17 @@ async fn observe_value_filtered(
         .with_tab(|t| (t.tab_ref(), t.surface_generation, t.dialog.clone()))
         .ok_or(OpError::Closed)?;
     let has_filters = filters.interactive_only || filters.viewport_only || filters.scope.is_some();
+    // When post-walk filters are active, collect up to the default cap first so caller-lowered
+    // maxElements applies AFTER scope/interactiveOnly/fullPage filtering (parity with Desktop).
+    let walk_cap = if has_filters {
+        redact::lower_limits(None).max_elements
+    } else {
+        limits.max_elements
+    };
     let mut dialog = initial_dialog;
     let mut raw = if let Some(d) = &dialog {
         dialog_only_raw(d)
     } else {
-        // When post-walk filters are active, collect up to the default cap first so caller-lowered
-        // maxElements applies AFTER scope/interactiveOnly/fullPage filtering (parity with Desktop).
-        let walk_cap = if has_filters {
-            redact::lower_limits(None).max_elements
-        } else {
-            limits.max_elements
-        };
         let mut opts = json!({"maxElements": walk_cap});
         if let Some(query) = query {
             opts["query"] = query.clone();
@@ -228,6 +235,17 @@ async fn observe_value_filtered(
                 None => interrupted_by_dialog = true,
             }
         }
+        // A scope selects within the main document, which no cross-origin frame is part of.
+        if !interrupted_by_dialog && filters.scope.is_none() {
+            let merged = race_with_dialog(handle, async {
+                Ok(super::oopif::merge_frames(handle, &mut raw, query, walk_cap).await)
+            })
+            .await?;
+            match merged {
+                Some(values) => secrets = merge(&secrets, &values),
+                None => interrupted_by_dialog = true,
+            }
+        }
         if !interrupted_by_dialog
             && has_filters
             && race_with_dialog(handle, apply_observe_filters(handle, &mut raw, filters))
@@ -285,7 +303,7 @@ struct ObserveFilters<'a> {
 /// Checks real DOM + open Shadow DOM composed containment against `document.querySelector(selector)`.
 /// Returns `null` when the selector is invalid or matches no connected element, or the subset of
 /// isolated-world `backendNodeId`s contained inside the matched scope root.
-const FILTER_IDS_IN_SCOPE_FN: &str = "(function(selector, ids) { var scopeEl = null; try { scopeEl = document.querySelector(selector); } catch (e) { return null; } if (!scopeEl || !scopeEl.isConnected) return null; var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return []; var kept = []; for (var i = 0; i < ids.length; i += 1) { var id = ids[i]; var ref = reg.idToEl.get(id); var cur = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; for (var d = 0; cur && d < 128; d += 1) { if (cur === scopeEl) { kept.push(id); break; } cur = cur.parentNode || cur.host || null; } } return kept; })";
+const FILTER_IDS_IN_SCOPE_FN: &str = "(function(selector, ids) { var scopeEl = null; try { scopeEl = document.querySelector(selector); } catch (e) { return null; } if (!scopeEl || !scopeEl.isConnected) return null; var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return []; var kept = []; for (var i = 0; i < ids.length; i += 1) { var id = ids[i]; var ref = reg.idToEl.get(id); var cur = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; for (var d = 0; cur && d < 128; d += 1) { if (cur === scopeEl) { kept.push(id); break; } cur = cur.parentNode || cur.host || (cur.nodeType === 9 && cur.defaultView ? cur.defaultView.frameElement : null); } } return kept; })";
 
 fn is_interactive_element(el: &Value) -> bool {
     if el.get("field").is_some_and(|f| !f.is_null())
@@ -528,7 +546,7 @@ const SENSITIVE_VALUES_FN: &str = include_str!("js/sensitive_values.js");
 const MAX_SEEN_SECRETS: usize = 1024;
 
 /// Adds `values` to the tab's seen secrets.
-fn remember_secrets(tab: &mut super::tab::TabEntry, values: &[String]) {
+pub(crate) fn remember_secrets(tab: &mut super::tab::TabEntry, values: &[String]) {
     for value in values {
         if value.is_empty() || tab.seen_secrets.contains(value) {
             continue;
