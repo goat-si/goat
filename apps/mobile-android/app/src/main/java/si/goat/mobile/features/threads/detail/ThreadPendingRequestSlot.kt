@@ -156,6 +156,7 @@ internal fun ThreadPendingRequestSlot(
             )
         }
         if (secret != null) {
+            val connections = rememberSecretCardConnections(secret, hostCalls as? GoatCoreClient)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 ThreadPendingRequestPager(
                     index = feed.secretIndex,
@@ -168,10 +169,13 @@ internal fun ThreadPendingRequestSlot(
                     request = secret,
                     canOperateThread = feed.canOperateThread,
                     responding = feed.respondingRequestId == secret.requestId,
-                    onSubmit = { reply -> controller.submitSecret(secret.requestId, reply) },
+                    onSubmit = { reply, path ->
+                        val calls = connections.calls
+                        controller.submitSecret(secret.requestId, reply, if (calls != null && path != null) ({ calls.answer(path, secret.requestId, reply) }) else null)
+                    },
                     onDecline = { controller.declineSecret(secret.requestId) },
                     onMarkOpened = { controller.markSecretOpened(secret.requestId) },
-                    connections = rememberSecretCardConnections(secret, hostCalls as? GoatCoreClient),
+                    connections = connections,
                     gone = heldSecret.gone,
                 )
             }

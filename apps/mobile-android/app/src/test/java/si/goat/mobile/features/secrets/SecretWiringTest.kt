@@ -220,11 +220,13 @@ class SecretWiringTest {
             PersistedPairedHost(env, label, node, "noise", "phone", emptyList(), emptyList(), ConnectionRouteKind.PEN_RELAY)
         val paired = listOf(host("env-mini", "node-mini", "Mini"), host("env-studio", "node-studio", "Studio"))
         fun machine(id: String) = JSONObject().put("nodeId", id).put("name", "Told by the hub").put("penNodeId", "node-told")
-        assertEquals(SecretAnswerPath(null, SecretPairedHost("node-mini", "Mini")), secretAnswerPath("env-mini", null, paired))
+        assertEquals(SecretAnswerPath(null, SecretPairedHost("node-mini", "Mini"), "env-mini"), secretAnswerPath("env-mini", null, paired))
         val hub = SecretHub("env-mini", "Mini")
-        assertEquals(SecretAnswerPath(hub, SecretPairedHost("node-studio", "Studio")), secretAnswerPath("env-mini", machine("env-studio"), paired))
-        assertEquals(SecretAnswerPath(hub, null), secretAnswerPath("env-mini", machine("env-unpaired"), paired))
-        assertEquals(SecretAnswerPath(null, null), secretAnswerPath("env-unpaired", null, paired))
+        val studio = secretAnswerPath("env-mini", machine("env-studio"), paired)
+        assertEquals(hub to SecretPairedHost("node-studio", "Studio"), studio.hub to studio.target)
+        assertEquals("env-mini" to "env-studio", studio.transport to JSONObject(studio.machine!!).getString("nodeId"))
+        assertEquals(hub to null, secretAnswerPath("env-mini", machine("env-unpaired"), paired).let { it.hub to it.target })
+        assertEquals(SecretAnswerPath(transport = "env-unpaired"), secretAnswerPath("env-unpaired", null, paired))
     }
 
     @Test

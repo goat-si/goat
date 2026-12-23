@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import org.json.JSONObject
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.inbox.InboxSecretReply
+import si.goat.mobile.features.secrets.SecretAnswerPath
 import si.goat.mobile.features.secrets.SecretCardConnections
 import si.goat.mobile.features.secrets.SecretRequestDescription
 import si.goat.mobile.features.secrets.SecretRequestDockCard
@@ -78,7 +79,7 @@ fun ThreadSecretRequestCard(
     request: ThreadPendingSecretRequest,
     canOperateThread: Boolean,
     responding: Boolean,
-    onSubmit: (InboxSecretReply) -> Unit,
+    onSubmit: (InboxSecretReply, SecretAnswerPath?) -> Unit,
     onDecline: () -> Unit,
     onMarkOpened: (() -> Unit)? = null,
     errorMessage: String? = null,

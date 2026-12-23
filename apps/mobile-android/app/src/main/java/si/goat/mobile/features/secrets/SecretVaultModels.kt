@@ -45,8 +45,8 @@ data class SecretRouteTrust(
     val hubName: String? = null,
     /** The connected computer that passes the answer on, as this phone sees it. Null on a direct connection. */
     val hubId: String? = null,
-    /** The answering computer in this phone's own pairing records. Null when it is not paired with this phone. */
-    val hostId: String? = null,
+    /** The way this phone checked, and the only one the answer may take. */
+    val path: SecretAnswerPath? = null,
     val pqNegotiated: Boolean = false,
     val fileTtlSeconds: Long? = null,
 )
@@ -183,18 +183,24 @@ data class SecretOfferBinding(
 private fun parseSecretIntakeOffer(json: JSONObject?): SecretIntakeOffer? {
     val meta = json?.optJSONObject("meta") ?: return null
     fun text(name: String) = (meta.opt(name) as? String)?.takeIf { it.isNotBlank() }
+    // The vault contract leaves a field out when it has nothing to say. Any other type, also null, is not an offer.
+    if (listOf("delivery", "canonicalOrigin").any { meta.has(it) && meta.opt(it) !is String }) return null
+    if (meta.opt("version") !is Number || text("suite") == null || !isBase64Url(meta.opt("intakePub"), 43)) return null
+    if (!isBase64Url(json.opt("hostSignPub"), 43) || !isBase64Url(json.opt("hostSig"), 86)) return null
     return SecretIntakeOffer(
         hostId = text("hostId") ?: return null,
         threadId = text("threadId") ?: return null,
         requestId = text("requestId") ?: return null,
         kind = text("kind") ?: return null,
-        // Anything that is there but is not what it should be has to fail the comparison later.
-        delivery = meta.opt("delivery").takeUnless { it == null || it == JSONObject.NULL }?.toString(),
-        origin = meta.opt("canonicalOrigin").takeUnless { it == null || it == JSONObject.NULL }?.toString(),
+        delivery = meta.opt("delivery") as? String,
+        origin = meta.opt("canonicalOrigin") as? String,
         expiresAtMs = (meta.opt("expiresAt") as? Number)?.toLong() ?: return null,
         raw = json.toString(),
     )
 }
+
+private fun isBase64Url(value: Any?, chars: Int): Boolean =
+    value is String && value.length == chars && value.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }
 
 fun SecretVaultContext.withIntake(result: SecretIntakeResult): SecretVaultContext = when (result) {
     is SecretIntakeResult.Reported -> copy(route = result.route, phoneVaultCreate = result.phoneVaultCreate)
@@ -211,7 +217,7 @@ fun parseSecretIntake(intake: JSONObject): SecretIntakeResult.Reported {
         },
         phoneVaultCreate = intake.opt("phoneVaultCreate") == true,
         offer = offer,
-        offerUnreadable = offer == null && !intake.isNull("offer"),
+        offerUnreadable = offer == null && intake.has("offer"),
     )
 }
 
@@ -332,12 +338,12 @@ data class SecretAnswerTarget(
     val tier: SecretRouteTrustTier,
     val targetMachine: String?,
     val hubId: String?,
-    val hostId: String?,
+    val path: SecretAnswerPath?,
     val origin: String?,
 )
 
 fun SecretVaultContext.answerTarget(requestId: String, kind: InboxSecretKind) =
-    SecretAnswerTarget(requestId, kind, route.tier, route.targetMachine, route.hubId, route.hostId, canonicalOrigin)
+    SecretAnswerTarget(requestId, kind, route.tier, route.targetMachine, route.hubId, route.path, canonicalOrigin)
 
 /**
  * A key held for a message: its name and a masked preview. The value stays in [PendingComposerSecretsStore]. A pasted key is not

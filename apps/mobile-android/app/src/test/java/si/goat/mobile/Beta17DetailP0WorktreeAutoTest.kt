@@ -376,6 +376,11 @@ class Beta17DetailP0WorktreeAutoTest {
         assertNotNull(controller.uiState.value.handoffRequest)
         assertNotNull(controller.uiState.value.usageLimitRecovery)
 
+        // An answer that brings its own connection is not sent a second way.
+        var carried = 0
+        controller.submitSecret("req-sec-1", InboxSecretReply.Save("secret-val")) { carried++; CoreActionResult.Rejected("busy") }
+        assertEquals(1, carried)
+        assertTrue(client.rpcCalls.none { it.method == "answer_secret_request" })
         controller.submitSecret("req-sec-1", InboxSecretReply.Save("secret-val"))
         controller.reviewHandoff("req-ho-1")
         controller.respondHandoff("req-ho-1", InboxHandoffAction.COMPLETED)
@@ -407,7 +412,7 @@ class Beta17DetailP0WorktreeAutoTest {
                 request = secretReq,
                 canOperateThread = true,
                 responding = false,
-                onSubmit = {},
+                onSubmit = { _, _ -> },
                 onDecline = { declined++ },
             )
         }) {

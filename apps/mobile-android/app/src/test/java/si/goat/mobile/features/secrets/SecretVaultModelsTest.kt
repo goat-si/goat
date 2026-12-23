@@ -116,7 +116,7 @@ class SecretVaultModelsTest {
     fun anOfferCountsOnlyForTheRequestOnScreen() {
         val offer = parseSecretIntake(
             JSONObject(
-                """{"routeTrust":{"kind":"local"},"offer":{"meta":{"hostId":"h","threadId":"t","requestId":"r","kind":"code","canonicalOrigin":"https://a.com","expiresAt":1000},"hostSig":"g"}}""",
+                """{"routeTrust":{"kind":"local"},"offer":{"meta":{"hostId":"h","threadId":"t","requestId":"r","kind":"code","canonicalOrigin":"https://a.com","expiresAt":1000,"version":1,"suite":"s","intakePub":"${"k".repeat(43)}"},"hostSignPub":"${"p".repeat(43)}","hostSig":"${"g".repeat(86)}"}}""",
             ),
         ).offer!!
         val binding = SecretOfferBinding("t", "r", "code", null, "https://a.com")
@@ -135,7 +135,20 @@ class SecretVaultModelsTest {
     fun anOfferThatCannotBeReadIsNotSkipped() {
         fun unreadable(offer: String) = parseSecretIntake(JSONObject("""{"routeTrust":{"kind":"local"}$offer}""")).offerUnreadable
         assertFalse(unreadable(""))
-        assertFalse(unreadable(""","offer":null"""))
+        assertTrue(unreadable(""","offer":null"""))
+        val meta = mapOf(
+            "version" to "1", "suite" to "\"s\"", "hostId" to "\"h\"", "threadId" to "\"t\"", "requestId" to "\"r\"", "kind" to "\"secret\"",
+            "expiresAt" to "1", "intakePub" to "\"${"k".repeat(43)}\"",
+        )
+        fun offer(meta: Map<String, String>, pub: String = "p".repeat(43), sig: String = "g".repeat(86)) =
+            meta.entries.joinToString(",", ""","offer":{"meta":{""", """},"hostSignPub":"$pub","hostSig":"$sig"}""") { "\"${it.key}\":${it.value}" }
+        assertFalse(unreadable(offer(meta)))
+        for (name in meta.keys) assertTrue(name, unreadable(offer(meta - name)))
+        assertTrue(unreadable(offer(meta + ("canonicalOrigin" to "null"))))
+        assertTrue(unreadable(offer(meta + ("delivery" to "1"))))
+        assertTrue(unreadable(offer(meta + ("intakePub" to "\"${"+".repeat(43)}\""))))
+        assertTrue(unreadable(offer(meta, pub = "p")))
+        assertTrue(unreadable(offer(meta, sig = "")))
         assertTrue(unreadable(""","offer":{"hostId":"h","threadId":"t","requestId":"r","kind":"secret","origin":"https://a.com","expiresAt":1}"""))
         assertTrue(unreadable(""","offer":true"""))
     }

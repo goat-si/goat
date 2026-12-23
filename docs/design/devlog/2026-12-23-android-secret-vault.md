@@ -24,6 +24,8 @@ Baseline `goat2` 4c2f216532 (2026-12-23), which includes #7087.
 - Coordinator: the phone decides from its own connection whether a hub is in between. `hub_forwarded_sealed` unlocks nothing while the phone
   does not seal, and it is a contradiction on a direct connection. The id a sealing offer must carry comes from the phone's pairing record.
   An offer with another id, or one the app cannot read, locks the input. Without a pairing record the hub counts as able to read the answer.
+- Lane: the connection and the target are read once per check. The check, the vault save and the answer all use those two, and a change in
+  between stops the answer. If that connection is gone, the call fails and nothing goes out on another one.
 - Lane: on a direct connection the card shows the computer's name from the pairing record. A host cannot put another name there.
 - Lane: no answer to the route check locks the input. A host that says it has no check stays usable on a direct connection, with neutral text.
   A host that once offered sealing and stops is locked.
@@ -47,6 +49,8 @@ Results on the final commit are in the pull request.
 - Observed in the code while answering SV-2: a hub could present another computer's request as its own, report `hub_forwarded_sealed` and get an
   unlocked card that said the hub cannot read the answer. No host reports routes yet. `SecretAnswerFlowTest` covers the fixed cases.
 - Inferred from code: the offer was read in a format SV-2 does not use, so its address would not have been compared.
+- Review of d5059fe430, an independent reviewer: FAIL, three P1. An offer without its keys and signature was accepted, two computers without a
+  pairing record could be swapped behind the same hub, and the answer looked up its connection again after the check. All three are fixed.
 - NOT RUN: emulator or device, TalkBack, real keyboards and password managers, and any host with `open_secret_intake`. No such host exists on
   the baseline.
 
@@ -57,5 +61,3 @@ Results on the final commit are in the pull request.
 2. The 6-digit comparison has a screen, but nothing supplies the number yet. The card says so and stays locked.
 3. The composer for a new task, the bot chat and the typed answer to a question do not take pasted keys out.
 4. Taking over and handing back a browser from the sheet is hidden until a caller exists.
-5. The thread sends its answer through the existing controller. The route is compared directly before that call, but the controller
-   resolves the connection once more by itself.

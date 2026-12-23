@@ -75,7 +75,7 @@ internal fun rememberSecretCardConnections(request: ThreadPendingSecretRequest, 
         val ids = HostScopedThreadId.parse(request.threadId, request.environmentId)
         SecretCardConnections(
             context = context,
-            calls = liveSecretVaultCalls(runtime, ids.environmentId, ids.threadId, coreClient as? LiveViewHostRpc) { runtime.answerRoute(ref, ids.environmentId) },
+            calls = liveSecretVaultCalls(runtime, ref?.threadId ?: ids.threadId, coreClient as? LiveViewHostRpc),
             hostTrust = runCatching { SecretHostTrust(AndroidEncryptedSecretStore.open(appContext)) }.getOrNull(),
             binding = SecretOfferBinding(
                 threadId = ids.threadId,
@@ -86,7 +86,7 @@ internal fun rememberSecretCardConnections(request: ThreadPendingSecretRequest, 
             ),
             path = {
                 val (transport, machine) = runtime.answerRoute(ref, ids.environmentId)
-                secretAnswerPath(transport, machine, runtime.allHostsProvider())
+                secretAnswerPath(transport ?: ids.environmentId, machine, runtime.allHostsProvider())
             },
         )
     }
@@ -133,5 +133,7 @@ internal fun secretAnswerPath(transport: String?, machine: JSONObject?, paired: 
     return SecretAnswerPath(
         hub = if (machine == null) null else SecretHub(transport.orEmpty(), displayLabel(carrier?.label)),
         target = target?.takeIf { it.nodeId.isNotBlank() }?.let { SecretPairedHost(it.nodeId, displayLabel(it.label)) },
+        transport = transport,
+        machine = machine?.toString(),
     )
 }

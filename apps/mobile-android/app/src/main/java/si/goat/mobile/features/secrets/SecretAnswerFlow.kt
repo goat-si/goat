@@ -24,7 +24,8 @@ internal class SecretAnswerFlow(
     private val label: String,
     private val connections: SecretCardConnections,
     private val nowMs: () -> Long = System::currentTimeMillis,
-    private val send: (InboxSecretReply) -> Unit,
+    /** With the way that was checked, or null when nothing could be checked. */
+    private val send: (InboxSecretReply, SecretAnswerPath?) -> Unit,
 ) {
     private val base = connections.context
     private val calls = connections.calls
@@ -59,8 +60,9 @@ internal class SecretAnswerFlow(
     }
 
     private suspend fun askHost(calls: SecretVaultCalls) {
-        val result = calls.openIntake(draft.key.requestId)
         val path = connections.path()
+        // A report about a way that is no longer the current one says nothing.
+        val result = calls.openIntake(path, draft.key.requestId).takeIf { connections.path() == path } ?: SecretIntakeResult.Failed
         val hostId = path.target?.nodeId
         val offer = (result as? SecretIntakeResult.Reported)?.offer
         this.offer = offer
@@ -70,8 +72,8 @@ internal class SecretAnswerFlow(
         }
         val refused = when (result) {
             is SecretIntakeResult.Reported -> {
-                // Only the computer itself can say this. A hub could say it for another one and lock that one for good.
-                if (hostId != null && path.hub == null) hostTrust?.rememberSealing(hostId)
+                // Only the computer itself can offer this. A hub could do it for another one and lock that one for good.
+                if (hostId != null && offer?.hostId == hostId && path.hub == null) hostTrust?.rememberSealing(hostId)
                 val anotherHost = hostId != null && offer != null && offer.hostId != hostId
                 // A hub in front of a computer this phone never paired with is shown as a hub that can read the answer.
                 val sealingImpossible = connections.envelopeSender != null && offerForThisRequest(path) == null && (path.hub == null || hostId != null)
@@ -165,7 +167,7 @@ internal class SecretAnswerFlow(
     private suspend fun stillAgreed(agreed: SecretAnswerTarget): Boolean {
         if (calls != null) askHost(calls)
         if (retired) return false
-        val same = !context.inputLocked && current == agreed && (calls == null || connections.path().let { it.hub?.id == agreed.hubId && it.target?.nodeId == agreed.hostId })
+        val same = !context.inputLocked && current == agreed && (calls == null || connections.path() == agreed.path)
         if (!same) draft.target = agreed
         return same
     }
@@ -175,7 +177,7 @@ internal class SecretAnswerFlow(
         val sender = connections.envelopeSender
         if (sender == null || context.route.tier in unsealedTiers) {
             draft.answerSent()
-            send(reply)
+            send(reply, context.route.path.takeIf { calls != null })
             return
         }
         val offer = offerForThisRequest(connections.path())
@@ -189,10 +191,11 @@ internal class SecretAnswerFlow(
      */
     private suspend fun saveToVault(value: String): Boolean {
         val calls = calls ?: return false
+        val path = context.route.path ?: return false
         val save = draft.vaultSaveFor(vaultName, value, context.canonicalOrigin)
         if (save.done) return true
         draft.beginVaultSave()
-        notice = when (calls.saveSecret(save.name, value, save.domain, save.clientRequestId)) {
+        notice = when (calls.saveSecret(path, save.name, value, save.domain, save.clientRequestId)) {
             is SecretSaveResult.Saved -> {
                 save.done = true
                 return true
@@ -209,7 +212,7 @@ internal class SecretAnswerFlow(
      * computer that hub can read it, whatever route the reply claims. A computer connected directly goes by its name from the pairing,
      * so it cannot pass for another one. The person decides about a confirmed host key and about the hub.
      */
-    private fun resolve(asked: SecretVaultContext, path: SecretAnswerPath = connections.path()): SecretVaultContext {
+    private fun resolve(asked: SecretVaultContext, path: SecretAnswerPath = asked.route.path ?: connections.path()): SecretVaultContext {
         val sas = connections.sas
         val hub = path.hub
         val target = path.target
@@ -219,7 +222,7 @@ internal class SecretAnswerFlow(
             targetMachine = if (hub == null) target?.name else target?.name ?: reported.targetMachine,
             hubName = if (hub == null) target?.name else hub.name,
             hubId = hub?.id,
-            hostId = target?.nodeId,
+            path = path,
             tier = when {
                 reported.tier.inputLocked -> reported.tier
                 hub != null -> if (sealed) SecretRouteTrustTier.HUB_FORWARDED_SEALED else SecretRouteTrustTier.HUB_NOT_SEALED

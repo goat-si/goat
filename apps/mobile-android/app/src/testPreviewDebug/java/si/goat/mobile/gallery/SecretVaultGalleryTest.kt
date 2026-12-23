@@ -38,6 +38,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLog
 import si.goat.mobile.contactsheet.ComposeWindowDriver
+import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.designsystem.components.GoatCard
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.inbox.InboxQueueItem
@@ -100,9 +101,10 @@ class SecretVaultGalleryTest {
     fun tearDown() = host.close()
 
     private class Calls(val tier: SecretRouteTrustTier) : SecretVaultCalls {
-        override suspend fun openIntake(requestId: String) =
+        override suspend fun answer(path: SecretAnswerPath, requestId: String, reply: InboxSecretReply) = CoreActionResult.Accepted
+        override suspend fun openIntake(path: SecretAnswerPath, requestId: String) =
             SecretIntakeResult.Reported(SecretRouteTrust(tier, targetMachine = "Studio", hubName = "Mini"), phoneVaultCreate = true)
-        override suspend fun saveSecret(name: String, value: String, domain: String?, clientRequestId: String) = SecretSaveResult.Failed
+        override suspend fun saveSecret(path: SecretAnswerPath, name: String, value: String, domain: String?, clientRequestId: String) = SecretSaveResult.Failed
     }
 
     private fun show(dark: Boolean, content: @Composable () -> Unit) = host.show(dark) {
@@ -144,7 +146,7 @@ class SecretVaultGalleryTest {
 
     private fun card(dark: Boolean, request: ThreadPendingSecretRequest, tier: SecretRouteTrustTier, context: SecretVaultContext) {
         val connections = SecretCardConnections(context, Calls(tier), path = { SecretAnswerPath(target = SecretPairedHost("node", "Studio")) })
-        show(dark) { ThreadSecretRequestCard(request, canOperateThread = true, responding = false, onSubmit = { sent += it }, onDecline = {}, connections = connections) }
+        show(dark) { ThreadSecretRequestCard(request, canOperateThread = true, responding = false, onSubmit = { reply, _ -> sent += reply }, onDecline = {}, connections = connections) }
         ui.settle()
     }
 
@@ -228,7 +230,7 @@ class SecretVaultGalleryTest {
         show(dark) {
             val held = rememberHeldSecretRequest(current, 0, if (current == null) 0 else 1, offline) {}
             held.request?.let {
-                ThreadSecretRequestCard(it, canOperateThread = true, responding = false, onSubmit = {}, onDecline = {}, connections = connections, gone = held.gone)
+                ThreadSecretRequestCard(it, canOperateThread = true, responding = false, onSubmit = { _, _ -> }, onDecline = {}, connections = connections, gone = held.gone)
             }
         }
         ui.settle()

@@ -62,6 +62,9 @@ data class SecretAnswerPath(
     val hub: SecretHub? = null,
     /** The computer that gets the answer, or null when this phone never paired with it. */
     val target: SecretPairedHost? = null,
+    /** The connection and the `machine` value of a call. Every call about one answer uses the same two. */
+    val transport: String? = null,
+    val machine: String? = null,
 )
 
 /** [nodeId] is the id made from the computer's signing key, as saved when it was paired. */
@@ -81,7 +84,7 @@ internal fun SecretRequestDockCard(
     responding: Boolean,
     errorMessage: String?,
     connections: SecretCardConnections,
-    onSubmit: (InboxSecretReply) -> Unit,
+    onSubmit: (InboxSecretReply, SecretAnswerPath?) -> Unit,
     onDecline: () -> Unit,
     onOpened: () -> Unit,
     modifier: Modifier = Modifier,
@@ -101,7 +104,7 @@ internal fun SecretRequestDockCard(
             draft = draft,
             label = request.label,
             connections = route,
-            send = { currentSubmit(it) },
+            send = { reply, path -> currentSubmit(reply, path) },
         )
     }
     val enabled = canOperateThread && canRespond && !responding && gone == null
