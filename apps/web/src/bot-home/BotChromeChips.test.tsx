@@ -10,11 +10,11 @@ import type { ThreadCard } from "../host/wire.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import type { RoutineEntry, RoutinesStorePort } from "../settings/routines/types.ts";
 import { BotLibraryView } from "../slot-features/bot-inspector/BotLibrary.tsx";
-import { BotOverviewComputers } from "./BotOverviewComputers.tsx";
+import { BotOverviewComputers } from "../slot-features/bot-inspector/BotOverviewComputers.tsx";
 import { BotOverviewRoutines } from "../slot-features/bot-inspector/BotOverviewRoutines.tsx";
 import { BotOverviewTasks } from "../slot-features/bot-inspector/BotOverviewTasks.tsx";
 import { click, mountBotHome, setUpDom, tearDown, waitFor } from "./botHomeAppHarness.tsx";
-import { slackStatusStore } from "./connectStatus.ts";
+import { slackStatusStore } from "../slot-features/bot-inspector/connectStatus.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

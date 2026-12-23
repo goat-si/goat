@@ -1,27 +1,35 @@
-// The two ways into App Connections from Bot Home: the icon beside New bot and the button in the bottom dock. Both open
-// the same dialog and both carry the same mark when an app the person had connected needs a new sign-in.
+// The two ways into App Connections from Bot Home: the icon beside New bot and the button in the bottom dock.
+// Renders immediately on the first frame with zero connector/OAuth/dialog imports, then upgrades via deferredSurface
+// to show the needs-sign-in mark once the deferred watcher loads.
+import { deferredSurface } from "../deferredSurface.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
-import { useHostSelector } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
-import "../i18n/groups/appConnections.ts";
-import { appEntries, needsLoginAgain } from "./appConnectionsModel.ts";
-import { openAppConnections, useAppConnectionsData, useAppConnectionsState } from "./appConnectionsStore.ts";
-import { AppsIcon } from "./icons.tsx";
-import "./appConnections.css";
+import { openAppConnections, useAppConnectionsState } from "./appConnectionsOpen.ts";
+import { AppsIcon } from "./appsIcon.tsx";
+import "./appConnectionsEntry.css";
 
-export function AppConnectionsButton({ place }: { readonly place: "header" | "dock" }) {
+interface AppConnectionsButtonProps {
+  readonly place: "header" | "dock";
+}
+
+function StaticAppConnectionsButton({ place }: AppConnectionsButtonProps) {
   const t = useWebT();
-  const live = useHostSelector((s) => s.connection === "open", Object.is);
-  const { open, flows } = useAppConnectionsState();
-  const { connectors, oauth } = useAppConnectionsData(live);
-  const attention = needsLoginAgain(appEntries(connectors.data, oauth.connections, flows));
-  const label = t("appConnections.title");
+  const { open } = useAppConnectionsState();
+  const label = t("botSidebar.appConnections");
   const button = (
     <button type="button" className={place === "header" ? "bh-icon-btn ac-entry" : "ac-entry ac-entry-dock"} data-app-connections-open={place}
-      aria-haspopup="dialog" aria-expanded={open} aria-label={attention ? t("appConnections.entryNeedsLogin") : label} onClick={() => openAppConnections()}>
+      aria-haspopup="dialog" aria-expanded={open} aria-label={label} onClick={() => openAppConnections()}>
       <AppsIcon size={place === "header" ? 16 : 18} />
-      {attention ? <span className="ac-entry-dot" data-app-needs-login="" aria-hidden="true" /> : null}
     </button>
   );
-  return <HintTooltip label={attention ? t("appConnections.entryNeedsLogin") : label}>{button}</HintTooltip>;
+  return <HintTooltip label={label}>{button}</HintTooltip>;
+}
+
+const DeferredAppConnectionsButton = deferredSurface<AppConnectionsButtonProps>(
+  () => import("./AppConnectionsButtonLive.tsx").then((m) => m.AppConnectionsButtonLive),
+  { pending: StaticAppConnectionsButton, failed: StaticAppConnectionsButton },
+);
+
+export function AppConnectionsButton(props: AppConnectionsButtonProps) {
+  return <DeferredAppConnectionsButton {...props} />;
 }

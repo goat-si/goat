@@ -62,7 +62,6 @@
   "appConnections.disconnect.title": "断开 {name} 吗？",
   "appConnections.emptyConnectedBody": "连接后，机器人就能按你的要求使用它。",
   "appConnections.emptyConnectedTitle": "还没有连接应用",
-  "appConnections.entryNeedsLogin": "应用连接。有应用需要重新登录。",
   "appConnections.errorBody": "这台电脑上的 GOAT 没有响应，请重试。",
   "appConnections.errorTitle": "无法加载应用",
   "appConnections.google.agree": "我已关闭训练设置，并同意发送。",

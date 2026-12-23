@@ -5,7 +5,8 @@ import type { ChatAttachment, FleetMachine, LogLine } from "@goat2/contracts-rs"
 import { item, line } from "../host/fakeHost.ts";
 import { suggestions, SUGGESTED_LIMIT } from "../slot-features/bot-inspector/botSuggestions.ts";
 import type { HostClient } from "../host/client.ts";
-import { computersHubState, SLACK_REFRESH_MS, slackHubState, slackStatusStore } from "./connectStatus.ts";
+import { computersHubState } from "./computersStatus.ts";
+import { SLACK_REFRESH_MS, slackHubState, slackStatusStore } from "../slot-features/bot-inspector/connectStatus.ts";
 import { filterLibrary, formatBytes, libraryGroupOf, libraryItems } from "../slot-features/bot-inspector/libraryItems.ts";
 
 const att = (id: string, mimeType: string, type: string = "file"): ChatAttachment => ({ type, id, name: id, mimeType, sizeBytes: 10 });

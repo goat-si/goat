@@ -62,7 +62,6 @@
   "appConnections.disconnect.title": "{name} 연결을 끊을까요?",
   "appConnections.emptyConnectedBody": "하나 연결해 두면 부탁할 때 봇이 사용할 수 있어요.",
   "appConnections.emptyConnectedTitle": "아직 연결한 앱이 없어요",
-  "appConnections.entryNeedsLogin": "앱 연결. 다시 로그인해야 하는 앱이 있어요.",
   "appConnections.errorBody": "이 컴퓨터의 GOAT가 응답하지 않았어요. 다시 시도해 주세요.",
   "appConnections.errorTitle": "앱을 불러오지 못했어요",
   "appConnections.google.agree": "학습 설정을 껐으며, 전송에 동의합니다.",

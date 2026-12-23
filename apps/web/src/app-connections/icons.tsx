@@ -14,12 +14,4 @@ export const BackIcon = ({ size = 16 }: { readonly size?: number }) => <Line siz
 export const ChevronIcon = ({ size = 14 }: { readonly size?: number }) => <Line size={size}><path d="m9 18 6-6-6-6" /></Line>;
 export const SearchIcon = ({ size = 16 }: { readonly size?: number }) => <Line size={size}><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.2-4.2" /></Line>;
 export const SkillIcon = ({ size = 18 }: { readonly size?: number }) => <Line size={size}><path d="M7 3.5h7l4.5 4.5v12.5H7z" /><path d="M14 3.5V8h4.5M10 13h5.5M10 16.5h3.5" /></Line>;
-/** App Connections everywhere: three apps and the one being joined to them. */
-export const AppsIcon = ({ size = 16 }: { readonly size?: number }) => (
-  <Line size={size}>
-    <rect x="4" y="4" width="6.5" height="6.5" rx="1.75" />
-    <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.75" />
-    <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.75" />
-    <path d="M16.75 13.75v6M13.75 16.75h6" />
-  </Line>
-);
+export { AppsIcon } from "./appsIcon.tsx";

@@ -2,26 +2,10 @@
 // computers answer, which Bot Home's owner line shares. States the app cannot know yet say so.
 import type { ReactNode } from "react";
 import { fillCopy } from "./copy.ts";
-import type { ComputersHubState } from "./connectStatus.ts";
-import type { BotSidebarCopy } from "./sidebarCopy.ts";
+import { computersStatus, type DotState } from "./computersStatus.ts";
 import "./botHome.css";
 
-export type DotState = "on" | "off" | "unknown";
-
-export function computersStatus(state: ComputersHubState, copy: BotSidebarCopy): { readonly text: string; readonly dot: DotState } {
-  switch (state.kind) {
-    case "checking":
-      return { text: copy.hubChecking, dot: "unknown" };
-    case "offline":
-      return { text: copy.hubHostOffline, dot: "unknown" };
-    case "unavailable":
-      return { text: copy.hubUnavailable, dot: "unknown" };
-    case "ready":
-      return state.total === 0
-        ? { text: copy.hubComputersNone, dot: "off" }
-        : { text: fillCopy(copy.hubComputersOnline, { online: state.online, total: state.total }), dot: state.online > 0 ? "on" : "off" };
-  }
-}
+export { computersStatus, type DotState };
 
 /** One line of a hub card: an icon, a label and a status chip with a dot; a button when it opens something. */
 export interface HubLine {

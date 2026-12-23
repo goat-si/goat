@@ -14,27 +14,22 @@ import {
 import { isGoogleAiFailure, sharedMcpOAuthStore, useMcpOAuth, type McpOAuthSnapshot, type McpOAuthStore } from "../settings/mcp/mcpOAuthClient.ts";
 import { agreedFingerprint, asksBeforeSignIn, recordAgreement, type AiTransfer } from "./aiTransfer.ts";
 import type { AppEntry, AppFlow, AppProblem } from "./appConnectionsModel.ts";
+import {
+  closeAppConnections,
+  getAppConnectionsState,
+  openAppConnections,
+  registerAppConnectionsOpenHook,
+  setAppConnectionsState,
+  showApp,
+  useAppConnectionsState,
+  type AppConnectionsState,
+} from "./appConnectionsOpen.ts";
 
-export interface AppConnectionsState {
-  readonly open: boolean;
-  /** The app whose page is shown; null shows the list. */
-  readonly appId: string | null;
-  /** The app whose page was just left, so its row takes the keyboard focus back. */
-  readonly leftId: string | null;
-  readonly flows: Readonly<Record<string, AppFlow>>;
-}
-
-let state: AppConnectionsState = { open: false, appId: null, leftId: null, flows: {} };
-const listeners = new Set<() => void>();
-
-function set(next: Partial<AppConnectionsState>): void {
-  state = { ...state, ...next };
-  for (const listener of listeners) listener();
-}
+export { closeAppConnections, openAppConnections, showApp, useAppConnectionsState, type AppConnectionsState };
 
 function setFlow(id: string, flow: AppFlow | null): void {
-  const { [id]: _previous, ...rest } = state.flows;
-  set({ flows: flow === null ? rest : { ...rest, [id]: flow } });
+  const { [id]: _previous, ...rest } = getAppConnectionsState().flows;
+  setAppConnectionsState({ flows: flow === null ? rest : { ...rest, [id]: flow } });
 }
 
 /** How long a cancelled sign-in is mentioned before the app reads as it did. */
@@ -44,8 +39,10 @@ let notice: { readonly id: string; readonly timer: ReturnType<typeof setTimeout>
 function settleCancelled(): void {
   if (notice !== null) clearTimeout(notice.timer);
   notice = null;
-  const flows = Object.fromEntries(Object.entries(state.flows).map(([id, flow]) => [id, flow.kind === "cancelled" ? { kind: "dismissed" as const } : flow]));
-  set({ flows });
+  const flows = Object.fromEntries(
+    Object.entries(getAppConnectionsState().flows).map(([id, flow]) => [id, flow.kind === "cancelled" ? { kind: "dismissed" as const } : flow]),
+  );
+  setAppConnectionsState({ flows });
 }
 
 function noteCancelled(id: string): void {
@@ -54,25 +51,13 @@ function noteCancelled(id: string): void {
   notice = { id, timer: setTimeout(settleCancelled, CANCEL_NOTICE_MS) };
 }
 
-const subscribeState = (listener: () => void) => {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-};
-
-export const useAppConnectionsState = (): AppConnectionsState => useSyncExternalStore(subscribeState, () => state, () => state);
-
-/**
- * Opens the list, or one app's page. The list is read again so a change made elsewhere shows, and what went wrong here last
- * time is not repeated: the host still says when the app itself has a problem.
- */
-export function openAppConnections(appId: string | null = null): void {
+registerAppConnectionsOpenHook(() => {
   settleCancelled();
-  set({ open: true, appId, leftId: null, flows: Object.fromEntries(Object.entries(state.flows).filter(([, flow]) => flow.kind !== "failed")) });
+  void refreshConnectors(null);
+});
+if (getAppConnectionsState().open) {
   void refreshConnectors(null);
 }
-
-export const closeAppConnections = (): void => set({ open: false, appId: null, leftId: null });
-export const showApp = (appId: string | null): void => set({ appId, leftId: appId === null ? state.appId : null });
 
 /** A sign-in that started, ended or expired changes what the connector list says: read it again. */
 function subscribeSignIns(oauth: McpOAuthStore): (listener: () => void) => () => void {
@@ -87,7 +72,7 @@ function subscribeSignIns(oauth: McpOAuthStore): (listener: () => void) => () =>
         });
       if (next.phase === "ready") {
         for (const [id, after] of Object.entries(next.connections)) {
-          const flow = state.flows[id]?.kind;
+          const flow = getAppConnectionsState().flows[id]?.kind;
           if (seen.connections[id]?.state !== "pending" || after.state === "pending") continue;
           if (after.error === "access_denied" && flow === undefined) noteCancelled(id);
           // The sign-in this window stopped waiting for is over, so the next one is watched again.
@@ -174,7 +159,7 @@ async function prepareApp(entry: AppEntry, client: OwnClient | null, agreedTo: A
  */
 export async function connectApp(entry: AppEntry, { client = null, agreedTo = null, ai = agreedTo }: { readonly client?: OwnClient | null; readonly agreedTo?: AiTransfer | null; readonly ai?: AiTransfer | null } = {}): Promise<boolean> {
   if (entry.isGoogle && (ai === null || ai.blocked !== null || (agreedTo === null && asksBeforeSignIn(ai, agreedFingerprint(entry.id))))) {
-    set({ appId: entry.id });
+    setAppConnectionsState({ appId: entry.id });
     setFlow(entry.id, { kind: "failed", code: ai !== null && ai.blocked !== null ? "google_ai_transfer_blocked" : "google_ai_transfer_consent_required" });
     return false;
   }
@@ -186,7 +171,7 @@ export async function connectApp(entry: AppEntry, { client = null, agreedTo = nu
   const starting: AppFlow = { kind: "starting" };
   setFlow(entry.id, starting);
   // Cancelled meanwhile: nothing may open any more.
-  const wanted = () => state.flows[entry.id] === starting;
+  const wanted = () => getAppConnectionsState().flows[entry.id] === starting;
   let problem: AppProblem | null = null;
   const started = await oauth.signIn(entry.id, undefined, async () => {
     problem = await prepareApp(entry, client, agreedTo);

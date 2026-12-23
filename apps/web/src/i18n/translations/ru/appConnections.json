@@ -62,7 +62,6 @@
   "appConnections.disconnect.title": "Отключить {name}?",
   "appConnections.emptyConnectedBody": "Подключите приложение, и боты смогут им пользоваться по вашей просьбе.",
   "appConnections.emptyConnectedTitle": "Пока нет подключённых приложений",
-  "appConnections.entryNeedsLogin": "Подключения приложений. В одном приложении нужно войти снова.",
   "appConnections.errorBody": "GOAT на этом компьютере не ответил. Повторите попытку.",
   "appConnections.errorTitle": "Не удалось загрузить приложения",
   "appConnections.google.agree": "Я отключил настройку обучения и согласен на передачу.",

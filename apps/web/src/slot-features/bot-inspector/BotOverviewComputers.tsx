@@ -3,20 +3,18 @@
 // reads as an empty fleet (UX-STATE-01). Manage machines opens Settings > Machines.
 import { useId } from "react";
 import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
-import { useHostSelector } from "../host/HostProvider.tsx";
-import { useFleetFeed } from "../fleet/useFleetFeed.ts";
-import { readHostHomeMetadata } from "../fleet/fleetControlMeta.ts";
-import { findLocalFleetMachine } from "../fleet/localMachine.ts";
-import { fleetMachineState } from "../fleet/machineState.ts";
-import { ChevronRightIcon, ComputerChromeIcon, ServerChromeIcon } from "./BotChromeChips.tsx";
-import { fillCopy, useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
-import { overviewConnection, type OverviewConnection } from "./taskListState.ts";
-import { localizeHostError } from "../i18n/hostErrors.ts";
-import "./botHome.css";
-import "../motion/microMotion.css";
+import { useHostSelector } from "../../host/HostProvider.tsx";
+import { useFleetFeed } from "../../fleet/useFleetFeed.ts";
+import { readHostHomeMetadata } from "../../fleet/fleetControlMeta.ts";
+import { findLocalFleetMachine } from "../../fleet/localMachine.ts";
+import { fleetMachineState } from "../../fleet/machineState.ts";
+import { ChevronRightIcon, ComputerChromeIcon, ServerChromeIcon } from "../../bot-home/BotChromeChips.tsx";
+import { fillCopy, useBotHomeCopy, type BotHomeCopy } from "../../bot-home/copy.ts";
+import { overviewConnection, type OverviewConnection } from "../../bot-home/taskListState.ts";
+import { localizeHostError } from "../../i18n/hostErrors.ts";
+import "../../bot-home/botHome.css";
+import "../../motion/microMotion.css";
 
-/** Settings > Machines (settings/MachinesSettingsPage.tsx SETTINGS_MACHINES_PATH), kept here so App does not load that page. */
-export const BOT_HOME_MACHINES_SETTINGS_PATH = "/settings/machines";
 export const BOT_COMPUTERS_ROW_LIMIT = 2;
 
 const FONT = '"SF Pro", system-ui, sans-serif';

@@ -62,7 +62,6 @@
   "appConnections.disconnect.title": "{name} trennen?",
   "appConnections.emptyConnectedBody": "Verbinde eine, dann können deine Bots sie auf Wunsch nutzen.",
   "appConnections.emptyConnectedTitle": "Noch keine Apps verbunden",
-  "appConnections.entryNeedsLogin": "App-Verbindungen. Bei einer App musst du dich neu anmelden.",
   "appConnections.errorBody": "GOAT auf diesem Computer hat nicht geantwortet. Versuche es erneut.",
   "appConnections.errorTitle": "Apps konnten nicht geladen werden",
   "appConnections.google.agree": "Ich habe die Trainingseinstellung ausgeschaltet und stimme der Übertragung zu.",

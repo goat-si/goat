@@ -4,8 +4,7 @@ import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { useHostSelector } from "../host/HostProvider.tsx";
 import { avatarInitial, useMachineIdentity } from "../identity/machineIdentity.ts";
 import { ComputerChromeIcon } from "./BotChromeChips.tsx";
-import { computersStatus } from "./ConnectHub.tsx";
-import { computersHubState } from "./connectStatus.ts";
+import { computersHubState, computersStatus } from "./computersStatus.ts";
 import { fillCopy } from "./copy.ts";
 import { useBotSidebarCopy } from "./sidebarCopy.ts";
 

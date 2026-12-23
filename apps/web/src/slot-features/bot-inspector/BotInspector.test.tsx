@@ -7,7 +7,7 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "../../host/client.ts";
 import { click, flush, mountBotHome, setUpDom, tearDown, waitFor } from "../../bot-home/botHomeAppHarness.tsx";
-import { slackStatusStore } from "../../bot-home/connectStatus.ts";
+import { slackStatusStore } from "./connectStatus.ts";
 import { libraryItems } from "./libraryItems.ts";
 
 vi.mock("./libraryItems.ts", async (importOriginal) => {

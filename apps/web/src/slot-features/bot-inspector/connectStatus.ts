@@ -3,13 +3,13 @@
 // view that shows it; it runs when the first view mounts and again each time the host link opens. Unknown states stay
 // unknown (checking, host offline, not on this host): none of them reads as "not set up" (UX-STATE-01).
 import { useSyncExternalStore } from "react";
-import type { ChannelConnectionConfig, ChannelConnectionStatus, ChannelPlatform, FleetSnapshot } from "@goat2/contracts-rs";
-import { machineOnline } from "../fleet/machineState.ts";
-import type { FleetFeed, HostClient } from "../host/client.ts";
-import { useClient } from "../host/HostProvider.tsx";
-import { createBotChannelHostPort, type BotChannelHostState } from "../settings/botChannelHostAdapter.ts";
-import { createSlackHostPort, type SlackHostState } from "../settings/slackHostAdapter.ts";
-import type { SlackConnectionStatus } from "../settings/slackSettingsModel.ts";
+import type { ChannelConnectionConfig, ChannelConnectionStatus, ChannelPlatform } from "@goat2/contracts-rs";
+import type { HostClient } from "../../host/client.ts";
+import { useClient } from "../../host/HostProvider.tsx";
+import { visibleInterval } from "../../lib/visibleInterval.ts";
+import { createBotChannelHostPort, type BotChannelHostState } from "../../settings/botChannelHostAdapter.ts";
+import { createSlackHostPort, type SlackHostState } from "../../settings/slackHostAdapter.ts";
+import type { SlackConnectionStatus } from "../../settings/slackSettingsModel.ts";
 
 export type SlackHubState =
   | { readonly kind: "checking" }
@@ -62,7 +62,7 @@ export function slackStatusStore(client: HostClient, load: (client: HostClient) 
     state = next;
     for (const listener of listeners) listener();
   };
-  let refreshTimer: ReturnType<typeof setInterval> | null = null;
+  let stopRefresh: (() => void) | null = null;
   /** quiet: a background refresh keeps showing the last answer until the new one lands. */
   const read = (quiet = false) => {
     const mine = ++generation;
@@ -89,8 +89,8 @@ export function slackStatusStore(client: HostClient, load: (client: HostClient) 
         });
         // Slack moves (connecting, connected, error) while the host link stays open and the host pushes no Slack event,
         // so a shown status is asked again every SLACK_REFRESH_MS while the window is visible.
-        refreshTimer = setInterval(() => {
-          if (wasOpen && (typeof document === "undefined" || document.visibilityState === "visible")) read(true);
+        stopRefresh = visibleInterval(() => {
+          if (wasOpen) read(true);
         }, SLACK_REFRESH_MS);
       }
       return () => {
@@ -99,8 +99,8 @@ export function slackStatusStore(client: HostClient, load: (client: HostClient) 
         generation++;
         stopConnection?.();
         stopConnection = null;
-        if (refreshTimer !== null) clearInterval(refreshTimer);
-        refreshTimer = null;
+        stopRefresh?.();
+        stopRefresh = null;
       };
     },
   };
@@ -188,7 +188,7 @@ export function channelsStatusStore(
   let generation = 0;
   let wasOpen = false;
   let stopConnection: (() => void) | null = null;
-  let refreshTimer: ReturnType<typeof setInterval> | null = null;
+  let stopRefresh: (() => void) | null = null;
   const listeners = new Set<() => void>();
   const set = (next: ChannelsHubState) => {
     state = next;
@@ -217,8 +217,8 @@ export function channelsStatusStore(
           else if (!open && wasOpen) { generation++; set(CHANNELS_OFFLINE); }
           wasOpen = open;
         });
-        refreshTimer = setInterval(() => {
-          if (wasOpen && (typeof document === "undefined" || document.visibilityState === "visible")) read(true);
+        stopRefresh = visibleInterval(() => {
+          if (wasOpen) read(true);
         }, SLACK_REFRESH_MS);
       }
       return () => {
@@ -227,8 +227,8 @@ export function channelsStatusStore(
         generation++;
         stopConnection?.();
         stopConnection = null;
-        if (refreshTimer !== null) clearInterval(refreshTimer);
-        refreshTimer = null;
+        stopRefresh?.();
+        stopRefresh = null;
       };
     },
   };
@@ -241,21 +241,3 @@ export function useChannelsHubState(): ChannelsHubState {
   return useSyncExternalStore(store.subscribe, store.get);
 }
 
-export type ComputersHubState =
-  | { readonly kind: "checking" }
-  | { readonly kind: "offline" }
-  | { readonly kind: "unavailable" }
-  | { readonly kind: "ready"; readonly online: number; readonly total: number };
-
-/** Computers from the shared fleet feed: online counts only while the feed is live; a saved snapshot is not a count.
- * Before the first connection the state is still being checked; after a drop the host is offline. */
-export function computersHubState(feed: FleetFeed & { readonly live: boolean }, everConnected: boolean): ComputersHubState {
-  if (feed.unavailable !== null) return { kind: "unavailable" };
-  if (!feed.live) return everConnected ? { kind: "offline" } : { kind: "checking" };
-  if (feed.snapshot === null) return { kind: "checking" };
-  return { kind: "ready", ...countMachines(feed.snapshot) };
-}
-
-function countMachines(snapshot: FleetSnapshot): { online: number; total: number } {
-  return { online: snapshot.machines.filter((m) => machineOnline(m.status)).length, total: snapshot.machines.length };
-}

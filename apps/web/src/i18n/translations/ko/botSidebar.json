@@ -1,4 +1,6 @@
 {
+  "botSidebar.appConnections": "앱 연결",
+  "botSidebar.appConnectionsNeedsLogin": "앱 연결. 다시 로그인해야 하는 앱이 있어요.",
   "botSidebar.botsHeader": "대화",
   "botSidebar.botsLoading": "봇을 불러오는 중",
   "botSidebar.botsOffline": "호스트에 연결할 수 없어요. 다시 연결되면 봇이 여기에 표시돼요.",

@@ -62,7 +62,6 @@
   "appConnections.disconnect.title": "{name}の連携を解除しますか？",
   "appConnections.emptyConnectedBody": "連携すると、頼んだときにボットが使えるようになります。",
   "appConnections.emptyConnectedTitle": "連携中のアプリはありません",
-  "appConnections.entryNeedsLogin": "アプリ連携。再ログインが必要なアプリがあります。",
   "appConnections.errorBody": "このコンピューターのGOATが応答しませんでした。もう一度お試しください。",
   "appConnections.errorTitle": "アプリを読み込めませんでした",
   "appConnections.google.agree": "学習の設定をオフにし、送信に同意します。",

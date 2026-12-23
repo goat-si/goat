@@ -4,7 +4,7 @@ import { Suspense, useState } from "react";
 import { LazyRouteBoundary, LazyRouteLoaded } from "../components/LazyRouteBoundary.tsx";
 import { AppConnectionsDialog } from "../app/workspacePrewarm.ts";
 import type { AppConnectionsDialogProps } from "./AppConnectionsDialog.tsx";
-import { useAppConnectionsState } from "./appConnectionsStore.ts";
+import { useAppConnectionsState } from "./appConnectionsOpen.ts";
 
 export function AppConnectionsHost(props: AppConnectionsDialogProps) {
   const { open } = useAppConnectionsState();

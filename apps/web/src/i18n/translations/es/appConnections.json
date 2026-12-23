@@ -62,7 +62,6 @@
   "appConnections.disconnect.title": "¿Desconectar {name}?",
   "appConnections.emptyConnectedBody": "Conecta una y tus bots podrán usarla cuando se lo pidas.",
   "appConnections.emptyConnectedTitle": "Aún no hay apps conectadas",
-  "appConnections.entryNeedsLogin": "Conexiones de apps. Una app necesita que vuelvas a iniciar sesión.",
   "appConnections.errorBody": "GOAT no respondió en este equipo. Inténtalo de nuevo.",
   "appConnections.errorTitle": "No se pudieron cargar tus apps",
   "appConnections.google.agree": "He desactivado el ajuste de entrenamiento y acepto el envío.",

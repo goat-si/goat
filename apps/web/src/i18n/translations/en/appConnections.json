@@ -62,7 +62,6 @@
   "appConnections.disconnect.title": "Disconnect {name}?",
   "appConnections.emptyConnectedBody": "Connect one and your bots can use it when you ask.",
   "appConnections.emptyConnectedTitle": "No apps connected yet",
-  "appConnections.entryNeedsLogin": "App connections. An app needs you to sign in again.",
   "appConnections.errorBody": "GOAT on this computer didn’t answer. Try again.",
   "appConnections.errorTitle": "Couldn’t load your apps",
   "appConnections.google.agree": "I turned off the training setting and agree to the transfer.",
