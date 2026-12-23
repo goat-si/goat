@@ -28,12 +28,15 @@ import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxQueueSnapshot
 import si.goat.mobile.features.inbox.InboxRequestRef
+import si.goat.mobile.features.inbox.InboxRequestState
 import si.goat.mobile.features.inbox.InboxResponseCapability
 import si.goat.mobile.features.inbox.InboxRouting
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.inbox.InboxSecretProvider
 import si.goat.mobile.features.inbox.InboxSecretReply
 import si.goat.mobile.features.inbox.parseHandoffHumanFromJson
+import si.goat.mobile.features.threads.list.ThreadHostAccessSnapshot
+import si.goat.mobile.features.threads.list.ThreadHostAccessStore
 
 /**
  * Live [InboxQueueClient], [ThreadsListActionsClient], and [ThreadControlOperationsClient]
@@ -55,11 +58,14 @@ internal class LiveInboxAndThreadsActions(
     private val openedSecretIds = MutableStateFlow<Set<String>>(emptySet())
     private val openedHandoffsById = MutableStateFlow<Map<String, InboxHandoffHuman>>(emptyMap())
     private val handoffOpenGenById = ConcurrentHashMap<String, Long>()
+    private val requestLoader = LiveInboxRequestLoader(runtime)
 
     private fun buildInboxQueueSnapshot(
         snap: si.goat.mobile.core.models.WorkspaceSnapshot,
         openedSecrets: Set<String>,
         openedHandoffs: Map<String, InboxHandoffHuman>,
+        loads: Map<String, InboxRequestLoad>,
+        access: ThreadHostAccessSnapshot,
     ): InboxQueueSnapshot {
         if (snap.inboxItems.isEmpty()) return InboxQueueSnapshot(items = emptyList(), isLoading = snap.isLoading)
         val hostsById = snap.hosts.associateBy { it.id }
@@ -136,6 +142,12 @@ internal class LiveInboxAndThreadsActions(
             } else {
                 null
             }
+            val load = loads[item.id]
+            val requestState = when {
+                LiveInboxThreadRequests.isOwnerOnly(meta?.requestId) -> InboxRequestState.OWNER_ONLY
+                meta?.responseCapability != InboxResponseCapability.OTHER -> InboxRequestState.READY
+                else -> load?.state ?: InboxRequestState.NEEDS_LOADING
+            }
             val resolvedRequestId = if (meta != null) meta.requestId.takeIf { it.isNotBlank() } else item.id
             InboxQueueItem(
                 id = item.id,
@@ -154,8 +166,10 @@ internal class LiveInboxAndThreadsActions(
                 approvalRequestKind = meta?.approvalRequestKind,
                 questions = meta?.questions.orEmpty(),
                 routedToAgent = meta?.routedToAgent == true,
-                canOperate = true,
-                responseCapability = meta?.responseCapability ?: InboxResponseCapability.LIVE,
+                // The computer that carries the request decides what this phone may do, also for one it relays.
+                canOperate = transportEnvId?.let { access.byEnvironment[it] }?.canOperate == true,
+                responseCapability = if (requestState == InboxRequestState.READY) meta?.responseCapability ?: InboxResponseCapability.LIVE else InboxResponseCapability.OTHER,
+                requestState = requestState,
                 decisionOptions = decisionOptions,
                 decisionRecommended = meta?.recommended,
                 handoffActions = handoffActions,
@@ -170,7 +184,7 @@ internal class LiveInboxAndThreadsActions(
                 secretPlaceholder = meta?.secretPlaceholder,
                 secretCanAnswer = kind == InboxQueueKind.SECRET,
                 secretPrivacyNote = secretPrivacyNote,
-            )
+            ).let { summary -> load?.request?.takeIf { requestState == InboxRequestState.READY }?.fill(summary) ?: summary }
         }
         return InboxQueueSnapshot(items = items, isLoading = snap.isLoading)
     }
@@ -179,15 +193,23 @@ internal class LiveInboxAndThreadsActions(
         runtime.workspaceFlow,
         openedSecretIds,
         openedHandoffsById,
-    ) { snap, openedSecrets, openedHandoffs ->
+        requestLoader.loads,
+        ThreadHostAccessStore.snapshot,
+    ) { snap, openedSecrets, openedHandoffs, loads, access ->
         val liveIds = snap.inboxItems.mapTo(HashSet(snap.inboxItems.size * 2)) { it.id }
         if (openedHandoffs.keys.any { it !in liveIds }) {
             openedHandoffsById.update { it.filterKeys { id -> id in liveIds } }
         }
-        buildInboxQueueSnapshot(snap, openedSecrets, openedHandoffs.filterKeys { it in liveIds })
+        buildInboxQueueSnapshot(snap, openedSecrets, openedHandoffs.filterKeys { it in liveIds }, loads, access)
     }.stateInWhileSubscribedOnDemand(runtime.scope, InboxQueueSnapshot()) {
-        buildInboxQueueSnapshot(runtime.workspaceFlow.value, openedSecretIds.value, openedHandoffsById.value)
+        buildInboxQueueSnapshot(
+            runtime.workspaceFlow.value, openedSecretIds.value, openedHandoffsById.value, requestLoader.loads.value, ThreadHostAccessStore.snapshot.value,
+        )
     }
+
+    override fun openInboxRequest(itemId: String) = requestLoader.open(itemId)
+    override fun closeInboxRequest(itemId: String) = requestLoader.close(itemId)
+    override fun retryInboxRequest(itemId: String) = requestLoader.retry(itemId)
 
     init {
         ThreadControlOperationsRegistry.register(inboxQueue, this)

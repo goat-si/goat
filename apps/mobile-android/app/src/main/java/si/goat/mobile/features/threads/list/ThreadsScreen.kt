@@ -494,8 +494,11 @@ fun ThreadsScreen(
             } else if (state.listItems.isEmpty()) {
                 ThreadsEmptyWithGroups(shownGroups, onOpenThreadByRef, Modifier.weight(1f)) { messageModifier ->
                     if (state.allThreads.isEmpty()) {
+                        val shown = state.withHostProtocol(hostAccess)
                         ThreadsCatalogEmptyBody(
-                            catalogInput = state.toCatalogEmptyInput(),
+                            catalogInput = shown.toCatalogEmptyInput(),
+                            isHostOutdated = shown.isHostOutdated,
+                            hostName = (shown.connectionState as? CoreConnectionState.Connected)?.environmentName,
                             projectCount = state.availableProjects.size,
                             selectedMachineId = state.selectedMachineId,
                             feedbackMessage = state.feedbackMessage,

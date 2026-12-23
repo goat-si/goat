@@ -360,6 +360,7 @@ internal class LiveGoatCoreClientThreadFrames(
         }
         if (fold != null) {
             val foldProj = ThreadHeldInputsParser.parseFold(fold)
+            ThreadLogNotes.recordFold(rawThreadId, fold, root.optJSONObject("cursor")?.optLong("seq", -1L)?.takeIf { it >= 0L })
             val serverQueueState = ServerQueueAndHoldStore.recordFold(scopedId, fold)
             threadFlows[scopedId]?.update { current ->
                 if (current == null) null else {
@@ -558,7 +559,8 @@ internal class LiveGoatCoreClientThreadFrames(
         val suppressedInputIds = liveSuppressedInputIdsByThread.computeIfAbsent(scopedId) { Collections.newSetFromMap(ConcurrentHashMap()) }
         val inputHumanMap = liveInputHumanByThread.computeIfAbsent(scopedId) { ConcurrentHashMap() }
         val readAtMsByInputId = liveReadAtMsByThread.computeIfAbsent(scopedId) { ConcurrentHashMap() }
-        if (replace) { readAtMsByInputId.clear(); ThreadLogFactsStore.remove(rawThreadId) }
+        if (replace) { readAtMsByInputId.clear(); ThreadLogFactsStore.remove(rawThreadId); ThreadLogNotes.forget(rawThreadId) }
+        ThreadLogNotes.record(rawThreadId, lines)
         val deliveries = ThreadLogFactsStore.record(rawThreadId, lines)
         var sawSteering = false
         val newlySuppressedIds = HashSet<String>()

@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -60,6 +61,7 @@ class InboxQueueViewModel(
     val presentation = presentationState.asStateFlow()
     private val timers = mutableMapOf<String, Job>()
     private val sends = mutableSetOf<Job>()
+    private val closing = mutableMapOf<String, Job>()
     private val handoffGenerations = mutableMapOf<String, Long>()
     @Volatile private var handoffClipboard: HandoffExpiringClipboard? = null
 
@@ -150,8 +152,9 @@ class InboxQueueViewModel(
     private fun commit(id: String) {
         val pending = state.value.pending[id] ?: return
         timers.remove(id)
-        state.update { it.copy(pending = it.pending - id) }
+        // Marks the request busy before it is no longer pending, so nobody takes it for finished in between.
         sendApproval(pending.item, pending.decision, grouped = true)
+        state.update { it.copy(pending = it.pending - id) }
     }
 
     private fun sendApproval(item: InboxQueueItem, decision: String, grouped: Boolean) {
@@ -358,7 +361,7 @@ class InboxQueueViewModel(
         val ref = item.requestRef() ?: return
         scope.launch {
             val latest = current(item) ?: return@launch
-            if (latest.kind != InboxQueueKind.SECRET || !enabled(latest) || !latest.secretCanAnswer ||
+            if (latest.kind != InboxQueueKind.SECRET || !enabled(latest) || !latest.secretCanAnswer || !latest.isRequestLive() ||
                 !latest.secretPendingHandoff) return@launch
             try {
                 if (client.openInboxSecret(ref) != CoreActionResult.Accepted && current(item) != null)
@@ -391,7 +394,7 @@ class InboxQueueViewModel(
 
     private fun perform(id: String, operation: suspend () -> CoreActionResult) {
         if (id in state.value.busy) return
-        state.update { it.copy(busy = it.busy + id, errors = it.errors - id, outdated = it.outdated - id) }
+        state.update { it.copy(busy = it.busy + id, pending = it.pending - id, errors = it.errors - id, outdated = it.outdated - id) }
         val job = scope.launch {
             try {
                 val result = operation()
@@ -411,6 +414,26 @@ class InboxQueueViewModel(
         sends += job
         job.invokeOnCompletion { sends -= job }
     }
+
+    /** Reads the request of an open card. A card that is complete needs nothing. */
+    fun openRequest(item: InboxQueueItem) {
+        closing.remove(item.id)?.cancel()
+        client.openInboxRequest(item.id)
+    }
+
+    /** The card closed. An answer that can still be undone, or is on its way, needs its request until it is sent. */
+    fun closeRequest(item: InboxQueueItem) {
+        val id = item.id
+        closing.remove(id)?.cancel()
+        fun isInUse(state: InboxActionState) = id in state.pending || id in state.busy
+        if (!isInUse(state.value)) return client.closeInboxRequest(id)
+        closing[id] = scope.launch {
+            state.first { !isInUse(it) }
+            client.closeInboxRequest(id)
+        }
+    }
+
+    fun retryRequest(item: InboxQueueItem) = client.retryInboxRequest(item.id)
 
     /** Forgets a refusal so the request can be answered again. */
     fun clearError(id: String) = state.update { it.copy(errors = it.errors - id, outdated = it.outdated - id) }
@@ -432,7 +455,7 @@ class InboxQueueViewModel(
     fun close() {
         flush()
         clearOpenedHandoffs()
-        scope.launch { sends.toList().joinAll(); scope.cancel() }
+        scope.launch { (sends + closing.values).toList().joinAll(); scope.cancel() }
     }
 }
 
