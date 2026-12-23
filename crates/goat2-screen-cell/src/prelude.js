@@ -1249,17 +1249,18 @@ const __dragPath = (path) => {
 
 // What a screenshot may ask for, checked before anything is sent. region is the older name of crop.
 const __shotKeys = ['crop', 'region', 'scale', 'detail', 'format', 'quality', 'dedupe'];
-const __shotOptions = (given, name = 'screenshot options') => {
-  const opts = __only(name, given, __shotKeys);
+const __shotOptions = (given, name = 'screenshot options', keys = __shotKeys) => {
+  const opts = __only(name, given, keys);
   for (const key of ['crop', 'region'])
     if (opts[key] !== undefined) __only('screenshot ' + key, opts[key], ['x', 'y', 'width', 'height']);
   return opts;
 };
 // observe({ screenshot: true }) or observe({ screenshot: { scale, crop, ... } }).
-const __observeShot = (given) => {
+// skipUnchanged is for apps (and phones); a tab has dedupe.
+const __observeShot = (given, app) => {
   if (given === undefined || given === false) return undefined;
   if (given === true) return {};
-  return __shotOptions(given, 'observe screenshot options');
+  return __shotOptions(given, 'observe screenshot options', app ? [...__shotKeys, 'skipUnchanged'] : __shotKeys);
 };
 
 const __target = (binding, note, owner, extraProps = {}) => {
@@ -1824,7 +1825,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     const base = diff
       ? { mode: 'diff', baseObservationId: baseId, ...(canMergeDelta ? { deltaCapable: true } : {}), ...(tab && arg.diff === true ? { diff: true } : {}) }
       : (tab && arg.diff === true ? { diff: true } : {});
-    const wantedShot = __observeShot(arg.screenshot);
+    const wantedShot = __observeShot(arg.screenshot, !tab);
     const options = tab
       ? { ...base, ...(wantedShot ? { screenshot: true, ...(Object.keys(wantedShot).length > 0 ? { shot: wantedShot } : {}) } : {}), ...(arg.annotate ? { annotate: true } : {}), ...(arg.interactiveOnly ? { interactiveOnly: true } : {}), ...(arg.fullPage ? { fullPage: true } : {}), ...(tabScope !== undefined ? { scope: tabScope } : {}), ...(tabQuery !== undefined ? { query: tabQuery } : {}) }
       : arg.within !== undefined ? { within: arg.within, withinBase: seen.observation.observationId }
@@ -2623,6 +2624,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
         reload_tab: 'reload_tab',
         waitFor: 'wait_for',
         wait_for: 'wait_for',
+        domSettle: 'dom_settle',
+        dom_settle: 'dom_settle',
         verify: 'verify_state',
         verifyState: 'verify_state',
         verify_state: 'verify_state',
@@ -2703,6 +2706,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
     ...common,
     ...__tabExtras(tab, call, aim, act, seen, preflight),
     ...extraProps,
+    // On macOS the item normally runs while the menus stay closed. A disabled item comes back as a RefusedResult with
+    // refusalCode 'menu_item_disabled': its nextStep keeps the app in the background, so nothing here retries.
     menu: (path, options = {}) => {
       const opts = __only('menu options', options, ['send', 'verify', 'throwOnRefusal', 'waitForSettle']);
       if (['send', 'verify', 'throwOnRefusal'].some((field) => opts[field] !== undefined && typeof opts[field] !== 'boolean'))
@@ -3109,11 +3114,15 @@ const __phone = (bound) => {
       return phoneCall('phone_describe', {});
     },
     observe: async (opts = {}) => {
-      const checked = __only('phone observe options', opts, ['includeMedia', 'screenshot', 'maxElements']);
+      const checked = __only('phone observe options', opts, ['includeMedia', 'screenshot', 'maxElements', 'skipUnchanged']);
       if (checked.includeMedia !== undefined && typeof checked.includeMedia !== 'boolean')
         throw new ScreenError('invalid_argument', 'includeMedia must be a boolean; nothing was sent.', true);
       if (checked.screenshot !== undefined && typeof checked.screenshot !== 'boolean')
         throw new ScreenError('invalid_argument', 'screenshot must be a boolean; nothing was sent.', true);
+      if (checked.skipUnchanged !== undefined && typeof checked.skipUnchanged !== 'boolean')
+        throw new ScreenError('invalid_argument', 'skipUnchanged must be a boolean; nothing was sent.', true);
+      if (checked.skipUnchanged === true && checked.screenshot !== true && checked.includeMedia !== true)
+        throw new ScreenError('invalid_argument', 'skipUnchanged needs screenshot: true; nothing was sent.', true);
       if (checked.maxElements !== undefined && (!Number.isInteger(checked.maxElements) || checked.maxElements < 1 || checked.maxElements > 512))
         throw new ScreenError('invalid_argument', 'maxElements must be an integer from 1 to 512; nothing was sent.', true);
       const value = await phoneCall('phone_observe', checked);
@@ -3619,6 +3628,8 @@ const __extractImageRef = (shot) => {
     if (obj === null || typeof obj !== 'object') return undefined;
     if (typeof obj.imageRef === 'string') return obj.imageRef;
     if (typeof obj.image_ref === 'string') return obj.image_ref;
+    // skipUnchanged: the picture this one is the same as.
+    if (obj.unchanged === true && typeof obj.unchangedFromImageRef === 'string') return obj.unchangedFromImageRef;
     return undefined;
   };
   return pick(shot)
@@ -3701,12 +3712,15 @@ const __contactSheet = (captures, opts = {}) => {
     return { imageRef, ...(label === undefined ? {} : { label: String(label) }) };
   }) });
 };
-// A screenshot left out by dedupe reads as its one-line note; what its points need stays usable.
+// A screenshot left out by dedupe or skipUnchanged reads as a short note; what its points need stays
+// usable. skipUnchanged also names the picture it is the same as, which attaches it when it is this cell's.
 const __shownShot = (image) => {
-  if (image === null || typeof image !== 'object' || typeof image.unchanged !== 'string') return image;
+  if (image === null || typeof image !== 'object' || (typeof image.unchanged !== 'string' && image.unchanged !== true)) return image;
   const note = { unchanged: image.unchanged };
+  for (const key of ['unchangedFromImageRef', 'hint'])
+    if (image.unchanged === true && key in image) note[key] = image[key];
   for (const key of Object.keys(image))
-    if (key !== 'unchanged') Object.defineProperty(note, key, { value: image[key], enumerable: false });
+    if (!(key in note)) Object.defineProperty(note, key, { value: image[key], enumerable: false });
   return note;
 };
 const __screen = { values: __values, state: __guestState, cursor: __cursor,

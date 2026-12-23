@@ -134,12 +134,12 @@ public final class SettingsMemoryBatchViewModel {
 
     public func cancelConfirmation() { showingConfirmation = false }
 
-    public func confirmForget() async {
-        guard allowed, showingConfirmation, !busy else { return }
+    /// Takes the memories the alert counted: the alert clears `showingConfirmation` before its button's task runs.
+    public func confirmForget(_ entries: [SelectionEntry]) async {
+        guard allowed, !entries.isEmpty, !busy else { return }
         let startKey = filterKey
         showingConfirmation = false
         busy = true
-        let entries = Array(selected.values)
         var nextResults: [SettingsMemoryBatchForgetResult] = []
         for entry in entries {
             do {
@@ -437,7 +437,10 @@ public struct SettingsMemoryBatchControlsView: View {
                 message: "Forgotten memories will also be removed from other devices when they sync.",
                 confirmLabel: "Confirm forget",
                 isPresented: $batch.showingConfirmation,
-                onConfirm: { Task { await batch.confirmForget() } }
+                onConfirm: {
+                    let entries = Array(batch.selected.values)
+                    Task { await batch.confirmForget(entries) }
+                }
             ))
         }
     }

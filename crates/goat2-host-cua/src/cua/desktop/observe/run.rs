@@ -77,6 +77,14 @@ pub async fn run_observe(
     } else {
         None
     };
+    // The driver's diff compares its own text, which does not say whether a toggle is on or which tab is
+    // selected: it reports no change after a click on one. Such a window is read whole and compared here.
+    let compared_here = bound
+        .rows
+        .iter()
+        .flatten()
+        .any(super::super::state_badges::driver_text_leaves_out_state);
+    let since = since.filter(|_| !compared_here);
     let mut reader = Reader {
         driver,
         call,
@@ -312,6 +320,8 @@ pub async fn run_observe(
                 if base_observation_id.is_some() && base_observation_id == bound.observation_id {
                     if bound.last_read_cut {
                         "full read: the last read was cut"
+                    } else if compared_here {
+                        "full read: toggles or tabs"
                     } else {
                         "full read: scope changed"
                     }
@@ -858,7 +868,7 @@ pub async fn run_observe(
         bound.latest_screenshot = Some(captured.shot_basis);
         bound.latest_not_clickable = false;
         bound.points_stale = None;
-        note_paint_freeze(bound, &state, &picture, &mut metadata);
+        note_occluded_web_area(bound, &state, &mut metadata);
     }
     let timing = timing(driver, started_at, reader.driver_ms, parse_ms, render_ms);
     let window_title = string(state.get("window_title"))

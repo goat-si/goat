@@ -16,16 +16,21 @@ use serde::{Deserialize, Serialize};
 use crate::policy::MAX_POLICY_BYTES;
 
 #[cfg(unix)]
+#[path = "vault_fence_install.rs"]
+mod install;
+#[cfg(unix)]
 #[path = "vault_fence_paths.rs"]
 mod paths;
 #[cfg(unix)]
 #[path = "vault_fence_plan.rs"]
 mod plan;
+#[cfg(unix)]
+pub use install::{InstallInputs, install_paths, prepare_terminal_folders, terminal_folders};
 #[cfg(all(test, unix))]
 pub(crate) use plan::plan_for_homes;
 
 /// The only [VaultFencePolicy::version] this build accepts.
-pub const VAULT_FENCE_POLICY_VERSION: u32 = 2;
+pub const VAULT_FENCE_POLICY_VERSION: u32 = 3;
 /// Most entries in one list of a policy.
 pub const MAX_VAULT_FENCE_PATHS: usize = 256;
 
@@ -289,6 +294,11 @@ pub struct VaultFencePolicy {
     /// at least the folders of the running host and of the launcher. The launcher refuses a policy that
     /// leaves its own folder writable.
     pub read_only_paths: Vec<PathBuf>,
+    /// The running host's program. Like the launcher's, it must be read-only for the agent under every name it has.
+    pub host_program: PathBuf,
+    /// Folders that must exist as real folders of this user and are hidden: those of the terminal socket. One that
+    /// appears later could not be hidden from a running agent.
+    pub required_folders: Vec<PathBuf>,
     /// Credentials, in a data folder or elsewhere.
     #[serde(default)]
     pub secret_paths: Vec<PathBuf>,
@@ -319,6 +329,10 @@ pub struct FenceInputs<'a> {
     /// The folders that hold the running host and the launcher, and whatever else decides which host starts
     /// next, for example the link or script a service starts.
     pub install_paths: &'a [PathBuf],
+    /// The running host's program.
+    pub host_program: &'a Path,
+    /// From [prepare_terminal_folders].
+    pub terminal_folders: &'a [PathBuf],
     /// The home folder.
     pub home: Option<&'a Path>,
     /// `XDG_RUNTIME_DIR`, or `/run/user/<uid>` when that is not set.
@@ -385,6 +399,7 @@ impl VaultFencePolicy {
             .or_else(|| inputs.home.map(|home| home.join(".local/state")));
         hidden_sockets.extend(state.map(|state| state.join("herdr-core")));
         hidden_sockets.extend_from_slice(inputs.extra_hidden_sockets);
+        hidden_sockets.extend_from_slice(inputs.terminal_folders);
 
         let policy = Self {
             version: VAULT_FENCE_POLICY_VERSION,
@@ -395,6 +410,8 @@ impl VaultFencePolicy {
             read_only_subdirs,
             hidden_sockets,
             read_only_paths: inputs.install_paths.to_vec(),
+            host_program: inputs.host_program.to_path_buf(),
+            required_folders: inputs.terminal_folders.to_vec(),
             data_dirs: inputs.data_dirs.to_vec(),
         };
         policy.validate()?;
@@ -431,6 +448,18 @@ impl VaultFencePolicy {
         if self.denied_loopback_ports.contains(&0) {
             return Err(FenceRefusal::unsupported("port 0 cannot be denied"));
         }
+        if self.required_folders.is_empty() {
+            return Err(FenceRefusal::unsupported(
+                "the policy names no folder of the terminal socket",
+            ));
+        }
+        if let Some(folder) =
+            (self.required_folders.iter()).find(|folder| !self.hidden_sockets.contains(folder))
+        {
+            return Err(FenceRefusal::unsupported(format!(
+                "the required folder {folder:?} is not hidden"
+            )));
+        }
         let data_dirs: Vec<PathBuf> = (self.data_dirs.iter())
             .flat_map(|dir| [Some(&dir.path), dir.found.as_ref().map(|found| &found.real)])
             .flatten()
@@ -440,6 +469,7 @@ impl VaultFencePolicy {
             ("data_dirs", self.data_dirs.len()),
             ("denied_loopback_ports", self.denied_loopback_ports.len()),
             ("read_only_paths", self.read_only_paths.len()),
+            ("required_folders", self.required_folders.len()),
             ("secret_paths", self.secret_paths.len()),
             ("control_paths", self.control_paths.len()),
             ("visible_subdirs", self.visible_subdirs.len()),
@@ -455,6 +485,8 @@ impl VaultFencePolicy {
         for (field, paths) in [
             ("data_dirs", &data_dirs),
             ("read_only_paths", &self.read_only_paths),
+            ("host_program", &vec![self.host_program.clone()]),
+            ("required_folders", &self.required_folders),
             ("secret_paths", &self.secret_paths),
             ("control_paths", &self.control_paths),
             ("visible_subdirs", &self.visible_subdirs),
@@ -567,6 +599,7 @@ pub struct FencePlan {
     /// Every hidden path as given and as resolved, existing or not, for rules that follow paths.
     pub denied: Vec<PathBuf>,
     pub denied_loopback_ports: Vec<u16>,
+    pub host_program: PathBuf,
 }
 
 #[cfg(unix)]
@@ -587,23 +620,31 @@ impl FencePlan {
         )
     }
 
-    /// Refuse when the agent could replace `launcher`, which puts up the fence of the next session.
+    /// Refuse when the agent could change `launcher`, which puts up the fence of the next session, or the host.
     pub(crate) fn require_protected(
         &self,
         launcher: io::Result<PathBuf>,
     ) -> Result<(), FenceRefusal> {
         let launcher = launcher
-            .and_then(std::fs::canonicalize)
+            .and_then(|path| paths::real_path(&path))
             .map_err(|err| FenceRefusal::unsupported(format!("the launcher's own path: {err}")))?;
-        if self.protects(&launcher) {
-            return Ok(());
+        let host = paths::real_path(&self.host_program)
+            .map_err(|err| FenceRefusal::unsupported(format!("the host's own path: {err}")))?;
+        for (what, program) in [("launcher", &launcher), ("host", &host)] {
+            if !self.protects(program) {
+                return Err(FenceRefusal::unsupported(format!(
+                    "the policy leaves the {what} {program:?} writable"
+                )));
+            }
+            plan::check_program_names(self, program)?;
         }
-        Err(FenceRefusal::unsupported(format!(
-            "the policy leaves the launcher {launcher:?} writable"
-        )))
+        Ok(())
     }
 }
 
+#[cfg(all(test, unix))]
+#[path = "vault_fence_planted_tests.rs"]
+mod planted_tests;
 #[cfg(all(test, unix))]
 #[path = "vault_fence_tests.rs"]
 mod tests;

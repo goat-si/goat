@@ -1,7 +1,7 @@
 // Who a message between threads is from, from the host's log line to the row that draws it.
 import { describe, expect, it } from "vitest";
 import type { BotProfile, ThreadCard } from "@goat2/contracts-rs";
-import { goatThreadCallOfItem } from "../components/chat/goatThreadCalls.ts";
+import { attachTurnThreadCards, goatThreadCallOf } from "../components/chat/turnThreadTargets.ts";
 import { botIdentityOfThread, reachableBots, remoteBotSignature } from "../host/botIdentity.ts";
 import { publishCardRevision } from "../host/cardRevisions.ts";
 import { item, line } from "../host/fakeHost.ts";
@@ -98,14 +98,42 @@ describe("botChatRows with other bots", () => {
 
 describe("a thread.send call", () => {
   const call = (output: unknown, sent: Record<string, unknown> = { threadId: "t-ops", text: "Deploy\nnow" }) =>
-    goatThreadCallOfItem({ type: "dynamic_tool", status: "completed", toolName: "goat_thread_send", input: sent, output } as never, "e", "r");
+    goatThreadCallOf({ id: "e", runId: "r", structuredPayload: { type: "dynamic_tool", status: "completed", toolName: "goat_thread_send", input: sent, output } } as never)?.threads[0];
   it("keeps what was sent on today's host", () => {
-    expect(call({ threadId: "t-ops", messageId: "m" })).toMatchObject({ sentText: "Deploy\nnow", messagePreview: null, bot: null });
+    expect(call({ threadId: "t-ops", messageId: "m" })).toMatchObject({ sent: { sentText: "Deploy\nnow", messagePreview: null, targetIsBot: false } });
   });
   it("reads the newer host's fields from the live result and from the log's compact copy", () => {
-    const expected = { messageId: "m", messagePreview: "Deploy [redacted]", bot: { botId: "ops", name: "Ops" } };
+    const expected = { messageId: "m", sent: { messagePreview: "Deploy [redacted]", targetIsBot: true, targetBotId: "ops", targetBotName: "Ops" } };
     expect(call({ threadId: "t-ops", messageId: "m", targetBotId: "ops", targetBotName: "Ops", messagePreview: "Deploy [redacted]" })).toMatchObject(expected);
     expect(call({ threads: [{ threadId: "t-ops", messageId: "m", botId: "ops", botName: "Ops", messagePreview: "Deploy [redacted]" }] })).toMatchObject(expected);
+  });
+});
+
+describe("a turn's thread cards", () => {
+  const work = (id: string, runId: string, toolName: string, sent: unknown, output: unknown) => {
+    const tool = { type: "dynamic_tool", status: "completed", runId, toolName, input: sent, output };
+    return { kind: "work", id, entry: { id, runId, structuredPayload: tool, projectedItem: { sourceItemId: id, item: tool } } };
+  };
+  const subagent = { kind: "work", id: "s", entry: { id: "s", projectedItem: { item: { type: "subagent", childThreadId: "t-child", title: "Audit" } } } };
+  const report = (createdBy: string, id: string) =>
+    ({ kind: "message", id, message: { id, role: "user", createdBy, text: '[child thread ' + id + ' "From a report" finished: completed]\nDone' } });
+  const cards = (...entries: unknown[]) => {
+    const answer = { kind: "message", id: "m", showAssistantMeta: true, message: { id: "m", runId: "r2" } };
+    const row = attachTurnThreadCards([answer] as never, entries as never, new Set()).find((shown) => shown.kind === "thread-cards");
+    return row?.kind === "thread-cards" ? row.targets : [];
+  };
+  const send = (threadId: string) => work("send-" + threadId, "r2", "goat_thread_send", { threadId, text: "password=hunter2 is set" }, { threadId });
+  it("title a thread of an earlier turn, a subagent and a reported child from the loaded timeline", () => {
+    const targets = cards(work("l", "r1", "goat_thread_launch", { title: "Fix login" }, { threadId: "t-a" }), subagent, report("agent", "t-r"), send("t-a"), send("t-child"), send("t-r"));
+    expect(targets.map((target) => target.title)).toEqual(["Fix login", "Audit", "From a report"]);
+  });
+  it("take no title from a header a person pasted", () => {
+    expect(cards(report("user", "t-r"), send("t-r"))[0]?.title).toBeNull();
+  });
+  it("keep the call whose stored copy names no machine, so its kept output can", () => {
+    const stored = send("t-a");
+    (stored.entry.structuredPayload as Record<string, unknown>).outputOmitted = true;
+    expect(cards(subagent, stored)[0]?.result?.sourceItemId).toBe("send-t-a");
   });
 });
 

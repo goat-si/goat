@@ -55,6 +55,10 @@ pub(in crate::screen) struct Bindings {
     /// Hash of each capture of the current cell, by imageRef, and of every picture the agent got.
     pub(super) shot_hashes: std::collections::HashMap<String, String>,
     pub(super) shown_shots: std::collections::HashSet<String>,
+    /// The newest picture each window or phone gave a cell this turn, by [super::shot_dedupe] source,
+    /// and the pictures finished cells attached. Together they say what skipUnchanged may refer to.
+    pub(super) last_shots: std::collections::HashMap<String, String>,
+    pub(super) attached_shots: std::collections::HashSet<String>,
     /// Whole text of the current cell's page reads that did not fit, by observation id.
     pub(in crate::screen) long_reads: Vec<(String, String)>,
     /// Maps minted tab targetRef id -> desktop tabId for `ScreenTargetLabel.tab_id` attribution.

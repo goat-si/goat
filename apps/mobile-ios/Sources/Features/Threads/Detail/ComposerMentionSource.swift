@@ -437,6 +437,7 @@ final class ComposerMentionSearch {
 /// Mounts `ComposerTriggerMenuView` above the capsule while an `@` trigger is active.
 struct ComposerMentionMenu: View {
     @Environment(\.locale) private var locale
+    @Environment(WorkspaceViewModel.self) private var workspace: WorkspaceViewModel?
     @Bindable var viewModel: ThreadDetailViewModel
     let skillCatalog: ComposerSkillCatalogController
     let cursorUTF16: Int
@@ -517,7 +518,10 @@ struct ComposerMentionMenu: View {
     var body: some View {
         Group {
             if let trigger, trigger.rangeStart != dismissedStart {
-                let allCandidates = ComposerMentionSource.capabilityCandidates(
+                let allCandidates = ComposerMentionSource.botCandidates(
+                    workspace?.bots ?? [], environmentID: viewModel.resolvedComposerEnvironmentID, excludingThreadID: viewModel.threadID
+                )
+                + ComposerMentionSource.capabilityCandidates(
                     computerUnavailableReason: effectiveComputerUnavailableReason
                 )
                 + skillCatalog.skills.filter(\.isMenuEligible).map { $0.triggerCandidate(locale: locale) }
@@ -539,6 +543,7 @@ struct ComposerMentionMenu: View {
                     onDismiss: { dismissedStart = trigger.rangeStart },
                     onRetry: search.canRetry ? { Task { await search.retry() } } : nil
                 )
+                .environment(\.crossThreadBotAvatar, workspace?.botAvatarLoader)
                 .task(id: MentionCatalogKey(
                     environmentID: viewModel.resolvedComposerEnvironmentID,
                     workspaceRoot: viewModel.resolvedWorkspaceRoot,

@@ -18,6 +18,7 @@ checks=(
   "OverlayOrder.swift:OverlayFollowTests.swift"
   "HelperSafety.swift:HelperSafetyTests.swift"
   "FrameScale.swift:FrameScaleTests.swift"
+  "FramePixelHash.swift:FramePixelHashTests.swift"
   "WindowAXWindowMatch.swift:WindowAXWindowMatchTests.swift"
   "PidOwnership.swift:PidOwnershipTests.swift"
   "DisplayLayoutGuard.swift:DisplayLayoutGuardTests.swift"
@@ -60,6 +61,10 @@ run_multi_check "AXReliabilityTests.swift" \
 run_multi_check "AXDropdownSelectorTests.swift" \
   "$SRC/AXWatchdog.swift" "$SRC/AXReliability.swift" "$SRC/WindowAXWindowMatch.swift" \
   "$SRC/AXDropdownSelector.swift" "$SRC/tests/AXDropdownSelectorTests.swift"
+
+run_multi_check "AXClosedMenuTests.swift" \
+  "$SRC/AXWatchdog.swift" "$SRC/AXReliability.swift" "$SRC/WindowAXWindowMatch.swift" \
+  "$SRC/AXDropdownSelector.swift" "$SRC/AXClosedMenu.swift" "$SRC/tests/AXClosedMenuTests.swift"
 
 run_multi_check "McpModeFlagsTests.swift" \
   "$SRC/NativeManifest.swift" "$SRC/WindowSettle.swift" "$SRC/McpObject.swift" "$SRC/McpNativeToolContract.swift" \

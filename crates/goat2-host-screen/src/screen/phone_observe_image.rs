@@ -12,6 +12,7 @@ use super::{
     AppImage, Effect, PHONE_IMAGE_BUDGET_NEXT_STEP, PHONE_RESULT_WRAPPER_BYTES, PhoneError,
     PhoneReply,
 };
+use crate::screen::image_ingest::picture_fingerprint;
 
 #[path = "phone_observe_redaction.rs"]
 mod redaction;
@@ -23,19 +24,26 @@ use redaction::{
     validate_tier_b_masked_regions,
 };
 pub use screen_context::{
-    CachedPhoneScreenshot, CallerScreenshotCache, MAX_CACHED_SCREENSHOTS, ScreenContext,
-    ScreenContextMismatch, ScreenOrientation, ScreenshotCallerKey, extract_pre_capture_context,
-    extract_screen_context, validate_post_image_consistency, validate_screen_context_consistency,
+    CachedPhoneScreenshot, CallerScreenshotCache, LastPhoneShot, MAX_CACHED_SCREENSHOTS,
+    ScreenContext, ScreenContextMismatch, ScreenOrientation, ScreenshotCallerKey,
+    extract_pre_capture_context, extract_screen_context, validate_post_image_consistency,
+    validate_screen_context_consistency,
 };
 
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const JPEG_SIGNATURE: &[u8; 2] = &[0xFF, 0xD8];
 
-/// Steps tried in order to shrink a screenshot that does not fit the cell's remaining image
-/// budget: (each side scaled to this percent, JPEG quality). A hopeless budget costs at most this
-/// many encodes.
-const REENCODE_STEPS: [(u32, u8); 6] =
-    [(100, 80), (100, 60), (75, 60), (50, 60), (35, 50), (25, 40)];
+/// JPEG quality of a screenshot re-encoded at its full size.
+const REENCODE_FULL_QUALITY: u8 = 80;
+/// JPEG quality of a screenshot that also had to be made smaller.
+const REENCODE_SCALED_QUALITY: u8 = 60;
+/// A budget of at least this percent of the full-size JPEG gets a full-size try at
+/// [REENCODE_SCALED_QUALITY]: the lower quality alone often saves that much, and text stays sharp.
+const REENCODE_FULL_AGAIN_PERCENT: usize = 70;
+/// The smallest copy tried: (each side scaled to this percent, JPEG quality).
+const REENCODE_SMALLEST: (u32, u8) = (25, 40);
+/// Scaled copies tried before the smallest one: the calculated size, and one correction.
+const REENCODE_SCALED_TRIES: usize = 2;
 
 /// Most pixel memory a screenshot may take when decoded for re-encoding (a 4K phone screen
 /// decodes to about 40 MB).
@@ -64,6 +72,7 @@ pub(super) fn attach_observe_image(
 /// Same as [`attach_observe_image`], additionally validating pre/post-capture [`ScreenContext`]
 /// consistency (dimensions, 180-degree rotation, foreground app, active window) so mismatched or
 /// stale captures are never served across app switches or rotations.
+#[cfg(test)]
 pub(super) fn attach_observe_image_with_context(
     reply: &mut PhoneReply,
     include_image: bool,
@@ -72,20 +81,45 @@ pub(super) fn attach_observe_image_with_context(
     image_bytes_limit: u32,
     pre_context: Option<&ScreenContext>,
 ) -> Result<(), PhoneError> {
+    attach_observe_image_or_unchanged(
+        reply,
+        include_image,
+        curtain_before,
+        curtain_after,
+        image_bytes_limit,
+        pre_context,
+        None,
+    )
+    .map(|_| ())
+}
+
+/// Same as [`attach_observe_image_with_context`], and when `last` is given and the admitted, redacted
+/// screenshot is that very picture, answers `unchanged: true` with its imageRef and no image, before
+/// any re-encoding. Returns what to remember of the picture the caller now has, or None when the
+/// screenshot was withheld or not asked for.
+pub(super) fn attach_observe_image_or_unchanged(
+    reply: &mut PhoneReply,
+    include_image: bool,
+    curtain_before: CurtainSnapshot,
+    curtain_after: CurtainSnapshot,
+    image_bytes_limit: u32,
+    pre_context: Option<&ScreenContext>,
+    last: Option<&LastPhoneShot>,
+) -> Result<Option<LastPhoneShot>, PhoneError> {
     let raw_b64 = reply
         .value
         .as_object_mut()
         .and_then(|obj| obj.remove("screenshotBase64"));
 
     if !include_image {
-        return Ok(());
+        return Ok(None);
     }
 
     let embedded_pre = match extract_pre_capture_context(&reply.value) {
         Ok(ctx) => ctx,
         Err(mismatch) => {
             withhold_reply_image(reply, Some(mismatch));
-            return Ok(());
+            return Ok(None);
         }
     };
 
@@ -181,7 +215,7 @@ pub(super) fn attach_observe_image_with_context(
         }
         if let Err(mismatch) = ctx_result {
             withhold_reply_image(reply, Some(mismatch));
-            return Ok(());
+            return Ok(None);
         }
 
         let (bytes, mime_type, tier_b_applied) = if masked_regions.is_empty() {
@@ -200,10 +234,19 @@ pub(super) fn attach_observe_image_with_context(
                 &secure_bounds,
             ) else {
                 withhold_reply_image(reply, None);
-                return Ok(());
+                return Ok(None);
             };
             (redacted_png, "image/png", true)
         };
+        // The picture passed every privacy check and is redacted; only now is it fingerprinted.
+        let hash = picture_fingerprint(&bytes);
+        if let Some(last) = last.filter(|last| last.hash == hash) {
+            answer_unchanged(reply, last, tier_b_applied);
+            return Ok(Some(LastPhoneShot {
+                taken_at: std::time::Instant::now(),
+                ..last.clone()
+            }));
+        }
         let limit = image_bytes_limit as usize;
         let (bytes, mime_type, scale) = if bytes.len() <= limit {
             (bytes, mime_type, None)
@@ -237,16 +280,48 @@ pub(super) fn attach_observe_image_with_context(
                 }
             }
         }
+        let shot = LastPhoneShot {
+            hash,
+            image_ref: image_ref.clone(),
+            image_dims: image_pixel_dimensions(&bytes),
+            scale,
+            taken_at: std::time::Instant::now(),
+        };
         reply.image = Some(AppImage {
             image_ref,
             mime_type,
             bytes,
         });
-        return Ok(());
+        return Ok(Some(shot));
     }
 
     withhold_reply_image(reply, None);
-    Ok(())
+    Ok(None)
+}
+
+/// Names the picture the caller already has instead of sending it again. The size and scale are
+/// that picture's, so screenshot points still count in its pixels.
+fn answer_unchanged(reply: &mut PhoneReply, last: &LastPhoneShot, tier_b_applied: bool) {
+    reply.image = None;
+    let Some(obj) = reply.value.as_object_mut() else {
+        return;
+    };
+    for key in ["imageRef", "mimeType", "imageReencoded", "imageScale"] {
+        obj.remove(key);
+    }
+    obj.insert("unchanged".into(), json!(true));
+    obj.insert("unchangedFromImageRef".into(), json!(last.image_ref));
+    obj.insert("imageIncluded".into(), json!(false));
+    if tier_b_applied {
+        obj.insert("tierBRedacted".into(), json!(true));
+    }
+    if let Some((width, height)) = last.image_dims {
+        obj.insert("imageWidth".into(), json!(width));
+        obj.insert("imageHeight".into(), json!(height));
+    }
+    if let Some(scale) = last.scale {
+        obj.insert("imageScale".into(), json!(scale));
+    }
 }
 
 fn withhold_reply_image(reply: &mut PhoneReply, mismatch: Option<ScreenContextMismatch>) {
@@ -263,9 +338,21 @@ fn withhold_reply_image(reply: &mut PhoneReply, mismatch: Option<ScreenContextMi
     reply.image = None;
 }
 
-/// Decodes a PNG/JPEG screenshot and returns the first JPEG copy from [`REENCODE_STEPS`] that
-/// fits `limit` bytes, with the scale applied to each side; `None` when the image cannot be
-/// decoded or no step fits.
+/// The percent of each side that brings a JPEG of `len` bytes to `limit`: its length grows with the
+/// area, so each side takes the square root.
+fn fitting_percent(limit: usize, len: usize) -> f64 {
+    (limit as f64 / len.max(1) as f64).sqrt() * 100.0
+}
+
+/// Decodes a PNG/JPEG screenshot and returns a JPEG copy that fits `limit` bytes, with the scale
+/// applied to each side; `None` when the image cannot be decoded or even the smallest copy does not
+/// fit.
+///
+/// The size is calculated from the length of a full-size JPEG: the source itself when it is one, else
+/// one encode at full size, which is returned when it already fits. A PNG's own length says little
+/// about its JPEG and would make the copy far smaller than the budget allows. A budget just under that
+/// length is first tried at full size with a lower quality. So most screenshots take one or two
+/// encodes, and one that only the smallest copy can fit at most five.
 fn reencode_to_fit(bytes: &[u8], limit: usize) -> Option<(Vec<u8>, f64)> {
     if limit == 0 {
         return None;
@@ -278,7 +365,7 @@ fn reencode_to_fit(bytes: &[u8], limit: usize) -> Option<(Vec<u8>, f64)> {
     reader.limits(limits);
     let rgb = reader.decode().ok()?.into_rgb8();
     let (width, height) = rgb.dimensions();
-    for (percent, quality) in REENCODE_STEPS {
+    let encode = |percent: u32, quality: u8| -> Option<Vec<u8>> {
         let resized;
         let source = if percent == 100 {
             &rgb
@@ -292,11 +379,40 @@ fn reencode_to_fit(bytes: &[u8], limit: usize) -> Option<(Vec<u8>, f64)> {
         JpegEncoder::new_with_quality(&mut out, quality)
             .encode_image(source)
             .ok()?;
-        if out.len() <= limit {
-            return Some((out, f64::from(percent) / 100.0));
+        Some(out)
+    };
+    let mut full_len = if bytes.starts_with(JPEG_SIGNATURE) {
+        bytes.len()
+    } else {
+        let full = encode(100, REENCODE_FULL_QUALITY)?;
+        if full.len() <= limit {
+            return Some((full, 1.0));
         }
+        full.len()
+    };
+    if limit.saturating_mul(100) >= full_len.saturating_mul(REENCODE_FULL_AGAIN_PERCENT) {
+        let full = encode(100, REENCODE_SCALED_QUALITY)?;
+        if full.len() <= limit {
+            return Some((full, 1.0));
+        }
+        full_len = full.len();
     }
-    None
+    let (smallest, smallest_quality) = REENCODE_SMALLEST;
+    let mut percent = fitting_percent(limit, full_len);
+    for _ in 0..REENCODE_SCALED_TRIES {
+        let whole = (percent.floor() as u32).min(100);
+        if whole <= smallest {
+            break;
+        }
+        let out = encode(whole, REENCODE_SCALED_QUALITY)?;
+        if out.len() <= limit {
+            return Some((out, f64::from(whole) / 100.0));
+        }
+        // Small text compresses worse than the area says; leave a tenth of room for it.
+        percent = f64::from(whole) * fitting_percent(limit, out.len()) / 100.0 * 0.9;
+    }
+    let out = encode(smallest, smallest_quality)?;
+    (out.len() <= limit).then(|| (out, f64::from(smallest) / 100.0))
 }
 
 /// Normalizes optional sidecar `keyboard_summary` into `keyboardSummary`.

@@ -904,7 +904,7 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
             "screenshot_height": 300,
             "snapshot_id": "snap-e1"
         }),
-        // 3. Second identical screenshot right after input on AXWebArea window -> emits freeze hint!
+        // 3. Second identical screenshot right after input on AXWebArea window.
         json!({
             "pid": 42,
             "window_id": 7,
@@ -913,10 +913,11 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
             "screenshot_height": 300,
             "snapshot_id": "snap-e1"
         }),
-        // 4. Third identical screenshot with no new input (only historical `last_input_at`) -> no hint.
+        // 4. Third screenshot, of the window behind another one.
         json!({
             "pid": 42,
             "window_id": 7,
+            "is_occluded": true,
             "window_bounds": {"x": 0, "y": 0, "width": 400, "height": 300},
             "screenshot_width": 400,
             "screenshot_height": 300,
@@ -988,13 +989,16 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
     )
     .await
     .expect("second shot");
-    assert_eq!(
-        shot2.value.get("hint").and_then(Value::as_str),
-        Some(CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT),
-        "identical screenshot after input on AXWebArea window must surface paint-freeze hint"
+    // The read itself compares no pictures: nothing is redacted yet. The same-picture hint is given
+    // where the redacted picture is handed out (engine/shot_ingest_tests.rs).
+    assert!(shot2.value.get("hint").is_none());
+    assert!(bound.last_screenshot_hash.is_none());
+    assert!(
+        bound.pending_paint_freeze_check,
+        "the input is still waiting for the picture that is handed out"
     );
 
-    // A subsequent unchanged screenshot without a new input must NOT falsely repeat the hint.
+    // An occluded web window is still flagged by the read.
     let shot3 = observe(
         &fake,
         &mut observations,
@@ -1005,9 +1009,9 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
     )
     .await
     .expect("third shot");
-    assert!(
-        shot3.value.get("hint").is_none(),
-        "unchanged screenshot without a fresh input must not repeat paint-freeze hint"
+    assert_eq!(
+        shot3.value.get("hint").and_then(Value::as_str),
+        Some(CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT)
     );
 }
 
@@ -1479,6 +1483,121 @@ async fn a_whole_tree_for_a_diff_request_is_compared_with_the_tree_the_agent_saw
     returned(&mut bound, &fourth);
     // diff: false always reads whole.
     assert_eq!(read(&mut bound, false).await["mode"], "full");
+}
+
+#[tokio::test]
+async fn a_switch_someone_turned_off_is_shown_off_in_the_next_diff() {
+    let settings = |snapshot: &str, wifi: (&str, bool), general: bool| {
+        let states = if wifi.1 {
+            json!(["checked", "selected"])
+        } else {
+            json!([])
+        };
+        state(
+            7,
+            json!({
+                "snapshot_id": snapshot,
+                // The driver's text names no toggle state and no selected tab.
+                "tree_markdown": "- [0] AXWindow \"Untitled\"\n  - [1] AXCheckBox \"Wi-Fi\"\n  - [2] AXRadioButton \"General\"\n  - [3] AXRadioButton \"Advanced\"",
+                "elements": [
+                    {"element_index": 0, "element_token": "t0", "role": "AXWindow", "label": "Untitled", "title": "Untitled"},
+                    {"element_index": 1, "element_token": "t1", "role": "AXCheckBox", "label": "Wi-Fi", "title": "Wi-Fi", "value": wifi.0, "states": states, "selected": wifi.1, "parent_index": 0},
+                    {"element_index": 2, "element_token": "t2", "role": "AXRadioButton", "subrole": "AXTabButton", "label": "General", "title": "General", "selected": general, "parent_index": 0},
+                    {"element_index": 3, "element_token": "t3", "role": "AXRadioButton", "subrole": "AXTabButton", "label": "Advanced", "title": "Advanced", "selected": !general, "parent_index": 0},
+                ],
+            }),
+        )
+    };
+    let fake = Fake::new(vec![
+        settings("snap-1", ("1", true), true),
+        settings("snap-2", ("0", false), true),
+        settings("snap-3", ("0", false), true),
+        settings("snap-4", ("0", false), false),
+    ]);
+    let mut observations = ScreenObservations::default();
+    let mut bound = BoundWindow::new(target(), 42, 7, "TextEdit".into());
+    let mut epoch = 1;
+    let first = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({}),
+    )
+    .await
+    .unwrap()
+    .value;
+    assert_eq!(
+        first["indexedText"],
+        "- [0] AXWindow \"Untitled\"\n  - [1] AXCheckBox \"Wi-Fi\" [on]\n  - [2] AXRadioButton \"General\" [selected]\n  - [3] AXRadioButton \"Advanced\""
+    );
+    let shown = |bound: &mut BoundWindow, value: &Value| {
+        let cell = json!({"text": value["indexedText"]});
+        if let Some(tree) = bound.shown_tree.as_mut() {
+            tree.note_shown(&cell);
+        }
+    };
+    shown(&mut bound, &first);
+    let base = first["observationId"].clone();
+    let second = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({"mode": "diff", "baseObservationId": base}),
+    )
+    .await
+    .unwrap()
+    .value;
+    // Asked for its diff, the driver would answer "no change" here.
+    assert!(
+        fake.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|sent| !sent.to_string().contains("\"since\""))
+    );
+    assert_eq!(second["mode"], "diff", "{second}");
+    let text = second["indexedText"].as_str().unwrap();
+    assert!(
+        text.starts_with("~ [1] AXCheckBox \"Wi-Fi\" [off]\n"),
+        "{text}"
+    );
+    assert!(!text.contains("[on]"), "{text}");
+
+    let third = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({}),
+    )
+    .await
+    .unwrap()
+    .value;
+    shown(&mut bound, &third);
+    let base = third["observationId"].clone();
+    let fourth = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({"mode": "diff", "baseObservationId": base}),
+    )
+    .await
+    .unwrap()
+    .value;
+    // Most of this small window changed, so it comes back whole, with the mark on the other tab.
+    let text = fourth["indexedText"].as_str().unwrap();
+    assert!(text.contains("AXRadioButton \"General\"\n"), "{text}");
+    assert!(
+        text.contains("AXRadioButton \"Advanced\" [selected]"),
+        "{text}"
+    );
 }
 
 /// A read right after an input waits out the rest of the fixed 60 ms, unless the window's own events

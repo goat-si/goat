@@ -394,9 +394,20 @@ export interface ThreadChangeRequestSnapshot {
   readonly linkedPullRequest?: ThreadLinkedPullRequest;
 }
 
-export const threadChangeRequestSnapshotsAtom = Atom.make<
-  ReadonlyMap<string, ThreadChangeRequestSnapshot>
->(new Map()).pipe(Atom.keepAlive, Atom.withLabel("sidebar:thread-change-request-snapshots"));
+/** Threads whose snapshot is kept, the last ones written. */
+export const MAX_THREAD_CHANGE_REQUEST_SNAPSHOTS = 256;
+
+type ThreadChangeRequestSnapshots = ReadonlyMap<string, ThreadChangeRequestSnapshot>;
+
+export const threadChangeRequestSnapshotsAtom = Atom.writable<ThreadChangeRequestSnapshots, ThreadChangeRequestSnapshots>(
+  () => new Map(),
+  (ctx, next) =>
+    ctx.setSelf(
+      next.size <= MAX_THREAD_CHANGE_REQUEST_SNAPSHOTS
+        ? next
+        : new Map([...next].slice(-MAX_THREAD_CHANGE_REQUEST_SNAPSHOTS)),
+    ),
+).pipe(Atom.keepAlive, Atom.withLabel("sidebar:thread-change-request-snapshots"));
 
 function sourceControlProvidersEqual(
   left: VcsStatusResult["sourceControlProvider"] | undefined,

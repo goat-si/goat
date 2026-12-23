@@ -27,6 +27,14 @@ struct GoatBotMemberEditorSheet: View {
         Binding(get: { editor.profile[keyPath: key] }, set: { value in viewModel.editMember { $0[keyPath: key] = String(value.prefix(limit)) } })
     }
 
+    private var colorChoice: Binding<String> {
+        let saved = editor.source.profile.color
+        return Binding(
+            get: { SettingsBotColorOption.selection(editor.profile.color) },
+            set: { value in viewModel.editMember { $0.color = SettingsBotColorOption.picked(value, saved: saved) } }
+        )
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -121,8 +129,8 @@ struct GoatBotMemberEditorSheet: View {
                 Picker(copy.face, selection: field(\.shape)) {
                     ForEach(faces, id: \.self) { Text(BotL10n.faceShape($0, fallback: $0.capitalized, copy.locale)).tag($0) }
                 }
-                Picker(copy.color, selection: field(\.color)) {
-                    if !SettingsBotColorOption.all.contains(where: { $0.value == profile.color }) {
+                Picker(copy.color, selection: colorChoice) {
+                    if SettingsBotColorOption.preset(for: profile.color) == nil {
                         Text(copy.customColor).tag(profile.color)
                     }
                     ForEach(SettingsBotColorOption.all, id: \.value) { Text(BotL10n.faceColor($0.name, copy.locale)).tag($0.value) }

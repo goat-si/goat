@@ -23,7 +23,7 @@ enum ThreadUserMessageText {
     // MARK: - Threads
 
     /// `[Thread: Fix login](thread:thr_1)`, what a sent mention reads like (`ComposerContextSerializer.prepareForSend`).
-    private static let threadLinkRegex = try? NSRegularExpression(pattern: #"(?<!!)\[Thread: ([^\[\]\n]{1,512})\]\(thread:([^\s):/]+)\)"#)
+    private static let threadLinkRegex = try? NSRegularExpression(pattern: #"(?<!!)\[(?:Thread|Bot): ([^\[\]\n]{1,512})\]\(thread:([^\s):/]+)\)"#)
 
     /// The form a picked thread has. A title with brackets and a thread that names its machine stay as sent: the composer reads
     /// those too.
@@ -37,7 +37,7 @@ enum ThreadUserMessageText {
         }
     }
 
-    private static let sentThreadLinkRegex = try? NSRegularExpression(pattern: #"(?<!!)\[Thread: ([^\[\]\n]{1,512})\]\(thread:(?:([^\s):/]+):)?([^\s):/]+)\)"#)
+    private static let sentThreadLinkRegex = try? NSRegularExpression(pattern: #"(?<!!)\[(?:Thread|Bot): ([^\[\]\n]{1,512})\]\(thread:(?:([^\s):/]+):)?([^\s):/]+)\)"#)
 
     /// Every mention that is still in its sent form, as a link the bubble opens. The label keeps its escapes, which markdown reads.
     private static func openingThreads(in text: String) -> String {

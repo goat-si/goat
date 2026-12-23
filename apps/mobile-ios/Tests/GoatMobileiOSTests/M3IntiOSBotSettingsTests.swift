@@ -222,7 +222,7 @@ final class M3IntiOSBotSettingsTests: XCTestCase {
         }
 
         let snap = try await client.loadBotSettingsConnectors()
-        guard case let .detailed(connectors, bots, grants, approvals, builtIns) = snap else {
+        guard case let .detailed(connectors, bots, grants, approvals, builtIns, _) = snap else {
             return XCTFail("Expected .detailed connectors snapshot, got \(snap)")
         }
         XCTAssertEqual(connectors.first?.id, "gmail")

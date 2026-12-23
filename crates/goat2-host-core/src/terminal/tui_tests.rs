@@ -376,7 +376,10 @@ async fn exercise_handoff(
     ] {
         assert!(!run.env.contains_key(OsStr::new(name)));
     }
-    assert_eq!(run.params["env"].as_object().unwrap().len(), 1);
+    // Every terminal gets an empty HC_SOCKET.
+    let mut hc_env = run.params["env"].as_object().unwrap().clone();
+    hc_env.remove("HC_SOCKET");
+    assert_eq!(hc_env.keys().collect::<Vec<_>>(), [LAUNCH_SOCKET]);
     let used_socket = run.params["env"][LAUNCH_SOCKET].as_str().unwrap();
     assert!(tokio::net::UnixStream::connect(used_socket).await.is_err());
     let raw = run.params.to_string();

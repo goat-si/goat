@@ -100,7 +100,7 @@ pub fn apply_with(
         return 0;
     };
     let cache_dir = data_dir.join(LAZY_CACHE_DIR);
-    let cache_key = match load_or_create_cache_key(&cache_dir) {
+    let cache_key = match load_or_create_cache_key(data_dir) {
         Ok(key) => key,
         Err(err) => {
             tracing::warn!(error = %err.kind(), "MCP lazy cache key unavailable; on-demand MCP servers start with the session");

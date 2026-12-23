@@ -4,7 +4,7 @@ import { useEffect, useState, useSyncExternalStore, type RefObject } from "react
 
 import type { TimelineEntry } from "../../session-logic";
 import { toastManager } from "../ui/toast";
-import { goatThreadCallOf } from "./goatThreadCalls";
+import { goatThreadCallOf } from "./turnThreadTargets";
 import type { MessagesTimelineHistoryControls } from "./MessagesTimeline";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 
@@ -19,8 +19,9 @@ export function findSendingCall(
   for (const timelineEntry of entries) {
     if (timelineEntry.kind !== "work") continue;
     const call = goatThreadCallOf(timelineEntry.entry);
-    if (call === null || !call.threadIds.includes(target.threadId)) continue;
-    if (call.kind === "send" && call.messageId === target.messageId) return timelineEntry;
+    const thread = call?.threads.find((called) => called.threadId === target.threadId);
+    if (call === null || thread === undefined) continue;
+    if (call.kind === "send" && thread.messageId === target.messageId) return timelineEntry;
     if (call.kind !== "send") launch ??= timelineEntry;
   }
   // A launched thread's opening prompt carries the launch's id as both thread and message id.

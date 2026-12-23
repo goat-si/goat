@@ -45,6 +45,11 @@ pub const SCREEN_TAB_ROUTE_FORBIDDEN_HEADERS: &[&str] = &[
     "referer",
 ];
 
+/// Default bounds of a dom_settle step.
+pub const SCREEN_TAB_DOM_QUIET_DEFAULT_MS: u32 = 80;
+pub const SCREEN_TAB_DOM_CEILING_DEFAULT_MS: u32 = 600;
+pub const SCREEN_TAB_DOM_SETTLE_DEFAULT_MS: u32 = 1_500;
+
 macro_rules! bounded_number {
     ($(#[$meta:meta])* $name:ident, $ty:ty, $min:expr, $max:expr) => {
         $(#[$meta])*
@@ -182,6 +187,18 @@ bounded_number!(
 bounded_number!(
     /// waitForFunction polling interval in milliseconds (50..=2000).
     ScreenTabPollingMs, u32, 50, 2_000
+);
+bounded_number!(
+    /// dom_settle: how long the DOM must stay unchanged, in milliseconds (20..=1000).
+    ScreenTabDomQuietMs, u32, 20, 1_000
+);
+bounded_number!(
+    /// dom_settle: how long a parsed page may keep changing before it counts as noisy, in milliseconds (50..=5000).
+    ScreenTabDomCeilingMs, u32, 50, 5_000
+);
+bounded_number!(
+    /// dom_settle: the longest wait in milliseconds (50..=10000).
+    ScreenTabDomSettleMs, u32, 50, 10_000
 );
 bounded_number!(
     /// waitFor download timeout in milliseconds (0..=120000).

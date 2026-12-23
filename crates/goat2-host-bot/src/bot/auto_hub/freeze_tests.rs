@@ -74,6 +74,52 @@ async fn solo(root: &Path, me: &str, member: bool) -> Host {
     host
 }
 
+#[tokio::test]
+async fn a_computer_that_replaces_another_offers_no_history_unless_it_is_sealed() {
+    use goat2_host_mesh::device_replacement as intent;
+    let dir = tempfile::tempdir().unwrap();
+    let host = solo(dir.path(), "second", true).await;
+    let roster = state(&host).await.unwrap().roster;
+    let offered = async || {
+        replacement::offered_rank(&host, roster.clone())
+            .await
+            .unwrap()
+    };
+    let real = rank::activity(&host, roster.clone()).await.unwrap();
+    assert_eq!(real.members, 1);
+    assert_eq!(offered().await, real);
+    let ask = |target: &str| {
+        let asked = intent::Request {
+            target_node_id: target.into(),
+            prefer_make_hub: true,
+            replacing_node_id: Some("first".into()),
+            expected_previous_hub_node_id: None,
+        };
+        intent::arm(dir.path(), asked, intent::now_ms()).unwrap();
+    };
+    ask("another-computer");
+    assert_eq!(
+        offered().await,
+        real,
+        "a copied data folder changes nothing"
+    );
+    ask("second");
+    assert_eq!(offered().await, Rank::default());
+    // Joining freezes its writes first. That alone must not bring its history back.
+    barrier::freeze(&host).await.unwrap();
+    assert_eq!(offered().await, Rank::default());
+    // Its bots are already promised to the fleet with the rank it sealed.
+    let sealed = dir.path().join("control-adoption.json");
+    std::fs::write(&sealed, "{}").unwrap();
+    assert_eq!(offered().await, real);
+    std::fs::remove_file(sealed).unwrap();
+    barrier::thaw(&host);
+    assert_eq!(offered().await, Rank::default());
+    intent::cancel(dir.path()).unwrap();
+    assert_eq!(offered().await, real);
+    stop(host).await;
+}
+
 async fn stop(host: Host) {
     let cp = host.control_plane();
     host.shutdown().await;

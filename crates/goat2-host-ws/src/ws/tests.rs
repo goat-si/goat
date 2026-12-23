@@ -6049,8 +6049,13 @@ async fn terminal_open_sets_v1s_project_env_from_the_threads_workspace() {
         "GOAT_SCRATCH": worktree_scratch,
         "GOAT_WORKTREE_PATH": worktree,
     });
+    let mut run_envs = core.run_envs();
+    for env in &mut run_envs {
+        // Every terminal gets an empty one.
+        env.as_object_mut().unwrap().remove("HC_SOCKET");
+    }
     assert_eq!(
-        core.run_envs(),
+        run_envs,
         vec![
             worktree_env.clone(),
             json!({

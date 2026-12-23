@@ -15,6 +15,7 @@ import type { HostClient } from "../host/client.ts";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { thisMachineEn } from "../i18n/machine.ts";
 import { trimOldest } from "../lib/boundedMap.ts";
+import { registerIdleReclaimer } from "../lib/idleMemoryReclaim.ts";
 
 export type ToolOutputImageSource =
   | { readonly kind: "attachment"; readonly threadId: string; readonly attachmentId: string }
@@ -27,7 +28,12 @@ interface CachedToolImages {
   readonly revision: string | null;
   readonly sources: ReadonlyArray<ToolOutputImageSource | null>;
 }
-const toolImageSourcesByClient = new WeakMap<HostClient, Map<string, CachedToolImages>>();
+let toolImageSourcesByClient = new WeakMap<HostClient, Map<string, CachedToolImages>>();
+
+registerIdleReclaimer(({ reason }) => {
+  if (reason !== "memory-watchdog" && reason !== "window-hidden" && globalThis.document?.visibilityState !== "hidden") return;
+  toolImageSourcesByClient = new WeakMap();
+});
 
 const inlineImageChars = ({ sources }: CachedToolImages): number =>
   sources.reduce((sum, source) => sum + (source?.kind === "data-url" ? source.url.length : 0), 0);
@@ -84,10 +90,9 @@ export async function resolveToolOutputImageSource(
   options?: { readonly forceRefresh?: boolean; readonly revision?: string | null },
 ): Promise<ToolOutputImageSource | null> {
   if (!Number.isInteger(index) || index < 0) return null;
-  const cache = getClientToolImageCache(client);
   const requestedRevision = options?.revision ?? null;
   if (!options?.forceRefresh) {
-    const direct = cache.get(toolImageCacheKey(threadId, itemId));
+    const direct = getClientToolImageCache(client).get(toolImageCacheKey(threadId, itemId));
     if (direct !== undefined && (requestedRevision === null || direct.revision === requestedRevision)) {
       return direct.sources[index] ?? null;
     }
@@ -97,7 +102,8 @@ export async function resolveToolOutputImageSource(
   } catch {
     return null;
   }
-  return cache.get(toolImageCacheKey(threadId, itemId))?.sources[index] ?? null;
+  // The read wrote into the cache of now: a reclaim pass may have replaced it while the host answered.
+  return getClientToolImageCache(client).get(toolImageCacheKey(threadId, itemId))?.sources[index] ?? null;
 }
 
 export const timelineHostAtom = Atom.make<HostClient | null>(null).pipe(Atom.keepAlive);

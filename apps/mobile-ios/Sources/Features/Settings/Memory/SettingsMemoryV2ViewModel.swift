@@ -483,8 +483,8 @@ public final class SettingsMemoryV2ViewModel {
         }
     }
 
-    public func confirmResetBotMemory() async {
-        guard let botID = resetBotTarget else { return }
+    /// Takes the bot the alert named: the alert clears `resetBotTarget` before its button's task runs.
+    public func confirmResetBotMemory(_ botID: String) async {
         resetBotTarget = nil
         guard let handler = actions.onResetBotMemory else {
             notice = "This action is not available for this connection."

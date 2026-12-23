@@ -2,14 +2,13 @@
 // General (#general), Notifications (#notifications), and Shortcuts (#shortcuts incl. Voice & Snapshots).
 // Duplicate in-page search bar removed (SettingsNav `/` search is canonical).
 import { useState, type ReactNode } from "react";
+import { GeneralSettingsScreen, V1Boundary } from "../surfaces.ts";
 import {
-  GeneralSettingsScreen,
-  V1Boundary,
   V1SettingsButton,
   V1SettingsRow,
   V1SettingsSection,
   V1SettingsSwitch,
-} from "../surfaces.ts";
+} from "../surfaces.settings.ts";
 import { openWelcomeReplay } from "../onboarding/identityEditorStore.ts";
 import { useWebT } from "../i18n/index.ts";
 import { describedMachineKind } from "../i18n/machine.ts";

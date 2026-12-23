@@ -91,6 +91,15 @@ pub fn clip_middle(text: &str, max: usize) -> String {
     )
 }
 
+/// The state of a switch, checkbox or toggle button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Toggled {
+    On,
+    Off,
+    /// Mixed, not reported, or reported in two ways that disagree.
+    Unclear,
+}
+
 /// One element of an app read before ids are minted (v1 ScreenObservationDraft elements).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DraftElement {
@@ -103,6 +112,8 @@ pub struct DraftElement {
     pub actions: Option<Vec<String>>,
     pub enabled: Option<bool>,
     pub selected: Option<bool>,
+    /// None for an element that is not a toggle. The read's text shows it; no field carries it.
+    pub toggled: Option<Toggled>,
     pub focused: Option<bool>,
     pub selected_text: Option<String>,
     /// (location, length)

@@ -1,6 +1,8 @@
 //! Building the observation text and element rows the cell gets back from `observe`.
 
 use super::*;
+use std::fmt::Write as _;
+use std::ops::Range;
 
 pub(super) struct ObserveMeta {
     pub(super) interactive_only: bool,
@@ -17,46 +19,104 @@ fn row_metadata_sig(element: &Value) -> String {
 
 pub(super) struct BuiltObservation {
     pub(super) shown: Value,
-    pub(super) lines: Vec<String>,
+    /// Every row, numbered and joined by newlines, whatever the mode shows.
+    pub(super) text: Arc<String>,
+    /// Where each row of `text` is.
+    pub(super) rows: Vec<Range<usize>>,
     pub(super) full_elements: Vec<Value>,
     pub(super) snapshot: StoredTabObservation,
 }
 
 /// Order of the compact state prefix: value states, then states that block or limit actuation, then visibility.
-fn state_prefix_rank(state: &str) -> usize {
-    const ORDER: [&str; 12] = [
-        "checked",
-        "mixed",
-        "selected",
-        "pressed",
-        "expanded",
-        "collapsed",
-        "disabled",
-        "readonly",
-        "required",
-        "focused",
-        "occluded",
-        "offscreen",
-    ];
-    ORDER
-        .iter()
-        .position(|known| *known == state)
-        .unwrap_or(ORDER.len())
+const STATE_PREFIX_ORDER: [&str; 12] = [
+    "checked",
+    "mixed",
+    "selected",
+    "pressed",
+    "expanded",
+    "collapsed",
+    "disabled",
+    "readonly",
+    "required",
+    "focused",
+    "occluded",
+    "offscreen",
+];
+
+/// Appends formatted text. Writing to a String cannot fail.
+fn append(out: &mut String, text: std::fmt::Arguments<'_>) {
+    let _ = out.write_fmt(text);
 }
 
-pub(super) fn render_element_body(element: &Value) -> String {
-    let role = element["role"].as_str().unwrap_or("generic");
-    if let Some(reason) = element["omitted"].as_str() {
-        return format!("{role} (omitted: {reason})");
+/// Appends the ` [state, ...]` prefix: known states in one fixed order, then the others in source order, each once.
+fn append_states(out: &mut String, element: &Value, required: bool) {
+    let raw: &[Value] = element["states"].as_array().map_or(&[], Vec::as_slice);
+    let mut first = true;
+    let mut push = |state: &str| {
+        out.push_str(if first { " [" } else { ", " });
+        out.push_str(state);
+        first = false;
+    };
+    for known in STATE_PREFIX_ORDER {
+        if raw.iter().any(|state| state.as_str() == Some(known))
+            || (required && known == "required")
+        {
+            push(known);
+        }
     }
-    let mut body = role.to_owned();
-    if element
-        .get("field")
-        .and_then(|field| field.get("kind"))
-        .and_then(Value::as_str)
-        == Some("file")
-    {
-        body.push_str(" (type=file)");
+    for (index, value) in raw.iter().enumerate() {
+        if let Some(state) = value.as_str()
+            && !state.is_empty()
+            && !STATE_PREFIX_ORDER.contains(&state)
+            && !raw[..index].contains(value)
+        {
+            push(state);
+        }
+    }
+    if !first {
+        out.push(']');
+    }
+}
+
+/// Appends ` selected="a, b"`: the labels joined, then quoted as one string.
+fn append_selected(out: &mut String, field: Option<&Value>) {
+    let mut labels = field
+        .and_then(|field| field.get("selected"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    let Some(label) = labels.next() else {
+        return;
+    };
+    append(out, format_args!(" selected={label:?}"));
+    for label in labels {
+        // Escaping works per character, so the quoted pieces join into the quoted whole.
+        out.pop();
+        out.push_str(", ");
+        let quote = out.len();
+        append(out, format_args!("{label:?}"));
+        out.remove(quote);
+    }
+}
+
+/// Appends one element row without its number to `out`, the text buffer all rows of a snapshot share.
+pub(super) fn render_element_body(out: &mut String, element: &Value) {
+    let role = element["role"].as_str().unwrap_or("generic");
+    out.push_str(role);
+    if let Some(reason) = element["omitted"].as_str() {
+        append(out, format_args!(" (omitted: {reason})"));
+        return;
+    }
+    let field = element.get("field");
+    let field_text = |key: &str| {
+        field
+            .and_then(|field| field.get(key))
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+    };
+    if field_text("kind") == Some("file") {
+        out.push_str(" (type=file)");
     }
     if role == "canvas"
         && let Some(bounds) = element.get("bounds").and_then(Value::as_object)
@@ -67,73 +127,82 @@ pub(super) fn render_element_body(element: &Value) -> String {
         && w > 0.0
         && h > 0.0
     {
-        body.push_str(&format!(
-            " [size={}x{}]",
-            w.round() as i64,
-            h.round() as i64
-        ));
+        append(
+            out,
+            format_args!(" [size={}x{}]", w.round() as i64, h.round() as i64),
+        );
     }
     // State comes before the name (Part 4-2 2.7): a long name cut by the line or observe budget never hides that a
     // control is disabled or checked. The prefix is compact and stable: known states in one fixed order, each once.
-    let mut states: Vec<&str> = Vec::new();
-    let required = element
-        .get("field")
+    let required = field
         .and_then(|field| field.get("required"))
         .and_then(Value::as_bool)
         == Some(true);
-    let raw = element["states"].as_array().into_iter().flatten();
-    for state in raw
-        .filter_map(Value::as_str)
-        .chain(required.then_some("required"))
-    {
-        if !state.is_empty() && !states.contains(&state) {
-            states.push(state);
-        }
-    }
-    // Stable sort: unknown states keep their source order after the known ones.
-    states.sort_by_key(|state| state_prefix_rank(state));
-    if !states.is_empty() {
-        body.push_str(&format!(" [{}]", states.join(", ")));
-    }
+    append_states(out, element, required);
     if let Some(name) = element["name"].as_str() {
-        body.push_str(&format!(" {name:?}"));
+        append(out, format_args!(" {name:?}"));
     }
     // An empty text field's prompt, when the desktop found one that adds to the name.
-    if let Some(placeholder) = element
-        .get("field")
-        .and_then(|field| field.get("placeholder"))
-        .and_then(Value::as_str)
-        .filter(|p| !p.is_empty())
-    {
-        body.push_str(&format!(" placeholder={placeholder:?}"));
+    if let Some(placeholder) = field_text("placeholder") {
+        append(out, format_args!(" placeholder={placeholder:?}"));
     }
-    if let Some(selected) = element
-        .get("field")
-        .and_then(|field| field.get("selected"))
-        .and_then(Value::as_array)
-        .filter(|s| !s.is_empty())
-    {
-        let labels: Vec<&str> = selected.iter().filter_map(Value::as_str).collect();
-        if !labels.is_empty() {
-            body.push_str(&format!(" selected={:?}", labels.join(", ")));
-        }
-    }
-    if let Some(exact_value) = element
-        .get("field")
-        .and_then(|field| field.get("value"))
-        .and_then(Value::as_str)
-        .filter(|v| !v.is_empty())
-    {
-        body.push_str(&format!(" value={exact_value:?}"));
+    append_selected(out, field);
+    if let Some(exact_value) = field_text("value") {
+        append(out, format_args!(" value={exact_value:?}"));
     }
     if let Some(text) = element["text"].as_str() {
-        body.push(' ');
-        body.push_str(text);
+        out.push(' ');
+        out.push_str(text);
     }
     if let Some(href) = element["href"].as_str() {
-        body.push_str(&format!(" -> {href}"));
+        out.push_str(" -> ");
+        out.push_str(href);
     }
-    body
+}
+
+/// Room for every row of a snapshot, so the shared buffer rarely grows while it is written.
+fn snapshot_text_capacity(elements: Option<&Vec<Value>>) -> usize {
+    const ROW_OVERHEAD_BYTES: usize = 48;
+    elements
+        .into_iter()
+        .flatten()
+        .map(|element| {
+            ["name", "text", "href"]
+                .iter()
+                .filter_map(|key| element[*key].as_str())
+                .map(str::len)
+                .sum::<usize>()
+                + ROW_OVERHEAD_BYTES
+        })
+        .sum()
+}
+
+/// The rows of one snapshot in one buffer: `[n] body` lines joined by newlines.
+struct RowWriter {
+    text: String,
+    rows: Vec<Range<usize>>,
+}
+
+impl RowWriter {
+    fn new(elements: Option<&Vec<Value>>) -> Self {
+        Self {
+            text: String::with_capacity(snapshot_text_capacity(elements)),
+            rows: Vec::with_capacity(elements.map_or(0, Vec::len)),
+        }
+    }
+
+    /// Writes the row of `element` and returns where its body (the row without its number) is.
+    fn push(&mut self, index: usize, element: &Value) -> Range<usize> {
+        if !self.rows.is_empty() {
+            self.text.push('\n');
+        }
+        let start = self.text.len();
+        append(&mut self.text, format_args!("[{index}] "));
+        let body = self.text.len();
+        render_element_body(&mut self.text, element);
+        self.rows.push(start..self.text.len());
+        body..self.text.len()
+    }
 }
 
 fn make_element_entry(
@@ -255,7 +324,7 @@ pub(super) fn build_observation(
     };
 
     let truncated = cut || value["truncated"] == true;
-    let mut lines = Vec::new();
+    let mut writer = RowWriter::new(raw_elements);
     let mut elements = Vec::new();
     let mut full_elements = Vec::new();
     let mut removed_indices: Vec<usize> = Vec::new();
@@ -270,7 +339,13 @@ pub(super) fn build_observation(
             prev.rows.iter().map(|r| (&r.key, r)).collect();
         let mut cur_keys = BTreeSet::new();
         next_index = prev.next_index;
-        let mut diff_lines = Vec::new();
+        let mut diff = String::new();
+        let mut note = |line: std::fmt::Arguments<'_>| {
+            if !diff.is_empty() {
+                diff.push('\n');
+            }
+            append(&mut diff, line);
+        };
         // Transmit only delta elements when the caller explicitly confirmed it holds the base
         // observation in memory and this observation is not truncated.
         delta_only = !truncated
@@ -287,28 +362,28 @@ pub(super) fn build_observation(
                 .unwrap_or(0);
             let key = (frame_id, backend_node_id);
             cur_keys.insert(key.clone());
-            let body = render_element_body(element);
             let metadata_sig = row_metadata_sig(element);
-            let (index, changed_or_added) = if let Some(old) = prev_map.get(&key) {
-                let body_changed = old.rendered_body != body;
-                let meta_changed = old.metadata_sig != metadata_sig;
+            let old = prev_map.get(&key);
+            let index = old.map_or(next_index, |old| old.index);
+            let body = writer.push(index, element);
+            let shown_body = &writer.text[body.clone()];
+            let changed_or_added = if let Some(old) = old {
+                let body_changed = prev.body(old) != shown_body;
                 if body_changed {
-                    diff_lines.push(format!("~ [{}] {body}", old.index));
+                    note(format_args!("~ [{index}] {shown_body}"));
                 }
-                (old.index, body_changed || meta_changed)
+                body_changed || old.metadata_sig != metadata_sig
             } else {
-                let assigned = next_index;
                 next_index += 1;
                 order_changed = true;
-                diff_lines.push(format!("+ [{assigned}] {body}"));
-                (assigned, true)
+                note(format_args!("+ [{index}] {shown_body}"));
+                true
             };
             current_order.push(index);
-            lines.push(format!("[{index}] {body}"));
             stored_rows.push(StoredTabObservationRow {
                 index,
                 key,
-                rendered_body: body,
+                body,
                 metadata_sig,
             });
             let entry = make_element_entry(index, element, &target_id, &observation_id);
@@ -328,26 +403,25 @@ pub(super) fn build_observation(
         }
         for old in &prev.rows {
             if !cur_keys.contains(&old.key) {
-                diff_lines.push(format!("- [{}] {}", old.index, old.rendered_body));
+                note(format_args!("- [{}] {}", old.index, prev.body(old)));
                 removed_indices.push(old.index);
             }
         }
-        let text = if diff_lines.is_empty() {
+        let text = if diff.is_empty() {
             format!(
                 "no change since {}; numbers as in that observation",
                 prev.observation_id
             )
         } else {
-            diff_lines.join("\n")
+            diff
         };
         ("diff", Some(prev.observation_id.clone()), text)
     } else {
         for (i, element) in raw_elements.into_iter().flatten().enumerate() {
             let index = i + 1;
             next_index = index + 1;
-            let body = render_element_body(element);
+            let body = writer.push(index, element);
             let metadata_sig = row_metadata_sig(element);
-            lines.push(format!("[{index}] {body}"));
             if let Some(node_id) = element.get("backendNodeId").and_then(Value::as_u64) {
                 let frame_id = element
                     .get("frameId")
@@ -356,14 +430,14 @@ pub(super) fn build_observation(
                 stored_rows.push(StoredTabObservationRow {
                     index,
                     key: (frame_id, node_id),
-                    rendered_body: body,
+                    body,
                     metadata_sig,
                 });
             }
             let entry = make_element_entry(index, element, &target_id, &observation_id);
             elements.push(entry);
         }
-        ("full", None, lines.join("\n"))
+        ("full", None, writer.text.clone())
     };
 
     let omitted: Vec<Value> = value["omitted"]["byReason"]
@@ -437,6 +511,8 @@ pub(super) fn build_observation(
     {
         shown["recentAlerts"] = Value::Array(alerts.clone());
     }
+    let RowWriter { text, rows } = writer;
+    let text = Arc::new(text);
     let snapshot = StoredTabObservation {
         observation_id,
         surface_generation: current_surface_gen,
@@ -446,14 +522,20 @@ pub(super) fn build_observation(
         scope: meta.scope.clone(),
         frames: current_frames,
         frame_list: current_frame_list,
+        text: text.clone(),
         rows: if truncated { Vec::new() } else { stored_rows },
         next_index,
         truncated,
     };
     BuiltObservation {
         shown,
-        lines,
+        text,
+        rows,
         full_elements,
         snapshot,
     }
 }
+
+#[cfg(test)]
+#[path = "observation_tests.rs"]
+mod tests;
