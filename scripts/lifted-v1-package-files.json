@@ -45,7 +45,6 @@
       "src/connection/driver.disabled.test.ts",
       "src/connection/driver.test.ts",
       "src/connection/driver.ts",
-      "src/connection/environmentLoopbackUrl.test.ts",
       "src/connection/environmentLoopbackUrl.ts",
       "src/connection/errors.test.ts",
       "src/connection/errors.ts",
