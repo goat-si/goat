@@ -335,7 +335,7 @@ describe("Google data and the AI it goes to", () => {
   });
 
   it("asks for a Google server under another name, a catalog app's name included", async () => {
-    for (const id of ["my-mail", "notion"]) {
+    for (const id of ["my-mail", "notion", "google-calendar"]) {
       const mine = { ...record(id, "needs_auth", "needs_auth"), catalogPresetId: undefined, spec: { tierKind: "mcp", oauth_supported: true, url: "https://gmailmcp.googleapis.com/mcp/v1" } } as unknown as ConnectorManifestRecord;
       start({ ...says(ai("personal_plan_confirm")), connectors: [mine] });
       await show();
@@ -343,6 +343,7 @@ describe("Google data and the AI it goes to", () => {
       await press('[data-app-action="' + id + '"]');
       expect(posts(), id).toEqual([]);
       expect((q("[data-app-primary]") as HTMLButtonElement).disabled, id).toBe(true);
+      expect(q("[data-app-consent]")!.textContent, id).toContain("email content");
       close();
     }
   });

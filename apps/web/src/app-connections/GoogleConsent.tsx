@@ -8,7 +8,8 @@ import { useWebLocale, useWebT, type WebTranslationKey } from "../i18n/index.ts"
 import { useProviderEntries } from "../providers/context.tsx";
 import { attestPaidGeminiKey, useConnectorsSnapshot } from "../settings/connectors/connectorsStore.ts";
 import { agreedFingerprint, aiTransfer, asksBeforeSignIn, hostAiTransfer, needsNewAgreement, subscribeAgreement, type AiBlockReason, type AiTransfer } from "./aiTransfer.ts";
-import type { AppEntry } from "./appConnectionsModel.ts";
+import { recordUrl, type AppEntry } from "./appConnectionsModel.ts";
+import { googleAppOf } from "./googleApps.ts";
 import { openLink } from "./openLink.ts";
 
 /** GOAT's privacy policy, with what Google's Limited Use rules ask an app to say. */
@@ -105,7 +106,9 @@ function Question({ entry, ai, disabled, agreeLabel, onAgree, onCancel, onSwitch
   }
   const name = ai.name ?? t("appConnections.google.yourAi");
   const company = ai.company ?? name;
-  const vars = { content: t(CONTENT[entry.presetId] ?? "appConnections.google.contentFiles"), company: locale === "ko" ? KOREAN_TO[company] ?? company + "(으)로" : company };
+  // The address decides what is sent, whatever name the server was saved under.
+  const app = googleAppOf("", entry.record && recordUrl(entry.record)) ?? entry.presetId;
+  const vars = { content: t(CONTENT[app] ?? "appConnections.google.contentFiles"), company: locale === "ko" ? KOREAN_TO[company] ?? company + "(으)로" : company };
   return (
     <>
       {children}
