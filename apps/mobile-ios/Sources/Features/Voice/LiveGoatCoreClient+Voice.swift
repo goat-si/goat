@@ -252,7 +252,7 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
             socketId: socketID, generation: 1, nodeId: machine.nodeID, remoteNoisePubB64: machine.remoteNoisePubB64,
             localNoiseKeyB64: phoneIdentity.noiseKeyB64, localSignKeyB64: "",
             relays: resolvedRelays.relays, fallbackRelays: resolvedRelays.fallbackRelays, direct: machine.direct,
-            service: "goat2", wsPath: LiveVoiceV2Wire.wsPath(sessionID: sessionID), timeoutMs: LiveVoiceV2Wire.sessionStartTimeoutMs
+            service: "goat2", wsPath: LiveVoiceV2Wire.wsPath(sessionID: sessionID), timeoutMs: LiveVoiceV2Wire.socketOpenTimeoutMs
         )
         do { try transport.openSocket(options: options, listener: channel); try await channel.waitUntilOpen() }
         catch { await channel.close(reason: "open_failed"); throw error }

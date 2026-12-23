@@ -137,7 +137,7 @@ public struct LiveVoiceVelvetOrbView: View {
 /// - Opaque `palette.screen` floor (`INV-06`, zero default blur) with top header, central Velvet
 ///   Orb + live waveform + scrollable transcript captions, and one raised `24pt` bottom thumb-zone
 ///   dock (`PHIL-01`, `PHIL-07`) with invariant control silhouette (`PHIL-04`).
-/// - Automatic `.onChange(of: scenePhase)` triggers clean audio teardown on background transitions.
+/// - `.onChange(of: scenePhase)` closes the microphone in the background and keeps the call.
 public struct LiveVoiceV2OverlayView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
@@ -230,7 +230,9 @@ public struct LiveVoiceV2OverlayView: View {
             }
         }
         .onChange(of: scenePhase) { _, nextPhase in
-            guard handlesBackgroundTransitions, nextPhase == .background else { return }
+            guard handlesBackgroundTransitions else { return }
+            if nextPhase == .active { Task { await controller.handleForegroundTransition() } }
+            guard nextPhase == .background else { return }
             Task {
                 byokViewModel.clearAllDraftSecrets()
                 await controller.handleBackgroundTransition()
@@ -322,19 +324,42 @@ public struct LiveVoiceV2OverlayView: View {
                 }
             }
 
-            if controller.phase == .listening || controller.phase == .speaking {
-                VoiceWaveformMeterView(
-                    levels: controller.audioLevels,
-                    barCount: 24,
-                    barHeight: 22,
-                    reduceMotion: reduceMotion
-                )
-                .frame(maxWidth: 240)
-                .accessibilityHidden(true)
+            if controller.phase.isActiveSession {
+                HStack(spacing: 8) {
+                    VoiceWaveformMeterView(
+                        levels: controller.audioLevels,
+                        barCount: 24,
+                        barHeight: 22,
+                        reduceMotion: reduceMotion
+                    )
+                    .frame(maxWidth: 240)
+                    .opacity(controller.phase == .listening || controller.phase == .speaking ? 1 : 0)
+                    .accessibilityHidden(true)
+                    silenceRepliesButton
+                }
+                if controller.isReplySilenced {
+                    Text(t("Replies silenced"))
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
             }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
+    }
+
+    /// The call goes on in words only (Android LiveVoiceCallControls.kt).
+    private var silenceRepliesButton: some View {
+        Button {
+            Task { await controller.toggleReplySilence() }
+        } label: {
+            Image(systemName: controller.isReplySilenced ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle((controller.isReplySilenced ? palette.foregroundMuted : palette.foreground).color)
+                .goatMinTouchTarget()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(t(controller.isReplySilenced ? "Speak replies" : "Silence replies"))
     }
 
     private var orbState: String { controller.isMuted && controller.phase.isActiveSession ? "Muted" : controller.phase.displayLabel }

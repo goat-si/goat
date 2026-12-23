@@ -21,6 +21,9 @@ public final class LiveVoiceByokViewModel {
     public private(set) var extraVoicesByProvider: [LiveVoiceByokProvider: [LiveVoiceVoiceOption]] = [:]
     public private(set) var isLoading: Bool = false
     public private(set) var isBusy: Bool = false
+    /// A save sends every voice and model at once. Before they were read, it would replace the saved ones with nothing.
+    public private(set) var hasLoadedSettings = false
+    public var canChangeSettings: Bool { hasLoadedSettings && !isBusy }
     public private(set) var loadErrorMessage: String?
 
     private var editingProviders: Set<LiveVoiceByokProvider> = []
@@ -101,14 +104,14 @@ public final class LiveVoiceByokViewModel {
     }
 
     public func selectHearingProvider(_ provider: LiveVoiceHearingProvider) async {
-        guard !isBusy else { return }
+        guard canChangeSettings else { return }
         var next = settings
         next.hearingProvider = provider
         await persistSettings(next)
     }
 
     public func selectSpeakingProvider(_ provider: LiveVoiceSpeakingProvider) async {
-        guard !isBusy else { return }
+        guard canChangeSettings else { return }
         var next = settings
         next.speakingProvider = provider
         await persistSettings(next)
@@ -116,7 +119,7 @@ public final class LiveVoiceByokViewModel {
 
     public func selectVoice(provider: LiveVoiceByokProvider, voiceID: String) async {
         let trimmed = voiceID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isBusy, LiveVoiceV2Wire.isSafeVoiceIdentifier(trimmed) else { return }
+        guard canChangeSettings, LiveVoiceV2Wire.isSafeVoiceIdentifier(trimmed) else { return }
         var next = settings
         next.voices[provider.rawValue] = trimmed
         await persistSettings(next)
@@ -124,7 +127,7 @@ public final class LiveVoiceByokViewModel {
 
     public func selectModel(provider: LiveVoiceByokProvider, modelID: String) async {
         let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isBusy, LiveVoiceV2Wire.isSafeModelIdentifier(trimmed) else { return }
+        guard canChangeSettings, LiveVoiceV2Wire.isSafeModelIdentifier(trimmed) else { return }
         var next = settings
         next.models[provider.rawValue] = trimmed
         await persistSettings(next)
@@ -271,5 +274,6 @@ public final class LiveVoiceByokViewModel {
         }
         providers = ordered.isEmpty ? snapshot.providers : ordered
         settings = snapshot.settings
+        hasLoadedSettings = true
     }
 }

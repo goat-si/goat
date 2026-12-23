@@ -99,14 +99,80 @@ struct Build26Microphone: VoicePermissionAuthorizing {
 /// The phone's audio, without hardware.
 final class Build26VoiceAudio: LiveVoiceAudioSessionManaging, Sendable {
     let activations = Build24Box(0)
+    let webRTCActivations = Build24Box(0)
     let teardowns = Build24Box(0)
     let muted = Build24Box<[Bool]>([])
     func activateFullDuplex(speakerEnabled: Bool, onEvent: @escaping @Sendable (LiveVoiceAudioEvent) -> Void) async throws {
         activations.value += 1
+    }
+    func activateForWebRTC(speakerEnabled: Bool, onEvent: @escaping @Sendable (LiveVoiceAudioEvent) -> Void) async throws {
+        webRTCActivations.value += 1
     }
     func setMuted(_ next: Bool) async { muted.value.append(next) }
     func setSpeakerEnabled(_ enabled: Bool) async {}
     func cutAssistantPlayback() async {}
     func pauseForInterruption() async {}
     func deactivateAndTeardown(reason: LiveVoiceAudioTeardownReason) async { teardowns.value += 1 }
+}
+
+/// The WebRTC page, played by the test.
+@MainActor
+final class Build26Peer: LiveVoiceRtcPeer {
+    var onEvent: ((LiveVoiceRtcEvent) -> Void)?
+    let forwards: Bool
+    private let first: LiveVoiceRtcEvent?
+    private(set) var sent: [LiveVoiceRtcCommand] = []
+    private(set) var stops = 0
+
+    init(forwards: Bool, first: LiveVoiceRtcEvent?) { self.forwards = forwards; self.first = first }
+    func start() { if let first { onEvent?(first) } }
+    func send(_ command: LiveVoiceRtcCommand) { sent.append(command) }
+    func stop() { stops += 1; onEvent = nil }
+    var channel: [String] { sent.compactMap(\.channel) }
+}
+
+@MainActor
+final class Build26Peers {
+    private(set) var made: [Build26Peer] = []
+    /// What a peer says first; nil for an offer of its own. Asking only whether calls are possible makes one that never starts.
+    var first: LiveVoiceRtcEvent?
+    private var offers = 0
+
+    func make(_ forwards: Bool) -> (any LiveVoiceRtcPeer)? {
+        offers += 1
+        let peer = Build26Peer(forwards: forwards, first: first ?? .offer("v=0 offer \(offers)"))
+        made.append(peer)
+        return peer
+    }
+}
+
+@MainActor
+final class Build26Speaker: LiveVoiceReplySpeaking {
+    private(set) var spoken: [String] = []
+    private(set) var stops = 0
+    var holds = false
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    func speak(_ text: String) async {
+        spoken.append(text)
+        if holds { await withCheckedContinuation { waiting = $0 } }
+    }
+    func stop() { stops += 1; waiting?.resume(); waiting = nil }
+}
+
+@MainActor
+final class Build26Chat: LiveVoiceChatTurning {
+    private(set) var asked: [String] = []
+    var failure: (any Error)?
+    private var waiting: CheckedContinuation<String?, Never>?
+    private var partial: (@MainActor (String) -> Void)?
+
+    func reply(to text: String, in target: LiveVoiceV2Target, onPartial: @escaping @MainActor (String) -> Void) async throws -> String? {
+        asked.append(text)
+        if let failure { throw failure }
+        partial = onPartial
+        return await withCheckedContinuation { waiting = $0 }
+    }
+    func say(_ soFar: String) { partial?(soFar) }
+    func finish(_ answer: String?) { waiting?.resume(returning: answer); waiting = nil }
 }
