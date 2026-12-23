@@ -561,11 +561,10 @@ internal class LiveGoatCoreClientOutboxSync(
         do {
             var hasAnswered = false
             val ready = bridge.takeReadyOutboxEntries(attached.environmentId, gen, clockMs(), 32)
-            for (entry in ready) {
-                if (OutboxAttachmentUploadHelper.hasPendingFiles(entry.payloadJson)) {
-                    uploads.begin(entry, attached.environmentId, attached.socketId, gen)?.let(withFiles::add)
-                    continue
-                }
+            val (files, texts) = ready.partition { OutboxAttachmentUploadHelper.hasPendingFiles(it.payloadJson) }
+            // All of them are claimed now, so this comes before a text that may wait for its answer.
+            files.forEach { entry -> uploads.begin(entry, attached.environmentId, attached.socketId, gen)?.let(withFiles::add) }
+            for (entry in texts) {
                 val outcome = deliver(attached, entry, gen, isFirst = entry === ready.first(), prepared = null, refusalReasons)
                 if (outcome == CoreActionResult.Accepted && entry.kind == NativeOutboxKind.OFFLINE_APPROVAL) hasAnswered = true
                 if (entry.clientRequestId == targetClientRequestId || entry.entryId == targetEntryId) targetOutcome = outcome
@@ -573,7 +572,8 @@ internal class LiveGoatCoreClientOutboxSync(
             val hasRetired = retireFailedApprovals(attached.environmentId, refusalReasons)
             // Taking what is ready is also what ends the claims of an earlier connection, and those that took too long.
             val hasUnsent = uploads.requeueUnsent(attached.environmentId)
-        } while (hasRetired || hasAnswered || hasUnsent)
+            // A newer connection has a round of its own, and the core refuses the claims of an older one.
+        } while ((hasRetired || hasAnswered || hasUnsent) && isAttachedSocketCurrent(attached.environmentId, attached.socketId))
         answerRetry.arm(attached.environmentId, isWaiting = notices.keepExhaustedAnswers(bridge, attached.environmentId, clockMs())) {
             if (isAttachedSocketCurrent(attached.environmentId, attached.socketId)) dispatchReadyOutbox(attached, null, null)
         }

@@ -27,6 +27,7 @@ import si.goat.mobile.core.auth.PairingState
 import si.goat.mobile.core.ffi.LivePenHttp
 import si.goat.mobile.core.ffi.NativeClientBridge
 import si.goat.mobile.core.ffi.NativeOutboxEntryRecord
+import si.goat.mobile.core.ffi.NativeOutboxKind
 import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
 import si.goat.mobile.core.media.attachmentUploader
 import si.goat.mobile.core.models.CoreConnectionState
@@ -64,7 +65,8 @@ private class HoldingBridge(val fake: FakeNativeClientBridge = FakeNativeClientB
 
     @Synchronized
     override fun takeReadyOutboxEntries(environmentId: String, socketGeneration: Long, nowMs: Long, maxEntries: Int): List<NativeOutboxEntryRecord> {
-        known = maxOf(known, socketGeneration)
+        check(socketGeneration >= known) { "stale socket_generation $socketGeneration < current $known" }
+        known = socketGeneration
         lose { it.generation < known || nowMs - it.since >= 40_000L }
         val ready = fake.outbox.filter { it.environmentId == environmentId }.distinctBy { it.threadId }
             .filter { it.status == OutboxStatus.QUEUED && it.lastError != UNCERTAIN }.take(maxEntries)
@@ -261,6 +263,38 @@ class Beta26UploadHoldTest {
         sending.await()
         assertEquals(OutboxStatus.FAILED, app.waiting().status)
         assertTrue("${app.waiting().lastError}", app.waiting().lastError.orEmpty().startsWith("Attachment upload failed"))
+    }
+
+    /** Both are claimed at once, and the text waits for its answer when Android ends the app. */
+    @Test
+    fun aPhotoClaimedTogetherWithATextIsSentAfterARestart() = app { before ->
+        before.runtime.attachedSockets.remove("a")
+        before.send("Text", thread = "a::other")
+        before.send("With a file", photo)
+        before.bridge.fake.rpcResponder = null
+        async { before.connect(2) }
+        before.awaitSent(1)
+        before.end()
+        val after = App(before.bridge.apply { restart() })
+        after.runtime.refreshOutboxSnapshots()
+        val errors = after.bridge.listOutboxEntries("a").associate { it.threadId to it.lastError }
+        assertEquals("The text may have arrived, the photo never left", mapOf("other" to UNCERTAIN, "t" to null), errors)
+        after.end()
+    }
+
+    @Test
+    fun aRoundEndsWhenANewerConnectionIsThere() = app { app ->
+        async { app.send("With a file", photo) }
+        app.upload()
+        app.bridge.fake.rpcResponder = null
+        app.bridge.enqueueOutboxMessage("outbox-text", "crq-text", "a", "other", """{"threadId":"other","text":"Text"}""", now, NativeOutboxKind.THREAD_MESSAGE)
+        val old = requireNotNull(app.runtime.attachedSockets["a"])
+        val round = async { runCatching { app.runtime.outboxSync.dispatchReadyOutbox(old, null, null) } }
+        app.awaitSent(1)
+        app.runtime.attachedSockets["a"] = LiveGoatCoreClientRuntime.AttachedSocket("a", "s2", 2)
+        app.bridge.onOutboxSocketReconnected("a", 2, now)
+        app.runtime.rpc.failPendingRpcsForEnvironment("a", "The connection was replaced")
+        assertNull("The core refuses a claim of the old connection", round.await().exceptionOrNull())
     }
 
     /** The other side of it: once the message itself left, only an answer or a person may send it again. */
