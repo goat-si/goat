@@ -384,6 +384,35 @@ describe("another machine's asks, answered from the Inbox", () => {
     inbox.close();
   });
 
+  it("lets another answer go after the person left the card, and keeps the key for the same one", async () => {
+    const inbox = mountRemoteAsk("resend");
+    await inbox.emitLines(inbox.opened("resend:r1", "r1"));
+    const keys = () => inbox.sent("resolve_request").map((f) => (f as { readonly clientRequestId?: string }).clientRequestId);
+    const unknown = { ok: false, error: { code: "unknown_outcome", reason: "no_answer", message: "No answer yet.", retryable: false } };
+    act(() => inbox.option("Drop").click());
+    await act(async () => inbox.submit().click());
+    await inbox.answer("resolve_request", unknown);
+    // Leaving the card loses what was typed or chosen there, so the held answer can no longer be asked for word by word.
+    const reopen = async () => {
+      act(() => inbox.host.querySelector<HTMLButtonElement>("[data-inbox-filter='decisions']")!.click());
+      expect(inbox.host.querySelector("[data-inbox-question-card]")).toBeNull();
+      act(() => inbox.host.querySelector<HTMLButtonElement>("[data-inbox-filter='all']")!.click());
+      await inbox.emitLines();
+    };
+    await reopen();
+    act(() => inbox.option("Drop").click());
+    await act(async () => inbox.submit().click());
+    expect(keys()[1]).toBe(keys()[0]);
+    await inbox.answer("resolve_request", unknown);
+
+    await reopen();
+    act(() => inbox.option("Resend").click());
+    await act(async () => inbox.submit().click());
+    expect(keys()).toHaveLength(3);
+    expect(keys()[2]).not.toBe(keys()[0]);
+    inbox.close();
+  });
+
   it("retries an answer whose outcome is unknown with the same command key, and holds back a different one", async () => {
     const inbox = mountRemoteAsk("resend");
     await inbox.emitLines(inbox.opened("resend:r1", "r1"));

@@ -153,11 +153,12 @@ export function dropUnlistedHostTabs(
   const panelRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
   const served = hostServedBrowserThread(client, panelRef, hasBridge);
   if (!served || served.machine !== null) return [];
+  const before = new Set(selectThreadRightPanelState(shownBefore, panelRef).surfaces.map((surface) => surface.id));
   const prefix = scopedThreadKey(panelRef) + "\0";
   for (const [key, pending] of pendingCloses) {
-    if (key.startsWith(prefix) && !isListed(key.slice(prefix.length))) pending.confirmed = true;
+    const tabId = key.startsWith(prefix) ? key.slice(prefix.length) : null;
+    if (tabId !== null && before.has(`browser:${tabId}`) && !isListed(tabId)) pending.confirmed = true;
   }
-  const before = new Set(selectThreadRightPanelState(shownBefore, panelRef).surfaces.map((surface) => surface.id));
   const store = useRightPanelStore.getState();
   const gone = selectThreadRightPanelState(store.byThreadKey, panelRef).surfaces.flatMap((surface) =>
     surface.kind === "preview" && surface.resourceId && before.has(surface.id) && !isListed(surface.resourceId)

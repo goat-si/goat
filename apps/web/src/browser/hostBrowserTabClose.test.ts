@@ -11,7 +11,7 @@ const { thread_card__example } = await import("../../../../packages/contracts-rs
 const { useRightPanelStore, selectThreadRightPanelState } = await import("../rightPanelStore.ts");
 const { GOAT2_ENVIRONMENT_ID } = await import("../environment.ts");
 const { terminalSurfaceCloses } = await import("../terminal/terminalSurfaceClose.ts");
-const { closeHostBrowserTabs, closeHostServedSurfaceOfClosedTab, hostServedBrowserThread } = await import("./hostBrowserTabClose.ts");
+const { closeHostBrowserTabs, closeHostServedSurfaceOfClosedTab, dropUnlistedHostTabs, hostServedBrowserThread } = await import("./hostBrowserTabClose.ts");
 const { toastManager } = await import("../components/ui/toast");
 
 const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t-host"));
@@ -129,6 +129,23 @@ describe("closing host-served Browser tabs", () => {
     for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
     expect(closes).toEqual([]);
     expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces.map((s) => s.id)).toContain("browser:tab-b");
+  });
+
+  it("a complete list settles a waiting close only of a tab the panel showed when the list began", async () => {
+    let releaseFirst!: () => void;
+    let calls = 0;
+    const { client, closes } = fakeClient(() => (++calls === 1 ? new Promise<Answer>((resolve) => (releaseFirst = () => resolve({ ok: true, value: {} }))) : Promise.resolve({ ok: true, value: {} })));
+    panel("tab-a", "tab-b");
+    const shownBefore = useRightPanelStore.getState().byThreadKey;
+    const surfaces = panel("tab-new").filter((s) => s.kind === "preview");
+    const done = closeHostBrowserTabs(client as never, ref, surfaces, false);
+    for (const surface of surfaces) useRightPanelStore.getState().closeSurface(ref, surface.id);
+    await vi.waitFor(() => expect(closes).toHaveLength(1));
+    dropUnlistedHostTabs(client as never, "t-host", () => false, shownBefore, false);
+    releaseFirst();
+    await done;
+    // tab-b is gone on the host. tab-new may be newer than the list: its close still goes out.
+    expect(closes).toEqual([{ threadId: "t-host", tabId: "tab-a" }, { threadId: "t-host", tabId: "tab-new" }]);
   });
 
   it("a queued close whose tab its host reported closed is not sent and never comes back", async () => {

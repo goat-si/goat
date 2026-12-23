@@ -7,7 +7,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { installGoat2InboxPort, setGoat2InboxSource } from "../surfaces.shell.ts";
 import { isUnknownOutcome, type InboxFeed } from "@goat2/client";
-import { newId } from "../host/client.ts";
 import { deriveThreadCached, useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { useHostConnectionEpoch } from "../host/useHostConnectionEpoch.ts";
 import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
@@ -17,6 +16,7 @@ import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import type { ThreadView } from "../host/store.ts";
 import { useWebT } from "../i18n/index.ts";
+import { answerCommandKey, clearUncertainAnswers, forgetClosedAnswers, settleAnswer } from "./uncertainAnswers.ts";
 
 /** Oldest local and remote waiting threads watched per group, in the fallback only. */
 export const INBOX_WATCH_LIMIT = 200;
@@ -176,8 +176,7 @@ export function InboxBridge(): null {
       localNodeId,
     });
   }, [connected, cards, views, waiting, unwatched, hostInbox, localNodeId]);
-  useLayoutEffect(() => () => setGoat2InboxSource(null), []);
-  const uncertainAnswers = useRef(new Map<string, { readonly threadId: string; readonly requestId: string; readonly fingerprint: string; readonly key: string }>());
+  useLayoutEffect(() => () => { setGoat2InboxSource(null); clearUncertainAnswers(); }, []);
   useLayoutEffect(() => installGoat2InboxPort({
     resolve: async (body) => {
       const now = client.getSnapshot();
@@ -196,22 +195,14 @@ export function InboxBridge(): null {
         return { ok: false, message: t("inbox.error.notConnected") };
       }
       const command = { type: "resolve_request", ...body } as Parameters<typeof client.command>[0];
-      // An answer to another machine whose outcome is unknown may have arrived: only the same answer goes again, under
-      // the same command key, so that machine takes it once (the composer dock's rule, requests/useDock.tsx).
-      const remote = threadKeyParts(body.threadId) !== null;
-      const uncertain = uncertainAnswers.current;
-      if (view?.caughtUp) {
-        const open = new Set(deriveThreadCached(view).openRequests.map((item) => item.requestId));
-        for (const [id, held] of uncertain) if (held.threadId === body.threadId && !open.has(held.requestId)) uncertain.delete(id);
-      }
-      const answerId = body.threadId + "\0" + body.requestId;
+      const { threadId, requestId } = body;
+      const remote = threadKeyParts(threadId) !== null;
       const fingerprint = JSON.stringify(body);
-      const held = uncertain.get(answerId);
-      if (held && held.fingerprint !== fingerprint) return { ok: false, message: t("inbox.error.previousAnswerUncertain") };
-      const key = held?.key ?? newId();
-      const r = await (remote ? client.command(command, key) : client.command(command));
-      if (remote && isUnknownOutcome(r)) uncertain.set(answerId, { threadId: body.threadId, requestId: body.requestId, fingerprint, key });
-      else uncertain.delete(answerId);
+      if (view?.caughtUp) forgetClosedAnswers(threadId, new Set(deriveThreadCached(view).openRequests.map((item) => item.requestId)));
+      const key = remote ? answerCommandKey(threadId, requestId, fingerprint) : undefined;
+      if (key === null) return { ok: false, message: t("inbox.error.previousAnswerUncertain") };
+      const r = await (key === undefined ? client.command(command) : client.command(command, key));
+      if (key !== undefined) settleAnswer(threadId, requestId, fingerprint, key, isUnknownOutcome(r));
       if (r.ok) return { ok: true };
       const machine = client.getSnapshot().state.cards[body.threadId]?.machine;
       const message = r.error?.reason === "remote_outdated" && machine

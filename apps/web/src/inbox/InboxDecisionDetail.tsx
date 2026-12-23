@@ -41,6 +41,7 @@ import {
   type InboxFilter,
 } from "./inboxModel";
 import { inboxSourceAtom } from "./source";
+import { releaseHeldAnswers } from "./uncertainAnswers";
 import { InboxDetailLoadingSkeleton, humanizeInboxReason } from "./InboxStates";
 import "./inbox.css";
 import "../motion/microMotion.css";
@@ -133,13 +134,15 @@ function SelectedItemDetail({
   // The request this card shows, kept while it is open: a newer ask of the same thread never replaces it mid-answer.
   const [shownRequestId, setShownRequestId] = useState<string | null>(null);
   const mountedRef = useRef(true);
-  // ratchet-allow react-effect-hooks -- guards async submission state updates if the user switches away mid-request
+  const itemThreadId = meta.threadId;
+  // ratchet-allow react-effect-hooks -- guards async submission state updates if the user switches away mid-request, and lets a reopened card answer afresh
   useEffect(() => {
     mountedRef.current = true;
+    releaseHeldAnswers(itemThreadId);
     return () => {
       mountedRef.current = false;
     };
-  }, []);
+  }, [itemThreadId]);
 
   const card: ThreadCard | undefined = live.card ?? source.cards[meta.threadId];
   const title = shell?.title || card?.title || item.routing.threadTitle || t("inbox.untitledThread");
