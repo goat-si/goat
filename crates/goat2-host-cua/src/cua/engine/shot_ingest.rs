@@ -365,11 +365,11 @@ fn describe(
     }
 }
 
-/// How long the record of another machine's screenshot is kept. That machine does not tell this one
-/// when its run ends.
-const REMOTE_SHOT_TTL: Duration = Duration::from_secs(600);
+/// How long the record of a screenshot is kept when no run end is announced: a run on another
+/// machine never is, and one of this machine is not when its thread fails before it can end.
+const SHOT_RECORD_TTL: Duration = Duration::from_secs(600);
 /// How often records past that time are looked for.
-const REMOTE_SHOT_SWEEP: Duration = Duration::from_secs(60);
+const SHOT_RECORD_SWEEP: Duration = Duration::from_secs(60);
 
 impl CuaAppEngine {
     /// Forgets the pictures of a finished run, after a capture that is still under way.
@@ -384,22 +384,22 @@ impl CuaAppEngine {
         }
     }
 
-    /// Starts the one timer that forgets old records of other machines, unless it runs already.
-    pub(super) fn watch_remote_screenshots(&self, inner: &mut Inner, thread: &ThreadId) {
-        if inner.remote_shot_sweep || !goat2_contracts::is_remote_app_thread(thread) {
+    /// Starts the one timer that forgets old records, unless it runs already.
+    pub(super) fn watch_screenshot_age(&self, inner: &mut Inner) {
+        if inner.shot_sweep {
             return;
         }
-        inner.remote_shot_sweep = true;
+        inner.shot_sweep = true;
         let engine = Arc::downgrade(&self.inner);
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(REMOTE_SHOT_SWEEP).await;
+                tokio::time::sleep(SHOT_RECORD_SWEEP).await;
                 let Some(inner) = engine.upgrade() else {
                     return;
                 };
                 let mut inner = inner.lock().await;
-                if !inner.expire_remote_screenshots() {
-                    inner.remote_shot_sweep = false;
+                if !inner.expire_old_screenshots() {
+                    inner.shot_sweep = false;
                     return;
                 }
             }
@@ -435,16 +435,13 @@ impl Inner {
         }
     }
 
-    /// Forgets the pictures other machines took longer than [REMOTE_SHOT_TTL] ago, and says whether
-    /// newer ones are left.
-    pub(super) fn expire_remote_screenshots(&mut self) -> bool {
+    /// Forgets the pictures taken longer than [SHOT_RECORD_TTL] ago, and says whether newer ones are
+    /// left.
+    pub(super) fn expire_old_screenshots(&mut self) -> bool {
         let mut left = false;
-        for ((owner, _), bound) in &mut self.bound {
-            if !goat2_contracts::is_remote_app_thread(owner) {
-                continue;
-            }
+        for bound in self.bound.values_mut() {
             match bound.last_screenshot_by {
-                Some((_, at)) if at.elapsed() < REMOTE_SHOT_TTL => left = true,
+                Some((_, at)) if at.elapsed() < SHOT_RECORD_TTL => left = true,
                 _ => bound.forget_last_screenshot(),
             }
         }

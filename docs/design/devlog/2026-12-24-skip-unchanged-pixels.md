@@ -42,8 +42,9 @@ Inferred from reading code at 3c7479401e unless marked observed.
 5. **What clears a record.** Desktop: every privacy or stop refusal of the window under any target of the thread, a failed
    delivery, a driver restart and the end of the run. Phone: every refusal, pause, withheld screenshot, the end of the run
    and ten minutes. The end of a run reaches both engines through Supervisor::finish_cursor_run, which the host calls
-   for every finished run. on_turn_ended clears too, but nothing in the product calls it. A run on another machine is
-   not announced here, so a timer drops the records of remote callers ten to eleven minutes after they were made. A masked password field on a phone is no refusal: its redacted picture is compared.
+   when a run finishes. on_turn_ended clears too, but nothing in the product calls it. The end of a run on another machine
+   is not announced here, and neither is that of a run whose log could not be written, so a timer in each engine drops
+   every record ten to eleven minutes after it was made. A masked password field on a phone is no refusal: its redacted picture is compared.
 6. **An older phone owner** refuses an observe that names the new keys. The call is then sent once more without them,
    in the steps of a batch too.
 7. **Live browser frames** pass through when their JPEG header shows a width within the asked width and density, the
@@ -68,14 +69,13 @@ Inferred from reading code at 3c7479401e unless marked observed.
 
 ## Verification Proofs
 
-On macOS, on the working tree of the branch:
+The counts for the final head are in the pull request. Run on macOS:
 
-- scripts/test-computer-use-helper.sh -> every check ok, 16 of them new, full helper compile ok
-- cargo test --locked -p goat2-host-cua -> 1091 passed, 0 failed, 7 ignored (need a real desktop)
-- cargo test --locked -p goat2-host-screen -> 1016 passed, 1 failed (the base failure named above), 1 ignored
-- cargo test --locked -p goat2-host-skills -p goat2-screen-cell -p goat2-contracts -p goat2-host-mcp-catalog -> passed
-- cargo clippy --locked --all-targets for these six crates with -D warnings -> no finding
-- cargo fmt --all --check, scripts/check-discipline.ts, scripts/check-layers.py --manifests -> ok
+- scripts/test-computer-use-helper.sh
+- cargo test --locked for goat2-host-cua, goat2-host-screen, goat2-host-skills, goat2-screen-cell, goat2-contracts and
+  goat2-host-mcp-catalog. One goat2-host-screen test, named under Baseline, also fails on the untouched base here.
+- cargo clippy --locked --all-targets for these six crates with -D warnings
+- cargo fmt --all --check, scripts/check-discipline.ts, scripts/check-layers.py --manifests, scripts/check-ratchets.ts
 
 NOT RUN: live Screen Recording of a real window, a real phone, Linux and Windows, the full workspace suite.
 
@@ -83,7 +83,9 @@ NOT RUN: live Screen Recording of a real window, a real phone, Linux and Windows
 
 An independent review of 342abf9e2b found one P1: nothing in the product called the only code that cleared a record at
 the end of a turn. Fixed with the run-end path in decision 5, tested through the supervisor. Its notes on batches to an
-older phone owner, the full-size quality 60 try and the Shot type are fixed too.
+older phone owner, the full-size quality 60 try and the Shot type are fixed too. A second review found no P0 or P1. Its
+P2, a run that ends because its log cannot be written and so kept its desktop record, is why the timer now covers this
+machine's records as well.
 
 ## Open Gaps
 
@@ -94,6 +96,8 @@ older phone owner, the full-size quality 60 try and the Shot type are fixed too.
   screenshot object does. The result's note lists every picture that was left out.
 - In live view the cursor travels with a frame. Over a still window it now moves about once a second at the shortest
   interval, before twice a second.
+- The helper now encodes a live frame on its own queue, after the checks and the hash, so several large windows that all
+  change are encoded one after another. Not measured.
 - A live browser frame that passes through keeps the browser's quality of 90, also when the viewer asked for less. It
   stays within the viewer's byte limit.
 - A viewer that asks for a frame every 750 ms or slower gains nothing from the helper's skip.

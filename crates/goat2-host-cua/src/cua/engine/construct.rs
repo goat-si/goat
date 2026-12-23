@@ -135,7 +135,7 @@ impl CuaAppEngine {
                 active_recordings:
                     crate::cua::native_recording::ActiveNativeRecordingTracker::default(),
                 silent_freeze: Default::default(),
-                remote_shot_sweep: false,
+                shot_sweep: false,
             })),
             ready: Arc::new(std::sync::Mutex::new(None)),
             #[cfg(target_os = "linux")]
