@@ -11,6 +11,7 @@ use goat2_host::{
     store::LaneAStore,
 };
 use goat2_host_ports::mcp::outbound;
+use goat2_host_testkit as _;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
