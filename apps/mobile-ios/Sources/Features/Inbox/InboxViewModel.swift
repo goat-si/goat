@@ -50,6 +50,8 @@ public final class InboxViewModel {
     var requestStates: [String: InboxRequestState] = [:]
     /// The newest row of each item that a card asked for.
     @ObservationIgnored var requestRows: [String: FfiInboxRow] = [:]
+    /// Items whose thread could not be read the last time.
+    var unreadableRequests: Set<String> = []
     /// Counts up to read a request again.
     var requestReloads: [String: Int] = [:]
     var accessRevision = 0
@@ -296,6 +298,8 @@ public final class InboxViewModel {
     }
 
     public func undoStaged(itemID: String) {
+        // A late tap changes nothing: the answer is on its way.
+        guard stagedUndoLabels[itemID] != nil else { return }
         staged.undo(itemID: itemID)
         reopenRequest(itemID: itemID)
         expandedItemID = staged.expandedID
@@ -310,7 +314,7 @@ public final class InboxViewModel {
         shown: String? = nil
     ) async -> Bool {
         guard item.canOperate && !item.isPaused else { return false }
-        return await perform(item, shown: shown) { id in
+        return await perform(item, shown: shown, client: client) { id in
             try await client.resolveDecision(decisionID: id, action: action)
         }
     }
@@ -330,7 +334,7 @@ public final class InboxViewModel {
             itemErrors[item.id] = "Choose an option before submitting."
             return false
         }
-        return await perform(item, shown: shown) { id in
+        return await perform(item, shown: shown, client: client) { id in
             try await client.answerDecision(decisionID: id, answer: optionID)
         }
     }
@@ -476,16 +480,17 @@ public final class InboxViewModel {
     /// Closes an optional question without an answer.
     public func dismissQuestion(item: InboxDecisionItem, using client: any GoatCoreClientProtocol, shown: String? = nil) async -> Bool {
         guard item.canOperate && !item.isPaused else { return false }
-        return await perform(item, shown: shown) { try await client.dismissDecisionQuestion(decisionID: $0) }
+        return await perform(item, shown: shown, client: client) { try await client.dismissDecisionQuestion(decisionID: $0) }
     }
 
     /// `shown` is the request the card showed (`InboxRequestAccess.requestID`). `settles` is false for a step that leaves the
     /// request open.
     private func perform(
-        _ item: InboxDecisionItem, shown: String?, settles: Bool = true, operation: (String) async throws -> Void
+        _ item: InboxDecisionItem, shown: String?, client: (any GoatCoreClientProtocol)? = nil, settles: Bool = true,
+        operation: (String) async throws -> Void
     ) async -> Bool {
         let itemID = item.id
-        guard !inFlightItemIDs.contains(itemID), let answerID = beginAnswer(for: item, shown: shown) else { return false }
+        guard !inFlightItemIDs.contains(itemID), let answerID = beginAnswer(for: item, shown: shown, client: client) else { return false }
         inFlightItemIDs.insert(itemID)
         itemErrors[itemID] = nil
         actionErrorMessage = nil

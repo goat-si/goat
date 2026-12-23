@@ -50,6 +50,8 @@ extension LiveGoatCoreClient {
             // The host takes no other outcome for this kind.
             guard let taken = inboxActionCommand(kind: kind, action: action.coreAction)?.outcome else { throw InboxAnswerError(.Unsupported) }
             outcome = taken
+        } else if action == .approveAlways {
+            throw InboxAnswerError(.Unsupported)
         }
         var payload: [String: Any] = [
             "threadId": target.rawThreadID,
