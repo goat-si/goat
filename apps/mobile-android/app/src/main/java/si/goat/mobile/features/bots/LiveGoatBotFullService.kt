@@ -185,8 +185,15 @@ internal class LiveGoatBotFullService(
         }?.let { LiveGoatBotFullSupport.stripRawThreadId(it.id) }
     }
 
-    private fun buildOpenTabs(profile: LiveBotProfile?): List<GoatBotChatTab> =
-        RustWave2BotSessionAdapter.projectOpenTabs(profile)
+    /** A chat is named after its thread, which carries the bot's own name until it gets another (botChatTabs.ts). */
+    private fun buildOpenTabs(profile: LiveBotProfile?): List<GoatBotChatTab> {
+        val environmentId = resolveRoute().effectiveEnvId
+        val titles = runtime.workspaceFlow.value.threads.associate { it.id to it.title.trim() }
+        return RustWave2BotSessionAdapter.projectOpenTabs(profile).map { tab ->
+            val title = titles[HostScopedThreadId.format(environmentId, tab.threadId)]
+            if (title.isNullOrEmpty() || title == profile?.entry?.name) tab else tab.copy(title = title)
+        }
+    }
 
     private fun CoreValueResult.Failure.toM4c(): M4CResult.Failure =
         M4CResult.Failure(if (isUnavailable) M4CServiceError.Offline(message) else M4CServiceError.ValidationFailed(message))
@@ -555,6 +562,13 @@ internal class LiveGoatBotFullService(
         val cleanTid = LiveGoatBotFullSupport.stripRawThreadId(threadId)
         return if (cleanTid.isBlank()) M4CResult.Failure(M4CServiceError.ValidationFailed("Missing chat tab thread id."))
         else switchChatTab("close", closeThreadId = cleanTid)
+    }
+
+    override suspend fun renameChatTab(threadId: String, title: String): M4CResult<GoatBotFullSnapshot> {
+        val route = resolveRoute()
+        val params = JSONObject().put("threadId", LiveGoatBotFullSupport.stripRawThreadId(threadId)).put("title", title.trim())
+            .withRoute(route, runtime, includeExpectedPoolOwner = false)
+        return rpcThenSnapshot(route.transportEnvId, "rename_thread", params)
     }
 
     private suspend fun switchChatTab(op: String, closeThreadId: String? = null): M4CResult<GoatBotFullSnapshot> {

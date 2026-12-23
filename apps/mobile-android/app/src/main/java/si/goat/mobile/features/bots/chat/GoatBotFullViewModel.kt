@@ -501,6 +501,11 @@ class GoatBotFullViewModel(
         runMutating({ it.copy(isSwitchingChat = true, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.closeChatTab(threadId) })
     }
 
+    fun renameChatTab(threadId: String, title: String) {
+        if (_uiState.value.isSwitchingChat) return
+        runMutating({ it.copy(isSwitchingChat = true, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.renameChatTab(threadId, title) })
+    }
+
     /** Sends a follow-up prompt triggered by a GenUI card inside GOAT Bot chat (`S5-05`). */
     fun sendFollowUp(text: String) {
         val trimmed = text.trim()

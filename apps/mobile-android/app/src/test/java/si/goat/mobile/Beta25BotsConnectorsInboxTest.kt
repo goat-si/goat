@@ -777,6 +777,59 @@ class Beta25BotsConnectorsInboxTest {
         assertEquals(1, sent.length())
     }
 
+    // ---- BO-05: cache warmth ----
+
+    private fun Live.emitCacheSupport() = emit(
+        JSONObject().put("type", "host_status").put("botChannels", true).put("botTurnEconomy", true).put("botCacheKeepwarm", true).toString(),
+    )
+
+    @Test
+    fun bo05_theCacheStaysWarmAsLongAsChosen() = runTest {
+        val live = attachLive()
+        live.emitBot { put("cachePolicy", JSONObject().put("keepwarmWindowMinutes", 180).put("expiryCompactionEnabled", true)) }
+        live.emitCacheSupport()
+        val ui = renderPage(live, SettingsRoute.GOAT_BOT)
+        ui.scrollTo("Keep cache warm")
+        assertTrue("${ui.texts()}", ui.isSelected("3h"))
+        ui.click("12h")
+        fun sent() = live.sent("update_bot").last().getJSONObject("cachePolicy")
+        assertEquals(720, sent().getInt("keepwarmWindowMinutes"))
+        assertTrue("The other half of the setting stays", sent().getBoolean("expiryCompactionEnabled"))
+        assertTrue(ui.isSelected("12h"))
+        ui.click("Off")
+        assertFalse("Off is said by leaving the time out", sent().has("keepwarmWindowMinutes"))
+    }
+
+    @Test
+    fun bo05_aComputerWithoutItShowsNothing() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        live.emitToolSupport(true)
+        val ui = renderPage(live, SettingsRoute.GOAT_BOT)
+        ui.scrollTo("Fast replies")
+        assertFalse(ui.has("Keep cache warm"))
+    }
+
+    // ---- BO-16: chat names ----
+
+    @Test
+    fun bo16_aChatIsRenamedFromItsTab() = runTest {
+        val live = attachLive()
+        live.emitBot { put("chatTabs", JSONArray().put(JSONObject().put("threadId", "thr-two"))) }
+        live.emitCards(
+            JSONObject().put("id", "thr-main").put("title", "GOAT").put("kind", "bot").put("botId", "goat").put("status", "idle"),
+            JSONObject().put("id", "thr-two").put("title", "Release plan").put("kind", "bot").put("botId", "goat").put("status", "idle"),
+        )
+        val ui = renderChat(live)
+        ui.await("the tabs") { ui.has("Chat 1") }
+        assertTrue("A tab has its thread's title: ${ui.texts()}", ui.has("Release plan"))
+        ui.longClick("Release plan")
+        ui.type("Chat name", " Launch plan ")
+        ui.click("Save")
+        val sent = live.sent("rename_thread").single()
+        assertEquals("thr-two" to "Launch plan", sent.getString("threadId") to sent.getString("title"))
+    }
+
     // ---- D1-NEW-19, D1-NEW-20: the bot chat on a slow connection ----
 
     @Test
@@ -1356,6 +1409,13 @@ class Beta25BotsConnectorsInboxTest {
         fun act(label: String) {
             val action = customActions().lastOrNull { it.label == label } ?: throw AssertionError("No action '$label' in ${actions()}")
             action.action()
+            settle()
+        }
+
+        fun longClick(label: String) {
+            val target = nodes().lastOrNull { node -> textsOf(node).any { it == label } && node.config.getOrNull(SemanticsActions.OnLongClick) != null }
+                ?: throw AssertionError("Nothing to hold named '$label' in ${texts()}")
+            target.config[SemanticsActions.OnLongClick].action?.invoke()
             settle()
         }
 

@@ -60,6 +60,10 @@ interface GoatBotFullService {
     suspend fun closeChatTab(threadId: String): M4CResult<GoatBotFullSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("closeChatTab"))
 
+    /** Gives a chat a title of the person's own. */
+    suspend fun renameChatTab(threadId: String, title: String): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("rename_thread"))
+
     /** Switches to a specific bot chat tab (supports >32 tabs). */
     suspend fun selectChatTab(tabId: String, threadId: String): M4CResult<GoatBotFullSnapshot> =
         loadSnapshot()

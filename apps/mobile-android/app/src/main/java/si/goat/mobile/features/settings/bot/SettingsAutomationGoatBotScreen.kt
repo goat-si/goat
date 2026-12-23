@@ -82,6 +82,7 @@ internal fun SettingsGoatBotScreen(
     var modelPickerOpen by remember { mutableStateOf(false) }
     var backupPickerOpen by remember { mutableStateOf(false) }
 
+    val cacheBot = rememberCacheWarmthBot(live, homeId)
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (!supported) {
             item {
@@ -290,6 +291,11 @@ internal fun SettingsGoatBotScreen(
                                 viewModel.apply(SettingsMutation.Toggle(SettingsControlIds.GOAT_BOT_FAST_REPLIES, it))
                             },
                         )
+                    }
+                }
+                if (live != null && homeId != null && cacheBot != null) {
+                    item(key = "cache-warmth") {
+                        BotCacheWarmthSection(live, homeId, cacheBot, homeConnected && prefs.canEditModel && !state.isMutating)
                     }
                 }
                 item {

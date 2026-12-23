@@ -8,9 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,8 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -31,7 +27,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Add
@@ -362,6 +357,7 @@ private fun GoatBotChatScreenContent(
                     canClose = snapshot?.chatTabsSupported == true,
                     onSelect = viewModel::selectChatTab,
                     onCloseTab = viewModel::closeChatTab,
+                    onRenameTab = (viewModel::renameChatTab).takeIf { snapshot?.isOnline == true },
                 )
             }
             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
@@ -621,75 +617,6 @@ private fun GoatBotChatHeader(
                     tint = colors.foreground,
                     modifier = Modifier.size(20.dp),
                 )
-            }
-        }
-    }
-}
-
-/** Horizontally scrollable chat-tab switcher supporting >32 bot chat tabs with zero client cap and close affordance (`S3-04`). */
-@Composable
-internal fun GoatBotChatTabStrip(
-    tabs: List<GoatBotChatTab>,
-    activeTabId: String?,
-    switching: Boolean,
-    canClose: Boolean = false,
-    onSelect: (tabId: String, threadId: String) -> Unit,
-    onCloseTab: ((threadId: String) -> Unit)? = null,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GoatTheme.colors
-    val primaryThreadId = tabs.firstOrNull()?.threadId
-    LazyRow(
-        modifier = modifier.fillMaxWidth().padding(vertical = 4.dp),
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        items(items = tabs, key = { it.tabId }) { tab ->
-            val selected = tab.tabId == activeTabId
-            val closeable = canClose && onCloseTab != null && tab.threadId != primaryThreadId
-            Surface(
-                shape = CircleShape,
-                color = if (selected) colors.primary else colors.groupedCard,
-                modifier = Modifier
-                    .heightIn(min = 32.dp)
-                    .clickable(enabled = !switching, role = Role.Tab) { onSelect(tab.tabId, tab.threadId) },
-            ) {
-                Row(
-                    modifier = Modifier.padding(
-                        start = 12.dp,
-                        end = if (closeable) 6.dp else 12.dp,
-                        top = 6.dp,
-                        bottom = 6.dp,
-                    ),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = tab.title,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (selected) colors.onPrimary else colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (closeable) {
-                        Box(
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clickable(enabled = !switching, role = Role.Button) {
-                                    onCloseTab?.invoke(tab.threadId)
-                                }
-                                .semantics { contentDescription = "Close ${tab.title}" },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = null,
-                                tint = if (selected) colors.onPrimary else colors.foregroundMuted,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
-                    }
-                }
             }
         }
     }

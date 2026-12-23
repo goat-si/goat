@@ -47,6 +47,8 @@ internal data class LiveBotProfile(
     val approvedFallbacks: JSONArray = JSONArray(),
     val excludeSharedMemory: Boolean = false,
     val tools: BotTools = BotTools(),
+    /** The cache settings as sent. Null for a bot that has none. */
+    val cachePolicy: JSONObject? = null,
 )
 
 /** The threads of a bot's own chats, closed ones too, and [open], which counts before the profile arrives. */
@@ -112,6 +114,7 @@ internal fun parseLiveBotProfile(row: JSONObject): LiveBotProfile? {
         approvedFallbacks = row.optJSONArray("approvedFallbacks") ?: JSONArray(),
         excludeSharedMemory = row.optBoolean("excludeSharedMemory", false),
         tools = BotTools.of(row.optJSONObject("tools")),
+        cachePolicy = row.optJSONObject("cachePolicy"),
     )
 }
 

@@ -70,4 +70,17 @@
     <string name="b25_conn_finish_address">浏览器中的地址</string>
     <string name="b25_conn_finish_submit">完成登录</string>
     <string name="b25_conn_finish_done">登录已完成。</string>
+    <string name="b25_cache_off">关闭</string>
+    <string name="b25_cache_3h">3h</string>
+    <string name="b25_cache_6h">6h</string>
+    <string name="b25_cache_12h">12h</string>
+    <string name="b25_cache_24h">24h</string>
+    <string name="b25_cache_title">1 小时缓存</string>
+    <string name="b25_cache_window">保持缓存</string>
+    <string name="b25_cache_window_description">在打开的聊天中发送你自己的消息后，每约 50 分钟发送一次小型缓存请求。</string>
+    <string name="b25_cache_compact">在缓存过期前压缩</string>
+    <string name="b25_cache_compact_description">在 1 小时缓存即将过期时压缩闲置的大型对话。</string>
+    <string name="b25_cache_minutes">缓存保持 %1$d 分钟</string>
+    <string name="b25_bot_chat_rename">重命名聊天</string>
+    <string name="b25_bot_chat_name">聊天名称</string>
 </resources>

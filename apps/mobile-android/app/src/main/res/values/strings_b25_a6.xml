@@ -70,4 +70,17 @@
     <string name="b25_conn_finish_address">Address from the browser</string>
     <string name="b25_conn_finish_submit">Complete sign-in</string>
     <string name="b25_conn_finish_done">Sign-in finished.</string>
+    <string name="b25_cache_off">Off</string>
+    <string name="b25_cache_3h">3h</string>
+    <string name="b25_cache_6h">6h</string>
+    <string name="b25_cache_12h">12h</string>
+    <string name="b25_cache_24h">24h</string>
+    <string name="b25_cache_title">1-hour cache</string>
+    <string name="b25_cache_window">Keep cache warm</string>
+    <string name="b25_cache_window_description">After your own message in an open chat, send a small cached request about every 50 minutes.</string>
+    <string name="b25_cache_compact">Compact before the cache expires</string>
+    <string name="b25_cache_compact_description">Compact large quiet conversations shortly before the 1-hour cache expires.</string>
+    <string name="b25_cache_minutes">Keepwarm %1$d min</string>
+    <string name="b25_bot_chat_rename">Rename chat</string>
+    <string name="b25_bot_chat_name">Chat name</string>
 </resources>

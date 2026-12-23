@@ -159,6 +159,10 @@ internal suspend fun LiveSettingsSuiteService.applyFastRepliesImpl(envId: String
     }
 }
 
+/** Replaces the main bot's cache settings as a whole, so [policy] carries the parts the person did not touch. */
+internal suspend fun LiveSettingsSuiteService.saveCachePolicyImpl(envId: String, policy: JSONObject): M4CResult<Unit> =
+    translated(envId, rpcOrFail(envId, "update_bot", JSONObject().put("botId", resolvedMainBotId(envId)).put("cachePolicy", policy)) { M4CResult.Success(Unit) })
+
 internal fun LiveSettingsSuiteService.botAlertsImpl(envId: String?): SettingsBotAlerts? {
     val settings = envId?.let { runtime.frames.hostSettingsFor(it) }
     if (envId != null) confirmedBotAlertsByEnv[envId]?.let { (seen, choice) -> if (seen === settings) return choice }

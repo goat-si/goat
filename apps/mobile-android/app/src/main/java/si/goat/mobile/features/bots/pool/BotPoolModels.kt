@@ -35,6 +35,8 @@ data class BotHostStatus(
     val botTools: Boolean = false,
     /** The host also takes a list of skills to leave out. */
     val botSkillsDenylist: Boolean = false,
+    /** The host keeps a bot's prompt cache warm. One that does not would drop the setting. */
+    val botCacheKeepwarm: Boolean = false,
 )
 
 internal fun parseBotHostStatus(frame: JSONObject): BotHostStatus = BotHostStatus(
@@ -45,6 +47,7 @@ internal fun parseBotHostStatus(frame: JSONObject): BotHostStatus = BotHostStatu
     stallStop = frame.optBoolean("botStallStop", false),
     botTools = frame.optBoolean("botTools", false),
     botSkillsDenylist = frame.optBoolean("botSkillsDenylist", false),
+    botCacheKeepwarm = frame.optBoolean("botTurnEconomy", false) && frame.optBoolean("botCacheKeepwarm", false),
 )
 
 private fun parsePoolBrain(obj: JSONObject): BotPoolBrain? {

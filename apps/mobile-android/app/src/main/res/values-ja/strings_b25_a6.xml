@@ -70,4 +70,17 @@
     <string name="b25_conn_finish_address">ブラウザーのアドレス</string>
     <string name="b25_conn_finish_submit">サインインを完了</string>
     <string name="b25_conn_finish_done">サインインが完了しました。</string>
+    <string name="b25_cache_off">オフ</string>
+    <string name="b25_cache_3h">3h</string>
+    <string name="b25_cache_6h">6h</string>
+    <string name="b25_cache_12h">12h</string>
+    <string name="b25_cache_24h">24h</string>
+    <string name="b25_cache_title">1時間キャッシュ</string>
+    <string name="b25_cache_window">キャッシュを維持</string>
+    <string name="b25_cache_window_description">開いているチャットで自分がメッセージを送った後、約50分ごとに小さなキャッシュ済みリクエストを送信します。</string>
+    <string name="b25_cache_compact">キャッシュの有効期限前に圧縮</string>
+    <string name="b25_cache_compact_description">1時間キャッシュの有効期限が近づいたら、使用されていない大きな会話を圧縮します。</string>
+    <string name="b25_cache_minutes">キャッシュを%1$d分維持</string>
+    <string name="b25_bot_chat_rename">チャット名を変更</string>
+    <string name="b25_bot_chat_name">チャット名</string>
 </resources>

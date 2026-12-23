@@ -70,4 +70,17 @@
     <string name="b25_conn_finish_address">Dirección del navegador</string>
     <string name="b25_conn_finish_submit">Completar inicio de sesión</string>
     <string name="b25_conn_finish_done">Inicio de sesión completado.</string>
+    <string name="b25_cache_off">Desactivado</string>
+    <string name="b25_cache_3h">3h</string>
+    <string name="b25_cache_6h">6h</string>
+    <string name="b25_cache_12h">12h</string>
+    <string name="b25_cache_24h">24h</string>
+    <string name="b25_cache_title">Caché de 1 hora</string>
+    <string name="b25_cache_window">Mantener la caché activa</string>
+    <string name="b25_cache_window_description">Tras tu propio mensaje en un chat abierto, envía una pequeña solicitud en caché cada 50 minutos aproximadamente.</string>
+    <string name="b25_cache_compact">Compactar antes de que caduque la caché</string>
+    <string name="b25_cache_compact_description">Compacta conversaciones grandes e inactivas poco antes de que caduque la caché de 1 hora.</string>
+    <string name="b25_cache_minutes">Caché activa %1$d min</string>
+    <string name="b25_bot_chat_rename">Renombrar chat</string>
+    <string name="b25_bot_chat_name">Nombre del chat</string>
 </resources>

@@ -70,4 +70,17 @@
     <string name="b25_conn_finish_address">브라우저의 주소</string>
     <string name="b25_conn_finish_submit">로그인 완료</string>
     <string name="b25_conn_finish_done">로그인이 완료됐어요.</string>
+    <string name="b25_cache_off">끔</string>
+    <string name="b25_cache_3h">3시간</string>
+    <string name="b25_cache_6h">6시간</string>
+    <string name="b25_cache_12h">12시간</string>
+    <string name="b25_cache_24h">24시간</string>
+    <string name="b25_cache_title">1시간 캐시</string>
+    <string name="b25_cache_window">캐시 유지</string>
+    <string name="b25_cache_window_description">열려 있는 채팅에서 직접 메시지를 보낸 뒤 약 50분마다 작은 캐시 요청을 전송해요.</string>
+    <string name="b25_cache_compact">캐시가 만료되기 전에 압축</string>
+    <string name="b25_cache_compact_description">1시간 캐시가 만료되기 직전에 오래 사용하지 않은 큰 대화를 압축해요.</string>
+    <string name="b25_cache_minutes">캐시 %1$d분 유지</string>
+    <string name="b25_bot_chat_rename">채팅 이름 바꾸기</string>
+    <string name="b25_bot_chat_name">채팅 이름</string>
 </resources>
