@@ -89,6 +89,7 @@ public struct StreamingMessageTailView: View {
                 : ThreadRichFenceRoute.endsInsideOpenFence(sanitized)
             if !sanitized.isEmpty {
                 ThreadMarkdownRendererView(blocks: blocks, trailingFenceOpen: isStreaming && open)
+                    .environment(\.threadMarkdownIsTransient, isStreaming)
             }
         }
     }
