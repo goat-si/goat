@@ -44,13 +44,24 @@ Polish spec from the coordinating thread (2026-12-23), which replaces the matchi
 11. **Consecutive updates from one bot are one row with a count** until a person speaks. Opening it shows every message.
 12. **No state is inferred from timing.** "Replied to", the loop limit and delivery states need explicit host data.
 
+Review and size follow-ups (2026-12-23):
+
+13. **A group is compared with its folded messages** (`rowStability.ts`), so each later update shows. Groups unfold while
+    find is open, because find looks a message up by its own row.
+14. **With storage full, an older saved draft is reused only when its recipient matches.** Otherwise the text is kept
+    without its large pastes. A draft over 16 KB that has no large paste to leave out is dropped from storage until a write
+    fits: losing the draft on a reload in that state is preferred to sending it to the wrong bot.
+15. **Two dialogs load when they open.** The rows, bar and chip added about 8.9 KB gzip to the bots first frame, over its
+    budget. `ProactiveDraftModal` and `ComposerAddSecretDialog` open only on a click or command, so they left that frame. The
+    budgets are unchanged.
+
 ## Wiring
 | Layer | Inbound card | Outbound card | `@` pick in a thread | `@` pick in a bot chat |
 |---|---|---|---|---|
 | Source | `input.accepted` / echo `senderThreadId` | `thread.send` `args.text`, result ids | `state.bots` | `state.bots` |
 | Logic | `projectThread.ts`, `crossThreadPreview`, `botChatRows.ts` | `goatThreadCalls.ts`, `turnThreadTargets.ts` | `composerUnifiedMentions.ts`, `mentionSections.ts` | same, then the draft store `botTarget` |
-| View | `BotCrossThreadCard.tsx` from `TimelineUserMessageRow.tsx` | `TurnThreadCards.tsx` | `composer-bot` node, `MarkdownThreadLink.tsx` | `ComposerBotTargetBar.tsx` in the composer's banner dock |
-| Exit | Open goes to the bot's chat, Expand shows the body | Click goes to the bot's chat | `thread` record + `botId` | `bot` record on `send_input`, ✕ clears it |
+| View | `CrossThreadRow.tsx` from `TimelineUserMessageRow.tsx` | `TurnThreadCards.tsx` | `composer-bot` node, `MarkdownThreadLink.tsx` | `ComposerBotTargetBar.tsx` in the composer's banner dock |
+| Exit | Open goes to the bot's chat, Expand shows the body | Click goes to the bot's chat | `thread` record | `bot` record on `send_input`, ✕ clears it |
 
 ## Visual spec
 - Inbound card: full content width, left-aligned, `rounded-2xl`, `border-border/60`, `bg-muted/45` (the report card's surface). One line: 20px face, name (semibold), role word, machine when remote, preview (muted, truncated), open and expand buttons. Expanded: body, attachments, then a quiet footer with source, time, copy and open.

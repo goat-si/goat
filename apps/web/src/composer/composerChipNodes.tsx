@@ -36,7 +36,7 @@ import type { MachineRef } from "@goat2/contracts-rs";
 import { buildNativeAppIconRef, NativeAppLogo } from "../assets/NativeAppLogo.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { BotIdentityFace } from "../face/BotIdentityFace.tsx";
-import { useBotOfThread } from "../host/botIdentity.ts";
+import { useBotOfThread, type BotIdentity } from "../host/botIdentity.ts";
 import { escapeReadableLinkLabel, formatTabChipMarkdown } from "./composerChipLinks.ts";
 
 export const COMPOSER_CHIP_NODE_NAMES = [
@@ -439,14 +439,19 @@ function ComposerTabNodeView({ node, selected }: NodeViewProps) {
   );
 }
 
-export function ComposerThreadNodeView({ node, selected, editor, deleteNode }: NodeViewProps) {
+export function ComposerThreadNodeView({ node, selected, editor, deleteNode, bot }: NodeViewProps & {
+  /** The bot whose chat the thread is, when the chip names a bot. */
+  readonly bot?: { readonly name: string; readonly identity: BotIdentity | null };
+}) {
   const t = useWebT();
   const threadId = String(node.attrs.threadId ?? "");
   const host = String(node.attrs.host ?? "").trim();
   const machineName = String(node.attrs.machineName ?? "").trim();
-  const title = String(node.attrs.title ?? "") || threadId;
+  const title = bot?.name ?? (String(node.attrs.title ?? "") || threadId);
   const source = String(node.attrs.source ?? "");
-  const accessibleLabel = machineName
+  const accessibleLabel = bot
+    ? t("composer.botChip", { name: title })
+    : machineName
     ? `${t("composer.threadTitle", { title })} · ${machineName}`
     : t("composer.threadTitle", { title });
   return (
@@ -454,7 +459,7 @@ export function ComposerThreadNodeView({ node, selected, editor, deleteNode }: N
       as="span"
       contentEditable={false}
       className={cn(CHIP_WRAPPER_CLASS, selected && CHIP_SELECTED_CLASS)}
-      data-composer-chip="thread"
+      data-composer-chip={bot ? "bot" : "thread"}
       data-composer-chip-source={source}
       data-composer-thread-host={host || undefined}
       data-composer-thread-machine-name={machineName || undefined}
@@ -464,10 +469,10 @@ export function ComposerThreadNodeView({ node, selected, editor, deleteNode }: N
         dir="ltr"
         aria-label={accessibleLabel}
         spellCheck={false}
-        data-composer-thread-chip="true"
+        {...(bot ? { "data-composer-bot-chip": "true" } : { "data-composer-thread-chip": "true" })}
         className={cn(selected && "ring-1 ring-ring")}
       >
-        <MessagesSquareIcon aria-hidden="true" />
+        {bot?.identity ? <BotIdentityFace bot={bot.identity} size={14} /> : <MessagesSquareIcon aria-hidden="true" />}
         <ContextChipLabel>{title}</ContextChipLabel>
         {machineName ? (
           <span
@@ -500,42 +505,11 @@ export function ComposerThreadNodeView({ node, selected, editor, deleteNode }: N
   );
 }
 
-/** A bot named in a message: its still face and name in the thread chip's frame. */
-function ComposerBotNodeView({ node, selected, editor, deleteNode }: NodeViewProps) {
-  const t = useWebT();
-  const threadId = String(node.attrs.threadId ?? "");
-  const bot = useBotOfThread(threadId || null, null);
-  const name = bot?.name ?? (String(node.attrs.name ?? "") || threadId);
-  return (
-    <NodeViewWrapper
-      as="span"
-      contentEditable={false}
-      className={cn(CHIP_WRAPPER_CLASS, selected && CHIP_SELECTED_CLASS)}
-      data-composer-chip="bot"
-      data-composer-chip-source={String(node.attrs.source ?? "")}
-    >
-      <ContextChip kind="thread" dir="ltr" aria-label={t("composer.botChip", { name })} spellCheck={false} data-composer-bot-chip="true">
-        {bot ? <BotIdentityFace bot={bot} size={14} /> : <MessagesSquareIcon aria-hidden="true" />}
-        <ContextChipLabel>{name}</ContextChipLabel>
-        {editor?.isEditable === true ? (
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label={t("composer.removeThread", { title: name })}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              deleteNode();
-            }}
-            className="-me-[0.15em] inline-flex size-[1.15em] shrink-0 cursor-pointer items-center justify-center rounded-[4px] text-muted-foreground hover:bg-foreground/10 hover:text-foreground hover:duration-0"
-          >
-            <XIcon aria-hidden="true" className="size-[0.85em]!" />
-          </button>
-        ) : null}
-      </ContextChip>
-    </NodeViewWrapper>
-  );
+/** A bot named in a message: the thread chip of its chat, with its still face and current name. */
+function ComposerBotNodeView(props: NodeViewProps) {
+  const { threadId, name } = props.node.attrs;
+  const bot = useBotOfThread(String(threadId ?? "") || null, null);
+  return <ComposerThreadNodeView {...props} bot={{ name: bot?.name ?? (String(name ?? "") || String(threadId ?? "")), identity: bot }} />;
 }
 
 function ComposerAppNodeView({ node, selected }: NodeViewProps) {

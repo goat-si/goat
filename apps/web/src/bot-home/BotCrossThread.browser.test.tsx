@@ -225,13 +225,17 @@ it("puts a bot chip in a coding thread, where every pick is a reference", async 
   expect(sends(transport)[0]!.contextRecords?.map((record) => record.kind)).toEqual(["thread"]);
 });
 
-
 it("keeps the recipient while Backspace is held", async () => {
   await open({ kind: "bot", lines: CHAT_LINES });
   await pick("ops");
   await expect.poll(bar).not.toBeNull();
   editor().dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", repeat: true, bubbles: true, cancelable: true }));
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  // The held key was handled before the letter typed after it shows.
+  await userEvent.keyboard("x");
+  await expect.poll(() => editor().textContent).toContain("x");
+  expect(bar()).not.toBeNull();
+  await userEvent.keyboard("{Backspace}");
+  await expect.poll(() => editor().textContent).not.toContain("x");
   expect(bar()).not.toBeNull();
   await userEvent.keyboard("{Backspace}");
   await expect.poll(bar).toBeNull();
