@@ -334,13 +334,16 @@ describe("Google data and the AI it goes to", () => {
     expect(q('[data-app-row="notion"]')!.dataset.appState).toBe("cancelled");
   });
 
-  it("asks for a Google server the person added under another name", async () => {
-    const mine = { ...record("my-mail", "needs_auth", "needs_auth"), catalogPresetId: undefined, spec: { tierKind: "mcp", oauth_supported: true, url: "https://gmailmcp.googleapis.com/mcp/v1" } } as unknown as ConnectorManifestRecord;
-    start({ ...says(ai("personal_plan_confirm")), connectors: [mine] });
-    await show();
-    await press('[data-app-connections-open="header"]');
-    await press('[data-app-action="my-mail"]');
-    expect(posts()).toEqual([]);
-    expect((q("[data-app-primary]") as HTMLButtonElement).disabled).toBe(true);
+  it("asks for a Google server under another name, a catalog app's name included", async () => {
+    for (const id of ["my-mail", "notion"]) {
+      const mine = { ...record(id, "needs_auth", "needs_auth"), catalogPresetId: undefined, spec: { tierKind: "mcp", oauth_supported: true, url: "https://gmailmcp.googleapis.com/mcp/v1" } } as unknown as ConnectorManifestRecord;
+      start({ ...says(ai("personal_plan_confirm")), connectors: [mine] });
+      await show();
+      await press('[data-app-connections-open="header"]');
+      await press('[data-app-action="' + id + '"]');
+      expect(posts(), id).toEqual([]);
+      expect((q("[data-app-primary]") as HTMLButtonElement).disabled, id).toBe(true);
+      close();
+    }
   });
 });

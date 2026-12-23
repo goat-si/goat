@@ -28,6 +28,11 @@ describe("what the host says", () => {
     // Something is there and cannot be read: the host decides, so nothing is sent on this window's word.
     expect(aiTransfer(hostAiTransfer({ googleAiTransfer: 7 }, "b1"), null, [])).toMatchObject({ rule: "personal", hostDecides: true, fingerprint: null });
   });
+  it("keeps a computer-wide refusal that does not name its AI, and ignores one about another AI", () => {
+    const refusal = (providerInstanceId: string | null) => hostAiTransfer({ googleAiTransfer: state("free_gemini_blocked", { providerInstanceId }) }, "b2", "codex-1");
+    expect(aiTransfer(refusal(null), null, [])).toMatchObject({ rule: "blocked", paidKeyProvider: null });
+    expect(refusal("antigravity")).toMatchObject({ policy: "unknown", fingerprint: null });
+  });
   it("asks the fuller question for an unknown policy and for a lighter one without its provider or plan", () => {
     expect(read(state("something_new")).rule).toBe("personal");
     expect(read(state("commercial_or_api_confirm")).rule).toBe("commercial");

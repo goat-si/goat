@@ -93,7 +93,10 @@ export function hostAiTransfer(snapshot: unknown, botId: string | null, instance
   if (read !== null) return read;
   const shared = parseState(googleAiTransfer);
   if (shared === null) return own === undefined && (googleAiTransfer === undefined || googleAiTransfer === null) ? null : UNREADABLE;
-  return own === undefined && (instanceId === null || shared.providerInstanceId === instanceId) ? shared : UNREADABLE;
+  if (own !== undefined) return UNREADABLE;
+  // A refusal that does not name its AI still refuses. Only one about another AI says nothing here.
+  const unnamedRefusal = shared.providerInstanceId === null && POLICY_RULE[shared.policy] === "blocked";
+  return instanceId === null || shared.providerInstanceId === instanceId || unnamedRefusal ? shared : UNREADABLE;
 }
 
 /** A lighter rule counts only when the host also says which AI and plan it is about. */

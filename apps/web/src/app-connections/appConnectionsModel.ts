@@ -130,12 +130,15 @@ export function appEntries(
     if (record) listed.add(record.id);
     const id = record?.id ?? entry.id;
     const connection = connections[id] ?? null;
+    // A server can take a catalog app's name and still be Google's: the address decides too.
+    const isGoogle = base.isGoogle || (record !== null && googleAppOf(record.id, recordUrl(record)) !== null);
     const ownsClient = entry.requiresAppRegistration && entry.managedOauthClient !== true;
     if (base.unavailable !== null && record?.onboardingState !== "connected") {
       return { ...base, id, kind: "connector" as const, needsClient: false, ownClient: false, state: "unavailable" as const, problem: null, record, connection };
     }
     return {
       ...base,
+      isGoogle,
       id,
       kind: "connector" as const,
       needsClient: ownsClient && !ownClients.includes(entry.id),
