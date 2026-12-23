@@ -9,6 +9,7 @@ import { HostProvider, type HostContextValue } from "../host/HostProvider.tsx";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { ProvidersProvider, ScopedProviderEntries } from "./context.tsx";
 import { ModelPicker as DeferredModelPicker } from "./deferredModelPicker.ts";
+import { __resetFavoritesCacheForTests, favoriteKey } from "./favorites.ts";
 import type { HostProviderPort } from "./hostProviderPort.ts";
 import { ModelChip } from "./ModelChip.tsx";
 import { ModelPicker } from "./ModelPickerPanel.tsx";
@@ -42,7 +43,7 @@ beforeEach(() => {
   setProvidersOpener((target) => opened.push(target));
   HTMLElement.prototype.scrollIntoView = vi.fn();
 });
-afterEach(() => { cleanup?.(); cleanup = null; setProvidersOpener(null); });
+afterEach(() => { cleanup?.(); cleanup = null; setProvidersOpener(null); localStorage.clear(); __resetFavoritesCacheForTests(); });
 
 interface Options {
   readonly list?: ServerProviderEntry[];
@@ -245,5 +246,190 @@ describe("a window without Settings (a pop-out thread)", () => {
     expect(buttons()).toEqual([]);
     expect(document.querySelector("[data-rail-add]")).toBeNull();
     expect(call).not.toHaveBeenCalled();
+  });
+});
+
+const click = (selector: string) => act(() => document.querySelector<HTMLButtonElement>(selector)!.click());
+const search = (query: string) => act(() => {
+  const input = document.querySelector<HTMLInputElement>("[data-model-search] input")!;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, query);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+});
+const star = (...models: ReadonlyArray<readonly [string, string]>) => {
+  localStorage.setItem("goat2.favoriteModels", JSON.stringify(models.map(([instanceId, slug]) => favoriteKey(instanceId, slug))));
+  __resetFavoritesCacheForTests();
+};
+const favorites = (options: Options = {}) => { const mounted = picker(options); click('button[aria-label="Favorites"]'); return mounted; };
+const strips = () => [...document.querySelectorAll("[data-needs-you]")].map((el) => el.getAttribute("data-needs-you"));
+const accountTitles = () => [...document.querySelectorAll("[data-needs-you-account]")].map((el) => el.textContent);
+const rows = () => [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].map((r) => [r.textContent, r.disabled]);
+const sections = () => [...document.querySelectorAll("[data-model-section]")].map((el) => el.getAttribute("data-model-section"));
+/** A second Claude account next to the demo's one. */
+const withSecondClaude = (list: ServerProviderEntry[], patch: Partial<ServerProviderEntry> = {}) =>
+  list.flatMap((e) => (e.instanceId === "claudeAgent" ? [e, { ...e, instanceId: "claude_work", displayName: "Work", ...patch }] : [e]));
+const signedIn = (e: ServerProviderEntry): ServerProviderEntry => {
+  const { message: _message, ...probe } = e.probe;
+  return { ...e, probe: { ...probe, status: "ready", auth: { status: "authenticated" } } };
+};
+
+describe("model search over a provider that needs a step", () => {
+  it("shows its strip above the dimmed rows and starts the step", async () => {
+    const { call, onClose } = picker();
+    search("opus");
+    expect(sections()).toEqual(["claudeAgent"]);
+    expect(copy()).toBe("Sign in to Claude to use these models.");
+    expect(rows()).toEqual([["Claude Opus 5.5", true]]);
+    expect(document.querySelector("[data-model-section] [data-provider-login-badge]")).toBeNull();
+    await press();
+    expect(call).toHaveBeenCalledWith("providerAuth.start", { instanceId: "claudeAgent" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(opened).toEqual([{ instanceId: "claudeAgent", scopeMachine: null }]);
+  });
+
+  it("finds a provider by name before it lists any model", () => {
+    picker({ list: notInstalled.map((e) => (e.instanceId === "claudeAgent" ? { ...e, probe: { ...e.probe, models: [] } } : e)) });
+    search("claude");
+    expect(copy()).toBe("Install Claude to use these models.");
+    expect(document.querySelector("[data-model-list]")!.textContent).not.toContain("No model matches.");
+    search("nothing like it");
+    expect(document.querySelector("[data-model-list]")!.textContent).toContain("No model matches.");
+  });
+
+  it("shows no strip for a ready provider", () => {
+    picker();
+    search("big pickle");
+    expect(rows()).toEqual([["Big Pickle", false]]);
+    expect(strips()).toEqual([]);
+  });
+
+  it("offers no button in a window without Settings", () => {
+    setProvidersOpener(null);
+    picker();
+    search("opus");
+    expect(copy()).toBe("Set up Claude in GOAT’s main window to use these models.");
+    expect(buttons()).toEqual([]);
+  });
+});
+
+describe("Favorites of a provider that needs a step", () => {
+  it("keeps one section and the row order, with one strip above that provider's rows", async () => {
+    star(["claudeAgent", "claude-opus-5-5"], ["claudeAgent", "claude-haiku-5-5"], ["codex", "gpt-6.1-terra"], ["opencode", "opencode/big-pickle"]);
+    const { call } = favorites();
+    expect(sections()).toEqual(["favorites"]);
+    expect(strips()).toEqual(["claudeAgent"]);
+    expect(accountTitles()).toEqual([]);
+    expect(rows()).toEqual([
+      ["GPT-6.1 Terra · Codex · Personal", false], ["Claude Opus 5.5 · Claude", true], ["Claude Haiku 5.5 · Claude", true], ["Big Pickle · OpenCode", false],
+    ]);
+    const lists = [...document.querySelectorAll("[data-model-section] [role=list]")];
+    expect(lists.map((l) => l.getAttribute("aria-label"))).toEqual(["Favorites models", "Claude models", "Favorites models"]);
+    expect(lists.some((l) => l.querySelector("[data-needs-you]"))).toBe(false);
+    expect(strip().compareDocumentPosition(lists[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await press();
+    expect(call).toHaveBeenCalledWith("providerAuth.start", { instanceId: "claudeAgent" });
+    expect(opened).toEqual([{ instanceId: "claudeAgent", scopeMachine: null }]);
+  });
+
+  it("moves the arrow keys past the strip and the dimmed rows", () => {
+    star(["codex", "gpt-6.1-terra"], ["claudeAgent", "claude-opus-5-5"], ["opencode", "opencode/big-pickle"]);
+    favorites();
+    const key = () => act(() => { (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+    act(() => document.querySelector<HTMLInputElement>("[data-model-search] input")!.focus());
+    key();
+    expect(document.activeElement?.textContent).toBe("GPT-6.1 Terra · Codex · Personal");
+    key();
+    expect(document.activeElement?.textContent).toBe("Big Pickle · OpenCode");
+  });
+
+  it("offers no button in a window without Settings", () => {
+    setProvidersOpener(null);
+    star(["claudeAgent", "claude-opus-5-5"]);
+    favorites();
+    expect(copy()).toBe("Set up Claude in GOAT’s main window to use these models.");
+    expect(buttons()).toEqual([]);
+  });
+
+  it("says which account a strip is about when the provider has several", () => {
+    star(["claudeAgent", "claude-opus-5-5"], ["claude_work", "claude-opus-5-5"]);
+    favorites({ list: withSecondClaude(entries) });
+    expect(strips()).toEqual(["claudeAgent", "claude_work"]);
+    expect(accountTitles()).toEqual(["Claude", "Claude · Work"]);
+    cleanup?.();
+    // Only one of the two needs it: the other one's rows stay usable, so the name matters just as much.
+    favorites({ list: withSecondClaude(entries.map((e) => (e.instanceId === "claudeAgent" ? signedIn(e) : e)), { probe: entries.find((e) => e.instanceId === "claudeAgent")!.probe }) });
+    expect(strips()).toEqual(["claude_work"]);
+    expect(accountTitles()).toEqual(["Claude · Work"]);
+  });
+
+  it("asks once for a program two accounts share, and separately for an account with its own program path", () => {
+    star(["claudeAgent", "claude-opus-5-5"], ["claude_work", "claude-opus-5-5"]);
+    favorites({ list: withSecondClaude(notInstalled) });
+    expect(strips()).toEqual(["claudeAgent"]);
+    expect(rows()).toEqual([["Claude Opus 5.5 · Claude", true], ["Claude Opus 5.5 · Claude · Work", true]]);
+    cleanup?.();
+    favorites({ list: withSecondClaude(notInstalled, { config: ["binaryPath"] }) });
+    expect(strips()).toEqual(["claudeAgent", "claude_work"]);
+  });
+});
+
+describe("a ready provider that lists no models", () => {
+  const empty = (e: ServerProviderEntry): ServerProviderEntry => ({ ...signedIn(e), probe: { ...signedIn(e).probe, models: [] } });
+  const noModels = () => document.querySelector<HTMLElement>("[data-no-models]")!;
+  const actions = () => [...noModels().querySelectorAll("button")].map((b) => b.textContent);
+
+  it("checks it again, shows that it is checking, and says why a check failed", async () => {
+    let settle: (error?: Error) => void = () => {};
+    const call = vi.fn(() => new Promise((resolve, reject) => { settle = (error) => (error ? reject(error) : resolve({})); }));
+    picker({ list: withClaude(empty), call: call as unknown as HostProviderPort["call"] });
+    expect(noModels().textContent).toContain("This provider has not reported its models yet.");
+    expect(actions()).toEqual(["Refresh models", "Open Providers"]);
+    await act(async () => noModels().querySelector("button")!.click());
+    expect(call).toHaveBeenCalledWith("server.refreshProviders", { instanceId: "claudeAgent" });
+    expect(actions()[0]).toBe("Refreshing…");
+    expect(noModels().querySelector("button")!.disabled).toBe(true);
+    await act(async () => settle(new Error("The check timed out")));
+    expect(noModels().querySelector('[role="alert"]')?.textContent).toBe("The check timed out");
+    expect(actions()[0]).toBe("Refresh models");
+    await act(async () => noModels().querySelector("button")!.click());
+    await act(async () => settle());
+    expect(noModels().querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("opens the provider's page", () => {
+    const { onClose } = picker({ list: withClaude(empty) });
+    act(() => noModels().querySelectorAll("button")[1]!.click());
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(opened).toEqual([{ instanceId: "claudeAgent", scopeMachine: null }]);
+  });
+
+  it("keeps one account's failed check off the other account", async () => {
+    const call = vi.fn(async () => { throw new Error("The check timed out"); }) as unknown as HostProviderPort["call"];
+    picker({ list: withSecondClaude(withClaude(empty)), call });
+    await act(async () => noModels().querySelector("button")!.click());
+    expect(noModels().querySelector('[role="alert"]')).not.toBeNull();
+    click("[data-account-pill]");
+    act(() => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((b) => b.textContent?.includes("Work"))!.click());
+    expect(noModels().getAttribute("data-no-models")).toBe("claude_work");
+    expect(noModels().querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("never refreshes from another machine's picker, where the call could reach this machine", () => {
+    const { call } = picker({ list: withClaude(empty), machine: STUDIO });
+    expect(actions()).toEqual(["Open Providers"]);
+    act(() => noModels().querySelector("button")!.click());
+    expect(opened).toEqual([{ instanceId: "claudeAgent", scopeMachine: "studio-node" }]);
+    expect(call).not.toHaveBeenCalled();
+    cleanup?.();
+    picker({ list: withClaude(empty), machine: STUDIO, remote: true });
+    expect(actions()).toEqual([]);
+  });
+
+  it("offers only the refresh in a window without Settings, and nothing while an install runs", () => {
+    setProvidersOpener(null);
+    picker({ list: withClaude(empty) });
+    expect(actions()).toEqual(["Refresh models"]);
+    cleanup?.();
+    picker({ list: withClaude((e) => ({ ...empty(e), install: { driver: "claudeAgent", operationId: "op", phase: "downloading", downloadedBytes: 1, totalBytes: 2, version: "1", installedVersion: "1", canRemove: false, message: null } })) });
+    expect(actions()).toEqual([]);
   });
 });

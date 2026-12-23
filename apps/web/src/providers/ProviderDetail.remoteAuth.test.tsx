@@ -310,3 +310,53 @@ describe("ProviderDetail remote & headless authentication UX", () => {
     expect(container.querySelector("[data-failed-auth-alternatives]")).not.toBeNull();
   });
 });
+
+describe("Copy sign-in link", () => {
+  const setClipboard = (value: unknown) => Object.defineProperty(navigator, "clipboard", { value, configurable: true });
+  afterEach(() => { vi.useRealTimers(); setClipboard(undefined); });
+  const LINK = "https://auth.example.com/authorize?state=s1";
+  const flow = (interaction: NonNullable<NonNullable<ServerProviderEntry["authFlow"]>["interaction"]>, authorizationUrl: string | null): ServerProviderEntry => ({
+    ...claudeBase(),
+    authFlow: { instanceId: "claudeAgent", phase: "waiting", flowId: "f1", authorizationUrl, expiresAt: null, message: "Finish signing in.", interaction },
+  });
+  const cases = [
+    ["browser step", flow({ type: "browser", id: "f1", url: LINK, requiresConsent: false, acceptsCallback: false }, LINK)],
+    ["device code step", flow({ type: "deviceCode", id: "f1", url: LINK, userCode: "ABCD-1234" }, null)],
+  ] as const;
+  const button = (c: HTMLElement) => Array.from(c.querySelectorAll("button")).find((b) => b.textContent === "Copy sign-in link" || b.textContent === "Copied")!;
+  const press = async (c: HTMLElement) => { await act(async () => { button(c).click(); }); };
+  const alert = (c: HTMLElement) => Array.from(c.querySelectorAll('[role="alert"]')).find((el) => el.textContent?.startsWith("Could not copy"));
+
+  it.each(cases)("says so without a clipboard or when it refuses, next to the printed link: %s", async (_name, entry) => {
+    setClipboard(undefined);
+    const container = mountDetail(entry, makePort());
+    await press(container);
+    expect(button(container).textContent).toBe("Copy sign-in link");
+    expect(alert(container)?.textContent).toBe("Could not copy. Select the text and copy it manually.");
+    expect(container.querySelector("code")?.textContent).toBe(LINK);
+    const writeText = vi.fn().mockRejectedValueOnce(new Error("denied")).mockResolvedValueOnce(undefined);
+    setClipboard({ writeText });
+    await press(container);
+    expect(alert(container)).toBeDefined();
+    await press(container);
+    expect(writeText).toHaveBeenLastCalledWith(LINK);
+    expect(button(container).textContent).toBe("Copied");
+    expect(alert(container)).toBeUndefined();
+  });
+
+  it("goes back from Copied, and leaves no timer when the page closes", async () => {
+    vi.useFakeTimers();
+    setClipboard({ writeText: async () => {} });
+    const container = mountDetail(cases[0][1], makePort());
+    const idle = vi.getTimerCount();
+    await press(container);
+    expect(button(container).textContent).toBe("Copied");
+    act(() => { vi.advanceTimersByTime(2_000); });
+    expect(button(container).textContent).toBe("Copy sign-in link");
+    await press(container);
+    expect(vi.getTimerCount()).toBe(idle + 1);
+    act(() => activeRoot!.unmount());
+    activeRoot = null;
+    expect(vi.getTimerCount()).toBeLessThanOrEqual(idle);
+  });
+});

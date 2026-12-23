@@ -6,6 +6,7 @@ import { useWebT } from "../i18n/index.ts";
 import { ProtectedSecretValue } from "../components/ProtectedSecretValue.tsx";
 import { useSettingsMachineScope } from "../settings/settingsScope.tsx";
 import { AntigravityLoginNote } from "./AntigravityAuthSection.tsx";
+import { useCopyFeedback } from "./catalogActions.ts";
 import { useAction, useProviderCall } from "./context.tsx";
 import { GrokAuthSection } from "./GrokAuthSection.tsx";
 import { openUrl } from "./providerInstance.ts";
@@ -46,11 +47,9 @@ export function AccountSection({ e, onAddAccount, autoSignIn = 0, autoSignInMeth
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [terminalLine, setTerminalLine] = useState("");
   const [callbackUrl, setCallbackUrl] = useState("");
-  const [copied, setCopied] = useState(false);
+  // Keyed by the link, so another flow's link never reads as copied or failed.
+  const copy = useCopyFeedback();
   const [browserBlocked, setBrowserBlocked] = useState(false);
-  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  // oxlint-disable-next-line goat/react-effect-budget -- clear the copy feedback timer when the account view unmounts
-  useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
   // Typed values belong to one instance, flow and step: any change (another provider, a new or cancelled flow) clears them.
   const stepKey = `${e.instanceId}/${flow?.flowId ?? ""}/${flow?.interaction?.id ?? ""}/${flow?.phase ?? ""}`;
   const [typedStepKey, setTypedStepKey] = useState(stepKey);
@@ -127,7 +126,7 @@ export function AccountSection({ e, onAddAccount, autoSignIn = 0, autoSignInMeth
     let actions: ReactNode = (
       <>
         {signInUrl ? <Button primary onClick={() => { if (flow.flowId) markOpened(flow.flowId); openAuthLink(signInUrl); }}>{pageOpened ? tr("providers.auth.openBrowserAgain") : tr("providers.auth.openBrowser")}</Button> : null}
-        {signInUrl ? <Button onClick={() => void navigator.clipboard?.writeText(signInUrl).then(() => { setCopied(true); if (copyTimer.current) clearTimeout(copyTimer.current); copyTimer.current = setTimeout(() => setCopied(false), 2_000); })}>{tr(copied ? "providers.action.copied" : "providers.auth.copyLink")}</Button> : null}
+        {signInUrl ? <Button onClick={() => copy.copy(signInUrl, signInUrl)}>{tr(copy.copied === signInUrl ? "providers.action.copied" : "providers.auth.copyLink")}</Button> : null}
         {cancel}
       </>
     );
@@ -169,7 +168,7 @@ export function AccountSection({ e, onAddAccount, autoSignIn = 0, autoSignInMeth
       actions = (
         <>
           <Button primary onClick={() => openAuthLink(step.url)}>{tr("providers.auth.openSignInPage")}</Button>
-          <Button onClick={() => void navigator.clipboard?.writeText(step.url).then(() => { setCopied(true); if (copyTimer.current) clearTimeout(copyTimer.current); copyTimer.current = setTimeout(() => setCopied(false), 2_000); })}>{tr(copied ? "providers.action.copied" : "providers.auth.copyLink")}</Button>
+          <Button onClick={() => copy.copy(step.url, step.url)}>{tr(copy.copied === step.url ? "providers.action.copied" : "providers.auth.copyLink")}</Button>
           {cancel}
         </>
       );
@@ -184,6 +183,7 @@ export function AccountSection({ e, onAddAccount, autoSignIn = 0, autoSignInMeth
       detail = signInUrl ? <div style={{ display: "flex", flexDirection: "column", gap: 8 }}><div style={text(13, MUTED)}>{tr(pageOpened ? "providers.auth.pageOpened" : "providers.auth.openPage")}</div><div style={text(12, MUTED)}>{tr("providers.auth.pasteCode")}</div><div style={{ alignItems: "center", display: "flex", gap: 8 }}>{input}</div>{transcript}</div> : transcript;
       if (!signInUrl) actions = <>{input}{cancel}</>;
     }
+    const copyFailed = copy.failed !== null && (copy.failed === signInUrl || (step?.type === "deviceCode" && copy.failed === step.url));
     const acceptsCallback = flowAcceptsCallback(flow);
     const complete = () => {
       const pasted = callbackUrl.trim();
@@ -197,6 +197,8 @@ export function AccountSection({ e, onAddAccount, autoSignIn = 0, autoSignInMeth
         {signInUrl && !needsConsent(flow) ? <code style={{ ...text(12, MUTED), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", userSelect: "text", minWidth: 0, maxWidth: "100%" }}>{signInUrl}</code> : null}
         {detail}
         <div style={{ alignItems: "center", display: "flex", gap: 8 }}>{actions}</div>
+        {/* The link itself is printed above, ready to select. */}
+        <ErrorLine error={copyFailed ? tr("providers.action.copyFailed") : null} />
         {acceptsCallback ? <ManualCallbackPasteBox value={callbackUrl} busy={act.busy !== null} onChange={setCallbackUrl} onSubmit={complete} /> : null}
         {flow.expiresAt ? <div style={text(12, FAINT)}>{tr("providers.auth.linkExpires", { time: formatAuthClockTime(flow.expiresAt) })}</div> : null}
         {methods.length > 0 ? (
