@@ -218,7 +218,7 @@ final class BotFaceTests: XCTestCase {
     func testTheGuideLeavesTheScanCardOnTheScreen() {
         func face(_ card: CGFloat, _ text: DynamicTypeSize = .large) -> CGFloat? {
             var room = PairingGuideFace.Room(screen: 700)
-            room.measure(cardEnd: card, width: 360, text: text, isDecided: false)
+            room.measure(cardEnd: card, width: 360, text: text, isStart: true, isDecided: false)
             return room.face
         }
         XCTAssertNil(face(0), "Not measured yet")
@@ -231,11 +231,15 @@ final class BotFaceTests: XCTestCase {
 
     func testTheGuideStaysWhileTheSignInCardGrows() {
         var room = PairingGuideFace.Room(screen: 700)
-        room.measure(cardEnd: 590, width: 360, text: .large, isDecided: false)
-        room.measure(cardEnd: 680, width: 360, text: .large, isDecided: true)
+        room.measure(cardEnd: 590, width: 360, text: .large, isStart: true, isDecided: false)
+        room.measure(cardEnd: 680, width: 360, text: .large, isStart: false, isDecided: true)
         XCTAssertEqual(room.face, 96, "The sign-in card shows an error")
-        room.measure(cardEnd: 680, width: 360, text: .xxxLarge, isDecided: true)
+        room.measure(cardEnd: 680, width: 360, text: .xxxLarge, isStart: false, isDecided: true)
         XCTAssertNil(room.face, "The person picked larger text")
+        room.measure(cardEnd: 610, width: 360, text: .xxxLarge, isStart: true, isDecided: true)
+        XCTAssertEqual(room.face, 72, "The error is gone")
+        room.measure(cardEnd: 590, width: 360, text: .xxxLarge, isStart: true, isDecided: true)
+        XCTAssertEqual(room.face, 72, "Nothing new")
     }
 }
 

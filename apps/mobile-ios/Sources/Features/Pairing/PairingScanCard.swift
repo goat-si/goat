@@ -90,6 +90,8 @@ struct PairingScanCard: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if viewModel.isCameraActive {
                         liveCamera
+                            // Where the card is without the camera, so a scan that starts or ends changes nothing above it.
+                            .background(alignment: .top) { tapToScan.fixedSize(horizontal: false, vertical: true).hidden() }
                     } else {
                         tapToScan
                         pasteButton(tone: .secondary)

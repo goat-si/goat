@@ -18,14 +18,17 @@ struct PairingGuideFace: View {
         private(set) var card: CGFloat = 0
         private var width: CGFloat = 0
         private var text: DynamicTypeSize?
+        private var isOfTheStart = false
 
-        /// Once the face is decided, only another page width or text size is news. A sign-in that makes its card taller is not,
-        /// so nothing jumps while the person pairs.
-        mutating func measure(cardEnd: CGFloat, width: CGFloat, text: DynamicTypeSize, isDecided: Bool) {
-            guard !isDecided || width != self.width || text != self.text else { return }
+        /// Once the face is decided, only another page width or text size is news, also while the person scans or pairs. A sign-in
+        /// that makes its card taller is not, so nothing jumps meanwhile. A size decided next to a sign-in is decided again when
+        /// that is over.
+        mutating func measure(cardEnd: CGFloat, width: CGFloat, text: DynamicTypeSize, isStart: Bool, isDecided: Bool) {
+            guard width != self.width || text != self.text || isStart && !(isDecided && isOfTheStart) else { return }
             card = cardEnd
             self.width = width
             self.text = text
+            isOfTheStart = isStart
         }
 
         /// Nil when no size fits.

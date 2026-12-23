@@ -247,8 +247,8 @@ public final class PairingViewModel: Identifiable {
         isFirstConnection = pairingReady && route.routeFor == nil && machines.isEmpty && pairedMachines.isEmpty && pairedMachinesError == nil
     }
 
-    /// Nothing was started or opened on the page yet.
-    var showsOnlyTheStart: Bool { displayedPenView == nil && penError == nil && !isCameraActive && !advancedExpanded }
+    /// No pairing makes the cards above the scan card taller.
+    var showsOnlyTheStart: Bool { displayedPenView == nil && penError == nil }
 
     /// Leaving the screen ends every attempt; a Pen attempt in progress is cancelled (ConnectionsNewRouteScreen.tsx:247-255).
     public func teardown() {

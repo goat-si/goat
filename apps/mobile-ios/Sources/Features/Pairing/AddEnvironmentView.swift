@@ -38,9 +38,9 @@ public struct AddEnvironmentView: View {
                 VStack(spacing: 0) {
                     if let face { PairingGuideFace(viewModel: viewModel, size: face) }
                     AddEnvironmentContent(viewModel: viewModel, onOpenSettings: openSettings, hasFace: face != nil) { card in
-                        guard viewModel.showsOnlyTheStart else { return }
                         room.measure(
-                            cardEnd: card.maxY + Self.contentTop, width: card.width, text: textSize, isDecided: viewModel.isFirstConnection
+                            cardEnd: card.maxY + Self.contentTop, width: card.width, text: textSize,
+                            isStart: viewModel.showsOnlyTheStart, isDecided: viewModel.isFirstConnection
                         )
                     }
                     .padding(.horizontal, 16)

@@ -267,6 +267,38 @@ final class BotFaceOnScreenTests: XCTestCase {
         XCTAssertEqual(picture(), bowed, "Also while the app goes away")
     }
 
+    /// Taps move a failed face again. When the app goes away meanwhile, it comes back with its head down and at rest.
+    func testAFailedFaceTappedBeforeTheAppGoesAwayComesBackSettled() {
+        let face = BotFaceMotionUIView.Face(rig: .goat, seed: "goat", size: 140, state: .failed, paint: .paint(.goat(), size: 140, isDark: false))
+        window.rootViewController = UIViewController()
+        window.makeKeyAndVisible()
+        func added(_ id: UUID) -> BotFaceMotionUIView {
+            let view = BotFaceMotionUIView(face, id: id, hasShaken: true)
+            window.addSubview(view)
+            return view
+        }
+        let settled = added(UUID())
+        let bowed = settled.outlineForTests
+        settled.removeFromSuperview()
+        for (taps, pause) in [(1, 80.0), (3, 120), (6, 90), (4, 450)] {
+            let id = UUID(), first = added(id)
+            for _ in 0..<taps {
+                first.perform(.tap)
+                for _ in 0..<Int(pause / 10) { first.advanceForTests(10) }
+            }
+            first.removeFromSuperview()
+            let back = added(id)
+            for moment in 0..<30 {
+                let now = back.outlineForTests
+                XCTAssertEqual(now.minX, bowed.minX, accuracy: 1, "\(taps) taps, \(moment * 100) ms")
+                XCTAssertEqual(now.minY, bowed.minY, accuracy: 1, "\(taps) taps, \(moment * 100) ms")
+                XCTAssertEqual(now.width, bowed.width, accuracy: 1, "\(taps) taps, \(moment * 100) ms")
+                back.advanceForTests(100)
+            }
+            back.removeFromSuperview()
+        }
+    }
+
     /// A working face that just turned in full would turn again on every return with a new engine.
     func testAFaceThatComesBackDoesNotTurnInFullAgain() throws {
         func turns(_ view: BotFaceMotionUIView, seconds: Double) -> Bool {
@@ -317,38 +349,114 @@ final class BotFaceOnScreenTests: XCTestCase {
 
     // MARK: - The first connection screen
 
-    /// With a camera, as on every phone. The face never pushes the scan card off the screen.
-    func testTheGreetingFaceIsAsLargeAsThePhoneAllows() async {
-        typealias Phone = (name: String, size: CGSize, top: CGFloat, bottom: CGFloat, text: DynamicTypeSize, face: CGFloat?)
-        let phones: [Phone] = [
-            ("SE", CGSize(width: 375, height: 667), 20, 0, .large, nil), ("13 mini", CGSize(width: 375, height: 812), 50, 34, .large, 72),
-            ("17e", CGSize(width: 390, height: 844), 47, 34, .large, 96), ("16", CGSize(width: 393, height: 852), 59, 34, .large, 96),
-            ("17 Pro", CGSize(width: 402, height: 874), 62, 34, .large, 96), ("Air", CGSize(width: 420, height: 912), 68, 34, .large, 96),
-            ("16 Plus", CGSize(width: 430, height: 932), 59, 34, .large, 96), ("17 Pro Max", CGSize(width: 440, height: 956), 62, 34, .large, 96),
-            ("17 Pro Max with large text", CGSize(width: 440, height: 956), 62, 34, .accessibility1, nil),
-        ]
-        for phone in phones {
-            let model = PairingViewModel(
-                client: SpyPairingClient(), identity: .from(infoDictionary: nil, bundleIdentifier: nil), route: .init(intent: .hub),
-                services: PairingServices(
-                    pen: UnattachedPenPairingService(), approvalScan: PairingApprovalScan.notWired, camera: SpyCameraAccess(),
-                    clipboard: SpyClipboard(), hubStore: SpyHubStore(), isNetworkOffline: { false }
-                )
+    private struct Phone {
+        let name: String
+        let size: CGSize
+        let top, bottom: CGFloat
+        static let se = Phone(name: "SE", size: CGSize(width: 375, height: 667), top: 20, bottom: 0)
+        static let mini = Phone(name: "13 mini", size: CGSize(width: 375, height: 812), top: 50, bottom: 34)
+        static let pro = Phone(name: "17 Pro", size: CGSize(width: 402, height: 874), top: 62, bottom: 34)
+    }
+
+    private func pairing(camera: SpyCameraAccess = .init()) -> PairingViewModel {
+        let model = PairingViewModel(
+            client: SpyPairingClient(), identity: .from(infoDictionary: nil, bundleIdentifier: nil), route: .init(intent: .hub),
+            services: PairingServices(
+                pen: UnattachedPenPairingService(), approvalScan: PairingApprovalScan.notWired, camera: camera,
+                clipboard: SpyClipboard(), hubStore: SpyHubStore(), isNetworkOffline: { false }
             )
-            model.accountCard = PairingAccountCard.model(for: PreviewCloudAccountClient(snapshot: .signedOut), appleEntitled: true)
-            window.frame = CGRect(origin: .zero, size: phone.size)
-            let page = UIHostingController(rootView: NavigationStack { AddEnvironmentView(viewModel: model) }
+        )
+        model.accountCard = PairingAccountCard.model(for: PreviewCloudAccountClient(snapshot: .signedOut), appleEntitled: true)
+        return model
+    }
+
+    private func open(_ model: PairingViewModel, on phone: Phone, taller: CGFloat = 0, screen: Screen = .init()) async {
+        window.rootViewController = UIHostingController(
+            rootView: Sized(screen: screen) { NavigationStack { AddEnvironmentView(viewModel: model) } }
                 .environment(\.goatPalette, .light).environment(\.scenePhase, .active).environment(\.workspaceTabActive, true)
-                .dynamicTypeSize(phone.text))
-            window.rootViewController = page
-            page.additionalSafeAreaInsets = UIEdgeInsets(
-                top: phone.top - window.safeAreaInsets.top, left: 0, bottom: phone.bottom - window.safeAreaInsets.bottom, right: 0
-            )
-            window.makeKeyAndVisible()
-            window.layoutIfNeeded()
-            await waitUntilPolled("the page of \(phone.name) is ready") { model.isFirstConnection }
+        )
+        window.makeKeyAndVisible()
+        hold(phone, taller: taller)
+        await waitUntilPolled("the page of \(phone.name) is ready") { model.isFirstConnection }
+        await pass(0.4)
+    }
+
+    /// Gives the window the size of another phone, as a turned phone or a resized window does.
+    private func hold(_ phone: Phone, taller: CGFloat = 0) {
+        window.frame = CGRect(x: 0, y: 0, width: phone.size.width, height: phone.size.height + taller)
+        window.rootViewController?.additionalSafeAreaInsets = .zero
+        window.layoutIfNeeded()
+        window.rootViewController?.additionalSafeAreaInsets = UIEdgeInsets(
+            top: phone.top - window.safeAreaInsets.top, left: 0, bottom: phone.bottom - window.safeAreaInsets.bottom, right: 0
+        )
+        window.layoutIfNeeded()
+    }
+
+    private var greeting: CGFloat? { moving.first?.bounds.width }
+
+    /// With a camera, as on every phone. The face never pushes the scan card off the screen, and a few points more or less do
+    /// not change it.
+    func testTheGreetingFaceIsAsLargeAsThePhoneAllows() async {
+        let phones: [(Phone, CGFloat?)] = [
+            (.se, nil), (.mini, 72), (.init(name: "17e", size: CGSize(width: 390, height: 844), top: 47, bottom: 34), 96),
+            (.init(name: "16", size: CGSize(width: 393, height: 852), top: 59, bottom: 34), 96), (.pro, 96),
+            (.init(name: "Air", size: CGSize(width: 420, height: 912), top: 68, bottom: 34), 96),
+            (.init(name: "16 Plus", size: CGSize(width: 430, height: 932), top: 59, bottom: 34), 96),
+            (.init(name: "17 Pro Max", size: CGSize(width: 440, height: 956), top: 62, bottom: 34), 96),
+        ]
+        for (phone, face) in phones {
+            for taller in [CGFloat(-4), 0, 4] {
+                await open(pairing(), on: phone, taller: taller)
+                XCTAssertEqual(greeting, face, "\(phone.name), \(taller) points taller")
+            }
+        }
+        let large = Screen()
+        large.text = .accessibility1
+        await open(pairing(), on: phones[7].0, screen: large)
+        XCTAssertNil(greeting)
+    }
+
+    /// The page then starts with the live camera, whose card is taller.
+    func testTheGreetingFaceIsThereWhenTheCameraWasAllowedBefore() async {
+        for opensAgain in [false, true] {
+            let model = pairing(camera: .init(status: .granted))
+            if opensAgain { await model.load() }
+            await open(model, on: .pro)
+            XCTAssertTrue(model.isCameraActive)
+            XCTAssertEqual(greeting, 96, "Opened again: \(opensAgain)")
+            let view = moving.first
+            model.cancelScan()
             await pass(0.4)
-            XCTAssertEqual(moving.first?.bounds.width, phone.face, phone.name)
+            XCTAssertEqual(greeting, 96)
+            XCTAssertTrue(moving.first === view, "Nothing moves when the scan is cancelled")
+        }
+    }
+
+    func testTheGreetingFaceIsDecidedWithTheCardOfACameraThatIsOff() async {
+        for status in [CameraPermissionState.denied, .restricted] {
+            await open(pairing(camera: .init(status: status)), on: .pro)
+            XCTAssertEqual(greeting, 96, "\(status)")
+            await open(pairing(camera: .init(status: status)), on: .se)
+            XCTAssertNil(greeting, "\(status)")
+        }
+    }
+
+    func testTheGreetingFaceIsDecidedAgainWhileThePersonScansOrPairs() async {
+        for pairs in [false, true] {
+            let model = pairing(camera: .init(status: .granted)), screen = Screen()
+            await open(model, on: .pro, screen: screen)
+            if pairs { model.penView = .code("123456") }
+            await pass(0.4)
+            XCTAssertEqual(greeting, 96, "Pairs: \(pairs)")
+            screen.text = .accessibility1
+            await waitUntilPolled("large text needs the room. Pairs: \(pairs)") { self.greeting == nil }
+            screen.text = .large
+            await waitUntilPolled("the text is small again. Pairs: \(pairs)") { self.greeting != nil }
+            hold(.se)
+            await waitUntilPolled("the window got smaller. Pairs: \(pairs)") { self.greeting == nil }
+            hold(.pro)
+            model.penView = nil
+            await waitUntilPolled("there is room again. Pairs: \(pairs)") { self.greeting == 96 }
         }
     }
 
@@ -416,6 +524,14 @@ private final class Screen {
     var tabActive = true
     var phase = ScenePhase.active
     var request: BotFaceMotionRequest?
+    var text = DynamicTypeSize.large
+}
+
+private struct Sized<Page: View>: View {
+    let screen: Screen
+    @ViewBuilder let page: Page
+
+    var body: some View { page.dynamicTypeSize(screen.text) }
 }
 
 private struct Changing: View {
