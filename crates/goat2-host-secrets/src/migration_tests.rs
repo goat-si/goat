@@ -230,16 +230,41 @@ fn an_older_version_that_ran_in_between_does_not_lock_the_oauth_key() {
     // The older version found no key it knows and made its own.
     let stray = folder.plaintext(MCP_OAUTH_KEY_NAME);
     std::fs::write(&stray, [1; 32]).unwrap();
-    let key = folder.core().random_record(&oauth_key_record()).unwrap();
+    let mut kept = Vec::new();
+    let key = folder
+        .core()
+        .random_record(&oauth_key_record(), |key| {
+            kept = key.to_vec();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(kept, SEAL_KEY);
     assert_eq!(key.expose().as_slice(), SEAL_KEY);
     assert!(!stray.exists());
     folder.has_every_value();
 
-    // Without a sealed key it is still never taken in.
+    // Without a sealed key a new one is made; the plaintext is not taken in. It stays until what it
+    // sealed was dealt with.
     std::fs::write(&stray, [1; 32]).unwrap();
     std::fs::remove_file(folder.dir.join(format!("{MCP_OAUTH_KEY_NAME}.vault"))).unwrap();
-    assert!(folder.core().random_record(&oauth_key_record()).is_err());
+    let refused = |_: &[u8]| Err(VaultError::Storage);
+    let core = folder.core();
+    assert!(core.random_record(&oauth_key_record(), refused).is_err());
     assert!(stray.exists());
+    let made = core.random_record(&oauth_key_record(), |_| Ok(())).unwrap();
+    assert_ne!(made.expose().as_slice(), [1; 32]);
+    assert!(!stray.exists());
+}
+
+#[test]
+fn a_rotation_keeps_records_this_version_does_not_know() {
+    let folder = Folder::old();
+    let vault = folder.open().unwrap();
+    let newer = folder.dir.join("something-newer.vault");
+    std::fs::write(&newer, b"sealed by a newer version").unwrap();
+    vault.rotate_master_key().unwrap();
+    assert!(newer.exists());
+    assert_eq!(folder.keyring.keys.lock().unwrap().len(), 2, "with its key");
 }
 
 #[test]

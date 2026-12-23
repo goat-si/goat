@@ -316,6 +316,76 @@ fn a_plaintext_seal_key_is_sealed_and_every_old_record_still_opens() {
     }
 }
 
+/// The previous release on a folder this version already sealed: it makes a plaintext key.
+fn older_release(secrets: &Arc<FileSecretStore>) -> McpOAuthTokenStore {
+    let key = *b"CANARY-key-an-older-release-made";
+    secrets.create(MCP_OAUTH_KEY_NAME, &key).unwrap();
+    McpOAuthTokenStore::with_secret_store_and_keychain(secrets.clone(), Some(key))
+}
+
+#[test]
+fn a_first_sign_in_on_an_older_release_does_not_lock_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(FileSecretStore::open(dir.path().join("secrets")).unwrap());
+    let keyring = FakeKeyring::default();
+    // The vault is there for another secret; MCP OAuth was never used.
+    let vault = VaultCore::new(secrets.directory().unwrap(), keyring.keys().unwrap());
+    let held = vault.hold().unwrap();
+    drop(vault.unlock_to_write(&held).unwrap());
+    drop(held);
+
+    let older = older_release(&secrets);
+    older.save(&record("linear")).unwrap();
+    older.save_sealed_connector_secret("gmail", b"x").unwrap();
+    for restart in 0..2 {
+        let store = McpOAuthTokenStore::with_keys(secrets.clone(), None, keyring.keys());
+        // Signed out rather than locked, also for the server the older release signed in to.
+        assert_eq!(store.load("linear").unwrap().is_some(), restart == 1);
+        assert!(
+            store
+                .load_sealed_connector_secret("gmail")
+                .unwrap()
+                .is_none()
+        );
+        store.save(&record("linear")).unwrap();
+        assert_eq!(store.indexed_servers().unwrap(), ["linear"]);
+        assert!(!store.is_locked());
+        assert!(secrets.get(MCP_OAUTH_KEY_NAME).unwrap().is_none());
+        store.save(&record("notion")).unwrap();
+        assert!(store.remove("notion").unwrap());
+    }
+}
+
+#[test]
+fn an_older_release_beside_a_sealed_key_costs_only_what_it_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(FileSecretStore::open(dir.path().join("secrets")).unwrap());
+    let keyring = FakeKeyring::default();
+    let store = McpOAuthTokenStore::with_keys(secrets.clone(), None, keyring.keys());
+    store
+        .save_sealed_connector_secret("gmail", b"ours")
+        .unwrap();
+    let older = older_release(&secrets);
+    older.save(&record("linear")).unwrap();
+    for _restart in 0..2 {
+        let store = McpOAuthTokenStore::with_keys(secrets.clone(), None, keyring.keys());
+        let connector = store.load_sealed_connector_secret("gmail").unwrap();
+        assert_eq!(connector.unwrap().as_slice(), b"ours");
+        assert!(store.load("linear").unwrap().is_none());
+        store.save(&record("notion")).unwrap();
+        assert!(store.remove("notion").unwrap());
+    }
+
+    // With sign-ins of our own the older release locks itself; ours all stay.
+    store.save(&record("notion")).unwrap();
+    let older = older_release(&secrets);
+    assert!(older.save(&record("linear")).is_err());
+    let store = McpOAuthTokenStore::with_keys(secrets.clone(), None, keyring.keys());
+    assert!(store.load("notion").unwrap().as_ref() == Some(&record("notion")));
+    assert_eq!(store.indexed_servers().unwrap(), ["notion"]);
+    assert!(secrets.get(MCP_OAUTH_KEY_NAME).unwrap().is_none());
+}
+
 #[test]
 fn without_a_usable_key_nothing_is_saved_and_no_key_file_appears() {
     let dir = tempfile::tempdir().unwrap();

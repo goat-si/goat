@@ -207,9 +207,10 @@ pub(crate) fn finish_rotation(vault: &mut Unlocked<'_>) -> Result<(), VaultError
             continue;
         }
         let Some(record) = record_for_sealed(&name, &entries) else {
-            // Sealed by a create that never finished: no one was told it exists. With the whole
-            // index gone it could be any record, so it stays.
-            if index_exists(vault.core.dir()) {
+            // A managed value whose create never finished: no one was told it exists. With the
+            // whole index gone it could be any of them, and another name is a newer version's, so
+            // those stay.
+            if name.starts_with(VALUE_KEY_PREFIX) && index_exists(vault.core.dir()) {
                 vault.drop_record(&name)?;
             } else {
                 unreadable += 1;

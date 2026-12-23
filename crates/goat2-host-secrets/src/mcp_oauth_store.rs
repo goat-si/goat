@@ -34,7 +34,12 @@ use crate::keyring::{VaultKeys, default_keys};
 use crate::mcp_oauth_sealed::{SealedMcpOAuthStore, sealing_json};
 use crate::migration::oauth_key_record;
 use crate::store::{FileSecretStore, SecretStore, StoreError};
+use crate::vault::VaultError;
 use crate::vault::records::{RECORD_SUFFIX, VaultCore};
+
+mod injected_key;
+mod older_version;
+use injected_key::take_keychain_master_key_from_env;
 
 /// Store name of the sealing key.
 pub const MCP_OAUTH_KEY_NAME: &str = "mcp-oauth-seal-key";
@@ -52,6 +57,9 @@ const SEAL_VERSION: u8 = 1;
 const AAD_DOMAIN: &[u8] = b"goat2-mcp-oauth-record-v1\0";
 const REVOKE_AAD_DOMAIN: &[u8] = b"goat2-mcp-oauth-revoke-v1\0";
 const INDEX_AAD: &[u8] = b"goat2-mcp-oauth-index-v1\0";
+/// Prefix of every sealed connector secret.
+const CONNECTOR_PREFIX: &str = "sealed-";
+const CONNECTOR_AAD_DOMAIN: &[u8] = b"goat2-connector-vault-v1:";
 
 /// How GOAT authenticates its client at the token endpoint.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -437,6 +445,34 @@ fn revoke_aad_for(id: &str) -> Vec<u8> {
     aad
 }
 
+fn connector_aad_for(slot_key: &str) -> Vec<u8> {
+    let mut aad = CONNECTOR_AAD_DOMAIN.to_vec();
+    aad.extend_from_slice(slot_key.as_bytes());
+    aad
+}
+
+/// Opens what [McpOAuthTokenStore::seal_with] sealed under `aad`.
+fn open_sealed(
+    key: &LessSafeKey,
+    aad: Vec<u8>,
+    sealed: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, StoreError> {
+    if sealed.len() < 1 + NONCE_LEN || sealed[0] != SEAL_VERSION {
+        return Err(corrupt());
+    }
+    let mut nonce = [0u8; NONCE_LEN];
+    nonce.copy_from_slice(&sealed[1..1 + NONCE_LEN]);
+    let mut body = Zeroizing::new(sealed[1 + NONCE_LEN..].to_vec());
+    let plain = key
+        .open_in_place(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(aad),
+            &mut body,
+        )
+        .map_err(|_| corrupt())?;
+    Ok(Zeroizing::new(plain.to_vec()))
+}
+
 /// A record's store name exactly: the prefix and 64 lowercase hex digits.
 fn is_record_name(name: &str) -> bool {
     name.strip_prefix(MCP_OAUTH_RECORD_PREFIX)
@@ -582,9 +618,14 @@ impl McpOAuthTokenStore {
         }
         let bytes = match &self.sealing_key {
             SealingKey::Vault(vault) => {
-                let key = vault.random_record(&oauth_key_record()).map_err(|error| {
-                    StoreError::Locked(format!("the MCP OAuth key is {}", error.kind()))
-                })?;
+                let key = vault
+                    .random_record(&oauth_key_record(), |key| {
+                        older_version::set_aside_what_does_not_open(self.secrets.as_ref(), key)
+                            .map_err(|_| VaultError::Storage)
+                    })
+                    .map_err(|error| {
+                        StoreError::Locked(format!("the MCP OAuth key is {}", error.kind()))
+                    })?;
                 Zeroizing::new(key.expose().clone())
             }
             SealingKey::Unavailable => {
@@ -610,10 +651,9 @@ impl McpOAuthTokenStore {
         plaintext: &[u8],
     ) -> Result<(), StoreError> {
         self.ensure_unlocked()?;
-        let mut aad = b"goat2-connector-vault-v1:".to_vec();
-        aad.extend_from_slice(slot_key.as_bytes());
-        let sealed = self.seal_with(aad, plaintext.to_vec())?;
-        self.secrets.set(&format!("sealed-{slot_key}"), &sealed)
+        let sealed = self.seal_with(connector_aad_for(slot_key), plaintext.to_vec())?;
+        self.secrets
+            .set(&format!("{CONNECTOR_PREFIX}{slot_key}"), &sealed)
     }
 
     /// Opens a sealed connector vault secret (`sealed-<slot_key>`).
@@ -622,12 +662,11 @@ impl McpOAuthTokenStore {
         slot_key: &str,
     ) -> Result<Option<Zeroizing<Vec<u8>>>, StoreError> {
         self.ensure_unlocked()?;
-        let Some(sealed) = self.secrets.get(&format!("sealed-{slot_key}"))? else {
+        let Some(sealed) = self.sealed_item(&format!("{CONNECTOR_PREFIX}{slot_key}"))? else {
             return Ok(None);
         };
-        let mut aad = b"goat2-connector-vault-v1:".to_vec();
-        aad.extend_from_slice(slot_key.as_bytes());
-        self.open_with(aad, &sealed).map(Some)
+        self.open_with(connector_aad_for(slot_key), &sealed)
+            .map(Some)
     }
 
     fn key(&self) -> Result<&LessSafeKey, StoreError> {
@@ -674,21 +713,17 @@ impl McpOAuthTokenStore {
 
     /// Opens what [Self::seal_with] sealed under `aad`.
     fn open_with(&self, aad: Vec<u8>, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, StoreError> {
-        let key = self.key()?;
-        if sealed.len() < 1 + NONCE_LEN || sealed[0] != SEAL_VERSION {
-            return Err(corrupt());
+        open_sealed(self.key()?, aad, sealed)
+    }
+
+    /// A stored item, read once the key is there: getting the key can move the item aside
+    /// ([older_version]). An absent item needs no key.
+    fn sealed_item(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        if self.secrets.get(name)?.is_none() {
+            return Ok(None);
         }
-        let mut nonce = [0u8; NONCE_LEN];
-        nonce.copy_from_slice(&sealed[1..1 + NONCE_LEN]);
-        let mut body = Zeroizing::new(sealed[1 + NONCE_LEN..].to_vec());
-        let plain = key
-            .open_in_place(
-                Nonce::assume_unique_for_key(nonce),
-                Aad::from(aad),
-                &mut body,
-            )
-            .map_err(|_| corrupt())?;
-        Ok(Zeroizing::new(plain.to_vec()))
+        self.key()?;
+        self.secrets.get(name)
     }
 
     /// Seals `record` under its canonical storage key (`server` or `server#account-<id>`).
@@ -712,7 +747,7 @@ impl McpOAuthTokenStore {
 
     /// The index; empty when there is none yet (records saved before it existed are not in it).
     fn read_index(&self) -> Result<BTreeSet<String>, StoreError> {
-        match self.secrets.get(MCP_OAUTH_INDEX_NAME)? {
+        match self.sealed_item(MCP_OAUTH_INDEX_NAME)? {
             None => Ok(BTreeSet::new()),
             Some(sealed) => {
                 let plain = self.open_with(INDEX_AAD.to_vec(), &sealed)?;
@@ -735,7 +770,7 @@ impl McpOAuthTokenStore {
     /// be read (#5822).
     pub fn load(&self, server: &str) -> Result<Option<McpOAuthRecord>, StoreError> {
         let _index = self.lock_index();
-        let Some(sealed) = self.secrets.get(&record_name(server))? else {
+        let Some(sealed) = self.sealed_item(&record_name(server))? else {
             return Ok(None);
         };
         let record = self.unseal(server, &sealed)?;
@@ -944,29 +979,6 @@ impl McpOAuthTokenStore {
         out.sort_by_key(|e| (e.next_retry_at_ms, e.created_at_ms));
         Ok(out)
     }
-}
-
-/// Reads an optional 64-hex-char (32-byte) OS keychain master key from
-/// `GOAT2_KEYCHAIN_MASTER_KEY_HEX` once at host startup and scrubs the variable immediately.
-/// Returns `Ok(None)` when unset, `Ok(Some(key))` when valid, or `Err(())` when present but
-/// malformed so callers can lock fail-closed instead of silently falling back to a file key.
-fn take_keychain_master_key_from_env() -> Result<Option<[u8; 32]>, ()> {
-    let Ok(raw) = std::env::var("GOAT2_KEYCHAIN_MASTER_KEY_HEX") else {
-        return Ok(None);
-    };
-    // SAFETY: called during host bootstrap before spawning child processes; env_scrub also strips it.
-    unsafe {
-        std::env::remove_var("GOAT2_KEYCHAIN_MASTER_KEY_HEX");
-    }
-    let hex = raw.trim();
-    if hex.len() != 64 {
-        return Err(());
-    }
-    let mut out = [0u8; 32];
-    for i in 0..32 {
-        out[i] = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).map_err(|_| ())?;
-    }
-    Ok(Some(out))
 }
 
 #[cfg(test)]

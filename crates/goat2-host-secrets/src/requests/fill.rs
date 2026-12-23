@@ -625,6 +625,8 @@ impl SecretRequests {
     /// still exist or be in use, so the caller tries again: a deletion failed, a fill holds the
     /// value, or an answer to this request is still being stored. A fill or answer in progress
     /// cannot bring the value back once this has removed it.
+    /// `Ok(false)` can also mean the value was already handed to its one use. An answer that arrives
+    /// after this call is stored as usual, so close the request in the ledger first.
     pub fn discard_answer(
         &self,
         thread_id: &ThreadId,

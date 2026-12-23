@@ -43,7 +43,7 @@ pub(crate) const VALUE_KEY_PREFIX: &str = "managed-secret-";
 pub const MAX_MANAGED_SECRETS: usize = 1024;
 
 /// Metadata index schema persisted to `<data_dir>/secrets/managed-secrets.json`.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct VaultIndexFile {
     #[serde(default)]
@@ -369,11 +369,12 @@ impl ManagedSecretsVault {
                 rotated_at: None,
                 last_used_at: None,
             };
+            let before = index.clone();
             index.entries.push(entry.clone());
             self.core.unlock_to_write(&held)?.replace_record(
                 &managed_record(&entry),
                 input.value.as_str().as_bytes(),
-                || self.write_index(&index),
+                || self.change_index(&before, &index),
             )?;
             Ok(entry)
         })
@@ -392,6 +393,7 @@ impl ManagedSecretsVault {
         blocking(|| {
             let held = self.core.hold()?;
             let mut index = self.read_index()?;
+            let before = index.clone();
             let entry = index
                 .entries
                 .iter_mut()
@@ -402,7 +404,7 @@ impl ManagedSecretsVault {
             self.core.unlock_to_write(&held)?.replace_record(
                 &managed_record(&updated),
                 value.as_str().as_bytes(),
-                || self.write_index(&index),
+                || self.change_index(&before, &index),
             )?;
             Ok(updated)
         })
@@ -414,7 +416,8 @@ impl ManagedSecretsVault {
         let id = validate_id(id)?;
 
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let held = self.core.hold()?;
+        // Waiting for another process may block.
+        let held = blocking(|| self.core.hold())?;
         let mut index = self.read_index()?;
 
         let pos = index
@@ -432,6 +435,18 @@ impl ManagedSecretsVault {
 
     fn read_index(&self) -> Result<VaultIndexFile, VaultError> {
         read_index_file(&self.index_path)
+    }
+
+    /// Writes `index`; when that fails, even after the file was replaced, `before` goes back like
+    /// the value does.
+    fn change_index(
+        &self,
+        before: &VaultIndexFile,
+        index: &VaultIndexFile,
+    ) -> Result<(), VaultError> {
+        self.write_index(index).inspect_err(|_| {
+            let _ = self.write_index(before);
+        })
     }
 
     fn write_index(&self, index: &VaultIndexFile) -> Result<(), VaultError> {

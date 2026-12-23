@@ -349,35 +349,37 @@ impl VaultCore {
         })
     }
 
-    /// This record's 32 random bytes, made on first use. An older GOAT that ran here since makes a
-    /// plaintext one of its own; the sealed one stays in use and the other is deleted unread.
+    /// This record's 32 random bytes, made on first use. An older GOAT that ran here since the
+    /// migration left a plaintext one of its own. That one is deleted unread, once
+    /// `before_delete` has dealt with what it sealed; it gets the bytes that stay in use.
     pub(crate) fn random_record(
         &self,
         record: &RecordRef,
+        before_delete: impl FnOnce(&[u8]) -> Result<(), VaultError>,
     ) -> Result<HostSecret<Vec<u8>>, VaultError> {
         blocking(|| {
             let _held = self.hold()?;
             let unlocked = self.unlock(true)?.ok_or(VaultError::Unavailable)?;
-            if let Some(existing) = unlocked.open_sealed_record(record)?
-                && !existing.expose().is_empty()
-            {
-                if migration::plaintext_path(&self.dir, &record.name).exists() {
-                    tracing::warn!(
-                        record = record.name,
-                        "an older version's plaintext key was deleted; the sealed one stays in use"
-                    );
-                    if migration::remove_plaintext(&self.dir, &record.name).is_err() {
-                        tracing::warn!("that plaintext key could not be deleted");
-                    }
+            let existing = unlocked.open_sealed_record(record)?;
+            let value = match existing.filter(|value| !value.expose().is_empty()) {
+                Some(value) => value,
+                None => {
+                    let key = VaultMasterKey::random().ok_or(VaultError::Unavailable)?;
+                    unlocked.seal_record(record, key.expose_master_key())?;
+                    unlocked
+                        .open_sealed_record(record)?
+                        .ok_or(VaultError::Storage)?
                 }
-                return Ok(existing);
+            };
+            if migration::plaintext_path(&self.dir, &record.name).exists() {
+                before_delete(value.expose())?;
+                migration::remove_plaintext(&self.dir, &record.name)?;
+                tracing::warn!(
+                    record = record.name,
+                    "an older version's plaintext key was deleted; it was not used"
+                );
             }
-            self.refuse_plaintext_beside(record)?;
-            let key = VaultMasterKey::random().ok_or(VaultError::Unavailable)?;
-            unlocked.seal_record(record, key.expose_master_key())?;
-            unlocked
-                .open_sealed_record(record)?
-                .ok_or(VaultError::Storage)
+            Ok(value)
         })
     }
 
