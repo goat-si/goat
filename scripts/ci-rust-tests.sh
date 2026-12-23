@@ -6,7 +6,7 @@
 # usage: scripts/ci-rust-tests.sh <shard> [--print]
 #   core              goat2-contracts, goat2-memory, goat2-mesh, goat2-control, goat2-thread-store, goat2-repo-map, then every other
 #                     workspace crate that is not goat2-host, goat2-host-*, goat2-engine-* or in HOST_BIN_CRATES
-#                     (goat2-client-*, the mobile goat2-pen-rs bridge, ...; all their targets, doc tests included)
+#                     (goat2-client-*, goat2-mobile-transport, ...; all their targets, doc tests included)
 #   engines           every goat2-engine-* crate (all targets, doc tests included)
 #   host-crates       every goat2-host-* crate split out of goat2-host (all targets, doc tests included)
 #   host-lib          goat2-host library unit tests

@@ -197,16 +197,3 @@ export function hubLinkWarningLabel(
     ? null
     : text.deviceWarning(formatLinkBytes(traffic.warning.thresholdBytes));
 }
-
-/** The hub-wide warning: every Child together passed the Home's per-hub threshold. */
-export function hubRelayWarningLabel(
-  warning: OpenCodexHubRelayWarning | null,
-  text: HubLinkText = ENGLISH_LINK_TEXT,
-): string | null {
-  return warning === null
-    ? null
-    : text.relayWarning(
-        formatLinkBytes(warning.relayBytes),
-        formatLinkBytes(warning.thresholdBytes),
-      );
-}

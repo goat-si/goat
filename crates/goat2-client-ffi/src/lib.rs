@@ -7,7 +7,7 @@
 //! JavaScript wire's silence watchdog and the socket governor keep counting the socket as alive.
 //!
 //! This crate is the one Rust library the app links ("megazord"); later mobile Rust surfaces join it. Bindings:
-//! `apps/mobile/modules/goat-pen-rs/scripts/generate-bindings.sh`.
+//! `native/goat-pen-rs/scripts/generate-bindings.sh`.
 //!
 //! P12-9 adds the socket ingress: the phone's reader thread passes every raw host frame to
 //! [ClientCoreEngine::classify_and_ingest_raw], which keeps routed `text_append` deltas in Rust (see `raw_ingress`),

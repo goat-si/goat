@@ -3,7 +3,6 @@ import {
   localChildThreadId,
   type BotRemoteWork,
   type BotThreadRow,
-  type BotWorkResult,
   type ChannelChildWork,
   type ChannelTaskId,
   type ChannelTaskChip,
@@ -13,41 +12,6 @@ import {
 } from "@goat2/contracts";
 
 import { goatBotTaskWait } from "./activity.ts";
-
-export function newestBotTaskSummary(
-  listed: Extract<BotThreadRow, { kind: "task" }>["task"] | undefined,
-  work: BotWorkResult | undefined,
-) {
-  if (!work || !listed) return listed;
-  const found = work.task.state === "known" ? work.task.row.task : work.task.task;
-  if (listed.taskId !== found.taskId) return listed;
-  if (found.version !== undefined && listed.version !== undefined)
-    return found.version > listed.version ? found : listed;
-  const generation = (found.generation ?? 1) - (listed.generation ?? 1);
-  return generation > 0 ||
-    (generation === 0 && Date.parse(found.updatedAt) > Date.parse(listed.updatedAt))
-    ? found
-    : listed;
-}
-
-/** A list refresh and the by-id lookup can arrive in either order, especially on retry. */
-export function botTaskAttemptEvidence(
-  work: BotWorkResult | undefined,
-  task: Extract<BotThreadRow, { kind: "task" }>["task"] | undefined,
-) {
-  if (work?.attemptEvidence === undefined || task === undefined) return null;
-  const found = work.task.state === "known" ? work.task.row.task : work.task.task;
-  if (
-    found.taskId !== task.taskId ||
-    (found.generation ?? 1) !== (task.generation ?? 1) ||
-    found.status !== task.status ||
-    (found.version !== undefined && task.version !== undefined
-      ? found.version !== task.version
-      : found.updatedAt !== task.updatedAt)
-  )
-    return null;
-  return { ...work.attemptEvidence, worker: work.approvalObservation?.worker };
-}
 
 export interface BotWorkTask {
   readonly row: Extract<BotThreadRow, { readonly kind: "task" }>;
@@ -66,16 +30,6 @@ export interface BotWorkTask {
   /** Threads it launched on other machines; resolveRemoteBotWork says which can be opened. */
   readonly remote: ReadonlyArray<BotRemoteWork>;
   readonly truncated: boolean;
-}
-
-/** Keep the current list's workers when a by-id lookup adds its capped details. */
-export function mergeBotRemoteWorkers(
-  current: ReadonlyArray<BotRemoteWork>,
-  lookup: ReadonlyArray<BotRemoteWork>,
-) {
-  return [
-    ...new Map([...current, ...lookup].map((worker) => [worker.childWorkId, worker])).values(),
-  ];
 }
 
 export function groupBotWork(
@@ -190,31 +144,4 @@ export function botHomeWork(
   for (const task of work.inProgress) (waits(task) ? waiting : running).push(task);
   for (const task of work.done) (waits(task) ? waiting : finished).push(task);
   return { running: newestFirst(running), waiting: newestFirst(waiting), finished };
-}
-
-/** A refusal that reading again cannot change, so no retry is offered for it. */
-export function accessDenied(failure: unknown): boolean {
-  return (
-    typeof failure === "object" &&
-    failure !== null &&
-    (failure as { readonly _tag?: unknown })._tag === "EnvironmentAuthorizationError"
-  );
-}
-
-/**
- * The thread a listed task is, when the task is its own thread: a host without ledger tasks (GOAT 2's
- * channel.listBotThreads) lists each thread a bot started as a task named by that thread's id, with
- * the thread as its coding row. Such a task has no task screen and no task-scoped chat, so opening it
- * opens the thread. Null for a ledger task, whose id never names a thread.
- */
-export function goatBotTaskOwnThread(
-  rows: ReadonlyArray<BotThreadRow>,
-  taskId: ChannelTaskId,
-): { readonly environmentId: EnvironmentId; readonly threadId: ThreadId } | null {
-  for (const row of rows) {
-    // Different brands of one id: the task is named by its thread.
-    if (row.kind === "coding" && row.taskId === taskId && (row.threadId as string) === taskId)
-      return { environmentId: row.environmentId, threadId: row.threadId };
-  }
-  return null;
 }

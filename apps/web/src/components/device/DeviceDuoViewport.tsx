@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { loadDuoViewer, type createPhoneInteraction, type DeviceModelSource, type DuoViewer } from "~/features/phone";
 import { createCanvasFrameSink } from "~/device/frame.ts";
 import type { DeviceScreenSize, DeviceStreamClient } from "~/device/stream.ts";
-import { createDuoPinch } from "@goat2/client-runtime/device/duo-control";
+import { createDuoPinch } from "@goat2/client/runtime/device/duoControl";
 import { mountDeviceViewer } from "./mountDeviceViewer";
 
 const duoSourceCanvasKeys = new WeakMap<HTMLCanvasElement, number>();

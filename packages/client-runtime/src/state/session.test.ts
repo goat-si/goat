@@ -49,7 +49,6 @@ import { createCommandPermissions } from "./commandPermissions.ts";
 import { resolveFilesystemReadAccess } from "./filesystem.ts";
 import { reconcileGoat2PhoneScopes } from "../goat2/phonePolicy.ts";
 import { createEnvironmentSessionAtoms, sessionDeniesScope } from "./session.ts";
-import { resolveUsageAccess } from "./usageAccess.ts";
 
 const TARGET = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("environment-1"),
@@ -317,19 +316,7 @@ describe("environment session state", () => {
           ),
         ).toBeNull();
 
-        // Real resolveUsageAccess and commandPermissions (serverRefreshProviders) both succeed.
-        expect(
-          resolveUsageAccess({
-            connectionPhase: "connected",
-            session: settled.value,
-            hasSessionError: false,
-          }),
-        ).toEqual({
-          canReadDiagnostics: true,
-          isPending: false,
-          error: null,
-        });
-
+        // The real commandPermissions (serverRefreshProviders) succeeds.
         const refreshPermissions = createCommandPermissions(
           runtime,
           WS_METHODS.serverRefreshProviders,

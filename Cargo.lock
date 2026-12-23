@@ -3631,17 +3631,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "goat2-pen-rs"
-version = "0.0.0"
-dependencies = [
- "goat2-client-ffi",
- "goat2-contracts",
- "goat2-mobile-transport",
- "serde_json",
- "zstd",
-]
-
-[[package]]
 name = "goat2-pen-store"
 version = "0.0.0"
 dependencies = [

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Surface parity gates for GOAT 2's four runtimes (Rust host, Go Pen 2, Electron/Web, Expo Mobile). Devlog:
+// Surface parity gates for GOAT 2's runtimes (Rust host, Go Pen 2, Electron/Web). Devlog:
 // docs/design/devlog/2026-12-11-surface-parity-gates.md. Manifest: scripts/surface-parity.json. Node built-ins only.
 //
 //   pnpm check:parity                              every gate; paired diff against the merge base with origin/goat2
@@ -7,7 +7,7 @@
 //   node scripts/check-surface-parity.ts --no-diff                     the four static gates only
 //
 // Gates: (1) shared-core symbols are declared once, in @goat2/client; (2) every ClientFrame and HostFrame operation is
-// implemented or classified on desktop, web, hosted and mobile; (3) a change to one side of a paired domain changes a
+// implemented or classified on desktop, web and hosted; (3) a change to one side of a paired domain changes a
 // counterpart or carries "Parity-Waiver: <domain>: <reason>" (commit message, PR description via PARITY_PR_BODY, or an
 // added line); (4) golden vector files are registered with the runtime tests that read them, and copies stay in sync;
 // (5) switches marked "// parity:exhaustive <Union>" end in assertNever or exhaustiveDefault.

@@ -1,5 +1,5 @@
-import type { DeviceHubAccess } from "@goat2/client-runtime/device/hub-access";
-import { withDeviceHubQuery } from "@goat2/client-runtime/device/hub-access";
+import type { DeviceHubAccess } from "@goat2/client/runtime/device/hubAccess";
+import { withDeviceHubQuery } from "@goat2/client/runtime/device/hubAccess";
 import { isRecord } from "~/lib/records.ts";
 
 export type AndroidFoldPosture = "closed" | "opened";

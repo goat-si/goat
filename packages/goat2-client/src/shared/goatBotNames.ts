@@ -11,11 +11,4 @@ export function generatedBotName(members: ReadonlyArray<{ readonly name: string 
   }
 }
 
-/** Whether a name is one generatedBotName gives, so the bot still waits for a real one. */
-export function isGeneratedBotName(name: string): boolean {
-  if (name === generatedName(1)) return true;
-  const number = Number(name.slice(BASE.length + 1));
-  return Number.isSafeInteger(number) && number >= 2 && generatedName(number) === name;
-}
-
 export { GOAT_BOT_TEMPLATES, goatBotTemplate } from "./goatBotTemplates.ts";

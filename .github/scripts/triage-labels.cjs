@@ -36,7 +36,7 @@ const LABELS = Object.freeze([
   { name: "priority: P3", group: "priority", color: "c5def5", description: "Low: polish, a large or experimental feature, an RFC or a roadmap item" },
   area("area:web", "Web client (also inside desktop)"),
   area("area:desktop", "Electron desktop shell"),
-  area("area:mobile", "React Native iOS/Android app"),
+  area("area:mobile", "Native iOS and Android apps"),
   area("area:host", "GOAT 2 host: Rust host crates, store, engines wiring and host API"),
   area("area:server", "GOAT server: orchestration, WebSocket, persistence", { auto: false }),
   area("area:pen", "Pen relay and mesh"),
@@ -104,11 +104,11 @@ const SCOPE_AREAS = Object.freeze({
 const AREA_PATH_RULES = Object.freeze([
   [/^\.github\/workflows\/(?:goat2-(?:release|promote|rollback|windows-release)|goat-nightly|web-app-deploy)\.yml$/, ["area:release"]],
   [/^scripts\/(?:release\/|goat2-release)/, ["area:release"]],
-  [/^docs\/(?:RELEASE\.md$|operations\/(?:mobile-testflight|stable-promotion))/, ["area:release"]],
+  [/^docs\/(?:RELEASE\.md$|operations\/stable-promotion)/, ["area:release"]],
   [/^apps\/chrome-extension\/store-assets\//, ["area:marketing"]],
   [/^(?:\.github|scripts|tools)\//, ["area:ci"]],
-  [/^apps\/mobile\/modules\/goat-pen[^/]*\//, ["area:mobile", "area:pen"]],
-  [/^(?:apps\/mobile|crates\/goat2-(?:mobile-transport|client-ffi))\//, ["area:mobile"]],
+  [/^native\/goat-pen-rs\//, ["area:mobile", "area:pen"]],
+  [/^(?:apps\/mobile-(?:ios|android)|native|crates\/goat2-(?:mobile-transport|client-ffi))\//, ["area:mobile"]],
   [/^apps\/desktop\//, ["area:desktop"]],
   [/^(?:apps\/(?:web|chrome-extension)|packages\/(?:provider-icons|motion|browser-core))\//, ["area:web"]],
   [/^(?:pen|packages\/pen-protocol|crates\/goat2-(?:pen-[^/]+|mesh|host-mesh|host-peer))\//, ["area:pen"]],
@@ -150,7 +150,7 @@ const OS_PATH_RULES = Object.freeze([
   [/(?:^|[/_.-])(?:macos|darwin|mac)(?:[/_.-]|$)/i, "os:macos"],
   [/(?:^|[/_.-])linux(?:[/_.-]|$)|\.service$/i, "os:linux"],
   [/(?:^|[/_.-])ios(?:[/_.-]|$)/i, "os:ios"],
-  [/(?:^|[/_.-])android(?:[/_.-]|$)|^apps\/mobile\/.*\.kts?$/i, "os:android"],
+  [/(?:^|[/_.-])android(?:[/_.-]|$)|^apps\/mobile-android\//i, "os:android"],
 ]);
 
 const OS_TITLE_RULES = Object.freeze([

@@ -16,14 +16,10 @@ const MIN_REASON_LENGTH = 12;
 
 /** Modules that read assistant replies, forge bodies, file and attachment previews, channel messages or paths. */
 const SCOPE_DIRS = [
-  "apps/mobile/src/features/threads/",
-  "apps/mobile/src/features/conversation-find/",
   "packages/goat2-client/src/shared/",
   "packages/goat2-client/src/genui/",
 ];
 const SCOPE_FILES = new Set([
-  "apps/mobile/src/lib/markdownDocument.ts",
-  "apps/mobile/src/native/codeBlockMarkdown.ts",
   "apps/web/src/proposedPlan.ts",
   "apps/web/src/speech/markdownToSpeech.ts",
   "apps/web/src/bot-home/botChatText.ts",
@@ -38,7 +34,6 @@ export function isRegexLinearSource(file: string): boolean {
   if (!/\.tsx?$/u.test(file) || /\.d\.ts$|\.(?:test|spec|stories)\.|\/__tests__\/|\/node_modules\//u.test(file)) return false;
   const base = NodePath.posix.basename(file);
   if (SCOPE_FILES.has(file) || SCOPE_DIRS.some((dir) => file.startsWith(dir))) return true;
-  if (NodePath.posix.dirname(file) === "apps/mobile/src/native" && /markdown/iu.test(base)) return true;
   if (file.startsWith("apps/web/src/") && /markdown|find/iu.test(base)) return true;
   return NodePath.posix.dirname(file) === "packages/shared/src" && SHARED_TEXT_NAME.test(base);
 }

@@ -36,7 +36,7 @@ Opening a PR for a bug you hit does not require prior permission. Opening an iss
 - Fill every section of [`.github/PULL_REQUEST_TEMPLATE.md`](./.github/PULL_REQUEST_TEMPLATE.md) (`Summary`, `Verification`, `Checklist`).
 - **Evidence, not assertions:** list the exact commands you ran and their results. Claims like `"tested"` or `"CI passes"` without commands and outcomes are not evidence. Never report an unrun suite as passing.
 - **Focused regression coverage:** behavior changes in `crates/`, `apps/`, `packages/`, or `pen/` should include focused regression tests near the changed subsystem.
-- **Screenshots:** if a PR changes UI in `apps/web/`, `apps/desktop/`, or `apps/mobile/`, drag screenshots into the PR description — never commit screenshot images to the branch.
+- **Screenshots:** if a PR changes UI in `apps/web/`, `apps/desktop/`, `apps/mobile-ios/`, or `apps/mobile-android/`, drag screenshots into the PR description — never commit screenshot images to the branch.
 - **Security-boundary surfaces:** changes touching authentication, credential/secret handling, sandboxing/permissions, Pen 2 crypto/mesh, GitHub Actions workflows, or release automation require explicit maintainer security review before merge.
 - **Linked issues:** include `Closes #<number>` when the PR resolves an issue.
 
@@ -80,7 +80,7 @@ cargo commands above that build goat2-host (`cargo check --workspace`, `cargo te
 
 If running the full workspace suite (`cargo test --workspace --locked`) is impractical locally due to resource constraints, run at least the focused regression tests exercising your change plus `cargo check`, `pnpm -r typecheck`, `python3 scripts/check-layers.py --manifests`, and `pnpm check:ratchets`, and record the exact commands, results, and unrun coverage in the PR's `Verification` section.
 
-UI changes under `apps/web/`, `apps/desktop/`, `apps/mobile/`, `packages/bot-face/`, `packages/provider-icons/`, or `packages/agent-cursor/` require a screenshot or short video in the PR description. Drag it into the description; never commit screenshots to the branch. Test files (`*.test.ts(x)`), e2e specs and snapshot directories alone are exempt. A maintainer can add `ui-screenshot-waived` or comment “no UI change” (then re-run the check); a PR author cannot waive their own PR by comment.
+UI changes under `apps/web/`, `apps/desktop/`, `packages/bot-face/`, `packages/provider-icons/`, or `packages/agent-cursor/` require a screenshot or short video in the PR description. Drag it into the description; never commit screenshots to the branch. Test files (`*.test.ts(x)`), e2e specs and snapshot directories alone are exempt. A maintainer can add `ui-screenshot-waived` or comment “no UI change” (then re-run the check); a PR author cannot waive their own PR by comment. Native app changes (`apps/mobile-ios/`, `apps/mobile-android/`) need Light and Dark captures of the current head uploaded with `scripts/pr-evidence-upload.sh` ([`AGENTS.md`](./AGENTS.md) section 8).
 
 
 ## Security reports

@@ -6,18 +6,6 @@ let intervalMs = 10_000;
 let flushGeneration = 0;
 const flushListeners = new Set<() => void>();
 
-/** Steady-state gap between cache writes (default 10 s; mobile sets 30 s and flushes on background). */
-export function setCachePersistenceIntervalMs(ms: number): void {
-  if (!Number.isFinite(ms) || ms <= 0) throw new RangeError("Invalid cache persistence interval");
-  intervalMs = ms;
-}
-
-/** Ends the current wait of every running cache persistence loop, so a pending value is written now. */
-export function requestCachePersistenceFlush(): void {
-  flushGeneration++;
-  for (const listener of flushListeners) listener();
-}
-
 const waitForFlush = (generation: number) =>
   Effect.callback<void>((resume) => {
     if (generation !== flushGeneration) {

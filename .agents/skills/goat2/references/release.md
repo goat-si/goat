@@ -14,4 +14,4 @@ Authority: `docs/RELEASE.md`. A Nightly is cut from one fixed SHA; other work ke
    and the Linux ABI verifier result.
 8. Every installed bundle (desktop app per OS, server archive, installers) carries `goat2-pen` next to
    `goat2-host`.
-9. Mobile builds come from the released SHA: `docs/operations/mobile-testflight-goat2.md`.
+9. Native mobile builds come from the released SHA (`apps/mobile-ios`, `apps/mobile-android`).
