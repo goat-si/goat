@@ -157,7 +157,7 @@ pub(super) async fn replace_voter(host: &Host, target: &str) -> Result<()> {
     Ok(())
 }
 
-fn fleet_snapshot(host: &Host) -> Option<goat2_contracts::FleetSnapshot> {
+pub(super) fn fleet_snapshot(host: &Host) -> Option<goat2_contracts::FleetSnapshot> {
     #[cfg(test)]
     if let Some(snap) = host
         .bot_services()
