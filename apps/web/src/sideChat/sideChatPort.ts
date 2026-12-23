@@ -471,9 +471,8 @@ export function askWaitingQuestions(
 export function useSideChats(parentId: string | null, cards: Cards) {
   const client = useClient();
   useEffect(() => {
+    // Bound before the first ask: v1 callers outside React (openSideChat) reach the side chats through it.
     boundClient = client;
-  }, [client]);
-  useEffect(() => {
     const ask = () => askWaitingQuestions(client);
     ask();
     const offClient = client.subscribe(ask);

@@ -26,7 +26,8 @@ import { cn } from "../lib/utils";
 import "./botFace3d.css";
 import { faceSplitEyeArt } from "./faceArt.ts";
 import { MEMBER_BODY_TRANSFORM, memberBody, memberEyes, memberShapeId } from "./memberShapes.ts";
-import { useDeadlinePassed, useGoatBotFaceMotion, useGoatBotFaceState } from "./useBotFace.ts";
+import { useDeadlinePassed } from "../hooks/useDeadline.ts";
+import { useGoatBotFaceMotion, useGoatBotFaceState } from "./useBotFace.ts";
 import { botFaceInput } from "./faceShell.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
 

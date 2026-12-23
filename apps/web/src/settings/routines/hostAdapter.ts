@@ -49,10 +49,8 @@ import {
   type WebhookSecretRotateResult,
   type WebhookTestEventResult,
 } from "./webhookPresets.ts";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+import { isRecord } from "~/lib/records.ts";
+import { isUnsupportedCommand, isDisconnectedResult } from "~/host/commandResultKinds.ts";
 
 function asCommandPayload(value: unknown): Record<string, unknown> | null {
   return isRecord(value) ? value : null;
@@ -306,39 +304,6 @@ function parseRoutineEntry(raw: unknown): RoutineEntry | null {
         ? Math.round(raw.gateTimeoutMs)
         : null,
   };
-}
-
-function isUnsupportedCommand(result: CommandResult): boolean {
-  const code = String(result.error?.code ?? "");
-  const reason = result.error?.reason ?? "";
-  const message = result.error?.message ?? "";
-  return (
-    code === "bad_frame" ||
-    code === "unsupported" ||
-    code === "unsupported_command" ||
-    code === "not_available" ||
-    code === "unimplemented" ||
-    reason === "unsupported" ||
-    reason === "unsupported_command" ||
-    reason === "not_available" ||
-    reason === "unimplemented" ||
-    reason === "bad_frame" ||
-    /not a valid [a-z0-9_]+ frame/i.test(message) ||
-    /unsupported command/i.test(message) ||
-    /unknown command/i.test(message) ||
-    /unknown variant/i.test(message)
-  );
-}
-
-function isDisconnectedResult(result: CommandResult): boolean {
-  const code = String(result.error?.code ?? "");
-  const reason = result.error?.reason ?? "";
-  return (
-    code === "not_connected" ||
-    code === "disconnected" ||
-    reason === "not_connected" ||
-    reason === "disconnected"
-  );
 }
 
 export type RoutinesHostAvailability = "disconnected" | "available" | "unavailable";

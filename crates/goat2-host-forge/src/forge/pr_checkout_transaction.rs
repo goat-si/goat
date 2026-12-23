@@ -51,7 +51,10 @@ impl Drop for TemporaryRefs {
             let cwd = self.cwd.clone();
             let refs = self.refs.clone();
             handle.spawn(async move {
-                let refs = refs.lock().expect("temporary refs").clone();
+                let refs = refs
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
                 let _ = remove_temporary_refs(&git, &cwd, &refs).await;
             });
         }
@@ -153,7 +156,12 @@ async fn remove_temporary_refs(
 
 impl StagedHeads {
     pub async fn cleanup(&self, git: &Git, cwd: &Path) -> Result<(), ForgeHostError> {
-        let refs = self.cleanup.refs.lock().expect("temporary refs").clone();
+        let refs = self
+            .cleanup
+            .refs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         remove_temporary_refs(git, cwd, &refs)
             .await
             .map_err(|_| {
@@ -241,7 +249,10 @@ pub(super) async fn stage_heads(
         let seed = run_git(git, cwd, &["rev-parse", "--verify", "HEAD^{commit}"]).await?;
         for (index, reference) in refs.iter().enumerate() {
             run_git(git, cwd, &["update-ref", reference, &seed, ""]).await?;
-            ref_state.lock().expect("temporary refs")[index].1 = Some(seed.clone());
+            ref_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)[index]
+                .1 = Some(seed.clone());
         }
         fetch_ref(
             git,
@@ -258,7 +269,10 @@ pub(super) async fn stage_heads(
             &["rev-parse", "--verify", &format!("{}^{{commit}}", refs[0])],
         )
         .await?;
-        ref_state.lock().expect("temporary refs")[0].1 = Some(target.clone());
+        ref_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[0]
+            .1 = Some(target.clone());
         let upstream_source = plan.create_url.as_deref().unwrap_or(&plan.remote);
         fetch_ref(
             git,
@@ -275,7 +289,10 @@ pub(super) async fn stage_heads(
             &["rev-parse", "--verify", &format!("{}^{{commit}}", refs[1])],
         )
         .await?;
-        ref_state.lock().expect("temporary refs")[1].1 = Some(upstream.clone());
+        ref_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[1]
+            .1 = Some(upstream.clone());
         if target != upstream {
             return Err(ForgeHostError::RetryablePrecondition(
                 "The pull request head moved while checking out; try again.".into(),
@@ -303,7 +320,10 @@ pub(super) async fn stage_heads(
             cleanup,
         }),
         Err(error) => {
-            let state = ref_state.lock().expect("temporary refs").clone();
+            let state = ref_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
             match remove_temporary_refs(git, cwd, &state).await {
                 Ok(()) => {
                     cleanup.armed.store(false, std::sync::atomic::Ordering::Relaxed);

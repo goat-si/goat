@@ -23,6 +23,7 @@ import { useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
 import { useWebLocale } from "../i18n/index.ts";
 import { useFoldLongBotAnswers } from "../ui-state/botAnswerFold.ts";
 import type { BotChatPolish } from "./BotChatPolish.tsx";
+import { prefersReducedMotion } from "~/lib/reducedMotion.ts";
 
 type SlotKind = "actions" | "meta-actions" | "fold" | "table" | "divider" | "read-receipt";
 
@@ -269,10 +270,6 @@ function sameSlots(a: readonly SlotEntry[], b: readonly SlotEntry[]): boolean {
 function insideSlot(node: Node): boolean {
   const el = node instanceof Element ? node : node.parentElement;
   return el?.closest("[data-bot-slot]") != null;
-}
-
-function prefersReducedMotion(): boolean {
-  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 function answerRow(root: HTMLElement, answer: BotAnswer): HTMLElement | null {
