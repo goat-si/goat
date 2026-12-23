@@ -118,6 +118,7 @@ data class ThreadListItemMetadata(
     val directParentThreadId: String? = null,
     val lineageRelationship: String? = null,
     val isWorkerKind: Boolean = false,
+    val forkedFromThreadId: String? = null,
 )
 
 /**

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
+use super::status::Status;
 use super::transport::{Cadence, LiveHandle, Outcome};
 
 /// How long a run may take to start after the person's message.
@@ -39,6 +40,9 @@ pub(crate) enum ReplyState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Action {
     Typing,
+    /// Show this status text beside the conversation.
+    Status(String),
+    ClearStatus,
     Post(String),
     Edit(String),
     /// Write this last text and leave the message.
@@ -82,6 +86,8 @@ pub(crate) struct Machine {
     unconfirmed_text: String,
 
     next_typing: Option<Instant>,
+    /// In place of typing, where the platform shows a status text.
+    status: Option<Status>,
 
     text: String,
     shown: Option<String>,
@@ -112,6 +118,7 @@ impl Machine {
             read: 0,
             unconfirmed_text,
             next_typing: Some(now),
+            status: None,
             text: String::new(),
             shown: None,
             changed: None,
@@ -128,12 +135,24 @@ impl Machine {
         }
     }
 
+    /// The platform shows a status text: it takes the place of typing.
+    pub(crate) fn with_status(mut self, now: Instant) -> Self {
+        self.status = Some(Status::new(now));
+        self.next_typing = None;
+        self
+    }
+
     pub(crate) fn handle(&self) -> Option<&LiveHandle> {
         self.handle.as_ref()
     }
 
     pub(crate) fn following(&self) -> bool {
         self.state == State::Following
+    }
+
+    /// The bot works on it, as far as the message tells: Stop has something to act on.
+    pub(crate) fn working(&self) -> bool {
+        matches!(self.state, State::Following | State::Held(_))
     }
 
     pub(crate) fn ending(&self) -> bool {
@@ -147,12 +166,22 @@ impl Machine {
     /// The text the message should show, and whether the run waits for a person.
     pub(crate) fn set_text(&mut self, text: String, waiting: bool, now: Instant) {
         self.waiting = waiting;
+        if let Some(status) = &mut self.status {
+            status.set_text(&text);
+        }
         if self.shown.as_deref() == Some(text.as_str()) {
             self.changed = None;
         } else if self.changed.is_none() {
             self.changed = Some(now);
         }
         self.text = text;
+    }
+
+    /// The plan has several steps: the message need not wait behind the status text.
+    pub(crate) fn set_planned(&mut self, planned: bool) {
+        if let Some(status) = &mut self.status {
+            status.set_planned(planned);
+        }
     }
 
     /// Whether the thread has an active run or queued input.
@@ -216,11 +245,23 @@ impl Machine {
     }
 
     pub(crate) fn next(&mut self, now: Instant) -> Step {
+        let step = self.step(now);
+        // The bot no longer works on it: the status goes first, and the last one to go ends the task.
+        let clear = self.status.as_ref().filter(|_| !self.working());
+        match (clear.and_then(Status::clear_due), step) {
+            (Some(at), _) if at <= now => Step::Do(Action::ClearStatus),
+            (Some(at), Step::Finished) => Step::WaitUntil(at),
+            (Some(at), Step::WaitUntil(other)) => Step::WaitUntil(at.min(other)),
+            (_, step) => step,
+        }
+    }
+
+    fn step(&mut self, now: Instant) -> Step {
         match self.state.clone() {
             State::Finished => Step::Finished,
             State::Held(since) if now >= since + HOLD_MAX => {
                 self.release();
-                self.next(now)
+                self.step(now)
             }
             State::Held(since) => Step::WaitUntil(since + HOLD_MAX),
             State::Closing(text) => self.last_write_step(Action::Close(text), now),
@@ -260,7 +301,7 @@ impl Machine {
             ReplyState::None | ReplyState::Delivered => State::Retiring,
         };
         self.not_before = now;
-        self.next(now)
+        self.step(now)
     }
 
     fn following_step(&mut self, now: Instant) -> Step {
@@ -268,13 +309,18 @@ impl Machine {
             self.state = State::Finished;
             return Step::Finished;
         }
-        let mut due = Vec::with_capacity(3);
+        let mut due = Vec::with_capacity(4);
+        let mut first_message = self.cadence.first_message;
+        if let Some(status) = &self.status {
+            first_message = status.message_after(first_message);
+            due.extend(status.due().map(|(at, text)| (at, Action::Status(text))));
+        }
         if let Some(at) = self.typing_due(now) {
             due.push((at, Action::Typing));
         }
         if self.handle.is_none() {
             if self.posting && self.busy {
-                let at = (self.started + self.cadence.first_message).max(self.not_before);
+                let at = (self.started + first_message).max(self.not_before);
                 due.push((at, Action::Post(self.text.clone())));
             }
         } else if self.editing
@@ -310,6 +356,16 @@ impl Machine {
     ) {
         match action {
             Action::Typing => self.typing_done(&outcome, now),
+            Action::Status(text) => {
+                if let Some(status) = &mut self.status {
+                    status.wrote(text, &outcome, now);
+                }
+            }
+            Action::ClearStatus => {
+                if let Some(status) = &mut self.status {
+                    status.cleared(&outcome, now);
+                }
+            }
             Action::Post(text) => self.posted(text, outcome, now),
             Action::Edit(text) => self.edited(text, &outcome, now),
             Action::Close(_) | Action::Retire => match outcome {
@@ -340,6 +396,9 @@ impl Machine {
             Outcome::Done(Some(handle)) => {
                 self.handle = Some(handle);
                 self.wrote(text, now);
+                if let Some(status) = &mut self.status {
+                    status.message_written();
+                }
             }
             Outcome::RetryAfter(asked) => self.posting = self.retry(asked, now),
             Outcome::HopUnavailable => self.posting = self.hop_retry(now),

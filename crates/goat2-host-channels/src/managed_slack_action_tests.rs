@@ -282,7 +282,7 @@ async fn managed_slack_upload_checks_the_lease_before_bytes_and_completion() {
         let base = serve(Router::new().fallback(handler)).await;
         let mut http = SlackHttp::new(&base).unwrap();
         http.host_rewrite = Some(base);
-        assert!(mgr.supervisor().slack_tool_http.set(Arc::new(http)).is_ok());
+        assert!(mgr.supervisor().deps.slack_http.set(Arc::new(http)).is_ok());
         let caller = SlackCaller {
             lineage_connections: vec![A.into()],
             ..Default::default()

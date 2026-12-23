@@ -96,6 +96,7 @@ internal class LiveNotesHostCalls(
                 connected = connected,
                 knownEnvironment = known,
                 models = models,
+                isServed = runtime.frames.hostSupportsCapability(environmentId, NOTES_CAPABILITY),
             ),
         )
     }

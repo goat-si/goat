@@ -44,15 +44,9 @@ impl Default for NativeSlackOptions {
 /// One running Slack connection.
 pub(super) struct Connection {
     pub(super) sidecar: Arc<Sidecar>,
-    pub(super) streams: Mutex<StreamRegistry>,
+    pub(super) streams: Arc<Mutex<StreamRegistry>>,
     /// Posts run one at a time so a failure can tell whether this post's request was sent.
     pub(super) post_lock: tokio::sync::Mutex<()>,
-}
-
-impl Connection {
-    pub(super) fn streams(&self) -> std::sync::MutexGuard<'_, StreamRegistry> {
-        self.streams.lock().unwrap_or_else(|p| p.into_inner())
-    }
 }
 
 type Handoffs = Mutex<HashMap<String, oneshot::Sender<Result<(), String>>>>;

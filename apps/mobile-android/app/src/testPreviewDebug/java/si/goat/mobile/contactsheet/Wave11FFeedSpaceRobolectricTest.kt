@@ -41,6 +41,7 @@ class Wave11FFeedSpaceRobolectricTest {
         val activity = Robolectric.buildActivity(MainActivity::class.java, intent).setup().get()
         support.ui.settle()
         activity.window.decorView.findFocus()?.clearFocus()
+        support.ui.click("Threads")
         support.ui.click("M3-B Android 4-screen interactive MVP")
         support.ui.assertShows("Emergency stop")
         support.ui.assertShows("View device")

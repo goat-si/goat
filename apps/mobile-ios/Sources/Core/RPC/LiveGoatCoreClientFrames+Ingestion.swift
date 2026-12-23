@@ -133,6 +133,8 @@ extension LiveGoatCoreClientFrames {
             handleNotificationDismissedFrame(root, environmentID: environmentID, socketID: socketID)
         case "phone_alert":
             handlePhoneAlertFrame(root, environmentID: environmentID, socketID: socketID)
+        case "push_seal_key":
+            if let answer = HostPushSealKeyAnswer(root: root) { onPushSealKey?(environmentID, socketID, answer) }
         case "temporary_web_session_alert":
             handleTemporaryWebSessionAlertFrame(root, environmentID: environmentID)
         case "prompt_suggestion":
@@ -189,6 +191,8 @@ extension LiveGoatCoreClientFrames {
         let supportsPush = capabilities.contains("push/1")
         lock.withLock {
             phoneAlertsSupportedByEnv[environmentID] = capabilities.contains("phone_alerts/1")
+            if capabilities.contains(SealedPushProvisioner.capability) { pushSealSupportedEnvs.insert(environmentID) }
+            else { pushSealSupportedEnvs.remove(environmentID) }
             pushCoalesceSupportedByEnv[environmentID] = supportsPush
         }
         fleetPages.updateCapabilitiesFromPhoneHello(capabilities, environmentID: environmentID)

@@ -80,6 +80,10 @@ data class NewTaskDraftState(
     val selectedBranch: String? = null,
     val worktreePath: String? = null,
     val startFromOrigin: Boolean = false,
+    /** The person chose the workspace, "Start from remote" or the model; until then the draft follows the defaults. */
+    val workspaceChosen: Boolean = false,
+    val startFromOriginChosen: Boolean = false,
+    val selectionChosen: Boolean = false,
     /** The pull request a worktree draft starts from; its head is [selectedBranch]. */
     val pullRequestReference: String? = null,
     val selection: ComposerSelection? = null,
@@ -123,6 +127,10 @@ data class NewTaskDraftState(
 
     val availableBranches: List<NewTaskBranch>
         get() = (branches as? NewTaskLoad.Loaded)?.value.orEmpty()
+
+    /** A branch, worktree or pull request is also a choice of workspace. */
+    val keepsWorkspace: Boolean
+        get() = workspaceChosen || selectedBranch != null || worktreePath != null || pullRequestReference != null
 
     /** The branch shown and sent: the chosen one or the mode's default (RN fillNewTaskWorkspaceBranch). */
     val effectiveBranch: String? get() = effectiveNewTaskBranch(selectedBranch, workspaceMode, availableBranches)
@@ -294,6 +302,9 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
         update(requestId) {
             it.copy(
                 workspaceMode = NewTaskWorkspaceMode.LOCAL,
+                workspaceChosen = false,
+                startFromOriginChosen = false,
+                selection = it.selection.takeIf { _ -> it.selectionChosen },
                 selectedBranch = null,
                 worktreePath = null,
                 pullRequestReference = null,

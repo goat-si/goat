@@ -47,6 +47,7 @@ extension LiveGoatCoreClient {
             invalidateOfflineShellSummaryLocked()
         }
         clearLoadedData(environmentID: id)
+        sealedPush.forget(pairedAs: id)
         dropFromSavedShell(environmentID: id)
         pruneStaleRemotePoolBots()
         LiveRevokedMachinePurges.shared.start(client: self, environmentID: id) { [self] in

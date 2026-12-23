@@ -7,18 +7,26 @@
 
 mod aliases;
 mod host_access;
+mod sinks;
+#[cfg(test)]
+mod sinks_tests;
 #[cfg(test)]
 mod tests;
 mod timers;
 mod tokenizer;
 
 use self::aliases::{
-    HostKind, Toks, build_sensitive_target_prefix, classify_host_expr, collect_sensitive_aliases,
-    ends_value, find_expr_end, find_matching_brace_end, find_matching_bracket_end,
-    find_matching_paren_end, is_dot, match_method_after, match_simple_member_name, skip_opt_dot,
-    slice_mentions_sensitive_target, split_top_level_args, walk_host_chain,
+    AliasRules, HostKind, SensitiveAliases, Toks, build_sensitive_target_prefix, classify_expr_at,
+    classify_host_expr, collect_sensitive_aliases, ends_value, find_matching_brace_end,
+    find_matching_bracket_end, find_matching_paren_end, is_dot, is_spread, is_type_tested,
+    match_method_after, match_simple_member_name, skip_opt_dot, slice_mentions_sensitive_target,
+    split_top_level_args, walk_host_chain,
 };
 use self::host_access::{reads_host_wholesale, uses_blocked_api};
+use self::sinks::{
+    calls_constructor, calls_function, defines_eval_method, reaches_guarded_sink,
+    takes_only_arithmetic,
+};
 use self::timers::{timer_callbacks, timer_runs_text};
 use self::tokenizer::{EvalTok, tokenize_js_for_cookie_guard};
 use std::collections::{HashMap, HashSet};
@@ -69,6 +77,9 @@ const CODE_SINK_KEYS: &[&str] = &[
 /// String literals are read as code this many levels deep (`eval("eval('document.cookie')")`), every
 /// string whatever it holds: text a tokenizer mistake swallowed into a string is judged too.
 const MAX_STRING_DEPTH: u8 = 2;
+/// Globals that run text or hide a host, refused when a pattern takes them off a window
+/// (`const { eval: e } = window`).
+const HIDDEN_GLOBALS: &[&str] = &["eval", "Function", "Proxy"];
 /// How many levels of regular-expression bodies the guard reads as code (a body's own regular
 /// expressions are the second level); an expression nested deeper is refused.
 const MAX_REGEX_DEPTH: u8 = 2;
@@ -122,7 +133,8 @@ fn matches_member_in_set(
     block_dynamic: bool,
     allow_numeric_index: bool,
 ) -> bool {
-    if is_dot(tokens.get(pos)) {
+    // `x?.[key]` is judged as `x[key]`.
+    if is_dot(tokens.get(pos)) && tokens.get(pos + 1) != Some(&EvalTok::LBracket) {
         return matches!(tokens.get(pos + 1), Some(EvalTok::Ident(m)) if names.contains(&m.as_str()));
     }
     let p = skip_opt_dot(tokens, pos);
@@ -341,6 +353,18 @@ fn plain_const_objects(tokens: &Toks) -> HashSet<&str> {
         .collect()
 }
 
+/// Whether the `eval` at `i` is an object's own method: one being defined, or `obj.eval(...)` on a named
+/// receiver given only numbers and arithmetic. The receiver may still be a window under a name the analysis
+/// cannot see (a named frame, a prototype), and its result is not followed, so text that names anything
+/// (`o.eval('document')[k]`) stays refused. The alias rules refuse `window.eval` whatever it is given.
+fn is_method_named_eval(tokens: &Toks, i: usize) -> bool {
+    if !(i > 0 && is_dot(tokens.get(i - 1))) {
+        return defines_eval_method(tokens, i);
+    }
+    i.checked_sub(2).and_then(|p| ident_at(tokens, p)).is_some()
+        && takes_only_arithmetic(tokens, i + 1)
+}
+
 /// Rules that need no alias analysis (P15-1 probe and review round 1, 2026-12-12). In code
 /// (`depth` 0):
 /// - a blocked store (`cookie`, `cookieStore`, `localStorage`, `sessionStorage`, `indexedDB`, `caches`)
@@ -348,8 +372,8 @@ fn plain_const_objects(tokens: &Toks) -> HashSet<&str> {
 ///   ([plain_const_objects]): `arguments[0].localStorage`, `o['d']['cookie']`, `getW().caches`; and
 ///   `.navigator.credentials` / `.performance.getEntries*` on any value (`this` and `opener` are
 ///   windows for the alias analysis, [aliases::GLOBAL_HOSTS]);
-/// - code run from a value the analysis cannot read: a bare `eval`, `Function` as a value or member,
-///   a code-running global by constant key (`window['ev'+'al']`), `import(...)`, a `javascript:` URL,
+/// - code run from a value the analysis cannot read: an `eval` that may be the global one
+///   ([is_method_named_eval]), `Function` as a value or member, a code-running global by constant key (`window['ev'+'al']`), `import(...)`, a `javascript:` URL,
 ///   and timers used as values or given anything but a function ([timer_runs_text]).
 ///
 /// Everywhere: `__lookupGetter__` / `__lookupSetter__` with a blocked name, a timer called with
@@ -408,7 +432,10 @@ fn blocks_without_aliases(tokens: &Toks, depth: u8, regex_depth: u8, host_access
                 }
             }
             EvalTok::Ident(id)
-                if !in_string && id == "eval" && tokens.get(i + 1) != Some(&EvalTok::Colon) =>
+                if !in_string
+                    && id == "eval"
+                    && tokens.get(i + 1) != Some(&EvalTok::Colon)
+                    && !is_method_named_eval(tokens, i) =>
             {
                 return true;
             }
@@ -417,16 +444,26 @@ fn blocks_without_aliases(tokens: &Toks, depth: u8, regex_depth: u8, host_access
                     && id == "Function"
                     && tokens.get(i + 1) != Some(&EvalTok::Colon)
                     && (preceded_by_dot
-                        || (!is_dot(tokens.get(i + 1))
-                            && i.checked_sub(1).and_then(|p| ident_at(tokens, p))
-                                != Some("instanceof"))) =>
+                        || calls_function(tokens, i + 1)
+                        || !((is_dot(tokens.get(i + 1))
+                            && match_simple_member_name(tokens, i + 1).is_some())
+                            || is_type_tested(tokens, i, i + 1))) =>
+            {
+                return true;
+            }
+            // `f.constructor.call(null, text)` is `Function(text)`.
+            EvalTok::Ident(id)
+                if !in_string
+                    && id == "constructor"
+                    && preceded_by_dot
+                    && calls_constructor(tokens, i + 1) =>
             {
                 return true;
             }
             EvalTok::Ident(id)
                 if !in_string
                     && id == "import"
-                    && !preceded_by_dot
+                    && (!preceded_by_dot || is_spread(tokens, i))
                     && tokens.get(i + 1) == Some(&EvalTok::LParen) =>
             {
                 return true;
@@ -457,6 +494,13 @@ fn blocks_without_aliases(tokens: &Toks, depth: u8, regex_depth: u8, host_access
                 if BLOCKED_REFLECT_PROPS.contains(&text.as_str()) {
                     reflect_name = true;
                 }
+                let is_key = i > 0
+                    && tokens[i - 1] == EvalTok::LBracket
+                    && tokens.get(i + 1) == Some(&EvalTok::RBracket);
+                if !in_string && is_key && text == "constructor" && calls_constructor(tokens, i + 2)
+                {
+                    return true;
+                }
                 if !in_string && is_javascript_url(text) {
                     return true;
                 }
@@ -476,6 +520,14 @@ pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
     is_blocked_at_depth(expression, 0, 0, true)
 }
 
+/// Judges a tagged template by its decoded text and, where the two differ, by its raw text too: the tag can
+/// use either.
+fn is_blocked_at_depth(expression: &str, depth: u8, regex_depth: u8, host_access: bool) -> bool {
+    let read = |raw_tags| is_blocked_reading(expression, depth, regex_depth, host_access, raw_tags);
+    let (blocked, raw_tags_differ) = read(false);
+    blocked || (raw_tags_differ && read(true).0)
+}
+
 /// [is_blocked_cookie_evaluate_expression] for code (`depth` 0) or a string literal's text read as
 /// code (`depth` 1 or more). In a string a bare blocked global counts only when it is used as a
 /// value (`localStorage.getItem`), so prose such as "No caches found" stays allowed.
@@ -485,261 +537,119 @@ pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
 /// tokenizer read a regular expression (a token it misreads), that body runs
 /// (`x++ /(c = document.cookie)/ 1`).
 ///
-/// `host_access` applies the [host_access] rules: to code, and to the body of a regular expression V8 might
-/// read as a division; never to a string or to a body that is certainly a pattern (`match(/fetch/i)`).
-fn is_blocked_at_depth(expression: &str, depth: u8, regex_depth: u8, host_access: bool) -> bool {
+/// `host_access` applies the [host_access] and [sinks] rules: to code, and to the body of a regular expression V8
+/// might read as a division; never to a string or to a body that is certainly a pattern (`match(/fetch/i)`).
+fn is_blocked_reading(
+    expression: &str,
+    depth: u8,
+    regex_depth: u8,
+    host_access: bool,
+    raw_tags: bool,
+) -> (bool, bool) {
     if expression.is_empty() {
-        return false;
+        return (false, false);
     }
-    let tokenized = tokenize_js_for_cookie_guard(expression);
+    let tokenized = tokenize_js_for_cookie_guard(expression, raw_tags);
     // A `/` V8 may read as a regular expression that would hide text from this tokenizer.
-    if tokenized.ambiguous_regex {
+    let blocked = tokenized.ambiguous_regex
+        || tokenized.regex_bodies.iter().any(|(body, only_operand)| {
+            let may_run = host_access && !(regex_depth == 0 && *only_operand);
+            regex_depth >= MAX_REGEX_DEPTH
+                || is_blocked_at_depth(body, depth, regex_depth + 1, may_run)
+        })
+        || are_tokens_blocked(
+            &Toks::new(tokenized.tokens),
+            depth,
+            regex_depth,
+            host_access,
+        );
+    (blocked, tokenized.raw_tags_differ)
+}
+
+fn are_tokens_blocked(tokens: &Toks, depth: u8, regex_depth: u8, host_access: bool) -> bool {
+    if blocks_without_aliases(tokens, depth, regex_depth, host_access) {
         return true;
     }
-    for (body, only_operand) in &tokenized.regex_bodies {
-        let may_run = host_access && !(regex_depth == 0 && *only_operand);
-        if regex_depth >= MAX_REGEX_DEPTH
-            || is_blocked_at_depth(body, depth, regex_depth + 1, may_run)
-        {
-            return true;
-        }
-    }
-    let tokens = Toks::new(tokenized.tokens);
-    if blocks_without_aliases(&tokens, depth, regex_depth, host_access) {
-        return true;
-    }
+    let look = |wide: bool, names: bool| {
+        let aliases = collect_sensitive_aliases(tokens, AliasRules { wide, names });
+        (
+            is_blocked_with(tokens, depth, host_access, &aliases),
+            aliases,
+        )
+    };
+    let (blocked, aliases) = look(true, true);
+    let (widened, named) = (aliases.widened(), aliases.named());
+    blocked
+        // The names alone: a wide rule may have hidden what a name gives, or that there is a name to read.
+        || (widened && look(false, true).0)
+        || ((widened || named) && look(false, false).0)
+}
+
+fn is_blocked_with(
+    tokens: &Toks,
+    depth: u8,
+    host_access: bool,
+    aliases: &SensitiveAliases,
+) -> bool {
     let in_string = depth > 0;
-    let aliases = collect_sensitive_aliases(&tokens);
-    let sensitive = build_sensitive_target_prefix(&tokens, &aliases);
-    let reflect_strs = build_str_prefix(&tokens, BLOCKED_REFLECT_PROPS);
+    let sensitive = build_sensitive_target_prefix(tokens, aliases);
+    let reflect_strs = build_str_prefix(tokens, BLOCKED_REFLECT_PROPS);
     let names_host = sensitive.last().is_some_and(|&count| count > 0);
-    if host_access && reads_host_wholesale(&tokens, &aliases, names_host) {
+    if host_access
+        && (reaches_guarded_sink(tokens, aliases)
+            || reads_host_wholesale(tokens, aliases, names_host))
+    {
         return true;
     }
     let is_blocked_at =
-        |pos: usize, kind: HostKind| is_sensitive_host_member_blocked(&tokens, pos, kind);
+        |pos: usize, kind: HostKind| is_sensitive_host_member_blocked(tokens, pos, kind);
 
     for i in 0..tokens.len() {
         let preceded_by_dot = i > 0 && is_dot(tokens.get(i - 1));
+        let stands_alone = !preceded_by_dot || is_spread(tokens, i);
         // Container flow: walk the member/call/index chain from every expression start and check
         // each step (`[document].at(0).cookie`, `arr.slice(0, 1)[0].cookie`, `[window].pop().localStorage`).
         let chain_start = match tokens.get(i) {
             Some(EvalTok::Ident(_)) => true,
-            Some(EvalTok::LBracket | EvalTok::LParen) => !ends_value(&tokens, i),
+            Some(EvalTok::LBracket | EvalTok::LParen) => !ends_value(tokens, i),
             _ => false,
         };
-        if !preceded_by_dot
+        if stands_alone
             && chain_start
-            && walk_host_chain(
-                &tokens,
-                i,
-                tokens.len(),
-                &aliases,
-                Some(&is_blocked_at),
-                None,
-            )
-            .blocked
+            && walk_host_chain(tokens, i, tokens.len(), aliases, Some(&is_blocked_at), None).blocked
         {
             return true;
         }
+        // Each kind on its own: one name can stand for a window here and a document there.
+        if let Some(id) = ident_at(tokens, i) {
+            let holds = |names: &HashSet<String>, props: &HashSet<String>| {
+                (stands_alone && names.contains(id)) || (preceded_by_dot && props.contains(id))
+            };
+            let member = ident_at(tokens, i + 2).filter(|_| is_dot(tokens.get(i + 1)));
+            let global = holds(&aliases.global, &aliases.global_props)
+                && (matches_global_sensitive_chain(tokens, i + 1)
+                    || (member == Some("eval") && tokens.get(i + 3) == Some(&EvalTok::LParen)));
+            let nav = holds(&aliases.nav, &aliases.nav_props)
+                && matches_member_in_set(tokens, i + 1, &["credentials"], true, false);
+            let perf = holds(&aliases.perf, &aliases.perf_props)
+                && matches_member_in_set(tokens, i + 1, BLOCKED_PERF_METHODS, true, false);
+            let doc = holds(&aliases.doc, &aliases.doc_props)
+                && (matches_cookie_member_access(tokens, i + 1)
+                    || (member == Some("__proto__")
+                        && matches_cookie_member_access(tokens, i + 3)));
+            if global || nav || perf || doc {
+                return true;
+            }
+        }
+        // Apart from the names below: a parameter list marks every name in it, `Reflect` in a default too.
         match &tokens[i] {
-            EvalTok::Ident(id)
-                if BLOCKED_GLOBALS.contains(&id.as_str())
-                    && !preceded_by_dot
-                    && tokens.get(i + 1) != Some(&EvalTok::Colon)
-                    && (!in_string
-                        || matches!(
-                            tokens.get(i + 1),
-                            Some(
-                                EvalTok::Dot
-                                    | EvalTok::OptDot
-                                    | EvalTok::LBracket
-                                    | EvalTok::LParen
-                            )
-                        )) =>
-            {
-                return true;
-            }
-            EvalTok::Ident(id)
-                if (id == "eval" || id == "Function")
-                    && !preceded_by_dot
-                    && tokens.get(i + 1) == Some(&EvalTok::LParen) =>
-            {
-                return true;
-            }
-            EvalTok::Ident(id)
-                if id == "constructor"
-                    && preceded_by_dot
-                    && tokens.get(i + 1) == Some(&EvalTok::LParen) =>
-            {
-                return true;
-            }
-            EvalTok::Ident(id)
-                if id == "with"
-                    && !preceded_by_dot
-                    && tokens.get(i + 1) == Some(&EvalTok::LParen) =>
-            {
-                match find_matching_paren_end(&tokens, i + 1) {
-                    None => return true,
-                    Some(w_end)
-                        if slice_mentions_sensitive_target(&sensitive, i + 2, w_end - 1) =>
-                    {
-                        return true;
-                    }
-                    _ => {}
-                }
-            }
-            EvalTok::Ident(id)
-                if !preceded_by_dot
-                    && tokens.get(i + 1) == Some(&EvalTok::LParen)
-                    && let Some(fn_kind) = aliases.fn_kind(id.as_str())
-                    && let Some(close) = find_matching_paren_end(&tokens, i + 1)
-                    && is_sensitive_host_member_blocked(&tokens, close, fn_kind) =>
-            {
-                return true;
-            }
-            EvalTok::Ident(id)
-                if !preceded_by_dot
-                    && is_dot(tokens.get(i + 1))
-                    && matches!(tokens.get(i + 2), Some(EvalTok::Ident(m)) if m == "get" || m == "at" || m == "pop" || m == "shift")
-                    && tokens.get(i + 3) == Some(&EvalTok::LParen)
-                    && let Some(ck) = aliases.var_kind(id.as_str())
-                    && let Some(close) = find_matching_paren_end(&tokens, i + 3)
-                    && is_sensitive_host_member_blocked(&tokens, close, ck) =>
-            {
-                return true;
-            }
-            EvalTok::Ident(id)
-                if !preceded_by_dot
-                    && tokens.get(i + 1) == Some(&EvalTok::LBracket)
-                    && let Some(ck) = aliases.var_kind(id.as_str())
-                    && ck != HostKind::Doc
-                    && let Some(b_end) = find_matching_bracket_end(&tokens, i + 1)
-                    && is_sensitive_host_member_blocked(&tokens, b_end, ck) =>
-            {
-                return true;
-            }
-            EvalTok::Ident(id)
-                if (!preceded_by_dot && aliases.global.contains(id.as_str()))
-                    || (preceded_by_dot && aliases.global_props.contains(id.as_str())) =>
-            {
-                if matches_global_sensitive_chain(&tokens, i + 1) {
-                    return true;
-                }
-                if is_dot(tokens.get(i + 1))
-                    && matches!(tokens.get(i + 2), Some(EvalTok::Ident(m)) if m == "eval")
-                    && tokens.get(i + 3) == Some(&EvalTok::LParen)
-                {
-                    return true;
-                }
-            }
-            EvalTok::Ident(id)
-                if id == "Storage"
-                    && !preceded_by_dot
-                    && matches_member_in_set(&tokens, i + 1, &["prototype"], true, false) =>
-            {
-                return true;
-            }
-            EvalTok::Ident(id)
-                if ((!preceded_by_dot && aliases.nav.contains(id.as_str()))
-                    || (preceded_by_dot && aliases.nav_props.contains(id.as_str())))
-                    && matches_member_in_set(&tokens, i + 1, &["credentials"], true, false) =>
-            {
-                return true;
-            }
-            EvalTok::Ident(id)
-                if id == "Navigator"
-                    && is_dot(tokens.get(i + 1))
-                    && matches!(tokens.get(i + 2), Some(EvalTok::Ident(p)) if p == "prototype")
-                    && matches_member_in_set(&tokens, i + 3, &["credentials"], true, false) =>
-            {
-                return true;
-            }
-            EvalTok::Ident(id)
-                if ((!preceded_by_dot && aliases.perf.contains(id.as_str()))
-                    || (preceded_by_dot && aliases.perf_props.contains(id.as_str())))
-                    && matches_member_in_set(&tokens, i + 1, BLOCKED_PERF_METHODS, true, false) =>
-            {
-                return true;
-            }
-            EvalTok::Ident(id)
-                if id == "Performance"
-                    && is_dot(tokens.get(i + 1))
-                    && matches!(tokens.get(i + 2), Some(EvalTok::Ident(p)) if p == "prototype")
-                    && matches_member_in_set(&tokens, i + 3, BLOCKED_PERF_METHODS, true, false) =>
-            {
-                return true;
-            }
-            EvalTok::Ident(id)
-                if (!preceded_by_dot && aliases.doc.contains(id.as_str()))
-                    || (preceded_by_dot && aliases.doc_props.contains(id.as_str())) =>
-            {
-                if matches_cookie_member_access(&tokens, i + 1) {
-                    return true;
-                }
-                if is_dot(tokens.get(i + 1))
-                    && matches!(tokens.get(i + 2), Some(EvalTok::Ident(p)) if p == "__proto__")
-                    && matches_cookie_member_access(&tokens, i + 3)
-                {
-                    return true;
-                }
-            }
-            EvalTok::Ident(id)
-                if (id == "Document" || id == "HTMLDocument")
-                    && is_dot(tokens.get(i + 1))
-                    && matches!(tokens.get(i + 2), Some(EvalTok::Ident(p)) if p == "prototype")
-                    && matches_cookie_member_access(&tokens, i + 3) =>
-            {
-                return true;
-            }
-            EvalTok::LBracket => {
-                if matches!(tokens.get(i + 1), Some(EvalTok::Str(s)) if s == "document")
-                    && tokens.get(i + 2) == Some(&EvalTok::RBracket)
-                    && matches_cookie_member_access(&tokens, i + 3)
-                {
-                    return true;
-                }
-                if let Some(close) = find_matching_bracket_end(&tokens, i)
-                    && tokens.get(close) == Some(&EvalTok::LBracket)
-                    && let Some(idx_end) = find_matching_bracket_end(&tokens, close)
-                    && let Some(inner_kind) =
-                        classify_host_expr(&tokens, i + 1, close - 1, &aliases)
-                    && is_sensitive_host_member_blocked(&tokens, idx_end, inner_kind)
-                {
-                    return true;
-                }
-            }
-            EvalTok::LParen => {
-                if let Some(close) = find_matching_paren_end(&tokens, i) {
-                    if let Some(inner_kind) =
-                        classify_host_expr(&tokens, i + 1, close - 1, &aliases)
-                        && is_sensitive_host_member_blocked(&tokens, close, inner_kind)
-                    {
-                        return true;
-                    }
-                    if tokens.get(close) == Some(&EvalTok::LParen)
-                        && let Some(call_end) = find_matching_paren_end(&tokens, close)
-                        && slice_mentions_sensitive_target(&sensitive, i + 1, close - 1)
-                        && (matches_cookie_member_access(&tokens, call_end)
-                            || matches_member_in_set(
-                                &tokens,
-                                call_end,
-                                BLOCKED_REFLECT_PROPS,
-                                true,
-                                false,
-                            ))
-                    {
-                        return true;
-                    }
-                }
-            }
             EvalTok::Ident(id) if id == "Reflect" => {
-                if let Some(proto_paren) = match_method_after(&tokens, i + 1, &["getPrototypeOf"])
-                    && let Some(after_paren) = find_matching_paren_end(&tokens, proto_paren)
+                if let Some(proto_paren) = match_method_after(tokens, i + 1, &["getPrototypeOf"])
+                    && let Some(after_paren) = find_matching_paren_end(tokens, proto_paren)
                     && slice_mentions_sensitive_target(&sensitive, proto_paren + 1, after_paren - 1)
-                    && (matches_cookie_member_access(&tokens, after_paren)
+                    && (matches_cookie_member_access(tokens, after_paren)
                         || matches_member_in_set(
-                            &tokens,
+                            tokens,
                             after_paren,
                             BLOCKED_REFLECT_PROPS,
                             true,
@@ -749,9 +659,9 @@ fn is_blocked_at_depth(expression: &str, depth: u8, regex_depth: u8, host_access
                     return true;
                 }
                 if let Some(open_paren) =
-                    match_method_after(&tokens, i + 1, &["get", "set", "getOwnPropertyDescriptor"])
+                    match_method_after(tokens, i + 1, &["get", "set", "getOwnPropertyDescriptor"])
                 {
-                    let Some(args) = split_top_level_args(&tokens, open_paren) else {
+                    let Some(args) = split_top_level_args(tokens, open_paren) else {
                         return true;
                     };
                     if let Some(&(k_s, k_e)) = args.get(1)
@@ -763,7 +673,7 @@ fn is_blocked_at_depth(expression: &str, depth: u8, regex_depth: u8, host_access
                         && slice_mentions_sensitive_target(&sensitive, t_s, t_e)
                     {
                         let safe_key = args.get(1).is_some_and(|&(k_s, k_e)| {
-                            is_safe_const_string_slice(&tokens, k_s, k_e, BLOCKED_REFLECT_PROPS)
+                            is_safe_const_string_slice(tokens, k_s, k_e, BLOCKED_REFLECT_PROPS)
                         });
                         if !safe_key {
                             return true;
@@ -772,12 +682,12 @@ fn is_blocked_at_depth(expression: &str, depth: u8, regex_depth: u8, host_access
                 }
             }
             EvalTok::Ident(id) if id == "Object" => {
-                if let Some(proto_paren) = match_method_after(&tokens, i + 1, &["getPrototypeOf"])
-                    && let Some(after_paren) = find_matching_paren_end(&tokens, proto_paren)
+                if let Some(proto_paren) = match_method_after(tokens, i + 1, &["getPrototypeOf"])
+                    && let Some(after_paren) = find_matching_paren_end(tokens, proto_paren)
                     && slice_mentions_sensitive_target(&sensitive, proto_paren + 1, after_paren - 1)
-                    && (matches_cookie_member_access(&tokens, after_paren)
+                    && (matches_cookie_member_access(tokens, after_paren)
                         || matches_member_in_set(
-                            &tokens,
+                            tokens,
                             after_paren,
                             BLOCKED_REFLECT_PROPS,
                             true,
@@ -787,9 +697,9 @@ fn is_blocked_at_depth(expression: &str, depth: u8, regex_depth: u8, host_access
                     return true;
                 }
                 if let Some(open_paren) =
-                    match_method_after(&tokens, i + 1, &["getOwnPropertyDescriptor"])
+                    match_method_after(tokens, i + 1, &["getOwnPropertyDescriptor"])
                 {
-                    let Some(args) = split_top_level_args(&tokens, open_paren) else {
+                    let Some(args) = split_top_level_args(tokens, open_paren) else {
                         return true;
                     };
                     if let Some(&(k_s, k_e)) = args.get(1)
@@ -801,7 +711,7 @@ fn is_blocked_at_depth(expression: &str, depth: u8, regex_depth: u8, host_access
                         && slice_mentions_sensitive_target(&sensitive, t_s, t_e)
                     {
                         let safe_key = args.get(1).is_some_and(|&(k_s, k_e)| {
-                            is_safe_const_string_slice(&tokens, k_s, k_e, BLOCKED_REFLECT_PROPS)
+                            is_safe_const_string_slice(tokens, k_s, k_e, BLOCKED_REFLECT_PROPS)
                         });
                         if !safe_key {
                             return true;
@@ -809,9 +719,9 @@ fn is_blocked_at_depth(expression: &str, depth: u8, regex_depth: u8, host_access
                     }
                 }
                 if let Some(open_paren) =
-                    match_method_after(&tokens, i + 1, &["getOwnPropertyDescriptors"])
+                    match_method_after(tokens, i + 1, &["getOwnPropertyDescriptors"])
                 {
-                    match find_matching_paren_end(&tokens, open_paren) {
+                    match find_matching_paren_end(tokens, open_paren) {
                         None => return true,
                         Some(after)
                             if slice_mentions_sensitive_target(
@@ -830,20 +740,167 @@ fn is_blocked_at_depth(expression: &str, depth: u8, regex_depth: u8, host_access
                 if (id == "__lookupGetter__" || id == "__lookupSetter__")
                     && tokens.get(i + 1) == Some(&EvalTok::LParen) =>
             {
-                let Some(args) = split_top_level_args(&tokens, i + 1) else {
+                let Some(args) = split_top_level_args(tokens, i + 1) else {
                     return true;
                 };
                 let safe_key = args.first().is_some_and(|&(k_s, k_e)| {
-                    is_safe_const_string_slice(&tokens, k_s, k_e, BLOCKED_REFLECT_PROPS)
+                    is_safe_const_string_slice(tokens, k_s, k_e, BLOCKED_REFLECT_PROPS)
                 });
                 if !safe_key {
                     return true;
                 }
             }
+            _ => {}
+        }
+        match &tokens[i] {
+            EvalTok::Ident(id)
+                if BLOCKED_GLOBALS.contains(&id.as_str())
+                    && stands_alone
+                    && tokens.get(i + 1) != Some(&EvalTok::Colon)
+                    && (!in_string
+                        || matches!(
+                            tokens.get(i + 1),
+                            Some(
+                                EvalTok::Dot
+                                    | EvalTok::OptDot
+                                    | EvalTok::LBracket
+                                    | EvalTok::LParen
+                            )
+                        )) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if (id == "eval" || id == "Function")
+                    && stands_alone
+                    && tokens.get(i + 1) == Some(&EvalTok::LParen)
+                    && !(id == "eval" && defines_eval_method(tokens, i)) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if id == "constructor"
+                    && preceded_by_dot
+                    && tokens.get(i + 1) == Some(&EvalTok::LParen) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if id == "with" && stands_alone && tokens.get(i + 1) == Some(&EvalTok::LParen) =>
+            {
+                match find_matching_paren_end(tokens, i + 1) {
+                    None => return true,
+                    Some(w_end)
+                        if slice_mentions_sensitive_target(&sensitive, i + 2, w_end - 1) =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            EvalTok::Ident(id)
+                if stands_alone
+                    && tokens.get(i + 1) == Some(&EvalTok::LParen)
+                    && let Some(fn_kind) = aliases.fn_kind(id.as_str())
+                    && let Some(close) = find_matching_paren_end(tokens, i + 1)
+                    && is_sensitive_host_member_blocked(tokens, close, fn_kind) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if stands_alone
+                    && is_dot(tokens.get(i + 1))
+                    && matches!(tokens.get(i + 2), Some(EvalTok::Ident(m)) if m == "get" || m == "at" || m == "pop" || m == "shift")
+                    && tokens.get(i + 3) == Some(&EvalTok::LParen)
+                    && let Some(ck) = aliases.var_kind(id.as_str())
+                    && let Some(close) = find_matching_paren_end(tokens, i + 3)
+                    && is_sensitive_host_member_blocked(tokens, close, ck) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if stands_alone
+                    && tokens.get(i + 1) == Some(&EvalTok::LBracket)
+                    && let Some(ck) = aliases.indexed_kind(id.as_str())
+                    && let Some(b_end) = find_matching_bracket_end(tokens, i + 1)
+                    && is_sensitive_host_member_blocked(tokens, b_end, ck) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if id == "Storage"
+                    && stands_alone
+                    && matches_member_in_set(tokens, i + 1, &["prototype"], true, false) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if id == "Navigator"
+                    && is_dot(tokens.get(i + 1))
+                    && matches!(tokens.get(i + 2), Some(EvalTok::Ident(p)) if p == "prototype")
+                    && matches_member_in_set(tokens, i + 3, &["credentials"], true, false) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if id == "Performance"
+                    && is_dot(tokens.get(i + 1))
+                    && matches!(tokens.get(i + 2), Some(EvalTok::Ident(p)) if p == "prototype")
+                    && matches_member_in_set(tokens, i + 3, BLOCKED_PERF_METHODS, true, false) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if (id == "Document" || id == "HTMLDocument")
+                    && is_dot(tokens.get(i + 1))
+                    && matches!(tokens.get(i + 2), Some(EvalTok::Ident(p)) if p == "prototype")
+                    && matches_cookie_member_access(tokens, i + 3) =>
+            {
+                return true;
+            }
+            EvalTok::LBracket => {
+                if matches!(tokens.get(i + 1), Some(EvalTok::Str(s)) if s == "document")
+                    && tokens.get(i + 2) == Some(&EvalTok::RBracket)
+                    && matches_cookie_member_access(tokens, i + 3)
+                {
+                    return true;
+                }
+                if let Some(close) = find_matching_bracket_end(tokens, i)
+                    && tokens.get(close) == Some(&EvalTok::LBracket)
+                    && let Some(idx_end) = find_matching_bracket_end(tokens, close)
+                    && let Some(inner_kind) = classify_host_expr(tokens, i + 1, close - 1, aliases)
+                    && is_sensitive_host_member_blocked(tokens, idx_end, inner_kind)
+                {
+                    return true;
+                }
+            }
+            EvalTok::LParen => {
+                if let Some(close) = find_matching_paren_end(tokens, i) {
+                    if let Some(inner_kind) = classify_host_expr(tokens, i + 1, close - 1, aliases)
+                        && is_sensitive_host_member_blocked(tokens, close, inner_kind)
+                    {
+                        return true;
+                    }
+                    if tokens.get(close) == Some(&EvalTok::LParen)
+                        && let Some(call_end) = find_matching_paren_end(tokens, close)
+                        && slice_mentions_sensitive_target(&sensitive, i + 1, close - 1)
+                        && (matches_cookie_member_access(tokens, call_end)
+                            || matches_member_in_set(
+                                tokens,
+                                call_end,
+                                BLOCKED_REFLECT_PROPS,
+                                true,
+                                false,
+                            ))
+                    {
+                        return true;
+                    }
+                }
+            }
             // Object destructuring: only a pattern followed by "=" is scanned, so nested object
             // literals are never rescanned.
             EvalTok::LBrace
-                if let Some(pattern_end) = find_matching_brace_end(&tokens, i)
+                if let Some(pattern_end) = find_matching_brace_end(tokens, i)
                     && tokens.get(pattern_end) == Some(&EvalTok::Eq) =>
             {
                 let mut saw_cookie = false;
@@ -856,7 +913,7 @@ fn is_blocked_at_depth(expression: &str, depth: u8, regex_depth: u8, host_access
                     match &tokens[p] {
                         EvalTok::LBracket => {
                             let is_const_str =
-                                find_matching_bracket_end(&tokens, p).is_some_and(|b_end| {
+                                find_matching_bracket_end(tokens, p).is_some_and(|b_end| {
                                     b_end == p + 3
                                         && matches!(tokens.get(p + 1), Some(EvalTok::Str(_)))
                                 });
@@ -874,7 +931,9 @@ fn is_blocked_at_depth(expression: &str, depth: u8, regex_depth: u8, host_access
                             if id == "cookie" {
                                 saw_cookie = true;
                             }
-                            if BLOCKED_GLOBAL_PROPS.contains(&id.as_str()) {
+                            if BLOCKED_GLOBAL_PROPS.contains(&id.as_str())
+                                || HIDDEN_GLOBALS.contains(&id.as_str())
+                            {
                                 saw_global_blocked = true;
                             }
                             if id == "credentials" {
@@ -887,8 +946,7 @@ fn is_blocked_at_depth(expression: &str, depth: u8, regex_depth: u8, host_access
                         _ => {}
                     }
                 }
-                let rhs_end = find_expr_end(&tokens, j + 2);
-                let rhs_kind = classify_host_expr(&tokens, j + 2, rhs_end, &aliases);
+                let rhs_kind = classify_expr_at(tokens, j + 2, aliases);
                 match rhs_kind {
                     Some(HostKind::Doc) if saw_cookie || saw_dynamic_or_rest => return true,
                     Some(HostKind::Global) if saw_global_blocked || saw_dynamic_or_rest => {

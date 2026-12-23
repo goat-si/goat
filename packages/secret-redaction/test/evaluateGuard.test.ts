@@ -400,7 +400,7 @@ describe("Wave 19: evaluate guard container flow and nesting cost", () => {
     "const re = /'/; re.test(document.title)",
     "const a = 4, b = 2; a / b",
     "(1 + 2) / 3",
-    "const h = {}; fetch('/api', { credentials: 'include', headers: h })",
+    "const h = {}; request('/api', { credentials: 'include', headers: h })",
     "const prefs = { cookie: 'accepted' }; prefs.cookie",
     "// note: reads the title\ndocument.title",
     "document.title // the title",

@@ -161,7 +161,9 @@ func pushReadBoundedFile(path string, max int64) ([]byte, error) {
 // pushValidateMessage checks the fields both adapters rely on. Errors name the field, never its value.
 func pushValidateMessage(m PushMessage) error {
 	switch {
-	case !ValidPushKind(m.Kind):
+	case m.Sealed != nil && !m.Sealed.valid():
+		return errors.New("bad sealed envelope")
+	case m.Sealed == nil && !ValidPushKind(m.Kind):
 		return errors.New("unknown push kind")
 	case m.Kind == PushKindDismiss && m.ThreadID == "":
 		return errors.New("dismiss needs a thread id")

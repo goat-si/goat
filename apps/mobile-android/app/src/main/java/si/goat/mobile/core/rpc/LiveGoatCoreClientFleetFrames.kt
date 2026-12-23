@@ -67,6 +67,20 @@ internal class LiveGoatCoreClientFleetState(
     private val machinesByHubEnv = LinkedHashMap<String, LinkedHashMap<String, FleetPeerMachineRecord>>()
     private val hostStatusByEnv = LinkedHashMap<String, HostStatusRecord>()
     private val projectorsByEnv = LinkedHashMap<String, RustFleetProjectorHandle>()
+    private val homeNodeByHubEnv = HashMap<String, String>()
+
+    /** The node id of the fleet's Home (Hub) machine as [environmentId] reports it; null when none is set. */
+    fun homeNodeId(environmentId: String): String? = synchronized(lock) { homeNodeByHubEnv[environmentId] }
+
+    /** Whether [environmentId] has sent its machines. */
+    fun hasReportedFleet(environmentId: String): Boolean = synchronized(lock) { environmentId in machinesByHubEnv }
+
+    /** True when the Home machine changed. */
+    private fun recordHome(environmentId: String, nodeId: String): Boolean = synchronized(lock) {
+        val home = nodeId.trim().ifEmpty { null }
+        val previous = if (home == null) homeNodeByHubEnv.remove(environmentId) else homeNodeByHubEnv.put(environmentId, home)
+        previous != home
+    }
 
     private fun projectorFor(environmentId: String): RustFleetProjectorHandle? = synchronized(lock) {
         projectorsByEnv[environmentId] ?: DirectFleetBoardUsageUniFfi.createFleetProjector()?.also {
@@ -80,6 +94,7 @@ internal class LiveGoatCoreClientFleetState(
     fun clearEnvironment(environmentId: String) {
         val removed = synchronized(lock) {
             machinesByHubEnv.remove(environmentId)
+            homeNodeByHubEnv.remove(environmentId)
             hostStatusByEnv.remove(environmentId)
             projectorsByEnv.remove(environmentId)
         }
@@ -162,6 +177,7 @@ internal class LiveGoatCoreClientFleetState(
         synchronized(lock) {
             machinesByHubEnv[environmentId] = parsed
         }
+        recordHome(environmentId, snapshot.optJSONObject("home")?.optNonNullString("nodeId").orEmpty())
         return true
     }
 
@@ -191,13 +207,17 @@ internal class LiveGoatCoreClientFleetState(
     }
 
     fun handleFleetSummaryFrame(environmentId: String, root: JSONObject): Boolean {
-        val effectiveRoot = filterThroughRustProjector(environmentId, root, "fleet_summary") ?: return false
-        return applyFleetSummaryRoot(environmentId, effectiveRoot)
+        // Read before the projector: it may drop a frame whose machines did not change.
+        val homeChanged = recordHome(environmentId, root.optNonNullString("homeNodeId"))
+        val effectiveRoot = filterThroughRustProjector(environmentId, root, "fleet_summary") ?: return homeChanged
+        return applyFleetSummaryRoot(environmentId, effectiveRoot) || homeChanged
     }
 
     fun handleFleetDeltaFrame(environmentId: String, root: JSONObject): Boolean {
-        val effectiveRoot = filterThroughRustProjector(environmentId, root, "fleet_delta") ?: return false
-        return applyFleetDeltaRoot(environmentId, effectiveRoot)
+        // An absent Home did not change, null means it was cleared.
+        val homeChanged = root.has("homeNodeId") && recordHome(environmentId, root.optNonNullString("homeNodeId"))
+        val effectiveRoot = filterThroughRustProjector(environmentId, root, "fleet_delta") ?: return homeChanged
+        return applyFleetDeltaRoot(environmentId, effectiveRoot) || homeChanged
     }
 
     private fun filterThroughRustProjector(

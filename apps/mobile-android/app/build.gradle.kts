@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import java.io.File
 import java.util.zip.ZipFile
 
@@ -32,11 +33,53 @@ val includeSharedNativeLibs = providers
     .orElse(false)
     .get()
 
-val useDirectFirebaseMessaging = providers
-    .gradleProperty("goatEnableFirebaseMessaging")
-    .map(String::toBoolean)
-    .orElse(false)
-    .get()
+// ---- Push notifications (AS-01) ----
+// Firebase needs the google-services.json of our Firebase project. It is never committed. Give Gradle its path the way the
+// React Native app takes it: GOAT_ANDROID_GOOGLE_SERVICES_FILE (or -PgoatAndroidGoogleServicesFile). With the file, the
+// build links the Firebase SDK and writes the same string resources the google-services plugin would. Without it, the
+// build has no push and its manifest does not claim any. -PgoatEnableFirebaseMessaging=false turns push off with a file,
+// and =true without one is an error. A release build without push stops; :app:firebasePushReport shows the state.
+class FirebaseAppConfig(val appId: String, val apiKey: String, val projectId: String, val senderId: String, val storageBucket: String?)
+
+/** The Firebase apps in google-services.json by package name. Messages name fields and packages, never values. */
+fun readFirebaseApps(file: File): Map<String, FirebaseAppConfig> {
+    if (!file.isFile) throw GradleException("Push: the google-services.json given to the build does not exist: $file")
+    val root = runCatching { JsonSlurper().parse(file) as Map<*, *> }.getOrNull()
+        ?: throw GradleException("Push: the google-services.json given to the build is not a JSON object: $file")
+    fun Any?.child(key: String): Any? = (this as? Map<*, *>)?.get(key)
+    fun Any?.text(key: String): String? = child(key)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+    val project = root.child("project_info")
+    fun required(name: String, value: String?): String = value ?: throw GradleException("Push: google-services.json has no $name.")
+    return (root["client"] as? List<*>).orEmpty().mapNotNull { client ->
+        val packageName = client.child("client_info").child("android_client_info").text("package_name") ?: return@mapNotNull null
+        packageName to FirebaseAppConfig(
+            appId = required("mobilesdk_app_id for $packageName", client.child("client_info").text("mobilesdk_app_id")),
+            apiKey = required("api_key for $packageName", (client.child("api_key") as? List<*>).orEmpty().firstNotNullOfOrNull { it.text("current_key") }),
+            projectId = required("project_id", project.text("project_id")),
+            senderId = required("project_number", project.text("project_number")),
+            storageBucket = project.text("storage_bucket"),
+        )
+    }.toMap()
+}
+
+val googleServicesPath = readConfigValue("goatAndroidGoogleServicesFile", "GOAT_ANDROID_GOOGLE_SERVICES_FILE")
+val useDirectFirebaseMessaging = providers.gradleProperty("goatEnableFirebaseMessaging").orNull?.trim()
+    ?.takeIf { it.isNotEmpty() }?.toBoolean() ?: (googleServicesPath != null)
+val firebaseApps: Map<String, FirebaseAppConfig> = when {
+    !useDirectFirebaseMessaging -> emptyMap()
+    googleServicesPath != null -> readFirebaseApps(rootProject.file(googleServicesPath))
+    else -> throw GradleException(
+        "Push: goatEnableFirebaseMessaging=true needs our google-services.json. Set GOAT_ANDROID_GOOGLE_SERVICES_FILE to its path.",
+    )
+}
+
+/** Why [packageName] cannot receive pushes in this build, or null when it can. */
+fun firebaseProblem(packageName: String): String? = when {
+    packageName in firebaseApps -> null
+    useDirectFirebaseMessaging -> "google-services.json has no Android app $packageName (it has: ${firebaseApps.keys.sorted().joinToString()}). Add it to the Firebase project and download the file again."
+    googleServicesPath != null -> "goatEnableFirebaseMessaging=false turns push off."
+    else -> "no google-services.json was given. Set GOAT_ANDROID_GOOGLE_SERVICES_FILE to its path."
+}
 
 // Native UniFFI Kotlin bindings & .so locations (used directly when standalone, or via
 // `:goat-pen-core` when `-PgoatIncludeSharedNativeLibs=true` to avoid duplicate classes).
@@ -232,7 +275,10 @@ val wave22RequiredUniFfiExports = listOf(
     "method_composeroutboxhandle_resend_uncertain_outbox_entry",
     "method_pentransportmanager_clear_direct_addrs",
 )
-val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports
+// #7061 added this export together with a field of FfiRemoteCommandGateFlags that the adapters pass on.
+val remoteBranchingRequiredUniFfiExports = listOf("func_wire_method_supports_remote_machine_with_gates")
+val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
+    remoteBranchingRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 fun missingWave20UniFfiExports(file: File?): List<String> {
     if (file == null || !file.isFile) return requiredUniFfiExports
@@ -443,6 +489,19 @@ android {
         }
     }
 
+    // The string resources Firebase reads at launch, and the messaging service, only where the app exists in Firebase.
+    productFlavors.forEach { flavor ->
+        val firebase = firebaseApps[flavor.applicationId]
+        flavor.manifestPlaceholders["firebaseMessagingEnabled"] = (firebase != null).toString()
+        if (firebase != null) {
+            flavor.resValue("string", "google_app_id", firebase.appId)
+            flavor.resValue("string", "google_api_key", firebase.apiKey)
+            flavor.resValue("string", "gcm_defaultSenderId", firebase.senderId)
+            flavor.resValue("string", "project_id", firebase.projectId)
+            firebase.storageBucket?.let { flavor.resValue("string", "google_storage_bucket", it) }
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
@@ -631,6 +690,34 @@ if (requireNativeFfi && rootProject.findProject(":goat-pen-core") == null) {
         .configureEach { dependsOn(verifyGoatNativeFfiArtifacts) }
 }
 
+// A release without push looks fine until someone waits for an alert (Beta .22 shipped like that), so it stops here before
+// anything is compiled. -PgoatAllowReleaseWithoutPush=true builds one without push on purpose and prints a warning.
+val allowReleaseWithoutPush = providers.gradleProperty("goatAllowReleaseWithoutPush").map(String::toBoolean).orElse(false).get()
+android.productFlavors.forEach { flavor ->
+    val variant = flavor.name.replaceFirstChar(Char::uppercase) + "Release"
+    val packageName = checkNotNull(flavor.applicationId)
+    val verifyPush = tasks.register("verify${variant}Push") {
+        group = "verification"
+        description = "Fails when the ${flavor.name} release could not receive push notifications."
+        doLast {
+            val problem = firebaseProblem(packageName) ?: return@doLast
+            val message = "Push: the ${flavor.name} release ($packageName) could not receive notifications: $problem"
+            if (!allowReleaseWithoutPush) throw GradleException("$message To build it without push on purpose: -PgoatAllowReleaseWithoutPush=true.")
+            logger.warn(message)
+        }
+    }
+    val packaging = setOf("assemble$variant", "bundle$variant", "package$variant", "package${variant}Bundle")
+    tasks.matching { it.name in packaging }.configureEach { dependsOn(verifyPush) }
+    tasks.matching { it.name == "pre${variant}Build" }.configureEach { mustRunAfter(verifyPush) }
+}
+
+tasks.register("firebasePushReport") {
+    group = "help"
+    description = "Prints for each flavor whether this build configuration can receive push notifications."
+    val lines = android.productFlavors.map { "${it.name} (${it.applicationId}): " + (firebaseProblem(checkNotNull(it.applicationId))?.let { why -> "OFF, $why" } ?: "ON") }
+    doLast { lines.forEach { println(it) } }
+}
+
 // Attach the RN Dev debug keystore ONLY to the `devCutoverDebug` variant (never release, never preview/dev/production).
 androidComponents {
     onVariants(selector().withFlavor("channel" to "devCutover").withBuildType("debug")) { variant ->
@@ -721,6 +808,7 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.Beta23Perf20HostAndCoreTest",
     "si.goat.mobile.Beta23PrPerfSettingsTest",
     "si.goat.mobile.Beta23ThreadsTopCollapseParityTest",
+    "si.goat.mobile.Beta24PushNotesPairingRemoteBranchTest",
     "si.goat.mobile.features.devtools.diff.Beta18DiffLiveSubsWidgetVisTest",
     "si.goat.mobile.features.liveview.Beta18DevicePreviewTest",
     "si.goat.mobile.features.voiceinput.Beta18LiveVoiceV2Test",

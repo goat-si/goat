@@ -45,7 +45,7 @@ internal object SettingsTextCatalog {
     private class Template(@StringRes val textRes: Int, val opening: String, val shape: Regex, val slots: List<Int>, val fixedLetters: Int, val fixedLength: Int)
 
     private val slot = Regex("""%(\d+)[$]s""")
-    private val parts = listOf(SETTINGS_TEXT_TO_RES, SETTINGS_TEXT_CATALOG_1, SETTINGS_TEXT_CATALOG_2)
+    private val parts = listOf(SETTINGS_TEXT_TO_RES, SETTINGS_TEXT_CATALOG_1, SETTINGS_TEXT_CATALOG_2, si.goat.mobile.features.settings.bot.SETTINGS_TEXT_CATALOG_CONNECTORS)
     private val templates: List<Template> by lazy {
         parts.flatMap { it.entries }.filter { slot.containsMatchIn(it.key) }.map { (text, res) ->
             val fixed = text.split(slot)

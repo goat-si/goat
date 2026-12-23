@@ -14,6 +14,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -28,7 +30,9 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material3.Icon
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.R
+import si.goat.mobile.core.rpc.FeedRowFactsStore
 import si.goat.mobile.designsystem.components.rememberGoatHaptics
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ProviderNativeReadOnlyBadge
@@ -141,9 +145,13 @@ internal fun ThreadWorkActivityRow(
     val tool = if (activity.kind == ThreadFeedItemKind.DYNAMIC_TOOL) rememberToolDetail(activity.resolvedTurnItemId) else null
     val screenRun = tool?.screenRun
     val openLiveView = if (running && screenRun != null) screenStepLiveView(screenRun) else null
-    val hostLabel = if (live && !expanded) activity.liveLabel ?: activity.label else activity.label
+    val factsRevision by FeedRowFactsStore.revisionFlow.collectAsStateWithLifecycle()
+    val facts = remember(activity.id, factsRevision) { FeedRowFactsStore.of(activity.resolvedTurnItemId) }
+    val hostLabel = facts?.toolLabel ?: if (live && !expanded) activity.liveLabel ?: activity.label else activity.label
     val label = if (screenRun != null) screenStepLabel(screenRun, hostLabel) else hostLabel
-    val canExpand = activity.canExpand && openLiveView == null
+    val innerCalls = facts?.innerCalls
+    val planSteps = facts?.planSteps.orEmpty()
+    val canExpand = (activity.canExpand || innerCalls != null) && openLiveView == null
     val haptics = rememberGoatHaptics()
     val runningState = stringResource(R.string.b22_tools_step_running)
     Column(Modifier.fillMaxWidth()) {
@@ -210,7 +218,10 @@ internal fun ThreadWorkActivityRow(
                     onCopy = onCopyDiff,
                     onRetry = onRetryInlineDiff,
                 )
+            } else if (planSteps.isNotEmpty()) {
+                ThreadPlanSteps(planSteps)
             } else {
+                if (innerCalls != null) ThreadInnerCalls(innerCalls)
                 ThreadWorkRowDetails(
                     callText = activity.callText,
                     detail = activity.inlineDiff ?: activity.detail.takeUnless { isCommand },
@@ -289,6 +300,7 @@ internal fun ThreadSubagentGroup(
     expanded: Boolean,
     onToggle: () -> Unit,
     onOpenChild: ((String) -> Unit)?,
+    onOpenWork: ((ThreadFeedSubagent) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val shape = RoundedCornerShape(12.dp)
@@ -321,13 +333,13 @@ internal fun ThreadSubagentGroup(
             }
         }
         if (subagents.size == 1 || expanded) {
-            subagents.forEach { agent -> ThreadSubagentRow(agent, onOpenChild) }
+            subagents.forEach { agent -> ThreadSubagentRow(agent, onOpenChild, onOpenWork) }
         }
     }
 }
 
 @Composable
-private fun ThreadSubagentRow(agent: ThreadFeedSubagent, onOpenChild: ((String) -> Unit)?) {
+private fun ThreadSubagentRow(agent: ThreadFeedSubagent, onOpenChild: ((String) -> Unit)?, onOpenWork: ((ThreadFeedSubagent) -> Unit)?) {
     val colors = GoatTheme.colors
     val dot: Color = when (agent.status) {
         ThreadFeedSubagentStatus.FAILED -> colors.danger
@@ -335,10 +347,16 @@ private fun ThreadSubagentRow(agent: ThreadFeedSubagent, onOpenChild: ((String) 
         else -> if (agent.status.isActive) colors.attention else colors.foregroundTertiary
     }
     val openableChild = agent.childThreadId?.takeIf { it.isNotBlank() && onOpenChild != null }
+    // A provider's own subagent has no thread. Its recorded steps open instead.
+    val onOpen: (() -> Unit)? = when {
+        openableChild != null -> ({ onOpenChild?.invoke(openableChild) })
+        onOpenWork != null && agent.hasOwnTranscript() -> ({ onOpenWork(agent) })
+        else -> null
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .workLogPressable(onTap = openableChild?.let { id -> { onOpenChild?.invoke(id) } }, onLongPress = null)
+            .workLogPressable(onTap = onOpen, onLongPress = null, tapLabel = if (onOpen != null) stringResource(R.string.b24f_subagent_open) else null)
             .padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -365,7 +383,7 @@ private fun ThreadSubagentRow(agent: ThreadFeedSubagent, onOpenChild: ((String) 
                     Text("·", style = ThreadWorkLogMetrics.NoteStyle, color = colors.foregroundMuted)
                     Text(agent.statusLabel, style = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium), color = dot)
                 }
-                if (openableChild != null) {
+                if (onOpen != null) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                         contentDescription = null,

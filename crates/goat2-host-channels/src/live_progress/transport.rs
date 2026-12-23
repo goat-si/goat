@@ -88,6 +88,18 @@ pub(crate) trait LiveTransport: Send + Sync {
         true
     }
     async fn send_typing(&self) -> Outcome;
+    /// The platform shows a status text beside the conversation. It takes the place of typing.
+    fn shows_status(&self) -> bool {
+        false
+    }
+    /// Some: show it. None: take away what this target showed. `Refused`: no status text here.
+    async fn set_status(&self, _text: Option<&str>) -> Outcome {
+        Outcome::Refused
+    }
+    /// A request of the run is answered with a card in the chat itself.
+    fn asks_here(&self) -> bool {
+        false
+    }
     async fn post_or_stream(&self, text: &str) -> Outcome<LiveHandle>;
     async fn edit_or_delete(&self, handle: &LiveHandle, change: LiveChange) -> Outcome;
 }

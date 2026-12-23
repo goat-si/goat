@@ -130,7 +130,7 @@ pub(super) enum Replies<'a> {
 }
 
 impl Replies<'_> {
-    async fn read(
+    pub(super) async fn read(
         &self,
         tid: &ThreadId,
         conn: &str,
@@ -387,50 +387,7 @@ pub(super) async fn dispatch_outbound_for_thread(
         return;
     }
 
-    let Some(conv) = deps.managed_slack_convs.get(tid_str) else {
-        return;
-    };
-    let Ok((replies, last)) = source
-        .read(
-            tid,
-            &conv.connection_id,
-            tid_str,
-            Some(&conv.reply_address),
-            conv.notified_seq,
-        )
-        .await
-    else {
-        return;
-    };
-    if replies.is_empty() {
-        return;
-    }
-    let Some(lease_seq) = ensure_slack_lease(deps, &conv.connection_id) else {
-        return;
-    };
-    let (now, mut all_ok) = (now_ms(), true);
-    for (seq, text) in replies {
-        if deps
-            .slack
-            .enqueue_reply(
-                &conv.connection_id,
-                &deps.holder_id,
-                lease_seq,
-                format!("reply:{tid_str}:{seq}"),
-                conv.reply_address.clone(),
-                text,
-                now,
-            )
-            .is_err()
-        {
-            all_ok = false;
-            break;
-        }
-    }
-    if all_ok {
-        deps.managed_slack_convs.advance(tid_str, last);
-    }
-    deps.managed_outbox_notify.notify_one();
+    super::unified_slack_live::dispatch(deps, source, tid).await;
 }
 
 fn renew_managed_leases(deps: &RuntimeDeps) {
@@ -482,7 +439,7 @@ async fn flush_all_managed_outboxes(deps: &RuntimeDeps, sink: &Arc<dyn UnifiedCh
         flush_managed_discord(deps, sink, &jwt, &nid).await;
         flush_managed_telegram(deps, sink, &jwt, &nid).await;
     }
-    flush_managed_slack(deps).await;
+    flush_managed_slack(deps, sink).await;
 }
 
 async fn flush_managed_telegram(
@@ -633,7 +590,7 @@ async fn flush_managed_telegram(
     }
 }
 
-async fn flush_managed_slack(deps: &RuntimeDeps) {
+async fn flush_managed_slack(deps: &RuntimeDeps, sink: &Arc<dyn UnifiedChannelInboundSink>) {
     let conns = deps.slack.list_connections(now_ms()).unwrap_or_default();
     for c in conns.into_iter().filter(|c| c.enabled && !c.has_app_token) {
         let Some((_, bundle)) = super::managed_slack::workspace(deps, &c.connection_id) else {
@@ -642,6 +599,7 @@ async fn flush_managed_slack(deps: &RuntimeDeps) {
         let Some(lease_seq) = ensure_slack_lease(deps, &c.connection_id) else {
             continue;
         };
+        super::unified_slack_live::slack_live(deps, sink).sweep(&c.connection_id);
         let Ok(http) = SlackHttp::new(&deps.slack_api_base) else {
             continue;
         };

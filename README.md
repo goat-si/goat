@@ -200,6 +200,8 @@ pnpm --filter @goat2/web test        # Run web unit tests (Vitest)
 cargo test --workspace --locked      # Run all Rust workspace tests
 ```
 
+Do not introduce new god files (multi-thousand-line monoliths); keep new modules cohesive within `pnpm check:ratchets`. Existing ~1,000-line files are readable as-is and do not need mechanical splitting.
+
 <details>
 <summary>Looking for GOAT 1?</summary>
 

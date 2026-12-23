@@ -12,6 +12,8 @@ import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.settings.provideraccounts.LiveProviderAccountsStore
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.ComposerModelBlock
+import si.goat.mobile.features.threads.ComposerModelDetails
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerOptionValue
 import si.goat.mobile.features.threads.ComposerRuntimeMode
@@ -76,6 +78,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             val providerLabel = provider.optNonNullString("displayName").trim().ifEmpty { driver.replaceFirstChar { it.uppercaseChar() } }
             val usageKind = UsageProviderKind.fromId(driver) ?: UsageProviderKind.fromId(instanceId)
             if (usageKind != null) configuredProviders.add(usageKind)
+            val block = modelBlock(provider)
             (provider.optJSONObject("probe")?.optJSONArray("models") ?: provider.optJSONArray("models")).forEachObj { rawModel ->
                 val slug = rawModel.optNonNullString("slug").trim().ifEmpty { rawModel.optNonNullString("id").trim() }
                 if (slug.isEmpty() || instanceId.isEmpty()) return@forEachObj
@@ -87,7 +90,12 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                 if (seenModels.add("$instanceId\u0000$slug")) {
                     val label = rawModel.optNonNullString("name").trim().ifEmpty { rawModel.optNonNullString("displayName").trim() }
                         .ifEmpty { rawModel.optNonNullString("label").trim() }.ifEmpty { slug }
-                    modelOptions.add(ComposerModelOption(id = slug, label = label, provider = providerLabel, providerInstanceId = instanceId, efforts = desc.uiEffortLabels(), modes = desc.uiModes()))
+                    modelOptions.add(ComposerModelOption(
+                        id = slug, label = label, provider = providerLabel, providerInstanceId = instanceId, efforts = desc.uiEffortLabels(), modes = desc.uiModes(),
+                        isDefault = rawModel.optBoolean("isDefault", false), isLegacy = rawModel.optBoolean("isLegacy", false),
+                        subtitle = rawModel.optNonNullString("subProvider").trim().ifEmpty { null }, isUnavailable = block != null,
+                        defaultEffort = desc.defaultEffortLabel(), details = ComposerModelDetails(desc.traits(), block),
+                    ))
                 }
             }
             val usageObj = provider.optJSONObject("usage")
@@ -108,6 +116,16 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             limitGroupsByEnv[targetEnv] = limitGroups
         }
         _providersVersion.value += 1L
+    }
+
+    /** Signed out or not installed, as RN `modelOptions.ts:331` reads it. An unknown state does not block a model. */
+    private fun modelBlock(provider: JSONObject): ComposerModelBlock? {
+        val probe = provider.optJSONObject("probe") ?: provider
+        return when {
+            probe.has("installed") && !probe.optBoolean("installed", true) -> ComposerModelBlock.NOT_INSTALLED
+            probe.optJSONObject("auth")?.optNonNullString("status") == "unauthenticated" -> ComposerModelBlock.SIGNED_OUT
+            else -> null
+        }
     }
 
     fun handleUsageFrame(environmentId: String, root: JSONObject) {
@@ -195,9 +213,18 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         val curRt = ComposerRuntimeMode.fromRaw(current.runtimeMode)?.wireValue
         val resolvedRt = if (reqRt != null && (reqRt != curRt || modelId.isEmpty())) reqRt else mapSelectionToRuntimeMode(selection.mode)
         resolvedRt?.let { params.put("runtimeMode", it) }
-        mapSelectionToInteractionMode(selection.mode)?.let { params.put("interactionMode", it) }
+        mapSelectionToInteractionMode(selection.mode)?.let { mode ->
+            // A host with Plan off refuses the whole change, so "plan" only goes to a provider that offers it.
+            if (mode != "plan" || offersPlan(listOfNotNull(environmentId, fallbackEnvId), selection.providerInstanceId ?: current.providerInstanceId, modelId)) {
+                params.put("interactionMode", mode)
+            }
+        }
         return params
     }
+
+    /** The first of [environments] whose providers are known decides, so another computer never answers for the thread's own. */
+    private fun offersPlan(environments: List<String>, instanceId: String?, modelId: String): Boolean =
+        environments.map { ProviderSlashCommandParser.resolveFor(it, instanceId, modelId) }.firstOrNull { it.hasCatalogEntry }?.providerOffersPlan == true
 
     private data class CatalogLookup(val allowed: Set<String>?, val unique: String?, val loaded: Boolean, val env: String)
 

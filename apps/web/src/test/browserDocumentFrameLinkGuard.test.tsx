@@ -31,7 +31,7 @@ vi.mock("~/browser/openEnvironmentUrl", async (importOriginal) => {
   };
 });
 
-vi.mock("~/lib/openPullRequestLink", () => ({
+vi.mock("~/forge/openPullRequestLink", () => ({
   useOpenChangeRequestLink: () => mocks.openChangeRequestLink,
 }));
 
