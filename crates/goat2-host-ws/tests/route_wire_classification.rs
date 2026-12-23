@@ -118,6 +118,7 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/api/device/physical-ios/input-ticket", Wire::NoStore),
     ("/api/account/status", Wire::NoStore),
     ("/api/account/pending", Wire::NoStore),
+    ("/api/account/replace-device/status", Wire::NoStore),
     ("/api/account/web-sessions", Wire::NoStore),
     ("/api/account/phone/bind-sign-key/pending", Wire::NoStore),
     ("/api/account/phone-admits", Wire::NoStore),
