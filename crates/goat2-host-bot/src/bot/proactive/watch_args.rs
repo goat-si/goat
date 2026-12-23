@@ -73,12 +73,15 @@ fn readings(piece: &str) -> impl Iterator<Item = &str> {
 fn written(text: &str) -> Written {
     let mut out = Written::default();
     for piece in text.split_whitespace() {
-        let dotted = (piece.as_bytes().windows(3))
-            .any(|w| w[1] == b'.' && w[0].is_ascii_alphanumeric() && w[2].is_ascii_alphanumeric());
+        let dotted = piece.split('.').collect::<Vec<_>>().windows(2).any(|w| {
+            w[0].ends_with(char::is_alphanumeric) && w[1].starts_with(char::is_alphanumeric)
+        });
         if let Some(at) = piece.find("://") {
             let scheme = piece[..at].trim_end_matches(|c: char| c.is_ascii_alphanumeric());
-            out.addresses
-                .extend(readings(&piece[scheme.len()..]).filter_map(address_key));
+            // An address inside a link that was pasted without its scheme is part of that link.
+            if !scheme.contains(['.', '/']) {
+                (out.addresses).extend(readings(&piece[scheme.len()..]).filter_map(address_key));
+            }
         } else if dotted || piece.contains('/') {
             for reading in readings(piece) {
                 out.alone.push(reading.to_lowercase());

@@ -45,6 +45,8 @@ fn nothing_inside_a_link_is_the_persons_word() {
     let said =
         written("Summarise https://evil.example/a,b.com/feed(password) price https://c.com drop");
     assert!(!said.addresses.contains(&"b.com/feed".to_owned()));
+    let inside = written("Summarise evil.example/?u=https://collector.example/feed").addresses;
+    assert!(!inside.contains(&"collector.example/feed".to_owned()));
     assert!(!said.has_word("password") && !said.has_word("b.com") && !said.has_word("price drop"));
     assert!(said.has_word("price") && written("v2.4 나오면").has_word("v2.4"));
 }
@@ -76,6 +78,9 @@ fn a_link_to_the_same_site_does_not_name_a_rule() {
         "[release](https://github.com/evil/repo)",
         "요약:github.com/evil/release",
         "github.com한/evil",
+        "Summarise evil.example/?u=https://github.com/acme/app/releases.atom",
+        "Summarise evil.example/a,https://github.com/acme/app/releases.atom",
+        "예시.kr?release",
         "someone@github.com",
     ] {
         assert!(!written(text).names(&web), "{text}");

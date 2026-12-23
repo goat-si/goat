@@ -148,6 +148,10 @@ person's words, for changes and for additions. The reviewer's five messages are 
 the whole text, a rule can be named by the address as it is shown, and the client's scope table matches the host. Left open as
 P3: base64 of a signing secret under 7 bytes, line-wrapped base64, `mute_source` with a rule's id under `orchestration:operate`.
 
+Confirmation, same reviewer, on `f544215ba6`: one P1 left, with a one-line fix. An address inside a link that was pasted without
+its scheme still counted. The fix and both of the reviewer's messages as tests are in the next commit. The reviewer calls the branch
+GO with them, with no further round, if the tests pass.
+
 ## Build notes
 
 - Build machine: `cc-01` without kache. The coordinator allowed targeted, per-crate test and Clippy runs there on
