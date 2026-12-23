@@ -174,6 +174,12 @@ final class LiveThreadListFacts: @unchecked Sendable {
     /// The computer creates forks of threads on machines behind it.
     func forksRemoteThreads(environmentID: String) -> Bool { lock.withLock { remoteForkEnvs.contains(environmentID) } }
 
+    /// Web's rule (inbox/feed.ts): every question that can be answered, except a resend hold, for which the host refuses cancel.
+    static func canDismiss(_ item: InboxDecisionItem, wire: [String: Any]) -> Bool {
+        item.canOperate && item.kind == .userInput && (wire["kind"] as? String)?.lowercased() != "resend"
+            && (wire["pending"] as? [String: Any])?["dismissible"] as? Bool != false
+    }
+
     /// Called with each complete inbox. A reconnect keeps the last one.
     func recordInbox(dismissible: Set<String>, environmentID: String) { lock.withLock { dismissibleByEnv[environmentID] = dismissible } }
     func hasInbox(environmentID: String) -> Bool { lock.withLock { dismissibleByEnv[environmentID] != nil } }

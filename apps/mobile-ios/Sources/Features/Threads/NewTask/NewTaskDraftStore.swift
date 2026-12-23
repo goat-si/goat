@@ -76,7 +76,13 @@ public struct NewTaskPendingSubmission: Codable, Sendable, Equatable {
         ).submissionUnchanged
     }
     func hasOtherSettings(than record: NewTaskDraftRecord) -> Bool {
-        submittedSettings.map { $0 != NewTaskSubmittedSettings(record) } ?? false
+        guard var before = submittedSettings else { return false }
+        let now = NewTaskSubmittedSettings(record)
+        // The app fills in the current branch by itself once it is loaded, as long as the person chose no workspace.
+        if before.workspace.branch == nil, before.workspace.mode == now.workspace.mode, record.workspaceFollowsProject == true {
+            before.workspace = now.workspace
+        }
+        return before != now
     }
 }
 

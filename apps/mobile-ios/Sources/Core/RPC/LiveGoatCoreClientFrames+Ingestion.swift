@@ -523,7 +523,7 @@ extension LiveGoatCoreClientFrames {
         for obj in completedItems where ((obj["status"] as? String) ?? "open").lowercased() == "open" {
             if let (item, meta) = parseDecisionItem(obj, environmentID: environmentID, envName: envName, nowMs: nowMs) {
                 projected.append(item); metas.append(meta)
-                if item.canOperate, (obj["pending"] as? [String: Any])?["dismissible"] as? Bool == true { dismissible.insert(item.id) }
+                if LiveThreadListFacts.canDismiss(item, wire: obj) { dismissible.insert(item.id) }
             }
         }
         let changed: Bool = lock.withLock {

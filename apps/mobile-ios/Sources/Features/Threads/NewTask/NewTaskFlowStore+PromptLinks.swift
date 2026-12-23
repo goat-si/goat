@@ -189,6 +189,7 @@ extension NewTaskFlowStore {
                 var configuration = record.configuration?.configuration ?? ComposerConfiguration()
                 configuration.modelID = resolved.model.id
                 configuration.modelLabel = resolved.model.displayName
+                configuration.providerInstanceID = resolved.model.providerInstanceID
                 record.configuration = NewTaskStoredConfiguration(configuration)
             }
         }
