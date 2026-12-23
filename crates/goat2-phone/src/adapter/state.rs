@@ -826,18 +826,17 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// Captures a fresh observation, optionally asking the sidecar for an inline PNG screenshot
-    /// (`includeImage: true`) subject to caller-side fail-closed privacy checks.
-    pub async fn observe_with_image(
+    /// One interactive observation with every host check. An `unchanged` answer is returned as it
+    /// came, unchecked, for [Self::observe_with_options] to judge.
+    pub(super) async fn observe_frame(
         &self,
-        target: impl Into<CommandTarget>,
-        include_image: bool,
+        target: CommandTarget,
+        options: &crate::sidecar::ObserveOptions,
     ) -> CommandReceipt {
         const OBSERVE_TRANSITION_MAX_RETRIES: usize = 6;
         const OBSERVE_TRANSITION_RETRY_DELAY: std::time::Duration =
             std::time::Duration::from_millis(250);
 
-        let target = target.into();
         let device_id = target.device_id.clone();
         // Stamp observation generation BEFORE dispatching the capture so a response that arrives
         // after a concurrent taint or TouchCancel release can never pass as a post-release capture.
@@ -849,11 +848,7 @@ impl Goat2PhoneAdapter {
                 OBSERVE_TRANSITION_MAX_RETRIES,
                 OBSERVE_TRANSITION_RETRY_DELAY,
                 || async {
-                    match self
-                        .sidecar
-                        .observe_with_image(&target, include_image)
-                        .await
-                    {
+                    match self.sidecar.observe_with_options(&target, options).await {
                         Ok(r) => r,
                         Err(err) => sidecar_error_receipt("phone.observe", &err, false),
                     }
@@ -875,6 +870,9 @@ impl Goat2PhoneAdapter {
                 == Some(true)
         {
             self.latch_sidecar_paused(&device_id);
+        }
+        if options.if_changed_since.is_some() && observe_options::claims_unchanged(&receipt) {
+            return receipt;
         }
         if receipt.verdict == CommandVerdict::Confirmed {
             if let Some(leak) = crate::guards::detect_sensitive_surface_leak(

@@ -279,6 +279,20 @@ impl CommandEngine {
         device_id: &str,
         method: &'static str,
     ) -> CommandReceipt {
+        self.read_screen(device_id, method, true).await
+    }
+
+    /// One read of the screen that leaves the session's last observation, and so its refs, in place.
+    pub(crate) async fn peek(&self, device_id: &str) -> CommandReceipt {
+        self.read_screen(device_id, "phone.observe", false).await
+    }
+
+    async fn read_screen(
+        &self,
+        device_id: &str,
+        method: &'static str,
+        keep: bool,
+    ) -> CommandReceipt {
         let driver = {
             let state = self.state.lock().await;
             let Some(session) = state.sessions.get(device_id) else {
@@ -322,7 +336,7 @@ impl CommandEngine {
                     obj.insert("keyboardSummary".into(), json!(kb));
                 }
                 let mut state = self.state.lock().await;
-                if let Some(session) = state.sessions.get_mut(device_id) {
+                if keep && let Some(session) = state.sessions.get_mut(device_id) {
                     session.descriptor.orientation = obs.orientation;
                     session.descriptor.locked = obs.locked;
                     session.last_observation = Some(obs);

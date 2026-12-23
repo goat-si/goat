@@ -13,10 +13,13 @@ mod adapter_helpers;
 mod adapter_input_tests;
 pub mod adb_addr;
 pub mod app_catalog;
+mod assertion;
 mod batch;
 pub mod chunked_typing;
 mod cover;
 mod engine;
+#[cfg(all(test, unix))]
+mod fast_path_tests;
 #[cfg(test)]
 mod frontier_regression_tests;
 #[cfg(test)]
@@ -49,6 +52,8 @@ mod sidecar_tests;
 #[cfg(all(test, unix))]
 mod surface_cause_tests;
 mod swipe;
+#[cfg(all(test, unix))]
+mod test_sidecar;
 #[cfg(test)]
 mod tests;
 mod wait;
@@ -67,6 +72,7 @@ pub use adapter::{
     select_preferred_device_id,
 };
 pub use adb_addr::{resolve_adb_server_addr, resolve_adb_server_addr_from};
+pub use assertion::{AssertVerdict, ScreenAssertion};
 pub use cover::CoverRecheck;
 pub use engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 pub use guards::{
@@ -119,7 +125,7 @@ pub use refusal::{
     transient_busy_code,
 };
 pub use sidecar::{
-    GRACEFUL_SHUTDOWN_GRACE, MAX_UDS_LINE_BYTES, PhysicalIosSidecarHandle,
+    GRACEFUL_SHUTDOWN_GRACE, MAX_UDS_LINE_BYTES, ObserveOptions, PhysicalIosSidecarHandle,
     SIDECAR_STDERR_RING_BYTES, SidecarCapabilities, SidecarConfig, SidecarDaemonProvider,
     SidecarTransport, StderrRingBuffer, UdsError, UdsRequest, UdsResponse,
     WIN32_ERROR_ACCESS_DENIED, WIN32_ERROR_ALREADY_EXISTS, WIN32_ERROR_FILE_NOT_FOUND,
