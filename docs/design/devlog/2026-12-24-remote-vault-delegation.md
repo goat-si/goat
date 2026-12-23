@@ -91,3 +91,14 @@ Names used here: the **owner** has the Vault item, the **asker** runs the task t
     `unknown_outcome`, and the audit row keeps the original reason.
   - The value is held under the answer lock, holds are counted, and two more ways a run can end wipe it.
   - The owner sends only to a full peer, and only when its Pen identity file matches the running Pen session.
+- B: built as planned. The calls between machines are in `goat2-host-mesh/src/remote_vault/peer.rs`, so goat2-host-core
+  stays under its line limit.
+- C, on macOS:
+  - Two hosts (`goat2-host --test remote_thread_view -- remote_vault sealed_answers`): 13 pass with two test threads. Under
+    heavy load and full parallelism the shared setup of these tests timed out.
+  - `goat2-host-secrets` 296, `goat2-host-peer` 92, `goat2-host-mesh` (remote_vault, secret_intake) 36, generated contracts 7,
+    `mcp_control_extended` 13. Clippy with warnings denied is clean for the changed crates and their tests.
+  - `@goat2/client` 3730, web secrets and dock 68, the secret cards in a browser, iOS RemoteVaultTests 6, Android secrets 109.
+  - `disk_read_is_rechecked_after_waiting_for_a_start_slot` (admission) failed in some runs on the loaded machine. It covers
+    disk checks at start, which this change does not touch. Whether it also fails on the base was not checked.
+- `NOT RUN:` two real machines over Pen, the banner in a paired phone app, Linux and Windows, a full workspace test.
