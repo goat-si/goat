@@ -31,7 +31,8 @@ struct LiveReasoningTable: Sendable {
         guard !finished.contains(key), let text = texts.apply(delta, key: key) else { return nil }
         let isNew = entries[key] == nil
         if isNew {
-            entries[key] = Entry(runID: runID, startedAt: Date(), order: order)
+            // While the log is read from the past, the run that looks open may be an earlier one.
+            entries[key] = Entry(runID: caughtUp.contains(key.threadKey) ? runID : nil, startedAt: Date(), order: order)
         } else if entries[key]?.runID == nil, caughtUp.contains(key.threadKey) {
             entries[key]?.runID = runID
         }
@@ -60,6 +61,8 @@ struct LiveReasoningTable: Sendable {
             if runID == nil || own == runID { _ = finish(key) }
         }
     }
+
+    mutating func beginReplay(threadKey: String) { caughtUp.remove(threadKey) }
 
     /// The feed caught up. Items of other runs go. Their end was not seen, so text that still comes for them counts.
     mutating func settle(openRunID: String?, isCertain: Bool, threadKey: String) {
@@ -96,6 +99,15 @@ struct LiveReasoningTable: Sendable {
 
 extension LiveThreadRuntimeStore {
     static let reasoningType = "reasoning"
+
+    /// A feed of the thread opens, and its lines are sent before what happens now.
+    func beginReplay(environmentID: String, subscriptionKey: String) {
+        let parts = subscriptionKey.range(of: "::").map { (String(subscriptionKey[..<$0.lowerBound]), String(subscriptionKey[$0.upperBound...])) }
+        lock.withLock {
+            let target = canonicalThreadTargetLocked(environmentID: parts?.0 ?? environmentID, rawThreadID: parts?.1 ?? subscriptionKey)
+            reasoning.beginReplay(threadKey: target.threadKey)
+        }
+    }
 
     /// Keeps one piece of reasoning. `isNew` asks for a redraw, because the row is not there yet.
     func recordReasoning(_ delta: LiveToolOutputDelta) -> (threadKey: String, text: String, isNew: Bool)? {

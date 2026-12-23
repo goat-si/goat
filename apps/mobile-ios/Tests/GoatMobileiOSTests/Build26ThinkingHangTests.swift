@@ -412,6 +412,41 @@ final class Build26ThinkingHangTests: XCTestCase {
         XCTAssertEqual(shown(), [])
     }
 
+    /// Text can overtake the lines of the log, and then the run that looks open is an earlier one.
+    func testAThoughtThatArrivesBetweenTheLinesIsNotTiedToAnEarlierRun() async throws {
+        let host = try await SlowNetHost()
+        let store = host.client.frames.botSettings.runtimeStore
+        func texts() -> [String?] { store.runningToolItems(environmentID: "env-1", rawThreadID: "thr-1").map { $0.item["text"] as? String } }
+        func lines(_ lines: [[String: Any]], sub: String) {
+            host.emit(["type": "thread_event_batch", "subId": sub, "threadId": "thr-1", "lines": lines])
+        }
+        // A first open.
+        lines([Self.started(1, run: "r0")], sub: "sub-1")
+        try stream("reasoning_text", "Reading", offset: 0)
+        lines([Self.finished(2, run: "r0"), Self.started(3)], sub: "sub-1")
+        caughtUp(host, sub: "sub-1", seq: 3)
+        try stream("reasoning_text", " on", offset: 7)
+        XCTAssertEqual(texts(), ["Reading on"])
+
+        // The connection was lost, and the run changed meanwhile.
+        let socketID = try XCTUnwrap(host.client.lock.withLock { host.client.socketIDByEnv["env-1"] })
+        _ = host.client.dispatchSubscriptionBatch([("subscribe_thread", #"{"threadId":"thr-1"}"#, nil)], environmentID: "env-1", socketID: socketID)
+        try stream("reasoning_text", "Next", offset: 0, item: "rs2", replace: true)
+        lines([Self.finished(4), Self.started(5, run: "r2")], sub: "sub-2")
+        caughtUp(host, sub: "sub-2", seq: 5)
+        XCTAssertEqual(texts(), ["Next"])
+
+        // The same for a thread that is subscribed on its own.
+        host.client.lock.withLock { _ = host.client.subscribedThreadsByEnv.removeValue(forKey: "env-1") }
+        host.client.ensureThreadSubscribed(environmentID: "env-1", rawThreadID: "thr-1")
+        try stream("reasoning_text", "Last", offset: 0, item: "rs3", replace: true)
+        lines([Self.finished(6, run: "r2"), Self.started(7, run: "r3")], sub: "sub-3")
+        caughtUp(host, sub: "sub-3", seq: 7)
+        XCTAssertEqual(texts(), ["Last"])
+        lines([Self.finished(8, run: "r3")], sub: "sub-3")
+        XCTAssertEqual(texts(), [])
+    }
+
     // MARK: Fix 4 (R5): subscriptions the host ended
 
     /// A bot chat reads its thread again on the frame that says the thread is gone, and subscribes before it reads.

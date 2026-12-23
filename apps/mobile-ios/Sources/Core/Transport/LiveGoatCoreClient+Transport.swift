@@ -112,6 +112,7 @@ extension LiveGoatCoreClient {
             defer { threadOpens.subscriptionOrder.unlock() }
             // The person may have opened this thread on the new socket already.
             if let threadKey, !lock.withLock({ subscribedThreadsByEnv[environmentID, default: []].insert(threadKey).inserted }) { continue }
+            if let threadKey { frames.botSettings.runtimeStore.beginReplay(environmentID: environmentID, subscriptionKey: threadKey) }
             let effectiveParams = LiveHostRpcSessionCoordinator.offeringReplayGap(
                 topic: entry.topic,
                 paramsJSON: Self.sanitizedSubscriptionParamsJSON(topic: entry.topic, paramsJSON: entry.paramsJSON, cursor: entry.cursor),
@@ -325,6 +326,7 @@ extension LiveGoatCoreClient {
         let params = LiveGoatCoreClientProjections.encodeJSON(payload)
         let sent = LiveHostRpcSessionCoordinator.offeringReplayGap(topic: "subscribe_thread", paramsJSON: params, cursor: cursor?.json) ?? params
         threadOpens.beginReplay(environmentID: environmentID, key: subKey)
+        frames.botSettings.runtimeStore.beginReplay(environmentID: environmentID, subscriptionKey: subKey)
         do {
             try bridge.subscribeTopic(
                 socketID: socketID, environmentID: environmentID, topic: "subscribe_thread", paramsJSON: sent, cursor: cursor?.json
