@@ -48,7 +48,7 @@ enum BotPalette {
 }
 
 #if !canImport(GoatClientCore)
-/// Answers for builds without the shared core, such as swift test on a Mac. BotPaletteTests holds it to the core's own fixture.
+/// Answers for builds without the shared core, such as swift test on a Mac. Build29SharedCoreTests holds it to the core's own fixture.
 enum BotPaletteStandIn {
     static let all: [BotPalette.Color] = [
         ("Zinc", "#18181B"), ("Slate", "#5F6672"), ("Stone", "#8C8279"), ("Clay", "#B4644A"), ("Ember", "#E9782F"), ("Wheat", "#D6A23F"),

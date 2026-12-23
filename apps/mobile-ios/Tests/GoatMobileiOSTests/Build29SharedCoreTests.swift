@@ -90,6 +90,42 @@ final class Build29SharedCoreTests: XCTestCase {
         XCTAssertEqual(BotRosterLayout([bot("z", isMain: nil), bot("a", isMain: nil)]).mainBot?.id, "z", "an older saved roster had it first")
     }
 
+    /// An older saved roster of one computer next to a live one of another.
+    func testAnOlderSavedRosterKeepsTheMainBotOfItsOwnComputer() {
+        let layout = BotRosterLayout([bot("goat", machine: "air", isMain: true), bot("ada", machine: "air"), bot("goat", machine: "zed", isMain: nil), bot("bo", machine: "zed", isMain: nil)])
+        XCTAssertEqual(layout.entries.map(\.id), ["air::goat", "zed::goat", "ada", "bo"])
+    }
+
+    /// The person taps "Message GOAT", which names no computer. The live list starts with the home computer.
+    @MainActor
+    func testMessageGoatOpensTheHomeComputersMainBot() async throws {
+        var home = BotRosterItem(id: "goat", name: "GOAT", roleSummary: "", machineID: "zed", activityState: .idle, needsYou: false, unreadCount: 0, activeThreadID: "zed::thr-home")
+        var other = BotRosterItem(id: "goat", name: "GOAT", roleSummary: "", machineID: "air", activityState: .idle, needsYou: false, unreadCount: 0, activeThreadID: "air::thr-other")
+        (home.isMain, other.isMain) = (true, true)
+        let workspace = WorkspaceSnapshot(accountInitials: "G", activeMachine: nil, machines: [], bots: [home, other], threads: [], inboxItems: [], librarySections: [])
+        let model = GoatBotFullViewModel(service: GoatBotRouteScreen.service(for: PreviewGoatCoreClient()))
+        model.seed(from: workspace)
+        XCTAssertEqual(model.bot?.machineID, "zed")
+    }
+
+    @MainActor
+    func testOnlyAChangeOfNamesOrChoicesAsksTheCoreAgain() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "build29-\(UUID().uuidString)"))
+        let model = BotsViewModel(pinStore: UserDefaultsBotPinStore(defaults: defaults), hiddenStore: UserDefaultsBotHiddenStore(defaults: defaults), computerID: "mac")
+        let bots = [bot("goat", isMain: true), bot("ada"), bot("bo")]
+        _ = model.rosterProjection(for: bots)
+        var busy = BotRosterItem(id: "ada", name: "ada", roleSummary: "", machineID: "mac", activityState: .working, needsYou: false, unreadCount: 2, activeThreadID: nil)
+        busy.isMain = false
+        let changed = model.rosterProjection(for: [bots[0], busy, bots[2]])
+        XCTAssertEqual(changed.botsByID["ada"], busy)
+        XCTAssertTrue(changed.hasWorkingBot)
+        XCTAssertEqual(model.perfLayoutComputeCount, 1)
+        XCTAssertEqual(model.rosterProjection(for: [bots[0], bot("ada", "Zoe"), bots[2]]).sections.pinned.map(\.id), ["goat", "bo", "ada"])
+        model.unpin(botID: "bo", in: bots)
+        XCTAssertEqual(model.sections(for: bots).pinned.map(\.id), ["goat", "ada"])
+        XCTAssertEqual(model.perfLayoutComputeCount, 3)
+    }
+
     func testABotWithoutAComputerIsListed() {
         let layout = BotRosterLayout([bot("goat", machine: "", isMain: true), bot("ada", machine: "")])
         XCTAssertEqual(layout.entries.map(\.machineID), ["", ""])
@@ -113,6 +149,21 @@ final class Build29SharedCoreTests: XCTestCase {
         for id in ["b5", "b6", "b7"] { XCTAssertNotNil(change(id, true)) }
         XCTAssertNil(change("bo", true), "the row is full")
         XCTAssertEqual(change("bo", true, hidden: ["b3", "b4"]), "goat b4 b5 b6 b7 bo", "a hidden bot gives its place up")
+    }
+
+    /// Only the shared core knows rooms, so swift test without it skips this one.
+    func testABoardTwoBotsShareIsARoom() throws {
+        let store = RustBotSessionStoreBridge()
+        store.setHostState(environmentID: "mac", machineLabel: "Mac", isOnline: true)
+        for (id, role) in [("goat", "main"), ("ada", "member")] {
+            store.ingestHostFrameJSON(environmentID: "mac", rawFrameJSON: #"{"type":"bot_changed","bot":{"botId":"\#(id)","name":"\#(id)","role":"\#(role)","sessionThreadId":"thr-\#(id)"}}"#, nowMs: 1)
+        }
+        let members = [("goat", 2), ("ada", 1)].map { ["threadKey": "thr-\($0.0)", "origin": "explicit_join", "active": true, "joinedAtSeq": $0.1] as Object }
+        let request: Object = ["schemaVersion": 1, "boards": [["environmentId": "mac", "boardId": "brd", "highWater": 7, "readSeq": 5, "members": members] as Object]]
+        guard let json = store.listBotRoomsJSON(request: request, nowMs: 1) else { throw XCTSkip("Needs the shared core") }
+        let room = try XCTUnwrap((LiveGoatCoreClientProjections.parseJSONObject(json)?["rooms"] as? [Object])?.first)
+        XCTAssertEqual(room["title"] as? String, "ada, goat")
+        XCTAssertEqual(room["unreadCount"] as? Int, 2)
     }
 
     // MARK: What a bot is doing
@@ -228,6 +279,42 @@ final class Build29SharedCoreTests: XCTestCase {
         XCTAssertTrue(figma.needsReauth)
         XCTAssertFalse(figma.asksToSignIn, "turning it off ends the reminder")
         XCTAssertEqual(apps.sections.first { $0.kind == .attention }?.apps.map(\.id), ["linear", "sentry", "supabase", "cloudflare"])
+    }
+
+    /// The core's Unknown state: the reminder stays while a newer computer sends a health this version does not know.
+    func testAnUnknownHealthKeepsTheReminder() throws {
+        let app = try XCTUnwrap(ConnectAppsProjection.make(ConnectAppsInput(connectors: [twoAccounts(health: "new_health", second: true)])).apps.first)
+        XCTAssertEqual(app.state, .notConnected)
+        XCTAssertEqual(app.action, .signInAgain)
+        XCTAssertTrue(app.asksToSignIn)
+    }
+
+    private func twoAccounts(health: String = "healthy", first: Bool = false, second: Bool) -> SettingsBotConnector {
+        SettingsBotConnector(
+            id: "notion", displayName: "Notion", enabled: true, onboardingState: "connected", health: health, oauthSupported: true, surfaceHash: "h",
+            accounts: [("a", first), ("b", second)].map { SettingsConnectorAccount(id: $0.0, label: $0.0, authKind: "oauth", isDefault: $0.0 == "a", needsSignIn: $0.1) }
+        )
+    }
+
+    /// The person closes the page after the computer finished with one of two signed-out accounts.
+    @MainActor
+    func testALateCloseCountsForTheAccountThatWasSignedIn() async throws {
+        var connector = twoAccounts(first: true, second: true)
+        let model = SettingsBotConnectorsModel(
+            load: { .available(connectors: [connector]) }, canOpen: { _ in true }, onOpen: { _ in },
+            perform: { action in
+                XCTAssertEqual(action, .startOAuth(server: "notion", mobileScheme: "goat2", accountID: "a"))
+                return URL(string: "https://example.com/authorize?state=s")
+            }
+        )
+        await model.refresh()
+        model.signIn.authorize = { _ in
+            connector = self.twoAccounts(first: false, second: true)
+            throw SettingsChannelAuthorizationError.cancelled
+        }
+        let signedIn = await model.signIn(to: "notion")
+        XCTAssertTrue(signedIn)
+        XCTAssertNil(model.signIn.notice)
     }
 
     @MainActor

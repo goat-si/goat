@@ -41,7 +41,7 @@ public final class BotRosterDiskCache: @unchecked Sendable {
         guard !bots.isEmpty else { return }
         let normalizedKey = Self.normalizeScopeKey(scopeKey)
         let nowMs = Int64(now.timeIntervalSince1970 * 1_000)
-        // Never invoke Rust `BotSessionStoreHandle` FFI synchronously on MainActor (`P1-6`).
+        // Saving never waits for the Rust `BotSessionStoreHandle` on MainActor (`P1-6`).
         ioQueue.async { [rustSessionStore] in
             _ = rustSessionStore.hydrateHotShellBots(
                 scopeKey: normalizedKey,
@@ -295,6 +295,8 @@ public final class BotsViewModel {
     @ObservationIgnored private var forgottenDuringPreload: Set<String> = []
     @ObservationIgnored private var lastPersistedSignature: (scopeKey: String, bots: [BotRosterItem])?
     @ObservationIgnored internal var perfProjectionComputeCount: Int = 0
+    @ObservationIgnored private var cachedLayout: (identities: [BotRosterLayout.Identity], choices: LayoutChoices, layout: BotRosterLayout)?
+    @ObservationIgnored internal var perfLayoutComputeCount: Int = 0
 
     public init(
         pinStore: any BotPinStore = UserDefaultsBotPinStore(),
@@ -431,9 +433,7 @@ public final class BotsViewModel {
             return cachedProjection.projection
         }
         perfProjectionComputeCount &+= 1
-        let layout = BotRosterLayout(
-            bots, pinnedIDs: resolvedPinnedIDs(), hiddenIDs: hiddenStore.hiddenIDs(for: currentComputerID), showAll: showAll
-        )
+        let layout = layout(for: bots)
         let projection = BotsRosterProjection(
             botsByID: layout.botsByID,
             sections: layout.sections,
@@ -448,6 +448,25 @@ public final class BotsViewModel {
             projection: projection
         )
         return projection
+    }
+
+    /// Asks the core only when names, membership or choices change. Bots change their status far more often.
+    private func layout(for bots: [BotRosterItem]) -> BotRosterLayout {
+        let identities = bots.map(BotRosterLayout.Identity.init)
+        let choices = LayoutChoices(computerID: computerID, pinRevision: pinRevision, hiddenRevision: hiddenRevision, showAll: showAllUnpinned)
+        if let cachedLayout, cachedLayout.choices == choices, cachedLayout.identities == identities { return cachedLayout.layout.updating(bots) }
+        perfLayoutComputeCount &+= 1
+        let layout = BotRosterLayout(
+            bots, pinnedIDs: resolvedPinnedIDs(), hiddenIDs: hiddenStore.hiddenIDs(for: computerID), showAll: showAllUnpinned
+        )
+        cachedLayout = (identities, choices, layout)
+        return layout
+    }
+
+    private struct LayoutChoices: Equatable {
+        let computerID: String
+        let pinRevision: Int, hiddenRevision: Int
+        let showAll: Bool
     }
 
     public func sections(for bots: [BotRosterItem]) -> BotRosterSections {
