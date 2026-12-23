@@ -663,6 +663,9 @@ impl DeviceService {
                 .filter(|d| d.physical && d.platform == DevicePlatform::Android)
                 .map(|d| (d.host_id.clone(), d.id.clone()))
                 .collect();
+            // Counted again where it is recorded: a resume begins before both or after both.
+            #[cfg(feature = "native-rust-ios")]
+            self.raise_all_android_bridge_pauses();
             guard.paused_devices.extend(halted_android.iter().cloned());
             let phys = if had_tokens || !udids.is_empty() || guard.physical_ios.is_some() {
                 guard.physical_ios.clone()

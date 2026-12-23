@@ -286,6 +286,10 @@ impl PhoneDriver for AndroidBridgeDriver {
         }
     }
 
+    fn emergency_stopped(&self, _device_id: &str) {
+        self.session.raise_pause();
+    }
+
     async fn capture_screen_image(&self, _device_id: &str) -> Result<Option<Vec<u8>>, PhoneError> {
         self.session
             .screenshot()

@@ -43,6 +43,7 @@ impl CommandEngine {
                     self.note_device_paused(device_id, true);
                 }
                 state.sync_fence(device_id);
+                driver.emergency_stopped(device_id);
                 (1usize, Some(driver))
             } else {
                 if state.locks.pause(device_id).is_ok() {
@@ -102,6 +103,9 @@ impl CommandEngine {
             self.privacy_curtain.set_global_curtain(true);
             let stopped_devices = state.locks.emergency_stop_all();
             state.sync_all_fences();
+            for (id, session) in &state.sessions {
+                session.driver.emergency_stopped(id);
+            }
             for id in state.locks.device_ids() {
                 if state.locks.get(&id).is_some_and(|l| l.paused) {
                     self.note_device_paused(&id, true);

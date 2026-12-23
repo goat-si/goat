@@ -253,8 +253,9 @@ impl DeviceService {
         }
         {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            // Resumed again meanwhile: a resume lifts the pause under this lock.
-            if !session.is_paused() {
+            // Resumed again meanwhile: a resume lifts the pause under this lock. With device support
+            // off everything is stopped, and that ends when a person turns it on.
+            if !session.is_paused() || !guard.config.enable_device_support {
                 return;
             }
             guard
@@ -262,7 +263,7 @@ impl DeviceService {
                 .insert((LOCAL_DEVICE_HOST_ID.to_owned(), id.to_owned()));
         }
         // Not listed yet: connecting applies the recorded pause.
-        if let Err(err) = self.pause_known_device(None, id).await {
+        if let Err(err) = self.pause_known_device(None, id, false).await {
             tracing::info!(device = %id, reason = %err.reason, "companion phone paused before it was listed");
         }
     }
@@ -276,6 +277,9 @@ impl DeviceService {
             .unwrap_or_else(|p| p.into_inner())
             .paused_devices
             .contains(&(LOCAL_DEVICE_HOST_ID.to_owned(), id.to_owned()));
+        // A stop made by an agent is on the session before it is recorded.
+        let paused = |s: Arc<AndroidBridgeSession>| s.level() == FenceLevel::Paused;
+        let recorded = recorded || self.android_bridges.session(id).is_some_and(paused);
         if recorded && let Some(bridge) = self.phone_bridge() {
             bridge.pause_device(id).await;
         }

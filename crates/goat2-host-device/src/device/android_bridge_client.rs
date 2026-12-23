@@ -157,6 +157,8 @@ impl Fence {
     fn raise(&self, level: FenceLevel) {
         self.0.send_modify(|s| match level {
             FenceLevel::Open => {}
+            // A connection that is over takes no new pause; the ones it had still count.
+            FenceLevel::Paused if s.closed => {}
             FenceLevel::Paused => {
                 s.paused = true;
                 s.pauses += 1;

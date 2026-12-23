@@ -13,7 +13,7 @@ impl DeviceService {
         let companion = (host_id.unwrap_or(LOCAL_DEVICE_HOST_ID) == LOCAL_DEVICE_HOST_ID)
             .then(|| self.raise_android_bridge_pause(device_id))
             .flatten();
-        let paused = self.pause_known_device(host_id, device_id).await?;
+        let paused = self.pause_known_device(host_id, device_id, true).await?;
         // The phone hears about it last: this host already sends it nothing.
         #[cfg(feature = "native-rust-ios")]
         if let Some(companion) = companion {
@@ -24,11 +24,13 @@ impl DeviceService {
         Ok(paused)
     }
 
-    /// Records a pause and tells the engines about it.
+    /// Records a pause and tells the engines about it. `new`: a person's pause, which a resume that
+    /// is still under way must not undo.
     pub(super) async fn pause_known_device(
         &self,
         host_id: Option<&str>,
         device_id: &str,
+        new: bool,
     ) -> Result<DeviceServiceState, DeviceError> {
         let host = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID).to_owned();
         let target = {
@@ -67,6 +69,13 @@ impl DeviceService {
                 if !known {
                     return Err(DeviceError::not_found(&host, device_id));
                 }
+                // Counted where it is recorded: a resume begins before both or after both.
+                #[cfg(feature = "native-rust-ios")]
+                if new && host == LOCAL_DEVICE_HOST_ID {
+                    self.raise_android_bridge_pause(device_id);
+                }
+                #[cfg(not(feature = "native-rust-ios"))]
+                let _ = new;
                 guard.paused_devices.insert(key);
                 for d in &mut guard.state.devices {
                     if d.host_id == host && d.id == device_id {

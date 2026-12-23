@@ -469,6 +469,11 @@ pub trait PhoneDriver: Send + Sync {
     /// compare the epoch once more and drop input whose lease ended meanwhile. Must not block.
     fn fence_control(&self, _device_id: &str, _live_epoch: Option<u64>) {}
 
+    /// An emergency stop took this device, whoever asked for it. The engine calls it in the critical
+    /// section of the stop, after [Self::fence_control]. A driver with a pause of its own raises it
+    /// here, so a resume still under way comes to nothing. Must not block.
+    fn emergency_stopped(&self, _device_id: &str) {}
+
     /// The current screen as an encoded PNG or JPEG, for an observation that asked for one.
     /// `None`: this driver takes no pictures, or the screen must not be shown.
     async fn capture_screen_image(&self, _device_id: &str) -> Result<Option<Vec<u8>>, PhoneError> {

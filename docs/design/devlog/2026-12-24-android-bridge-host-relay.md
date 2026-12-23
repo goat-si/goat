@@ -154,6 +154,9 @@ moment the person asked. Every pause a person makes and every emergency stop rai
 answered, one step under the service state lock checks both, lifts the pause and clears its record. A pause or stop
 lands either before that step and makes the resume fail, or after it and stays.
 
+The fourth review found that a stop an agent makes with `phone.emergencyStop()` reached only the phone engine, so a
+waiting resume could undo it. The engine now tells the driver about every stop in the step that makes it.
+
 Checked against the Android app's published samples and its request handling: swipes are at most 3,000 ms, keys the app
 does not have are refused here, and a `paused` answer to `open_app` is an unknown outcome, because the app checks once
 more after it opened the other app.

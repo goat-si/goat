@@ -818,7 +818,7 @@ async fn an_emergency_stop_holds_for_a_phone_that_was_away() {
         .await
         .unwrap();
     host.online(&invite.device_id).await;
-    host.engine.resume(&first.id).await.unwrap();
+    host.svc.resume_device(None, &first.id).await.unwrap();
     host.claim(&first.id).await;
     let claim = host.engine.claim_control(&invite.device_id, OWNER).await;
     assert!(claim.is_err(), "resuming one phone released another");
@@ -827,7 +827,7 @@ async fn an_emergency_stop_holds_for_a_phone_that_was_away() {
     host.engine.emergency_stop_all().await;
     first.phone.cut();
     host.offline(&first.id).await;
-    host.engine.resume_all().await.unwrap();
+    host.svc.resume_all_devices().await;
     let _back = FakeBridgePhone::connect(&first.uri, "install-a")
         .await
         .unwrap();
@@ -1271,4 +1271,53 @@ async fn a_pause_on_the_phone_during_a_resume_that_was_not_needed_is_kept() {
     paired.phone.release();
     assert!(resuming.await.unwrap().is_err());
     host.stays_paused(&paired.id).await;
+}
+
+#[tokio::test]
+async fn a_stop_made_by_an_agent_beats_a_resume_that_waits() {
+    for (all_resumed, all_stopped) in [(true, true), (true, false), (false, true), (false, false)] {
+        let host = host_with(Vec::new()).await;
+        let paired = slow_to_resume(&host).await;
+        let (svc, id) = (host.svc.clone(), paired.id.clone());
+        let resuming = tokio::spawn(async move {
+            if all_resumed {
+                svc.resume_all_devices().await;
+            } else {
+                let _ = svc.resume_device(None, &id).await;
+            }
+        });
+        paired.phone.asked("control_state", 1).await;
+        // `phone.emergencyStop()` reaches the engine only.
+        if all_stopped {
+            host.engine.emergency_stop_all().await;
+        } else {
+            host.engine.emergency_stop_device(&paired.id).await;
+        }
+        paired.phone.release();
+        resuming.await.unwrap();
+        host.stays_paused(&paired.id).await;
+        // A person's next resume works.
+        host.svc.resume_device(None, &paired.id).await.unwrap();
+        host.claim(&paired.id).await;
+    }
+}
+
+#[tokio::test]
+async fn turning_device_support_off_and_on_leaves_no_pause_behind() {
+    let host = host_with(Vec::new()).await;
+    let (mut paired, _) = host.driven().await;
+    // Support is off, and the engine is stopped for it before and after the connection ends.
+    host.svc.inner.lock().unwrap().config.enable_device_support = false;
+    host.engine.emergency_stop_all().await;
+    enable(&host, false).await;
+    host.engine.emergency_stop_all().await;
+    paired.phone.ended().await;
+    host.engine.resume_all().await.unwrap();
+    enable(&host, true).await;
+    let _phone = FakeBridgePhone::connect(&paired.uri, "install-a")
+        .await
+        .unwrap();
+    host.online(&paired.id).await;
+    assert_ne!(host.row(&paired.id).await.unwrap().paused, Some(true));
+    host.claim(&paired.id).await;
 }
